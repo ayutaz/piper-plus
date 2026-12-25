@@ -72,8 +72,35 @@ env:
 # --all-features on three OSes, the 1.88 MSRV, the feature combinations and the
 # release build.
 jobs:
+  # A pull request runs the Windows entry of `test` only when the crate's
+  # manifests or the workspace lock change: the crate has no Windows
+  # branch, so the Windows result can differ only through its dependencies.
+  # Other changes run Ubuntu and macOS on the pull request and Windows on the
+  # push to dev (docs/ci/pr-vs-dev-matrix.md). The entry is left out of the
+  # matrix; Ubuntu stays, so the matrix is never empty.
+  # tests/scripts/test_pr_windows_job_selection.py checks that the crate
+  # still has no Windows branch. A change to this workflow alone runs
+  # Windows on the push to dev.
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      windows: ${{ github.event_name != 'pull_request' || steps.filter.outputs.windows == 'true' }}
+    steps:
+      - uses: actions/checkout@v6.1.0
+        if: github.event_name == 'pull_request'
+      - uses: dorny/paths-filter@v4.0.3
+        id: filter
+        if: github.event_name == 'pull_request'
+        with:
+          token: ''
+          filters: |
+            windows:
+              - 'src/rust/piper-plus-g2p/Cargo.toml'
+
   test:
     name: test (${{ matrix.os }}, ${{ matrix.toolchain }})
+    needs: changes
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -94,6 +121,10 @@ jobs:
             toolchain: "1.88"
           - os: ${{ github.event_name == 'pull_request' && 'windows-latest' || '' }}
             toolchain: "1.88"
+          # Windows stable on a pull request only when a Windows input
+          # changes (`changes` above).
+          - os: ${{ needs.changes.outputs.windows != 'true' && 'windows-latest' || '' }}
+            toolchain: stable
     steps:
       - uses: actions/checkout@v6.1.0
 

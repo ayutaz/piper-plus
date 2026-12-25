@@ -217,6 +217,15 @@ jobs:
   # with a macOS branch is in the filter. A change to this workflow alone
   # (most add a path) runs macOS on the push to dev.
   #
+  # The Windows entry is chosen the same way (the `windows` filter): the
+  # dependency manifests and locks (the Windows install step resolves its own
+  # set from them), the skipped-test log plugin and gate the Windows run
+  # loads, the sources with a `win32` / `os.name == "nt"` / `"Windows"`
+  # branch and the files whose file locking or path handling differs on
+  # Windows (the ORT cache writers and their tests).
+  # tests/scripts/test_pr_windows_job_selection.py checks that every source
+  # with a Windows branch is in the filter.
+  #
   # No `pull-requests: read`: the workflow is also a `workflow_call` target,
   # and a called job that asks for more than its caller grants fails the run.
   # With `token: ''` the filter diffs against the base commit with git.
@@ -225,6 +234,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       macos: ${{ github.event_name != 'pull_request' || steps.filter.outputs.macos == 'true' }}
+      windows: ${{ github.event_name != 'pull_request' || steps.filter.outputs.windows == 'true' }}
     steps:
       - uses: actions/checkout@v6.1.0
         if: github.event_name == 'pull_request'
@@ -258,6 +268,39 @@ jobs:
               - 'src/python/tests/test_wavlm_discriminator.py'
               - 'src/python/tests/test_speaker_encoder_golden.py'
               - 'src/python/tests/test_checkpoint_film_migration.py'
+            windows:
+              - 'pyproject.toml'
+              - 'uv.lock'
+              - 'src/python/pyproject.toml'
+              - 'src/python/g2p/pyproject.toml'
+              - 'src/python/g2p/uv.lock'
+              - 'src/python_run/pyproject.toml'
+              - 'src/python_run/setup.py'
+              - 'src/python_run/requirements*.txt'
+              - 'scripts/read_pyopenjtalk_locked_version.py'
+              - 'scripts/fetch_nltk_data.py'
+              - 'scripts/check_test_skips.py'
+              - 'scripts/pytest_plugins/**'
+              # g2pk2 loads eunjeon on Windows (the ko extra).
+              - 'src/python/g2p/piper_plus_g2p/korean.py'
+              - 'src/python/g2p/tests/conftest.py'
+              # PosixPath / WindowsPath aliases for torch.load.
+              - 'src/python/piper_train/_compat.py'
+              - 'src/python/tests/test_compat.py'
+              - 'src/python/tests/test_compat_pickle_names.py'
+              - 'src/python/tests/test_python313_migration.py'
+              # %APPDATA% model cache and the Windows audio player.
+              - 'src/python/piper_train/model_manager.py'
+              - 'src/python_run/piper_plus/__main__.py'
+              # The ORT optimized-model cache: a second open is denied on Windows.
+              - 'src/python/piper_train/ort_utils.py'
+              - 'src/python/tests/test_ort_utils.py'
+              - 'src/python/tests/test_ort_session_contract.py'
+              - 'src/python_run/piper_plus/voice.py'
+              - 'src/python_run/tests/test_piper_plus_engine.py'
+              - 'src/python_run/tests/test_runtime.py'
+              # Windows float32 ULP tolerance.
+              - 'src/python/tests/test_spline_host_sync.py'
 
   test:
     name: python-tests (${{ matrix.os }}, ${{ matrix.python-version }})
@@ -301,6 +344,10 @@ jobs:
           # macOS 3.13 on a pull request only when a macOS input changes
           # (the `changes` job above).
           - os: ${{ needs.changes.outputs.macos != 'true' && 'macos-latest' || '' }}
+            python-version: '3.13'
+          # Windows 3.13 likewise, when a Windows input changes. Ubuntu stays,
+          # so the matrix is never empty.
+          - os: ${{ needs.changes.outputs.windows != 'true' && 'windows-latest' || '' }}
             python-version: '3.13'
 
     steps:

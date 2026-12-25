@@ -73,20 +73,30 @@ PR_JOBS = {
         "test-japanese-tts.yml::Build and test Japanese TTS (macos-latest) / Build on macos-latest",
     },
     "windows": {
+        # The jobs marked "Windows input" run on a pull request only when a
+        # file whose behaviour can differ on Windows changes (a `changes`
+        # job's filter; tests/scripts/test_pr_windows_job_selection.py).
+        # Every C++ change: MSVC / Debug CRT failures came from any file.
         "ci.yml::cpp-tests / C++ Debug on windows-2022",
         "contract-gates-extended.yml::contract-checks (windows-latest)",
+        # Windows input.
         "csharp-ci.yml::build-and-test (windows-latest)",
         "g2p-python-ci.yml::test (windows-latest, 3.13)",
+        # Windows input (the crate manifest).
         "g2p-rust-ci.yml::test (windows-latest, stable)",
         "g2p-wasm-ci.yml::test (windows-latest, node 24.x)",
+        # Windows input.
         "go-ci.yml::unit-test (windows-latest)",
         # Runs only when a packaging input changes (dorny/paths-filter).
         "python-license.yml::Wheels (windows-latest, Python 3.13)",
+        # Windows input.
         "python-tests.yml::python-tests (windows-latest, 3.13)",
+        # Windows input (filters `windows-bindings` / `windows`).
         "rust-tests.yml::piper-plus-python build (windows-latest, 3.13)",
         "rust-tests.yml::tests (windows-latest)",
         "scripts-tests.yml::tests/scripts (windows-latest)",
         "sync-gates.yml::Sync gates (windows-latest)",
+        # Windows input.
         "test-japanese-tts.yml::Build and test Japanese TTS (windows-latest) / Build on windows-latest",
     },
 }

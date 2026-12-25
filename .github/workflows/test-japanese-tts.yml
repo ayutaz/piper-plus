@@ -81,6 +81,16 @@ jobs:
   # workflow or build-piper.yml alone (most add a path) runs macOS on the
   # push to dev.
   #
+  # The Windows entry is chosen the same way (the `windows` filter): the
+  # actions / scripts the Windows build and test run (MSVC setup, ONNX
+  # Runtime from NuGet), the CMake files with a `WIN32` / `MSVC` branch or
+  # Windows path handling and the sources with a `_WIN32` / `_MSC_VER`
+  # branch. The C++ tests are not built here (`include-tests: false`), so
+  # src/cpp/tests/ is left out. Ubuntu stays, so the matrix is never empty.
+  # tests/scripts/test_pr_windows_job_selection.py checks that every source
+  # with a Windows branch is in the filter. ci.yml's `C++ Debug on
+  # windows-2022` still runs on every C++ change.
+  #
   # No `pull-requests: read`: the workflow is also a `workflow_call` target,
   # and a called job that asks for more than its caller grants fails the run.
   # With `token: ''` the filter diffs against the base commit with git.
@@ -89,6 +99,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       macos: ${{ github.event_name != 'pull_request' || steps.filter.outputs.macos == 'true' }}
+      windows: ${{ github.event_name != 'pull_request' || steps.filter.outputs.windows == 'true' }}
     steps:
       - uses: actions/checkout@v6.1.0
         if: github.event_name == 'pull_request'
@@ -129,6 +140,44 @@ jobs:
               - 'src/cpp/tests/test_c_api.cpp'
               - 'src/cpp/tests/test_model_manager.cpp'
               - 'src/cpp/tests/test_piper_proc_exec.cpp'
+            windows:
+              - '.github/actions/ort-cache/**'
+              - '.github/actions/setup-msvc/**'
+              - '.github/actions/tts-e2e-japanese/**'
+              - 'scripts/prefetch_cmake_deps.py'
+              - 'scripts/install_onnxruntime_nuget.sh'
+              - 'scripts/test_japanese_tts.py'
+              - 'scripts/organize_audio_artifacts.py'
+              - 'tools/build-openjtalk-dict-archive.sh'
+              - 'CMakeLists.txt'
+              - 'cmake/CompilerSettings.cmake'
+              - 'cmake/DownloadCache.cmake'
+              - 'cmake/EmbedJson.cmake'
+              - 'cmake/ExternalDeps.cmake'
+              - 'cmake/Install.cmake'
+              - 'cmake/OnnxRuntime.cmake'
+              - 'cmake/PiperCommon.cmake'
+              - 'cmake/PiperLink.cmake'
+              - 'cmake/PiperPlusShared.cmake'
+              - 'cmake/Testing.cmake'
+              - 'cmake/find_onnxruntime_windows.cmake'
+              - 'cmake/patch_r9y9_openjtalk.cmake'
+              - 'cmake/verify_install_layout.cmake'
+              - 'src/cpp/custom_dictionary.cpp'
+              - 'src/cpp/json.hpp'
+              - 'src/cpp/library_path.c'
+              - 'src/cpp/main.cpp'
+              - 'src/cpp/model_manager.cpp'
+              - 'src/cpp/openjtalk_dictionary_manager.c'
+              - 'src/cpp/openjtalk_optimized.c'
+              - 'src/cpp/openjtalk_phonemize.cpp'
+              - 'src/cpp/openjtalk_security.c'
+              - 'src/cpp/openjtalk_security.h'
+              - 'src/cpp/openjtalk_wrapper.c'
+              - 'src/cpp/piper.cpp'
+              - 'src/cpp/piper_plus.h'
+              - 'src/cpp/piper_plus_c_api.cpp'
+              - 'src/cpp/piper_proc_exec.c'
 
   # Build piper and run the Japanese TTS tests on the package in the same
   # job (build-piper.yml `e2e: japanese`, .github/actions/tts-e2e-japanese).
@@ -145,6 +194,8 @@ jobs:
         # above). Off a pull request `changes` reads `true`.
         exclude:
           - os: ${{ needs.changes.outputs.macos != 'true' && 'macos-latest' || '' }}
+          # Windows likewise, when a Windows input changes.
+          - os: ${{ needs.changes.outputs.windows != 'true' && 'windows-latest' || '' }}
     uses: ./.github/workflows/build-piper.yml
     with:
       os: ${{ matrix.os }}

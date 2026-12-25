@@ -170,11 +170,20 @@ jobs:
   # decides by workflow. tests/scripts/test_pr_macos_job_selection.py checks
   # that every source with a macOS branch is in the filter. A change to this
   # workflow alone (most add a path) runs macOS on the push to dev.
+  #
+  # windows-latest is chosen the same way (the `windows` filter): the
+  # actions it runs, the project files, package locks and
+  # runsettings, the sources with an `OSPlatform.Windows` branch (%APPDATA%
+  # caches) and the files whose file locking or line endings differ on
+  # Windows (the ORT cache, the timing writer). Ubuntu stays, so the matrix
+  # is never empty. tests/scripts/test_pr_windows_job_selection.py checks
+  # that every source with a Windows branch is in the filter.
   changes:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       macos: ${{ github.event_name != 'pull_request' || steps.filter.outputs.macos == 'true' }}
+      windows: ${{ github.event_name != 'pull_request' || steps.filter.outputs.windows == 'true' }}
     steps:
       - uses: actions/checkout@v6.1.0
         if: github.event_name == 'pull_request'
@@ -192,6 +201,24 @@ jobs:
               - 'src/csharp/**/*.csproj'
               - 'src/csharp/**/packages.lock.json'
               - 'src/csharp/PiperPlus.Core/Config/ModelManager.cs'
+              - 'src/csharp/PiperPlus.Core.Tests/ModelManagerTests.cs'
+              - 'src/csharp/PiperPlus.Cli.Tests/DotNetG2PEngineConcurrencyTests.cs'
+            windows:
+              - '.github/actions/fetch-campplus/**'
+              - '.github/actions/check-test-skips/**'
+              - 'src/csharp/Directory.Build.props'
+              - 'src/csharp/Directory.Build.targets'
+              - 'src/csharp/**/*.csproj'
+              - 'src/csharp/**/packages.lock.json'
+              - 'src/csharp/PiperPlus.runsettings'
+              - 'src/csharp/PiperPlus.Core/Config/DictionaryManager.cs'
+              - 'src/csharp/PiperPlus.Core/Config/ModelManager.cs'
+              - 'src/csharp/PiperPlus.Core/Inference/SessionFactory.cs'
+              - 'src/csharp/PiperPlus.Core/Inference/TimingWriter.cs'
+              - 'src/csharp/PiperPlus.Cli/FatalDiagnostics.cs'
+              - 'src/csharp/PiperPlus.Core.Tests/CacheStorageTests.cs'
+              - 'src/csharp/PiperPlus.Core.Tests/CliIntegrationTests.cs'
+              - 'src/csharp/PiperPlus.Core.Tests/DictionaryManagerTests.cs'
               - 'src/csharp/PiperPlus.Core.Tests/ModelManagerTests.cs'
               - 'src/csharp/PiperPlus.Cli.Tests/DotNetG2PEngineConcurrencyTests.cs'
 
@@ -214,20 +241,21 @@ jobs:
         exclude:
           - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
           - os: ${{ needs.changes.outputs.macos != 'true' && 'macos-15' || '' }}
+          - os: ${{ needs.changes.outputs.windows != 'true' && 'windows-latest' || '' }}
         # The self-contained CLI each OS publishes at the end of the job (ci.yml's
         # csharp-build job did this on separate runners): the native RID on
         # every run, the cross-compiled RID on a push to dev. macos-latest
         # publishes nothing; macos-15 is the image release-csharp.yml uses.
-        # The macos-15 entry is dropped from `include` too when `exclude`
-        # removes macos-15: an `include` entry that matches no combination
-        # would add it back as a new one.
+        # The macos-15 / windows-latest entry is dropped from `include` too
+        # when `exclude` removes it: an `include` entry that matches no
+        # combination would add it back as a new one.
         include: >-
-          ${{ fromJSON(needs.changes.outputs.macos == 'true'
-          && '[{"os": "ubuntu-24.04", "rid": "linux-x64", "cross-rid": "linux-arm64"},
-          {"os": "windows-latest", "rid": "win-x64", "cross-rid": "win-arm64"},
-          {"os": "macos-15", "rid": "osx-arm64", "cross-rid": "osx-x64"}]'
-          || '[{"os": "ubuntu-24.04", "rid": "linux-x64", "cross-rid": "linux-arm64"},
-          {"os": "windows-latest", "rid": "win-x64", "cross-rid": "win-arm64"}]') }}
+          ${{ fromJSON(format('[{0}{1}{2}]',
+          '{"os": "ubuntu-24.04", "rid": "linux-x64", "cross-rid": "linux-arm64"}',
+          needs.changes.outputs.windows == 'true'
+          && ', {"os": "windows-latest", "rid": "win-x64", "cross-rid": "win-arm64"}' || '',
+          needs.changes.outputs.macos == 'true'
+          && ', {"os": "macos-15", "rid": "osx-arm64", "cross-rid": "osx-x64"}' || '')) }}
 
     permissions:
       contents: read

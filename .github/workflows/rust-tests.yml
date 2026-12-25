@@ -188,6 +188,15 @@ jobs:
   # with a macOS branch is in the filter. A change to this workflow alone
   # (most add a path) runs macOS on the push to dev.
   #
+  # The Windows entries are chosen the same way, one filter per job:
+  # `windows` (test) reads the actions the job runs, the workspace manifests
+  # and lock and the sources with a `target_os = "windows"` / `cfg(unix)`
+  # branch (%APPDATA% caches, DirectML, file permissions); `windows-bindings`
+  # (python-bindings) reads the manifests and lock, the piper-python build
+  # configuration and wheel check and the library sources among those.
+  # tests/scripts/test_pr_windows_job_selection.py checks that every source
+  # with a Windows branch is in the filters.
+  #
   # No `pull-requests: read`: the workflow is also a `workflow_call` target,
   # and a called job that asks for more than its caller grants fails the run.
   # With `token: ''` the filter diffs against the base commit with git.
@@ -196,6 +205,20 @@ jobs:
     timeout-minutes: 5
     outputs:
       macos: ${{ github.event_name != 'pull_request' || steps.filter.outputs.macos == 'true' }}
+      windows: ${{ github.event_name != 'pull_request' || steps.filter.outputs.windows == 'true' }}
+      windows-bindings: ${{ github.event_name != 'pull_request' || steps.filter.outputs.windows-bindings == 'true' }}
+      # Whether `test` keeps an OS: a same-repository pull request runs its
+      # Ubuntu entry on CircleCI (the same condition as `test`'s `os`), so
+      # it keeps one only when macOS or Windows runs. Read here, not in the
+      # job `if:`: the fork-PR comment guard gate reports a job `if:` that
+      # reads `head.repo` (this is not a fork guard: a fork runs every OS).
+      test: >-
+        ${{ github.event_name != 'pull_request'
+        || steps.filter.outputs.macos == 'true'
+        || steps.filter.outputs.windows == 'true'
+        || !(github.event.pull_request.base.ref == 'dev'
+        && github.event.pull_request.head.repo.full_name == github.repository
+        && vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     steps:
       - uses: actions/checkout@v6.1.0
         if: github.event_name == 'pull_request'
@@ -218,10 +241,35 @@ jobs:
               - 'src/rust/piper-core/src/device.rs'
               - 'src/rust/piper-core/src/model_download.rs'
               - 'src/rust/piper-core/tests/test_model_download.rs'
+            windows:
+              - '.github/actions/fetch-campplus/**'
+              - '.github/actions/check-test-skips/**'
+              - 'src/rust/Cargo.toml'
+              - 'src/rust/Cargo.lock'
+              - 'src/rust/*/Cargo.toml'
+              - 'src/rust/piper-core/src/device.rs'
+              - 'src/rust/piper-core/src/dictionary_manager.rs'
+              - 'src/rust/piper-core/src/model_download.rs'
+              - 'src/rust/piper-core/tests/test_embedding_dimensions.rs'
+              - 'src/rust/piper-core/tests/test_model_download.rs'
+            windows-bindings:
+              - 'src/rust/Cargo.toml'
+              - 'src/rust/Cargo.lock'
+              - 'src/rust/*/Cargo.toml'
+              - 'src/rust/piper-python/pyproject.toml'
+              - 'src/rust/piper-python/tests/check_installed_wheel.py'
+              - 'src/rust/piper-core/src/device.rs'
+              - 'src/rust/piper-core/src/dictionary_manager.rs'
+              - 'src/rust/piper-core/src/model_download.rs'
 
   test:
     name: tests (${{ matrix.os }})
     needs: changes
+    # Skipped when no OS is left (`changes.outputs.test`), since an empty
+    # matrix fails the run: a same-repository pull request runs Ubuntu on
+    # CircleCI, and macOS / Windows only when their inputs change. `build`
+    # accepts the skip.
+    if: needs.changes.outputs.test == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -246,6 +294,8 @@ jobs:
         # `changes` job above). Off a pull request `changes` reads `true`.
         exclude:
           - os: ${{ needs.changes.outputs.macos != 'true' && 'macos-latest' || '' }}
+          # Windows likewise, when a Windows input changes.
+          - os: ${{ needs.changes.outputs.windows != 'true' && 'windows-latest' || '' }}
     defaults:
       run:
         working-directory: src/rust
@@ -527,6 +577,10 @@ jobs:
           # (the `changes` job above).
           - os: ${{ needs.changes.outputs.macos != 'true' && 'macos-latest' || '' }}
             python: '3.13'
+          # Windows 3.13 likewise (`windows-bindings`). Ubuntu stays, so the
+          # matrix is never empty.
+          - os: ${{ needs.changes.outputs.windows-bindings != 'true' && 'windows-latest' || '' }}
+            python: '3.13'
     defaults:
       run:
         working-directory: src/rust/piper-python
@@ -561,6 +615,12 @@ jobs:
     name: build (${{ matrix.target }})
     # clippy covers `cargo check` (which a pull request skips).
     needs: [clippy, test]
+    # `test` is skipped on a pull request that leaves it no OS; build the
+    # Linux CLI then too, and not after a failed or cancelled test.
+    if: >-
+      ${{ !cancelled()
+      && needs.clippy.result == 'success'
+      && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:

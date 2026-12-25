@@ -75,16 +75,20 @@ SCRIPTS_MAC = "scripts-tests.yml::tests/scripts (macos-latest)"
 SCRIPTS_WIN = "scripts-tests.yml::tests/scripts (windows-latest)"
 PY_MAC = "python-tests.yml::python-tests (macos-latest, 3.13)"
 PY_WIN = "python-tests.yml::python-tests (windows-latest, 3.13)"
+PY_LINUX = "python-tests.yml::python-tests (ubuntu-24.04, 3.13)"
 RUST_MAC = "rust-tests.yml::tests (macos-latest)"
 RUST_WIN = "rust-tests.yml::tests (windows-latest)"
 BIND_MAC = "rust-tests.yml::piper-plus-python build (macos-latest, 3.13)"
 BIND_WIN = "rust-tests.yml::piper-plus-python build (windows-latest, 3.13)"
+BIND_LINUX = "rust-tests.yml::piper-plus-python build"
 CS_MAC = "csharp-ci.yml::build-and-test (macos-15)"
 CS_MAC_LATEST = "csharp-ci.yml::build-and-test (macos-latest)"
 CS_WIN = "csharp-ci.yml::build-and-test (windows-latest)"
+CS_LINUX = "csharp-ci.yml::build-and-test (ubuntu-24.04)"
 CPP_MAC = "ci.yml::cpp-tests / C++ Release on macos-latest"
 CPP_WIN = "ci.yml::cpp-tests / C++ Debug on windows-2022"
 JA_WIN = "test-japanese-tts.yml::Build and test Japanese TTS (windows-latest) / Build on windows-latest"
+JA_LINUX = "test-japanese-tts.yml::Build and test Japanese TTS (ubuntu-latest) / Build on ubuntu-latest"
 SHARED_MAC = "release-shared-lib.yml::Build macos-arm64"
 SHARED_LINUX = "release-shared-lib.yml::Build linux-x64"
 G2P_APPLE = "release-shared-lib.yml::Build piper-plus-g2p Apple ios-arm64"
@@ -162,13 +166,13 @@ CASES = {
     },
     "rust-source": {
         "files": ["src/rust/piper-core/src/lib.rs"],
-        "runs": {RUST_WIN, BIND_WIN},
+        "runs": {BIND_LINUX},
         "skips": {BUILD_ALL_LINUX, ARM64_ML, JA_MAC, ML_LINUX, RUST_MAC, BIND_MAC},
         "dev": {RUST_MAC, BIND_MAC},
     },
     "python-source": {
         "files": ["src/python_run/piper_plus/text_splitter.py"],
-        "runs": {PY_WIN},
+        "runs": {PY_LINUX},
         "skips": {PY_MAC},
         "dev": {PY_MAC},
     },
@@ -192,7 +196,7 @@ CASES = {
     },
     "csharp-source": {
         "files": ["src/csharp/PiperPlus.Core/Ssml/SsmlParser.cs"],
-        "runs": {CS_WIN},
+        "runs": {CS_LINUX},
         "skips": {CS_MAC, CS_MAC_LATEST},
         "dev": {CS_MAC, CS_MAC_LATEST},
     },
@@ -203,9 +207,9 @@ CASES = {
         "dev": {CS_MAC_LATEST},
     },
     "cpp-portable-source": {
-        # No `__APPLE__` branch: Linux / Windows on the pull request.
+        # No `__APPLE__` branch: Linux (and ci.yml's Windows Debug) on the pull request.
         "files": ["src/cpp/ssml.cpp"],
-        "runs": {CPP_WIN, JA_WIN, BUILD_ALL_LINUX},
+        "runs": {CPP_WIN, JA_LINUX, BUILD_ALL_LINUX},
         "skips": {CPP_MAC, JA_MAC},
         "dev": {CPP_MAC, JA_MAC},
     },
@@ -239,7 +243,7 @@ CASES = {
     # macOS on the push to dev, not on the pull request.
     "python-workflow": {
         "files": [".github/workflows/python-tests.yml"],
-        "runs": {PY_WIN},
+        "runs": {PY_LINUX},
         "skips": {PY_MAC},
         "dev": {PY_MAC},
     },
@@ -251,7 +255,7 @@ CASES = {
     },
     "japanese-tts-reusable-workflow": {
         "files": [".github/workflows/build-piper.yml"],
-        "runs": {JA_WIN},
+        "runs": {JA_LINUX},
         "skips": {JA_MAC},
         "dev": {JA_MAC},
     },
