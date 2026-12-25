@@ -210,8 +210,64 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/dev' }}
 
 jobs:
+  # A pull request runs the macOS entry only when a file whose behaviour can
+  # differ on macOS changes: the dependency manifests and locks
+  # (the macOS wheels resolve from them; #1263 broke only on macOS), the
+  # Cython extension, the sources with a `sys.platform == "darwin"` branch
+  # and the tests with macOS-only tolerances. Other Python changes run
+  # Ubuntu and Windows on the pull request and macOS on the push to dev
+  # (docs/ci/pr-vs-dev-matrix.md). The entry is left out of the matrix
+  # (a matrix entry cannot be skipped by `if:`); the Required Status Check
+  # Gate decides by workflow, and ci-required does not read this workflow.
+  # tests/scripts/test_pr_macos_job_selection.py checks that every source
+  # with a macOS branch is in the filter. A change to this workflow alone
+  # (most add a path) runs macOS on the push to dev.
+  #
+  # No `pull-requests: read`: the workflow is also a `workflow_call` target,
+  # and a called job that asks for more than its caller grants fails the run.
+  # With `token: ''` the filter diffs against the base commit with git.
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      macos: ${{ github.event_name != 'pull_request' || steps.filter.outputs.macos == 'true' }}
+    steps:
+      - uses: actions/checkout@v6.1.0
+        if: github.event_name == 'pull_request'
+      - uses: dorny/paths-filter@v4.0.3
+        id: filter
+        if: github.event_name == 'pull_request'
+        with:
+          token: ''
+          filters: |
+            macos:
+              - 'pyproject.toml'
+              - 'uv.lock'
+              - 'src/python/pyproject.toml'
+              - 'src/python/g2p/pyproject.toml'
+              - 'src/python/g2p/uv.lock'
+              - 'src/python_run/pyproject.toml'
+              - 'src/python_run/setup.py'
+              - 'src/python_run/requirements*.txt'
+              - 'scripts/read_pyopenjtalk_locked_version.py'
+              - 'scripts/fetch_nltk_data.py'
+              - 'src/python/piper_train/vits/monotonic_align/**'
+              - 'src/python/piper_train/model_manager.py'
+              - 'src/python/piper_train/ort_utils.py'
+              - 'src/python_run/piper_plus/__main__.py'
+              - 'src/python_run/piper_plus/voice.py'
+              - 'src/python_run/piper_plus/api/engine.py'
+              # python-mecab-ko (the ko extra) installs on Linux / macOS only.
+              - 'src/python/g2p/piper_plus_g2p/korean.py'
+              - 'src/python/g2p/tests/conftest.py'
+              # macOS-only model prefetch and arm64 / Accelerate tolerances.
+              - 'src/python/tests/test_wavlm_discriminator.py'
+              - 'src/python/tests/test_speaker_encoder_golden.py'
+              - 'src/python/tests/test_checkpoint_film_migration.py'
+
   test:
     name: python-tests (${{ matrix.os }}, ${{ matrix.python-version }})
+    needs: changes
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -248,6 +304,10 @@ jobs:
             python-version: '3.14'
           - os: ${{ github.event_name == 'pull_request' && 'ubuntu-24.04' || '' }}
             python-version: '3.12'
+          # macOS 3.13 on a pull request only when a macOS input changes
+          # (the `changes` job above).
+          - os: ${{ needs.changes.outputs.macos != 'true' && 'macos-latest' || '' }}
+            python-version: '3.13'
 
     steps:
     - uses: actions/checkout@v6.1.0
