@@ -176,8 +176,11 @@ def test_kotlin_ci_packages_the_jnilibs_zip_without_rebuilding():
     assert not (WORKFLOWS / "android-build.yml").exists()
     doc = _load(WORKFLOWS / "kotlin-g2p-ci.yml")
     job = doc["jobs"]["package-android"]
-    assert job["needs"] == "build-native"
-    assert job["if"] == "github.event_name != 'pull_request'"
+    # `changes` skips it when only :piper-plus (the TTS module) changed.
+    assert job["needs"] == ["changes", "build-native"]
+    assert job["if"] == (
+        "github.event_name != 'pull_request' && needs.changes.outputs.g2p == 'true'"
+    )
     assert "cmake" not in _job_text(job)
     push_paths = _trigger(doc)["push"]["paths"]
     for path in (

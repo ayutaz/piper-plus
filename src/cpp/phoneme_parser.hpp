@@ -54,6 +54,17 @@ struct TextOrPhonemes {
 // Returns a vector of TextOrPhonemes segments
 std::vector<TextOrPhonemes> parsePhonemeNotation(const std::string& input);
 
+// The codepoints of one phoneme token (rules 1-4 of parsePhonemeString
+// below). A token is taken whole, so a space token (" ", the word boundary of
+// the Latin-script languages) is the space symbol. This is how a token of
+// piper_plus_g2p's MultilingualPhonemizer becomes the symbols the
+// phoneme_id_map is keyed by (Python piper_plus_g2p.encode.pua.map_token;
+// tests/fixtures/g2p/encode_training_layout.json, Issue #1066): with no idMap
+// a pua.json token is its PUA symbol whether or not the model has it, as
+// map_token does. An empty token gives no symbol.
+std::vector<Phoneme> phonemeTokenToPhonemes(const std::string& token,
+                                            const PhonemeIdMap* idMap = nullptr);
+
 // Convert a whitespace-separated phoneme string to Phoneme codepoints.
 // The same rule applies to every phoneme type (phonemeType is kept for
 // compatibility), in this order:

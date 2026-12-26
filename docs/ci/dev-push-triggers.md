@@ -58,6 +58,7 @@ PR の job から runner を奪っていました。
 | `build-linux-armv7.yml` | dev への push (新設) | PR の paths (ARMv7 固有のファイルだけ) に `src/cpp/**`・`cmake/**`・`VERSION` を足したもの。一般の C++ の変更は PR では回さず、ここで検証する |
 | `security-audit.yml` | すべての push、毎週の schedule | PR と同じ paths、毎日の schedule |
 | `release-drafter.yml` / `scorecard.yml` / `scripts-tests.yml` | すべての push | 変えていない |
+| `kotlin-g2p-ci.yml` | `android/piper-plus-g2p/**`、C++ と G2P の data | PR と同じ paths に `android/piper-plus/**` と root の Gradle 設定を足した。`changes` filter が、変わったモジュール (`:piper-plus-g2p` の job か `:piper-plus` の `tts-unit-tests`) を PR と dev の push で同じように選ぶ (#1416) |
 
 2026-12-03〜17 の dev の push 148 回の変更ファイルを、`scripts/ci_job_matrix.py` (paths と
 `changes` filter を当てはめた静的な展開) で数えた job 数:

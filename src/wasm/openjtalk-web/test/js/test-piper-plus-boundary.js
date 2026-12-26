@@ -354,16 +354,18 @@ describe("noiseScale に 0 を渡した場合は 0 が使用される", { skip }
 // ===========================================================================
 
 describe("noiseScale に負の値を渡した場合の挙動", { skip }, () => {
-  it("負の noiseScale がそのまま ONNX inference に渡される", async () => {
+  it("負の noiseScale は ONNX inference の前に RangeError で拒まれる", async () => {
     // Arrange
     const instance = createMockedInstance();
 
-    // Act
-    await instance.synthesize("test", { noiseScale: -0.5 });
-
-    // Assert — the implementation does not clamp, so -0.5 passes through
-    const scales = Array.from(instance.__capturedFeeds[0].scales.data);
-    assert.ok(scales[0] < 0);
+    // Act & Assert — noise_scale is accepted in [0, 5] only
+    // (docs/spec/inference-input-contract.toml [scales], Issue #1084;
+    // the full range is in test-scale-range.js).
+    await assert.rejects(instance.synthesize("test", { noiseScale: -0.5 }), {
+      name: "RangeError",
+      message: /^piper-plus: scales: noise-scale-out-of-range/,
+    });
+    assert.strictEqual(instance.__capturedFeeds.length, 0);
   });
 });
 

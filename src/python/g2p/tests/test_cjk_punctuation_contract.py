@@ -17,6 +17,7 @@ import pytest
 from piper_plus_g2p.multilingual import (
     MultilingualPhonemizer,
     UnicodeLanguageDetector,
+    normalize_cjk_punctuation_for_language,
     normalize_cjk_punctuation_for_latin,
 )
 
@@ -77,6 +78,17 @@ def test_latin_segment_rewrite(fixture: dict) -> None:
     # Everything else is left alone, the fullwidth Latin letters included.
     for text in ["Hello, world!", "café", "ＡＢＣ", "你好", "こんにちは", ""]:
         assert normalize_cjk_punctuation_for_latin(text) == text
+
+
+def test_rewrite_by_language(fixture: dict) -> None:
+    # For callers that use one language's phonemizer directly: the Latin
+    # languages of the contract get the rewrite, the others get the text back.
+    text = "".join(c["char"] for c in fixture["neutral"])
+    ascii_text = "".join(c["latin"] for c in fixture["neutral"])
+    for language in [*fixture["latin_languages"], "pt-PT"]:
+        assert normalize_cjk_punctuation_for_language(text, language) == ascii_text
+    for language in ["ja", "zh", "ko", "ja-en", ""]:
+        assert normalize_cjk_punctuation_for_language(text, language) == text
 
 
 @pytest.fixture(scope="module")

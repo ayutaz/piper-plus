@@ -51,6 +51,9 @@ on:
       - 'src/python_run/piper_plus/text_splitter.py'
       - 'tests/fixtures/text_splitter/contract.json'
       - 'tests/fixtures/ssml/contract.json'
+      # Read by docker/python-inference/test_phoneme_encoding.py (the
+      # inference-regression job): CJK punctuation with one Latin language.
+      - 'tests/fixtures/g2p/cjk_punctuation_cases.json'
       # Copied by the cpp-inference Dockerfiles and Dockerfile.test, or read
       # by their tests. A push that changes only these rebuilds cpp-inference
       # alone (see `changes`).
@@ -143,6 +146,10 @@ on:
       - 'src/python_run/piper_plus/text_splitter.py'
       - 'tests/fixtures/text_splitter/contract.json'
       - 'tests/fixtures/ssml/contract.json'
+      # Read by docker/python-inference/test_phoneme_encoding.py (the
+      # inference regression in build-python-inference): CJK punctuation with
+      # one Latin language.
+      - 'tests/fixtures/g2p/cjk_punctuation_cases.json'
       - 'scripts/fetch_nltk_data.py'
       # Copied by the cpp-inference Dockerfiles, or read by the PR checks of
       # the images (the test model).
@@ -239,6 +246,8 @@ jobs:
               - 'src/python_run/piper_plus/text_splitter.py'
               - 'tests/fixtures/text_splitter/contract.json'
               - 'tests/fixtures/ssml/contract.json'
+              # Read by the inference regression (test_phoneme_encoding.py).
+              - 'tests/fixtures/g2p/cjk_punctuation_cases.json'
               - &test_model 'test/models/multilingual-test-medium.onnx*'
               # The image copies src/python/ whole; its test trees are left
               # out (see the pull_request paths).
@@ -345,6 +354,7 @@ jobs:
               - 'src/python_run/piper_plus/text_splitter.py'
               - 'tests/fixtures/text_splitter/contract.json'
               - 'tests/fixtures/ssml/contract.json'
+              - 'tests/fixtures/g2p/cjk_punctuation_cases.json'
               - 'scripts/fetch_nltk_data.py'
             push_cpp_sources:
               - 'src/cpp/**'

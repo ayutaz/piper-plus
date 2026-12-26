@@ -48,7 +48,9 @@ func TestSSMLSynthesisHonorsCancellation(t *testing.T) {
 // the size limit with ssml.ErrInputTooLarge before any segment is
 // synthesized (docs/spec/ssml-contract.toml [size_limit], #1080).
 func TestSSMLSynthesisRejectsOversizedInput(t *testing.T) {
-	v := &Voice{config: &VoiceConfig{}}
+	// The scales are valid so the size limit, not the scale check, rejects
+	// the input.
+	v := &Voice{config: &VoiceConfig{Inference: InferenceConfig{NoiseScale: 0.667, LengthScale: 1.0, NoiseW: 0.8}}}
 	text := "<speak>" + strings.Repeat("a", ssml.MaxInputCodePoints) + "</speak>"
 	_, err := v.Synthesize(context.Background(), text)
 	if !errors.Is(err, ssml.ErrInputTooLarge) {
@@ -71,7 +73,10 @@ func TestSSMLSynthesisRejectsOversizedInput(t *testing.T) {
 // public SSML entry; a break-only document needs no model. Sentence silence
 // is set to 0 so only the break is counted.
 func TestSSMLSynthesisBreakSamplesRoundHalfToEven(t *testing.T) {
-	v := &Voice{config: &VoiceConfig{Audio: AudioConfig{SampleRate: 22050}}}
+	v := &Voice{config: &VoiceConfig{
+		Audio:     AudioConfig{SampleRate: 22050},
+		Inference: InferenceConfig{NoiseScale: 0.667, LengthScale: 1.0, NoiseW: 0.8},
+	}}
 	for _, tc := range []struct {
 		ms   int
 		want int

@@ -34,6 +34,7 @@
 #include "openjtalk_dictionary_manager.h"
 #include "piper.hpp"
 #include "piper_plus.h"
+#include "scale_range.hpp"
 #include "ssml.hpp"
 #include "ssml_synth.hpp"
 #include "text_sanitize.hpp"
@@ -219,6 +220,23 @@ static void applySynthOptions(piper::SynthesisConfig &synthConfig,
     } else {
         synthConfig.speakerEmbedding.reset();
     }
+}
+
+// ===== Range validation for the synthesis scales =====
+
+/// Reject noise_scale / length_scale / noise_w outside the accepted range
+/// (docs/spec/inference-input-contract.toml [scales]). Runs after
+/// applySynthOptions, so the zero-init rule (length_scale == 0 -> 1.0) has
+/// already been applied. Returns PIPER_PLUS_ERR_TEXT with set_error, like the
+/// speaker_id / language_id range checks below.
+static PiperPlusStatus validateSynthScales(const PiperPlusEngine* engine) {
+    const auto& synthConfig = engine->voice.synthesisConfig;
+    if (auto err = piper::checkScales(synthConfig.noiseScale, synthConfig.lengthScale,
+                                      synthConfig.noiseW)) {
+        set_error(*err);
+        return PIPER_PLUS_ERR_TEXT;
+    }
+    return PIPER_PLUS_OK;
 }
 
 // ===== Boundary validation for speaker_id / language_id =====
@@ -460,8 +478,9 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synthesize(
         // Apply options
         applySynthOptions(engine->voice.synthesisConfig, opts);
 
-        // Validate speaker_id / language_id bounds
-        PiperPlusStatus idCheck = validateSynthIds(engine);
+        // Validate the scale ranges and the speaker_id / language_id bounds
+        PiperPlusStatus idCheck = validateSynthScales(engine);
+        if (idCheck == PIPER_PLUS_OK) idCheck = validateSynthIds(engine);
         if (idCheck != PIPER_PLUS_OK) return idCheck;
 
         // Before the custom dictionary (docs/spec/input-sanitize-contract.toml).
@@ -621,8 +640,9 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synth_start(
         // Apply options
         applySynthOptions(engine->voice.synthesisConfig, opts);
 
-        // Validate speaker_id / language_id bounds
-        PiperPlusStatus idCheck = validateSynthIds(engine);
+        // Validate the scale ranges and the speaker_id / language_id bounds
+        PiperPlusStatus idCheck = validateSynthScales(engine);
+        if (idCheck == PIPER_PLUS_OK) idCheck = validateSynthIds(engine);
         if (idCheck != PIPER_PLUS_OK) {
             // Restore config before returning (ConfigGuard not used here)
             engine->voice.synthesisConfig = engine->iterState.configSnapshot_;
@@ -911,6 +931,28 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synth_next(
         state.finish(engine->voice.synthesisConfig, engine->inProgress);
         return PIPER_PLUS_ERR;
     }
+}
+
+// Issue #1416: a caller that stops before the last chunk frees the engine
+// here. Only an active iterator is touched: with none (never started, already
+// finished, or cancelled before) this is a no-op, and it never releases a
+// piper_plus_synthesize() that holds inProgress without an iterator.
+PIPER_PLUS_API PiperPlusStatus piper_plus_synth_cancel(PiperPlusEngine* engine) {
+    if (!engine) {
+        set_error("engine is NULL");
+        return PIPER_PLUS_ERR;
+    }
+    auto& state = engine->iterState;
+    if (!state.active) {
+        return PIPER_PLUS_OK;
+    }
+    // Drop the sentences not yet synthesized and the last chunk's samples
+    // (their lifetime ends here, as documented in piper_plus.h).
+    state.sentences.clear();
+    state.currentIndex = 0;
+    state.currentChunkSamples.clear();
+    state.finish(engine->voice.synthesisConfig, engine->inProgress);
+    return PIPER_PLUS_OK;
 }
 
 PIPER_PLUS_API PiperPlusStatus piper_plus_synthesize_streaming(

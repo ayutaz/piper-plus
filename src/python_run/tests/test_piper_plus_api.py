@@ -144,7 +144,7 @@ class TestPiperPlusInit:
         mock_session = _make_mock_session()
         mock_create.return_value = mock_session
 
-        tts = PiperPlus(str(onnx), device="cpu")
+        PiperPlus(str(onnx), device="cpu")
 
         mock_resolve.assert_called_once()
         mock_load_config.assert_called_once_with(cfg)
@@ -350,25 +350,29 @@ class TestPiperPlusSynthesize:
 
 @pytest.mark.unit
 class TestPiperPlusSynthesizeValidation:
-    """PiperPlus.synthesize raises ValueError for invalid scale parameters."""
+    """PiperPlus.synthesize raises ValueError for invalid scale parameters.
 
-    def test_raises_when_noise_scale_is_zero(self, tmp_path):
+    Ranges: docs/spec/inference-input-contract.toml [scales]; the shared
+    boundary cases are in test_scale_range.py.
+    """
+
+    def test_raises_when_noise_scale_is_negative(self, tmp_path):
         tts = _build_tts(tmp_path)
-        tts.noise_scale = 0.0
+        tts.noise_scale = -0.1
 
         with pytest.raises(ValueError, match="noise_scale"):
             tts.synthesize("hello")
 
     def test_raises_when_noise_scale_exceeds_upper_bound(self, tmp_path):
         tts = _build_tts(tmp_path)
-        tts.noise_scale = 2.1
+        tts.noise_scale = 5.1
 
         with pytest.raises(ValueError, match="noise_scale"):
             tts.synthesize("hello")
 
-    def test_raises_when_length_scale_below_lower_bound(self, tmp_path):
+    def test_raises_when_length_scale_is_zero(self, tmp_path):
         tts = _build_tts(tmp_path)
-        tts.length_scale = 0.05
+        tts.length_scale = 0.0
 
         with pytest.raises(ValueError, match="length_scale"):
             tts.synthesize("hello")
@@ -389,15 +393,15 @@ class TestPiperPlusSynthesizeValidation:
 
     def test_raises_when_noise_w_exceeds_upper_bound(self, tmp_path):
         tts = _build_tts(tmp_path)
-        tts.noise_scale_w = 2.1
+        tts.noise_scale_w = 5.1
 
         with pytest.raises(ValueError, match="noise_w"):
             tts.synthesize("hello")
 
     def test_valid_boundary_noise_scale_does_not_raise(self, tmp_path):
-        """noise_scale=2.0 (upper boundary) should not raise."""
+        """noise_scale=5.0 (upper boundary) should not raise."""
         tts = _build_tts(tmp_path)
-        tts.noise_scale = 2.0
+        tts.noise_scale = 5.0
         tts._phonemize = MagicMock(return_value=([1, 2], [None, None], None))
 
         # Should not raise
@@ -405,7 +409,7 @@ class TestPiperPlusSynthesizeValidation:
         assert isinstance(result, AudioResult)
 
     def test_valid_boundary_length_scale_lower(self, tmp_path):
-        """length_scale=0.1 (lower boundary) should not raise."""
+        """length_scale=0.1 (near the exclusive lower bound) should not raise."""
         tts = _build_tts(tmp_path)
         tts.length_scale = 0.1
         tts._phonemize = MagicMock(return_value=([1, 2], [None, None], None))
@@ -496,6 +500,44 @@ class TestPiperPlusSynthesizeStream:
         assert len(chunks) == expected, case["input"]
         if expected:
             assert runs_at_first_chunk == 1, case["input"]
+
+    def test_synthesize_stream_close_runs_no_more_inference(self, tmp_path):
+        """Closing the stream stops synthesis of the remaining sentences (#1416).
+
+        The session is the counter. A stream that ran every sentence up
+        front, or that kept running after ``close()``, would show more than
+        one run once the consumer has taken one chunk and closed.
+        """
+        session = _make_mock_session()
+        tts = _build_tts(tmp_path, session=session)
+        tts._phonemize = MagicMock(return_value=([1, 8, 2], [None, None, None], None))
+        text = "One sentence here. Two sentence here. Three sentence here."
+        assert len(split_sentences(text)) == 3
+
+        stream = tts.synthesize_stream(text)
+        first = next(stream)
+
+        assert isinstance(first, AudioResult)
+        assert session.run.call_count == 1
+        stream.close()
+        assert session.run.call_count == 1
+        with pytest.raises(StopIteration):
+            next(stream)
+        assert session.run.call_count == 1
+
+    def test_synthesize_stream_break_runs_no_more_inference(self, tmp_path):
+        """Leaving a ``for`` loop and dropping the stream also stops it (#1416)."""
+        session = _make_mock_session()
+        tts = _build_tts(tmp_path, session=session)
+        tts._phonemize = MagicMock(return_value=([1, 8, 2], [None, None, None], None))
+        text = "One sentence here. Two sentence here. Three sentence here."
+
+        stream = tts.synthesize_stream(text)
+        for _chunk in stream:
+            break
+        del stream
+
+        assert session.run.call_count == 1
 
     def test_ssml_payload_with_break_is_kept_in_one_stream_chunk(self, tmp_path):
         """Markup and its break settings are not split by sentence punctuation.

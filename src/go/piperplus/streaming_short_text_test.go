@@ -90,6 +90,9 @@ func streamChunks(t *testing.T, text string) ([]int, []SynthesisRequest) {
 			NumLanguages:  2,
 			LanguageIDMap: map[string]int64{"ja": 0, "en": 1},
 			PhonemeIDMap:  map[string][]int64{"_": {0}, "^": {1}, "$": {2}, "a": {7}},
+			// The scales a loaded config gets by default; SynthesizeStream
+			// rejects a zero length_scale like Synthesize does.
+			Inference: InferenceConfig{NoiseScale: 0.4, LengthScale: 1.0, NoiseW: 0.5},
 		},
 		phonemizer: lengthStubPhonemizer{},
 	}
