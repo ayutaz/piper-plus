@@ -1,20 +1,22 @@
-#include <chrono>
-#include <iomanip>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <iomanip>
 #include <iostream>
+#include <limits>
+#include <locale>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
-#include <cstdlib>
-#include <locale>
 
 #ifdef _MSC_VER
 #define WIN32_LEAN_AND_MEAN
@@ -183,24 +185,19 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
                  piper::Voice &voice, piper::SynthesisResult &result,
                  bool jsonInput, std::unique_ptr<piper::CustomDictionary> &customDict);
 
-// The CLI rule for a speaker embedding given by --speaker-embedding or by a
-// JSONL line's "speaker_embedding" (docs/spec/onnx-io-signature.toml
-// [runtime_feed]): a model with speaker_embedding_mask needs exactly the width
-// its graph declares, a zero-shot model (no mask) gets the values padded or
-// truncated to its declared width, as the Rust and C# CLIs do. A wrong width
-// for a mask model throws std::invalid_argument with the core's
-// "piper-plus: speaker_embedding: dimension-mismatch" message; it used to be
-// fitted to 192 and then dropped for the zero fallback (mask 0) without an
-// error. Returns false when the model has no speaker_embedding input.
+// The CLI rule for a speaker embedding given by --speaker-embedding
+// (docs/spec/onnx-io-signature.toml [runtime_feed]): a model with
+// speaker_embedding_mask needs exactly the width its graph declares, a
+// zero-shot model (no mask) gets the values padded or truncated to its
+// declared width (192 when symbolic), as the Rust and C# CLIs do. A wrong
+// width for a mask model throws std::invalid_argument
+// "piper-plus: speaker_embedding: wrong-dim (...)"
+// (piper::checkSpeakerEmbeddingWidth). Returns false when the model has no
+// speaker_embedding input.
 static bool fitSpeakerEmbeddingForModel(std::vector<float>& emb, const piper::ModelSession& session,
                                         const char* source) {
     if (session.hasSpeakerEmbeddingInput) {
-        if (static_cast<std::int64_t>(emb.size()) != session.speakerEmbeddingDim) {
-            throw std::invalid_argument("piper-plus: speaker_embedding: dimension-mismatch (" +
-                                        std::string(source) + " has " + std::to_string(emb.size()) +
-                                        " values, model expects " +
-                                        std::to_string(session.speakerEmbeddingDim) + ")");
-        }
+        piper::checkSpeakerEmbeddingWidth(emb, session);
         return true;
     }
     if (session.hasSpeakerEmbedding) {
@@ -214,6 +211,105 @@ static bool fitSpeakerEmbeddingForModel(std::vector<float>& emb, const piper::Mo
         return true;
     }
     return false;
+}
+
+// A JSONL line's "speaker_id" / "language_id"
+// (docs/spec/onnx-io-signature.toml [runtime_feed.jsonl_ids]): a JSON integer
+// >= 0. null or a missing key is "not given" (std::nullopt). A string ("1"),
+// a float, a boolean or another type throws "piper-plus: <key>: wrong-dtype";
+// a negative integer throws "piper-plus: <key>: out-of-range".
+static std::optional<std::int64_t> jsonlNonNegativeId(const json& lineRoot, const char* key) {
+    if (!lineRoot.contains(key) || lineRoot[key].is_null()) {
+        return std::nullopt;
+    }
+    const json& value = lineRoot[key];
+    if (value.is_number_unsigned()) {
+        const auto id = value.get<std::uint64_t>();
+        if (id > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+            throw std::invalid_argument(std::string("piper-plus: ") + key + ": out-of-range (" +
+                                        value.dump() + ")");
+        }
+        return static_cast<std::int64_t>(id);
+    }
+    if (value.is_number_integer()) {
+        const auto id = value.get<std::int64_t>();
+        if (id < 0) {
+            throw std::invalid_argument(std::string("piper-plus: ") + key + ": out-of-range (" +
+                                        value.dump() + " is negative)");
+        }
+        return id;
+    }
+    throw std::invalid_argument(std::string("piper-plus: ") + key + ": wrong-dtype (" +
+                                value.dump() + " is " + value.type_name() +
+                                ", expected an integer >= 0)");
+}
+
+// A JSONL line's "speaker_embedding": an array of numbers whose length is the
+// width the graph declares (192 when symbolic), not fitted to the model
+// ([runtime_feed].speaker_embedding_width_error); null is "not given".
+static std::optional<std::vector<float>> jsonlSpeakerEmbedding(const json& lineRoot,
+                                                               const piper::ModelSession& session) {
+    if (!lineRoot.contains("speaker_embedding") || lineRoot["speaker_embedding"].is_null()) {
+        return std::nullopt;
+    }
+    const json& value = lineRoot["speaker_embedding"];
+    if (!value.is_array()) {
+        throw std::invalid_argument("piper-plus: speaker_embedding: wrong-rank (" +
+                                    std::string(value.type_name()) +
+                                    ", expected an array of numbers)");
+    }
+    std::vector<float> emb;
+    emb.reserve(value.size());
+    for (const auto& element : value) {
+        if (!element.is_number()) {
+            throw std::invalid_argument("piper-plus: speaker_embedding: wrong-dtype (" +
+                                        std::string(element.type_name()) +
+                                        " element, expected numbers)");
+        }
+        emb.push_back(element.get<float>());
+    }
+    if (session.hasSpeakerEmbeddingInput || session.hasSpeakerEmbedding) {
+        piper::checkSpeakerEmbeddingWidth(emb, session);
+    }
+    return emb;
+}
+
+// The durations warning of the line being synthesized
+// ([runtime_feed].durations_dtype_warning), handed over by the core through
+// piper::setDurationsWarningHandler. It is printed once per input line, as one
+// plain stderr line that starts with "piper-plus: durations: ", joined with
+// the --output-timing outcome so the timing does not get a second warning.
+static std::optional<std::string> g_lineDurationsWarning;
+
+// One warning line on stderr, unless --quiet turned logging off.
+static void printWarningLine(const std::string& line) {
+    if (spdlog::should_log(spdlog::level::warn)) {
+        cerr << line << endl;
+    }
+}
+
+// Reads a --speaker-embedding file. A file that cannot be used throws one
+// "piper-plus: speaker_embedding: <code> (...)" message ([runtime_feed.cli],
+// one line, exit 1): file-not-found when the path does not exist, unreadable
+// when it is not a regular file or cannot be read as an embedding (cannot be
+// opened, a raw size that is not a multiple of 4, an .npy file of another
+// dtype, truncated, ... : the readers' messages in speaker_embedding_io.hpp).
+static std::vector<float> readSpeakerEmbeddingFileForCli(const std::filesystem::path& path) {
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec)) {
+        throw std::runtime_error("piper-plus: speaker_embedding: file-not-found (" + path.string() +
+                                 ")");
+    }
+    if (!std::filesystem::is_regular_file(path, ec)) {
+        throw std::runtime_error("piper-plus: speaker_embedding: unreadable (" + path.string() +
+                                 " is not a regular file)");
+    }
+    try {
+        return piper::readSpeakerEmbeddingFileIn(path);
+    } catch (const std::exception& e) {
+        throw std::runtime_error(std::string("piper-plus: speaker_embedding: unreadable (") +
+                                 e.what() + ")");
+    }
 }
 
 // Print the usage notice of the first candidate that names a model with one
@@ -273,6 +369,12 @@ int main(int argc, char *argv[]) {
 #endif
 
   spdlog::set_default_logger(spdlog::stderr_color_st("piper"));
+  // Keep the first durations warning of each input line (see processLine).
+  piper::setDurationsWarningHandler([](const std::string& warning) {
+      if (!g_lineDurationsWarning) {
+          g_lineDurationsWarning = warning;
+      }
+  });
 
   // Set locale for proper UTF-8 handling
   try {
@@ -410,15 +512,16 @@ int main(int argc, char *argv[]) {
 
     // Try as a numeric ID first
     try {
-      piper::LanguageId lid = std::stol(langStr);
-      if (lid < 0 || lid >= voice.modelConfig.numLanguages) {
-        spdlog::warn("Language ID {} out of range [0, {}), using default (0)",
-                     lid, voice.modelConfig.numLanguages);
-        voice.synthesisConfig.languageId = 0;
-      } else {
-        voice.synthesisConfig.languageId = lid;
-        spdlog::info("Using language ID: {}", lid);
-      }
+        // Fed as given ([runtime_feed].lid), not bounded by the config's
+        // num_languages; only a negative id falls back to 0.
+        piper::LanguageId lid = std::stol(langStr);
+        if (lid < 0) {
+            spdlog::warn("Language ID {} is negative, using default (0)", lid);
+            voice.synthesisConfig.languageId = 0;
+        } else {
+            voice.synthesisConfig.languageId = lid;
+            spdlog::info("Using language ID: {}", lid);
+        }
     } catch (const std::exception&) {
       // Try as a language code (e.g. "ja", "en")
       if (voice.modelConfig.languageIdMap &&
@@ -506,7 +609,7 @@ int main(int argc, char *argv[]) {
       // twice, the second time always as raw, so a .npy file reached the model
       // with its header bytes as values (issue #1422).
       try {
-          auto emb = piper::readSpeakerEmbeddingFileIn(*runConfig.speakerEmbeddingPath);
+          auto emb = readSpeakerEmbeddingFileForCli(*runConfig.speakerEmbeddingPath);
           // Voice cloning with a mask: the model's own dimension, exactly.
           // Zero-shot: the model's declared width, padded or truncated.
           if (!fitSpeakerEmbeddingForModel(emb, voice.session, "--speaker-embedding")) {
@@ -519,7 +622,9 @@ int main(int argc, char *argv[]) {
                        runConfig.speakerEmbeddingPath->string());
           voice.synthesisConfig.speakerEmbedding = std::move(emb);
       } catch (const std::exception& e) {
-          spdlog::error("Failed to load --speaker-embedding: {}", e.what());
+          // Every message here starts with "piper-plus: speaker_embedding: "
+          // (file-not-found / unreadable / wrong-dim).
+          cerr << e.what() << endl;
           return EXIT_FAILURE;
       }
   }
@@ -685,6 +790,7 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
   // alone: their cross-line accumulation is the existing RTF semantics.
   result.phonemeTimings.clear();
   result.hasTimingInfo = false;
+  g_lineDurationsWarning.reset();
 
   // Samples this line handed to the output sink. The timing aggregate total is
   // the emitted stream length per `[concatenation].aggregate_total_duration_ms`
@@ -733,61 +839,46 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
         maybeOutputPath = filesystem::path(lineRoot["output_file"].get<std::string>());
     }
 
-    if (lineRoot.contains("speaker_id")) {
-      // Override speaker id
-      voice.synthesisConfig.speakerId =
-          lineRoot["speaker_id"].get<piper::SpeakerId>();
+    if (auto sid = jsonlNonNegativeId(lineRoot, "speaker_id")) {
+        // Override speaker id
+        voice.synthesisConfig.speakerId = static_cast<piper::SpeakerId>(*sid);
     } else if (lineRoot.contains("speaker")) {
-      // Resolve to id using speaker id map
-      auto speakerName = lineRoot["speaker"].get<std::string>();
-      if ((voice.modelConfig.speakerIdMap) &&
-          (voice.modelConfig.speakerIdMap->count(speakerName) > 0)) {
-        voice.synthesisConfig.speakerId =
-            (*voice.modelConfig.speakerIdMap)[speakerName];
-      } else {
-        spdlog::warn("No speaker named: {}", speakerName);
-      }
-    }
-
-    if (lineRoot.contains("language_id")) {
-      auto lid = lineRoot["language_id"].get<piper::LanguageId>();
-      if (lid < 0 || lid >= voice.modelConfig.numLanguages) {
-        spdlog::warn("JSON language_id {} out of range [0, {}), using default (0)",
-                     lid, voice.modelConfig.numLanguages);
-        voice.synthesisConfig.languageId = 0;
-      } else {
-        voice.synthesisConfig.languageId = lid;
-      }
-    } else if (lineRoot.contains("language")) {
-      auto langCode = lineRoot["language"].get<std::string>();
-      if (voice.modelConfig.languageIdMap &&
-          voice.modelConfig.languageIdMap->count(langCode) > 0) {
-        voice.synthesisConfig.languageId =
-            (*voice.modelConfig.languageIdMap)[langCode];
-      } else {
-        spdlog::warn("Unknown language code in JSON: '{}', using default (0)", langCode);
-        voice.synthesisConfig.languageId = 0;
-      }
-    }
-
-    if (lineRoot.contains("speaker_embedding")) {
-        // Override speaker embedding from a JSON array of floats, fitted to the
-        // model by the same rule as --speaker-embedding.
-        std::vector<float> emb;
-        for (const auto& val : lineRoot["speaker_embedding"]) {
-            emb.push_back(val.get<float>());
+        // Resolve to id using speaker id map
+        auto speakerName = lineRoot["speaker"].get<std::string>();
+        if ((voice.modelConfig.speakerIdMap) &&
+            (voice.modelConfig.speakerIdMap->count(speakerName) > 0)) {
+            voice.synthesisConfig.speakerId = (*voice.modelConfig.speakerIdMap)[speakerName];
+        } else {
+            spdlog::warn("No speaker named: {}", speakerName);
         }
-        try {
-            if (fitSpeakerEmbeddingForModel(emb, voice.session, "JSONL speaker_embedding")) {
-                voice.synthesisConfig.speakerEmbedding = std::move(emb);
-            } else {
-                spdlog::warn(
-                    "Model has no speaker_embedding input; the JSONL "
-                    "speaker_embedding is ignored.");
-            }
-        } catch (const std::invalid_argument& e) {
-            cerr << e.what() << endl;
-            exit(EXIT_FAILURE);
+    }
+
+    if (auto jsonLid = jsonlNonNegativeId(lineRoot, "language_id")) {
+        // Fed as given ([runtime_feed].lid), not bounded by the config's
+        // num_languages (a negative one was refused above).
+        voice.synthesisConfig.languageId = static_cast<piper::LanguageId>(*jsonLid);
+    } else if (lineRoot.contains("language")) {
+        auto langCode = lineRoot["language"].get<std::string>();
+        if (voice.modelConfig.languageIdMap &&
+            voice.modelConfig.languageIdMap->count(langCode) > 0) {
+            voice.synthesisConfig.languageId = (*voice.modelConfig.languageIdMap)[langCode];
+        } else {
+            spdlog::warn("Unknown language code in JSON: '{}', using default (0)", langCode);
+            voice.synthesisConfig.languageId = 0;
+        }
+    }
+
+    // Override speaker embedding from a JSON array of floats. Unlike
+    // --speaker-embedding it is not fitted to the model: a width other than
+    // the graph's throws "piper-plus: speaker_embedding: wrong-dim", which
+    // main() prints as the line's one error line.
+    if (auto emb = jsonlSpeakerEmbedding(lineRoot, voice.session)) {
+        if (voice.session.hasSpeakerEmbeddingInput || voice.session.hasSpeakerEmbedding) {
+            voice.synthesisConfig.speakerEmbedding = std::move(*emb);
+        } else {
+            spdlog::warn(
+                "Model has no speaker_embedding input; the JSONL "
+                "speaker_embedding is ignored.");
         }
     }
 
@@ -876,8 +967,9 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
     filesystem::path outputPath = runConfig.outputPath.value();
     outputPath.append(outputName.str());
 
-    // Output audio to automatically-named WAV file in a directory
-    ofstream audioFile(outputPath.string(), ios::binary);
+    // Output audio to automatically-named WAV file in a directory. The file
+    // is opened only after the synthesis succeeded, so a failure leaves no
+    // file behind ([runtime_feed.cli].leave_output_on_failure).
     {
       vector<int16_t> audioBuffer;
       if (!externalPhonemeIds.empty()) {
@@ -899,6 +991,7 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
                            nullptr, externalProsodyPtr);
       }
       emittedSamples = audioBuffer.size();
+      ofstream audioFile(outputPath.string(), ios::binary);
       writeWavFromBuffer(audioBuffer, voice.synthesisConfig.sampleRate,
                          voice.synthesisConfig.channels, audioFile);
     }
@@ -927,8 +1020,8 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
         return;
     }
 
-    // Output audio to WAV file
-    ofstream audioFile(outputPath.string(), ios::binary);
+    // Output audio to WAV file, opened (and an existing one truncated) only
+    // after the synthesis succeeded ([runtime_feed.cli].leave_output_on_failure).
     {
       vector<int16_t> audioBuffer;
       if (!externalPhonemeIds.empty()) {
@@ -950,6 +1043,7 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
                            nullptr, externalProsodyPtr);
       }
       emittedSamples = audioBuffer.size();
+      ofstream audioFile(outputPath.string(), ios::binary);
       writeWavFromBuffer(audioBuffer, voice.synthesisConfig.sampleRate,
                          voice.synthesisConfig.channels, audioFile);
     }
@@ -1169,17 +1263,34 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
                     runConfig.outputTimingPath.value().string());
     }
   } else if (runConfig.outputTimingPath) {
-    // Say so instead of exiting 0 with nothing written. A silent skip here is
-    // byte-for-byte the observable behaviour of issue #652 (no file, no
-    // message, exit 0), so a user could not tell a broken build from a model
-    // that simply has no `durations` output. Not an error: a model without
-    // duration support is a legitimate input, and failing the run would break
-    // callers that pass --output-timing unconditionally.
-    spdlog::warn("--output-timing was requested but no phoneme timing is "
-                 "available for this input, so {} was not written (the model "
-                 "may not expose a 'durations' output, or the input produced "
-                 "no phonemes)",
-                 runConfig.outputTimingPath.value().string());
+      // Say so instead of exiting 0 with nothing written. A silent skip here is
+      // byte-for-byte the observable behaviour of issue #652 (no file, no
+      // message, exit 0), so a user could not tell a broken build from a model
+      // that simply has no `durations` output. Not an error: a model without
+      // duration support is a legitimate input, and failing the run would break
+      // callers that pass --output-timing unconditionally. When the durations
+      // are unusable (not float32) or absent from the graph, that is one
+      // "piper-plus: durations: ..." line ending with where the timing was not
+      // written ([runtime_feed].durations_dtype_warning).
+      const std::string notWritten =
+          "; no timing written to " + runConfig.outputTimingPath.value().string();
+      if (g_lineDurationsWarning) {
+          printWarningLine(*g_lineDurationsWarning + notWritten);
+          g_lineDurationsWarning.reset();
+      } else if (!voice.session.hasDurationOutput) {
+          printWarningLine("piper-plus: durations: missing (the model has no durations output)" +
+                           notWritten);
+      } else {
+          spdlog::warn(
+              "--output-timing was requested but no phoneme timing is "
+              "available for this input, so {} was not written (the "
+              "input produced no phonemes)",
+              runConfig.outputTimingPath.value().string());
+      }
+  }
+  if (g_lineDurationsWarning) {
+      printWarningLine(*g_lineDurationsWarning);
+      g_lineDurationsWarning.reset();
   }
 
   // Restore config (--json-input)

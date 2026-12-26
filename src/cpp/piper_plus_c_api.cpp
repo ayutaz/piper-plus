@@ -243,18 +243,22 @@ static PiperPlusStatus validateSynthScales(const PiperPlusEngine* engine) {
 
 // ===== Boundary validation for speaker_id / language_id =====
 
-/// Validate that the current synthesisConfig speaker_id and language_id are
-/// within the model's valid range. Returns PIPER_PLUS_OK on success, or an
-/// error status (with set_error) if out of range.
+/// Validate that the current synthesisConfig speaker_id is within the
+/// model's valid range (language_id is not bounded by the config, see
+/// below). Returns PIPER_PLUS_OK on success, or an error status (with
+/// set_error) if out of range.
 ///
-/// speaker_id is only checked when numSpeakers > 0 (multi-speaker model).
+/// speaker_id is only checked against a multi-speaker config (num_speakers >
+/// 1). With num_speakers 1 or missing, a graph that declares `sid` is still
+/// fed the caller's id (docs/spec/onnx-io-signature.toml [runtime_feed].sid,
+/// case sid-single-speaker-config).
 /// language_id == -1 means auto-detect and is always valid.
 static PiperPlusStatus validateSynthIds(const PiperPlusEngine *engine) {
     const auto &synthConfig = engine->voice.synthesisConfig;
     const auto &modelConfig = engine->voice.modelConfig;
 
-    // speaker_id check: only for multi-speaker models (numSpeakers > 0)
-    if (synthConfig.speakerId.has_value() && modelConfig.numSpeakers > 0) {
+    // speaker_id check: only for multi-speaker configs (numSpeakers > 1)
+    if (synthConfig.speakerId.has_value() && modelConfig.numSpeakers > 1) {
         int64_t sid = static_cast<int64_t>(synthConfig.speakerId.value());
         if (sid < 0 || sid >= static_cast<int64_t>(modelConfig.numSpeakers)) {
             set_error("speaker_id " + std::to_string(sid) +
@@ -264,18 +268,34 @@ static PiperPlusStatus validateSynthIds(const PiperPlusEngine *engine) {
         }
     }
 
-    // language_id check: only for multi-language models (numLanguages > 1)
-    if (synthConfig.languageId.has_value() && modelConfig.numLanguages > 1) {
-        int64_t lid = static_cast<int64_t>(synthConfig.languageId.value());
-        // lid == -1 means auto-detect → always valid (already handled by applySynthOptions)
-        if (lid >= 0 && lid >= static_cast<int64_t>(modelConfig.numLanguages)) {
-            set_error("language_id " + std::to_string(lid) +
-                      " out of range [0, " +
-                      std::to_string(modelConfig.numLanguages) + ")");
-            return PIPER_PLUS_ERR_TEXT;
-        }
-    }
+    // language_id is not checked against the config's num_languages: a graph
+    // that declares `lid` is fed the caller's id as given
+    // (docs/spec/onnx-io-signature.toml [runtime_feed].lid), the config's count
+    // may be missing or smaller than the graph's language table. -1 (auto) is
+    // dropped by applySynthOptions before this.
 
+    return PIPER_PLUS_OK;
+}
+
+// ===== Width of opts.speaker_embedding =====
+
+/// opts.speaker_embedding must have the width the graph declares (192 when
+/// symbolic); another width is refused before any phonemization or ORT run
+/// with PIPER_PLUS_ERR and "piper-plus: speaker_embedding: wrong-dim (...)"
+/// (docs/spec/onnx-io-signature.toml [runtime_feed]). A model without a
+/// speaker_embedding input ignores the embedding, as before.
+static PiperPlusStatus validateSynthEmbedding(const PiperPlusEngine* engine) {
+    const auto& session = engine->voice.session;
+    const auto& embedding = engine->voice.synthesisConfig.speakerEmbedding;
+    if (!embedding || !(session.hasSpeakerEmbeddingInput || session.hasSpeakerEmbedding)) {
+        return PIPER_PLUS_OK;
+    }
+    try {
+        piper::checkSpeakerEmbeddingWidth(*embedding, session);
+    } catch (const std::exception& e) {
+        set_error(e.what());
+        return PIPER_PLUS_ERR;
+    }
     return PIPER_PLUS_OK;
 }
 
@@ -483,6 +503,7 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synthesize(
         // Validate the scale ranges and the speaker_id / language_id bounds
         PiperPlusStatus idCheck = validateSynthScales(engine);
         if (idCheck == PIPER_PLUS_OK) idCheck = validateSynthIds(engine);
+        if (idCheck == PIPER_PLUS_OK) idCheck = validateSynthEmbedding(engine);
         if (idCheck != PIPER_PLUS_OK) return idCheck;
 
         // Before the custom dictionary (docs/spec/input-sanitize-contract.toml).
@@ -631,6 +652,7 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synth_start(
         // Validate the scale ranges and the speaker_id / language_id bounds
         PiperPlusStatus idCheck = validateSynthScales(engine);
         if (idCheck == PIPER_PLUS_OK) idCheck = validateSynthIds(engine);
+        if (idCheck == PIPER_PLUS_OK) idCheck = validateSynthEmbedding(engine);
         if (idCheck != PIPER_PLUS_OK) {
             // Restore config before returning (ConfigGuard not used here)
             engine->voice.synthesisConfig = engine->iterState.configSnapshot_;

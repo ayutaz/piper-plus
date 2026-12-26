@@ -499,12 +499,21 @@ void loadModel(std::string modelPath, ModelSession &session,
   spdlog::debug("Loaded onnx model in {} second(s)",
                 std::chrono::duration<double>(endTime - startTime).count());
 
-  // Check if model has duration output. Outputs are found by name, not by
-  // position (docs/spec/onnx-io-signature.toml [runtime_feed]).
+  // Audio and duration outputs are found by name, not by position
+  // (docs/spec/onnx-io-signature.toml [runtime_feed]). A graph without an
+  // output named "output" loads; synthesis throws "piper-plus: output:
+  // missing" rather than read another output as the audio.
   size_t numOutputNodes = session.onnx.GetOutputCount();
+  session.outputNames.clear();
+  session.hasAudioOutput = false;
+  session.hasDurationOutput = false;
   for (size_t i = 0; i < numOutputNodes; i++) {
       auto outputName = session.onnx.GetOutputNameAllocated(i, session.allocator);
-      if (std::string(outputName.get()) == "durations") {
+      const std::string name(outputName.get());
+      session.outputNames.push_back(name);
+      if (name == "output") {
+          session.hasAudioOutput = true;
+      } else if (name == "durations") {
           session.hasDurationOutput = true;
           spdlog::debug("Model supports duration output for phoneme timing");
       }
@@ -639,14 +648,15 @@ void loadVoice(PiperConfig &config, std::string modelPath,
   parseSynthesisConfig(voice.configRoot, voice.synthesisConfig);
   parseModelConfig(voice.configRoot, voice.modelConfig);
 
-  if (voice.modelConfig.numSpeakers > 1) {
-    // Multi-speaker model
-    if (speakerId) {
+  // A speaker id given by the caller is kept whatever the config's
+  // num_speakers says: the graph decides whether `sid` is fed
+  // (docs/spec/onnx-io-signature.toml [runtime_feed].sid, case
+  // sid-single-speaker-config). Without one, a multi-speaker config defaults
+  // to speaker 0 (a graph with `sid` gets 0 either way).
+  if (speakerId) {
       voice.synthesisConfig.speakerId = speakerId;
-    } else {
-      // Default speaker
+  } else if (voice.modelConfig.numSpeakers > 1) {
       voice.synthesisConfig.speakerId = 0;
-    }
   }
 
   // Multi-language model: set default language to 0
@@ -752,27 +762,74 @@ static const char* onnxElementTypeName(ONNXTensorElementDataType type) {
     }
 }
 
-static const float* float32OutputData(const Ort::Value& tensor, const char* outputName) {
+static const float* float32AudioData(const Ort::Value& tensor) {
     const auto type = tensor.GetTensorTypeAndShapeInfo().GetElementType();
     if (type != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
-        throw std::runtime_error(std::string("piper-plus: output: wrong-dtype (") + outputName +
-                                 " is " + onnxElementTypeName(type) + ", expected float32)");
+        throw std::runtime_error(std::string("piper-plus: output: wrong-dtype (output is ") +
+                                 onnxElementTypeName(type) + ", expected float32)");
     }
     return tensor.GetTensorData<float>();
+}
+
+// A graph without an output named "output" (docs/spec/onnx-io-signature.toml
+// [runtime_feed].audio_missing_error): no other output is read as the audio.
+static void requireAudioOutput(const ModelSession& session) {
+    if (!session.hasAudioOutput) {
+        std::string declared;
+        for (const auto& name : session.outputNames) {
+            declared += (declared.empty() ? "" : ", ") + name;
+        }
+        throw std::runtime_error(
+            "piper-plus: output: missing (the model declares no output named \"output\"; "
+            "its outputs: " +
+            (declared.empty() ? std::string("none") : declared) + ")");
+    }
+}
+
+// The durations output, when it is float32, flattened; std::nullopt when it
+// is not a tensor or has another dtype. Durations are optional
+// ([runtime_feed].durations_dtype_policy = "warn-and-ignore"): a non-float32
+// durations output does not fail the synthesis, it is treated as absent (no
+// phoneme timing, no duration-based trim) with one warning per synthesis.
+static std::function<void(const std::string&)> g_durationsWarningHandler;
+
+void setDurationsWarningHandler(std::function<void(const std::string& warning)> handler) {
+    g_durationsWarningHandler = std::move(handler);
+}
+
+static std::optional<std::vector<float>> float32Durations(const Ort::Value& tensor) {
+    if (!tensor.IsTensor()) {
+        return std::nullopt;
+    }
+    const auto info = tensor.GetTensorTypeAndShapeInfo();
+    const auto type = info.GetElementType();
+    if (type != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
+        const std::string warning =
+            std::string("piper-plus: durations: wrong-dtype (durations is ") +
+            onnxElementTypeName(type) +
+            ", expected float32; treated as absent: no phoneme timing, no duration-based trim)";
+        if (g_durationsWarningHandler) {
+            g_durationsWarningHandler(warning);
+        } else {
+            spdlog::warn("{}", warning);
+        }
+        return std::nullopt;
+    }
+    const float* data = tensor.GetTensorData<float>();
+    return std::vector<float>(data, data + info.GetElementCount());
 }
 
 // An embedding given by the caller must have the width the graph declares
 // (ModelSession::speakerEmbeddingDim). A wrong length is an error rather than
 // a silent zero fallback (mask 0) or an ORT shape error; the CLI fits its
 // inputs with fitSpeakerEmbeddingForModel() (main.cpp) before they get here.
-static void checkSpeakerEmbeddingWidth(const std::vector<float>& embedding,
-                                       const ModelSession& session) {
+void checkSpeakerEmbeddingWidth(const std::vector<float>& embedding, const ModelSession& session) {
     if (embedding.empty()) {
         return;
     }
     if (static_cast<int64_t>(embedding.size()) != session.speakerEmbeddingDim) {
-        throw std::invalid_argument("piper-plus: speaker_embedding: dimension-mismatch (got " +
-                                    std::to_string(embedding.size()) + " values, model expects " +
+        throw std::invalid_argument("piper-plus: speaker_embedding: wrong-dim (got " +
+                                    std::to_string(embedding.size()) + " values, the model takes " +
                                     std::to_string(session.speakerEmbeddingDim) + ")");
     }
 }
@@ -935,6 +992,77 @@ void notifySynthesisRun(const std::vector<PhonemeId>& phonemeIds, int64_t langua
 
 std::uint64_t synthesisRunCount() { return g_synthesisRunCount.load(); }
 
+namespace {
+// Test hook and --debug log of the conditioning inputs handed to Run(), see
+// setConditioningFeedObserver.
+std::function<void(const std::string&, const ConditioningFeed&)> g_conditioningFeedObserver;
+
+ConditioningFeed readConditioningFeed(const std::vector<const char*>& names,
+                                      const std::vector<Ort::Value>& tensors) {
+    ConditioningFeed feed;
+    for (std::size_t i = 0; i < names.size() && i < tensors.size(); ++i) {
+        const std::string name(names[i]);
+        if (name != "sid" && name != "lid" && name != "speaker_embedding" &&
+            name != "speaker_embedding_mask") {
+            continue;
+        }
+        const auto info = tensors[i].GetTensorTypeAndShapeInfo();
+        FedTensor fed;
+        fed.shape = info.GetShape();
+        const std::size_t count = info.GetElementCount();
+        if (info.GetElementType() == ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64) {
+            fed.dtype = "int64";
+            const auto* data = tensors[i].GetTensorData<int64_t>();
+            fed.ints.assign(data, data + count);
+        } else if (info.GetElementType() == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
+            fed.dtype = "float32";
+            const auto* data = tensors[i].GetTensorData<float>();
+            fed.floats.assign(data, data + count);
+        } else {
+            fed.dtype = onnxElementTypeName(info.GetElementType());
+        }
+        feed.emplace(name, std::move(fed));
+    }
+    return feed;
+}
+
+void notifyConditioningFeed(const char* stage, const std::vector<const char*>& names,
+                            const std::vector<Ort::Value>& tensors) {
+    const bool logIt = spdlog::should_log(spdlog::level::debug);
+    if (!g_conditioningFeedObserver && !logIt) {
+        return;
+    }
+    const auto feed = readConditioningFeed(names, tensors);
+    if (logIt) {
+        spdlog::debug("ORT feed ({}): {}", stage, conditioningFeedJson(feed));
+    }
+    if (g_conditioningFeedObserver) {
+        g_conditioningFeedObserver(stage, feed);
+    }
+}
+}  // namespace
+
+void setConditioningFeedObserver(
+    std::function<void(const std::string& stage, const ConditioningFeed& feed)> observer) {
+    g_conditioningFeedObserver = std::move(observer);
+}
+
+std::string conditioningFeedJson(const ConditioningFeed& feed) {
+    json out = json::object();
+    for (const auto& [name, fed] : feed) {
+        json t;
+        t["dtype"] = fed.dtype;
+        t["shape"] = fed.shape;
+        if (fed.dtype == "int64") {
+            t["values"] = fed.ints;
+        } else {
+            t["values"] = fed.floats;
+        }
+        out[name] = std::move(t);
+    }
+    return out.dump();
+}
+
 void setSynthesisRunObserver(std::function<void(const SynthesisRunInputs&)> observer) {
     g_synthesisRunObserver = std::move(observer);
 }
@@ -950,12 +1078,14 @@ void synthesize(std::vector<PhonemeId> &phonemeIds,
   auto memoryInfo = Ort::MemoryInfo::CreateCpu(
       OrtAllocatorType::OrtArenaAllocator, OrtMemType::OrtMemTypeDefault);
 
-  // Validate & clamp language ID before building tensors
+  // lid: the caller's language id, else 0 (docs/spec/onnx-io-signature.toml
+  // [runtime_feed].lid). Not bounded by the config's num_languages, which may
+  // be missing or smaller than the graph's language table: the graph decides.
+  // Only a negative id, which no graph has, is replaced by 0.
   auto lid = synthesisConfig.languageId.value_or(0);
-  if (voice && (lid < 0 || lid >= voice->modelConfig.numLanguages)) {
-    spdlog::warn("Language ID {} out of range [0, {}), using 0",
-                 lid, voice->modelConfig.numLanguages);
-    lid = 0;
+  if (lid < 0) {
+      spdlog::warn("Language ID {} is negative, using 0", lid);
+      lid = 0;
   }
 
   // --- Strategy A+B: Short-text mitigation ---
@@ -1022,6 +1152,9 @@ void synthesize(std::vector<PhonemeId> &phonemeIds,
   // hop_size for the durations-based Strategy A trim.
   const int hopSize = resolveHopSize(voice);
 
+  notifyConditioningFeed("synthesis", inputNamesVec, inputTensors);
+  requireAudioOutput(session);
+
   // Infer
   auto startTime = std::chrono::steady_clock::now();
   auto outputTensors = session.onnx.Run(
@@ -1037,7 +1170,7 @@ void synthesize(std::vector<PhonemeId> &phonemeIds,
   auto inferDuration = std::chrono::duration<double>(endTime - startTime);
   result.inferSeconds = inferDuration.count();
 
-  const float* audio = float32OutputData(outputTensors.front(), "output");
+  const float* audio = float32AudioData(outputTensors.front());
   auto audioShape =
       outputTensors.front().GetTensorTypeAndShapeInfo().GetShape();
   int64_t audioCount = audioShape[audioShape.size() - 1];
@@ -1094,20 +1227,14 @@ void synthesize(std::vector<PhonemeId> &phonemeIds,
 #endif
 
   // Extract durations BEFORE post-trim so the precise trimmer can use them.
+  // outputTensors[1] is "durations": the outputs are requested by name.
   std::vector<float> paddedDurations;
   bool haveDurations = false;
   if (session.hasDurationOutput && outputTensors.size() >= 2) {
-    auto& durationTensor = outputTensors[1];
-    if (durationTensor.IsTensor()) {
-        const float* dPtr = float32OutputData(durationTensor, "durations");
-        auto durationShape = durationTensor.GetTensorTypeAndShapeInfo().GetShape();
-        size_t durationCount = 1;
-        for (auto dim : durationShape) {
-            durationCount *= dim;
-        }
-      paddedDurations.assign(dPtr, dPtr + durationCount);
-      haveDurations = true;
-    }
+      if (auto durations = float32Durations(outputTensors[1])) {
+          paddedDurations = std::move(*durations);
+          haveDurations = true;
+      }
   }
 
   // --- Strategy A post-trim: remove padding-induced audio ---
@@ -1189,12 +1316,14 @@ void synthesizeFloat(std::vector<PhonemeId> &phonemeIds,
   auto memoryInfo = Ort::MemoryInfo::CreateCpu(
       OrtAllocatorType::OrtArenaAllocator, OrtMemType::OrtMemTypeDefault);
 
-  // Validate & clamp language ID before building tensors
+  // lid: the caller's language id, else 0 (docs/spec/onnx-io-signature.toml
+  // [runtime_feed].lid). Not bounded by the config's num_languages, which may
+  // be missing or smaller than the graph's language table: the graph decides.
+  // Only a negative id, which no graph has, is replaced by 0.
   auto lid = synthesisConfig.languageId.value_or(0);
-  if (voice && (lid < 0 || lid >= voice->modelConfig.numLanguages)) {
-    spdlog::warn("Language ID {} out of range [0, {}), using 0",
-                 lid, voice->modelConfig.numLanguages);
-    lid = 0;
+  if (lid < 0) {
+      spdlog::warn("Language ID {} is negative, using 0", lid);
+      lid = 0;
   }
 
   // --- Strategy A+B: Short-text mitigation ---
@@ -1261,6 +1390,9 @@ void synthesizeFloat(std::vector<PhonemeId> &phonemeIds,
     outputNamesVec.push_back("durations");
   }
 
+  notifyConditioningFeed("synthesis", inputNamesVec, inputTensors);
+  requireAudioOutput(session);
+
   // Infer
   auto startTime = std::chrono::steady_clock::now();
   auto outputTensors = session.onnx.Run(
@@ -1276,7 +1408,7 @@ void synthesizeFloat(std::vector<PhonemeId> &phonemeIds,
   auto inferDuration = std::chrono::duration<double>(endTime - startTime);
   result.inferSeconds = inferDuration.count();
 
-  const float* audio = float32OutputData(outputTensors.front(), "output");
+  const float* audio = float32AudioData(outputTensors.front());
   auto audioShape =
       outputTensors.front().GetTensorTypeAndShapeInfo().GetShape();
   int64_t audioCount = audioShape[audioShape.size() - 1];
@@ -1317,20 +1449,14 @@ void synthesizeFloat(std::vector<PhonemeId> &phonemeIds,
   }
 
   // Extract durations BEFORE post-trim so the precise trimmer can use them.
+  // outputTensors[1] is "durations": the outputs are requested by name.
   std::vector<float> paddedDurations;
   bool haveDurations = false;
   if (session.hasDurationOutput && outputTensors.size() >= 2) {
-    auto& durationTensor = outputTensors[1];
-    if (durationTensor.IsTensor()) {
-        const float* dPtr = float32OutputData(durationTensor, "durations");
-        auto durationShape = durationTensor.GetTensorTypeAndShapeInfo().GetShape();
-        size_t durationCount = 1;
-        for (auto dim : durationShape) {
-            durationCount *= dim;
-        }
-      paddedDurations.assign(dPtr, dPtr + durationCount);
-      haveDurations = true;
-    }
+      if (auto durations = float32Durations(outputTensors[1])) {
+          paddedDurations = std::move(*durations);
+          haveDurations = true;
+      }
   }
 
   // --- Strategy A post-trim: remove padding-induced audio ---
@@ -1360,36 +1486,19 @@ void synthesizeFloat(std::vector<PhonemeId> &phonemeIds,
     }
   }
 
-  // Extract phoneme timing information if available (legacy block kept
-  // intact below — it consumes the durationTensor a second time only when
-  // we entered this branch).
-  if (session.hasDurationOutput && outputTensors.size() >= 2 && voice != nullptr) {
-    auto& durationTensor = outputTensors[1];
-    if (durationTensor.IsTensor()) {
-        const float* durations = float32OutputData(durationTensor, "durations");
-        auto durationShape = durationTensor.GetTensorTypeAndShapeInfo().GetShape();
-        size_t durationCount = 1;
-        for (auto dim : durationShape) {
-            durationCount *= dim;
-        }
-
-      std::vector<float> durationVec(durations, durations + durationCount);
-
+  // Extract phoneme timing information from the durations read above
+  // (absent when the durations output is not float32).
+  if (haveDurations && voice != nullptr) {
       // Reuses the function-scope hopSize resolved above; re-declaring it
       // here would shadow it (CodeQL cpp/declaration-hides-variable) and
       // recompute the identical value.
       // Padded ids, for the same reason as the int16 path above (#689).
       result.phonemeTimings = extractTimingsFromDurations(
-          durationVec, phonemeIds,
-          voice->phonemizeConfig.phonemeIdMap,
-          hopSize,
-          voice->synthesisConfig.sampleRate,
-          voice->phonemizeConfig.phonemeType
-      );
+          paddedDurations, phonemeIds, voice->phonemizeConfig.phonemeIdMap, hopSize,
+          voice->synthesisConfig.sampleRate, voice->phonemizeConfig.phonemeType);
       result.hasTimingInfo = true;
 
       spdlog::debug("Extracted timing for {} phonemes", result.phonemeTimings.size());
-    }
   }
 
   // Clean up
@@ -3100,15 +3209,25 @@ int warmupModel(ModelSession& session, int runs) {
             sidBuf, lidBuf, prosodyBuf,
             speakerEmbeddingBuf, speakerEmbeddingMaskBuf, speakerEmbBuf);
 
-        // Output names
+        // Every output the graph declares, by name. The warmup does not read
+        // them, so a graph without "output" (or with a non-float32 one) still
+        // warms up; that error is logged here and raised by the first
+        // synthesis (docs/spec/onnx-io-signature.toml [runtime_feed]).
+        if (!session.hasAudioOutput) {
+            try {
+                requireAudioOutput(session);
+            } catch (const std::exception& e) {
+                spdlog::warn("{}", e.what());
+            }
+        }
         std::vector<const char*> outputNames;
-        outputNames.push_back("output");
-        if (session.hasDurationOutput) {
-            outputNames.push_back("durations");
+        for (const auto& name : session.outputNames) {
+            outputNames.push_back(name.c_str());
         }
 
         // Run warmup
         for (int i = 0; i < runs; i++) {
+            notifyConditioningFeed("warmup", inputNames, inputTensors);
             auto runStart = std::chrono::steady_clock::now();
             session.onnx.Run(Ort::RunOptions{nullptr},
                              inputNames.data(), inputTensors.data(), inputTensors.size(),
