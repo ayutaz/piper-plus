@@ -786,8 +786,19 @@ func TestDictionaryLanguages(t *testing.T) {
 		want   map[string]int64
 	}{
 		{"openjtalk", &VoiceConfig{PhonemeType: PhonemeTypeOpenJTalk}, map[string]int64{"ja": 0}},
-		{"single_language_code", &VoiceConfig{PhonemeType: PhonemeTypeText, Language: &LanguageConfig{Code: "zh"}}, map[string]int64{"zh": 0}},
-		{"espeak_defaults_to_en", &VoiceConfig{PhonemeType: PhonemeTypeEspeak}, map[string]int64{"en": 0}},
+		{"single_language_code", &VoiceConfig{PhonemeType: PhonemeTypeMultilingual, NumLanguages: 1, Language: &LanguageConfig{Code: "zh"}}, map[string]int64{"zh": 0}},
+		// A single-language multilingual config that names no language reads
+		// the six trained languages (Python _multilingual_languages; #1082).
+		{
+			"multilingual_without_language_uses_defaults",
+			&VoiceConfig{PhonemeType: PhonemeTypeMultilingual, NumLanguages: 1},
+			map[string]int64{"ja": 0, "en": 0, "zh": 0, "es": 0, "fr": 0, "pt": 0},
+		},
+		{
+			"bilingual_without_language_uses_ja_en",
+			&VoiceConfig{PhonemeType: PhonemeTypeBilingual, NumLanguages: 1},
+			map[string]int64{"ja": 0, "en": 0},
+		},
 		{"multilingual_uses_the_map", &VoiceConfig{
 			PhonemeType:   PhonemeTypeMultilingual,
 			NumLanguages:  2,

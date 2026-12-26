@@ -51,6 +51,7 @@ set(TEST_SOURCES
     test_streaming.cpp
     test_phoneme_timing_text_path.cpp
     test_synthesize_append_scope.cpp
+    test_rms_trim_entry.cpp
     test_ssml_synth.cpp
     test_streaming_simple.cpp
     test_streaming_raw_phonemes.cpp
@@ -128,6 +129,11 @@ if(TARGET piper_common)
     # Issue #1073: warmupModel() against the in-tree model -- counts the ORT
     # Run() calls it completes and checks PIPER_PLUS_DISABLE_WARMUP.
     list(APPEND TEST_SOURCES test_warmup.cpp)
+    # Issues #1071 / #1082: how config.json is read (scales precedence,
+    # phoneme_type, speaker_embedding width) against
+    # tests/fixtures/config/config_interpretation_cases.json, through the
+    # resolvers and loadVoice. Links the full library like test_warmup.
+    list(APPEND TEST_SOURCES test_config_interpretation.cpp)
 endif()
 
 # Create test executables
@@ -459,8 +465,10 @@ foreach(test_source ${TEST_SOURCES})
         ${test_name} STREQUAL "test_openjtalk_runtime_ids" OR
         ${test_name} STREQUAL "test_text_prosody_parity" OR
         ${test_name} STREQUAL "test_warmup" OR
+        ${test_name} STREQUAL "test_config_interpretation" OR
         ${test_name} STREQUAL "test_phoneme_timing_text_path" OR
         ${test_name} STREQUAL "test_synthesize_append_scope" OR
+        ${test_name} STREQUAL "test_rms_trim_entry" OR
         ${test_name} STREQUAL "test_ssml_synth" OR
         ${test_name} STREQUAL "test_streaming")
         target_sources(${test_name} PRIVATE
@@ -557,9 +565,11 @@ foreach(test_source ${TEST_SOURCES})
             add_dependencies(${test_name} onnxruntime_external)
         endif()
 
-        # Reads tests/fixtures/g2p/encode_training_layout.json and the config
-        # it names from the repository root (Issue #1066).
-        if(${test_name} STREQUAL "test_encode_training_layout")
+        # test_encode_training_layout reads tests/fixtures/g2p/encode_training_layout.json
+        # and the config it names from the repository root (Issue #1066);
+        # test_config_interpretation reads tests/fixtures/config/ (#1071 / #1082).
+        if(${test_name} STREQUAL "test_config_interpretation" OR
+            ${test_name} STREQUAL "test_encode_training_layout")
             target_compile_definitions(${test_name} PRIVATE
                 PIPER_PLUS_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
             )
@@ -954,6 +964,7 @@ endforeach()
 # same explicit 300 s budget as the other model-backed tests below.
 set_tests_properties(test_phoneme_timing_text_path PROPERTIES TIMEOUT 300)
 set_tests_properties(test_synthesize_append_scope PROPERTIES TIMEOUT 300)
+set_tests_properties(test_rms_trim_entry PROPERTIES TIMEOUT 300)
 set_tests_properties(test_ssml_synth PROPERTIES TIMEOUT 300)
 
 # Direct unit tests for piper_proc_exec.c (argv-based process spawn helpers).
@@ -1253,6 +1264,26 @@ set_tests_properties(test_jsonl_prosody_contract PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 
+# float32 -> int16 conversion contract test (Issue #1084).
+# Reads tests/fixtures/int16_conversion/cases.json (generated from the
+# training-side audio_float_to_int16) and runs every case through
+# ../audio_int16.hpp, the conversion piper::synthesize() uses.
+# Header-only (json.hpp), so only gtest is linked.
+add_executable(test_int16_conversion_contract test_int16_conversion_contract.cpp)
+target_include_directories(test_int16_conversion_contract PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../
+)
+target_compile_definitions(test_int16_conversion_contract PRIVATE
+    PIPER_PLUS_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+)
+target_link_libraries(test_int16_conversion_contract
+    gtest_main
+)
+add_test(NAME test_int16_conversion_contract COMMAND test_int16_conversion_contract)
+set_tests_properties(test_int16_conversion_contract PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+
 # Cross-runtime text-splitter contract test.
 # Reads tests/fixtures/text_splitter/contract.json (generated from
 # docs/spec/text-splitter-contract.toml) and asserts the production splitter
@@ -1354,6 +1385,7 @@ add_executable(test_c_api
     # tests/fixtures/onnx_io_kinds/cases.json through warmup, the int16 /
     # float synthesis paths and piper_plus_create.
     test_onnx_io_kinds.cpp
+    test_language_code.cpp
     ../piper_plus_c_api.cpp
 )
 
@@ -1369,8 +1401,9 @@ target_compile_definitions(test_c_api PRIVATE
     # test_c_api_g2p_golden.cpp reads the shared golden fixture, the PUA
     # table and the CMU / pinyin dictionaries from the source tree;
     # test_cjk_punctuation_contract.cpp reads the CJK punctuation fixture
-    # (Issue #823); test_pt_dialect_parity.cpp the Portuguese BR / EU fixture;
-    # test_c_api_ssml_envelope.cpp the SSML contract fixture (Issue #1080).
+    # (Issue #823); test_pt_dialect_parity.cpp and test_language_code.cpp the
+    # Portuguese BR / EU fixture; test_c_api_ssml_envelope.cpp the SSML
+    # contract fixture (Issue #1080).
     PIPER_PLUS_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
 )
 
@@ -1567,6 +1600,24 @@ foreach(_shard RANGE 0 ${_c_api_integration_last_shard})
         TIMEOUT 300
     )
 endforeach()
+
+# ---- cli_language_code: piper-plus --language / --json-input language ----
+# Issue #1019 / #1399: runs the CLI binary on the multilingual test model and
+# checks the exit status and message of each case (cli_language_code_test.cmake).
+# Skipped (not registered) when the CLI is not built or the model is absent.
+if(TARGET piper AND EXISTS "${CMAKE_SOURCE_DIR}/test/models/multilingual-test-medium.onnx")
+    add_test(NAME cli_language_code
+        COMMAND ${CMAKE_COMMAND}
+            -DPIPER_CLI=$<TARGET_FILE:piper>
+            -DMODEL=${CMAKE_SOURCE_DIR}/test/models/multilingual-test-medium.onnx
+            -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/cli_language_code
+            -DSOURCE_DIR=${CMAKE_SOURCE_DIR}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cli_language_code_test.cmake)
+    set_tests_properties(cli_language_code PROPERTIES
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        TIMEOUT 600
+    )
+endif()
 
 # ---- test_streaming_sentence_language (issue #1422, model required) ----
 # textToAudioStreaming (the CLI's --streaming) and the C API iterator take
@@ -1911,6 +1962,105 @@ endif()
 add_test(NAME test_zero_shot_e2e COMMAND test_zero_shot_e2e)
 
 set_tests_properties(test_zero_shot_e2e PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    TIMEOUT 300
+)
+
+# ---- test_c_api_config_interpretation: config.json rules through the C API ----
+# Issues #1071 / #1082: piper_plus_create / piper_plus_synthesize / the
+# streaming entry points against the in-tree zero-shot model, with configs
+# written per case (tests/fixtures/config/config_interpretation_cases.json).
+# Same link configuration as test_zero_shot_e2e.
+add_executable(test_c_api_config_interpretation
+    test_c_api_config_interpretation.cpp
+    ../piper_plus_c_api.cpp
+)
+target_link_libraries(test_c_api_config_interpretation PRIVATE
+    piper_common
+    gtest
+    gtest_main
+)
+target_compile_definitions(test_c_api_config_interpretation PRIVATE
+    PIPER_PLUS_BUILDING_DLL
+    _PIPER_VERSION=${piper_version}
+    PIPER_PLUS_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+)
+target_include_directories(test_c_api_config_interpretation PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/..
+    ${CMAKE_BINARY_DIR}/fi/include
+    ${CMAKE_BINARY_DIR}/si/include
+    ${ORT_INCLUDE_DIR}
+    ${CMAKE_BINARY_DIR}/oj/include
+    ${CMAKE_BINARY_DIR}/oj/include/openjtalk
+)
+target_link_directories(test_c_api_config_interpretation PRIVATE
+    ${CMAKE_BINARY_DIR}/fi/lib
+    ${CMAKE_BINARY_DIR}/si/lib
+    ${ORT_LIB_DIR}
+)
+if(WIN32)
+    target_link_libraries(test_c_api_config_interpretation PRIVATE
+        optimized ${CMAKE_BINARY_DIR}/fi/lib/fmt.lib
+        debug ${CMAKE_BINARY_DIR}/fi/lib/fmtd.lib
+        optimized ${CMAKE_BINARY_DIR}/si/lib/spdlog.lib
+        debug ${CMAKE_BINARY_DIR}/si/lib/spdlogd.lib
+        ${ORT_LIB_DIR}/onnxruntime.lib
+    )
+    target_link_libraries(test_c_api_config_interpretation PRIVATE
+        ${CMAKE_BINARY_DIR}/oj/lib/openjtalk.lib)
+else()
+    target_link_libraries(test_c_api_config_interpretation PRIVATE
+        fmt
+        spdlog
+        onnxruntime
+    )
+    target_link_libraries(test_c_api_config_interpretation PRIVATE
+        ${CMAKE_BINARY_DIR}/oj/lib/libopenjtalk.a)
+endif()
+if(TARGET hts_engine_stub)
+    target_link_libraries(test_c_api_config_interpretation PRIVATE hts_engine_stub)
+endif()
+if(UNIX)
+    find_package(Threads REQUIRED)
+    target_link_libraries(test_c_api_config_interpretation PRIVATE Threads::Threads)
+    if(NOT APPLE)
+        target_link_libraries(test_c_api_config_interpretation PRIVATE dl)
+    endif()
+endif()
+if(TARGET fmt_external)
+    add_dependencies(test_c_api_config_interpretation fmt_external)
+endif()
+if(TARGET spdlog_external)
+    add_dependencies(test_c_api_config_interpretation spdlog_external)
+endif()
+if(TARGET openjtalk_external)
+    add_dependencies(test_c_api_config_interpretation openjtalk_external)
+endif()
+add_test(NAME test_c_api_config_interpretation COMMAND test_c_api_config_interpretation)
+set_tests_properties(test_c_api_config_interpretation PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    TIMEOUT 300
+)
+
+# ---- test_cli_config_interpretation: config.json rules through the CLI ----
+# Issues #1071 / #1082: runs the built piper-plus binary (target `piper`)
+# with configs written per case. Needs only gtest and json.hpp itself.
+add_executable(test_cli_config_interpretation test_cli_config_interpretation.cpp)
+target_link_libraries(test_cli_config_interpretation PRIVATE gtest gtest_main)
+if(WIN32)
+    find_package(Threads REQUIRED)
+    target_link_libraries(test_cli_config_interpretation PRIVATE Threads::Threads)
+endif()
+target_include_directories(test_cli_config_interpretation PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/..
+)
+target_compile_definitions(test_cli_config_interpretation PRIVATE
+    PIPER_PLUS_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    PIPER_PLUS_CLI_PATH="$<TARGET_FILE:piper>"
+)
+add_dependencies(test_cli_config_interpretation piper)
+add_test(NAME test_cli_config_interpretation COMMAND test_cli_config_interpretation)
+set_tests_properties(test_cli_config_interpretation PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
     TIMEOUT 300
 )

@@ -207,6 +207,23 @@ describe("short-text contract — Strategy C (NOT implemented in WASM)", () => {
   });
 });
 
+describe("short-text contract — trim constants (#1084)", async () => {
+  const shortText = await import("../../src/short-text.js");
+  const timing = await import("../../src/timing.js");
+
+  it("TRIM_EOS_MAX_FRAMES matches contract trim.eos_max_frames", () => {
+    assert.strictEqual(shortText.TRIM_EOS_MAX_FRAMES, fixture.trim.eos_max_frames);
+  });
+
+  it("short-text.js DEFAULT_HOP_SIZE matches contract trim.default_hop_size", () => {
+    assert.strictEqual(shortText.DEFAULT_HOP_SIZE, fixture.trim.default_hop_size);
+  });
+
+  it("timing.js DEFAULT_HOP_LENGTH matches contract trim.default_hop_size", () => {
+    assert.strictEqual(timing.DEFAULT_HOP_LENGTH, fixture.trim.default_hop_size);
+  });
+});
+
 describe("short-text contract — is_short_cases, SSML half (#1092)", () => {
   // The Strategy C rule is "not SSML (^\s*<speak[\s>]) and at most
   // short_text_chars non-whitespace code points". WASM has no Strategy C,

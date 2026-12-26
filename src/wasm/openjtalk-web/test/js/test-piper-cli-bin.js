@@ -320,13 +320,16 @@ describe("piper-plus bin: bin source structural contract", () => {
   it("scales は float32 [3] tensor で feed する", () => {
     const content = readFileSync(BIN, "utf8");
     assert.match(content, /new ort\.Tensor\(\s*['"]float32['"],\s*Float32Array/);
-    // Strategy B で調整した noiseScale / noiseW を渡す
-    assert.match(content, /\[noiseScale, opts\.lengthScale, noiseW\]/);
+    // Strategy B で調整した noiseScale / noiseW と、 flag > config > 既定値で
+    // 解決した lengthScale を渡す (Issue #1071)
+    assert.match(content, /\[noiseScale, scales\.lengthScale, noiseW\]/);
+    assert.match(content, /resolveScales\(config, opts\)/);
   });
 
   it("multi-speaker / multilingual / prosody_features / speaker_embedding の optional inputs を条件付きで feed する", () => {
     const content = readFileSync(BIN, "utf8");
     // グラフの宣言 (readInputContract) で分岐し、 src/index.js と同じ関数で feed すること
+    // speaker_embedding の幅も読み込み時に graph と config から決める (Issue #1082)
     assert.match(content, /readInputContract\(session, config\)/);
     assert.match(content, /createIdFeeds\(ort, contract/);
     assert.match(content, /contract\.prosody/);
@@ -364,8 +367,14 @@ describe("piper-plus bin: bin source structural contract", () => {
     assert.match(content, /from ['"]\.\.\/src\/short-text\.js['"]/);
     assert.match(content, /adjustScalesForShortInput\(/);
     assert.match(content, /padPhonemeIds\(originalIds/);
-    assert.match(content, /trimPaddingByDurations\(/);
-    assert.match(content, /trimEosRegion\(audioFloat, durations, hopSize\)/);
+    // 後処理 (padding / EOS trim) は PiperPlus._synthesizeIds() と同じ
+    // applyPostTrim を通し、 int16 の scale は trim 前の出力全体の peak から
+    // 取る (#1084、 test-post-trim-fixture.js が値を固定する)。
+    assert.match(content, /applyPostTrim\(/);
+    assert.match(content, /resolveHopSize\(config\)/);
+    assert.match(content, /floatToPcm16\(trimmed\.audio, trimmed\.peak\)/);
+    const index = readFileSync(resolve(__dirname, "../../src/index.js"), "utf8");
+    assert.match(index, /applyPostTrim\(inferResult\.audio, durations/);
   });
 });
 

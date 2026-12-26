@@ -183,9 +183,12 @@ func TestRootCmd_FlagDefaults(t *testing.T) {
 		flag     string
 		expected string
 	}{
-		{"noise-scale", "0.4"},
-		{"length-scale", "1"},
-		{"noise-w", "0.5"},
+		// The scale flags have no default: unset falls back to config.json's
+		// "inference" section, then 0.4 / 1.0 / 0.5 (#1071,
+		// TestCLI_ScaleFlagsFollowConfig).
+		{"noise-scale", ""},
+		{"length-scale", ""},
+		{"noise-w", ""},
 		{"sentence-silence", "0.2"},
 		{"timing-format", "json"},
 		{"output-dir", "."},

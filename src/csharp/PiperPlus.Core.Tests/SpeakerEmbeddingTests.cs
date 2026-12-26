@@ -42,19 +42,21 @@ public sealed class SpeakerEmbeddingTests
     }
 
     [Fact]
-    public void SynthesisInput_NoiseScale_DefaultIs04()
+    public void SynthesisInput_NoiseScale_DefaultIsUnset()
     {
         var input = new SynthesisInput(PhonemeIds: [1, 2, 3]);
 
-        Assert.Equal(0.4f, input.NoiseScale);
+        // null = config inference.noise_scale, else 0.4 (resolved by PiperSession, #1071).
+        Assert.Null(input.NoiseScale);
     }
 
     [Fact]
-    public void SynthesisInput_NoiseW_DefaultIs05()
+    public void SynthesisInput_NoiseW_DefaultIsUnset()
     {
         var input = new SynthesisInput(PhonemeIds: [1, 2, 3]);
 
-        Assert.Equal(0.5f, input.NoiseW);
+        // null = config inference.noise_w (or noise_scale_w), else 0.5 (#1071).
+        Assert.Null(input.NoiseW);
     }
 
     [Fact]
@@ -80,9 +82,9 @@ public sealed class SpeakerEmbeddingTests
             SpeakerEmbedding: emb);
 
         Assert.Equal(0, input.SpeakerId);
-        Assert.Equal(0.4f, input.NoiseScale);
-        Assert.Equal(1.0f, input.LengthScale);
-        Assert.Equal(0.5f, input.NoiseW);
+        Assert.Null(input.NoiseScale);
+        Assert.Null(input.LengthScale);
+        Assert.Null(input.NoiseW);
         Assert.Null(input.ProsodyFeatures);
     }
 

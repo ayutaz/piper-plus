@@ -36,6 +36,15 @@ public sealed class CliCultureInvariantTests
         return result.GetValue(option);
     }
 
+    // The scale options are Option<float?> (unset = config.json's inference
+    // section, #1071); --sentence_silence is Option<float>.
+    private static float? FloatValue(ParseResult result, string name)
+    {
+        return result.RootCommandResult.Command.Options.OfType<Option<float?>>().Any(o => o.Name == name)
+            ? Value<float?>(result, name)
+            : Value<float>(result, name);
+    }
+
     private static void WithCulture(string cultureName, Action action)
     {
         CultureInfo originalCulture = CultureInfo.CurrentCulture;
@@ -63,7 +72,7 @@ public sealed class CliCultureInvariantTests
             ParseResult result = Program.BuildRootCommand().Parse([option, value]);
 
             Assert.Empty(result.Errors);
-            Assert.Equal(expected, Value<float>(result, option));
+            Assert.Equal(expected, FloatValue(result, option));
         });
     }
 
@@ -81,10 +90,10 @@ public sealed class CliCultureInvariantTests
             ]);
 
             Assert.Empty(result.Errors);
-            Assert.Equal(0.8f, Value<float>(result, "--length_scale"));
-            Assert.Equal(0.667f, Value<float>(result, "--noise_scale"));
-            Assert.Equal(0.5f, Value<float>(result, "--noise_w"));
-            Assert.Equal(0.25f, Value<float>(result, "--sentence_silence"));
+            Assert.Equal(0.8f, FloatValue(result, "--length_scale"));
+            Assert.Equal(0.667f, FloatValue(result, "--noise_scale"));
+            Assert.Equal(0.5f, FloatValue(result, "--noise_w"));
+            Assert.Equal(0.25f, FloatValue(result, "--sentence_silence"));
         });
     }
 
@@ -111,11 +120,13 @@ public sealed class CliCultureInvariantTests
         {
             ParseResult result = Program.BuildRootCommand().Parse([]);
 
+            // The scales have no option default: unset stays null, so the
+            // config.json inference section fills it (#1071).
             Assert.Empty(result.Errors);
-            Assert.Equal(1.0f, Value<float>(result, "--length_scale"));
-            Assert.Equal(0.4f, Value<float>(result, "--noise_scale"));
-            Assert.Equal(0.5f, Value<float>(result, "--noise_w"));
-            Assert.Equal(0.2f, Value<float>(result, "--sentence_silence"));
+            Assert.Null(FloatValue(result, "--length_scale"));
+            Assert.Null(FloatValue(result, "--noise_scale"));
+            Assert.Null(FloatValue(result, "--noise_w"));
+            Assert.Equal(0.2f, FloatValue(result, "--sentence_silence"));
         });
     }
 

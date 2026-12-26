@@ -151,7 +151,7 @@ CUDA_VISIBLE_DEVICES="" uv run python -m piper_train.export_onnx \
 
 ## 推論時の推奨設定
 
-WavLM で学習したモデルでは、`--noise-scale 0.4` を推奨します（デフォルト: 0.4）。`noise_scale` を下げることで発音がより安定します。
+WavLM で学習したモデルでは、`--noise-scale 0.4` を推奨します（指定しなければモデルの config の `inference` 節の値、無ければ 0.4）。`noise_scale` を下げることで発音がより安定します。
 
 ### Python 推論
 

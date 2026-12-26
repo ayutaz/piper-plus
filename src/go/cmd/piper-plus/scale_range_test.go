@@ -53,7 +53,7 @@ func runWithScaleFlags(t *testing.T, args []string) error {
 		rootCmd.SetArgs(nil)
 		rootCmd.SetOut(nil)
 		rootCmd.SetErr(nil)
-		noiseScale, lengthScale, noiseW = 0.4, 1.0, 0.5
+		noiseScale, lengthScale, noiseW = optionalFloat32{}, optionalFloat32{}, optionalFloat32{}
 		streaming = false
 		for _, name := range []string{"noise-scale", "length-scale", "noise-w", "streaming"} {
 			if f := rootCmd.Flags().Lookup(name); f != nil {

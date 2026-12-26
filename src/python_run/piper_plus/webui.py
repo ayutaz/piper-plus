@@ -26,6 +26,7 @@ except ImportError:
     # For testing UI without piper-plus installed
     PiperVoice = None
 
+from .config import resolve_scales
 from .training_manager import training_manager
 
 
@@ -190,6 +191,63 @@ def get_available_models(data_dir: Path) -> list[tuple[str, str]]:
     return models if models else [("No models found", "")]
 
 
+# Ranges of the Advanced Settings sliders, as (minimum, maximum).
+LENGTH_SCALE_RANGE = (0.5, 2.0)
+NOISE_SCALE_RANGE = (0.0, 1.0)
+NOISE_W_RANGE = (0.0, 1.0)
+
+
+def _model_config_path(model_path: str) -> Path | None:
+    """config.json of *model_path*, found as ``PiperVoice.load`` finds it:
+    ``<model>.json``, else ``config.json`` next to the model."""
+    if not model_path:
+        return None
+    candidate = Path(f"{model_path}.json")
+    if candidate.exists():
+        return candidate
+    candidate = Path(model_path).parent / "config.json"
+    return candidate if candidate.exists() else None
+
+
+def get_model_scales(model_path: str) -> tuple[float, float, float]:
+    """``(length_scale, noise_scale, noise_w)`` for the sliders of *model_path*.
+
+    The sliders always send a value, which ``PiperVoice`` treats as given by
+    the caller, so they start at the values ``PiperVoice`` would use when
+    none is given: the config's ``inference`` section, else 0.4 / 1.0 / 0.5
+    (``piper_plus.config.resolve_scales``, Issue #1071). A value outside a
+    slider's range is clamped to it; no model or an unreadable config gives
+    the fallback values.
+    """
+    inference = None
+    config_path = _model_config_path(model_path)
+    if config_path is not None:
+        try:
+            with open(config_path, encoding="utf-8") as f:
+                config = json.load(f)
+            if isinstance(config, dict):
+                inference = config.get("inference")
+        except (OSError, ValueError) as e:
+            logger.warning("Could not read %s: %s", config_path, e)
+    if not isinstance(inference, dict):
+        inference = None
+    noise_scale, length_scale, noise_w = resolve_scales(inference)
+
+    def _clamp(value: float, bounds: tuple[float, float]) -> float:
+        return min(max(value, bounds[0]), bounds[1])
+
+    return (
+        _clamp(length_scale, LENGTH_SCALE_RANGE),
+        _clamp(noise_scale, NOISE_SCALE_RANGE),
+        _clamp(noise_w, NOISE_W_RANGE),
+    )
+
+
+def update_scale_sliders(model_path: str):
+    """Set the three scale sliders to :func:`get_model_scales` of *model_path*."""
+    return tuple(gr.update(value=value) for value in get_model_scales(model_path))
+
+
 def get_language_from_model(model_path: str) -> str:
     """Extract language code from model path or config"""
     if not model_path or model_path == "":
@@ -323,17 +381,17 @@ def synthesize_speech(
 
         voice = _get_voice(model_path)
 
-        # Resolve language_code -> numeric language_id
-        language_id: int | None = None
-        if language_code and language_code != "auto":
-            if voice.config.language_id_map:
-                language_id = voice.config.language_id_map.get(language_code)
-                if language_id is None:
-                    logger.warning(
-                        "Language '%s' not found in model's language_id_map; "
-                        "falling back to model default",
-                        _sanitize_for_log(language_code),
-                    )
+        # The voice resolves the code (Issue #1019 / #1399): its id in the
+        # model's language_id_map (pt-PT etc. take pt's, with their
+        # dialect's G2P), an error for a code the map does not have, the
+        # code's G2P rules alone for a model without a map.
+        language = language_code if language_code and language_code != "auto" else None
+        if language is not None and not voice.config.language_id_map:
+            logger.warning(
+                "Language '%s': the model has no language_id_map; "
+                "the model gets no language id",
+                _sanitize_for_log(language),
+            )
 
         # Create in-memory WAV file
         wav_buffer = io.BytesIO()
@@ -351,7 +409,7 @@ def synthesize_speech(
                 length_scale=length_scale,
                 noise_scale=noise_scale,
                 noise_w=noise_w,
-                language_id=language_id,
+                language=language,
             )
 
         # Read audio data from buffer
@@ -693,6 +751,12 @@ def get_training_status() -> dict:
 def create_interface(data_dir: Path) -> gr.Blocks:
     """Create Gradio interface with tabs for inference and training"""
     available_models = get_available_models(data_dir)
+    initial_model = (
+        available_models[0][1] if available_models and available_models[0][1] else None
+    )
+    initial_length_scale, initial_noise_scale, initial_noise_w = get_model_scales(
+        initial_model or ""
+    )
 
     with gr.Blocks(title="piper-plus") as interface:
         gr.Markdown("# piper-plus")
@@ -706,9 +770,7 @@ def create_interface(data_dir: Path) -> gr.Blocks:
                         model_dropdown = gr.Dropdown(
                             choices=available_models,
                             label="Select Model",
-                            value=available_models[0][1]
-                            if available_models and available_models[0][1]
-                            else None,
+                            value=initial_model,
                         )
 
                         with gr.Row():
@@ -743,35 +805,38 @@ def create_interface(data_dir: Path) -> gr.Blocks:
                                     ("Spanish (es)", "es"),
                                     ("French (fr)", "fr"),
                                     ("Portuguese (pt)", "pt"),
+                                    ("Portuguese, European (pt-PT)", "pt-PT"),
                                 ],
                                 label="Language",
                                 value="auto",
                                 info="Select output language for multilingual models",
                             )
 
+                            # Start at the selected model's config values
+                            # (get_model_scales); a slider always sends its value.
                             length_scale = gr.Slider(
                                 label="Speed (Length Scale)",
-                                minimum=0.5,
-                                maximum=2.0,
-                                value=1.0,
+                                minimum=LENGTH_SCALE_RANGE[0],
+                                maximum=LENGTH_SCALE_RANGE[1],
+                                value=initial_length_scale,
                                 step=0.1,
                                 info="Lower = faster speech",
                             )
 
                             noise_scale = gr.Slider(
                                 label="Noise Scale",
-                                minimum=0.0,
-                                maximum=1.0,
-                                value=0.4,
+                                minimum=NOISE_SCALE_RANGE[0],
+                                maximum=NOISE_SCALE_RANGE[1],
+                                value=initial_noise_scale,
                                 step=0.01,
                                 info="Higher = more expressive",
                             )
 
                             noise_w = gr.Slider(
                                 label="Noise Width",
-                                minimum=0.0,
-                                maximum=1.0,
-                                value=0.5,
+                                minimum=NOISE_W_RANGE[0],
+                                maximum=NOISE_W_RANGE[1],
+                                value=initial_noise_w,
                                 step=0.01,
                             )
 
@@ -1059,6 +1124,14 @@ def create_interface(data_dir: Path) -> gr.Blocks:
             fn=update_templates,
             inputs=[model_dropdown],
             outputs=[template_dropdown],
+        )
+
+        # `.input` (a model picked by the user), not `.change`: an example row
+        # also sets the model, and its own slider values must stay.
+        model_dropdown.input(
+            fn=update_scale_sliders,
+            inputs=[model_dropdown],
+            outputs=[length_scale, noise_scale, noise_w],
         )
 
         template_dropdown.change(

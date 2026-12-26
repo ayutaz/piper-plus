@@ -6,13 +6,80 @@ use clap::Parser;
 
 use piper_plus::phonemize::custom_dict::CustomDictionary;
 use piper_plus::{
-    OnnxEngine, PiperVoice, SynthesisParams, SynthesisRequest, SynthesisResult, VoiceConfig, audio,
-    config,
+    ModelCapabilities, OnnxEngine, PiperVoice, SynthesisParams, SynthesisRequest, SynthesisResult,
+    VoiceConfig, audio, config,
     input::{JsonlReader, JsonlUtterance},
 };
 
 /// サポートされている言語コード
-const SUPPORTED_LANGUAGES: &[&str] = &["ja", "en", "zh", "ko", "es", "fr", "pt", "sv"];
+///
+/// ポルトガル語は `docs/spec/pt-dialect-contract.toml` `[language_codes]` の
+/// 5 つ: `pt` / `pt-BR` / `pt-br` はブラジル、`pt-PT` / `pt-pt` は欧州
+/// (Issue #1399)。
+const SUPPORTED_LANGUAGES: &[&str] = &[
+    "ja", "en", "zh", "ko", "es", "fr", "pt", "pt-BR", "pt-br", "pt-PT", "pt-pt", "sv",
+];
+
+/// `--language` をモデルに照らした結果 (Issue #1019 / #1399)。
+#[derive(Debug, PartialEq, Eq)]
+enum LanguageChoice {
+    /// `--language` なし: 自動判定。
+    Auto,
+    /// `language_id_map` にある (pt の方言コードは `"pt"` の ID)。
+    Mapped { code: String, id: i64 },
+    /// `language_id_map` の無いモデル: ID は渡さず、phonemizer にだけ効く。
+    /// 呼び出し側は [`no_language_map_warning`] を stderr に 1 回出す。
+    Unmapped { code: String },
+}
+
+/// `--language` を検証し、モデルの `language_id_map` で解決する。
+///
+/// - [`SUPPORTED_LANGUAGES`] に無いコードはエラー。
+/// - map があり、そのコード (pt の方言は `"pt"`) が map に無ければエラー。
+///   メッセージに指定されたコードと map のコード一覧を入れる。
+/// - map が無いモデルでは [`LanguageChoice::Unmapped`]。
+/// - `""` は `--language` なしと同じ (自動判定、Issue #1399)。
+fn resolve_cli_language(language: Option<&str>, config: &VoiceConfig) -> Result<LanguageChoice> {
+    let Some(code) = piper_plus::language_code::specified(language) else {
+        return Ok(LanguageChoice::Auto);
+    };
+    if !SUPPORTED_LANGUAGES.contains(&code) {
+        anyhow::bail!(
+            "Unsupported language: '{}'. Supported languages: {}",
+            code,
+            SUPPORTED_LANGUAGES.join(", "),
+        );
+    }
+    match config.resolve_language_id(code) {
+        Ok(Some(id)) => Ok(LanguageChoice::Mapped {
+            code: code.to_string(),
+            id,
+        }),
+        Ok(None) => Ok(LanguageChoice::Unmapped {
+            code: code.to_string(),
+        }),
+        Err(_) => anyhow::bail!(
+            "Language '{}' is not available in this model. Available: {}",
+            code,
+            config.available_languages().join(", "),
+        ),
+    }
+}
+
+/// `--language` の値。`--language ""` は指定なし (自動判定) として `None`
+/// (Issue #1399)。
+fn cli_language(cli: &Cli) -> Option<&str> {
+    piper_plus::language_code::specified(cli.language.as_deref())
+}
+
+/// map の無いモデルで `--language` が指定されたときの警告 (stderr に 1 回)。
+/// `--quiet` では出さない (エラーは `--quiet` でも出る)。
+fn no_language_map_warning(code: &str) -> String {
+    format!(
+        "warning: --language {code}: this model has no language_id_map, so no language ID is passed; \
+         the language only selects the phonemizer"
+    )
+}
 
 #[derive(Parser, Debug)]
 #[command(name = "piper-plus-cli", version, about = "Piper-Plus TTS inference")]
@@ -37,17 +104,17 @@ struct Cli {
     #[arg(short, long)]
     speaker: Option<i64>,
 
-    /// 生成ノイズスケール
-    #[arg(long, default_value_t = 0.4)]
-    noise_scale: f32,
+    /// 生成ノイズスケール (未指定なら config.json の inference 節、無ければ 0.4)
+    #[arg(long)]
+    noise_scale: Option<f32>,
 
-    /// 音素長さスケール
-    #[arg(long, default_value_t = 1.0)]
-    length_scale: f32,
+    /// 音素長さスケール (未指定なら config.json の inference 節、無ければ 1.0)
+    #[arg(long)]
+    length_scale: Option<f32>,
 
-    /// 音素幅ノイズ
-    #[arg(long, default_value_t = 0.5)]
-    noise_w: f32,
+    /// 音素幅ノイズ (未指定なら config.json の inference 節の noise_w / noise_scale_w、無ければ 0.5)
+    #[arg(long)]
+    noise_w: Option<f32>,
 
     /// 実行デバイス
     #[arg(long, default_value = "auto")]
@@ -61,7 +128,7 @@ struct Cli {
     #[arg(short, long)]
     text: Option<String>,
 
-    /// 音素化の言語を指定 [ja, en, zh, ko, es, fr, pt, sv] (デフォルト: 自動検出)
+    /// 音素化の言語を指定 [ja, en, zh, ko, es, fr, pt, pt-BR, pt-PT, sv] (デフォルト: 自動検出)。pt / pt-BR / pt-br はブラジル、pt-PT / pt-pt は欧州ポルトガル語 (言語 ID はどれも pt)
     #[arg(short, long)]
     language: Option<String>,
 
@@ -423,11 +490,11 @@ fn run_streaming(
     model_path: &Path,
     config_arg: Option<&Path>,
     voice_config: &VoiceConfig,
-    speaker_emb: Option<SpeakerEmbeddingInput>,
+    speaker_emb: Option<Vec<f32>>,
 ) -> Result<()> {
-    validate_language_override(cli.language.as_deref(), voice_config)?;
     let custom_dict = load_custom_dict(&cli.custom_dicts);
     let dict = custom_dict.as_ref();
+    let mut params = build_synthesis_params(cli, voice_config, speaker_emb)?;
     let mut stdout = std::io::stdout().lock();
     let silence = cli.sentence_silence;
 
@@ -443,10 +510,11 @@ fn run_streaming(
 
     let written = if let Some(inputs) = inputs {
         let mut voice = load_voice(cli, model_path, config_arg)?;
-        let params = build_synthesis_params(
+        params.speaker_embedding = cli_speaker_embedding_for_model(
             cli,
-            embedding_for_model(speaker_emb.as_ref(), voice.engine().capabilities()),
-        )?;
+            params.speaker_embedding.take(),
+            voice.engine().capabilities(),
+        );
         let mut written = 0;
         for sentences in inputs {
             let chunks = voice.synthesize_sentences(sentences, &params);
@@ -456,18 +524,19 @@ fn run_streaming(
     } else {
         let mut engine = OnnxEngine::load(model_path, voice_config, &cli.device)
             .context("Failed to load ONNX model")?;
+        // The lazily loaded `PiperVoice` for `text` lines is the same model,
+        // so the embedding fitted to this engine fits it too.
+        params.speaker_embedding = cli_speaker_embedding_for_model(
+            cli,
+            params.speaker_embedding.take(),
+            engine.capabilities(),
+        );
         if !cli.no_warmup {
             tracing::info!("Warming up ORT session...");
             if let Err(e) = engine.warmup(piper_plus::DEFAULT_WARMUP_RUNS) {
                 tracing::warn!("Warmup failed (non-fatal): {}", e);
             }
         }
-        // The lazily loaded `PiperVoice` for `text` lines is the same model,
-        // so the embedding fitted to this engine fits it too.
-        let params = build_synthesis_params(
-            cli,
-            embedding_for_model(speaker_emb.as_ref(), engine.capabilities()),
-        )?;
         let mut synth = JsonlStreamSynth {
             cli,
             model_path,
@@ -518,35 +587,6 @@ fn load_custom_dict(paths: &[PathBuf]) -> Option<CustomDictionary> {
         }
     }
     Some(dict)
-}
-
-/// `--language` を多言語モデルの `language_id_map` と照合する。
-fn validate_language_override(language: Option<&str>, voice_config: &VoiceConfig) -> Result<()> {
-    let Some(lang) = language else {
-        tracing::info!("Language: auto-detect (from phonemizer)");
-        return Ok(());
-    };
-    if !voice_config.is_multilingual() {
-        tracing::info!(
-            "Language specified: {} (model is monolingual, language detection handled by phonemizer)",
-            lang
-        );
-        return Ok(());
-    }
-    if let Some(&lid) = voice_config.language_id_map.get(lang) {
-        tracing::info!("Language override: {} (lid={})", lang, lid);
-        return Ok(());
-    }
-    let available: Vec<&str> = voice_config
-        .language_id_map
-        .keys()
-        .map(String::as_str)
-        .collect();
-    anyhow::bail!(
-        "Language '{}' is not available in this model. Available: {}",
-        lang,
-        available.join(", "),
-    );
 }
 
 /// --phoneme-silence の値をパースして HashMap に変換する。
@@ -633,18 +673,28 @@ fn f32_as_decimal_f64(value: f32) -> f64 {
     value.to_string().parse().unwrap_or(f64::from(value))
 }
 
-/// CLI引数から SynthesisParams を構築する。
-fn build_synthesis_params(cli: &Cli, speaker_emb: Option<Vec<f32>>) -> Result<SynthesisParams> {
+/// CLI の `--noise-scale` / `--length-scale` / `--noise-w` から推論に渡す
+/// scales を決める。省いたフラグは config.json の `inference` 節、無ければ
+/// 既定値 0.4 / 1.0 / 0.5 (`piper_plus::config::resolve_scales`、Issue #1071)。
+fn resolve_cli_scales(cli: &Cli, config: &VoiceConfig) -> config::Scales {
+    config.resolve_scales(cli.noise_scale, cli.length_scale, cli.noise_w)
+}
+
+/// CLI引数から SynthesisParams を構築する (scales は [`resolve_cli_scales`])。
+fn build_synthesis_params(
+    cli: &Cli,
+    config: &VoiceConfig,
+    speaker_emb: Option<Vec<f32>>,
+) -> Result<SynthesisParams> {
     Ok(SynthesisParams {
         phoneme_silence: parse_phoneme_silence(&cli.phoneme_silence)?,
         speaker_id: cli.speaker,
-        language_override: cli.language.clone(),
-        noise_scale: cli.noise_scale,
-        length_scale: cli.length_scale,
-        noise_w: cli.noise_w,
+        language_override: cli_language(cli).map(str::to_string),
         speaker_embedding: speaker_emb,
         sentence_silence: f32_as_decimal_f64(cli.sentence_silence),
-    })
+        ..Default::default()
+    }
+    .with_scales(resolve_cli_scales(cli, config)))
 }
 
 /// `--text` の合成結果から音素タイミングを組み立てる。モデルが durations を
@@ -665,8 +715,9 @@ fn durations_unavailable(engine: &OnnxEngine) -> String {
 
 fn text_timing(
     result: &piper_plus::SynthesisResult,
-    phoneme_id_map: &HashMap<String, Vec<i64>>,
+    config: &piper_plus::config::VoiceConfig,
 ) -> Result<Option<piper_plus::timing::TimingResult>> {
+    let phoneme_id_map = &config.phoneme_id_map;
     let Some(ref durations) = result.durations else {
         return Ok(None);
     };
@@ -701,7 +752,8 @@ fn text_timing(
         durations,
         &tokens,
         result.sample_rate,
-        piper_plus::timing::DEFAULT_HOP_LENGTH,
+        // Frames are audio.hop_size samples long, as in the trims (#1084).
+        config.audio.resolved_hop_size() as usize,
     )?;
     // PAD / BOS / EOS の entry を落とす (contract [calculation.special_ids])。
     // walk の後に掛けるので残った entry の位置は動かない。
@@ -1038,12 +1090,20 @@ fn run() -> Result<()> {
     // `docs/spec/inference-input-contract.toml` [scales])。model 読み込みより
     // 前に止める。JSONL の行は scale を持たないので、ここで全経路を覆う。
     // エラー文は `piper-plus: scales: <code>` で始める (`invalid argument: ` を付けない)。
-    piper_plus::scales::validate_scales(cli.noise_scale, cli.length_scale, cli.noise_w).map_err(
-        |e| match e {
-            piper_plus::PiperError::InvalidArgument { reason } => anyhow::anyhow!(reason),
-            other => anyhow::anyhow!(other),
-        },
-    )?;
+    // ここで見るのは明示したフラグだけ (省いたものは既定値で埋めて検査する)。
+    // 省いたフラグを config.json の inference 節から取った値 (#1071) は、
+    // 合成の入口 (`PiperVoice` / `OnnxEngine::synthesize`) が推論前に検査する。
+    let explicit =
+        piper_plus::config::resolve_scales(None, cli.noise_scale, cli.length_scale, cli.noise_w);
+    piper_plus::scales::validate_scales(
+        explicit.noise_scale,
+        explicit.length_scale,
+        explicit.noise_w,
+    )
+    .map_err(|e| match e {
+        piper_plus::PiperError::InvalidArgument { reason } => anyhow::anyhow!(reason),
+        other => anyhow::anyhow!(other),
+    })?;
 
     // --model は standalone コマンド以外では必須 (env: PIPER_PLUS_DEFAULT_MODEL)
     // ファイルパス、モデル名、エイリアスのいずれかで指定可能
@@ -1087,15 +1147,18 @@ fn run() -> Result<()> {
     // stdout 出力モード判定
     let output_to_stdout = cli.output_file.as_deref() == Some("-");
 
-    // --language バリデーション
-    if let Some(ref lang) = cli.language
-        && !SUPPORTED_LANGUAGES.contains(&lang.as_str())
-    {
-        anyhow::bail!(
-            "Unsupported language: '{}'. Supported languages: {}",
-            lang,
-            SUPPORTED_LANGUAGES.join(", "),
-        );
+    // --language バリデーション: モデルを読む前に、すべての入力モード
+    // (--text / --streaming / --batch / JSONL) で同じ規則を当てる (Issue #1019)。
+    match resolve_cli_language(cli_language(&cli), &voice_config)? {
+        LanguageChoice::Auto => tracing::info!("Language: auto-detect (from phonemizer)"),
+        LanguageChoice::Mapped { code, id } => {
+            tracing::info!("Language override: {} (lid={})", code, id)
+        }
+        LanguageChoice::Unmapped { code } => {
+            if !cli.quiet {
+                eprintln!("{}", no_language_map_warning(&code));
+            }
+        }
     }
 
     // --phoneme-silence パース
@@ -1111,28 +1174,29 @@ fn run() -> Result<()> {
         anyhow::bail!("--speaker-encoder-model is required when using --reference-audio");
     }
 
-    let speaker_emb: Option<SpeakerEmbeddingInput> =
-        if let Some(ref emb_path) = cli.speaker_embedding {
-            Some(SpeakerEmbeddingInput::File(read_speaker_embedding_values(
-                emb_path,
-            )?))
-        } else if let Some(ref ref_audio) = cli.reference_audio {
-            let enc_model = cli.speaker_encoder_model.as_ref().unwrap();
-            tracing::info!("Loading speaker encoder: {}", enc_model.display());
-            let mut encoder = piper_plus::speaker_encoder::SpeakerEncoder::new(enc_model)
-                .context("Failed to load speaker encoder model")?;
-            let emb = encoder
-                .encode_file(ref_audio)
-                .context("Failed to encode reference audio")?;
-            tracing::info!(
-                "Extracted speaker embedding: {} dimensions from {}",
-                emb.len(),
-                ref_audio.display()
-            );
-            Some(SpeakerEmbeddingInput::Encoded(emb))
-        } else {
-            None
-        };
+    // A `--speaker-embedding` file is read here, before the model, so a
+    // missing or unreadable file stops the run with one line
+    // (`[speaker_embedding.file]`); its values are fitted to the model's
+    // width once it is loaded ([`cli_speaker_embedding_for_model`]).
+    let speaker_emb: Option<Vec<f32>> = if let Some(ref emb_path) = cli.speaker_embedding {
+        Some(read_speaker_embedding_values(emb_path)?)
+    } else if let Some(ref ref_audio) = cli.reference_audio {
+        let enc_model = cli.speaker_encoder_model.as_ref().unwrap();
+        tracing::info!("Loading speaker encoder: {}", enc_model.display());
+        let mut encoder = piper_plus::speaker_encoder::SpeakerEncoder::new(enc_model)
+            .context("Failed to load speaker encoder model")?;
+        let emb = encoder
+            .encode_file(ref_audio)
+            .context("Failed to encode reference audio")?;
+        tracing::info!(
+            "Extracted speaker embedding: {} dimensions from {}",
+            emb.len(),
+            ref_audio.display()
+        );
+        Some(emb)
+    } else {
+        None
+    };
 
     if cli.streaming() {
         // --streaming: --text / --batch / JSONL stdin を 1 単位ずつ合成して
@@ -1180,10 +1244,9 @@ fn run() -> Result<()> {
             batch_path.display()
         );
 
-        let params = build_synthesis_params(
-            &cli,
-            embedding_for_model(speaker_emb.as_ref(), voice.engine().capabilities()),
-        )?;
+        let speaker_emb =
+            cli_speaker_embedding_for_model(&cli, speaker_emb, voice.engine().capabilities());
+        let params = build_synthesis_params(&cli, voice.config(), speaker_emb)?;
         for (i, line) in lines.iter().enumerate() {
             let idx = i + 1;
             let text_to_synth = if let Some(ref dict) = custom_dict {
@@ -1244,9 +1307,6 @@ fn run() -> Result<()> {
 
         let custom_dict = load_custom_dict(&cli.custom_dicts);
 
-        // 言語ログ出力 (多言語モデルでは language_id_map と照合)
-        validate_language_override(cli.language.as_deref(), &voice_config)?;
-
         // 通常の --text モード (一括合成)
         let text_to_synth = if let Some(ref dict) = custom_dict {
             let modified = dict.apply_to_text(text);
@@ -1261,17 +1321,16 @@ fn run() -> Result<()> {
         // --test-mode: phoneme IDs のみ出力して終了 (ONNX 推論スキップ)
         if cli.test_mode {
             let ids = voice
-                .phonemize_to_ids_with_language(&text_to_synth, cli.language.as_deref())
+                .phonemize_to_ids_with_language(&text_to_synth, cli_language(&cli))
                 .context("Failed to phonemize text")?;
             let json = serde_json::to_string(&ids).context("Failed to serialize phoneme IDs")?;
             println!("{}", json);
             return Ok(());
         }
 
-        let params = build_synthesis_params(
-            &cli,
-            embedding_for_model(speaker_emb.as_ref(), voice.engine().capabilities()),
-        )?;
+        let speaker_emb =
+            cli_speaker_embedding_for_model(&cli, speaker_emb, voice.engine().capabilities());
+        let params = build_synthesis_params(&cli, voice.config(), speaker_emb)?;
         let result = voice
             .synthesize_with_params(&text_to_synth, &params)
             .context("Failed to synthesize text")?;
@@ -1285,7 +1344,7 @@ fn run() -> Result<()> {
 
         // --timing (非推奨): 音素タイミングを stderr に出力
         if let Some(ref format) = cli.timing {
-            match text_timing(&result, &voice.config().phoneme_id_map) {
+            match text_timing(&result, voice.config()) {
                 Ok(Some(timing)) => eprintln!("{}", format_timing(&timing, format)?),
                 Ok(None) => eprintln!(
                     "{}; no timing written to stderr",
@@ -1299,9 +1358,7 @@ fn run() -> Result<()> {
         // durations が使えなければ音声は書き、timing は作らず、警告 1 行で
         // exit 0 (Go / C# / C++ と同じ)。
         if let Some(ref path) = cli.output_timing {
-            match text_timing(&result, &voice.config().phoneme_id_map)
-                .context("Timing extraction failed")?
-            {
+            match text_timing(&result, voice.config()).context("Timing extraction failed")? {
                 Some(timing) => write_timing_output(path, &timing, &cli.timing_format)?,
                 None => eprintln!(
                     "{}; no timing written to {path}",
@@ -1347,6 +1404,7 @@ fn run() -> Result<()> {
         // JSONL stdin パイプライン (既存)
         let mut engine = OnnxEngine::load(&model_path, &voice_config, &cli.device)
             .context("Failed to load ONNX model")?;
+        let speaker_emb = cli_speaker_embedding_for_model(&cli, speaker_emb, engine.capabilities());
 
         // ORT warmup: JIT 最適化キャッシュを温める (失敗は非致命的)
         if !cli.no_warmup {
@@ -1355,8 +1413,6 @@ fn run() -> Result<()> {
                 tracing::warn!("Warmup failed (non-fatal): {}", e);
             }
         }
-
-        let speaker_emb = embedding_for_model(speaker_emb.as_ref(), engine.capabilities());
 
         let stdin = std::io::stdin();
         let reader = JsonlReader::new(stdin.lock());
@@ -1369,8 +1425,11 @@ fn run() -> Result<()> {
             // output_file を先に取り出す (to_request が self を消費するため)
             let output_file = utterance.output_file.clone();
 
-            // SynthesisRequest 構築 (move semantics — clone を回避)
-            let mut request = utterance.to_request(cli.noise_scale, cli.length_scale, cli.noise_w);
+            // SynthesisRequest 構築 (move semantics — clone を回避)。
+            // 省いた scale フラグは config の inference 節 → 既定値で決める。
+            let scales = resolve_cli_scales(&cli, &voice_config);
+            let mut request =
+                utterance.to_request(scales.noise_scale, scales.length_scale, scales.noise_w);
 
             // CLI の speaker_id / speaker_embedding でオーバーライド
             if let Some(sid) = cli.speaker {
@@ -1430,48 +1489,37 @@ fn run() -> Result<()> {
     Ok(())
 }
 
-/// The speaker embedding given on the command line, before the model is
-/// loaded.
-#[derive(Debug, Clone)]
-enum SpeakerEmbeddingInput {
-    /// The values of a `--speaker-embedding` file (raw float32 or `.npy`).
-    File(Vec<f32>),
-    /// The output of `--speaker-encoder-model` on `--reference-audio`.
-    Encoded(Vec<f32>),
-}
-
-/// The embedding as the loaded model takes it.
-///
-/// A `--speaker-embedding` file goes through
-/// [`fit_speaker_embedding_for_model`]; an encoder output is passed as it is.
-fn embedding_for_model(
-    input: Option<&SpeakerEmbeddingInput>,
-    capabilities: &piper_plus::engine::ModelCapabilities,
+/// The CLI's speaker embedding as the loaded model gets it. Only a
+/// `--speaker-embedding` file is fitted ([`fit_speaker_embedding_to_model`]);
+/// a `--reference-audio` embedding, a JSONL line's `speaker_embedding` and the
+/// public APIs keep their length, and the engine fails with
+/// `piper-plus: speaker_embedding: wrong-dim` when it differs from the width.
+fn cli_speaker_embedding_for_model(
+    cli: &Cli,
+    embedding: Option<Vec<f32>>,
+    capabilities: &ModelCapabilities,
 ) -> Option<Vec<f32>> {
-    match input? {
-        SpeakerEmbeddingInput::File(values) => Some(fit_speaker_embedding_for_model(
-            values.clone(),
-            capabilities,
-        )),
-        SpeakerEmbeddingInput::Encoded(values) => Some(values.clone()),
+    match embedding {
+        Some(values) if cli.speaker_embedding.is_some() => {
+            Some(fit_speaker_embedding_to_model(values, capabilities))
+        }
+        other => other,
     }
 }
 
-/// A `--speaker-embedding` file's values as the model takes them
-/// (`docs/spec/inference-input-contract.toml` `[speaker_embedding.file]`).
-///
-/// A zero-shot model (`speaker_embedding` input without
-/// `speaker_embedding_mask`) takes the width resolved at load
-/// (`ModelCapabilities::speaker_embedding_dim`: the graph's static width,
-/// else config.json `speaker_embedding_dim`), so a shorter file is padded
-/// with zeros and a longer one truncated to it, with a warning, as the Go /
-/// C# / C++ CLIs do. Any other model (the v1.12 voice-cloning exports and the
-/// Issue #426 fixture declare the mask) gets the values unchanged, and a
-/// width that is not the resolved one fails with
-/// `piper-plus: speaker_embedding: wrong-dim` before the session runs.
-fn fit_speaker_embedding_for_model(
-    embedding: Vec<f32>,
-    capabilities: &piper_plus::engine::ModelCapabilities,
+/// Fit `--speaker-embedding` file values to a zero-shot model
+/// (`docs/spec/inference-input-contract.toml` `[speaker_embedding.file]`):
+/// one that declares `speaker_embedding` and no `speaker_embedding_mask`
+/// ([`ModelCapabilities::is_zero_shot`]). A short file is padded with zeros
+/// and a long one truncated to the width resolved at load
+/// (`ModelCapabilities::speaker_embedding_dim`: the graph's static width, else
+/// config.json `speaker_embedding_dim`), with a warning, as the Go / C# / C++
+/// CLIs do. A model with `speaker_embedding_mask` (the v1.12 voice-cloning
+/// exports and the Issue #426 fixture) gets the values unchanged, so a wrong
+/// length fails with `wrong-dim` before the session runs.
+fn fit_speaker_embedding_to_model(
+    mut embedding: Vec<f32>,
+    capabilities: &ModelCapabilities,
 ) -> Vec<f32> {
     let dim = capabilities.speaker_embedding_dim;
     if !capabilities.is_zero_shot() || dim == 0 || embedding.len() == dim {
@@ -1482,14 +1530,12 @@ fn fit_speaker_embedding_for_model(
         embedding.len(),
         dim
     );
-    let mut fitted = vec![0.0f32; dim];
-    let copy_len = embedding.len().min(dim);
-    fitted[..copy_len].copy_from_slice(&embedding[..copy_len]);
-    fitted
+    embedding.resize(dim, 0.0);
+    embedding
 }
 
-/// The values in a `--speaker-embedding` file, before they are fitted to the
-/// model ([`fit_speaker_embedding_for_model`]).
+/// The values in a `--speaker-embedding` file, as read (before
+/// [`fit_speaker_embedding_to_model`]).
 fn read_speaker_embedding_values(path: &std::path::Path) -> Result<Vec<f32>> {
     // `docs/spec/inference-input-contract.toml` `[speaker_embedding.file]`:
     // a missing file is `file-not-found`; a file that cannot be read or
@@ -1673,12 +1719,12 @@ mod tests {
 
         let wrong_dim = anyhow::Error::new(piper_plus::PiperError::InvalidArgument {
             reason:
-                "piper-plus: speaker_embedding: wrong-dim (got 193 values, the model takes 192)"
+                "piper-plus: speaker_embedding: wrong-dim (got 193 values, the model expects 192)"
                     .into(),
         });
         assert_eq!(
             error_line(&wrong_dim),
-            "piper-plus: speaker_embedding: wrong-dim (got 193 values, the model takes 192)"
+            "piper-plus: speaker_embedding: wrong-dim (got 193 values, the model expects 192)"
         );
 
         let plain = anyhow::anyhow!("first\nsecond").context("Failed to load ONNX model");
@@ -1727,6 +1773,49 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    /// Two phonemes of 2 and 3 frames; `hop_size` comes from config.json.
+    fn timing_with_hop(hop_json: &str) -> piper_plus::timing::TimingResult {
+        let config: piper_plus::config::VoiceConfig = serde_json::from_str(&format!(
+            r#"{{"phoneme_id_map": {{"a": [10], "b": [11]}},
+                "audio": {{"sample_rate": 22050{hop_json}}}}}"#
+        ))
+        .unwrap();
+        let result = piper_plus::SynthesisResult {
+            audio: vec![0; 22050],
+            sample_rate: 22050,
+            infer_seconds: 0.0,
+            audio_seconds: 1.0,
+            durations: Some(vec![2.0, 3.0]),
+            phoneme_ids: Some(vec![10, 11]),
+            leading_silence_seconds: 0.0,
+        };
+        text_timing(&result, &config)
+            .unwrap()
+            .expect("durations give timing")
+    }
+
+    #[test]
+    fn text_timing_frames_follow_the_config_hop_size() {
+        // #1084: the CLI used the default hop 256 whatever the config said,
+        // while the trims used audio.hop_size.
+        let timing = timing_with_hop(r#", "hop_size": 512"#);
+        let frame_ms = 512.0 / 22050.0 * 1000.0;
+        assert!((timing.phonemes[0].end_ms - 2.0 * frame_ms).abs() < 1e-6);
+        assert!((timing.phonemes[1].end_ms - 5.0 * frame_ms).abs() < 1e-6);
+    }
+
+    #[test]
+    fn text_timing_falls_back_to_the_default_hop_size() {
+        for hop_json in ["", r#", "hop_size": 0"#, r#", "hop_size": -1"#] {
+            let timing = timing_with_hop(hop_json);
+            let frame_ms = 256.0 / 22050.0 * 1000.0;
+            assert!(
+                (timing.phonemes[0].end_ms - 2.0 * frame_ms).abs() < 1e-6,
+                "{hop_json}"
+            );
+        }
     }
 
     /// `cache_directory.env_override` from `test/model_resolution_vectors.json`.
@@ -1792,7 +1881,7 @@ mod tests {
         append_sentence_silence(&mut ssml, 22050, 0.2, "<speak>hello</speak>");
         assert_eq!(ssml.len(), 3);
         let cli = Cli::try_parse_from(["piper-plus", "--sentence-silence", "0.03"])?;
-        let params = build_synthesis_params(&cli, None)?;
+        let params = build_synthesis_params(&cli, &VoiceConfig::from_json_str("{}")?, None)?;
         assert_eq!(params.sentence_silence, 0.03);
         Ok(())
     }
@@ -1913,7 +2002,7 @@ mod tests {
     }
 
     /// `tests/fixtures/speaker_embedding/cases.json` (Issue #1422): every
-    /// `.npy` case gives its `values` (before they are fitted to the model) or fails
+    /// `.npy` case gives its `values` (as read, no width adjustment) or fails
     /// with a message containing its `error`.
     #[test]
     fn speaker_embedding_npy_matches_shared_fixture() {
@@ -2035,9 +2124,9 @@ mod tests {
     fn test_load_speaker_embedding_raw_binary() {
         let values: Vec<f32> = (0..192).map(|i| i as f32 * 0.01).collect();
         let (_file, path) = write_raw_floats(&values);
-        let emb = fit_speaker_embedding_for_model(
+        let emb = fit_speaker_embedding_to_model(
             read_speaker_embedding_values(&path).expect("read_speaker_embedding_values"),
-            &caps(false, 192),
+            &speaker_embedding_capabilities(192, false),
         );
         assert_eq!(emb.len(), 192);
         for (i, &v) in emb.iter().enumerate() {
@@ -2051,52 +2140,281 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_load_speaker_embedding_wrong_size_pads() {
-        // Write only 100 floats — a zero-shot model of width 192 pads them
-        let values: Vec<f32> = (0..100).map(|i| i as f32).collect();
-        let (_file, path) = write_raw_floats(&values);
-        let emb = fit_speaker_embedding_for_model(
-            read_speaker_embedding_values(&path).expect("read_speaker_embedding_values"),
-            &caps(false, 192),
-        );
-        assert_eq!(emb.len(), 192, "result must be padded to 192");
-        // First 100 values should match the input
-        for (i, &v) in emb.iter().take(100).enumerate() {
-            assert!(
-                (v - i as f32).abs() < 1e-5,
-                "value mismatch at index {}: got {}, expected {}",
-                i,
-                v,
-                i as f32
-            );
-        }
-        // Remaining values should be zero-padded
-        for (i, &v) in emb.iter().enumerate().skip(100) {
-            assert_eq!(v, 0.0f32, "expected zero padding at index {}, got {}", i, v);
-        }
-    }
-
-    /// Capabilities of an embedding graph (`mask`: declares
-    /// `speaker_embedding_mask`) whose width resolved to `width`.
-    fn caps(mask: bool, width: usize) -> piper_plus::engine::ModelCapabilities {
-        piper_plus::engine::ModelCapabilities {
+    fn speaker_embedding_capabilities(dim: usize, mask: bool) -> ModelCapabilities {
+        ModelCapabilities {
             has_sid: false,
             has_spk_emb: true,
-            has_lid: true,
-            has_prosody: true,
-            has_duration_output: true,
+            has_lid: false,
+            has_prosody: false,
+            has_duration_output: false,
             has_speaker_embedding: true,
             has_speaker_embedding_mask: mask,
-            speaker_embedding_dim: width,
+            speaker_embedding_dim: dim,
         }
     }
 
+    /// A `--speaker-embedding` file of the wrong length is fitted to a
+    /// zero-shot model's width (the one resolved at load, not a fixed 192):
+    /// zeros after a short file, a long file cut.
     #[test]
-    fn speaker_embedding_file_is_truncated_to_the_resolved_width_for_zero_shot() {
-        let values: Vec<f32> = (0..256).map(|i| i as f32).collect();
-        let emb = fit_speaker_embedding_for_model(values.clone(), &caps(false, 192));
-        assert_eq!(emb, values[..192]);
+    fn test_load_speaker_embedding_wrong_size_pads() {
+        let values: Vec<f32> = (0..100).map(|i| i as f32).collect();
+        let (_file, path) = write_raw_floats(&values);
+        let emb = read_speaker_embedding_values(&path).expect("read_speaker_embedding_values");
+        assert_eq!(emb, values, "the loader keeps the values it read");
+
+        for dim in [192, 256] {
+            let fitted = fit_speaker_embedding_to_model(
+                emb.clone(),
+                &speaker_embedding_capabilities(dim, false),
+            );
+            assert_eq!(fitted.len(), dim, "padded to the model width {dim}");
+            assert_eq!(&fitted[..100], values.as_slice());
+            assert!(fitted[100..].iter().all(|&v| v == 0.0), "zero padding");
+        }
+
+        let long: Vec<f32> = (0..300).map(|i| i as f32).collect();
+        let fitted = fit_speaker_embedding_to_model(
+            long.clone(),
+            &speaker_embedding_capabilities(192, false),
+        );
+        assert_eq!(fitted, long[..192].to_vec(), "truncated to the model width");
+    }
+
+    /// A model with `speaker_embedding_mask` gets the file's values unchanged
+    /// (the engine fails with `wrong-dim`), and so does a model whose width
+    /// already matches.
+    #[test]
+    fn test_speaker_embedding_is_not_fitted_for_a_mask_model() {
+        let values = vec![0.5f32; 100];
+        let mask = speaker_embedding_capabilities(192, true);
+        assert_eq!(
+            fit_speaker_embedding_to_model(values.clone(), &mask),
+            values
+        );
+        let exact = vec![0.5f32; 192];
+        assert_eq!(
+            fit_speaker_embedding_to_model(
+                exact.clone(),
+                &speaker_embedding_capabilities(192, false)
+            ),
+            exact
+        );
+    }
+
+    /// Only a `--speaker-embedding` file is fitted; an embedding from
+    /// `--reference-audio` keeps its length.
+    #[test]
+    fn test_only_the_speaker_embedding_file_is_fitted() {
+        let zero_shot = speaker_embedding_capabilities(192, false);
+        let values = vec![0.5f32; 100];
+        let file = Cli::parse_from(["piper-plus-cli", "--speaker-embedding", "emb.bin"]);
+        assert_eq!(
+            cli_speaker_embedding_for_model(&file, Some(values.clone()), &zero_shot)
+                .map(|e| e.len()),
+            Some(192)
+        );
+        let reference = Cli::parse_from([
+            "piper-plus-cli",
+            "--reference-audio",
+            "ref.wav",
+            "--speaker-encoder-model",
+            "enc.onnx",
+        ]);
+        assert_eq!(
+            cli_speaker_embedding_for_model(&reference, Some(values.clone()), &zero_shot),
+            Some(values)
+        );
+        assert_eq!(
+            cli_speaker_embedding_for_model(&file, None, &zero_shot),
+            None
+        );
+    }
+
+    #[test]
+    fn test_load_speaker_embedding_rejects_an_empty_file() {
+        let (_file, path) = write_raw_floats(&[]);
+        let line = error_line(&read_speaker_embedding_values(&path).expect_err("empty file"));
+        assert!(
+            line.starts_with("piper-plus: speaker_embedding: unreadable ("),
+            "{line}"
+        );
+    }
+
+    /// Scale flags are optional: an omitted flag takes the config's
+    /// `inference` section, else 0.4 / 1.0 / 0.5, and an explicit value, even
+    /// one equal to the fallback, wins (#1071).
+    #[test]
+    fn test_scale_flags_fall_back_to_the_config_inference_section()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // zs-v1 style config.
+        let zs_v1 = VoiceConfig::from_json_str(
+            r#"{"inference": {"noise_scale": 0.667, "length_scale": 1.0, "noise_w": 0.8}}"#,
+        )?;
+        let no_inference = VoiceConfig::from_json_str("{}")?;
+        let scales =
+            |params: SynthesisParams| (params.noise_scale, params.length_scale, params.noise_w);
+
+        let unset = Cli::parse_from(["piper-plus-cli", "--text", "x"]);
+        assert_eq!(
+            (unset.noise_scale, unset.length_scale, unset.noise_w),
+            (None, None, None)
+        );
+        assert_eq!(
+            scales(build_synthesis_params(&unset, &zs_v1, None)?),
+            (0.667, 1.0, 0.8)
+        );
+        assert_eq!(
+            scales(build_synthesis_params(&unset, &no_inference, None)?),
+            (0.4, 1.0, 0.5)
+        );
+
+        let explicit = Cli::parse_from([
+            "piper-plus-cli",
+            "--noise-scale",
+            "0.4",
+            "--length-scale",
+            "1.2",
+            "--noise-w",
+            "0.5",
+        ]);
+        assert_eq!(
+            scales(build_synthesis_params(&explicit, &zs_v1, None)?),
+            (0.4, 1.2, 0.5)
+        );
+        let jsonl = resolve_cli_scales(&explicit, &zs_v1);
+        assert_eq!(
+            (jsonl.noise_scale, jsonl.length_scale, jsonl.noise_w),
+            (0.4, 1.2, 0.5)
+        );
+        Ok(())
+    }
+
+    // --language (Issue #1019 / #1399)
+
+    type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
+
+    fn six_language_config() -> serde_json::Result<VoiceConfig> {
+        serde_json::from_str(
+            r#"{
+                "num_languages": 6,
+                "phoneme_type": "multilingual",
+                "language_id_map": {"ja": 0, "en": 1, "zh": 2, "es": 3, "fr": 4, "pt": 5}
+            }"#,
+        )
+    }
+
+    #[test]
+    fn resolve_cli_language_maps_the_five_portuguese_codes_to_pt() -> TestResult {
+        let config = six_language_config()?;
+        for code in ["pt", "pt-BR", "pt-br", "pt-PT", "pt-pt"] {
+            assert_eq!(
+                resolve_cli_language(Some(code), &config).ok(),
+                Some(LanguageChoice::Mapped {
+                    code: code.to_string(),
+                    id: 5
+                }),
+                "{code}"
+            );
+        }
+        assert_eq!(
+            resolve_cli_language(None, &config).ok(),
+            Some(LanguageChoice::Auto)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn resolve_cli_language_rejects_a_code_outside_the_model_map() -> TestResult {
+        let config = six_language_config()?;
+        for code in ["ko", "sv"] {
+            let err = resolve_cli_language(Some(code), &config)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(&format!("'{code}'")), "{err}");
+            assert!(err.contains("Available: en, es, fr, ja, pt, zh"), "{err}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn resolve_cli_language_rejects_spellings_outside_the_contract() -> TestResult {
+        let config = six_language_config()?;
+        for code in ["PT-pt", "pt_PT", "PT", "xx"] {
+            let err = resolve_cli_language(Some(code), &config)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains(&format!("Unsupported language: '{code}'")),
+                "{err}"
+            );
+            assert!(err.contains("pt-BR, pt-br, pt-PT, pt-pt"), "{err}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn resolve_cli_language_without_a_map_continues_with_a_warning() -> TestResult {
+        let config: VoiceConfig = serde_json::from_str(r#"{"phoneme_type": "openjtalk"}"#)?;
+        assert_eq!(
+            resolve_cli_language(Some("ja"), &config).ok(),
+            Some(LanguageChoice::Unmapped {
+                code: "ja".to_string()
+            })
+        );
+        assert_eq!(
+            resolve_cli_language(None, &config).ok(),
+            Some(LanguageChoice::Auto)
+        );
+        let warning = no_language_map_warning("ja");
+        assert!(warning.starts_with("warning: --language ja:"), "{warning}");
+        assert!(warning.contains("no language_id_map"), "{warning}");
+        Ok(())
+    }
+
+    /// `--language ""` is no `--language`: auto-detection, neither an error
+    /// nor the map-less warning (Issue #1399 rule 8).
+    #[test]
+    fn resolve_cli_language_reads_an_empty_code_as_auto_detection() -> TestResult {
+        let single: VoiceConfig = serde_json::from_str(r#"{"phoneme_type": "openjtalk"}"#)?;
+        for config in [six_language_config()?, single] {
+            assert_eq!(
+                resolve_cli_language(Some(""), &config).ok(),
+                Some(LanguageChoice::Auto)
+            );
+        }
+        let cli = Cli::try_parse_from(["piper-plus-cli", "--language", "", "--text", "a"])?;
+        assert_eq!(cli_language(&cli), None);
+        let cli = Cli::try_parse_from(["piper-plus-cli", "--language", "ja", "--text", "a"])?;
+        assert_eq!(cli_language(&cli), Some("ja"));
+        assert_eq!(
+            build_synthesis_params(
+                &Cli::try_parse_from(["piper-plus-cli", "-l", ""])?,
+                &VoiceConfig::from_json_str("{}")?,
+                None
+            )?
+            .language_override,
+            None
+        );
+        Ok(())
+    }
+
+    /// A combined code (`ja-en`, `ja-pt-PT`) is not one language: the CLI
+    /// rejects it like any code it does not know (Issue #1399 rule 9).
+    #[test]
+    fn resolve_cli_language_rejects_combined_codes() -> TestResult {
+        let config = six_language_config()?;
+        for code in ["ja-en", "ja-pt-PT", "en-ja"] {
+            let err = resolve_cli_language(Some(code), &config)
+                .err()
+                .map(|e| e.to_string())
+                .unwrap_or_default();
+            assert!(
+                err.contains(&format!("Unsupported language: '{code}'")),
+                "{code}: {err}"
+            );
+        }
+        Ok(())
     }
 
     /// The width is the one resolved at load (graph, else config.json
@@ -2105,33 +2423,23 @@ mod tests {
     fn speaker_embedding_file_is_fitted_to_a_width_other_than_192() {
         let values: Vec<f32> = (0..192).map(|i| i as f32).collect();
         assert_eq!(
-            fit_speaker_embedding_for_model(values.clone(), &caps(false, 100)),
+            fit_speaker_embedding_to_model(
+                values.clone(),
+                &speaker_embedding_capabilities(100, false)
+            ),
             values[..100]
         );
         let mut padded = values.clone();
         padded.resize(256, 0.0);
         assert_eq!(
-            fit_speaker_embedding_for_model(values, &caps(false, 256)),
+            fit_speaker_embedding_to_model(values, &speaker_embedding_capabilities(256, false)),
             padded
         );
-    }
-
-    #[test]
-    fn speaker_embedding_file_is_unchanged_for_a_model_with_a_mask() {
-        for len in [100, 192, 256] {
-            let values: Vec<f32> = (0..len).map(|i| i as f32).collect();
-            assert_eq!(
-                fit_speaker_embedding_for_model(values.clone(), &caps(true, 192)),
-                values
-            );
-        }
     }
 
     // -----------------------------------------------------------------
     // --streaming (Issue #1089)
     // -----------------------------------------------------------------
-
-    type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
 
     #[test]
     fn streaming_flag_and_deprecated_stream_alias_parse() -> TestResult {

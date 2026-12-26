@@ -276,6 +276,51 @@ describe("ONNX speaker input contract", () => {
       });
     }
   });
+  it("takes a symbolic dimension from config.json, and refuses to guess it", () => {
+    // Issue #1082: the width is resolved when the voice is loaded, from
+    // config.json speaker_embedding_dim; an explicit embedding does not
+    // supply it.
+    assert.throws(
+      () => readSpeakerInputContract(session("embedding_dim")),
+      /^Error: piper-plus: speaker_embedding: dim-unknown/
+    );
+    const contract = readSpeakerInputContract(session("embedding_dim"), {
+      speaker_embedding_dim: 320,
+    });
+    assert.deepEqual(createSpeakerFeeds(ort, contract).speaker_embedding.dims, [1, 320]);
+    assert.deepEqual(
+      createSpeakerFeeds(ort, contract, new Float32Array(320)).speaker_embedding.dims,
+      [1, 320]
+    );
+    assert.throws(
+      () => createSpeakerFeeds(ort, contract, new Float32Array(256)),
+      /piper-plus: speaker_embedding: wrong-dim/
+    );
+  });
+  it("checks config.json speaker_embedding_dim against a static dimension", () => {
+    assert.equal(
+      readSpeakerInputContract(session(192), { speaker_embedding_dim: 192 }).embedding.dim,
+      192
+    );
+    assert.throws(
+      () => readSpeakerInputContract(session(192), { speaker_embedding_dim: 256 }),
+      /piper-plus: speaker_embedding: config-dim-mismatch/
+    );
+    assert.throws(
+      () => readSpeakerInputContract(session(192), { speaker_embedding_dim: 0 }),
+      /piper-plus: speaker_embedding: invalid-config-dim/
+    );
+  });
+  for (const dim of [0, -1]) {
+    it(`reads a ${dim} dimension as dynamic (dim-unknown without config.json)`, () => {
+      assert.throws(
+        () => readSpeakerInputContract(session(dim)),
+        /piper-plus: speaker_embedding: dim-unknown/
+      );
+      const contract = readSpeakerInputContract(session(dim), { speaker_embedding_dim: 192 });
+      assert.deepEqual(createSpeakerFeeds(ort, contract).speaker_embedding.dims, [1, 192]);
+    });
+  }
   it("explains missing metadata on older runtimes", () => {
     assert.throws(
       () => readSpeakerInputContract({ inputNames: ["speaker_embedding"] }),
@@ -298,12 +343,6 @@ describe("ONNX speaker input contract", () => {
       "embedding rank",
       (s) => {
         s.inputMetadata[0].shape = [256];
-      },
-    ],
-    [
-      "zero dimension",
-      (s) => {
-        s.inputMetadata[0].shape = ["batch", 0];
       },
     ],
     [

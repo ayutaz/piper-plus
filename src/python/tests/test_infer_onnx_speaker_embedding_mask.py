@@ -29,6 +29,7 @@ sys.path.insert(0, str(_REPO_ROOT / "src" / "python"))
 
 from piper_train import infer_onnx  # noqa: E402
 
+
 # Module-level so every test here is selected by a CI `-m` expression
 # (conftest.py rejects tests with no unit / integration / benchmark marker).
 pytestmark = pytest.mark.unit
@@ -56,6 +57,9 @@ def _make_session_mock(input_names: list[str]) -> MagicMock:
     for n in input_names:
         m = MagicMock()
         m.name = n
+        # The width of speaker_embedding is fixed at load time (Issue #1082).
+        # The mock's axis is not an int (dynamic), so it comes from the
+        # config's speaker_embedding_dim (_EMBEDDING_DIM).
         inputs.append(m)
     session.get_inputs.return_value = inputs
     # The CLI reads the outputs by name (docs/spec/onnx-io-signature.toml
@@ -83,7 +87,7 @@ def _write_minimal_config(model_path: Path) -> Path:
     """
     cfg = {
         "audio": {"sample_rate": 22050, "hop_size": 256},
-        "phoneme_type": "raw",
+        "phoneme_type": "multilingual",
         "phoneme_id_map": {ch: [i + 4] for i, ch in enumerate("abcdefghij")},
         "num_symbols": 50,
         "num_speakers": 1,

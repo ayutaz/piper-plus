@@ -6,6 +6,27 @@ use crate::error::PiperError;
 
 pub type PhonemeIdMap = HashMap<String, Vec<i64>>;
 
+// ---------------------------------------------------------------------------
+// How config.json is interpreted (Issues #1071 / #1082).
+// The rules are in docs/spec/inference-input-contract.toml and every runtime's
+// tests read tests/fixtures/config/config_interpretation_cases.json.
+// ---------------------------------------------------------------------------
+
+/// `noise_scale` used when neither the caller nor the config's `inference`
+/// section gives one (`[scales].default_noise_scale`).
+pub const DEFAULT_NOISE_SCALE: f32 = 0.4;
+
+/// `length_scale` used when neither the caller nor the config's `inference`
+/// section gives one (`[scales].default_length_scale`).
+pub const DEFAULT_LENGTH_SCALE: f32 = 1.0;
+
+/// `noise_w` used when neither the caller nor the config's `inference`
+/// section gives one (`[scales].default_noise_w`).
+pub const DEFAULT_NOISE_W: f32 = 0.5;
+
+/// Prefix of the config interpretation errors (`phoneme_type`).
+pub const CONFIG_ERROR_PREFIX: &str = "piper-plus: config: ";
+
 /// Prefix of the `speaker_embedding` width errors.
 pub const SPEAKER_EMBEDDING_ERROR_PREFIX: &str = "piper-plus: speaker_embedding: ";
 
@@ -20,6 +41,9 @@ pub struct VoiceConfig {
     #[serde(default)]
     pub num_symbols: usize,
 
+    /// `phoneme_type`。キーが無ければ `multilingual`。`openjtalk` /
+    /// `bilingual` / `multilingual` (小文字の完全一致) 以外は読み込み時に
+    /// `piper-plus: config: unsupported-phoneme-type` で失敗する。
     #[serde(default)]
     pub phoneme_type: PhonemeType,
 
@@ -34,6 +58,11 @@ pub struct VoiceConfig {
 
     #[serde(default)]
     pub speaker_id_map: HashMap<String, i64>,
+
+    /// config.json の `inference` 節 (無ければ `None`)。合成に渡す scales は
+    /// [`VoiceConfig::resolve_scales`] で決める。
+    #[serde(default)]
+    pub inference: Option<InferenceConfig>,
 
     /// config.json の任意キー `speaker_embedding_dim` (top-level、無いか
     /// `null` なら `None`)。JSON の整数でない値 (小数・文字列・真偽値など) も
@@ -85,7 +114,8 @@ fn deserialize_config_dim<'de, D: Deserializer<'de>>(
 }
 
 impl Default for VoiceConfig {
-    /// serde の既定値と同じ (`num_speakers` / `num_languages` = 1)。
+    /// serde の既定値と同じ (`num_speakers` / `num_languages` = 1、
+    /// `phoneme_type` = multilingual)。
     fn default() -> Self {
         Self {
             audio: AudioConfig::default(),
@@ -96,8 +126,65 @@ impl Default for VoiceConfig {
             num_languages: default_num_languages(),
             language_id_map: HashMap::new(),
             speaker_id_map: HashMap::new(),
+            inference: None,
             speaker_embedding_dim: None,
         }
+    }
+}
+
+/// config.json の `inference` 節。どのキーも省略できる。
+#[derive(Debug, Clone, Deserialize, Default, PartialEq)]
+pub struct InferenceConfig {
+    #[serde(default)]
+    pub noise_scale: Option<f32>,
+    #[serde(default)]
+    pub length_scale: Option<f32>,
+    #[serde(default)]
+    pub noise_w: Option<f32>,
+    /// 旧キー。`noise_w` が無いときだけ読む。
+    #[serde(default)]
+    pub noise_scale_w: Option<f32>,
+}
+
+impl InferenceConfig {
+    /// `noise_w`、無ければ旧キー `noise_scale_w`。
+    pub fn effective_noise_w(&self) -> Option<f32> {
+        self.noise_w.or(self.noise_scale_w)
+    }
+}
+
+/// 推論に渡す scales (`[noise_scale, length_scale, noise_w]`)。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Scales {
+    pub noise_scale: f32,
+    pub length_scale: f32,
+    pub noise_w: f32,
+}
+
+/// 推論に渡す scales を決める。全入口 (CLI・[`crate::PiperVoice`]・
+/// `OnnxEngine::synthesize`・`WasmVoice`・Python binding) がこれを通る。
+///
+/// 優先順位: 呼び出し側が明示した値 (`Some`) > config.json の `inference` 節 >
+/// [`DEFAULT_NOISE_SCALE`] / [`DEFAULT_LENGTH_SCALE`] / [`DEFAULT_NOISE_W`]。
+/// 明示した値が既定値と同じでも明示が勝つ。config の `noise_w` が無ければ旧キー
+/// `noise_scale_w` を読む。
+pub fn resolve_scales(
+    inference: Option<&InferenceConfig>,
+    noise_scale: Option<f32>,
+    length_scale: Option<f32>,
+    noise_w: Option<f32>,
+) -> Scales {
+    let from_config = |pick: fn(&InferenceConfig) -> Option<f32>| inference.and_then(pick);
+    Scales {
+        noise_scale: noise_scale
+            .or_else(|| from_config(|i| i.noise_scale))
+            .unwrap_or(DEFAULT_NOISE_SCALE),
+        length_scale: length_scale
+            .or_else(|| from_config(|i| i.length_scale))
+            .unwrap_or(DEFAULT_LENGTH_SCALE),
+        noise_w: noise_w
+            .or_else(|| from_config(InferenceConfig::effective_noise_w))
+            .unwrap_or(DEFAULT_NOISE_W),
     }
 }
 
@@ -184,32 +271,112 @@ pub struct AudioConfig {
     /// VITS hop length (samples per acoustic frame).
     ///
     /// Required for converting frame-level ``durations`` (model output) into
-    /// audio-sample positions during Strategy A post-trim. Defaults to 256
-    /// to keep older config.json files (no `audio.hop_size` field) working.
-    #[serde(default = "default_hop_size")]
+    /// audio-sample positions during Strategy A post-trim. `audio.hop_size`
+    /// when it is a positive whole number; a missing, zero or negative value
+    /// (or one that does not fit in u32) reads as 256, as in every runtime
+    /// (`docs/spec/short-text-contract.toml` `[trim] default_hop_size`,
+    /// `trim.hop_size_cases` of `tests/fixtures/short_text/contract.json`).
+    #[serde(
+        default = "default_hop_size",
+        deserialize_with = "deserialize_hop_size"
+    )]
     pub hop_size: u32,
+}
+
+impl AudioConfig {
+    /// The hop the trims and the timing use: `hop_size`, or 256 when it is
+    /// 0 (an `AudioConfig` built in code; config.json is already resolved by
+    /// the deserializer).
+    pub fn resolved_hop_size(&self) -> u32 {
+        if self.hop_size > 0 {
+            self.hop_size
+        } else {
+            default_hop_size()
+        }
+    }
 }
 
 impl Default for AudioConfig {
     fn default() -> Self {
         Self {
             sample_rate: 22050,
-            hop_size: 256,
+            hop_size: default_hop_size(),
         }
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq)]
-#[serde(rename_all = "lowercase")]
+/// config.json の `phoneme_type`。キーが無ければ [`PhonemeType::Multilingual`]。
+///
+/// 受け付けるのは小文字の完全一致 `openjtalk` / `bilingual` / `multilingual`
+/// だけ。`espeak` / `text` / 未知の値 / 空文字 / 大文字違い / 文字列でない値は、
+/// deserialize (= config の読み込み) の時点で
+/// `piper-plus: config: unsupported-phoneme-type (...)` を含むエラーになる。
+/// `bilingual` は旧名で、`multilingual` と同じ phonemizer を使う。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum PhonemeType {
-    #[default]
-    #[serde(alias = "espeak")]
+    /// 読み込み時に `unsupported-phoneme-type` で弾く値。config.json から
+    /// この値になることはない (API 互換のために残している)。
+    #[deprecated(note = "config.json `phoneme_type: espeak` fails to load with \
+                `unsupported-phoneme-type` (#1082); no config reads as this value")]
     Espeak,
-    #[serde(alias = "openjtalk")]
     OpenJTalk,
     Bilingual,
+    #[default]
     Multilingual,
+    /// 読み込み時に `unsupported-phoneme-type` で弾く値。config.json から
+    /// この値になることはない (API 互換のために残している)。
+    #[deprecated(note = "config.json `phoneme_type: text` fails to load with \
+                `unsupported-phoneme-type` (#1082); no config reads as this value")]
     Text,
+}
+
+impl PhonemeType {
+    /// 受け付ける値 (小文字の完全一致)。
+    pub const ACCEPTED: [&'static str; 3] = ["openjtalk", "bilingual", "multilingual"];
+
+    /// config.json の値を読む。受け付けない値は `unsupported-phoneme-type`。
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "openjtalk" => Ok(Self::OpenJTalk),
+            "bilingual" => Ok(Self::Bilingual),
+            "multilingual" => Ok(Self::Multilingual),
+            other => Err(unsupported_phoneme_type(&format!("{other:?}"))),
+        }
+    }
+
+    /// 使う phonemizer の種類: `Some("openjtalk")` か `Some("multilingual")`
+    /// (`bilingual` は `multilingual` と同じ phonemizer)。非推奨の `Espeak` /
+    /// `Text` は phonemizer が無いので `None`。
+    pub fn phonemizer_kind(self) -> Option<&'static str> {
+        match self {
+            Self::OpenJTalk => Some("openjtalk"),
+            Self::Bilingual | Self::Multilingual => Some("multilingual"),
+            _ => None,
+        }
+    }
+}
+
+fn unsupported_phoneme_type(got: &str) -> String {
+    format!(
+        "{CONFIG_ERROR_PREFIX}unsupported-phoneme-type (phoneme_type is {got}; accepted: {})",
+        PhonemeType::ACCEPTED.join(", ")
+    )
+}
+
+impl<'de> Deserialize<'de> for PhonemeType {
+    // The generic is named `__D` like serde's derive, so the listed public
+    // API (cargo-public-api) is the same as before the manual impl.
+    fn deserialize<__D>(deserializer: __D) -> Result<Self, __D::Error>
+    where
+        __D: Deserializer<'de>,
+    {
+        match serde_json::Value::deserialize(deserializer)? {
+            serde_json::Value::String(s) => Self::parse(&s).map_err(serde::de::Error::custom),
+            other => Err(serde::de::Error::custom(unsupported_phoneme_type(
+                &other.to_string(),
+            ))),
+        }
+    }
 }
 
 fn default_num_speakers() -> usize {
@@ -222,7 +389,28 @@ fn default_sample_rate() -> u32 {
     22050
 }
 fn default_hop_size() -> u32 {
-    256
+    crate::timing::DEFAULT_HOP_LENGTH as u32
+}
+
+/// `audio.hop_size` -> hop: a positive whole number that fits in u32, else
+/// [`default_hop_size`].
+fn deserialize_hop_size<'de, D>(deserializer: D) -> Result<u32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let hop = match &value {
+        serde_json::Value::Number(n) => n.as_u64().or_else(|| {
+            n.as_f64()
+                .filter(|f| f.fract() == 0.0 && *f > 0.0)
+                .map(|f| f as u64)
+        }),
+        _ => None,
+    };
+    Ok(hop
+        .filter(|h| *h > 0)
+        .and_then(|h| u32::try_from(h).ok())
+        .unwrap_or_else(default_hop_size))
 }
 
 impl VoiceConfig {
@@ -231,8 +419,31 @@ impl VoiceConfig {
         let content = std::fs::read_to_string(path).map_err(|_| PiperError::ConfigNotFound {
             path: path.display().to_string(),
         })?;
-        let config: VoiceConfig = serde_json::from_str(&content)?;
-        Ok(config)
+        Self::from_json_str(&content)
+    }
+
+    /// config.json の中身 (文字列) を読む。`phoneme_type` の検査はここで行い、
+    /// 受け付けない値は [`PiperError::InvalidConfig`] (`unsupported-phoneme-type`)。
+    pub fn from_json_str(content: &str) -> Result<Self, PiperError> {
+        serde_json::from_str(content).map_err(|e| {
+            let message = e.to_string();
+            if message.contains(CONFIG_ERROR_PREFIX) {
+                PiperError::InvalidConfig { reason: message }
+            } else {
+                PiperError::JsonParse(e)
+            }
+        })
+    }
+
+    /// 推論に渡す scales を決める ([`resolve_scales`] に config の `inference`
+    /// 節を渡す)。`None` の項目は config、無ければ既定値になる。
+    pub fn resolve_scales(
+        &self,
+        noise_scale: Option<f32>,
+        length_scale: Option<f32>,
+        noise_w: Option<f32>,
+    ) -> Scales {
+        resolve_scales(self.inference.as_ref(), noise_scale, length_scale, noise_w)
     }
 
     /// モデルがマルチスピーカーか
@@ -282,13 +493,48 @@ impl VoiceConfig {
         self.is_multilingual()
     }
 
-    /// prosody_features テンソルが必要か (phoneme_id_map に prosody 関連キーがあるか)
+    /// 呼び出し側が指定した言語コードの language ID (Issue #1399 / #1019)。
+    ///
+    /// - `language_id_map` が空 (単一言語モデル): `Ok(None)`。ID は渡さない。
+    /// - `pt` / `pt-BR` / `pt-br` / `pt-PT` / `pt-pt` は map の `"pt"` の ID
+    ///   (`docs/spec/pt-dialect-contract.toml` `[language_codes]`)。方言は
+    ///   phonemizer の選択にだけ効く。
+    /// - map に無いコード: [`PiperError::UnsupportedLanguage`]。メッセージに
+    ///   指定されたコードと map のコード一覧を入れる。
+    pub fn resolve_language_id(&self, code: &str) -> Result<Option<i64>, PiperError> {
+        if self.language_id_map.is_empty() {
+            return Ok(None);
+        }
+        let key = piper_plus_g2p::language_code::language_id_key(code);
+        match self.language_id_map.get(key) {
+            Some(&id) => Ok(Some(id)),
+            None => Err(PiperError::UnsupportedLanguage {
+                code: format!(
+                    "'{code}' is not in this model's language_id_map (available: {})",
+                    self.available_languages().join(", ")
+                ),
+            }),
+        }
+    }
+
+    /// `language_id_map` のコードを名前順に返す。
+    pub fn available_languages(&self) -> Vec<&str> {
+        let mut codes: Vec<&str> = self.language_id_map.keys().map(String::as_str).collect();
+        codes.sort_unstable();
+        codes
+    }
+
+    /// prosody_features テンソルが必要か (config からの推定)
+    ///
+    /// 読み込める `phoneme_type` (`openjtalk` / `bilingual` / `multilingual`)
+    /// はどれも prosody を使うので、config.json から読んだ設定では常に `true`。
+    /// モデルが実際に `prosody_features` を受け取るかは ONNX の入力で決まる
+    /// (`ModelCapabilities::has_prosody`)。
+    #[deprecated(note = "every phoneme_type that loads uses prosody features (#1082); \
+                check the model's `prosody_features` input \
+                (`ModelCapabilities::has_prosody`) instead")]
     pub fn needs_prosody(&self) -> bool {
-        // prosody_features の有無はONNXモデルの入力ノードで判定するのが正確
-        // ここではconfig情報からのヒューリスティック
-        self.phoneme_type == PhonemeType::OpenJTalk
-            || self.phoneme_type == PhonemeType::Bilingual
-            || self.phoneme_type == PhonemeType::Multilingual
+        self.phoneme_type.phonemizer_kind().is_some()
     }
 
     /// config.json のフォールバック検索
@@ -589,5 +835,60 @@ mod tests {
         }"#;
         let config: VoiceConfig = serde_json::from_str(json).unwrap();
         assert!(config.validate().is_ok());
+    }
+
+    // Language codes (Issue #1399 / #1019, docs/spec/pt-dialect-contract.toml
+    // [language_codes]).
+
+    fn six_language_config() -> VoiceConfig {
+        serde_json::from_str(
+            r#"{
+                "num_languages": 6,
+                "phoneme_type": "multilingual",
+                "language_id_map": {"ja": 0, "en": 1, "zh": 2, "es": 3, "fr": 4, "pt": 5}
+            }"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn test_resolve_language_id_takes_pt_for_the_five_portuguese_codes() {
+        let config = six_language_config();
+        for code in ["pt", "pt-BR", "pt-br", "pt-PT", "pt-pt"] {
+            assert_eq!(config.resolve_language_id(code).unwrap(), Some(5), "{code}");
+        }
+        assert_eq!(config.resolve_language_id("ja").unwrap(), Some(0));
+        assert_eq!(config.resolve_language_id("fr").unwrap(), Some(4));
+    }
+
+    #[test]
+    fn test_resolve_language_id_rejects_a_code_outside_the_map() {
+        let config = six_language_config();
+        // ko / sv have phonemizers but this model has no ID for them; the
+        // Portuguese spellings outside the contract are not Portuguese.
+        // A combined code (`ja-en`, `ja-pt-PT`) is not a key of the map, so it
+        // is rejected like any other unmapped code (Issue #1399 rule 9).
+        for code in [
+            "ko", "sv", "PT-pt", "pt_PT", "PT", "xx", "ja-en", "ja-pt-PT",
+        ] {
+            match config.resolve_language_id(code) {
+                Err(PiperError::UnsupportedLanguage { code: message }) => {
+                    assert!(message.contains(&format!("'{code}'")), "{message}");
+                    assert!(
+                        message.contains("available: en, es, fr, ja, pt, zh"),
+                        "{message}"
+                    );
+                }
+                other => panic!("{code}: expected UnsupportedLanguage, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn test_resolve_language_id_without_a_map_gives_no_id() {
+        let config: VoiceConfig = serde_json::from_str(r#"{"phoneme_type": "openjtalk"}"#).unwrap();
+        for code in ["ja", "pt-PT", "xx"] {
+            assert_eq!(config.resolve_language_id(code).unwrap(), None, "{code}");
+        }
     }
 }

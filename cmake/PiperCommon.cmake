@@ -35,6 +35,7 @@ set(PIPER_COMMON_SOURCES
   src/cpp/phoneme_parser.cpp
   src/cpp/custom_dictionary.cpp
   src/cpp/language_detector.cpp
+  src/cpp/language_code.cpp
   src/cpp/english_phonemize.cpp
   src/cpp/chinese_phonemize.cpp
   src/cpp/chinese_loanword.cpp
@@ -73,11 +74,6 @@ else()
     # cpp/uncontrolled-process-operation alerts (CodeQL).
     src/cpp/piper_proc_exec.c
   )
-endif()
-
-# Add NEON optimized audio processing for ARM64
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64")
-  list(APPEND PIPER_COMMON_SOURCES src/cpp/audio_neon.cpp)
 endif()
 
 # =============================================================================

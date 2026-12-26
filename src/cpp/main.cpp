@@ -37,8 +37,10 @@
 
 #include "cli_streaming.hpp"
 #include "custom_dictionary.hpp"
+#include "hop_size.hpp"
 #include "json.hpp"
 #include "jsonl_prosody.hpp"
+#include "language_code.hpp"
 #include "model_manager.hpp"
 #include "phoneme_parser.hpp"
 #include "phoneme_silence.hpp"
@@ -198,17 +200,17 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
 // "piper-plus: speaker_embedding: wrong-dim (...)"
 // (piper::checkSpeakerEmbeddingWidth). Returns false when the model has no
 // speaker_embedding input.
-static bool fitSpeakerEmbeddingForModel(std::vector<float>& emb, const piper::ModelSession& session,
-                                        const char* source) {
+static bool fitSpeakerEmbeddingForModel(std::vector<float>& emb,
+                                        const piper::ModelSession& session) {
     if (session.hasSpeakerEmbeddingInput) {
         piper::checkSpeakerEmbeddingWidth(emb, session);
         return true;
     }
     if (session.hasSpeakerEmbedding) {
         piper::fitSpeakerEmbeddingDimIn(
-            emb, session.speakerEmbeddingDim, [source](std::size_t actual, std::int64_t expected) {
-                spdlog::warn("{} has {} values, expected {}; padding/truncating", source, actual,
-                             expected);
+            emb, session.speakerEmbeddingDim, [](std::size_t actual, std::int64_t expected) {
+                spdlog::warn("Speaker embedding has {} values, expected {}; padding/truncating",
+                             actual, expected);
             });
         return true;
     }
@@ -531,35 +533,26 @@ int main(int argc, char *argv[]) {
       piper::warmupModel(voice.session);
   }
 
-  // Resolve --language to a numeric language ID
+  // Resolve --language (a numeric id or a code; pt-PT / pt-pt also pick the
+  // European Portuguese phonemizer). A code the model's language_id_map
+  // lacks or an out-of-range id ends the run; a model without a map warns
+  // and goes on (Issue #1019 / #1399, language_code.hpp).
   if (runConfig.language) {
-    std::string langStr = runConfig.language.value();
-
-    // Try as a numeric ID first
-    try {
-        // Fed as given ([runtime_feed].lid), not bounded by the config's
-        // num_languages; only a negative id falls back to 0.
-        piper::LanguageId lid = std::stol(langStr);
-        if (lid < 0) {
-            spdlog::warn("Language ID {} is negative, using default (0)", lid);
-            voice.synthesisConfig.languageId = 0;
-        } else {
-            voice.synthesisConfig.languageId = lid;
-            spdlog::info("Using language ID: {}", lid);
-        }
-    } catch (const std::exception&) {
-      // Try as a language code (e.g. "ja", "en")
-      if (voice.modelConfig.languageIdMap &&
-          voice.modelConfig.languageIdMap->count(langStr) > 0) {
-        voice.synthesisConfig.languageId =
-            (*voice.modelConfig.languageIdMap)[langStr];
-        spdlog::info("Resolved language '{}' to ID {}",
-                     langStr, voice.synthesisConfig.languageId.value());
-      } else {
-        spdlog::warn("Unknown language '{}', using default (0)", langStr);
-        voice.synthesisConfig.languageId = 0;
+      try {
+          const auto selection =
+              piper::resolveLanguageOption(runConfig.language.value(), voice.modelConfig);
+          if (!selection.warning.empty()) {
+              spdlog::warn("{}", selection.warning);
+          }
+          piper::applyLanguageSelection(voice.synthesisConfig, selection);
+          if (selection.languageId) {
+              spdlog::info("Resolved language '{}' to ID {}", runConfig.language.value(),
+                           selection.languageId.value());
+          }
+      } catch (const piper::LanguageCodeError& e) {
+          cerr << "piper-plus: --language: " << e.what() << endl;
+          return EXIT_FAILURE;
       }
-    }
   }
 
   // Warn if languageId is set but model has no lid input
@@ -578,17 +571,19 @@ int main(int argc, char *argv[]) {
     return EXIT_FAILURE;
   }
 
-  // Scales
-  if (runConfig.noiseScale) {
-    voice.synthesisConfig.noiseScale = runConfig.noiseScale.value();
-  }
-
-  if (runConfig.lengthScale) {
-    voice.synthesisConfig.lengthScale = runConfig.lengthScale.value();
-  }
-
-  if (runConfig.noiseW) {
-    voice.synthesisConfig.noiseW = runConfig.noiseW.value();
+  // Scales (#1071): a flag given wins, even with the fallback value; a flag
+  // left out takes the config's `inference` section, then 0.4 / 1.0 / 0.5.
+  {
+      piper::ScaleOverrides given;
+      given.noiseScale = runConfig.noiseScale;
+      given.lengthScale = runConfig.lengthScale;
+      given.noiseW = runConfig.noiseW;
+      const auto scales = piper::resolveInferenceScales(voice.configRoot, given);
+      voice.synthesisConfig.noiseScale = scales.noiseScale;
+      voice.synthesisConfig.lengthScale = scales.lengthScale;
+      voice.synthesisConfig.noiseW = scales.noiseW;
+      spdlog::debug("Scales: noise_scale={}, length_scale={}, noise_w={}", scales.noiseScale,
+                    scales.lengthScale, scales.noiseW);
   }
 
   if (runConfig.sentenceSilenceSeconds) {
@@ -613,7 +608,10 @@ int main(int argc, char *argv[]) {
   } // if phonemeSilenceSeconds
 
   // Voice cloning: resolve speaker embedding.
-  // --speaker-embedding: load from raw float32 LE binary (cross-runtime format).
+  // --speaker-embedding: load from raw float32 LE binary (cross-runtime
+  //                      format) or .npy. A zero-shot model gets it padded or
+  //                      truncated to its speaker_embedding width, resolved at
+  //                      load (#1082); a model with a mask needs that width.
   // --reference-audio:   currently unsupported in the C++ runtime; emit a
   //                      clear error rather than silently ignore the user's
   //                      intent. Use the Python/Rust runtime to pre-compute
@@ -637,7 +635,7 @@ int main(int argc, char *argv[]) {
           auto emb = readSpeakerEmbeddingFileForCli(*runConfig.speakerEmbeddingPath);
           // Voice cloning with a mask: the model's own dimension, exactly.
           // Zero-shot: the model's declared width, padded or truncated.
-          if (!fitSpeakerEmbeddingForModel(emb, voice.session, "--speaker-embedding")) {
+          if (!fitSpeakerEmbeddingForModel(emb, voice.session)) {
               // Only a model with no speaker_embedding input ignores it.
               spdlog::warn(
                   "Model has no speaker_embedding input; --speaker-embedding "
@@ -820,6 +818,7 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
   auto outputType = runConfig.outputType;
   auto speakerId = voice.synthesisConfig.speakerId;
   auto languageId = voice.synthesisConfig.languageId;
+  auto europeanPortuguese = voice.synthesisConfig.europeanPortuguese;
   auto speakerEmbedding = voice.synthesisConfig.speakerEmbedding;
   std::optional<filesystem::path> maybeOutputPath = runConfig.outputPath;
 
@@ -895,25 +894,40 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
         }
     }
 
-    if (auto jsonLid = jsonlNonNegativeId(lineRoot, "language_id")) {
-        // Fed as given ([runtime_feed].lid), not bounded by the config's
-        // num_languages (a negative one was refused above).
-        voice.synthesisConfig.languageId = static_cast<piper::LanguageId>(*jsonLid);
-    } else if (lineRoot.contains("language")) {
-        auto langCode = lineRoot["language"].get<std::string>();
-        if (voice.modelConfig.languageIdMap &&
-            voice.modelConfig.languageIdMap->count(langCode) > 0) {
-            voice.synthesisConfig.languageId = (*voice.modelConfig.languageIdMap)[langCode];
-        } else {
-            spdlog::warn("Unknown language code in JSON: '{}', using default (0)", langCode);
-            voice.synthesisConfig.languageId = 0;
+    // The line's language_id / language follow the --language rules: an
+    // unknown code or an out-of-range id ends the run, a model without a
+    // language_id_map warns once (Issue #1019 / #1399, language_code.hpp).
+    // Before that, language_id must be a JSON integer >= 0 (else one
+    // wrong-dtype / out-of-range line, [runtime_feed.jsonl_ids]); null is
+    // "not given", as is "language": "". The id resolved here is fed as is:
+    // the engine does not narrow it ([runtime_feed].lid).
+    const auto jsonLid = jsonlNonNegativeId(lineRoot, "language_id");
+    const bool lineHasLanguage =
+        lineRoot.contains("language") && !lineRoot["language"].is_null() &&
+        !(lineRoot["language"].is_string() && lineRoot["language"].get<std::string>().empty());
+    if (jsonLid || lineHasLanguage) {
+        try {
+            const auto selection =
+                jsonLid ? piper::resolveLanguageId(*jsonLid, voice.modelConfig)
+                        : piper::resolveLanguageCode(lineRoot["language"].get<std::string>(),
+                                                     voice.modelConfig);
+            static bool warnedNoMap = false;
+            if (!selection.warning.empty() && !warnedNoMap) {
+                spdlog::warn("{}", selection.warning);
+                warnedNoMap = true;
+            }
+            piper::applyLanguageSelection(voice.synthesisConfig, selection);
+        } catch (const piper::LanguageCodeError& e) {
+            cerr << "piper-plus: JSON input: " << e.what() << endl;
+            exit(EXIT_FAILURE);
         }
     }
 
     // Override speaker embedding from a JSON array of floats. Unlike
-    // --speaker-embedding it is not fitted to the model: a width other than
-    // the graph's throws "piper-plus: speaker_embedding: wrong-dim", which
-    // main() prints as the line's one error line.
+    // --speaker-embedding it is not fitted to the model: its length must be
+    // the voice's speaker_embedding width (#1082), else it throws
+    // "piper-plus: speaker_embedding: wrong-dim", which main() prints as the
+    // line's one error line.
     if (auto emb = jsonlSpeakerEmbedding(lineRoot, voice.session)) {
         if (voice.session.hasSpeakerEmbeddingInput || voice.session.hasSpeakerEmbedding) {
             voice.synthesisConfig.speakerEmbedding = std::move(*emb);
@@ -1296,19 +1310,17 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
         // mode recorded a count, which would make the derived value wrong in
         // the other direction.
         if (emittedSamples > 0) {
-          piper::outputTimingsAsJSON(result.phonemeTimings, timingFile, line,
-                                     voice.synthesisConfig.sampleRate,
-                                     // 256: the same value the 5-argument
-                                     // overload defaults to, so frame_shift_ms
-                                     // is unchanged. Resolving the model's real
-                                     // hop_size here would alter that field and
-                                     // is a separate concern.
-                                     /*hopSize=*/256,
-                                     emittedSamples,
-                                     voice.synthesisConfig.channels);
+            piper::outputTimingsAsJSON(result.phonemeTimings, timingFile, line,
+                                       voice.synthesisConfig.sampleRate,
+                                       // frame_shift_ms is hop / sample_rate:
+                                       // the config's audio.hop_size, not the
+                                       // constant 256 (issue #1084 item 2).
+                                       piper::configHopSize(voice.configRoot), emittedSamples,
+                                       voice.synthesisConfig.channels);
         } else {
-          piper::outputTimingsAsJSON(result.phonemeTimings, timingFile, line,
-                                     voice.synthesisConfig.sampleRate);
+            piper::outputTimingsAsJSON(result.phonemeTimings, timingFile, line,
+                                       voice.synthesisConfig.sampleRate,
+                                       piper::configHopSize(voice.configRoot));
         }
       } else if (runConfig.timingFormat == RunConfig::FORMAT_TSV) {
         piper::outputTimingsAsTSV(result.phonemeTimings, timingFile);
@@ -1360,6 +1372,7 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
   // Restore config (--json-input)
   voice.synthesisConfig.speakerId = speakerId;
   voice.synthesisConfig.languageId = languageId;
+  voice.synthesisConfig.europeanPortuguese = europeanPortuguese;
   voice.synthesisConfig.speakerEmbedding = speakerEmbedding;
 
 } // processLine
@@ -1391,14 +1404,17 @@ void printUsage(char *argv[]) {
           "(float32 values, raw binary or .npy). A zero-shot model takes them "
           "at its speaker_embedding width (fewer are padded with zeros, more "
           "truncated); a model with speaker_embedding_mask takes exactly its "
-          "width (e.g. 256)"
+          "width"
        << endl;
   cerr << "   -l  CODE  --language    CODE  language code or id (default: auto)" << endl;
-  cerr << "   --noise_scale           NUM   generator noise (default: 0.4)"
+  cerr << "   --noise_scale           NUM   generator noise (default: config "
+          "inference.noise_scale, else 0.4)"
        << endl;
-  cerr << "   --length_scale          NUM   phoneme length (default: 1.0)"
+  cerr << "   --length_scale          NUM   phoneme length (default: config "
+          "inference.length_scale, else 1.0)"
        << endl;
-  cerr << "   --noise_w               NUM   phoneme width noise (default: 0.5)"
+  cerr << "   --noise_w               NUM   phoneme width noise (default: config "
+          "inference.noise_w, else 0.5)"
        << endl;
   cerr << "   --sentence_silence      NUM   seconds of silence after each "
           "sentence (default: 0.2)"
@@ -1546,7 +1562,13 @@ void parseArgs(int argc, char *argv[], RunConfig &runConfig) {
       runConfig.speakerEmbeddingPath = filesystem::path(argv[++i]);
     } else if (arg == "-l" || arg == "--language") {
       ensureArg(argc, argv, i);
-      runConfig.language = argv[++i];
+      // --language "" is no language (auto-detection), as when it is absent.
+      std::string value = argv[++i];
+      if (value.empty()) {
+          runConfig.language.reset();
+      } else {
+          runConfig.language = std::move(value);
+      }
     } else if (arg == "--noise_scale" || arg == "--noise-scale") {
       ensureArg(argc, argv, i);
       runConfig.noiseScale = stof(argv[++i]);

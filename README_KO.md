@@ -215,7 +215,7 @@ uv run python -m piper_train.infer_onnx \
 
 주요 옵션: `--speaker-id`(화자 ID), `--device auto|cpu|gpu`, `--noise-scale`(음성 변동), `--length-scale`(말하기 속도), `--noise-scale-w`(음소 길이 변동, 기본값: 0.5)
 
-> **WavLM 모델 권장 설정:** WavLM Discriminator로 학습된 모델 (츠쿠요미짱 등)은 `--noise-scale 0.5`에서 최적의 음질을 얻을 수 있습니다 (기본값은 0.4).
+> **WavLM 모델 권장 설정:** WavLM Discriminator로 학습된 모델 (츠쿠요미짱 등)은 `--noise-scale 0.5`에서 최적의 음질을 얻을 수 있습니다 (지정하지 않으면 모델 config의 `inference` 값, 없으면 0.4).
 
 #### Python CLI 모델 관리
 

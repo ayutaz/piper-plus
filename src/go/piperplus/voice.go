@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 
 	"github.com/ayutaz/piper-plus/src/go/phonemize"
@@ -15,12 +16,19 @@ type Voice struct {
 	engine     *OnnxEngine
 	config     *VoiceConfig
 	phonemizer phonemize.Phonemizer
+	// ptDialects holds, for a model that reads Portuguese, the phonemizer of
+	// each dialect (ptDialectBR / ptDialectEU) that a pt / pt-BR / pt-br or
+	// pt-PT / pt-pt language code reads with; nil otherwise.
+	ptDialects map[string]phonemize.Phonemizer
 	textDict   *phonemize.TextDictionary // custom dictionary for text substitution
 	// phonemeSilence is the load-time default from WithPhonemeSilenceLoad,
 	// used when a request carries no PhonemeSilence map of its own.
 	phonemeSilence map[string]float64
 	logger         *slog.Logger
 	closed         atomic.Bool
+	// noLanguageMapWarn keeps the warning for a language code given to a
+	// model without a language_id_map to one per Voice.
+	noLanguageMapWarn sync.Once
 	// inferHook, when set, replaces the ONNX engine for one request. It is
 	// an internal seam for tests that run the production synthesis paths
 	// with a fake model; it is never set outside tests.
@@ -82,20 +90,12 @@ func LoadVoice(ctx context.Context, modelPath string, opts ...LoadOption) (*Voic
 	}
 	dicts := loadDictionaries(dictSearchDir, dictionaryLanguages(config), logger)
 
-	// Try to create a phonemizer. For "text" phoneme type, failure is non-fatal
-	// since the user provides pre-computed phoneme IDs. Nor is it for a config
-	// that names no language at all (no language_id_map, no language code):
-	// the model still loads and synthesizes phoneme IDs
-	// (docs/spec/onnx-io-signature.toml [runtime_feed] config_gates_load).
-	// For all other types, a working phonemizer is required.
-	var ph phonemize.Phonemizer
-	ph, err = createPhonemizer(config, dicts)
+	// A working phonemizer is required. LoadConfig has already rejected the
+	// phoneme types without one ("espeak", "text", ...; #1082).
+	ph, ptDialects, err := createPhonemizers(config, dicts)
 	if err != nil {
-		if config.PhonemeType != PhonemeTypeText && !configNamesNoLanguage(config) {
-			return nil, fmt.Errorf("piperplus: phonemizer required for phoneme_type %q: %w", config.PhonemeType, err)
-		}
-		logger.Warn("phonemizer not available; use SynthesizeFromIDs for direct phoneme input",
-			"reason", err.Error())
+		_ = engine.Close()
+		return nil, fmt.Errorf("piperplus: phonemizer required for phoneme_type %q: %w", config.PhonemeType, err)
 	}
 
 	// Load custom dictionary for text substitution if paths provided.
@@ -118,6 +118,7 @@ func LoadVoice(ctx context.Context, modelPath string, opts ...LoadOption) (*Voic
 		engine:     engine,
 		config:     config,
 		phonemizer: ph,
+		ptDialects: ptDialects,
 		textDict:   textDict,
 		logger:     logger,
 		// Copied so later changes to the caller's map do not race with synthesis.
@@ -236,10 +237,4 @@ func (v *Voice) DurationsUnavailable() error {
 // ("piper-plus: speaker_embedding: wrong-dim").
 func (v *Voice) SpeakerEmbeddingDim() int {
 	return v.engine.SpeakerEmbeddingDim()
-}
-
-// configNamesNoLanguage reports whether config gives no language to read
-// text in: no language_id_map and no language code for its phoneme type.
-func configNamesNoLanguage(config *VoiceConfig) bool {
-	return len(config.LanguageIDMap) == 0 && singleLanguageCode(config) == ""
 }

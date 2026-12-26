@@ -37,7 +37,11 @@ TOKENS = ["sh", "ch", "N_n", "N_uvular"]
 def phonemizer(monkeypatch):
     prosody = [ProsodyInfo(1, 2, 3), None, ProsodyInfo(4, 5, 6), None]
     fake = SimpleNamespace(phonemize_with_prosody=lambda _text: (TOKENS, prosody))
-    monkeypatch.setattr(inference, "get_phonemizer", lambda _language: fake)
+    monkeypatch.setattr(
+        inference,
+        "get_text_phonemizer",
+        lambda _language, _language_id_map, _phoneme_type=None: fake,
+    )
 
 
 @pytest.fixture(params=["pua", "legacy"])
@@ -65,6 +69,7 @@ def test_timing_keeps_tokens_ids_and_prosody(phonemizer, id_map, caplog):
     engine.phoneme_id_map = id_map
     engine.language_id_map = {}
     engine.phoneme_type = None
+    engine.inference = None  # no inference section: 0.4 / 1.0 / 0.5
     engine.has_durations = True
     engine.has_sid = engine.has_lid = engine.has_speaker_embedding = False
     # No speaker_embedding input: no width (resolved at load in __init__).
@@ -199,6 +204,7 @@ def _engine_with_fake_model(config: dict, output_names: list[str], outputs):
     engine.phoneme_id_map = config["phoneme_id_map"]
     engine.language_id_map = config["language_id_map"]
     engine.phoneme_type = config["phoneme_type"]
+    engine.inference = config.get("inference")
     engine.has_durations = "durations" in output_names
     engine.has_sid = engine.has_lid = engine.has_speaker_embedding = False
     # No speaker_embedding input: no width (resolved at load in __init__).
@@ -306,7 +312,12 @@ def test_one_latin_language_reads_cjk_punctuation_as_ascii(language, text, ascii
     """``language="en"`` (or es / fr) used the Latin G2P directly, without the
     rewrite ``MultilingualPhonemizer`` applies to a Latin segment, so
     "Hello，world" was read as "helloworld". The server must feed the IDs the
-    training side writes for the ASCII text, as the Python runtime does."""
+    training side writes for the ASCII text, as the Python runtime does.
+
+    A Latin language the model lacks (sv for the 6-language test model) is an
+    error before any G2P (docs/spec/cli-flag-contract.toml
+    [language_resolution], #1019); its CJK rewrite is checked by the G2P
+    contract tests."""
     config = _model_config()
 
     def run(_names, inputs):
@@ -317,6 +328,11 @@ def test_one_latin_language_reads_cjk_punctuation_as_ascii(language, text, ascii
         ]
 
     engine = _engine_with_fake_model(config, ["output", "durations"], run)
+    if language not in config.get("language_id_map", {}):
+        with pytest.raises(inference.LanguageNotInModelError, match=language):
+            engine.synthesize(text, language=language)
+        engine.model.run.assert_not_called()
+        return
     engine.synthesize(text, language=language)
     fed = engine.model.run.call_args.args[1]["input"].tolist()[0]
     assert fed == _training_ids(ascii_text, language, config), text

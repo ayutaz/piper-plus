@@ -98,6 +98,11 @@ parser規則に従ってタグを除いた表示可能なテキストとして�
 `POST /` は `text/plain` の本文をテキストとして受け取ります。JSON body を
 送る場合は、サーバーが受け付ける `text`、`speaker_id`、および
 `speaker_embedding`（モデル互換の float32 配列）のフィールドを使用してください。
+`speaker_embedding` の長さは、読み込んだモデルの `speaker_embedding` 入力の幅
+(グラフの値、動的なら config.json の `speaker_embedding_dim`) と一致する必要があり、
+違うと 400 (`piper-plus: speaker_embedding: wrong-dim`) を返します。
+`--noise-scale` / `--length-scale` / `--noise-w` を起動時に指定しなければ、
+モデル設定の `inference` 節の値 (無ければ 0.4 / 1.0 / 0.5) で合成します。
 
 #### `/api/phoneme-timing` のクエリパラメータ
 

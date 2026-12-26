@@ -35,8 +35,10 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 
 from . import PiperVoice
+from .config import SPEAKER_EMBEDDING_ERROR_PREFIX
 from .const import DEFAULT_SENTENCE_SILENCE
 from .download import ensure_voice_exists, find_voice, get_voices, print_model_notice
+from .inference_config import LanguageNotInModelError, resolve_language
 from .phonemize.ssml import SSMLInputError, SSMLParser
 from .scales import check_scale_args
 from .text_sanitize import strip_control_chars
@@ -100,31 +102,39 @@ def _resolve_language_id(
 ) -> int | None:
     """Resolve query parameters to an integer language id.
 
-    Falls back to ``None`` for unparseable / unknown / out-of-range values to
-    preserve the silent-fallback behavior of the FastAPI server (compatible
-    with the previous Flask implementation). Out-of-range values are logged so
-    operators can spot misconfigured clients.
+    ``?language=`` is a language code (Issue #1019 / #1399): a code of the
+    model's ``language_id_map`` or a Portuguese code of
+    ``docs/spec/pt-dialect-contract.toml`` (``pt-PT`` etc. take the id of
+    ``pt``). ``?language=`` with no value is no language (rule 8). A code
+    the map does not have raises :class:`LanguageNotInModelError` (the
+    routes answer 400); a model without a map gets ``None``.
+    ``?language_id=`` wins over it: an integer id the map does not have
+    raises :class:`LanguageNotInModelError` too (400, like the CLI's
+    ``--language 7``, docs/spec/inference-input-contract.toml
+    ``[language_id]``); a value that is not an integer falls back to
+    ``None`` as before. Without a map any integer is passed through.
     """
     lmap = getattr(voice.config, "language_id_map", None) or None
+    # Checked even when ?language_id= wins: the code also selects the G2P.
+    selection = resolve_language(language, lmap) if language else None
 
     if language_id_raw is not None:
         try:
             language_id = int(language_id_raw)
         except (ValueError, TypeError):
             return None
-        if lmap is not None:
-            valid_ids = set(lmap.values())
-            if language_id not in valid_ids:
-                _LOGGER.warning(
-                    "language_id=%s out of range (valid: %s); falling back to None",
-                    language_id,
-                    sorted(valid_ids),
-                )
-                return None
+        if lmap is not None and language_id not in set(lmap.values()):
+            available = ", ".join(
+                code for code, _ in sorted(lmap.items(), key=lambda kv: kv[1])
+            )
+            raise LanguageNotInModelError(
+                f"language id {language_id} is not in this model's "
+                f"language_id_map (available: {available})"
+            )
         return language_id
 
-    if language is not None and lmap is not None:
-        return lmap.get(language)
+    if selection is not None:
+        return selection.language_id
 
     return None
 
@@ -182,11 +192,10 @@ def _voice_embedding_dim(voice: Any) -> int | None:
 def _parse_speaker_embedding(value: Any, expected_dim: int | None) -> np.ndarray:
     """Parse a speaker_embedding payload (list[float] or base64 str) to ndarray.
 
-    Raises ``_InvalidEmbedding`` when the value is malformed or, when
-    *expected_dim* (the loaded voice's resolved width) is given, when it
-    does not hold that many values. ``None`` (a model without a
-    ``speaker_embedding`` input) skips the size check: the embedding is
-    ignored by the synthesis, as before.
+    *expected_dim* is the loaded model's width (graph axis, or the config's
+    ``speaker_embedding_dim``); ``None`` (no ``speaker_embedding`` input)
+    skips the size check. Raises ``_InvalidEmbedding`` when the size differs
+    (``piper-plus: speaker_embedding: wrong-dim``) or the value is malformed.
     """
     if isinstance(value, str):
         try:
@@ -213,18 +222,22 @@ def _parse_speaker_embedding(value: Any, expected_dim: int | None) -> np.ndarray
             "speaker_embedding must be a list[float] or base64-encoded string"
         )
 
-    if expected_dim is not None and (emb.ndim != 1 or emb.shape[-1] != expected_dim):
-        # inference-input-contract.toml [speaker_embedding.error_codes].
+    if emb.ndim != 1:
         raise _InvalidEmbedding(
-            f"{SPEAKER_EMBEDDING_WRONG_DIM_ERROR}: speaker_embedding must "
-            f"contain {expected_dim} float32 values, got {emb.size}"
+            f"{SPEAKER_EMBEDDING_ERROR_PREFIX}wrong-rank "
+            "(speaker_embedding must be a flat list of float32 values)"
+        )
+    if expected_dim is not None and emb.shape[-1] != expected_dim:
+        raise _InvalidEmbedding(
+            f"{SPEAKER_EMBEDDING_WRONG_DIM_ERROR} (speaker_embedding must "
+            f"contain {expected_dim} float32 values, got {emb.shape[-1]})"
         )
     return emb
 
 
 async def _parse_json_body(
     request: Request,
-    embedding_dim: int | None = None,
+    expected_dim: int | None = None,
 ) -> tuple[str | None, np.ndarray | None, int | None]:
     """Parse a JSON POST body for ``text``, ``speaker_embedding``, ``speaker_id``.
 
@@ -267,7 +280,7 @@ async def _parse_json_body(
 
     emb: np.ndarray | None = None
     if "speaker_embedding" in payload and payload["speaker_embedding"] is not None:
-        emb = _parse_speaker_embedding(payload["speaker_embedding"], embedding_dim)
+        emb = _parse_speaker_embedding(payload["speaker_embedding"], expected_dim)
 
     sid = payload.get("speaker_id")
     if sid is not None and not isinstance(sid, int):
@@ -348,10 +361,16 @@ def create_app(voice: Any, synthesize_args: dict[str, Any]) -> FastAPI:
         if is_ssml:
             body_text = ssml_text
 
-        resolved_language_id = _resolve_language_id(voice, language_id, language)
+        try:
+            resolved_language_id = _resolve_language_id(voice, language_id, language)
+        except LanguageNotInModelError as exc:
+            return _error_response(400, str(exc))
         is_streaming = _parse_bool_flag(streaming)
 
         per_request_kwargs: dict[str, Any] = dict(synthesize_args)
+        if language:
+            # The code selects the G2P rules (pt-PT: European Portuguese).
+            per_request_kwargs["language"] = language
         if request_speaker_embedding is not None:
             per_request_kwargs["speaker_embedding"] = request_speaker_embedding
         if request_speaker_id is not None:
@@ -481,9 +500,14 @@ def create_app(voice: Any, synthesize_args: dict[str, Any]) -> FastAPI:
                 400, f"Unsupported format: {fmt_lower}. Use 'json' or 'tsv'."
             )
 
-        resolved_language_id = _resolve_language_id(voice, language_id, language)
+        try:
+            resolved_language_id = _resolve_language_id(voice, language_id, language)
+        except LanguageNotInModelError as exc:
+            return _error_response(400, str(exc))
 
         per_request_kwargs: dict[str, Any] = dict(synthesize_args)
+        if language:
+            per_request_kwargs["language"] = language
         if request_speaker_embedding is not None:
             per_request_kwargs["speaker_embedding"] = request_speaker_embedding
         if request_speaker_id is not None:
@@ -540,13 +564,31 @@ def main() -> None:
     parser.add_argument("-c", "--config", help="Path to model config file")
     parser.add_argument("-s", "--speaker", type=int, help="Id of speaker (default: 0)")
     parser.add_argument(
-        "--length-scale", "--length_scale", type=float, help="Phoneme length"
+        "--length-scale",
+        "--length_scale",
+        type=float,
+        help=(
+            "Phoneme length (default: the model config's inference.length_scale, "
+            "else 1.0)"
+        ),
     )
     parser.add_argument(
-        "--noise-scale", "--noise_scale", type=float, help="Generator noise"
+        "--noise-scale",
+        "--noise_scale",
+        type=float,
+        help=(
+            "Generator noise (default: the model config's inference.noise_scale, "
+            "else 0.4)"
+        ),
     )
     parser.add_argument(
-        "--noise-w", "--noise_w", type=float, help="Phoneme width noise"
+        "--noise-w",
+        "--noise_w",
+        type=float,
+        help=(
+            "Phoneme width noise (default: the model config's inference.noise_w, "
+            "else 0.5)"
+        ),
     )
     parser.add_argument("--cuda", action="store_true", help="Use GPU")
     parser.add_argument(

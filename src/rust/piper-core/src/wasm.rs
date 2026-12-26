@@ -104,9 +104,13 @@ impl WasmVoice {
 
         // Same load-time width rule as OnnxEngine (Issue #1082): a dynamic
         // axis without config.json `speaker_embedding_dim` fails here with
-        // `piper-plus: speaker_embedding: dim-unknown`.
-        let speaker_embedding_dim =
-            crate::engine::resolve_session_speaker_embedding_dim(&session, &config)?;
+        // `piper-plus: speaker_embedding: dim-unknown`. `0` = no
+        // `speaker_embedding` input.
+        let speaker_embedding_dim = crate::config::resolve_speaker_embedding_dim(
+            crate::engine::speaker_embedding_axis(&session),
+            config.speaker_embedding_dim.as_ref(),
+        )?
+        .unwrap_or(0);
 
         let capabilities = WasmModelCapabilities {
             has_sid: has_input("sid"),
@@ -147,7 +151,12 @@ impl WasmVoice {
     ///
     /// Same as [`Self::synthesize_ids_with_embedding`] with no speaker
     /// embedding: a graph that declares `speaker_embedding` gets zeros of its
-    /// declared width (and `speaker_embedding_mask` 0 when declared).
+    /// width resolved at load (and `speaker_embedding_mask` 0 when declared).
+    ///
+    /// The scales are used as given (explicit values win over the config's
+    /// `inference` section). To take the scales the caller did not give from
+    /// the config, pass the values of [`WasmVoice::resolve_scales`]
+    /// (Issue #1071).
     ///
     /// Scales outside the contract range ([`crate::scales`]) are rejected
     /// with `PiperError::InvalidArgument` (`piper-plus: scales: <code>`)
@@ -341,6 +350,29 @@ impl WasmVoice {
     pub fn capabilities(&self) -> &WasmModelCapabilities {
         &self.capabilities
     }
+
+    /// Width of the model's `speaker_embedding` input, resolved at load
+    /// (Issue #1082); `None` when the model has no such input. The same
+    /// value as [`WasmModelCapabilities::speaker_embedding_dim`] (`0` there).
+    pub fn speaker_embedding_dim(&self) -> Option<usize> {
+        self.capabilities
+            .has_speaker_embedding
+            .then_some(self.capabilities.speaker_embedding_dim)
+    }
+
+    /// The scales to pass to [`WasmVoice::synthesize_ids`] (Issue #1071):
+    /// an explicit value (`Some`) > the config's `inference` section
+    /// (`noise_w`, else the legacy `noise_scale_w`) > 0.4 / 1.0 / 0.5
+    /// ([`crate::config::resolve_scales`]).
+    pub fn resolve_scales(
+        &self,
+        noise_scale: Option<f32>,
+        length_scale: Option<f32>,
+        noise_w: Option<f32>,
+    ) -> crate::config::Scales {
+        self.config
+            .resolve_scales(noise_scale, length_scale, noise_w)
+    }
 }
 
 /// Convert i16 PCM samples to f32 normalized audio (-1.0 to 1.0)
@@ -390,9 +422,11 @@ pub fn samples_to_wav_bytes(samples: &[i16], sample_rate: u32) -> Vec<u8> {
 }
 
 /// Parse config JSON string into VoiceConfig
+///
+/// `phoneme_type` is checked here, like [`VoiceConfig::load`]
+/// (`unsupported-phoneme-type`, Issue #1082).
 pub fn parse_config(config_json: &str) -> Result<VoiceConfig, PiperError> {
-    let config: VoiceConfig = serde_json::from_str(config_json)?;
-    Ok(config)
+    VoiceConfig::from_json_str(config_json)
 }
 
 // ---------------------------------------------------------------------------

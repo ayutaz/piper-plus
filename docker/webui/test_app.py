@@ -69,6 +69,47 @@ def _extract_function(name: str) -> str:
     raise ValueError(f"function {name!r} not found in app.py")
 
 
+# The config.json helpers (parse_phoneme_type, resolve_scales, ...) come from
+# the same piper_train.ort_utils module loaded above.
+ort_utils = _ort_utils
+# ``resolve_language_id`` and ``resolve_hop_size`` (and what they use) come
+# from ``piper_train.infer_onnx``, which this environment does not install:
+# read them from the repository's source the same way.
+_INFER_ONNX_PY = (
+    Path(__file__).resolve().parents[2] / "src/python/piper_train/infer_onnx.py"
+)
+_INFER_ONNX_NAMES = (
+    "PT_DIALECT_CODES",
+    "LanguageNotInModelError",
+    "split_language_codes",
+    "_available_languages",
+    "resolve_language_id",
+    "DEFAULT_HOP_SIZE",
+    "resolve_hop_size",
+)
+
+
+def _infer_onnx_language_source() -> str:
+    tree = ast.parse(_INFER_ONNX_PY.read_text(encoding="utf-8"))
+    parts = []
+    for node in tree.body:
+        name = None
+        if isinstance(node, ast.FunctionDef | ast.ClassDef):
+            name = node.name
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            name = node.target.id
+        elif (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+        ):
+            name = node.targets[0].id
+        if name in _INFER_ONNX_NAMES:
+            parts.append(ast.unparse(node))
+    assert len(parts) == len(_INFER_ONNX_NAMES), parts
+    return "\n\n".join(parts)
+
+
 # piper_plus_g2p is not installed in the WebUI test environment
 # (environments/webui holds the piper-plus runtime; the Docker image installs
 # piper_plus_g2p with piper_train), so app.py's SSMLParser and Phonemizer come
@@ -103,6 +144,7 @@ _ns: dict = {
     "run_and_read_outputs": _ort_utils.run_and_read_outputs,
     "SSMLParser": _G2P_SSML.SSMLParser,
 }
+exec(_infer_onnx_language_source(), _ns)  # noqa: S102
 exec(_extract_function("_is_short_text"), _ns)  # noqa: S102
 _is_short_text = _ns["_is_short_text"]
 
@@ -140,7 +182,9 @@ class TestSupportedLanguages:
     will fail loudly if anyone re-adds ko/sv without also publishing a
     checkpoint that supports them."""
 
-    EXPECTED_LANGUAGES = {"ja", "en", "zh", "es", "fr", "pt"}
+    # pt-PT reads European Portuguese with the model's pt language id
+    # (docs/spec/pt-dialect-contract.toml, Issue #1399).
+    EXPECTED_LANGUAGES = {"ja", "en", "zh", "es", "fr", "pt", "pt-PT"}
 
     def test_sample_texts_keys_match_supported_set(self):
         assert set(_SAMPLE_TEXTS_KEYS) == self.EXPECTED_LANGUAGES, (
@@ -309,6 +353,7 @@ class TestBuildSessionInputs:
             noise_scale=0.4,
             length_scale=1.0,
             noise_scale_w=0.5,
+            speaker_embedding_dim=256,
         )
         assert "speaker_embedding" in inputs
         assert "speaker_embedding_mask" in inputs
@@ -420,6 +465,41 @@ class TestBuildSessionInputs:
         # First entry preserved, None becomes [0, 0, 0].
         assert inputs["prosody_features"][0, 0].tolist() == [1, 2, 3]
         assert inputs["prosody_features"][0, 1].tolist() == [0, 0, 0]
+
+    _LID_SESSION_INPUTS = (
+        ("input", ["batch", "seq"]),
+        ("input_lengths", ["batch"]),
+        ("scales", [3]),
+        ("lid", ["batch"]),
+    )
+    _SIX_LANGS = {"ja": 0, "en": 1, "zh": 2, "es": 3, "fr": 4, "pt": 5}
+
+    def _lid(self, language, language_id_map):
+        inputs = _build_session_inputs(
+            session=_FakeOnnxSession(list(self._LID_SESSION_INPUTS)),
+            phoneme_ids=self._phoneme_ids(),
+            prosody_features_data=[],
+            speaker_id=0,
+            language=language,
+            language_id_map=language_id_map,
+            noise_scale=0.4,
+            length_scale=1.0,
+            noise_scale_w=0.5,
+        )
+        return inputs["lid"].tolist()
+
+    @pytest.mark.parametrize("code", ["pt", "pt-BR", "pt-br", "pt-PT", "pt-pt"])
+    def test_pt_dialect_codes_use_the_pt_language_id(self, code):
+        """docs/spec/pt-dialect-contract.toml [language_codes] (Issue #1399)."""
+        assert self._lid(code, self._SIX_LANGS) == [5]
+
+    @pytest.mark.parametrize("code", ["ko", "PT-pt", "pt-AO"])
+    def test_code_not_in_map_raises_with_available_codes(self, code):
+        with pytest.raises(ValueError, match="available: ja, en, zh, es, fr, pt"):
+            self._lid(code, self._SIX_LANGS)
+
+    def test_no_map_feeds_lid_zero(self):
+        assert self._lid("es", {}) == [0]
 
     def test_zero_shot_export_without_mask_gets_no_mask(self):
         """The current zero-shot exports declare speaker_embedding without
@@ -545,6 +625,8 @@ def _load_synthesize(phoneme_ids, config, session, calls):
     ns: dict = {
         "np": np,
         "run_and_read_outputs": _ort_utils.run_and_read_outputs,
+        "resolve_language_id": _ns["resolve_language_id"],
+        "LanguageNotInModelError": _ns["LanguageNotInModelError"],
         "_build_session_inputs": _build_session_inputs,
         "_is_short_text": _is_short_text,
         "gr": SimpleNamespace(Warning=lambda *_a, **_kw: None, Error=RuntimeError),
@@ -554,6 +636,8 @@ def _load_synthesize(phoneme_ids, config, session, calls):
         "_get_session": lambda _path: session,
         # The fake model declares no speaker_embedding: no width.
         "_get_speaker_embedding_dim": lambda _path: None,
+        "parse_phoneme_type": ort_utils.parse_phoneme_type,
+        "resolve_scales": ort_utils.resolve_scales,
         "text_to_phoneme_ids_and_prosody": lambda *_a, **_kw: (
             list(phoneme_ids),
             [None] * len(phoneme_ids),
@@ -590,6 +674,7 @@ def _load_synthesize(phoneme_ids, config, session, calls):
         return audio[:100]
 
     ns["ids_have_bos_eos"] = ids_have_bos_eos
+    ns["resolve_hop_size"] = _ns["resolve_hop_size"]
     ns["prepare_short_text_input"] = prepare_short_text_input
     ns["trim_short_text_output"] = trim_short_text_output
     for name in (
@@ -641,6 +726,92 @@ class TestSynthesizeShortText:
         assert (hop_size, sample_rate) == (512, 44100)
         assert result[0] == 44100
         assert len(result[1]) == 100
+
+    @pytest.mark.parametrize("hop", ["512", True, 0, -256, 512.5, None])
+    def test_trim_hop_falls_back_to_the_default_like_infer_onnx(self, hop):
+        """synthesize() reads the hop with piper_train's resolve_hop_size
+        (issue #1084): a value that is not a positive whole number trims
+        with the default 256, as every runtime does
+        (tests/fixtures/short_text/contract.json trim.hop_size_cases)."""
+        calls: list = []
+        config = {**self.CONFIG, "audio": {"sample_rate": 44100, "hop_size": hop}}
+        synthesize = _load_synthesize([9, 5, 6, 7, 10], config, _SynthSession(), calls)
+        synthesize("はい。", "model.onnx", 0, "ja", 0.4, 1.0, 0.5)
+        trims = [c for c in calls if c[0] == "trim"]
+        assert [t[4] for t in trims] == [256]
+
+
+class TestSynthesizeLanguage:
+    CONFIG = {
+        "audio": {"sample_rate": 22050, "hop_size": 256},
+        "phoneme_id_map": {"^": [9], "$": [10], "a": [5]},
+        "language_id_map": {"ja": 0, "en": 1},
+    }
+
+    def test_code_not_in_map_is_a_gradio_error(self):
+        """The UI shows the available codes instead of a Japanese lid."""
+        session = _SynthSession()
+        synthesize = _load_synthesize([9, 5, 10], self.CONFIG, session, [])
+        with pytest.raises(RuntimeError, match=r"'fr'.*available: ja, en"):
+            synthesize("Bonjour tout le monde.", "model.onnx", 0, "fr", 0.4, 1.0, 0.5)
+        assert session.last_feed is None
+
+    @pytest.mark.parametrize("code", ["pt", "pt-BR", "pt-br", "pt-PT", "pt-pt"])
+    def test_ssml_segments_read_the_code_with_the_pt_id(self, code):
+        """SSML (#1080) passes the code to the G2P of every segment and feeds
+        the id of ``pt``, as plain text does (Issue #1399)."""
+
+        class _LidSession(_SynthSession):
+            def __init__(self):
+                super().__init__()
+                self.feeds: list[dict] = []
+
+            def get_inputs(self):
+                return [*super().get_inputs(), _FakeOnnxInput("lid", [1])]
+
+            def run(self, output_names, feed):
+                self.feeds.append(feed)
+                return super().run(output_names, feed)
+
+        config = {**self.CONFIG, "language_id_map": {"ja": 0, "en": 1, "pt": 5}}
+        session = _LidSession()
+        synthesize = _load_synthesize([9, 5, 10], config, session, [])
+        languages: list[str] = []
+
+        def text_to_phoneme_ids_and_prosody(_text, _id_map, *, language, **_kw):
+            languages.append(language)
+            return [9, 5, 10], [None] * 3
+
+        synthesize.__globals__["text_to_phoneme_ids_and_prosody"] = (
+            text_to_phoneme_ids_and_prosody
+        )
+        synthesize.__globals__["_SSML_SENTENCE_SILENCE"] = 0.0
+        synthesize(
+            '<speak>noite<break time="10ms"/>leite</speak>',
+            "model.onnx",
+            0,
+            code,
+            0.4,
+            1.0,
+            0.5,
+        )
+        assert languages == [code, code]
+        assert [feed["lid"].tolist() for feed in session.feeds] == [[5], [5]]
+
+    def test_ssml_code_not_in_map_is_a_gradio_error(self):
+        session = _SynthSession()
+        synthesize = _load_synthesize([9, 5, 10], self.CONFIG, session, [])
+        with pytest.raises(RuntimeError, match=r"'fr'.*available: ja, en"):
+            synthesize(
+                '<speak><break time="10ms"/></speak>',
+                "model.onnx",
+                0,
+                "fr",
+                0.4,
+                1.0,
+                0.5,
+            )
+        assert session.last_feed is None
 
 
 # ---------------------------------------------------------------------------
@@ -726,6 +897,13 @@ def _synthesize_for_kind(case: dict, tmp_path: Path, config: dict | None = None)
         ),
         "build_conditioning_feed": _ort_utils.build_conditioning_feed,
         "run_and_read_outputs": _ort_utils.run_and_read_outputs,
+        "parse_phoneme_type": _ort_utils.parse_phoneme_type,
+        "resolve_scales": _ort_utils.resolve_scales,
+        # app.py imports these from piper_train.infer_onnx (Issues #1084,
+        # #1399), read from the source tree.
+        "resolve_hop_size": _ns["resolve_hop_size"],
+        "resolve_language_id": _ns["resolve_language_id"],
+        "LanguageNotInModelError": _ns["LanguageNotInModelError"],
         "print_model_notice": lambda *_a, **_kw: None,
         "_is_short_text": _is_short_text,
         "gr": SimpleNamespace(Warning=lambda *_a, **_kw: None, Error=_GrError),
@@ -991,6 +1169,214 @@ class TestSpeakerEmbeddingWidthAtLoad:
 
 
 # ---------------------------------------------------------------------------
+# config.json interpretation (Issues #1071, #1082)
+# ---------------------------------------------------------------------------
+# Shared fixture tests/fixtures/config/config_interpretation_cases.json:
+# scales = slider / caller value > config.json ``inference`` > 0.4 / 1.0 /
+# 0.5; only openjtalk / bilingual / multilingual are accepted as
+# ``phoneme_type``; the speaker_embedding width is resolved when the model
+# loads. The sliders start at the model's ``inference`` values.
+_CONFIG_FIXTURE = json.loads(
+    (_REPO_ROOT / "tests/fixtures/config/config_interpretation_cases.json").read_text(
+        encoding="utf-8"
+    )
+)
+_SCALE_CASES = _CONFIG_FIXTURE["scales"]["cases"]
+_PHONEME_TYPE_CASES = _CONFIG_FIXTURE["phoneme_type"]["cases"]
+_DIM_CASES = _CONFIG_FIXTURE["speaker_embedding_dim"]["cases"]
+
+
+def _expected_scales(case):
+    e = case["expected"]
+    return [e["noise_scale"], e["length_scale"], e["noise_w"]]
+
+
+def _write_model(tmp_path, **config):
+    model = tmp_path / "model.onnx"
+    model.write_bytes(b"\x00")
+    base = {"phoneme_id_map": {"_": [0], "^": [1], "$": [2], "a": [5]}}
+    base.update(config)
+    (tmp_path / "model.onnx.json").write_text(json.dumps(base), encoding="utf-8")
+    return str(model)
+
+
+def _load_app_functions(*names, **extra):
+    ns: dict = {
+        # ``_get_session`` is annotated ``-> onnxruntime.InferenceSession``.
+        # Python < 3.14 evaluates that annotation when ``exec`` defines the
+        # function, so the name must exist even though the tests never open
+        # a real session.
+        "onnxruntime": SimpleNamespace(InferenceSession=object),
+        "json": json,
+        "Path": Path,
+        "np": np,
+        "threading": threading,
+        "_cache_lock": threading.Lock(),
+        "_config_cache": {},
+        "_session_cache": {},
+        "_speaker_embedding_dim_cache": {},
+        "parse_phoneme_type": ort_utils.parse_phoneme_type,
+        "resolve_scales": ort_utils.resolve_scales,
+        "resolve_session_speaker_embedding_dim": (
+            ort_utils.resolve_session_speaker_embedding_dim
+        ),
+        "print_model_notice": lambda *_a, **_kw: None,
+        **extra,
+    }
+    for name in ("load_config", *names):
+        exec(_extract_function(name), ns)  # noqa: S102
+    return ns
+
+
+class TestModelScales:
+    @pytest.mark.parametrize(
+        "case",
+        [c for c in _SCALE_CASES if not c["explicit"]],
+        ids=lambda c: c["name"],
+    )
+    def test_sliders_start_at_the_config_values(self, tmp_path, case):
+        inference = case["config_inference"]
+        model = _write_model(
+            tmp_path, **({} if inference is None else {"inference": inference})
+        )
+        ns = _load_app_functions("model_scales")
+        assert list(ns["model_scales"](model)) == pytest.approx(
+            _expected_scales(case), abs=1e-6
+        )
+
+    def test_no_model_takes_the_fallback(self):
+        ns = _load_app_functions("model_scales")
+        fallback = _CONFIG_FIXTURE["scales"]["fallback"]
+        assert list(ns["model_scales"](None)) == pytest.approx(
+            [fallback["noise_scale"], fallback["length_scale"], fallback["noise_w"]]
+        )
+
+    def test_sliders_have_no_hardcoded_initial_value(self):
+        for label in ("Noise Scale", "Length Scale", "Noise Scale W"):
+            for value in ("0.4", "1.0", "0.5"):
+                assert f'value={value}, label="{label}"' not in _source
+
+
+class TestSynthesizeScales:
+    """synthesize() is what the button calls: caller value > config > fallback."""
+
+    @pytest.mark.parametrize("case", _SCALE_CASES, ids=lambda c: c["name"])
+    def test_fixture_case(self, case):
+        config = dict(TestSynthesizeShortText.CONFIG)
+        if case["config_inference"] is not None:
+            config["inference"] = case["config_inference"]
+        calls: list = []
+        synthesize = _load_synthesize(
+            [9] + [5] * 20 + [10], config, _SynthSession(), calls
+        )
+        explicit = case["explicit"]
+        synthesize(
+            "こんにちは",
+            "model.onnx",
+            0,
+            "ja",
+            explicit.get("noise_scale"),
+            explicit.get("length_scale"),
+            explicit.get("noise_w"),
+        )
+        prepares = [c for c in calls if c[0] == "prepare"]
+        assert list(prepares[0][2:5]) == pytest.approx(_expected_scales(case), abs=1e-6)
+
+
+class TestConfigPhonemeType:
+    @pytest.mark.parametrize("case", _PHONEME_TYPE_CASES, ids=lambda c: c["name"])
+    def test_config_load(self, tmp_path, case):
+        extra = {"phoneme_type": case["value"]} if case["present"] else {}
+        model = _write_model(tmp_path, **extra)
+        ns = _load_app_functions("_get_config")
+        if "expected_error" in case:
+            with pytest.raises(ValueError) as excinfo:
+                ns["_get_config"](model)
+            message = str(excinfo.value)
+            assert message.startswith(_CONFIG_FIXTURE["phoneme_type"]["error_prefix"])
+            assert case["expected_error"] in message
+        else:
+            config = ns["_get_config"](model)
+            assert ort_utils.parse_phoneme_type(config) == case["expected_kind"]
+
+    @pytest.mark.parametrize("language", ["ja", "en"])
+    @pytest.mark.parametrize(
+        "case",
+        [c for c in _PHONEME_TYPE_CASES if "expected_error" not in c],
+        ids=lambda c: c["name"],
+    )
+    def test_synthesize_passes_the_phoneme_type(self, case, language):
+        """synthesize() hands the parsed phoneme_type to
+        ``piper_train.infer_onnx.text_to_phoneme_ids_and_prosody``, which picks
+        the phonemizer and the ID layout from it alone (openjtalk: Japanese G2P,
+        no PAD, whatever num_languages / language_id_map hold; tested in
+        src/python/tests/test_config_interpretation.py)."""
+        config = {
+            "audio": {"sample_rate": 22050, "hop_size": 256},
+            "phoneme_id_map": {"_": [0], "^": [9], "$": [10], "a": [5]},
+        }
+        config.update(json.loads(json.dumps(case.get("config", {}))))
+        if case["present"]:
+            config["phoneme_type"] = case["value"]
+        calls: list = []
+        synthesize = _load_synthesize([9, 5, 10], config, _SynthSession(), calls)
+        seen: list[dict] = []
+
+        def spy(text, phoneme_id_map, **kwargs):
+            seen.append({"text": text, "phoneme_id_map": phoneme_id_map, **kwargs})
+            return [9, 5, 10], [None, None, None]
+
+        synthesize.__globals__["text_to_phoneme_ids_and_prosody"] = spy
+        synthesize("test", "model.onnx", 0, language, 0.4, 1.0, 0.5)
+        assert len(seen) == 1
+        assert seen[0]["phoneme_type"] == case["expected_kind"]
+        assert seen[0]["language"] == language
+        assert seen[0]["language_id_map"] == config.get("language_id_map", {})
+
+
+class TestConfigSpeakerEmbeddingDim:
+    @pytest.mark.parametrize("case", _DIM_CASES, ids=lambda c: c["name"])
+    def test_model_load(self, tmp_path, case):
+        specs = [
+            ("input", ["batch", "seq"]),
+            ("input_lengths", ["batch"]),
+            ("scales", [3]),
+        ]
+        if case["graph_dim"] is not None:
+            axis = "emb_dim" if case["graph_dim"] == "dynamic" else case["graph_dim"]
+            specs += [
+                ("speaker_embedding", ["batch", axis]),
+                ("speaker_embedding_mask", ["batch", 1]),
+            ]
+        extra = (
+            {}
+            if case["config_dim"] is None
+            else {"speaker_embedding_dim": case["config_dim"]}
+        )
+        model = _write_model(tmp_path, **extra)
+        warmups: list = []
+        ns = _load_app_functions(
+            "_get_config",
+            "_get_session",
+            "_get_speaker_embedding_dim",
+            create_session_with_cache=lambda *_a, **_kw: _FakeOnnxSession(specs),
+            warmup_onnx_session=lambda _s, **kw: warmups.append(kw),
+        )
+        if "expected_error" in case:
+            with pytest.raises(ValueError) as excinfo:
+                ns["_get_session"](model)
+            message = str(excinfo.value)
+            assert message.startswith(
+                _CONFIG_FIXTURE["speaker_embedding_dim"]["error_prefix"]
+            )
+            assert case["expected_error"] in message
+            assert warmups == []
+            return
+        assert ns["_get_speaker_embedding_dim"](model) == case["expected"]
+        assert warmups == [{"speaker_embedding_dim": case["expected"]}]
+
+
+# ---------------------------------------------------------------------------
 # SSML synthesis in synthesize() (#1080)
 # ---------------------------------------------------------------------------
 # synthesize() renders SSML by the rules of the Python runtime
@@ -1063,6 +1449,9 @@ def _load_app_synthesize(
         "Phonemizer": _G2P_BASE.Phonemizer,
         "build_conditioning_feed": _ort_utils.build_conditioning_feed,
         "run_and_read_outputs": _ort_utils.run_and_read_outputs,
+        # app.py imports these from piper_train.infer_onnx (Issue #1399).
+        "resolve_language_id": _ns["resolve_language_id"],
+        "LanguageNotInModelError": _ns["LanguageNotInModelError"],
     }
     for node in _tree.body:
         if isinstance(node, ast.Assign):
@@ -1105,8 +1494,13 @@ def _load_app_synthesize(
             "_get_config": lambda _path: config,
             "_get_session": lambda _path: session,
             "_get_speaker_embedding_dim": lambda _path: None,
+            "parse_phoneme_type": ort_utils.parse_phoneme_type,
+            "resolve_scales": ort_utils.resolve_scales,
             "text_to_phoneme_ids_and_prosody": text_to_phoneme_ids_and_prosody,
             "ids_have_bos_eos": lambda _ids, _map: True,
+            # piper_train.infer_onnx.resolve_hop_size, read from the source
+            # tree like resolve_language_id.
+            "resolve_hop_size": _ns["resolve_hop_size"],
             "prepare_short_text_input": prepare_short_text_input,
             "trim_short_text_output": lambda audio, *_a, **_kw: audio,
         }
@@ -1213,6 +1607,30 @@ class TestSynthesizeSsml:
         )
         assert [t for t, _ in _speech_steps(calls)] == ["こんにちは、元気ですか"]
         assert len(audio) == expected_samples
+
+    def test_prosody_rate_multiplies_the_config_length_scale(self):
+        """#1071 x #1080: a scale left None takes config.json's ``inference``
+        value first, and the segment's rate multiplies that value."""
+        calls: list = []
+        synthesize = _load_app_synthesize(
+            22050, _MarkerSession(), calls, sentence_silence=0.0
+        )
+        config = synthesize.__globals__["_get_config"]("model.onnx")
+        config["inference"] = {
+            "noise_scale": 0.667,
+            "length_scale": 0.8,
+            "noise_w": 0.8,
+        }
+        synthesize(
+            '<speak><prosody rate="x-slow">こんにちは</prosody></speak>',
+            "model.onnx",
+            0,
+            "ja",
+            None,
+            None,
+            None,
+        )
+        assert _speech_steps(calls) == [("こんにちは", pytest.approx(0.8 * 1.5))]
 
     def test_default_sentence_silence_is_piper_voice_default(self):
         """Without an override the document ends with 0.2 s (PiperVoice's

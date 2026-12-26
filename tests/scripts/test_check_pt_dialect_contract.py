@@ -277,3 +277,89 @@ def test_missing_mirror_file_fails(tmp_path):
     }
     errors = mod.check_runtime_files(tmp_path, table, runtimes)
     assert len(errors) == 1 and "gone.go" in errors[0]
+
+
+# ------------------------------------------- language codes at every entry
+#
+# Issue #1399: the TTS entries that take a language code (CLI --language,
+# JSON input, the Voice / session API, the servers, the C API / FFI) took
+# ``pt`` alone. Each entry has a test that passes every [language_codes]
+# code through it, and a covered row pins all five codes.
+
+ENTRY_POINT_TESTS = {
+    "src/python_run/tests/test_cli_language.py",
+    "src/python_run/tests/test_voice_language_code.py",
+    "src/python/tests/test_infer_onnx_language.py",
+    "docker/python-inference/test_openai_api.py",
+    "src/rust/piper-core/src/voice.rs",
+    "src/rust/piper-cli/tests/test_cli_smoke.rs",
+    "src/rust/piper-wasm/src/lib.rs",
+    "src/rust/piper-plus-g2p/tests/pt_language_codes.rs",
+    "src/go/piperplus/language_code_test.go",
+    "src/csharp/PiperPlus.Cli.Tests/LanguageCodeTests.cs",
+    "src/cpp/tests/test_language_code.cpp",
+    "src/cpp/tests/test_c_api_integration.cpp",
+    "src/wasm/openjtalk-web/test/js/test-piper-plus-language-codes.js",
+    "android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/PtDialectParityTest.kt",
+    "tests/PiperPlusG2PTests/PtDialectParityTests.swift",
+}
+
+CODES = '["pt", "pt-BR", "pt-br", "pt-PT", "pt-pt"]'
+CODES_TOML = '[language_codes]\npt = "pt-BR"\n"pt-BR" = "pt-BR"\n"pt-br" = "pt-BR"\n"pt-PT" = "pt-PT"\n"pt-pt" = "pt-PT"\n'
+
+
+def _covered(literals: str | None, test: str = "src/alpha/tests/test_pt.py") -> dict:
+    row = f'[[consumers]]\nruntime = "Alpha"\nstatus = "covered"\ntest = "{test}"\n'
+    row += 'entry_points = ["get_phonemizer"]\n'
+    if literals is not None:
+        row += f"literals = {literals}\n"
+    return tomllib.loads(CODES_TOML + row)
+
+
+def test_every_entry_point_test_is_a_consumer():
+    named = set()
+    for row in _contract()["consumers"]:
+        if row["status"] != "covered":
+            continue
+        test = row.get("test", [])
+        named |= set(test if isinstance(test, list) else [test])
+    assert named >= ENTRY_POINT_TESTS
+
+
+def test_current_contract_pins_every_code_on_covered_rows():
+    assert _module().check_code_literals(ROOT, _contract()) == []
+
+
+def test_covered_row_with_every_code_passes(tmp_path):
+    mod, _ = _toy(tmp_path)
+    assert mod.check_code_literals(tmp_path, _covered(CODES)) == []
+
+
+def test_covered_row_that_misses_an_alias_fails(tmp_path):
+    """A row that pins only ``pt`` / ``pt-PT`` does not pin the aliases."""
+    mod, _ = _toy(tmp_path)
+    errors = mod.check_code_literals(tmp_path, _covered('["pt", "pt-PT"]'))
+    assert len(errors) == 1
+    assert "pt-BR" in errors[0] and "pt-br" in errors[0] and "pt-pt" in errors[0]
+
+
+def test_covered_row_without_literals_must_read_the_contract(tmp_path):
+    mod, _ = _toy(tmp_path)
+    errors = mod.check_code_literals(tmp_path, _covered(None))
+    assert len(errors) == 1 and "pt-dialect-contract.toml" in errors[0]
+    _write(
+        tmp_path,
+        "src/alpha/tests/test_pt.py",
+        GOOD_TEST + '\nCONTRACT = "docs/spec/pt-dialect-contract.toml"\n',
+    )
+    assert mod.check_code_literals(tmp_path, _covered(None)) == []
+
+
+def test_gap_row_need_not_name_every_code(tmp_path):
+    mod, _ = _toy(tmp_path)
+    contract = tomllib.loads(
+        CODES_TOML
+        + '[[consumers]]\nruntime = "Alpha"\nstatus = "gap"\nliterals = ["pt-PT"]\n'
+        + 'reason = "not yet"\n'
+    )
+    assert mod.check_code_literals(tmp_path, contract) == []

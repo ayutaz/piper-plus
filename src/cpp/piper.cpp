@@ -28,16 +28,19 @@
 #include <spdlog/spdlog.h>
 
 // Self-contained phoneme ID conversion
+#include "audio_int16.hpp"
 #include "chinese_loanword.hpp"
 #include "chinese_phonemize.hpp"
 #include "config_interpretation.hpp"
 #include "dictionary_search.hpp"
 #include "english_phonemize.hpp"
 #include "french_phonemize.hpp"
+#include "hop_size.hpp"
 #include "inline_phoneme_assembly.hpp"
 #include "json.hpp"
 #include "korean_phonemize.hpp"
 #include "language_detector.hpp"
+#include "library_path.h"
 #include "openjtalk_phonemize.hpp"
 #include "ort_session_constants.hpp"
 #include "phoneme_ids.hpp"
@@ -59,12 +62,6 @@
 #include "utf8_utils.hpp"
 #include "wavfile.hpp"
 
-#ifdef USE_ARM64_NEON
-#include "audio_neon.hpp"
-#endif
-
-#include "library_path.h"
-
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -85,9 +82,6 @@ const std::string VERSION = STR(_PIPER_VERSION);
 #else
 const std::string VERSION = "";
 #endif
-
-// Maximum value for 16-bit signed WAV sample
-const float MAX_WAV_VALUE = 32767.0f;
 
 // MAX_INTRA_THREADS / INTER_OP_THREADS / DYNAMIC_BLOCK_BASE and the warmup
 // values live in src/cpp/ort_session_constants.hpp so
@@ -201,22 +195,13 @@ void parsePhonemizeConfig(json &configRoot, PhonemizeConfig &phonemizeConfig) {
   //     }
   // }
 
-  if (configRoot.contains("phoneme_type")) {
-    auto phonemeTypeStr = configRoot["phoneme_type"].get<std::string>();
-    if (phonemeTypeStr == "openjtalk") {
-      phonemizeConfig.phonemeType = OpenJTalkPhonemes;
-      // OpenJTalk models don't use padding between phonemes
-      phonemizeConfig.interspersePad = false;
-    } else if (phonemeTypeStr == "multilingual" || phonemeTypeStr == "bilingual") {
-      phonemizeConfig.phonemeType = MultilingualPhonemes;
-      // Multilingual models use padding between phonemes
-      phonemizeConfig.interspersePad = true;
-    } else {
-      spdlog::warn("Unknown phoneme_type '{}', defaulting to MultilingualPhonemes", phonemeTypeStr);
-      phonemizeConfig.phonemeType = MultilingualPhonemes;
-      phonemizeConfig.interspersePad = true;
-    }
-  }
+  // Absent = multilingual; "bilingual" is phonemized as multilingual. Any
+  // other value ("espeak", "text", a typo, another case) fails the load with
+  // "piper-plus: config: unsupported-phoneme-type" (#1082) instead of being
+  // phonemized as something the model was not trained on.
+  phonemizeConfig.phonemeType = parsePhonemeType(configRoot);
+  // OpenJTalk models don't use padding between phonemes; multilingual ones do.
+  phonemizeConfig.interspersePad = phonemizeConfig.phonemeType != OpenJTalkPhonemes;
 
   // phoneme to [id] map
   // Maps phonemes to one or more phoneme ids (required).
@@ -291,41 +276,34 @@ void parseSynthesisConfig(json &configRoot, SynthesisConfig &synthesisConfig) {
     }
   }
 
+  // Scales with nothing explicit: the config's `inference` section, then
+  // 0.4 / 1.0 / 0.5 (#1071). The CLI and the C API apply the caller's values
+  // over this with the same resolver.
+  const InferenceScales scales = resolveInferenceScales(configRoot);
+  synthesisConfig.noiseScale = scales.noiseScale;
+  synthesisConfig.lengthScale = scales.lengthScale;
+  synthesisConfig.noiseW = scales.noiseW;
+
   if (configRoot.contains("inference")) {
-    // Overrides default inference settings
-    auto inferenceValue = configRoot["inference"];
-    if (inferenceValue.contains("noise_scale")) {
-      synthesisConfig.noiseScale = inferenceValue.value("noise_scale", 0.4f);
-    }
+      auto inferenceValue = configRoot["inference"];
+      if (inferenceValue.contains("phoneme_silence")) {
+          // phoneme -> seconds of silence to add after
+          synthesisConfig.phonemeSilenceSeconds.emplace();
+          auto phonemeSilenceValue = inferenceValue["phoneme_silence"];
+          for (auto& phonemeItem : phonemeSilenceValue.items()) {
+              std::string phonemeStr = phonemeItem.key();
+              if (!isSingleCodepoint(phonemeStr)) {
+                  spdlog::error("\"{}\" is not a single codepoint", phonemeStr);
+                  throw std::runtime_error("Phonemes must be one codepoint (phoneme silence)");
+              }
 
-    if (inferenceValue.contains("length_scale")) {
-      synthesisConfig.lengthScale = inferenceValue.value("length_scale", 1.0f);
-    }
+              auto phoneme = getCodepoint(phonemeStr);
+              (*synthesisConfig.phonemeSilenceSeconds)[phoneme] = phonemeItem.value().get<float>();
+          }
 
-    if (inferenceValue.contains("noise_w")) {
-      synthesisConfig.noiseW = inferenceValue.value("noise_w", 0.5f);
-    }
+      }  // if phoneme_silence
 
-    if (inferenceValue.contains("phoneme_silence")) {
-      // phoneme -> seconds of silence to add after
-      synthesisConfig.phonemeSilenceSeconds.emplace();
-      auto phonemeSilenceValue = inferenceValue["phoneme_silence"];
-      for (auto &phonemeItem : phonemeSilenceValue.items()) {
-        std::string phonemeStr = phonemeItem.key();
-        if (!isSingleCodepoint(phonemeStr)) {
-          spdlog::error("\"{}\" is not a single codepoint", phonemeStr);
-          throw std::runtime_error(
-              "Phonemes must be one codepoint (phoneme silence)");
-        }
-
-        auto phoneme = getCodepoint(phonemeStr);
-        (*synthesisConfig.phonemeSilenceSeconds)[phoneme] =
-            phonemeItem.value().get<float>();
-      }
-
-    } // if phoneme_silence
-
-  } // if inference
+  }  // if inference
 
 } /* parseSynthesisConfig */
 
@@ -368,18 +346,13 @@ void parseModelConfig(json &configRoot, ModelConfig &modelConfig) {
 } /* parseModelConfig */
 
 // Constants for phoneme timing
-static const int DEFAULT_HOP_SIZE = 256;
-
-// Resolve hop_size from the voice config, falling back to DEFAULT_HOP_SIZE
-// when the config is missing or the field is absent. Used by the aggregating
-// entry points to convert a sample cursor into decoder frames.
+// Resolve hop_size from the voice config with configHopSize
+// (src/cpp/hop_size.hpp): audio.hop_size when it is a positive integer, else
+// kDefaultHopSize (256), as the CLI timing JSON and the SSML loop read it.
+// Used by the aggregating entry points to convert a sample cursor into
+// decoder frames.
 static int resolveHopSize(const Voice *voice) {
-  if (voice && voice->configRoot.contains("audio") &&
-      voice->configRoot["audio"].contains("hop_size")) {
-    return voice->configRoot["audio"]["hop_size"];
-  }
-
-  return DEFAULT_HOP_SIZE;
+    return voice ? configHopSize(voice->configRoot) : kDefaultHopSize;
 }
 
 // Concatenate one inference unit's phoneme timings onto an aggregate result,
@@ -602,7 +575,6 @@ void loadModel(std::string modelPath, ModelSession &session,
       auto shape = tensor_info.GetShape();
       session.speakerEmbeddingGraphDim = shape.size() >= 2 ? shape[1] : int64_t{-1};
   }
-
   if (hasSpeakerEmbeddingTensor && hasSpeakerEmbeddingMaskTensor) {
       // Issue #426 dual-input path: voice cloning with mask-based emb_g fallback
       session.hasSpeakerEmbeddingInput = true;
@@ -705,6 +677,22 @@ void loadVoice(PiperConfig &config, std::string modelPath,
     }
   }
 
+  spdlog::debug("Voice contains {} speaker(s)", voice.modelConfig.numSpeakers);
+
+  loadModel(modelPath, voice.session, provider, gpuDeviceId, numThreads);
+
+  // The speaker_embedding width (#1082): the graph's static axis, checked
+  // against config.json's speaker_embedding_dim, or that key for a dynamic
+  // axis. Fails the load rather than guessing 192 or 256. Resolved before
+  // the language dictionaries are read, so a config that cannot load fails
+  // without the seconds the CMU / pinyin dictionaries take.
+  voice.session.speakerEmbeddingDim =
+      resolveSpeakerEmbeddingDim(voice.session.speakerEmbeddingGraphDim, voice.configRoot)
+          .value_or(0);
+  if (voice.session.speakerEmbeddingDim > 0) {
+      spdlog::debug("speaker_embedding width: {}", voice.session.speakerEmbeddingDim);
+  }
+
   // Load language-specific dictionaries for multilingual models
   // Search order: model dir -> exe-relative -> PIPER_PLUS_DICTIONARIES_PATH
   std::string modelDir = std::filesystem::path(modelPath).parent_path().string();
@@ -752,22 +740,6 @@ void loadVoice(PiperConfig &config, std::string modelPath,
       }
     }
   }
-
-  spdlog::debug("Voice contains {} speaker(s)", voice.modelConfig.numSpeakers);
-
-  loadModel(modelPath, voice.session, provider, gpuDeviceId, numThreads);
-
-  // The speaker_embedding width (#1082): the graph's fixed axis, checked
-  // against config.json's speaker_embedding_dim, or that key for a dynamic
-  // axis; neither throws "piper-plus: speaker_embedding: dim-unknown (...)".
-  // No 192 / 256 is assumed.
-  voice.session.speakerEmbeddingDim =
-      resolveSpeakerEmbeddingDim(voice.session.speakerEmbeddingGraphDim, voice.configRoot)
-          .value_or(0);
-  if (voice.session.speakerEmbeddingDim > 0) {
-      spdlog::debug("speaker_embedding width: {}", voice.session.speakerEmbeddingDim);
-  }
-
 } /* loadVoice */
 
 // ---------------------------------------------------------------------------
@@ -861,19 +833,21 @@ static std::optional<std::vector<float>> float32Durations(const Ort::Value& tens
     return std::vector<float>(data, data + info.GetElementCount());
 }
 
-// An embedding given by the caller must have the width resolved at load
-// (ModelSession::speakerEmbeddingDim). A wrong length is an error rather than
-// a silent zero fallback (mask 0) or an ORT shape error; the CLI fits its
-// inputs with fitSpeakerEmbeddingForModel() (main.cpp) before they get here.
-// A model without the speaker_embedding input (width 0) ignores it.
+// The caller's speaker embedding must have the width resolved at load
+// (ModelSession::speakerEmbeddingDim); docs/spec/inference-input-contract.toml
+// [speaker_embedding.error_codes] wrong-dim. A wrong length is an error rather
+// than a silent zero fallback (mask 0) or an ORT shape error; the CLI fits its
+// --speaker-embedding file with fitSpeakerEmbeddingForModel() (main.cpp)
+// before it gets here. A model without the input (width 0) ignores it (the
+// CLI warns). std::invalid_argument: a caller error, which the C API reports
+// as PIPER_PLUS_ERR_INVALID_ARG and the CLI as one line.
 void checkSpeakerEmbeddingWidth(const std::vector<float>& embedding, const ModelSession& session) {
-    if (embedding.empty() || session.speakerEmbeddingDim <= 0) {
-        return;
-    }
+    if (embedding.empty() || session.speakerEmbeddingDim <= 0) return;
     if (static_cast<int64_t>(embedding.size()) != session.speakerEmbeddingDim) {
         throw std::invalid_argument("piper-plus: speaker_embedding: wrong-dim (got " +
-                                    std::to_string(embedding.size()) + " values, the model takes " +
-                                    std::to_string(session.speakerEmbeddingDim) + ")");
+                                    std::to_string(embedding.size()) +
+                                    " values, the speaker_embedding input is " +
+                                    std::to_string(session.speakerEmbeddingDim) + " wide)");
     }
 }
 
@@ -897,48 +871,46 @@ buildInputTensors(
     std::vector<float>   &speakerEmbeddingBuf,
     std::vector<int64_t> &speakerEmbeddingMaskBuf,
     std::vector<float>   &speakerEmbBuf) {
+    checkSpeakerEmbeddingWidth(inputs.speakerEmbedding, session);
 
-  // ---- phoneme ids ----
-  phonemeIdsBuf = inputs.phonemeIds;  // copy
-  const int64_t numPhonemes = static_cast<int64_t>(phonemeIdsBuf.size());
+    // ---- phoneme ids ----
+    phonemeIdsBuf = inputs.phonemeIds;  // copy
+    const int64_t numPhonemes = static_cast<int64_t>(phonemeIdsBuf.size());
 
-  phonemeIdLengthsBuf = {numPhonemes};
-  scalesBuf = {inputs.noiseScale, inputs.lengthScale, inputs.noiseW};
+    phonemeIdLengthsBuf = {numPhonemes};
+    scalesBuf = {inputs.noiseScale, inputs.lengthScale, inputs.noiseW};
 
-  std::vector<Ort::Value> tensors;
-  std::vector<const char *> names;
+    std::vector<Ort::Value> tensors;
+    std::vector<const char*> names;
 
-  // input (phoneme ids)
-  std::vector<int64_t> phonemeIdsShape{1, numPhonemes};
-  names.push_back("input");
-  tensors.push_back(Ort::Value::CreateTensor<int64_t>(
-      memoryInfo, phonemeIdsBuf.data(), phonemeIdsBuf.size(),
-      phonemeIdsShape.data(), phonemeIdsShape.size()));
+    // input (phoneme ids)
+    std::vector<int64_t> phonemeIdsShape{1, numPhonemes};
+    names.push_back("input");
+    tensors.push_back(
+        Ort::Value::CreateTensor<int64_t>(memoryInfo, phonemeIdsBuf.data(), phonemeIdsBuf.size(),
+                                          phonemeIdsShape.data(), phonemeIdsShape.size()));
 
-  // input_lengths
-  std::vector<int64_t> phonemeIdLengthsShape{
-      static_cast<int64_t>(phonemeIdLengthsBuf.size())};
-  names.push_back("input_lengths");
-  tensors.push_back(Ort::Value::CreateTensor<int64_t>(
-      memoryInfo, phonemeIdLengthsBuf.data(), phonemeIdLengthsBuf.size(),
-      phonemeIdLengthsShape.data(), phonemeIdLengthsShape.size()));
-
-  // scales
-  std::vector<int64_t> scalesShape{static_cast<int64_t>(scalesBuf.size())};
-  names.push_back("scales");
-  tensors.push_back(Ort::Value::CreateTensor<float>(
-      memoryInfo, scalesBuf.data(), scalesBuf.size(),
-      scalesShape.data(), scalesShape.size()));
-
-  // sid (speaker id)
-  if (session.hasMultiSpeaker) {
-    sidBuf = {inputs.speakerId.value_or(0)};
-    std::vector<int64_t> sidShape{static_cast<int64_t>(sidBuf.size())};
-    names.push_back("sid");
+    // input_lengths
+    std::vector<int64_t> phonemeIdLengthsShape{static_cast<int64_t>(phonemeIdLengthsBuf.size())};
+    names.push_back("input_lengths");
     tensors.push_back(Ort::Value::CreateTensor<int64_t>(
-        memoryInfo, sidBuf.data(), sidBuf.size(),
-        sidShape.data(), sidShape.size()));
-  }
+        memoryInfo, phonemeIdLengthsBuf.data(), phonemeIdLengthsBuf.size(),
+        phonemeIdLengthsShape.data(), phonemeIdLengthsShape.size()));
+
+    // scales
+    std::vector<int64_t> scalesShape{static_cast<int64_t>(scalesBuf.size())};
+    names.push_back("scales");
+    tensors.push_back(Ort::Value::CreateTensor<float>(
+        memoryInfo, scalesBuf.data(), scalesBuf.size(), scalesShape.data(), scalesShape.size()));
+
+    // sid (speaker id)
+    if (session.hasMultiSpeaker) {
+        sidBuf = {inputs.speakerId.value_or(0)};
+        std::vector<int64_t> sidShape{static_cast<int64_t>(sidBuf.size())};
+        names.push_back("sid");
+        tensors.push_back(Ort::Value::CreateTensor<int64_t>(
+            memoryInfo, sidBuf.data(), sidBuf.size(), sidShape.data(), sidShape.size()));
+    }
 
   // lid (language id)
   if (session.hasLidInput) {
@@ -954,7 +926,6 @@ buildInputTensors(
   // Distinct from the VITS Issue #426 path below (hasSpeakerEmbeddingInput).
   // Both feed vectors of session.speakerEmbeddingDim, resolved at load.
   if (session.hasSpeakerEmbedding) {
-      checkSpeakerEmbeddingWidth(inputs.speakerEmbedding, session);
       if (inputs.speakerEmbedding.empty()) {
           std::cerr
               << "WARNING: Model expects 'speaker_embedding' but none provided; using zero vector"
@@ -988,11 +959,10 @@ buildInputTensors(
 
   // speaker_embedding + speaker_embedding_mask (Issue #426).
   // MB-iSTFT-VITS2 + Voice Cloning exports declare these unconditionally.
-  // When `inputs.speakerEmbedding` is non-empty (it must match the declared
-  // dim), it is fed with mask=1 → voice cloning path active.
+  // When `inputs.speakerEmbedding` is non-empty (its width was checked above),
+  // it is fed with mask=1 → voice cloning path active.
   // Otherwise feed zero embedding + mask=0 → model falls back to emb_g(sid).
   if (session.hasSpeakerEmbeddingInput) {
-      checkSpeakerEmbeddingWidth(inputs.speakerEmbedding, session);
       const int64_t embDim = session.speakerEmbeddingDim;
       const bool haveProvidedEmb = !inputs.speakerEmbedding.empty();
       if (haveProvidedEmb) {
@@ -1226,49 +1196,6 @@ void synthesize(std::vector<PhonemeId> &phonemeIds,
   spdlog::debug("Synthesized {} second(s) of audio in {} second(s)",
                 result.audioSeconds, result.inferSeconds);
 
-  // Get max audio value for scaling
-  float maxAudioValue = 0.01f;
-
-#ifdef USE_ARM64_NEON
-  maxAudioValue = findMaxAudioValueNEON(audio, audioCount);
-#else
-  for (int64_t i = 0; i < audioCount; i++) {
-    float audioValue = std::abs(audio[i]);
-    if (audioValue > maxAudioValue) {
-      maxAudioValue = audioValue;
-    }
-  }
-#endif
-
-  // We know the size up front. This is an APPENDING api -- callers accumulate
-  // several units into one buffer -- so reserve relative to the current size,
-  // matching synthesizeFloat below.
-  const std::size_t audioBase = audioBuffer.size();
-  audioBuffer.reserve(audioBase + static_cast<std::size_t>(audioCount));
-
-  // Scale audio to fill range and convert to int16
-  float audioScale = (MAX_WAV_VALUE / std::max(0.01f, maxAudioValue));
-
-#ifdef USE_ARM64_NEON
-  // Grow by audioCount and write past the existing samples. A plain
-  // resize(audioCount) would truncate whatever the caller had already
-  // accumulated and then overwrite it from index 0, which breaks both the
-  // concatenated audio and the emitted-sample offsets the aggregating entry
-  // points measure (issue #652).
-  audioBuffer.resize(audioBase + static_cast<std::size_t>(audioCount));
-  scaleAndConvertAudioNEON(audio, audioBuffer.data() + audioBase, audioCount,
-                           audioScale);
-#else
-  for (int64_t i = 0; i < audioCount; i++) {
-    int16_t intAudioValue = static_cast<int16_t>(
-        std::clamp(audio[i] * audioScale,
-                   static_cast<float>(std::numeric_limits<int16_t>::min()),
-                   static_cast<float>(std::numeric_limits<int16_t>::max())));
-
-    audioBuffer.push_back(intAudioValue);
-  }
-#endif
-
   // Extract durations BEFORE post-trim so the precise trimmer can use them.
   // outputTensors[1] is "durations": the outputs are requested by name.
   std::vector<float> paddedDurations;
@@ -1280,39 +1207,27 @@ void synthesize(std::vector<PhonemeId> &phonemeIds,
       }
   }
 
-  // --- Strategy A post-trim: remove padding-induced audio ---
-  // Prefer the durations-based precise trim when the model exposes
-  // durations (issue #356). Falls back to the legacy RMS trim only when
-  // durations are unavailable.
-  if (wasPadded) {
-    if (haveDurations) {
-      trimPaddingByDurations(audioBuffer, paddedDurations, frontPad, backPad,
-                             hopSize, TRIM_EOS_MAX_FRAMES, audioBase);
-    } else {
-      trimSilenceInt16(audioBuffer, audioBase);
-    }
-    // Measure what THIS call left behind, not the whole accumulated buffer:
-    // callers add these values up per phrase (issue #654).
-    result.audioSeconds =
-        static_cast<double>(audioBuffer.size() - audioBase) /
-        static_cast<double>(synthesisConfig.sampleRate);
-    if (result.audioSeconds > 0) {
-      result.realTimeFactor = result.inferSeconds / result.audioSeconds;
-    }
-  } else if (haveDurations) {
-    // Tier 1 workaround for Issue #499: even without short-text padding,
-    // the EOS region carries decoder leakage that sounds like the final
-    // syllable was repeated. Strategy A above already handles this for
-    // padded inputs; this branch applies the same EOS-region drop to
-    // long-text outputs.
-    trimEosRegion(audioBuffer, paddedDurations, hopSize, TRIM_EOS_MAX_FRAMES,
-                  audioBase);
-    result.audioSeconds =
-        static_cast<double>(audioBuffer.size() - audioBase) /
-        static_cast<double>(synthesisConfig.sampleRate);
-    if (result.audioSeconds > 0) {
-      result.realTimeFactor = result.inferSeconds / result.audioSeconds;
-    }
+  // Peak-normalise the WHOLE model output to int16 (Issue #1084: the float32
+  // rule every runtime shares, see audio_int16.hpp), then post-trim it:
+  // Strategy A (durations-based, or RMS without durations, issue #356) for
+  // padded input, the EOS-region drop of Issue #499 otherwise. Nothing is
+  // re-normalised after the cut (trim_helpers.hpp appendUnitAsInt16). This is
+  // an APPENDING api -- callers accumulate several units into one buffer --
+  // so remember where this call's samples start (issue #652); the trim is
+  // scoped to them.
+  const std::size_t audioBase = audioBuffer.size();
+  appendUnitAsInt16(audio, static_cast<std::size_t>(audioCount),
+                    haveDurations ? &paddedDurations : nullptr, wasPadded, frontPad, backPad,
+                    hopSize, audioBuffer);
+
+  if (wasPadded || haveDurations) {
+      // Measure what THIS call left behind, not the whole accumulated buffer:
+      // callers add these values up per phrase (issue #654).
+      result.audioSeconds = static_cast<double>(audioBuffer.size() - audioBase) /
+                            static_cast<double>(synthesisConfig.sampleRate);
+      if (result.audioSeconds > 0) {
+          result.realTimeFactor = result.inferSeconds / result.audioSeconds;
+      }
   }
 
   // Extract phoneme timing information.
@@ -1464,33 +1379,6 @@ void synthesizeFloat(std::vector<PhonemeId> &phonemeIds,
   spdlog::debug("Synthesized {} second(s) of audio in {} second(s)",
                 result.audioSeconds, result.inferSeconds);
 
-  // Get max audio value for normalization to [-1.0, 1.0]
-  float maxAudioValue = 0.01f;
-
-#ifdef USE_ARM64_NEON
-  maxAudioValue = findMaxAudioValueNEON(audio, audioCount);
-#else
-  for (int64_t i = 0; i < audioCount; i++) {
-    float audioValue = std::abs(audio[i]);
-    if (audioValue > maxAudioValue) {
-      maxAudioValue = audioValue;
-    }
-  }
-#endif
-
-  // We know the size up front. This is an APPENDING api, so record where this
-  // call's samples start: the post-trim and the audioSeconds report below must
-  // both be scoped to [audioBase, size) (issues #654 / #655).
-  const std::size_t audioBase = audioBuffer.size();
-  audioBuffer.reserve(audioBase + static_cast<std::size_t>(audioCount));
-
-  // Normalize audio to [-1.0, 1.0] and copy directly as float
-  float invMax = 1.0f / std::max(0.01f, maxAudioValue);
-  for (int64_t i = 0; i < audioCount; i++) {
-    audioBuffer.push_back(
-        std::clamp(audio[i] * invMax, -1.0f, 1.0f));
-  }
-
   // Extract durations BEFORE post-trim so the precise trimmer can use them.
   // outputTensors[1] is "durations": the outputs are requested by name.
   std::vector<float> paddedDurations;
@@ -1502,31 +1390,24 @@ void synthesizeFloat(std::vector<PhonemeId> &phonemeIds,
       }
   }
 
-  // --- Strategy A post-trim: remove padding-induced audio ---
-  if (wasPadded) {
-    if (haveDurations) {
-      trimPaddingByDurationsFloat(audioBuffer, paddedDurations, frontPad,
-                                  backPad, hopSize, TRIM_EOS_MAX_FRAMES,
-                                  audioBase);
-    } else {
-      trimSilenceFloat(audioBuffer, audioBase);
-    }
-    result.audioSeconds =
-        static_cast<double>(audioBuffer.size() - audioBase) /
-        static_cast<double>(synthesisConfig.sampleRate);
-    if (result.audioSeconds > 0) {
-      result.realTimeFactor = result.inferSeconds / result.audioSeconds;
-    }
-  } else if (haveDurations) {
-    // Tier 1 workaround for Issue #499 — see int16 path above.
-    trimEosRegionFloat(audioBuffer, paddedDurations, hopSize,
-                       TRIM_EOS_MAX_FRAMES, audioBase);
-    result.audioSeconds =
-        static_cast<double>(audioBuffer.size() - audioBase) /
-        static_cast<double>(synthesisConfig.sampleRate);
-    if (result.audioSeconds > 0) {
-      result.realTimeFactor = result.inferSeconds / result.audioSeconds;
-    }
+  // Normalise the WHOLE model output to [-1.0, 1.0] by its peak, then
+  // post-trim it at the same samples as the int16 path (the RMS decision is
+  // made on the int16 synthesize() would write). The floats go to the caller
+  // as they are (trim_helpers.hpp appendUnitAsNormalisedFloat). This is an
+  // APPENDING api, so record where this call's samples start: the post-trim
+  // and the audioSeconds report below must both be scoped to
+  // [audioBase, size) (issues #654 / #655).
+  const std::size_t audioBase = audioBuffer.size();
+  appendUnitAsNormalisedFloat(audio, static_cast<std::size_t>(audioCount),
+                              haveDurations ? &paddedDurations : nullptr, wasPadded, frontPad,
+                              backPad, hopSize, audioBuffer);
+
+  if (wasPadded || haveDurations) {
+      result.audioSeconds = static_cast<double>(audioBuffer.size() - audioBase) /
+                            static_cast<double>(synthesisConfig.sampleRate);
+      if (result.audioSeconds > 0) {
+          result.realTimeFactor = result.inferSeconds / result.audioSeconds;
+      }
   }
 
   // Extract phoneme timing information from the durations read above
@@ -1775,10 +1656,7 @@ void textToAudio(PiperConfig &config, Voice &voice, std::string text,
       }
 
       // Measure this unit as output-buffer growth. This relies on the
-      // synthesizer APPENDING to audioBuffer, which the scalar conversion
-      // loop does; the latent USE_ARM64_NEON branch instead resizes from
-      // index 0 and would break both the caller's accumulated audio and this
-      // delta.
+      // synthesizer APPENDING to audioBuffer (audio_int16.hpp appends).
       const std::size_t beforeSamples = audioBuffer.size();
 
       synthesize(phonemeIds, voice.synthesisConfig, voice.session, audioBuffer,
@@ -2007,10 +1885,7 @@ void textToAudioFloat(PiperConfig &config, Voice &voice, std::string text,
       }
 
       // Measure this unit as output-buffer growth. This relies on the
-      // synthesizer APPENDING to audioBuffer, which the scalar conversion
-      // loop does; the latent USE_ARM64_NEON branch instead resizes from
-      // index 0 and would break both the caller's accumulated audio and this
-      // delta.
+      // synthesizer APPENDING to audioBuffer (audio_int16.hpp appends).
       const std::size_t beforeSamples = audioBuffer.size();
 
       synthesizeFloat(phonemeIds, voice.synthesisConfig, voice.session, audioBuffer,
@@ -2306,9 +2181,7 @@ void phonemesToAudioFloat(PiperConfig& config, Voice& voice,
         }
 
         // Measure this unit as output-buffer growth. This relies on the
-        // synthesizer APPENDING to audioBuffer, which the scalar conversion loop
-        // does; the latent USE_ARM64_NEON branch instead resizes from index 0 and
-        // would break both the caller's accumulated audio and this delta.
+        // synthesizer APPENDING to audioBuffer (audio_int16.hpp appends).
         const std::size_t beforeSamples = audioBuffer.size();
 
         synthesizeFloat(phonemeIds, voice.synthesisConfig, voice.session, audioBuffer,
@@ -2578,8 +2451,13 @@ void phonemizeText(const Voice& voice, const std::string& rawText, PhonemizeResu
                     // French: native rule-based phonemizer
                     phonemize_french(segText, langPhonemes, prosodyOut);
                 } else if (langSeg.lang == "pt") {
-                    // Portuguese: native rule-based phonemizer
-                    phonemize_portuguese(segText, langPhonemes, prosodyOut);
+                    // Portuguese: native rule-based phonemizer, Brazilian
+                    // unless the language code was pt-PT / pt-pt (Issue #1399).
+                    if (voice.synthesisConfig.europeanPortuguese) {
+                        phonemize_european_portuguese(segText, langPhonemes, prosodyOut);
+                    } else {
+                        phonemize_portuguese(segText, langPhonemes, prosodyOut);
+                    }
                 } else if (langSeg.lang == "en") {
                     // ZH-EN code-switching dispatch (Issue #384, TICKET-05 P3).
                     // When the en segment is adjacent to zh, route through the

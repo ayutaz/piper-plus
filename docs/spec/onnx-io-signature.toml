@@ -292,7 +292,9 @@ feed_only_declared = true
 sid = "declared -> speaker id or 0"
 # lid: whenever declared; the language id, else 0. Not gated on config
 # language_id_map or on a language being passed (warmup included; case
-# lid-without-language-map).
+# lid-without-language-map). Which language id an entry point takes (an
+# unknown --language code, a map-less model's warning) is the entry's rule:
+# docs/spec/cli-flag-contract.toml [language_resolution] (#1417).
 lid = "declared -> language id or 0"
 # The config never stops a model from loading because of these inputs: a
 # config with num_speakers 1 whose graph declares sid, or without

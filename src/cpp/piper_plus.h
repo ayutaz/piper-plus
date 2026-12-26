@@ -90,15 +90,37 @@ typedef struct PiperPlusConfig {
     int32_t     _reserved[7];     /* Must be zero */
 } PiperPlusConfig;
 
+/** Value of noise_scale / length_scale / noise_w that leaves the scale to the
+ *  voice: the config's `inference` section (noise_w, else the legacy
+ *  noise_scale_w), else 0.4 / 1.0 / 0.5. piper_plus_default_options() returns
+ *  it for all three. Only this exact value means "from the config"; any other
+ *  negative value, NaN or +/-Inf is out of range and rejected (see the scale
+ *  range note on PiperPlusSynthOptions).
+ *
+ *  Behaviour change since #1071: piper_plus_default_options() used to return
+ *  0.4 / 1.0 / 0.5, which reached the model as explicit values, so the
+ *  config's `inference` section was ignored. It now returns this value, so a
+ *  caller that passes the defaults unchanged (or NULL options) synthesizes
+ *  with the config's `inference` section, e.g. 0.667 / 1.0 / 0.8 for zs-v1.
+ *  To keep the old output, set the three fields to 0.4 / 1.0 / 0.5 yourself.
+ *  The struct layout (ABI) is unchanged. */
+#define PIPER_PLUS_SCALE_FROM_CONFIG (-1.0f)
+
 /** 合成のオプション。piper_plus_default_options() で既定値を得るか、
  *  memset で 0 にしてから必要な欄を設定します。
  *
+ *  @note A scale the caller sets wins over the config, even when it equals
+ *        0.4 / 1.0 / 0.5. Zero-init safe: length_scale = 0.0 is "not set"
+ *        (taken from the config, else 1.0); noise_scale = 0 and noise_w = 0
+ *        are set values (deterministic inference).
  *  @note Scale の範囲 (docs/spec/inference-input-contract.toml [scales]):
  *        noise_scale と noise_w は [0, 5]、length_scale は (0, 5]。NaN と ±Inf は範囲外です。
  *        - noise_scale = 0 と noise_w = 0 は有効で、決定的な推論になります。
- *        - zero-init の決まり: length_scale が 0.0 のときだけ 1.0 に置き換えます
- *          (0 で初期化した構造体でも合成できるようにするため)。置き換えた後に範囲を
- *          検査するので、length_scale = 0 はエラーになりません。
+ *        - zero-init の決まり: length_scale が 0.0 のときは設定なしとして扱い、config の
+ *          値 (無ければ 1.0) に置き換えます (0 で初期化した構造体でも合成できるようにするため)。
+ *          PIPER_PLUS_SCALE_FROM_CONFIG も同じく config の値に置き換えます。置き換えた後に
+ *          範囲を検査するので、length_scale = 0 と PIPER_PLUS_SCALE_FROM_CONFIG はエラーに
+ *          なりません。
  *        - それ以外の範囲外 (負の値、5 を超える値、NaN、±Inf) は推論の前に拒否し、
  *          piper_plus_synthesize / piper_plus_synth_start /
  *          piper_plus_synthesize_streaming / piper_plus_synthesize_streaming_ex は
@@ -106,13 +128,19 @@ typedef struct PiperPlusConfig {
  *          "piper-plus: scales: <code> (<name>=<value>, expected <range>)" で、
  *          code は noise-scale-out-of-range / length-scale-out-of-range /
  *          noise-w-out-of-range です。範囲外が複数あるときは noise_scale、length_scale、
- *          noise_w の順で最初のものを返します。 */
+ *          noise_w の順で最初のものを返します。
+ *  @note speaker_embedding_dim must be the voice's speaker_embedding width
+ *        (the model's input, checked against config.json's
+ *        speaker_embedding_dim when the voice is loaded); another width makes
+ *        synthesis fail with "piper-plus: speaker_embedding: wrong-dim". */
 typedef struct PiperPlusSynthOptions {
     int32_t speaker_id;                 /* Speaker index (default: 0) */
-    int32_t language_id;                /* Language index (-1 = auto-detect, default: -1) */
-    float   noise_scale;                /* VITS noise_scale (default: 0.4) */
-    float   length_scale;               /* VITS length_scale (default: 1.0) */
-    float   noise_w;                    /* VITS noise_w (default: 0.5) */
+    int32_t language_id;                /* Language index (-1 = the language of
+                                           piper_plus_set_language, else auto-detect;
+                                           default: -1) */
+    float noise_scale;  /* VITS noise_scale (default: PIPER_PLUS_SCALE_FROM_CONFIG) */
+    float length_scale; /* VITS length_scale (default: PIPER_PLUS_SCALE_FROM_CONFIG) */
+    float noise_w;      /* VITS noise_w (default: PIPER_PLUS_SCALE_FROM_CONFIG) */
     float   sentence_silence_sec;       /* Silence between sentences in sec (default: 0.2) */
     const float *speaker_embedding;     /* Voice cloning: float32 embedding (NULL = use speaker_id) */
     /* speaker_embedding_dim must equal the model's speaker_embedding width
@@ -134,13 +162,31 @@ typedef struct PiperPlusSynthOptions {
  * inferences, docs/spec/ort-session-contract.toml [warmup]) so the first
  * synthesis is not the slow one. Set the environment variable
  * PIPER_PLUS_DISABLE_WARMUP to "1", "true" or "yes" to skip it. A failed
- * warmup is logged and does not make piper_plus_create fail. */
+ * warmup is logged and does not make piper_plus_create fail.
+ *
+ * A config.json the runtime cannot honour fails with PIPER_PLUS_ERR_CONFIG
+ * and a message carrying the contract's code: a phoneme_type other than
+ * "openjtalk" / "bilingual" / "multilingual" ("piper-plus: config:
+ * unsupported-phoneme-type"), or a speaker_embedding_dim that disagrees with
+ * the model's input or is needed and missing ("piper-plus: speaker_embedding:
+ * config-dim-mismatch" / "invalid-config-dim" / "dim-unknown"). */
 PIPER_PLUS_API PiperPlusStatus  piper_plus_create(const PiperPlusConfig *config,
                                                   PiperPlusEngine      **out_engine);
 PIPER_PLUS_API void             piper_plus_free(PiperPlusEngine *engine);
 
 /* ===== Default options ===== */
 
+/* speaker_id 0, language_id -1 (auto), sentence_silence_sec 0.2 and
+ * PIPER_PLUS_SCALE_FROM_CONFIG for noise_scale / length_scale / noise_w, so
+ * the voice's config.json `inference` section applies unless a field is set.
+ *
+ * Changed in #1071: before, the three scales were 0.4 / 1.0 / 0.5 and were
+ * passed as explicit values, so options taken from here (or NULL options)
+ * ignored the config's `inference` section. Now those callers get the
+ * config's values (then 0.4 / 1.0 / 0.5 when the config has none), which can
+ * change the audio of a voice whose config sets them (zs-v1: 0.667 / 1.0 /
+ * 0.8). Set the fields to 0.4 / 1.0 / 0.5 to keep the old output. The
+ * PiperPlusSynthOptions layout (ABI) is unchanged. */
 PIPER_PLUS_API PiperPlusSynthOptions piper_plus_default_options(void);
 
 /* ===== One-shot synthesis ===== */
@@ -170,10 +216,40 @@ PIPER_PLUS_API int32_t piper_plus_num_speakers(const PiperPlusEngine *engine);
 PIPER_PLUS_API int32_t piper_plus_num_languages(const PiperPlusEngine *engine);
 
 /** Returns language index for the given name, or -1 if not found or on error.
- *  @param language_name  Language code string (e.g. "ja", "en"). */
+ *  @param language_name  Language code string (e.g. "ja", "en"). pt-BR, pt-br,
+ *                        pt-PT and pt-pt give the index of "pt"
+ *                        (docs/spec/pt-dialect-contract.toml). The index
+ *                        does not carry the dialect: to read European
+ *                        Portuguese, use piper_plus_set_language. */
 PIPER_PLUS_API int32_t piper_plus_language_id(
     const PiperPlusEngine *engine,
     const char            *language_name);
+
+/** Sets the language of later synthesis on this engine (piper_plus_synthesize,
+ *  piper_plus_synth_start, piper_plus_synthesize_streaming[_ex]) and of
+ *  piper_plus_phonemize called with no language. Stays until the next call.
+ *
+ *  @param language  Language code. pt / pt-BR / pt-br read Brazilian and
+ *                   pt-PT / pt-pt European Portuguese, all with the language
+ *                   index of "pt" (docs/spec/pt-dialect-contract.toml). NULL
+ *                   or "" clears it (back to auto-detection).
+ *
+ *  With PiperPlusSynthOptions.language_id:
+ *    - -1 (the default): the index and the dialect set here.
+ *    - >= 0: that index. The dialect set here is kept only when that index is
+ *      the one of the language set here (pt-PT with the index of "pt" reads
+ *      European Portuguese; any other index reads as if nothing were set).
+ *
+ *  @return PIPER_PLUS_OK; PIPER_PLUS_ERR_TEXT when the model's
+ *          language_id_map lacks the code (piper_plus_get_last_error names
+ *          the code and the codes the model has) and the language is left as
+ *          it was; PIPER_PLUS_ERR on a NULL engine. A model without a
+ *          language_id_map logs a warning and returns PIPER_PLUS_OK: no index
+ *          is passed, only the dialect is kept.
+ *  @threading Same contract as the other engine calls (one thread per
+ *             engine). */
+PIPER_PLUS_API PiperPlusStatus piper_plus_set_language(PiperPlusEngine* engine,
+                                                       const char* language);
 
 /* ===== ZH-EN code-switching dispatch (Issue #384) ===== */
 
@@ -402,7 +478,12 @@ typedef struct PiperPlusPhonemeResult {
     int32_t     _reserved[4];  /**< Must be zero -- reserved for future fields */
 } PiperPlusPhonemeResult;
 
-/** Phonemize text without synthesis. language=NULL for auto-detect. */
+/** Phonemize text without synthesis. language=NULL or "" reads the language
+ *  of piper_plus_set_language, else auto-detects.
+ *  pt / pt-BR / pt-br read Brazilian and pt-PT / pt-pt European Portuguese,
+ *  all with the language "pt". A code that the model's language_id_map
+ *  lacks returns PIPER_PLUS_ERR_TEXT (the message names the available
+ *  codes); a model without a language_id_map logs a warning and goes on. */
 PIPER_PLUS_API PiperPlusStatus piper_plus_phonemize(
     PiperPlusEngine         *engine,
     const char              *text,
@@ -534,7 +615,10 @@ PIPER_PLUS_API void piper_plus_g2p_free(PiperPlusG2pHandle *handle);
  *  @param text        UTF-8 input text. NULL or empty yields zero phonemes
  *                     with PIPER_PLUS_OK.
  *  @param language    Language code (e.g. "en", "ja"). NULL or empty enables
- *                     auto-detection via Unicode script analysis.
+ *                     auto-detection via Unicode script analysis. pt /
+ *                     pt-BR / pt-br read Brazilian and pt-PT / pt-pt
+ *                     European Portuguese (result language "pt"). Another
+ *                     code returns PIPER_PLUS_ERR_TEXT.
  *  @param out_result  Receives BORROWED pointers to a space-separated IPA
  *                     phoneme string and the resolved language code. Valid
  *                     until the next piper_plus_g2p_phonemize() call on the

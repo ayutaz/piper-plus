@@ -118,7 +118,9 @@
 // # Low-Level API
 //
 // For pre-computed phoneme IDs (e.g., from JSONL input), use
-// [Voice.SynthesizeFromIDs] directly:
+// [Voice.SynthesizeFromIDs] directly. Its request carries the scales as
+// given; [ResolveSynthesisOptions] with the voice's config gives the values
+// Synthesize would use (options > config "inference" > 0.4 / 1.0 / 0.5):
 //
 //	req := &piperplus.SynthesisRequest{
 //	    PhonemeIDs:  []int64{1, 8, 5, 39, 2},

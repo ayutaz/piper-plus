@@ -41,24 +41,30 @@ options:
   -s, --speaker SPEAKER
                         Id of speaker (default: 0)
   -l, --language LANG   Language of the text input: a code from the model
-                        config's language_id_map (e.g. es) or a numeric
-                        language id. Selects the rules that read Latin-script
-                        text and the model's language id; it is an error if
-                        the model has no such language. Also the default
-                        language_id for --json-input lines without one
-                        (default: Latin-script text is read as English, other
-                        scripts are detected per character)
+                        config's language_id_map (e.g. es; pt, pt-BR, pt-br
+                        read Brazilian and pt-PT, pt-pt European Portuguese,
+                        all with the id of pt) or a numeric language id.
+                        Selects the rules that read Latin-script text and the
+                        model's language id; it is an error if the model has
+                        no such language. A model without a language_id_map
+                        gets a warning and only the rules. Also the default
+                        language_id for --json-input lines without language_id
+                        / language (default: Latin-script text is read as
+                        English, other scripts are detected per character)
   --speaker-embedding, --speaker_embedding FILE
                         Path to speaker embedding file (.npy, float32) for
                         zero-shot TTS. Its length must be the model's
                         speaker_embedding width: the width the graph declares,
                         else the config's speaker_embedding_dim
   --length-scale, --length_scale LENGTH_SCALE
-                        Phoneme length
+                        Phoneme length (default: the model config's
+                        inference.length_scale, else 1.0)
   --noise-scale, --noise_scale NOISE_SCALE
-                        Generator noise
+                        Generator noise (default: the model config's
+                        inference.noise_scale, else 0.4)
   --noise-w, --noise_w NOISE_W
-                        Phoneme width noise
+                        Phoneme width noise (default: the model config's
+                        inference.noise_w, else 0.5)
   --cuda                Use GPU
   --sentence-silence, --sentence_silence SENTENCE_SILENCE
                         Seconds of silence after each sentence (default: 0.2)

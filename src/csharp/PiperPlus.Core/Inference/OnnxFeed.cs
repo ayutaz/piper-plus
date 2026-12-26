@@ -130,7 +130,8 @@ internal sealed class OnnxFeed : IDisposable
             if (width != speakerEmbedding!.Length)
             {
                 throw new ArgumentException(
-                    $"{WrongDimError} (got {speakerEmbedding.Length} values, the model takes {width})",
+                    $"{WrongDimError} (got {speakerEmbedding.Length} values, "
+                    + $"the model's speaker_embedding input is {width} wide)",
                     nameof(speakerEmbedding));
             }
         }

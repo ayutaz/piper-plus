@@ -24,7 +24,7 @@ func newLanguageTestVoice(t *testing.T) *Voice {
 		next++
 	}
 	dicts := &dictData{}
-	ph, err := createMultilingualPhonemizer(config, dicts)
+	ph, err := createMultilingualPhonemizer(config.LanguageIDMap, dicts)
 	if err != nil {
 		t.Fatalf("createMultilingualPhonemizer: %v", err)
 	}

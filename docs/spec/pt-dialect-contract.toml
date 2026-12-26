@@ -20,7 +20,12 @@ forward_compat_policy = "strict"
 [language_codes]
 # Codes accepted by every runtime. Both `pt` and `pt-BR` resolve to the
 # Brazilian dialect (backward-compat); `pt-PT` selects the European
-# dialect.
+# dialect. Every TTS entry that takes a language code (CLI `--language`,
+# JSON-input `language`, the synthesis / phonemize API, the HTTP / Wyoming
+# servers) maps these five codes to the phonemizer, and looks the language
+# id up under the model's `language_id_map` key "pt" for all five: the
+# dialect picks only the phonemizer (Issue #1399). No other spelling
+# (e.g. "PT-pt", "pt_PT") is a language code. [[consumers]] pins it.
 pt = "pt-BR"           # backward-compat alias (default = BR)
 "pt-BR" = "pt-BR"      # canonical Brazilian Portuguese
 "pt-br" = "pt-BR"      # case-insensitive region subtag
@@ -111,10 +116,17 @@ cpp_source = "src/cpp/portuguese_phonemize.cpp"
 # compares its BR and EU tokens (the fixture's tʃ / dʒ mapped to the
 # runtime's PUA codepoint) with what the runtime's entry point gives for the
 # language code: the function that turns "pt-PT" into the EU phonemizer, not
-# the phonemizer class itself. A gap row says why the entry point does not
-# reach the EU rules yet and names the issue (#1399). Every test in the tree
-# that reads the fixture is named by a row. Row schema:
-# docs/spec/_template-contract.toml; checked by
+# the phonemizer class itself. A row names the component test and the tests
+# of every TTS entry that takes a language code (the CLI, the Voice /
+# session API, the server, the C API / FFI wrappers; Issue #1399 / #1094).
+# Each of those passes every [language_codes] code through the entry and
+# expects the BR / EU side of the fixture, with the language id of "pt". A
+# covered row's `literals` list every [language_codes] code, so a test that
+# reads only pt / pt-PT does not pin the aliases; a covered row with no
+# `literals` has a test that reads this contract for the codes. A gap row says
+# why the entry point does not reach the EU rules yet and names the issue.
+# Every test in the tree that reads the fixture is named by a row. Row
+# schema: docs/spec/_template-contract.toml; checked by
 # scripts/check_pt_dialect_contract.py and scripts/check_contract_consumers.py.
 [consumer_defaults]
 fixture = "tests/fixtures/g2p/pt_dialect_parity.json"
@@ -129,39 +141,59 @@ note = "No literals: the test passes every code of [language_codes] (pt, pt-BR, 
 [[consumers]]
 runtime = "Python runtime"
 status = "covered"
-test = "src/python_run/tests/test_pt_dialect_parity.py"
-entry_points = ["MultilingualPhonemizer"]
-note = "MultilingualPhonemizer is the runtime's language code -> phonemizer dispatch (phonemize/multilingual.py: pt-PT -> phonemize_european_portuguese, pt-BR / pt-br / pt-pt through _LANGUAGE_ALIASES). No literals: the test reads every [language_codes] code from this contract. PiperVoice and the CLI build that dispatch from the model's language_id_map (voice.py _multilingual_languages, inference_config.py resolve_language_id), so `--language pt-PT` is rejected for the 6-language models."
+test = [
+  "src/python_run/tests/test_pt_dialect_parity.py",
+  "src/python_run/tests/test_cli_language.py",
+  "src/python_run/tests/test_voice_language_code.py",
+]
+entry_points = ["MultilingualPhonemizer", "main", "synthesize_stream_raw"]
+literals = ["pt", "pt-BR", "pt-br", "pt-PT", "pt-pt"]
+note = "MultilingualPhonemizer is the runtime's language code -> phonemizer dispatch (phonemize/multilingual.py); test_pt_dialect_parity.py reads every [language_codes] code from this contract. test_cli_language.py runs the CLI (main, --language and the JSON input) and test_voice_language_code.py PiperVoice.phonemize / synthesize_stream_raw and PiperPlus (plain text and SSML, whose segments go through PiperVoice._render_ssml) with each of the five codes: all five take the id of \"pt\" in the model's language_id_map (inference_config.py resolve_language_id, #1399)."
 
 [[consumers]]
 runtime = "Rust G2P"
-status = "gap"
-test = "src/rust/piper-plus-g2p/tests/pt_dialect_parity.rs"
-entry_points = ["piper_plus_g2p_create", "piper_plus_g2p_phonemize"]
-literals = ["pt-PT"]
-reason = "#1399: the test calls a component only. The crate's language code entry is the C FFI, and it takes pt-PT (ffi.rs new_phonemizer: \"pt-PT\" -> EuropeanPortuguesePhonemizer), but the fixture test builds PortuguesePhonemizer / EuropeanPortuguesePhonemizer directly, and ffi.rs's own unit test passes \"pt-PT\" through the FFI for one word without reading the fixture. The Swift G2P test reaches the same FFI with the fixture."
-issue = 1399
+status = "covered"
+test = [
+  "src/rust/piper-plus-g2p/tests/pt_dialect_parity.rs",
+  "src/rust/piper-plus-g2p/tests/pt_language_codes.rs",
+  "src/rust/piper-plus-g2p/src/ffi.rs",
+]
+entry_points = [
+  "phonemizer_language",
+  "register_portuguese_dialects",
+  "phonemize_with_language",
+  "piper_plus_g2p_create",
+  "piper_plus_g2p_phonemize",
+]
+literals = ["pt", "pt-BR", "pt-br", "pt-PT", "pt-pt"]
+note = "pt_language_codes.rs passes the five codes through language_code.rs (phonemizer_language / register_portuguese_dialects) and MultilingualPhonemizer::phonemize_with_language, the entry piper-core's PiperVoice and piper-wasm's WasmPhonemizer call (#1399). ffi.rs's tests pass the five codes through the C FFI (piper_plus_g2p_create / piper_plus_g2p_phonemize), which the Swift G2P wraps."
 
 [[consumers]]
 runtime = "Rust core"
-status = "gap"
-test = "src/rust/piper-core/tests/test_pt_dialect_parity.rs"
+status = "covered"
+test = [
+  "src/rust/piper-core/tests/test_pt_dialect_parity.rs",
+  "src/rust/piper-core/src/voice.rs",
+]
 entry_points = ["create_phonemizer", "phonemize_to_ids_with_language"]
-literals = ["pt-PT"]
-reason = "#1399: the entry point takes pt only. PiperVoice::create_phonemizer (voice.rs:243) builds one phonemizer per key of the model's language_id_map, and create_language_g2p_phonemizer maps \"pt\" alone (voice.rs:331); every other code, pt-PT included, becomes a PassthroughPhonemizer (voice.rs:336). phonemize_to_ids_with_language(text, Some(\"pt-PT\")) finds no pt-PT phonemizer and falls back to auto-detection. The test builds piper-core's own EuropeanPortuguesePhonemizer (src/phonemize/portuguese.rs), which no entry point uses: the voice uses piper-plus-g2p's."
-issue = 1399
+literals = ["pt", "pt-BR", "pt-br", "pt-PT", "pt-pt"]
+note = "voice.rs's tests build the phonemizers of a model whose language_id_map has \"pt\" through PiperVoice::create_phonemizer and call phonemize_to_ids_with_language with each of the five codes; pt-PT / pt-pt reach the EU phonemizer and all five take the id of \"pt\" (#1399)."
 
 [[consumers]]
 runtime = "Rust CLI"
-status = "gap"
-reason = "#1399: the entry point takes pt only. --language is checked against SUPPORTED_LANGUAGES (main.rs:13: ja, en, zh, ko, es, fr, pt, sv), so `--language pt-PT` stops with \"Unsupported language\" (main.rs:551-558) before it reaches piper-core, which does not read pt-PT either (Rust core row). No test reads the fixture."
-issue = 1399
+status = "covered"
+test = "src/rust/piper-cli/tests/test_cli_smoke.rs"
+entry_points = ["cargo_bin"]
+literals = ["pt", "pt-BR", "pt-br", "pt-PT", "pt-pt"]
+note = "cli() runs the piper-plus-cli binary (Command::cargo_bin) with `--language CODE --test-mode` for each of the five codes and compares the phoneme IDs with the fixture's BR / EU tokens (#1399)."
 
 [[consumers]]
 runtime = "Rust WASM"
-status = "gap"
-reason = "#1399: the entry point takes pt only. WasmPhonemizer::new builds its phonemizers from the model's language_id_map through create_phonemizer (lib.rs:246), which maps \"pt\" (lib.rs:296) and turns every other code, pt-PT included, into a PassthroughPhonemizer (lib.rs:337). No test reads the fixture."
-issue = 1399
+status = "covered"
+test = "src/rust/piper-wasm/src/lib.rs"
+entry_points = ["phonemize"]
+literals = ["pt", "pt-BR", "pt-br", "pt-PT", "pt-pt"]
+note = "The tests build WasmPhonemizer::new from a config whose language_id_map has \"pt\" and call its phonemize(word, Some(code)) with each of the five codes (#1399)."
 
 [[consumers]]
 runtime = "Go G2P"
@@ -169,85 +201,102 @@ status = "gap"
 test = "src/go/phonemize/pt_dialect_parity_test.go"
 entry_points = ["PhonemizeWithLanguage"]
 literals = ["pt-PT"]
-reason = "#1399: the entry point does not route pt-PT. The package has no language code -> phonemizer factory (callers hand NewMultilingualPhonemizer their own map), and MultilingualPhonemizer keeps a Latin-script detector for en / es / fr / pt / sv only (multilingual.go:88), so PhonemizeWithLanguage(text, \"pt-PT\") reads Latin text with the default detector. The test builds NewEuropeanPortuguesePhonemizer directly."
+reason = "#1399: the entry point does not route pt-PT. The package has no language code -> phonemizer factory (callers hand NewMultilingualPhonemizer their own map), and MultilingualPhonemizer keeps a Latin-script detector for en / es / fr / pt / sv only (multilingual.go:88), so PhonemizeWithLanguage(text, \"pt-PT\") reads Latin text with the default detector. The test builds NewEuropeanPortuguesePhonemizer directly. The Go runtime builds its own map (Go runtime row)."
 issue = 1399
 
 [[consumers]]
-runtime = "Go runtime"
-status = "gap"
-reason = "#1399: the entry point takes pt only. phonemizerForLanguage (synthesize.go:110) has case \"pt\" (synthesize.go:152) and no pt-PT, and Synthesize with WithLanguage(\"pt-PT\") stops with \"unknown language\" because the code is looked up in the model's language_id_map (synthesize.go:372-375). No test reads the fixture."
-issue = 1399
-
-[[consumers]]
-runtime = "Go CLI"
-status = "gap"
-reason = "#1399: the entry point takes pt only. --language goes to piperplus.WithLanguage (main.go:414-415), so `--language pt-PT` fails as in the Go runtime row. No test reads the fixture."
-issue = 1399
+runtime = ["Go runtime", "Go CLI"]
+status = "covered"
+test = [
+  "src/go/piperplus/language_code_test.go",
+  "src/go/piperplus/language_code_ssml_test.go",
+  "src/go/cmd/piper-plus/language_test.go",
+]
+entry_points = ["WithLanguage", "NewTextHandler", "checkLanguageFlag"]
+literals = ["pt", "pt-BR", "pt-br", "pt-PT", "pt-pt"]
+note = "language_code_test.go synthesizes each fixture word with WithLanguage(code) and through the HTTP handler (NewTextHandler) for the five codes, and language_code_ssml_test.go runs SSML through Synthesize / SynthesizeStream so every segment reads the code's dialect with the id of \"pt\"; the CLI hands --language to WithLanguage (main.go), and language_test.go checks checkLanguageFlag takes the five codes with the id of \"pt\" (#1399)."
 
 [[consumers]]
 runtime = ["C# Core", "C# CLI"]
-status = "gap"
-test = "src/csharp/PiperPlus.Core.Tests/PtDialectParityTests.cs"
-entry_points = ["ResolveTextModePhonemizer"]
-literals = ["pt-PT"]
-reason = "#1399: the entry point takes pt only. C# Core has no language code -> phonemizer dispatch (MultilingualPhonemizer takes the caller's map); the CLI's TextModePhonemizer.ResolveTextModePhonemizer is the one. It splits a code with '-' into parts (TextModePhonemizer.cs:131), so \"pt-PT\" asks for \"pt\" and \"PT\", and ResolveSingleLanguagePhonemizer, which has case \"pt\" only (TextModePhonemizer.cs:205), throws NotSupportedException for \"PT\" (TextModePhonemizer.cs:212). The test builds EuropeanPortuguesePhonemizer directly."
-issue = 1399
+status = "covered"
+test = [
+  "src/csharp/PiperPlus.Core.Tests/PtDialectParityTests.cs",
+  "src/csharp/PiperPlus.Cli.Tests/LanguageCodeTests.cs",
+]
+entry_points = ["ResolveTextModePhonemizer", "ResolveCliLanguage"]
+literals = ["pt", "pt-BR", "pt-br", "pt-PT", "pt-pt"]
+note = "C# Core has no language code -> phonemizer dispatch (MultilingualPhonemizer takes the caller's map); the CLI's is LanguageCodes.cs / TextModePhonemizer.ResolveTextModePhonemizer. LanguageCodeTests.cs passes the five codes through ResolveCliLanguage and the CLI run and compares the tokens with the fixture (#1399)."
 
 [[consumers]]
 runtime = "WASM npm (G2P)"
 status = "covered"
 test = "src/wasm/g2p/test/test-pt-dialect-parity.js"
 entry_points = ["create", "phonemize", "phonemizeWithProsody"]
-literals = ["pt-PT"]
-note = "G2P.create({ languages: [\"pt-PT\"] }), then phonemize / phonemizeWithProsody(word, { language: \"pt-PT\" }). The aliases pt-BR, pt-br and pt-pt are not in ALL_LANGUAGES (src/index.js:26), so G2P.create drops them and phonemize throws for them (#1399)."
+literals = ["pt", "pt-BR", "pt-br", "pt-PT", "pt-pt"]
+note = "G2P.create({ languages: [code] }), then phonemize / phonemizeWithProsody(word, { language: code }) for each of the five codes; pt-BR / pt-br read as pt and pt-pt as pt-PT (LANGUAGE_ALIASES, src/index.js, #1399)."
 
 [[consumers]]
 runtime = "WASM npm (TTS)"
-status = "gap"
-reason = "#1399: the entry point takes the model's codes only. PiperPlus builds its phonemizers for the keys of the model's language_id_map (src/index.js:808-809), so the JS G2P it creates (JsG2pAdapter.create, src/index.js:870) has pt and no pt-PT; synthesize(text, { language: \"pt-PT\" }) reaches @piper-plus/g2p, which throws `language \"pt-PT\" is not initialised` (src/wasm/g2p/src/index.js:445). No test reads the fixture."
-issue = 1399
+status = "covered"
+test = "src/wasm/openjtalk-web/test/js/test-piper-plus-language-codes.js"
+entry_points = ["synthesize", "synthesizeStreaming", "synthesizeSsml"]
+literals = ["pt", "pt-BR", "pt-br", "pt-PT", "pt-pt"]
+note = "The tokens synthesize / synthesizeStreaming / synthesizeSsml feed the (fake) session for each fixture word and code are the fixture's BR / EU tokens, with lid = the id of \"pt\" (src/language-code.js, #1399)."
 
 [[consumers]]
 runtime = "C API"
-status = "gap"
-test = "src/cpp/tests/test_pt_dialect_parity.cpp"
-entry_points = ["piper_plus_g2p_phonemize"]
-literals = ["pt-PT"]
-reason = "#1399: the entry point takes pt only. The C API G2P's language map has pt and no pt-PT (piper_plus_c_api.cpp:1512), so piper_plus_g2p_phonemize(h, text, \"pt-PT\") returns \"Unknown language: pt-PT\" (piper_plus_c_api.cpp:1575-1577); piper_plus_synthesize skips a code missing from the model's map (piper_plus_c_api.cpp:1135-1139), and the CLI warns and uses language id 0 (main.cpp:423-424). The dispatch calls phonemize_portuguese for \"pt\" only (piper.cpp:2379); phonemize_european_portuguese is called from src/cpp/tests/ alone, and the test calls it directly."
-issue = 1399
+status = "covered"
+test = [
+  "src/cpp/tests/test_pt_dialect_parity.cpp",
+  "src/cpp/tests/test_language_code.cpp",
+  "src/cpp/tests/test_c_api_integration.cpp",
+]
+entry_points = ["piper_plus_g2p_phonemize", "piper_plus_set_language", "resolveLanguageOption"]
+literals = ["pt", "pt-BR", "pt-br", "pt-PT", "pt-pt"]
+note = "piper_plus_g2p_phonemize takes the five codes (test_pt_dialect_parity.cpp), piper_plus_set_language keeps the dialect next to the language id (test_c_api_integration.cpp), and the CLI's --language / JSON input go through resolveLanguageOption (test_language_code.cpp; the binary itself: cli_language_code_test.cmake) (#1399)."
 
 [[consumers]]
 runtime = "iOS SPM"
-status = "n/a"
-reason = "Sources/PiperPlus has no code of its own: PiperPlus.swift re-exports the libpiper_plus C API (@_exported import PiperPlusBinary), so its language codes are those of the C API row."
+status = "covered"
+test = "tests/PiperPlusTests/PiperPlusSetLanguageTests.swift"
+entry_points = ["piperPlusSetLanguage"]
+literals = ["pt", "pt-BR", "pt-br", "pt-PT", "pt-pt"]
+note = "Sources/PiperPlus re-exports the libpiper_plus C API and wraps piper_plus_set_language as piperPlusSetLanguage (PiperPlus.swift); the test sets each of the five codes and checks piper_plus_phonemize reads the fixture's BR / EU tokens (#1399)."
 
 [[consumers]]
 runtime = "Swift G2P"
 status = "covered"
 test = "tests/PiperPlusG2PTests/PtDialectParityTests.swift"
 entry_points = ["Phonemizer", "phonemize"]
-note = "The test passes Language.europeanPortuguese, whose raw value is \"pt-PT\" (Sources/PiperPlusG2P/Language.swift), to Phonemizer(languages:) and phonemize(_:language:), which hand the code to the piper-plus-g2p C FFI. The code is an enum case, so there is no \"pt-PT\" string literal to require."
+literals = ["pt", "pt-BR", "pt-br", "pt-PT", "pt-pt"]
+note = "The test passes Language.europeanPortuguese (raw value \"pt-PT\", Sources/PiperPlusG2P/Language.swift) and Language(code:) of each of the five codes to Phonemizer(languages:) and phonemize(_:language:), and the codes to the piper-plus-g2p C FFI (piper_plus_g2p_create / piper_plus_g2p_phonemize) (#1399)."
 
 [[consumers]]
 runtime = "Kotlin Android"
-status = "gap"
+status = "covered"
 test = "android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/PtDialectParityTest.kt"
 entry_points = ["create", "phonemize"]
-literals = ["pt-PT"]
-reason = "#1399: the entry point takes pt only. PiperPlusG2p.phonemize hands the code to piper_plus_g2p_phonemize of the libpiper_plus C API over JNI (piper_plus_g2p_jni.cpp:173), whose language map has no pt-PT (C API row), so the test checks BR (\"pt\") only."
-issue = 1399
+literals = ["pt", "pt-BR", "pt-br", "pt-PT", "pt-pt"]
+note = "PiperPlusG2p.phonemize hands the code to piper_plus_g2p_phonemize of the libpiper_plus C API over JNI (piper_plus_g2p_jni.cpp); the C API keeps the dialect next to the language id, so the test reads all five codes (#1399)."
 
 [[consumers]]
 runtime = "Docker python-inference"
-status = "gap"
-reason = "#1399: the code reaches the EU phonemizer but not the model. The server phonemizes with piper_plus_g2p.registry.get_phonemizer, which reads pt-PT as EU, and sets the language id with language_id_map.get(language, 0) (inference.py:318): the 6-language models map pt only, so pt-PT gets id 0 (ja). No test passes pt-PT."
-issue = 1399
+status = "covered"
+test = "docker/python-inference/test_openai_api.py"
+entry_points = ["synthesize"]
+literals = ["pt", "pt-BR", "pt-br", "pt-PT", "pt-pt"]
+note = "PiperInferenceEngine.synthesize(word, language=code) for each fixture word and code feeds the fixture's BR / EU tokens with the id of \"pt\", for plain text and for each SSML segment (inference.py, #1399)."
 
 [[consumers]]
 runtime = "Docker webui"
-status = "gap"
-reason = "#1399: the language dropdown offers the six model codes (SAMPLE_TEXTS keys, app.py:316) and no pt-PT, and a code missing from language_id_map gets language id 0 (ja) (app.py:180). No test passes pt-PT."
-issue = 1399
+status = "covered"
+test = [
+  "docker/webui/test_app.py",
+  "src/python/tests/test_infer_onnx_language.py",
+]
+entry_points = ["_build_session_inputs", "resolve_language_id", "main"]
+literals = ["pt", "pt-BR", "pt-br", "pt-PT", "pt-pt"]
+note = "app.py phonemizes through piper_train.infer_onnx (text_to_phoneme_ids_and_prosody, resolve_language_id) and offers pt-PT in the dropdown. test_app.py checks _build_session_inputs gives the five codes the id of \"pt\" and that synthesize() hands the code to every SSML segment; test_infer_onnx_language.py runs infer_onnx.main() with each code and compares the tokens with the fixture (#1399)."
 
 [backward_compat]
 # Bare `pt` continues to resolve to the BR dialect — no behaviour change

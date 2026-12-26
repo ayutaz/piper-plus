@@ -181,6 +181,7 @@ jobs:
               - 'tests/fixtures/ort_session/**'
               - 'tests/fixtures/onnx_io_kinds/**'
               - 'tests/fixtures/short_text/**'
+              - 'tests/fixtures/int16_conversion/**'
               - 'tests/fixtures/ssml/**'
               - 'tests/fixtures/phoneme_timing/**'
               - 'tests/fixtures/audio-corpus/parity/deterministic_phoneme_ids.jsonl'
@@ -203,6 +204,7 @@ jobs:
               # JSONL prosody_features cases read by
               # test_jsonl_prosody_contract (#1086).
               - 'tests/fixtures/phoneme_input/jsonl_prosody_cases.json'
+              - 'tests/fixtures/config/config_interpretation_cases.json'
               - 'tests/fixtures/phoneme_input/scale_range_cases.json'
               - 'test/fixtures/speaker_encoder_golden.json'
               - 'test/models/**'
@@ -224,9 +226,12 @@ jobs:
               - 'tests/fixtures/g2p/phoneme_test_cases.json'
               # Training-layout ID golden read by test-g2p-golden-parity.js (#1243).
               - 'tests/fixtures/g2p/encode_training_layout.json'
+              - 'tests/fixtures/g2p/ja_openjtalk_runtime_ids.json'
+              - 'tests/fixtures/preprocess/legacy_paths_golden.json'
               # Read by the JSONL prosody_features contract tests of the bin (#1086).
               - 'test/models/multilingual-test-medium.onnx'
               - 'tests/fixtures/phoneme_input/jsonl_prosody_cases.json'
+              - 'tests/fixtures/config/config_interpretation_cases.json'
               - 'tests/fixtures/phoneme_input/scale_range_cases.json'
               - 'tests/fixtures/audio-corpus/parity/prosody_phoneme_ids.jsonl'
               - 'test/fixtures/speaker_encoder_golden.json'
@@ -240,6 +245,7 @@ jobs:
               - 'tests/fixtures/ort_session/**'
               - 'tests/fixtures/onnx_io_kinds/**'
               - 'tests/fixtures/short_text/**'
+              - 'tests/fixtures/int16_conversion/**'
               - 'tests/fixtures/phoneme_timing/**'
               - 'tests/fixtures/g2p/audio-regression-baseline.json'
               - 'test/models/multilingual-test-medium.onnx.json'

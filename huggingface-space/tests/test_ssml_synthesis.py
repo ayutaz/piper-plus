@@ -389,3 +389,31 @@ def test_zero_shot_plain_punctuation_is_still_rejected(monkeypatch):
     voice = PiperVoice(session=None, config=PiperConfig.from_dict(config))
     with pytest.raises(zero_shot.ZeroShotInputError, match="no phonemes"):
         zero_shot.phoneme_ids_for_base("。", "ja", voice)
+
+
+def test_main_tab_prosody_rate_multiplies_the_config_length_scale(main_tab):
+    """#1071 x #1080: a scale left None takes config.json's ``inference``
+    value first, and the segment's rate multiplies that value."""
+    _, session = main_tab(22050, sentence_silence=0.0)
+    config = app.load_model_config("unused")
+    config["inference"] = {"noise_scale": 0.667, "length_scale": 0.8, "noise_w": 0.8}
+    app.synthesize_speech(
+        '<speak><prosody rate="x-slow">今日は良い天気ですね</prosody></speak>',
+        MODEL_NAME,
+        0,
+    )
+    assert session.length_scales == pytest.approx([0.8 * 1.5])
+
+
+def test_zero_shot_tab_prosody_rate_multiplies_the_config_length_scale(
+    zero_shot_tab,
+):
+    """The zero-shot engine fills an unset length_scale from the zs-v1
+    config (``default_scales``) before the rate multiplies it."""
+    _, voice = zero_shot_tab(22050, sentence_silence=0.0)
+    zero_shot.get_engine().synthesize(
+        '<speak><prosody rate="x-slow">今日は良い天気ですね</prosody></speak>',
+        "ja",
+        REFERENCE,
+    )
+    assert voice.length_scales == pytest.approx([zero_shot.default_scales()[1] * 1.5])

@@ -106,3 +106,28 @@ def test_drift_fails(gate, monkeypatch, tmp_path):
         TEST.format('"en"'),
     )
     assert gate.main() == 1
+
+
+def test_pt_dialect_codes_count_as_pt(gate, monkeypatch, tmp_path):
+    """Issue #1399: the WebUI's pt-PT sample and the CLI's dialect choices are pt."""
+    _sources(
+        gate,
+        monkeypatch,
+        tmp_path,
+        WEBUI.format('"en": "y", "pt": "z", "pt-PT": "w"'),
+        CLI.format('"en", "pt", "pt-BR", "pt-br", "pt-PT", "pt-pt"'),
+        TEST.format('"en", "pt"'),
+    )
+    assert gate.main() == 0
+
+
+def test_a_dialect_code_does_not_hide_a_missing_base_language(gate, monkeypatch, tmp_path):
+    _sources(
+        gate,
+        monkeypatch,
+        tmp_path,
+        WEBUI.format('"en": "y", "pt-PT": "w"'),
+        CLI.format('"en", "pt-PT"'),
+        TEST.format('"en", "sv"'),
+    )
+    assert gate.main() == 1

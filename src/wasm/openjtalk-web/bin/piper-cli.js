@@ -22,13 +22,20 @@
  *   --config <path>        config.json (required for sample_rate / hop_size)
  *   --json-input           Treat stdin as JSONL with phoneme_ids (required)
  *   --output-file <path>   Output WAV path (or "-" for stdout)
- *   --noise-scale <float>  Default 0.4, in [0, 5]
- *   --length-scale <float> Default 1.0, in (0, 5]
- *   --noise-w <float>      Default 0.5, in [0, 5]
+ *   --noise-scale <float>  Default: config inference.noise_scale, else 0.4; in [0, 5]
+ *   --length-scale <float> Default: config inference.length_scale, else 1.0; in (0, 5]
+ *   --noise-w <float>      Default: config inference.noise_w, else 0.5; in [0, 5]
  *   --help                 Print this help
  *
+ * A flag that is given always wins, even when it equals the fallback; the
+ * order is resolved by src/config-contract.js (Issue #1071). config.json's
+ * phoneme_type and speaker_embedding width are checked when the model is
+ * loaded, as PiperPlus.initialize() checks them (Issue #1082); either error
+ * is one `piper-plus: ...` line and exit 1.
+ *
  * A scale outside its range (NaN and infinities included) exits 2 with
- * `piper-plus: scales: <code> (...)` before the model is read
+ * `piper-plus: scales: <code> (...)`: a flag before the model is read, a
+ * value taken from config.json once it is read
  * (docs/spec/inference-input-contract.toml [scales]).
  *
  * JSONL fields (per line):
@@ -70,13 +77,12 @@ import { readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:
 import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import {
-  DEFAULT_HOP_SIZE,
   adjustScalesForShortInput,
+  applyPostTrim,
   padPhonemeIds,
-  trimEosRegion,
-  trimPaddingByDurations,
-  trimSilence,
+  resolveHopSize,
 } from '../src/short-text.js';
+import { floatToPcm16 } from '../src/audio-result.js';
 import { parseJsonlProsodyFeatures, prosodyFeedData } from '../src/jsonl-prosody.js';
 import { validateScales } from '../src/scales.js';
 import {
@@ -87,7 +93,7 @@ import {
   readSynthesisOutputs,
 } from '../src/onnx-input-contract.js';
 import { emitModelNotice, getModelNotice } from '../src/model-manager.js';
-import { parseConfigJson } from '../src/config-contract.js';
+import { parseConfigJson, resolvePhonemeType, resolveScales } from '../src/config-contract.js';
 
 const HELP = `Usage: piper-plus --model <onnx> --config <json> --json-input [--output-file <wav>]
 
@@ -99,9 +105,9 @@ Flags:
   --config <path>         config.json (required)
   --json-input            Treat stdin as JSONL with phoneme_ids (required)
   --output-file <path>    Output WAV path (or "-" for stdout)
-  --noise-scale <float>   Default 0.4, in [0, 5]
-  --length-scale <float>  Default 1.0, in (0, 5]
-  --noise-w <float>       Default 0.5, in [0, 5]
+  --noise-scale <float>   Default: config inference.noise_scale, else 0.4; in [0, 5]
+  --length-scale <float>  Default: config inference.length_scale, else 1.0; in (0, 5]
+  --noise-w <float>       Default: config inference.noise_w, else 0.5; in [0, 5]
   --help                  Print this help
 `;
 
@@ -111,9 +117,10 @@ function parseArgs(args) {
     config: null,
     jsonInput: false,
     outputFile: null,
-    noiseScale: 0.4,
-    lengthScale: 1.0,
-    noiseW: 0.5,
+    // undefined = not given: config.json inference, then the fallback.
+    noiseScale: undefined,
+    lengthScale: undefined,
+    noiseW: undefined,
     help: false,
   };
   for (let i = 0; i < args.length; i++) {
@@ -293,17 +300,6 @@ function writeWav(samples, sampleRate, sink) {
   }
 }
 
-function floatToInt16(audio) {
-  const out = new Int16Array(audio.length);
-  for (let i = 0; i < audio.length; i++) {
-    let s = audio[i];
-    if (s > 1.0) s = 1.0;
-    if (s < -1.0) s = -1.0;
-    out[i] = Math.round(s * 32767);
-  }
-  return out;
-}
-
 async function loadOrt() {
   try {
     return await import('onnxruntime-node');
@@ -342,10 +338,11 @@ async function main() {
     stderr.write(`\n${HELP}`);
     exit(2);
   }
-  // The flags as given; the short-text Strategy B values derived from them
-  // are not checked.
+  // The flags as given (a flag left out is checked as its fallback here and
+  // as the config.json value below); the short-text Strategy B values
+  // derived from them are not checked.
   try {
-    validateScales(opts);
+    validateScales(resolveScales(null, opts));
   } catch (err) {
     throw new CliError(err.message, 2);
   }
@@ -362,6 +359,22 @@ async function main() {
   } catch (err) {
     throw new CliError(`config: cannot read ${opts.config} (${err.message})`);
   }
+  // An unsupported phoneme_type fails the load (Issue #1082), as a config
+  // error (exit 1). This bin reads phoneme ids, so the kind itself is not
+  // used.
+  try {
+    resolvePhonemeType(config);
+  } catch (err) {
+    throw new CliError(err.message);
+  }
+  // Flags > config.json inference > 0.4 / 1.0 / 0.5 (Issue #1071), checked
+  // against the [scales] ranges once the config.json defaults are filled in.
+  let scales;
+  try {
+    scales = validateScales(resolveScales(config, opts));
+  } catch (err) {
+    throw new CliError(err.message, 2);
+  }
   const sampleRate = config?.audio?.sample_rate ?? 22050;
 
   const ort = await loadOrt();
@@ -376,7 +389,8 @@ async function main() {
     contract = readInputContract(session, config);
   } catch (err) {
     // The speaker_embedding width (dim-unknown, config-dim-mismatch,
-    // invalid-config-dim) is reported as is: model / config errors exit 1.
+    // invalid-config-dim; Issue #1082) is reported as is: model / config
+    // errors exit 1.
     throw new CliError(
       err.message.startsWith(ERROR_PREFIX)
         ? err.message
@@ -413,7 +427,7 @@ async function main() {
     // (Strategy B, then Strategy A), so this bin measures what the npm
     // package actually ships.
     const { noiseScale, noiseW } = adjustScalesForShortInput(
-      originalIds.length, opts.noiseScale, opts.noiseW,
+      originalIds.length, scales.noiseScale, scales.noiseW,
     );
     // Padding inserts zero prosody rows alongside the pad ids.
     const padded = padPhonemeIds(originalIds, prosodyRows);
@@ -424,7 +438,7 @@ async function main() {
       input_lengths: new ort.Tensor('int64', BigInt64Array.from([BigInt(phonemeIds.length)]), [1]),
       scales: new ort.Tensor(
         'float32',
-        Float32Array.from([noiseScale, opts.lengthScale, noiseW]),
+        Float32Array.from([noiseScale, scales.lengthScale, noiseW]),
         [3],
       ),
     };
@@ -436,9 +450,12 @@ async function main() {
         [1, phonemeIds.length, 3],
       );
     }
-    // No embedding on this path: zeros of the graph's width, mask 0.
+    // No embedding on this path: zeros of the resolved width, mask 0 (each
+    // only when the graph declares it).
     Object.assign(feeds, createSpeakerFeeds(ort, contract));
 
+    // The outputs by name: "output" (float32) is the audio, a non-float32
+    // "durations" is treated as absent.
     const { audio: rawAudio, durations, durationsWarning } = readSynthesisOutputs(
       await session.run(feeds),
     );
@@ -446,16 +463,15 @@ async function main() {
       // Once per line (one synthesis); the durations are treated as absent.
       stderr.write(errorLine(durationsWarning));
     }
-    let audioFloat = rawAudio;
-    const hopSize = config?.audio?.hop_size > 0 ? config.audio.hop_size : DEFAULT_HOP_SIZE;
-    if (wasPadded) {
-      audioFloat = durations != null
-        ? trimPaddingByDurations(audioFloat, durations, frontPad, backPad, hopSize)
-        : trimSilence(audioFloat);
-    } else if (durations != null) {
-      audioFloat = trimEosRegion(audioFloat, durations, hopSize);
-    }
-    const audio = floatToInt16(audioFloat);
+    // The post-trim of PiperPlus._synthesizeIds(), in the Python order: the
+    // int16 scale comes from the whole model output (`peak`), then the trim
+    // (#1084). Peak-normalise like every other runtime
+    // (docs/spec/audio-parity-contract.toml [int16_conversion]); the CLI used
+    // to clamp to [-1, 1] and round instead.
+    const trimmed = applyPostTrim(rawAudio, durations, {
+      wasPadded, frontPad, backPad, hopSize: resolveHopSize(config),
+    });
+    const audio = floatToPcm16(trimmed.audio, trimmed.peak);
 
     const sink = entry.output_file ?? opts.outputFile;
     if (!sink || sink === '-') {

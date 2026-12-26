@@ -27,6 +27,7 @@
 #include <string>
 #include <vector>
 
+#include "hop_size.hpp"
 #include "json.hpp"
 #include "timing_helpers.hpp"
 
@@ -436,4 +437,26 @@ TEST(TimingHelpersGate, HelperProducesNonTrivialOutput) {
   ASSERT_EQ(out.size(), 3u);
   EXPECT_GT(out[2].end_time, 0.0f);
   EXPECT_GT(out[2].end_time, out[0].end_time);
+}
+
+// ---------------------------------------------------------------------------
+// configHopSize (src/cpp/hop_size.hpp, issue #1084 item 2): the hop the CLI
+// writes as frame_shift_ms and the SSML loop uses for segment offsets.
+// docs/spec/phoneme-timing-contract.toml [calculation]: audio.hop_size when it
+// is a positive integer, else default_hop_length (256).
+// ---------------------------------------------------------------------------
+
+TEST(ConfigHopSize, ReadsAudioHopSize) {
+    const auto config = nlohmann::json::parse(R"({"audio": {"hop_size": 512}})");
+    EXPECT_EQ(piper::configHopSize(config), 512);
+}
+
+TEST(ConfigHopSize, FallsBackToTheContractDefault) {
+    EXPECT_EQ(piper::kDefaultHopSize, 256);
+    for (const char* text :
+         {R"({})", R"({"audio": {}})", R"({"audio": {"hop_size": 0}})",
+          R"({"audio": {"hop_size": -256}})", R"({"audio": {"hop_size": "512"}})",
+          R"({"audio": {"hop_size": 512.5}})", R"({"audio": 3})", R"([])"}) {
+        EXPECT_EQ(piper::configHopSize(nlohmann::json::parse(text)), 256) << text;
+    }
 }

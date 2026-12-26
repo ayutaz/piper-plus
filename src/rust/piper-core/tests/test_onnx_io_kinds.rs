@@ -1205,3 +1205,77 @@ fn voice_lid_follows_the_language_without_num_languages() {
     }
     assert!(ran >= 3, "expected the cases with lid and a language");
 }
+
+/// The merge of `[runtime_feed]` lid (#1471) with `--language` resolution
+/// (#1417, `docs/spec/cli-flag-contract.toml` `[language_resolution]` /
+/// `pt-dialect-contract.toml` `[language_codes]`): a config with
+/// `language_id_map` but no `num_languages` still resolves the caller's code
+/// through the map. The five Portuguese codes feed the map's `pt` id, and a
+/// code the map lacks fails with `UnsupportedLanguage` before the session runs
+/// (no feed, no session run), whether or not `num_languages` is there.
+#[test]
+fn voice_language_codes_resolve_through_the_map_without_num_languages() {
+    let (_, cases) = load_cases();
+    let case = cases
+        .iter()
+        .find(|c| c.name == "multilingual-prosody")
+        .expect("multilingual-prosody case");
+    let dir = tempfile::tempdir().expect("temp dir");
+    let model = dir.path().join("model.onnx");
+    std::fs::copy(&case.model, &model).expect("copy model");
+    let mut config: Value =
+        serde_json::from_str(&std::fs::read_to_string(&case.config).expect("config"))
+            .expect("config json");
+    let map = config.as_object_mut().unwrap();
+    map.remove("num_languages");
+    // The graph's lid table has two rows: ja = 0, pt = 1.
+    map.insert(
+        "language_id_map".into(),
+        serde_json::json!({"ja": 0, "pt": 1}),
+    );
+    let config_path = model.with_extension("onnx.json");
+    std::fs::write(&config_path, serde_json::to_string(&config).unwrap()).expect("write config");
+
+    let mut voice = PiperVoice::load(&model, Some(&config_path), "cpu").expect("PiperVoice::load");
+    assert!(
+        !voice.config().is_multilingual(),
+        "num_languages must be gone"
+    );
+    let runs = voice.engine().session_run_counter();
+
+    for code in ["pt", "pt-BR", "pt-br", "pt-PT", "pt-pt"] {
+        let params = SynthesisParams {
+            language_override: Some(code.to_string()),
+            ..SynthesisParams::default()
+        };
+        voice
+            .synthesize_with_params("ola mundo", &params)
+            .unwrap_or_else(|e| panic!("{code}: {e}"));
+        let lid = voice
+            .engine()
+            .last_conditioning_feed()
+            .and_then(|feed| feed.lid.clone())
+            .unwrap_or_else(|| panic!("{code}: lid not fed"));
+        assert_eq!(lid.values, vec![1], "{code}: the map's pt id");
+    }
+
+    for code in ["en", "ko", "pt_PT"] {
+        let params = SynthesisParams {
+            language_override: Some(code.to_string()),
+            ..SynthesisParams::default()
+        };
+        let before = runs.load(Ordering::Relaxed);
+        match voice.synthesize_with_params("hello", &params) {
+            Err(PiperError::UnsupportedLanguage { code: message }) => {
+                assert!(message.contains(&format!("'{code}'")), "{message}");
+                assert!(message.contains("available: ja, pt"), "{message}");
+            }
+            other => panic!("{code}: expected UnsupportedLanguage, got {other:?}"),
+        }
+        assert_eq!(
+            runs.load(Ordering::Relaxed),
+            before,
+            "{code}: refused before the session runs"
+        );
+    }
+}

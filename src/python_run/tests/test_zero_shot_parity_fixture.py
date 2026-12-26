@@ -7,7 +7,7 @@ Validates that ``tests/fixtures/audio-corpus/parity/zero_shot_phoneme_ids.jsonl`
   Python-side parity anchor.
 
 Tests bypass G2P / ``PiperVoice`` and run raw ``onnxruntime.InferenceSession``
-to avoid the espeak ``phoneme_type`` dependency of ``zero-shot-test.onnx.json``
+on fixed phoneme ids, so the G2P does not affect the audio
 (same approach as ``test_zero_shot_e2e.py``).
 """
 

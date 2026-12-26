@@ -7,7 +7,7 @@
       "package": "piper-plus",
       "ecosystem": "cargo",
       "tolerance": 0.05,
-      "size_bytes": 375170
+      "size_bytes": 396678
     },
     "maven::piper-plus-g2p-android": {
       "package": "piper-plus-g2p-android",
@@ -25,7 +25,7 @@
       "package": "piper-plus",
       "ecosystem": "npm",
       "tolerance": 0.03,
-      "size_bytes": 824478
+      "size_bytes": 849613
     },
     "nuget::PiperPlus.Cli": {
       "package": "PiperPlus.Cli",

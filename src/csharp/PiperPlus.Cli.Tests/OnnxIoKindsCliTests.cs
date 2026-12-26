@@ -692,7 +692,7 @@ public sealed partial class OnnxIoKindsCliTests
     {
         ArgumentException wrongDim = WrongDim(new float[193]);
         Assert.Equal(
-            "piper-plus: speaker_embedding: wrong-dim (got 193 values, the model takes 192) on line 3",
+            "piper-plus: speaker_embedding: wrong-dim (got 193 values, the model's speaker_embedding input is 192 wide) on line 3",
             Program.SynthesisErrorLine(wrongDim, "Synthesis failed on line 3", 3));
 
         var wrapped = new InvalidOperationException("outer", new InvalidOperationException("piper-plus: output: missing (x)\nsecond line"));
@@ -704,7 +704,7 @@ public sealed partial class OnnxIoKindsCliTests
 
         // As OnnxFeed.Build throws it: .NET appends " (Parameter 'speakerEmbedding')".
         static ArgumentException WrongDim(float[] speakerEmbedding) => new(
-            $"piper-plus: speaker_embedding: wrong-dim (got {speakerEmbedding.Length} values, the model takes 192)",
+            $"piper-plus: speaker_embedding: wrong-dim (got {speakerEmbedding.Length} values, the model's speaker_embedding input is 192 wide)",
             nameof(speakerEmbedding));
     }
 

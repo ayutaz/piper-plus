@@ -26,10 +26,25 @@ import {
   readInputContract,
   readSynthesisOutputs,
 } from "./onnx-input-contract.js";
+import {
+  DEFAULT_LENGTH_SCALE,
+  DEFAULT_NOISE_SCALE,
+  DEFAULT_NOISE_W,
+  parseConfigJson,
+  resolvePhonemeType,
+  resolveScales,
+} from "./config-contract.js";
 
-// The speaker_embedding width rule every runtime shares (Issue #1082).
-export { resolveSpeakerEmbeddingDim } from "./config-contract.js";
-import { parseConfigJson } from "./config-contract.js";
+// The config.json rules every runtime shares (scales precedence,
+// phoneme_type, speaker_embedding width; Issues #1071 / #1082).
+export {
+  DEFAULT_LENGTH_SCALE,
+  DEFAULT_NOISE_SCALE,
+  DEFAULT_NOISE_W,
+  resolvePhonemeType,
+  resolveScales,
+  resolveSpeakerEmbeddingDim,
+} from "./config-contract.js";
 
 // Re-export the SSML parser from `@piper-plus/g2p` at the top-level so that
 // `piper-plus` consumers do not need a second package dependency to detect /
@@ -77,14 +92,12 @@ import { buildPhonemeIdToTokenMap, durationsToTiming, dropSpecialIdEntries } fro
 import { RustWasmAdapter } from "./phonemizer/rust-wasm-adapter.js";
 import { JsG2pAdapter } from "./phonemizer/js-g2p-adapter.js";
 import { CompositePhonemizer } from "./phonemizer/composite-phonemizer.js";
+import { PT_EU, languageId, phonemizerLanguage, resolveLanguageCode } from "./language-code.js";
 
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
 
-const DEFAULT_NOISE_SCALE = 0.4;
-const DEFAULT_LENGTH_SCALE = 1.0;
-const DEFAULT_NOISE_W = 0.5;
 const DEFAULT_SAMPLE_RATE = 22050;
 // Seconds of silence after each streamed sentence: Python's
 // DEFAULT_SENTENCE_SILENCE (docs/spec/cli-flag-contract.toml, #1074), which
@@ -164,26 +177,6 @@ export const WARMUP_NOISE_SCALE = DEFAULT_NOISE_SCALE;
 export const WARMUP_LENGTH_SCALE = DEFAULT_LENGTH_SCALE;
 export const WARMUP_NOISE_W = DEFAULT_NOISE_W;
 
-/** _unavailableLanguages reason for ja on a model without language_id_map. */
-const NO_LANGUAGE_MAP_REASON = "no language_id_map";
-
-/**
- * The JS G2P languages of a model whose config has no language_id_map:
- * every language @piper-plus/g2p initialises without an extra module (ja
- * needs an OpenJTalk module, which PiperPlus does not hand the JS G2P).
- * G2P.create() drops codes an older @piper-plus/g2p does not know.
- */
-const JS_G2P_LANGUAGES_WITHOUT_LANGUAGE_MAP = Object.freeze([
-  "en",
-  "zh",
-  "ko",
-  "es",
-  "fr",
-  "pt",
-  "pt-PT",
-  "sv",
-]);
-
 // docs/spec/ort-session-contract.toml [env_vars] disable_warmup.
 const DISABLE_WARMUP_ENV = "PIPER_PLUS_DISABLE_WARMUP";
 
@@ -198,11 +191,9 @@ function isWarmupDisabledByEnv(env = globalThis.process?.env) {
 }
 
 import {
-  DEFAULT_HOP_SIZE,
+  applyPostTrim,
   padPhonemeIds,
-  trimPaddingByDurations,
-  trimEosRegion,
-  trimSilence,
+  resolveHopSize,
   adjustScalesForShortInput,
 } from "./short-text.js";
 export {
@@ -214,12 +205,25 @@ export {
   trimPaddingByDurations,
   trimEosRegion,
   trimSilence,
+  rmsTrimRange,
+  applyPostTrim,
+  resolveHopSize,
   adjustScalesForShortInput,
 } from "./short-text.js";
 
 // Script ranges used to spot ja/zh text after those languages were dropped.
 const KANA_RE = /[\u3040-\u30FF]/;
 const CJK_RE = /[\u3400-\u9FFF]/;
+
+// The JS G2P languages of a model without language_id_map (a single-language
+// model that does not name its language): every language the JS G2P reads on
+// its own. Japanese needs an OpenJTalk module that piper-plus does not hand
+// to the JS G2P (it reads Japanese through the Rust WASM G2P), so asking for
+// every language made such a model fail to initialize.
+const NO_ID_MAP_JS_LANGUAGES = ["en", "zh", "ko", "es", "fr", "pt", PT_EU, "sv"];
+const NO_ID_MAP_JAPANESE =
+  "the model has no language_id_map, and Japanese is read by the Rust WASM G2P, " +
+  "which is loaded only for a model whose language_id_map holds ja or zh";
 
 // ---------------------------------------------------------------------------
 // PiperPlus
@@ -230,13 +234,20 @@ export class PiperPlus {
   constructor() {
     this._session = null;
     this._config = null;
+    this._phonemeType = null;
     this._phonemizer = null;
     // Language code -> reason, for languages dropped when the Rust WASM G2P
-    // failed to load. Synthesizing them must fail instead of going silent.
+    // failed to load, and Japanese for a model without language_id_map.
+    // Synthesizing them must fail instead of going silent.
     this._unavailableLanguages = new Map();
     // Hands the CMU dictionary to the Rust WASM on the first Chinese request
     // (Issue #847); null when the model does not need it or it was done.
     this._loadWasmEnglishDictionary = null;
+    // The JS G2P of European Portuguese for a model with language_id_map,
+    // made on the first pt-PT request (see _textToPhonemeIds).
+    this._ptEuAdapterPromise = null;
+    // A language given to a model without language_id_map is warned once.
+    this._warnedLanguageWithoutIdMap = false;
     this._ort = null;
     this._initialized = false;
     this._warmupPromise = null;
@@ -288,8 +299,13 @@ export class PiperPlus {
    *
    * @param {string} text
    * @param {Object} [options]
-   * @param {string} [options.language] - 'ja'|'en'|'zh'|'ko'|'es'|'fr'|'pt'|'sv'.
-   *   Omit for auto-detection.
+   * @param {string} [options.language] - 'ja'|'en'|'zh'|'ko'|'es'|'fr'|'pt'|'sv',
+   *   or a Portuguese code of docs/spec/pt-dialect-contract.toml: 'pt' /
+   *   'pt-BR' / 'pt-br' read Brazilian and 'pt-PT' / 'pt-pt' European
+   *   Portuguese, all with the language id of 'pt'. A code the model's
+   *   language_id_map lacks throws `piper-plus: language_id:
+   *   unknown-language-code`; a model without the map warns once and reads
+   *   the text with that code. Omit for auto-detection.
    * @param {number} [options.noiseScale]
    * @param {number} [options.lengthScale]
    * @param {number} [options.noiseW]
@@ -327,13 +343,13 @@ export class PiperPlus {
       return this.synthesizeSsml(text, options);
     }
 
-    const language = options.language || this._detectLanguage(text);
+    const language = this._requestLanguage(options.language, text);
 
     // 1. Phonemize (the pre-padding ids are kept for the timing)
     const { phonemeIds, prosodyFeatures } = await this._textToPhonemeIds(text, language);
 
     // 2. Short-text handling, ONNX inference and the post-trims
-    const { audio, durations } = await this._synthesizeIds(phonemeIds, prosodyFeatures, {
+    const { audio, durations, peak } = await this._synthesizeIds(phonemeIds, prosodyFeatures, {
       ...scales,
       language,
       speakerEmbedding: options.speakerEmbedding,
@@ -343,13 +359,15 @@ export class PiperPlus {
     // 3. Wrap result — include phoneme timing when the model supports it
     const sampleRate = this._config.audio?.sample_rate ?? DEFAULT_SAMPLE_RATE;
     const timing = this._createTiming(durations, phonemeIds);
-    return new AudioResult(audio, sampleRate, timing);
+    return new AudioResult(audio, sampleRate, timing, peak);
   }
 
   /**
-   * noise_scale / length_scale / noise_w from the options, then config.json,
-   * then the defaults, refused when outside the range of
-   * docs/spec/inference-input-contract.toml [scales] (see src/scales.js).
+   * noise_scale / length_scale / noise_w from the options, then config.json's
+   * `inference` section (`noise_w`, else the legacy `noise_scale_w`), then
+   * 0.4 / 1.0 / 0.5 — the shared rule of src/config-contract.js — refused
+   * when outside the range of docs/spec/inference-input-contract.toml
+   * [scales] (see src/scales.js).
    * Every public synthesis method calls it before it phonemizes, so the
    * values it derives later (the SSML rate product, Strategy B) are not
    * checked.
@@ -357,12 +375,7 @@ export class PiperPlus {
    * @private
    */
   _resolveScales(options) {
-    return validateScales({
-      noiseScale: options.noiseScale ?? this._config.inference?.noise_scale ?? DEFAULT_NOISE_SCALE,
-      lengthScale:
-        options.lengthScale ?? this._config.inference?.length_scale ?? DEFAULT_LENGTH_SCALE,
-      noiseW: options.noiseW ?? this._config.inference?.noise_w ?? DEFAULT_NOISE_W,
-    });
+    return validateScales(resolveScales(this._config, options));
   }
 
   /**
@@ -374,8 +387,10 @@ export class PiperPlus {
    * `synthesizeStreaming()`, each segment of `synthesizeSsml()` and
    * `synthesizeWithVoiceCloning()` share it.
    *
-   * @returns {Promise<{ audio: Float32Array, durations: Float32Array|null }>}
+   * @returns {Promise<{ audio: Float32Array, durations: Float32Array|null, peak: number }>}
    *   `durations` are those of the padded ids, as `_infer` returns them.
+   *   `peak` is the peak of the model output before the trim, which the
+   *   int16 conversion scales by (`AudioResult` / `floatToPcm16`, #1084).
    * @private
    */
   async _synthesizeIds(
@@ -398,31 +413,17 @@ export class PiperPlus {
       speakerEmbedding,
       warnings,
     });
-    let audio = inferResult.audio;
     const durations = inferResult.durations;
-    // `_infer` gives a Float32Array or null; `!== null && !== undefined` keeps
-    // the old `!= null` test without loose equality.
-    const hasDurations = durations !== null && durations !== undefined;
-    const hop = this._hopSize();
-
-    // --- Strategy A (post-step): Trim padding-induced audio ---
-    // Prefer the durations-based precise trim (issue #356); fall back to
-    // the legacy RMS trim only when durations are unavailable.
-    if (wasPadded) {
-      if (hasDurations) {
-        audio = trimPaddingByDurations(audio, durations, frontPad, backPad, hop);
-      } else {
-        audio = trimSilence(audio);
-      }
-    } else if (hasDurations) {
-      // Tier 1 workaround for Issue #499: even without short-text
-      // padding, the EOS region carries decoder leakage that sounds like
-      // the final syllable was repeated. Strategy A above already handles
-      // this for padded inputs; this branch applies the same EOS-region
-      // drop to long-text outputs.
-      audio = trimEosRegion(audio, durations, hop);
-    }
-    return { audio, durations };
+    // --- Strategy A (post-step) / Issue #499 EOS-region trim ---
+    // `peak` is the peak of the whole output: the WAV is scaled by it, as
+    // the Python runtime converts the whole output to int16 before the trim.
+    const { audio, peak } = applyPostTrim(inferResult.audio, durations, {
+      wasPadded,
+      frontPad,
+      backPad,
+      hopSize: this._hopSize(),
+    });
+    return { audio, durations, peak };
   }
 
   /**
@@ -483,6 +484,9 @@ export class PiperPlus {
    */
   async _renderSsml(ssmlText, options, warnings = {}) {
     const sentenceSilence = resolveSentenceSilence(options);
+    // Checked before the first segment, so an unknown code fails even when
+    // the document has no text.
+    const forcedLanguage = options.language ? this._requestLanguage(options.language) : null;
     const segments = parseSsml(ssmlText);
     const sampleRate = this._config.audio?.sample_rate ?? DEFAULT_SAMPLE_RATE;
     const base = this._resolveScales(options);
@@ -497,7 +501,7 @@ export class PiperPlus {
       // 1. Emit the text body of this segment (if any), at the segment's
       //    rate (multiplied into the base length_scale).
       if (segText && segText.length > 0) {
-        const language = options.language || this._detectLanguage(segText);
+        const language = forcedLanguage ?? this._detectLanguage(segText);
         const { phonemeIds, prosodyFeatures } = await this._textToPhonemeIds(segText, language);
         // Skip degenerate segments with no phonemizable content.
         if (phonemeIds.length === 0) {
@@ -574,22 +578,23 @@ export class PiperPlus {
     }
     checkSpeakerEmbeddingType(speakerEmbedding, true);
     // PR #222 split-by-export-mode: 192 (CAM++ canonical) and 256
-    // (ECAPA-TDNN legacy) are both valid. createSpeakerFeeds checks the
-    // length against the width resolved when the voice was loaded (the
-    // model's, or config.json speaker_embedding_dim for a dynamic one)
-    // before the session runs, an empty embedding included
-    // (`piper-plus: speaker_embedding: wrong-dim`), so we don't hard-code a
-    // value here. See docs/spec/onnx-io-signature.toml [runtime_feed].
+    // (ECAPA-TDNN legacy) are both valid. The width was resolved when the
+    // voice was loaded (the model's, or config.json speaker_embedding_dim for
+    // a dynamic one), and createSpeakerFeeds refuses any other length before
+    // the session runs, an empty embedding included
+    // (`piper-plus: speaker_embedding: wrong-dim`), so no value is hard-coded
+    // here. See docs/spec/inference-input-contract.toml and
+    // docs/spec/onnx-io-signature.toml [runtime_feed].
     const scales = this._resolveScales(options);
 
-    const language = options.language || this._detectLanguage(text);
+    const language = this._requestLanguage(options.language, text);
 
     // 1. Phonemize
     const { phonemeIds, prosodyFeatures } = await this._textToPhonemeIds(text, language);
 
     // 2. Short-text handling, ONNX inference with the speaker embedding and
     //    the post-trims of synthesize()
-    const { audio, durations } = await this._synthesizeIds(phonemeIds, prosodyFeatures, {
+    const { audio, durations, peak } = await this._synthesizeIds(phonemeIds, prosodyFeatures, {
       ...scales,
       language,
       speakerEmbedding,
@@ -601,7 +606,7 @@ export class PiperPlus {
     //    PiperVoice.synthesize_with_timing (`original_ids`) build it.
     const sampleRate = this._config.audio?.sample_rate ?? DEFAULT_SAMPLE_RATE;
     const timing = this._createTiming(durations, phonemeIds);
-    return new AudioResult(audio, sampleRate, timing);
+    return new AudioResult(audio, sampleRate, timing, peak);
   }
 
   /**
@@ -675,7 +680,7 @@ export class PiperPlus {
     if (!text) {
       throw new Error("text is required");
     }
-    const language = options.language || this._detectLanguage(text);
+    const language = this._requestLanguage(options.language, text);
     const { droppedSymbols } = await this._textToPhonemeIds(text, language);
     if (!Array.isArray(droppedSymbols)) {
       throw new Error(
@@ -739,6 +744,10 @@ export class PiperPlus {
       return;
     }
 
+    // An explicit options.language is checked against the model once,
+    // before the first inference, and used for every sentence (an unknown
+    // code throws even when no sentence is synthesized).
+    const forcedLanguage = options.language ? this._requestLanguage(options.language) : null;
     // Python: int(sentence_silence * sample_rate) samples after every chunk.
     const sampleRate = this._config.audio?.sample_rate ?? DEFAULT_SAMPLE_RATE;
     const silenceSamples = Math.trunc(sentenceSilence * sampleRate);
@@ -751,7 +760,7 @@ export class PiperPlus {
       // on the sentences before it (streaming-api-contract.toml
       // [sentence_language], Issue #1422).
       phonemize: async (chunk) => {
-        const language = options.language || this._detectLanguage(chunk);
+        const language = forcedLanguage ?? this._detectLanguage(chunk);
         const { phonemeIds, prosodyFeatures } = await this._textToPhonemeIds(chunk, language);
         return { phonemeIds, prosodyFeatures, language };
       },
@@ -793,6 +802,13 @@ export class PiperPlus {
       this._phonemizer.dispose();
       this._phonemizer = null;
     }
+    if (this._ptEuAdapterPromise) {
+      this._ptEuAdapterPromise.then(
+        (adapter) => adapter.dispose(),
+        () => {}
+      );
+      this._ptEuAdapterPromise = null;
+    }
     this._sessionManager = null;
     this._speakerInputSession = null;
     this._speakerInputContract = null;
@@ -809,6 +825,17 @@ export class PiperPlus {
   /** @returns {Object|null} Model configuration (config.json contents). */
   get config() {
     return this._config;
+  }
+
+  /**
+   * The phonemizer kind config.json's `phoneme_type` selects: "multilingual"
+   * (also for the legacy "bilingual" and when the key is absent) or
+   * "openjtalk", which reads every text with the Japanese phonemizer of the
+   * Rust WASM G2P whatever `language` is given. Null before initialization.
+   * @returns {"multilingual"|"openjtalk"|null}
+   */
+  get phonemeType() {
+    return this._phonemeType;
   }
 
   // -------------------------------------------------------------------------
@@ -857,6 +884,9 @@ export class PiperPlus {
         typeof configResponse.text === "function"
           ? parseConfigJson(await configResponse.text())
           : await configResponse.json();
+      // An unsupported phoneme_type (espeak, text, ...) fails the load
+      // instead of being read as multilingual (Issue #1082).
+      this._phonemeType = resolvePhonemeType(this._config);
 
       // --- PUA compatibility check ------------------------------------------
       const puaCheck = checkPuaCompat(this._config.pua_compat_version);
@@ -887,9 +917,15 @@ export class PiperPlus {
 
       progress({ stage: "phonemizer", progress: 0, message: "Initializing phonemizer..." });
 
-      let languages = this._config.language_id_map
-        ? Object.keys(this._config.language_id_map)
-        : undefined;
+      // phoneme_type "openjtalk" (#1082): a Japanese-only model. As in the
+      // Python runtime, every text is read by the Japanese phonemizer (the
+      // Rust WASM, which then uses the openjtalk id layout), whatever
+      // language_id_map holds; piper_train.preprocess writes none for it.
+      let languages = this._isOpenJTalk()
+        ? ["ja"]
+        : this._config.language_id_map
+          ? Object.keys(this._config.language_id_map)
+          : undefined;
 
       const phonemizerMap = new Map();
       let wasmAdapter = null;
@@ -937,28 +973,32 @@ export class PiperPlus {
             err.message
           );
           for (const lang of excluded) {
-            this._unavailableLanguages.set(lang, err.message);
+            this._unavailableLanguages.set(
+              lang,
+              `the Rust WASM G2P failed to load (${err.message}). Check that ` +
+                `options.wasmG2pUrl points to a reachable piper_plus_wasm.js.`
+            );
           }
         }
       }
 
       // Languages not covered by WASM use JS G2P as fallback.
-      // Without a language_id_map the model still loads
-      // (docs/spec/onnx-io-signature.toml [runtime_feed] config_gates_load):
-      // the JS G2P gets every language it can initialise on its own. Japanese
-      // needs an OpenJTalk module that this path never has (G2P.create()
-      // would throw "openjtalkModule is required" for every such model), so
-      // ja is left out and reported as unavailable.
-      let jsLanguages = languages?.filter((l) => !phonemizerMap.has(l));
+      // Without language_id_map the JS G2P reads every language it can on
+      // its own (NO_ID_MAP_JS_LANGUAGES) as the fallback, and Japanese fails
+      // with the reason.
+      const jsLanguages = languages
+        ? languages.filter((l) => !phonemizerMap.has(l))
+        : [...NO_ID_MAP_JS_LANGUAGES];
       if (!languages) {
-        jsLanguages = [...JS_G2P_LANGUAGES_WITHOUT_LANGUAGE_MAP];
-        this._unavailableLanguages.set("ja", NO_LANGUAGE_MAP_REASON);
+        this._unavailableLanguages.set("ja", NO_ID_MAP_JAPANESE);
       }
       let jsAdapter = null;
       if (jsLanguages.length > 0) {
         jsAdapter = await JsG2pAdapter.create(jsLanguages, this._config.phoneme_id_map);
-        for (const lang of jsLanguages) {
-          phonemizerMap.set(lang, jsAdapter);
+        if (languages) {
+          for (const lang of jsLanguages) {
+            phonemizerMap.set(lang, jsAdapter);
+          }
         }
       }
 
@@ -1008,10 +1048,66 @@ export class PiperPlus {
   }
 
   /**
-   * Detect language of text via the composite phonemizer.
+   * Whether config.json's `phoneme_type` is "openjtalk" (Issue #1082).
+   * @private
+   */
+  _isOpenJTalk() {
+    return this._phonemeType === "openjtalk";
+  }
+
+  /**
+   * The phonemizer language of a request: `language` (options.language)
+   * checked against the model, or the language detected in `text` when it
+   * is not given (unchanged).
+   *
+   * - With language_id_map: `resolveLanguageCode` (src/language-code.js)
+   *   gives `pt` or `pt-PT` for the Portuguese codes of
+   *   docs/spec/pt-dialect-contract.toml and throws
+   *   `piper-plus: language_id: unknown-language-code` for a code the map
+   *   does not hold.
+   * - Without it (a single-language model): a console.warn, once per
+   *   instance, then the code goes to the phonemizer; there is no language
+   *   id, so a `lid` the graph declares is fed as 0 ([runtime_feed] lid).
+   *
+   * An openjtalk model (#1082) is checked the same way, since the code
+   * still picks the `lid`, but _textToPhonemeIds reads its text in Japanese
+   * whatever the code is (inference-input-contract.toml [phoneme_type]).
+   *
+   * @param {string|undefined} language
+   * @param {string} [text]
+   * @returns {string}
+   * @private
+   */
+  _requestLanguage(language, text) {
+    if (!language) {
+      return this._detectLanguage(text);
+    }
+    const languageIdMap = this._config.language_id_map;
+    if (languageIdMap) {
+      return resolveLanguageCode(language, languageIdMap);
+    }
+    if (!this._warnedLanguageWithoutIdMap) {
+      this._warnedLanguageWithoutIdMap = true;
+      console.warn(
+        `[piper-plus] language "${language}" was given, but the model has no ` +
+          `language_id_map (a single-language model); ` +
+          (this._isOpenJTalk()
+            ? `an openjtalk model reads the text in Japanese.`
+            : `it only picks the phonemizer.`)
+      );
+    }
+    return phonemizerLanguage(language);
+  }
+
+  /**
+   * Detect language of text via the composite phonemizer ("ja" for an
+   * openjtalk model).
    * @private
    */
   _detectLanguage(text) {
+    if (this._isOpenJTalk()) {
+      return "ja";
+    }
     const detected = this._phonemizer.detectLanguage(text);
     // When ja/zh were dropped by a failed WASM load, the remaining JS
     // detector no longer knows kana or CJK and reports such text as the
@@ -1025,8 +1121,8 @@ export class PiperPlus {
       if (unavailable.has("zh")) {
         return "zh";
       }
-      // Without a language_id_map only ja is unavailable and the JS G2P
-      // reads Han text as Chinese.
+      // Han text the JS G2P reads as Chinese (a model without
+      // language_id_map) stays Chinese.
       if (unavailable.has("ja") && detected !== "zh") {
         return "ja";
       }
@@ -1040,20 +1136,14 @@ export class PiperPlus {
    * @private
    */
   async _textToPhonemeIds(text, language) {
-    const reason = this._unavailableLanguages.get(language);
-    if (reason === NO_LANGUAGE_MAP_REASON) {
-      throw new Error(
-        `[piper-plus] Cannot synthesize "${language}": the model config has no ` +
-          `language_id_map, and Japanese needs the Rust WASM G2P, which is loaded ` +
-          `only for models whose language_id_map lists ja.`
-      );
+    // An openjtalk model reads every text in Japanese, whatever language the
+    // caller named (Python's PiperVoice ignores it too).
+    if (this._isOpenJTalk()) {
+      return this._phonemizer.encode(text, "ja");
     }
+    const reason = this._unavailableLanguages.get(language);
     if (reason !== undefined) {
-      throw new Error(
-        `[piper-plus] Cannot synthesize "${language}": the Rust WASM G2P failed to ` +
-          `load (${reason}). Check that options.wasmG2pUrl points to a reachable ` +
-          `piper_plus_wasm.js.`
-      );
+      throw new Error(`[piper-plus] Cannot synthesize "${language}": ${reason}`);
     }
     if (
       this._loadWasmEnglishDictionary &&
@@ -1061,7 +1151,28 @@ export class PiperPlus {
     ) {
       await this._loadWasmEnglishDictionary();
     }
+    if (language === PT_EU && this._config.language_id_map) {
+      // language_id_map has no pt-PT key, so no phonemizer was set up for it
+      // and the Rust WASM reads `pt` as Brazilian. The JS G2P has the
+      // European one; it is rule based and made on the first request.
+      return (await this._ptEuAdapter()).encode(text, PT_EU);
+    }
     return this._phonemizer.encode(text, language);
+  }
+
+  /**
+   * The JS G2P adapter of European Portuguese, made once.
+   * @returns {Promise<JsG2pAdapter>}
+   * @private
+   */
+  _ptEuAdapter() {
+    this._ptEuAdapterPromise ??= JsG2pAdapter.create([PT_EU], this._config.phoneme_id_map).catch(
+      (err) => {
+        this._ptEuAdapterPromise = null;
+        throw err;
+      }
+    );
+    return this._ptEuAdapterPromise;
   }
 
   /**
@@ -1087,8 +1198,7 @@ export class PiperPlus {
    * @private
    */
   _hopSize() {
-    const hopSize = this._config?.audio?.hop_size;
-    return Number.isFinite(hopSize) && hopSize > 0 ? hopSize : DEFAULT_HOP_SIZE;
+    return resolveHopSize(this._config);
   }
 
   /**
@@ -1143,8 +1253,10 @@ export class PiperPlus {
    *   - input_lengths (int64)  [1]
    *   - scales       (float32) [3]
    *   - sid  (int64, when declared) speaker 0 (this API has no speaker id)
-   *   - lid  (int64, when declared) config.language_id_map[language], or 0
-   *     without a language (warmup) or for one the map does not know
+   *   - lid  (int64, when declared) the language_id_map id of the language
+   *     (every Portuguese code takes the id of pt), or 0 without a language
+   *     (warmup), without a map or for a detected language the map does not
+   *     know
    *   - speaker_embedding / speaker_embedding_mask (when declared), see
    *     createSpeakerFeeds
    *   - prosody_features (int64, when declared) [1, seq_len, 3]
@@ -1236,9 +1348,11 @@ export class PiperPlus {
     };
 
     // sid / lid whenever the graph declares them; the config decides only
-    // the language id's value, never whether lid is fed.
-    const languageId = language ? this._config?.language_id_map?.[language] : undefined;
-    Object.assign(feeds, createIdFeeds(ort, contract, { languageId }));
+    // the language id's value, never whether lid is fed. pt-PT and the other
+    // Portuguese codes take the id of pt (docs/spec/pt-dialect-contract.toml).
+    const languageIdMap = this._config?.language_id_map;
+    const lidValue = language && languageIdMap ? languageId(language, languageIdMap) : undefined;
+    Object.assign(feeds, createIdFeeds(ort, contract, { languageId: lidValue }));
 
     Object.assign(feeds, createSpeakerFeeds(ort, contract, speakerEmbedding));
 

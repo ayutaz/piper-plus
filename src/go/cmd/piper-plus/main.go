@@ -25,16 +25,19 @@ import (
 
 // CLI flags.
 var (
-	modelPath       string
-	configPath      string
-	textInput       string
-	language        string
-	speakerID       int64
-	outputFile      string
-	outputDir       string
-	noiseScale      float32
-	lengthScale     float32
-	noiseW          float32
+	modelPath  string
+	configPath string
+	textInput  string
+	language   string
+	speakerID  int64
+	outputFile string
+	outputDir  string
+	// The scale flags have no default: an unset flag falls back to
+	// config.json's "inference" section, then to the fallback scales
+	// (piperplus.ResolveSynthesisOptions, #1071).
+	noiseScale      optionalFloat32
+	lengthScale     optionalFloat32
+	noiseW          optionalFloat32
 	sentenceSilence float64
 	device          string
 	streaming       bool
@@ -110,13 +113,13 @@ func init() {
 	// Local flags for synthesis mode only.
 	f := rootCmd.Flags()
 	f.StringVarP(&textInput, "text", "t", "", "text to synthesize (single utterance mode)")
-	f.StringVar(&language, "language", "", "language code (e.g. ja, en, zh, ko)")
+	f.StringVar(&language, "language", "", "language code (e.g. ja, en, zh, ko, pt, pt-PT); must be in the model's language_id_map when it has one")
 	f.Int64VarP(&speakerID, "speaker", "s", 0, "speaker ID for multi-speaker models")
 	f.StringVarP(&outputFile, "output-file", "f", "", "output WAV path (- for stdout)")
 	f.StringVarP(&outputDir, "output-dir", "d", ".", "output directory for generated files")
-	f.Float32Var(&noiseScale, "noise-scale", 0.4, "generation noise scale")
-	f.Float32Var(&lengthScale, "length-scale", 1.0, "speech rate (length scale)")
-	f.Float32Var(&noiseW, "noise-w", 0.5, "duration predictor noise scale")
+	f.Var(&noiseScale, "noise-scale", "generation noise scale (unset: config inference.noise_scale, else 0.4)")
+	f.Var(&lengthScale, "length-scale", "speech rate (length scale) (unset: config inference.length_scale, else 1.0)")
+	f.Var(&noiseW, "noise-w", "duration predictor noise scale (unset: config inference.noise_w, else 0.5)")
 	f.Float64Var(&sentenceSilence, "sentence-silence", 0.2, "silence between sentences in seconds")
 	f.BoolVar(&streaming, "streaming", false, "synthesize sentence by sentence and write each sentence to stdout as raw PCM int16 as soon as it is synthesized (no WAV header); not with --output-file, --output-dir or --output-timing")
 	f.StringVar(&batchFile, "batch", "", "batch file with one text line per utterance")
@@ -219,6 +222,22 @@ func printModelNotice(w io.Writer, inputs ...string) {
 	_, _ = fmt.Fprintln(w, piperplus.ModelNoticeFooter)
 }
 
+// newCLILogger is the logger of the CLI and of the Voice it loads, writing to
+// w (the command's stderr). --debug adds debug messages. --quiet drops every
+// message, warnings included (the warning for --language on a model without a
+// language_id_map among them); errors still stop the command and cobra still
+// prints them, since they are returned, not logged.
+func newCLILogger(w io.Writer) *slog.Logger {
+	level := slog.LevelInfo
+	if debug {
+		level = slog.LevelDebug
+	}
+	if quiet {
+		level = slog.LevelError + 1 // suppress all output
+	}
+	return slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: level}))
+}
+
 // stdinHasData reports whether stdin is connected to a pipe or file (i.e. not a
 // terminal). This is used to detect whether JSONL is being piped in; an
 // explicit --text or --batch takes precedence (see resolveStdinMode).
@@ -272,15 +291,7 @@ func runSynthesize(cmd *cobra.Command, args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
-	// Configure logging.
-	level := slog.LevelInfo
-	if debug {
-		level = slog.LevelDebug
-	}
-	if quiet {
-		level = slog.LevelError + 1 // suppress all output
-	}
-	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	logger := newCLILogger(cmd.ErrOrStderr())
 	// Library code that logs through the default logger (the G2P's
 	// "unknown phoneme token" warning) follows the same level, so --quiet
 	// silences it too.
@@ -363,6 +374,18 @@ func runSynthesize(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("--speaker and --reference-audio/--speaker-embedding are mutually exclusive (speaker_id and speaker_embedding cannot both be specified)")
 	}
 
+	// Read --speaker-embedding before ONNX Runtime and the model are loaded:
+	// a missing file is "piper-plus: speaker_embedding: file-not-found", one
+	// that cannot be read or holds no values "...: unreadable" (one line,
+	// exit 1). It is fitted to the model's width below.
+	var speakerEmbeddingValues []float32
+	if speakerEmbedding != "" {
+		speakerEmbeddingValues, err = loadSpeakerEmbeddingFlag(speakerEmbedding)
+		if err != nil {
+			return err
+		}
+	}
+
 	// Initialize ONNX Runtime.
 	if err := piperplus.Init(""); err != nil {
 		return fmt.Errorf("failed to initialize ONNX Runtime: %w", err)
@@ -390,29 +413,24 @@ func runSynthesize(cmd *cobra.Command, args []string) error {
 		loadOpts = append(loadOpts, piperplus.WithoutDurationsWarning())
 	}
 
-	// Read the --speaker-embedding file before the model: a missing or
-	// unreadable file is "piper-plus: speaker_embedding: file-not-found" /
-	// "...: unreadable".
-	var embeddingFile []float32
-	if speakerEmbedding != "" {
-		emb, err := piperplus.LoadSpeakerEmbeddingFile(speakerEmbedding)
-		if err != nil {
-			return fmt.Errorf("failed to load speaker embedding: %w", err)
-		}
-		logger.Info("loaded speaker embedding", "path", speakerEmbedding, "dims", len(emb))
-		embeddingFile = emb
-	}
-
 	voice, err := piperplus.LoadVoice(ctx, modelPath, loadOpts...)
 	if err != nil {
 		return fmt.Errorf("failed to load voice: %w", err)
 	}
 	defer voice.Close() //nolint:errcheck
 
+	// A --language the model does not take stops here, before any output
+	// (Issue #1019). A model without a language_id_map takes any code; the
+	// library warns once on the first synthesis.
+	if err := checkLanguageFlag(voice.Config(), language); err != nil {
+		return err
+	}
+
 	// Load speaker embedding from flags (--speaker-embedding takes priority over
 	// --reference-audio + --speaker-encoder-model).
 	if speakerEmbedding != "" {
-		emb := embeddingFile
+		emb := speakerEmbeddingValues
+		logger.Info("loaded speaker embedding", "path", speakerEmbedding, "dims", len(emb))
 		resolvedSpeakerEmbedding = fitSpeakerEmbeddingForModel(emb, voice.IsZeroShot(), voice.SpeakerEmbeddingDim(), logger)
 	} else if referenceAudio != "" {
 		encoderPath := speakerEncoderModel
@@ -474,23 +492,83 @@ func parsePhonemeSilenceArgs(values []string) (map[string]float64, error) {
 	return parsed, nil
 }
 
+// optionalFloat32 is a float32 flag that remembers whether it was given.
+// Its default is "unset" (empty), so the help shows no fixed value and an
+// unset flag leaves the config's value in place. Set("") unsets it.
+type optionalFloat32 struct {
+	value float32
+	set   bool
+}
+
+func (o *optionalFloat32) String() string {
+	if o == nil || !o.set {
+		return ""
+	}
+	return strconv.FormatFloat(float64(o.value), 'g', -1, 32)
+}
+
+func (o *optionalFloat32) Set(s string) error {
+	if s == "" {
+		*o = optionalFloat32{}
+		return nil
+	}
+	v, err := strconv.ParseFloat(s, 32)
+	if err != nil {
+		return err
+	}
+	*o = optionalFloat32{value: float32(v), set: true}
+	return nil
+}
+
+func (o *optionalFloat32) Type() string { return "float32" }
+
+// scaleSynthOpts returns the options of the scale flags that were given.
+func scaleSynthOpts() []piperplus.SynthesisOption {
+	var opts []piperplus.SynthesisOption
+	if noiseScale.set {
+		opts = append(opts, piperplus.WithNoiseScale(noiseScale.value))
+	}
+	if lengthScale.set {
+		opts = append(opts, piperplus.WithLengthScale(lengthScale.value))
+	}
+	if noiseW.set {
+		opts = append(opts, piperplus.WithNoiseW(noiseW.value))
+	}
+	return opts
+}
+
+// checkLanguageFlag rejects a --language code that is not in the model's
+// language_id_map, naming the code and the codes the model takes. The
+// Portuguese codes pt-BR / pt-br / pt-PT / pt-pt take the ID of "pt"
+// (docs/spec/pt-dialect-contract.toml [language_codes]). An empty code and a
+// model without a language_id_map are not errors. The language of a JSONL
+// line is checked by the library when the line is synthesized.
+func checkLanguageFlag(cfg *piperplus.VoiceConfig, code string) error {
+	if _, _, err := cfg.ResolveLanguageID(code); err != nil {
+		return fmt.Errorf("--language: %w", err)
+	}
+	return nil
+}
+
 // validateScaleFlags rejects out-of-range --noise-scale / --length-scale /
 // --noise-w values with the library's "piper-plus: scales: <code>" error.
+// Only the given flags are checked here; an unset flag takes the config's
+// value, which Voice.Synthesize checks once the model is loaded.
 func validateScaleFlags() error {
-	o := piperplus.SynthesisOptions{NoiseScale: noiseScale, LengthScale: lengthScale, NoiseW: noiseW}
+	o := piperplus.ResolveSynthesisOptions(nil, scaleSynthOpts()...)
 	return o.Validate()
 }
 
 // buildSynthOpts constructs functional SynthesisOption values from CLI flags.
+// Scale flags that were not given are left out, so Voice.Synthesize takes
+// them from the config (#1071).
 func buildSynthOpts() []piperplus.SynthesisOption {
 	var opts []piperplus.SynthesisOption
 	if language != "" {
 		opts = append(opts, piperplus.WithLanguage(language))
 	}
 	opts = append(opts, piperplus.WithSpeakerID(speakerID))
-	opts = append(opts, piperplus.WithNoiseScale(noiseScale))
-	opts = append(opts, piperplus.WithLengthScale(lengthScale))
-	opts = append(opts, piperplus.WithNoiseW(noiseW))
+	opts = append(opts, scaleSynthOpts()...)
 	opts = append(opts, piperplus.WithSentenceSilence(sentenceSilence))
 	if len(resolvedSpeakerEmbedding) > 0 {
 		opts = append(opts, piperplus.WithSpeakerEmbedding(resolvedSpeakerEmbedding))
@@ -508,7 +586,7 @@ func synthesizeText(ctx context.Context, voice *piperplus.Voice, text string) (*
 // SynthesizeFromIDs; if it has text, use Synthesize; otherwise error.
 func synthesizeJSONL(ctx context.Context, voice *piperplus.Voice, input *jsonlInput) (*piperplus.SynthesisResult, error) {
 	if len(input.PhonemeIDs) > 0 {
-		req := buildRequest(input)
+		req := buildRequest(voice.Config(), input)
 		return voice.SynthesizeFromIDs(ctx, req)
 	}
 	if input.Text != "" {
@@ -684,13 +762,15 @@ func synthesizeLine(ctx context.Context, voice *piperplus.Voice, line string) (*
 }
 
 // buildRequest constructs a SynthesisRequest from CLI flags and optional JSONL input.
-// Used only for the phoneme-ID path (SynthesizeFromIDs).
-func buildRequest(input *jsonlInput) *piperplus.SynthesisRequest {
+// Used only for the phoneme-ID path (SynthesizeFromIDs). The scales resolve
+// as on the text path: given flags > config's "inference" > fallback (#1071).
+func buildRequest(config *piperplus.VoiceConfig, input *jsonlInput) *piperplus.SynthesisRequest {
+	so := piperplus.ResolveSynthesisOptions(config, scaleSynthOpts()...)
 	req := &piperplus.SynthesisRequest{
 		SpeakerID:        speakerID,
-		NoiseScale:       noiseScale,
-		LengthScale:      lengthScale,
-		NoiseW:           noiseW,
+		NoiseScale:       so.NoiseScale,
+		LengthScale:      so.LengthScale,
+		NoiseW:           so.NoiseW,
 		SpeakerEmbedding: resolvedSpeakerEmbedding,
 	}
 
@@ -856,6 +936,50 @@ func timingPathForLine(path string, line int) string {
 	return strings.TrimSuffix(path, ext) + fmt.Sprintf("_%03d", line) + ext
 }
 
+// buildTiming turns the durations of result into the phoneme timing the
+// CLI writes: names from cfg's phoneme_id_map, frames of cfg's hop size.
+func buildTiming(result *piperplus.SynthesisResult, cfg *piperplus.VoiceConfig, logger *slog.Logger) (*piperplus.TimingResult, error) {
+	// Resolve phoneme names from the model's phoneme_id_map (issue #656).
+	// Previously this emitted `p0`, `p1`, ... positional placeholders, so the
+	// timing output could not identify phonemes and was unusable for lip-sync.
+	//
+	// result.PhonemeIDs is the sequence actually fed to the model, so it lines
+	// up with Durations index-for-index. Re-phonemizing the input text would
+	// not: Strategy A padding inserts pad tokens at the front.
+	tokens, resolved := piperplus.ResolveTimingTokens(
+		result.PhonemeIDs,
+		len(result.Durations),
+		cfg.PhonemeIDMap,
+		nil,
+	)
+	if !resolved {
+		logger.Warn("phoneme id count differs from durations; using positional labels",
+			"ids", len(result.PhonemeIDs), "durations", len(result.Durations))
+	}
+
+	// Frames are audio.hop_size samples long, as in the trims (#1084).
+	hopLength := cfg.Audio.ResolvedHopSize()
+	timing, err := piperplus.DurationsToTiming(result.Durations, tokens, result.SampleRate, hopLength)
+	if err != nil {
+		return nil, fmt.Errorf("failed to compute timing: %w", err)
+	}
+
+	// Drop PAD / BOS / EOS entries (contract [calculation.special_ids]).
+	// Applied after the walk, so the surviving entries keep their positions.
+	piperplus.DropSpecialIDEntries(timing, result.PhonemeIDs)
+
+	// total is the length of the stream the caller receives, not the cursor
+	// sum -- the cursor also counts padding and EOS regions that were trimmed
+	// OUT of the audio, so it overshoots the real WAV (measured 105.3% in the
+	// Rust CLI, same arithmetic). C++ moved to this basis in #662 and Python
+	// in #660.
+	if result.SampleRate > 0 {
+		timing.TotalDurationMs = float64(len(result.Audio)) / float64(result.SampleRate) * 1000.0
+	}
+
+	return timing, nil
+}
+
 func writeTimingFile(result *piperplus.SynthesisResult, voice *piperplus.Voice, logger *slog.Logger, path string) error {
 	if path == "" {
 		return nil
@@ -875,41 +999,9 @@ func writeTimingFile(result *piperplus.SynthesisResult, voice *piperplus.Voice, 
 		return nil
 	}
 
-	// Resolve phoneme names from the model's phoneme_id_map (issue #656).
-	// Previously this emitted `p0`, `p1`, ... positional placeholders, so the
-	// timing output could not identify phonemes and was unusable for lip-sync.
-	//
-	// result.PhonemeIDs is the sequence actually fed to the model, so it lines
-	// up with Durations index-for-index. Re-phonemizing the input text would
-	// not: Strategy A padding inserts pad tokens at the front.
-	tokens, resolved := piperplus.ResolveTimingTokens(
-		result.PhonemeIDs,
-		len(result.Durations),
-		voice.Config().PhonemeIDMap,
-		nil,
-	)
-	if !resolved {
-		logger.Warn("phoneme id count differs from durations; using positional labels",
-			"ids", len(result.PhonemeIDs), "durations", len(result.Durations))
-	}
-
-	hopLength := piperplus.DefaultHopLength
-	timing, err := piperplus.DurationsToTiming(result.Durations, tokens, result.SampleRate, hopLength)
+	timing, err := buildTiming(result, voice.Config(), logger)
 	if err != nil {
-		return fmt.Errorf("failed to compute timing: %w", err)
-	}
-
-	// Drop PAD / BOS / EOS entries (contract [calculation.special_ids]).
-	// Applied after the walk, so the surviving entries keep their positions.
-	piperplus.DropSpecialIDEntries(timing, result.PhonemeIDs)
-
-	// total is the length of the stream the caller receives, not the cursor
-	// sum -- the cursor also counts padding and EOS regions that were trimmed
-	// OUT of the audio, so it overshoots the real WAV (measured 105.3% in the
-	// Rust CLI, same arithmetic). C++ moved to this basis in #662 and Python
-	// in #660.
-	if result.SampleRate > 0 {
-		timing.TotalDurationMs = float64(len(result.Audio)) / float64(result.SampleRate) * 1000.0
+		return err
 	}
 
 	var data []byte
@@ -941,6 +1033,20 @@ func writeTimingFile(result *piperplus.SynthesisResult, voice *piperplus.Voice, 
 	return nil
 }
 
+// loadSpeakerEmbeddingFlag reads a --speaker-embedding file. A missing file
+// is "piper-plus: speaker_embedding: file-not-found"; one that cannot be read
+// or parsed is "...: unreadable", and so is a file with no values: padding it
+// would synthesize an all-zero speaker and hide the broken file, so only an
+// embedding with at least one value is fitted to a zero-shot model's width
+// (piperplus.LoadSpeakerEmbeddingFile, *piperplus.SpeakerEmbeddingFileError).
+func loadSpeakerEmbeddingFlag(path string) ([]float32, error) {
+	emb, err := piperplus.LoadSpeakerEmbeddingFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load speaker embedding: %w", err)
+	}
+	return emb, nil
+}
+
 // fitSpeakerEmbeddingForModel returns a --speaker-embedding file's values as
 // the model takes them. A zero-shot model (speaker_embedding input, no
 // speaker_embedding_mask) takes dim values (Voice.SpeakerEmbeddingDim: the
@@ -949,7 +1055,8 @@ func writeTimingFile(result *piperplus.SynthesisResult, voice *piperplus.Voice, 
 // zeros and a longer one truncated, with a warning, as the Rust / C# / C++
 // CLIs do (Issue #1422). Any other model gets emb unchanged; a size it does
 // not take is refused before inference with
-// "piper-plus: speaker_embedding: wrong-dim".
+// "piper-plus: speaker_embedding: wrong-dim" (#1082), as is an embedding
+// given through JSONL or the library API.
 func fitSpeakerEmbeddingForModel(emb []float32, zeroShot bool, dim int, logger *slog.Logger) []float32 {
 	if !zeroShot || dim <= 0 || len(emb) == dim {
 		return emb

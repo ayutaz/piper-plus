@@ -148,15 +148,17 @@ ENV PYTHONPATH=/app
 # Create directories
 RUN mkdir -p /app/models /home/piper/.cache/piper-plus/models
 
-# Environment variables for configuration
+# Environment variables for configuration, read by `python -m piper_wyoming`
+# when the matching flag is not given (the flags of CMD win).
 ENV PIPER_MODEL=tsukuyomi
 ENV PIPER_LANGUAGE=ja
 ENV PIPER_SPEAKER_ID=0
-ENV PIPER_NOISE_SCALE=0.4
-ENV PIPER_LENGTH_SCALE=1.0
-ENV PIPER_NOISE_W=0.5
 ENV PIPER_DEVICE=cpu
 ENV PIPER_PORT=10200
+# PIPER_NOISE_SCALE / PIPER_LENGTH_SCALE / PIPER_NOISE_W are left unset: a
+# value here would override the model's config. Unset, each scale comes from
+# the config's `inference` section, else 0.4 / 1.0 / 0.5 (#1071). Set them
+# with `docker run -e PIPER_NOISE_SCALE=...` to override.
 
 # Build-time smoke test
 RUN python --version && \

@@ -506,25 +506,25 @@ class TestWarmup:
         """A symbolic axis takes the width resolved at load (config.json
         speaker_embedding_dim, docs/spec/inference-input-contract.toml
         [speaker_embedding.resolution]); 192 is not assumed."""
-        for dim in (192, 7):
+        for dim in (192, 7, 256):
             session = self._symbolic_session()
             warmup_onnx_session(session, speaker_embedding_dim=dim)
             inputs = session.run.call_args[0][1]
             assert inputs["speaker_embedding"].shape == (1, dim)
 
-    def test_speaker_embedding_symbolic_shape_without_dim_is_dim_unknown(
-        self, caplog
-    ):
-        """No width given for a symbolic axis: the warmup does not guess one,
-        logs the dim-unknown error as a non-fatal failure and does not run."""
+    def test_speaker_embedding_symbolic_shape_without_dim_fails(self):
+        """symbolic な軸で幅が渡されないときは 192 を推測せず dim-unknown (Issue #1082).
+
+        幅はモデル読み込み時に config.json の speaker_embedding_dim から解決して
+        warmup に渡す (ort_utils.resolve_session_speaker_embedding_dim)。読み込みの
+        失敗なので、warmup の non-fatal な失敗にはしない。
+        """
         session = self._symbolic_session()
-        with caplog.at_level("WARNING", logger="piper_train.ort_utils"):
+        with pytest.raises(
+            ValueError, match="piper-plus: speaker_embedding: dim-unknown"
+        ):
             warmup_onnx_session(session)
         session.run.assert_not_called()
-        assert (
-            "Warmup failed (non-fatal): piper-plus: speaker_embedding: dim-unknown"
-            in caplog.text
-        )
 
 
 # ---------------------------------------------------------------------------

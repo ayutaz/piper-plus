@@ -23,6 +23,10 @@ Secondary tables (#1084), copies kept next to a runtime's main table:
     Python legacy (src/python/jp_phoneme_map.py -- PHONEME_TO_PUA). Japanese
     only, so they may omit tokens, but every token they list must be in
     pua.json with the same codepoint.
+  - Per-language named constants (LANGUAGE_CONSTANT_FILES -- the C++, Rust
+    and WASM phonemizers of zh / ko / sv / fr / es / pt keep codepoints as
+    `PUA_PH = 0xE020; // pʰ`). Each must be a pua.json codepoint, and the
+    comment must start with that codepoint's token.
 
 Exit codes:
   0 -- all runtimes match pua.json
@@ -56,6 +60,32 @@ CPP_TIMING_NAMES = REPO_ROOT / "src/cpp/timing_helpers.hpp"
 CPP_OPENJTALK_PUA = REPO_ROOT / "src/cpp/openjtalk_phonemize_utils.cpp"
 PYTHON_JP_PHONEME_MAP = REPO_ROOT / "src/python/jp_phoneme_map.py"
 
+# Language phonemizers that declare their PUA codepoints as named constants
+# (#1084 item 7). The tables above do not cover them.
+LANGUAGE_CONSTANT_FILES: tuple[Path, ...] = tuple(
+    REPO_ROOT / rel
+    for rel in (
+        "src/cpp/chinese_phonemize.cpp",
+        "src/cpp/korean_phonemize.cpp",
+        "src/cpp/swedish_phonemize.cpp",
+        "src/cpp/french_phonemize.cpp",
+        "src/cpp/spanish_phonemize.cpp",
+        "src/cpp/portuguese_phonemize.cpp",
+        "src/rust/piper-plus-g2p/src/korean.rs",
+        "src/rust/piper-plus-g2p/src/french.rs",
+        "src/rust/piper-plus-g2p/src/spanish.rs",
+        "src/rust/piper-plus-g2p/src/portuguese.rs",
+        "src/rust/piper-core/src/phonemize/korean.rs",
+        "src/rust/piper-core/src/phonemize/french.rs",
+        "src/rust/piper-core/src/phonemize/spanish.rs",
+        "src/rust/piper-core/src/phonemize/portuguese.rs",
+        "src/wasm/g2p/src/ko/index.js",
+        "src/wasm/g2p/src/fr/index.js",
+        "src/wasm/g2p/src/es/index.js",
+        "src/wasm/g2p/src/pt/index.js",
+    )
+)
+
 
 # Runtimes whose table is pua.json itself, read at import time. Only these may
 # parse to 0 entries; for every other runtime 0 entries means the parser no
@@ -64,11 +94,15 @@ DYNAMIC_RUNTIMES = frozenset({"Python G2P (pua.py)"})
 
 
 def _rel(path: Path) -> str:
-    """Return ``path`` relative to the repository root when it is inside it."""
+    """Return ``path`` relative to the repository root when it is inside it.
+
+    The result always uses ``/`` so the keys and messages are the same on
+    Windows, where ``str(Path)`` would join the parts with ``\\``.
+    """
     try:
-        return str(path.relative_to(REPO_ROOT))
+        return path.relative_to(REPO_ROOT).as_posix()
     except ValueError:
-        return str(path)
+        return path.as_posix()
 
 
 def _read_table(path: Path) -> str:
@@ -107,15 +141,9 @@ def _decode_string_literal(literal: str, *, rust: bool = False) -> str:
     multi-byte UTF-8 characters are preserved as-is.
     """
     if rust:
-        literal = _RUST_ESCAPE_RE.sub(
-            lambda m: chr(int(m.group(1), 16)), literal
-        )
-    literal = _UNICODE_ESCAPE_RE.sub(
-        lambda m: chr(int(m.group(1), 16)), literal
-    )
-    literal = _HEX_ESCAPE_RE.sub(
-        lambda m: chr(int(m.group(1), 16)), literal
-    )
+        literal = _RUST_ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 16)), literal)
+    literal = _UNICODE_ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 16)), literal)
+    literal = _HEX_ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 16)), literal)
     return literal
 
 
@@ -151,9 +179,7 @@ def parse_python_g2p() -> tuple[int | None, dict[str, int]]:
 def parse_rust() -> tuple[int | None, dict[str, int]]:
     """Parse FIXED_PUA_MAP from token_map.rs."""
     text = _read_table(RUST_TOKEN_MAP)
-    m = re.search(
-        r"PUA_COMPAT_VERSION\s*:\s*u32\s*=\s*(\d+)", text
-    )
+    m = re.search(r"PUA_COMPAT_VERSION\s*:\s*u32\s*=\s*(\d+)", text)
     version = int(m.group(1)) if m else None
 
     # Tokens look like ("a:", 0xE000),  or ("\u{025b}\u{0303}", 0xE056),
@@ -220,7 +246,9 @@ def parse_js() -> tuple[int | None, dict[str, int]]:
         token = _decode_string_literal(raw_key)
         value = _decode_string_literal(raw_value)
         if token in mapping:
-            raise SystemExit(f"JavaScript PUA_MAP lists {token!r} twice ({_rel(JS_PUA)})")
+            raise SystemExit(
+                f"JavaScript PUA_MAP lists {token!r} twice ({_rel(JS_PUA)})"
+            )
         if len(value) != 1:
             raise SystemExit(
                 f"JavaScript PUA_MAP value for {token!r} is {value!r}, "
@@ -280,9 +308,7 @@ def parse_cpp() -> tuple[int | None, dict[str, int]]:
     error, not an empty mapping: an empty mapping would skip the comparison.
     """
     text = _read_table(CPP_PUA)
-    body_match = re.search(
-        r"kPuaTokenTable\s*=\s*\{(.*?)\n\};", text, re.DOTALL
-    )
+    body_match = re.search(r"kPuaTokenTable\s*=\s*\{(.*?)\n\};", text, re.DOTALL)
     if not body_match:
         raise SystemExit(f"kPuaTokenTable not found in {_rel(CPP_PUA)}")
     pattern = re.compile(
@@ -340,7 +366,9 @@ def parse_cpp_timing_names() -> tuple[int | None, dict[str, int]]:
 
 def parse_cpp_openjtalk() -> tuple[int | None, dict[str, int]]:
     """Parse phonemeToPua from openjtalk_phonemize_utils.cpp (`{"a:", 0xE000}`)."""
-    body = _table_body(CPP_OPENJTALK_PUA, r"phonemeToPua\s*=\s*\{(.*?)\};", "phonemeToPua")
+    body = _table_body(
+        CPP_OPENJTALK_PUA, r"phonemeToPua\s*=\s*\{(.*?)\};", "phonemeToPua"
+    )
     pattern = re.compile(r'\{\s*"((?:[^"\\]|\\.)+)"\s*,\s*0x([0-9A-Fa-f]+)\s*\}')
     mapping: dict[str, int] = {}
     for m in pattern.finditer(body):
@@ -351,16 +379,69 @@ def parse_cpp_openjtalk() -> tuple[int | None, dict[str, int]]:
 
 def parse_python_jp_phoneme_map() -> tuple[int | None, dict[str, int]]:
     """Parse PHONEME_TO_PUA from jp_phoneme_map.py (`"a:": "\\ue000",`)."""
-    body = _table_body(PYTHON_JP_PHONEME_MAP, r"PHONEME_TO_PUA\s*=\s*\{(.*?)\n\}", "PHONEME_TO_PUA")
+    body = _table_body(
+        PYTHON_JP_PHONEME_MAP, r"PHONEME_TO_PUA\s*=\s*\{(.*?)\n\}", "PHONEME_TO_PUA"
+    )
     pattern = re.compile(r'"((?:[^"\\]|\\.)+)"\s*:\s*"((?:[^"\\]|\\.)+)"')
     mapping: dict[str, int] = {}
     for m in pattern.finditer(body):
         token = _decode_string_literal(m.group(1))
         value = _decode_string_literal(m.group(2))
         if len(value) != 1:
-            raise SystemExit(f"jp_phoneme_map PHONEME_TO_PUA value for {token!r} is {value!r}")
+            raise SystemExit(
+                f"jp_phoneme_map PHONEME_TO_PUA value for {token!r} is {value!r}"
+            )
         _add_unique(mapping, token, ord(value), "Python PHONEME_TO_PUA")
     return None, mapping
+
+
+# `constexpr Phoneme PUA_PH = 0xE020; // pʰ`, `const PUA_PH: char =
+# '\u{E020}'; // pʰ`, `const PUA_PH = "\uE020"; // p\u02B0`. The comment is
+# optional in the pattern so that a missing one is reported, not skipped.
+_LANGUAGE_CONSTANT_RE = re.compile(
+    r"\b(PUA_[A-Z0-9_]+)\s*(?::\s*\w+\s*)?=\s*"
+    r"(?:0x(?P<hex>[0-9A-Fa-f]+)|'\\u\{(?P<rust>[0-9A-Fa-f]+)\}'|\"\\u(?P<js>[0-9A-Fa-f]{4})\")"
+    r"\s*;[ \t]*(?://[ \t]*(?P<comment>[^\n]*))?"
+)
+
+
+def parse_language_constants() -> dict[str, list[tuple[str, int, str]]]:
+    """Return {file: [(constant, codepoint, first word of its comment)]}."""
+    result: dict[str, list[tuple[str, int, str]]] = {}
+    for path in LANGUAGE_CONSTANT_FILES:
+        decls: list[tuple[str, int, str]] = []
+        for m in _LANGUAGE_CONSTANT_RE.finditer(_read_table(path)):
+            codepoint = int(m.group("hex") or m.group("rust") or m.group("js"), 16)
+            words = (m.group("comment") or "").split()
+            token = _decode_string_literal(words[0]) if words else ""
+            decls.append((m.group(1), codepoint, token))
+        result[_rel(path)] = decls
+    return result
+
+
+def check_language_constants(canonical: dict[str, int]) -> list[str]:
+    """Errors for named constants that disagree with pua.json."""
+    by_codepoint = {cp: token for token, cp in canonical.items()}
+    errors: list[str] = []
+    for rel, decls in parse_language_constants().items():
+        name = f"constants ({rel})"
+        if not decls:
+            errors.append(
+                f"  [{name}] parsed 0 PUA constants -- the file could not be read"
+            )
+            continue
+        for constant, codepoint, token in decls:
+            expected = by_codepoint.get(codepoint)
+            if expected is None:
+                errors.append(
+                    f"  [{name}] {constant} = U+{codepoint:04X} is not a pua.json codepoint"
+                )
+            elif token != expected:
+                errors.append(
+                    f"  [{name}] {constant} = U+{codepoint:04X} is {expected!r} in pua.json, "
+                    f"but its comment names {token!r} (start the comment with the token)"
+                )
+    return errors
 
 
 # ---------------------------------------------------------------------------
@@ -380,9 +461,7 @@ def compare(canonical: dict[str, int], runtime: dict[str, int], name: str) -> li
 
     for token in sorted(missing):
         cp = canonical[token]
-        errors.append(
-            f"  [{name}] MISSING token {token!r} (canonical: U+{cp:04X})"
-        )
+        errors.append(f"  [{name}] MISSING token {token!r} (canonical: U+{cp:04X})")
     for token in sorted(extra):
         cp = runtime[token]
         errors.append(
@@ -397,7 +476,9 @@ def compare(canonical: dict[str, int], runtime: dict[str, int], name: str) -> li
     return errors
 
 
-def compare_subset(canonical: dict[str, int], runtime: dict[str, int], name: str) -> list[str]:
+def compare_subset(
+    canonical: dict[str, int], runtime: dict[str, int], name: str
+) -> list[str]:
     """Like :func:`compare`, but the runtime table may omit canonical tokens."""
     return [
         err
@@ -419,13 +500,16 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--verbose", "-v", action="store_true")
     parser.add_argument(
-        "--check-version", action="store_true",
+        "--check-version",
+        action="store_true",
         help="Also verify PUA_COMPAT_VERSION constants match canonical version",
     )
     args = parser.parse_args(argv)
 
     canonical_version, canonical_map = load_canonical()
-    print(f"Canonical pua.json: version={canonical_version}, entries={len(canonical_map)}")
+    print(
+        f"Canonical pua.json: version={canonical_version}, entries={len(canonical_map)}"
+    )
 
     runtimes: list[tuple[str, tuple[int | None, dict[str, int]]]] = [
         ("Python runtime (token_mapper.py)", parse_python_runtime()),
@@ -451,7 +535,9 @@ def main(argv: list[str] | None = None) -> int:
         if name in DYNAMIC_RUNTIMES:
             # Python G2P loads pua.json dynamically -- nothing to compare.
             if args.verbose:
-                print("  (skipping mapping comparison -- runtime loads pua.json dynamically)")
+                print(
+                    "  (skipping mapping comparison -- runtime loads pua.json dynamically)"
+                )
             continue
         if not mapping:
             all_errors.append(
@@ -466,23 +552,37 @@ def main(argv: list[str] | None = None) -> int:
     # "subset" table lists one language's tokens and may omit the rest.
     secondary: list[tuple[str, str, dict[str, int]]] = [
         ("C++ timing names (timing_helpers.hpp)", "full", parse_cpp_timing_names()[1]),
-        ("C++ OpenJTalk (openjtalk_phonemize_utils.cpp)", "subset", parse_cpp_openjtalk()[1]),
-        ("Python legacy (jp_phoneme_map.py)", "subset", parse_python_jp_phoneme_map()[1]),
+        (
+            "C++ OpenJTalk (openjtalk_phonemize_utils.cpp)",
+            "subset",
+            parse_cpp_openjtalk()[1],
+        ),
+        (
+            "Python legacy (jp_phoneme_map.py)",
+            "subset",
+            parse_python_jp_phoneme_map()[1],
+        ),
     ]
     for name, mode, mapping in secondary:
         if args.verbose:
             print(f"\n{name}: parsed {len(mapping)} entries ({mode})")
         if not mapping:
-            all_errors.append(f"  [{name}] parsed 0 entries -- the table could not be read")
+            all_errors.append(
+                f"  [{name}] parsed 0 entries -- the table could not be read"
+            )
             continue
         check = compare if mode == "full" else compare_subset
         all_errors.extend(check(canonical_map, mapping, name))
+
+    all_errors.extend(check_language_constants(canonical_map))
 
     if all_errors:
         print("\nPUA CONSISTENCY ERRORS:")
         for err in all_errors:
             print(err)
-        print(f"\nFAILED: {len(all_errors)} mismatch(es). Update runtime tables to match {CANONICAL.relative_to(REPO_ROOT)}")
+        print(
+            f"\nFAILED: {len(all_errors)} mismatch(es). Update runtime tables to match {CANONICAL.relative_to(REPO_ROOT)}"
+        )
         return 1
 
     print("\nAll runtimes are consistent with pua.json.")

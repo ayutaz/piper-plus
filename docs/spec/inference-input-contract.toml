@@ -29,8 +29,11 @@
 #   Python (runtime):   src/python_run/piper_plus/voice.py            (PiperVoice.synthesize / phonemize)
 #                       src/python_run/piper_plus/http_server.py      (MAX_TEXT_BYTES, validation)
 #                       src/python_run/piper_plus/__main__.py         (CLI argument parsing)
-#   Python (training):  src/python/piper_train/infer_onnx.py     (--noise-scale / --length-scale defaults)
-#   Rust:               src/rust/piper-core/src/engine.rs        (PiperEngine::synthesize)
+#   Python (training):  src/python/piper_train/infer_onnx.py     (--noise-scale / --length-scale; resolved by ort_utils.resolve_scales)
+#   config.json reading (scales order, phoneme_type, speaker_embedding width):
+#                       one resolver per runtime, listed in [scales.resolution]
+#                       fallback_sites / no_default_sites and the consumers below.
+#   Rust:               src/rust/piper-core/src/engine.rs        (OnnxEngine::synthesize; scales via config::resolve_scales)
 #                       src/rust/piper-core/src/config.rs        (config validation)
 #   Go:                 src/go/piperplus/synthesize.go           (Synthesize)
 #                       src/go/piperplus/config.go               (config parsing)
@@ -43,7 +46,7 @@
 
 [meta]
 spec_version = "1.0"
-last_updated = "2026-05-09"
+last_updated = "2026-12-22"
 contract_version = 1
 status = "stable"
 applies_to = ["python", "rust", "go", "csharp", "cpp", "wasm-js", "swift"]
@@ -181,10 +184,11 @@ dtype = "float32"
 shape = "(3,)"
 order = ["noise_scale", "length_scale", "noise_w"]
 
-# Runtime fallback values used when a model config omits a scale (match
-# piper_train.infer_onnx CLI defaults). A published model may override these
-# in its config.json; the public zs-v1 base uses noise_scale=0.667,
-# length_scale=1.0, noise_w=0.8.
+# Runtime fallback values used when neither the caller nor the model config's
+# `inference` section gives a scale ([scales.resolution] below). A published
+# model may override these in its config.json; the public zs-v1 base uses
+# noise_scale=0.667, length_scale=1.0, noise_w=0.8, so a runtime called with
+# no scales synthesizes zs-v1 with 0.667 / 1.0 / 0.8.
 # v1.12.0 で全 runtime CLI を 0.4 / 1.0 / 0.5 に統一済 (PR #222 /
 # commit c644e9e2。 当時参照していた CLAUDE.md の "Inference defaults" 節は削除済み)。 Note: これは
 # Warmup scales (ORT 内部最適化、 ort-session-contract.toml) と同値だが
@@ -209,12 +213,14 @@ default_noise_w = 0.5
 # Message: see [scales.error_codes] message_format.
 #
 # Exception: the C API keeps its zero-init rule
-# (PiperPlusSynthOptions.length_scale == 0 means "use 1.0",
-# c_api_zero_init_length_scale below), so a memset-zero options struct
-# still synthesizes. The replacement happens first and the range check runs
-# on the result, so the C API never reports length_scale=0; every other
-# out-of-range value (negative, above 5, NaN, infinities) is rejected there
-# too, with PIPER_PLUS_ERR_TEXT and the message below in
+# (PiperPlusSynthOptions.length_scale == 0 means "use the config's value,
+# else 1.0", c_api_zero_init_length_scale below), so a memset-zero options
+# struct still synthesizes. Exactly PIPER_PLUS_SCALE_FROM_CONFIG (-1.0), the
+# value piper_plus_default_options() returns, also means "use the config's
+# value, else the fallback" for each of the three scales (#1082). The
+# replacement happens first and the range check runs on the result, so the
+# C API never reports length_scale=0 or -1.0; every other out-of-range value
+# (any other negative, above 5, NaN, infinities) is rejected there too, with PIPER_PLUS_ERR_TEXT and the message below in
 # piper_plus_get_last_error(). The C++ CLI has no zero-init rule and
 # rejects --length-scale 0.
 noise_scale_range  = { min_inclusive = 0.0, max_inclusive = 5.0 }
@@ -253,6 +259,355 @@ codes = [
 # out of range, the first in `order` is reported.
 message_format = "piper-plus: scales: <code> (<name>=<value>, expected <range>)"
 message_example = "piper-plus: scales: length-scale-out-of-range (length_scale=5.01, expected (0, 5])"
+
+# ---------------------------------------------------------------------------
+# Which value reaches the model (Issue #1071)
+# ---------------------------------------------------------------------------
+# Every entry point (CLI, library API, HTTP server, streaming / SSML paths,
+# bindings) resolves each scale on its own, in this order:
+#   1. explicit  — a value the caller gave: a CLI flag, an API argument, an
+#                  HTTP request field. It wins even when it equals the
+#                  fallback (`--noise-scale 0.4` with a 0.667 config gives 0.4).
+#   2. config    — the model config.json's `inference` section. noise_w is
+#                  read from `noise_w`, else from the legacy `noise_scale_w`
+#                  (older configs written for Go); `noise_w` wins when both
+#                  are present.
+#   3. fallback  — default_noise_scale / default_length_scale / default_noise_w.
+# So an entry point MUST be able to tell "not given" from a value: CLI flags,
+# API parameters and HTTP fields have no numeric default of their own
+# (Option / nullable / None / flag.Visit). A UI that always shows a value
+# (sliders) starts from the model config's values.
+#
+# Shared fixture: the config / explicit / expected triples, including the
+# zs-v1 config (0.667 / 1.0 / 0.8). scripts/check_inference_input_contract.py
+# checks that each fixture case follows this rule, that every runtime in
+# `runtimes` has a consumer test naming the fixture, that the fallback sites
+# hold 0.4 / 1.0 / 0.5 and that no entry point in no_default_sites gives a
+# scale its own default again.
+[scales.resolution]
+precedence = ["explicit", "config.inference", "fallback"]
+explicit_sources = ["cli-flag", "api-argument", "http-request-field"]
+explicit_equal_to_fallback_wins = true
+config_section = "inference"
+config_keys = { noise_scale = ["noise_scale"], length_scale = ["length_scale"], noise_w = ["noise_w", "noise_scale_w"] }
+fixture = "tests/fixtures/config/config_interpretation_cases.json"
+# Runtimes that must have a consumer test for each of the three config rules
+# ([scales.resolution], [phoneme_type], [speaker_embedding.resolution]).
+runtimes = ["python-runtime", "python-train", "rust", "go", "csharp", "cpp", "wasm-js"]
+consumers = [
+    { runtime = "python-runtime", path = "src/python_run/tests/test_config_interpretation_contract.py" },
+    { runtime = "python-runtime", path = "src/python_run/tests/test_piper_plus_engine.py" },
+    { runtime = "python-runtime", path = "src/python_run/tests/test_webui.py" },
+    { runtime = "python-wyoming", path = "src/python/tests/test_wyoming_handler.py" },
+    { runtime = "python-train", path = "src/python/tests/test_config_interpretation.py" },
+    { runtime = "docker", path = "docker/python-inference/test_openai_api.py" },
+    { runtime = "docker", path = "docker/webui/test_app.py" },
+    { runtime = "hf-space", path = "huggingface-space/tests/test_config_interpretation.py" },
+    { runtime = "hf-space", path = "huggingface-space/tests/test_app_zero_shot.py" },
+    { runtime = "rust", path = "src/rust/piper-core/tests/test_config_interpretation.rs" },
+    { runtime = "rust", path = "src/rust/piper-cli/tests/test_cli_smoke.rs" },
+    { runtime = "go", path = "src/go/piperplus/config_interpretation_test.go" },
+    { runtime = "go", path = "src/go/cmd/piper-plus/config_scales_test.go" },
+    { runtime = "csharp", path = "src/csharp/PiperPlus.Core.Tests/ConfigInterpretationContractTests.cs" },
+    { runtime = "csharp", path = "src/csharp/PiperPlus.Cli.Tests/ConfigInterpretationCliTests.cs" },
+    { runtime = "cpp", path = "src/cpp/tests/test_config_interpretation.cpp" },
+    { runtime = "cpp", path = "src/cpp/tests/test_c_api_config_interpretation.cpp" },
+    { runtime = "cpp", path = "src/cpp/tests/test_cli_config_interpretation.cpp" },
+    { runtime = "wasm-js", path = "src/wasm/openjtalk-web/test/js/test-config-interpretation.js" },
+]
+
+# Where each runtime keeps the fallback (regexes capture the literal).
+[[scales.resolution.fallback_sites]]
+runtime = "python-runtime"
+path = "src/python_run/piper_plus/config.py"
+noise_scale = '^DEFAULT_NOISE_SCALE = ([0-9.]+)'
+length_scale = '^DEFAULT_LENGTH_SCALE = ([0-9.]+)'
+noise_w = '^DEFAULT_NOISE_W = ([0-9.]+)'
+
+[[scales.resolution.fallback_sites]]
+runtime = "python-train"
+path = "src/python/piper_train/ort_utils.py"
+noise_scale = '^DEFAULT_NOISE_SCALE = ([0-9.]+)'
+length_scale = '^DEFAULT_LENGTH_SCALE = ([0-9.]+)'
+noise_w = '^DEFAULT_NOISE_W = ([0-9.]+)'
+
+[[scales.resolution.fallback_sites]]
+runtime = "rust"
+path = "src/rust/piper-core/src/config.rs"
+noise_scale = 'pub const DEFAULT_NOISE_SCALE: f32 = ([0-9.]+);'
+length_scale = 'pub const DEFAULT_LENGTH_SCALE: f32 = ([0-9.]+);'
+noise_w = 'pub const DEFAULT_NOISE_W: f32 = ([0-9.]+);'
+
+[[scales.resolution.fallback_sites]]
+runtime = "go"
+path = "src/go/piperplus/options.go"
+noise_scale = 'DefaultNoiseScale\s+float32 = ([0-9.]+)'
+length_scale = 'DefaultLengthScale\s+float32 = ([0-9.]+)'
+noise_w = 'DefaultNoiseW\s+float32 = ([0-9.]+)'
+
+[[scales.resolution.fallback_sites]]
+runtime = "csharp"
+path = "src/csharp/PiperPlus.Core/Config/InferenceScales.cs"
+noise_scale = 'const float DefaultNoiseScale = ([0-9.]+)f;'
+length_scale = 'const float DefaultLengthScale = ([0-9.]+)f;'
+noise_w = 'const float DefaultNoiseW = ([0-9.]+)f;'
+
+[[scales.resolution.fallback_sites]]
+runtime = "cpp"
+path = "src/cpp/config_interpretation.hpp"
+noise_scale = 'constexpr float DEFAULT_NOISE_SCALE = ([0-9.]+)f;'
+length_scale = 'constexpr float DEFAULT_LENGTH_SCALE = ([0-9.]+)f;'
+noise_w = 'constexpr float DEFAULT_NOISE_W = ([0-9.]+)f;'
+
+[[scales.resolution.fallback_sites]]
+runtime = "wasm-js"
+path = "src/wasm/openjtalk-web/src/config-contract.js"
+noise_scale = 'export const DEFAULT_NOISE_SCALE = ([0-9.]+);'
+length_scale = 'export const DEFAULT_LENGTH_SCALE = ([0-9.]+);'
+noise_w = 'export const DEFAULT_NOISE_W = ([0-9.]+);'
+
+# Entry points that must leave a scale unset when the caller gives none
+# (each regex is the shape of an own default and must not match).
+[[scales.resolution.no_default_sites]]
+runtime = "python-runtime"
+path = "src/python_run/piper_plus/__main__.py"
+entry = "CLI --noise-scale / --length-scale / --noise-w"
+forbid = [
+    '"--(?:noise-scale|length-scale|noise-w|noise-scale-w)"[^)]*?default\s*=\s*[0-9]',
+]
+
+[[scales.resolution.no_default_sites]]
+runtime = "python-runtime"
+path = "src/python_run/piper_plus/inference_config.py"
+entry = "InferenceConfig fields"
+forbid = [
+    '\b(?:noise_scale|length_scale|noise_w|noise_scale_w)\s*:\s*float\s*=\s*[0-9]',
+]
+
+[[scales.resolution.no_default_sites]]
+runtime = "python-runtime"
+path = "src/python_run/piper_plus/voice.py"
+entry = "PiperVoice.synthesize* arguments"
+forbid = [
+    '\b(?:noise_scale|length_scale|noise_w|noise_scale_w)\s*:\s*float\s*=\s*[0-9]',
+]
+
+[[scales.resolution.no_default_sites]]
+runtime = "python-runtime"
+path = "src/python_run/piper_plus/api/api.py"
+entry = "PiperPlus API arguments (Wyoming)"
+forbid = [
+    '\b(?:noise_scale|length_scale|noise_w|noise_scale_w)\s*:\s*float\s*=\s*[0-9]',
+]
+
+[[scales.resolution.no_default_sites]]
+runtime = "python-runtime"
+path = "src/python_run/piper_plus/api/engine.py"
+entry = "api engine arguments"
+forbid = [
+    '\b(?:noise_scale|length_scale|noise_w|noise_scale_w)\s*:\s*float\s*=\s*[0-9]',
+]
+
+[[scales.resolution.no_default_sites]]
+runtime = "python-runtime"
+path = "src/python_run/piper_plus/http_server.py"
+entry = "HTTP request fields"
+forbid = [
+    '\b(?:noise_scale|length_scale|noise_w|noise_scale_w)\s*:\s*float\s*=\s*[0-9]',
+    '\b(?:noise_scale|length_scale|noise_w|noise_scale_w)\s*:[^=\n]*=\s*(?:Query|Field)\(\s*[0-9]',
+]
+
+[[scales.resolution.no_default_sites]]
+runtime = "python-wyoming"
+path = "src/python/piper_wyoming/__main__.py"
+entry = "Wyoming --noise-scale / --length-scale / --noise-w"
+forbid = [
+    '"--(?:noise-scale|length-scale|noise-w|noise-scale-w)"[^)]*?default\s*=\s*[0-9]',
+    '\b(?:noise_scale|length_scale|noise_w|noise_scale_w)\s*:\s*float\s*=\s*[0-9]',
+]
+
+[[scales.resolution.no_default_sites]]
+runtime = "python-train"
+path = "src/python/piper_train/infer_onnx.py"
+entry = "infer_onnx --noise-scale / --length-scale / --noise-scale-w"
+forbid = [
+    '"--(?:noise-scale|length-scale|noise-w|noise-scale-w)"[^)]*?default\s*=\s*[0-9]',
+    '\b(?:noise_scale|length_scale|noise_w|noise_scale_w)\s*:\s*float\s*=\s*[0-9]',
+]
+
+[[scales.resolution.no_default_sites]]
+runtime = "python-train"
+path = "src/python/piper_train/infer_onnx_streaming.py"
+entry = "infer_onnx_streaming flags"
+forbid = [
+    '"--(?:noise-scale|length-scale|noise-w|noise-scale-w)"[^)]*?default\s*=\s*[0-9]',
+]
+
+[[scales.resolution.no_default_sites]]
+runtime = "python-train"
+path = "src/python/piper_train/infer.py"
+entry = "infer (checkpoint) flags"
+forbid = [
+    '"--(?:noise-scale|length-scale|noise-w|noise-scale-w)"[^)]*?default\s*=\s*[0-9]',
+]
+
+[[scales.resolution.no_default_sites]]
+runtime = "docker"
+path = "docker/python-inference/inference.py"
+entry = "docker engine arguments, HTTP fields and flags"
+forbid = [
+    '"--(?:noise-scale|length-scale|noise-w|noise-scale-w)"[^)]*?default\s*=\s*[0-9]',
+    '\b(?:noise_scale|length_scale|noise_w|noise_scale_w)\s*:\s*float\s*=\s*[0-9]',
+    '\b(?:noise_scale|length_scale|noise_w|noise_scale_w)\s*:[^=\n]*=\s*(?:Query|Field)\(\s*[0-9]',
+]
+
+[[scales.resolution.no_default_sites]]
+runtime = "rust"
+path = "src/rust/piper-cli/src/main.rs"
+entry = "CLI --noise-scale / --length-scale / --noise-w"
+forbid = [
+    '#\[arg\([^\]]*default_value(?:_t)?\s*=\s*\"?[0-9][^\]]*\)\]\s*\n\s*(?:noise_scale|length_scale|noise_w)\s*:',
+]
+
+[[scales.resolution.no_default_sites]]
+runtime = "rust"
+path = "src/rust/piper-core/src/engine.rs"
+entry = "SynthesisRequest::default takes the DEFAULT_* constants (f32 fields are explicit values)"
+forbid = [
+    'impl Default for SynthesisRequest \{\s*fn default\(\) -> Self \{\s*Self \{[^}]*\b(?:noise_scale|length_scale|noise_w)\s*:\s*-?[0-9]',
+]
+
+[[scales.resolution.no_default_sites]]
+runtime = "rust"
+path = "src/rust/piper-core/src/voice.rs"
+entry = "SynthesisParams::default takes the DEFAULT_* constants (f32 fields are explicit values)"
+forbid = [
+    'impl Default for SynthesisParams \{\s*fn default\(\) -> Self \{\s*Self \{[^}]*\b(?:noise_scale|length_scale|noise_w)\s*:\s*-?[0-9]',
+]
+
+[[scales.resolution.no_default_sites]]
+runtime = "go"
+path = "src/go/cmd/piper-plus/main.go"
+entry = "CLI --noise-scale / --length-scale / --noise-w"
+forbid = [
+    'Float32VarP?\(&(?:noiseScale|lengthScale|noiseW),\s*\"[a-z-]+\",\s*(?:\"[a-z]\",\s*)?[0-9]',
+]
+
+[[scales.resolution.no_default_sites]]
+runtime = "csharp"
+path = "src/csharp/PiperPlus.Cli/Program.cs"
+entry = "CLI --noise-scale / --length-scale / --noise-w"
+forbid = [
+    'new Option<float>\(\"--(?:noise_scale|length_scale|noise_w)\"',
+]
+
+[[scales.resolution.no_default_sites]]
+runtime = "csharp"
+path = "src/csharp/PiperPlus.Core/Inference/PiperSession.cs"
+entry = "SynthesisInput scale parameters"
+forbid = [
+    '\bfloat\s+(?:NoiseScale|LengthScale|NoiseW)\s*=\s*[0-9]',
+]
+
+[[scales.resolution.no_default_sites]]
+runtime = "cpp"
+path = "src/cpp/main.cpp"
+entry = "CLI --noise_scale / --length_scale / --noise_w"
+forbid = [
+    '\bfloat\s+(?:noiseScale|lengthScale|noiseW)\s*=\s*[0-9]',
+]
+
+[[scales.resolution.no_default_sites]]
+runtime = "cpp"
+path = "src/cpp/piper_plus_c_api.cpp"
+entry = "piper_plus_default_options()"
+forbid = [
+    'opts\.(?:noise_scale|length_scale|noise_w)\s*=\s*[0-9]',
+]
+
+[[scales.resolution.no_default_sites]]
+runtime = "wasm-js"
+path = "src/wasm/openjtalk-web/bin/piper-cli.js"
+entry = "CLI --noise-scale / --length-scale / --noise-w"
+forbid = [
+    '\b(?:noiseScale|lengthScale|noiseW)\s*:\s*[0-9]',
+]
+
+[[scales.resolution.no_default_sites]]
+runtime = "wasm-js"
+path = "src/wasm/openjtalk-web/src/index.js"
+entry = "synthesize() options"
+forbid = [
+    '\b(?:noiseScale|lengthScale|noiseW)\s*=\s*[0-9]',
+]
+
+# ===========================================================================
+# phoneme_type — config.json "phoneme_type" (Issue #1082)
+# ===========================================================================
+# Read when the voice is loaded. Absent means "multilingual". Only the exact
+# lowercase values in `accepted` load; `bilingual` is a legacy alias that is
+# phonemized as multilingual. Every other value — "espeak" and "text" written
+# by upstream Piper, an unknown value, an empty string, other case — fails the
+# load with the error code below; no runtime falls back to another phonemizer
+# (before #1082 Go synthesized "espeak" with the English G2P, C++ warned and
+# used multilingual, Rust failed on an absent key, C# and JS never looked).
+# Only an absent key means "multilingual": a present key whose value is not a
+# string (null, a number) fails like an unknown value.
+# The value picks the phonemizer: "openjtalk" uses the Japanese phonemizer for
+# the whole text (no language detection, language hints ignored) and writes
+# the ids without PAD (BOS, id..., EOS; a sentence-final question marker in
+# the map ends the utterance instead of EOS), "multilingual" / "bilingual" the
+# multilingual phonemizer and layout (every runtime, the npm library and the
+# Rust WasmPhonemizer included). The phonemizer and the layout follow
+# phoneme_type alone: an "openjtalk" config whose language_id_map has two or
+# more languages (num_languages > 1) still reads the whole text with the
+# Japanese phonemizer, detects no language, and writes the ids without PAD, as
+# Python PiperVoice does (before this, Go used the multilingual phonemizer and
+# the padded layout for such a config). The lid given to the model is outside
+# this rule (see [language_id]). Fixture case: openjtalk_multi_language.
+# language_id_map is required only when num_languages > 1; a single-language
+# config without it loads (the warning for a missing map is #1019's rule), so
+# an absent phoneme_type (= multilingual) does not by itself demand the map.
+[phoneme_type]
+config_key = "phoneme_type"
+default = "multilingual"
+accepted = ["openjtalk", "bilingual", "multilingual"]
+aliases = { bilingual = "multilingual" }
+matching = "exact"
+checked_when = "voice-load"
+non_string_value = "error"
+phonemizer = { openjtalk = "japanese", multilingual = "multilingual" }
+language_id_map_required_when = "num_languages > 1"
+phonemizer_depends_on = "phoneme_type"    # not num_languages / language_id_map
+fixture = "tests/fixtures/config/config_interpretation_cases.json"
+consumers = [
+    { runtime = "python-runtime", path = "src/python_run/tests/test_config_interpretation_contract.py" },
+    { runtime = "python-train", path = "src/python/tests/test_config_interpretation.py" },
+    { runtime = "docker", path = "docker/python-inference/test_openai_api.py" },
+    { runtime = "docker", path = "docker/webui/test_app.py" },
+    { runtime = "rust", path = "src/rust/piper-core/tests/test_config_interpretation.rs" },
+    { runtime = "rust", path = "src/rust/piper-cli/tests/test_cli_smoke.rs" },
+    { runtime = "go", path = "src/go/piperplus/config_interpretation_test.go" },
+    { runtime = "csharp", path = "src/csharp/PiperPlus.Core.Tests/ConfigInterpretationContractTests.cs" },
+    { runtime = "csharp", path = "src/csharp/PiperPlus.Cli.Tests/ConfigInterpretationCliTests.cs" },
+    { runtime = "cpp", path = "src/cpp/tests/test_config_interpretation.cpp" },
+    { runtime = "cpp", path = "src/cpp/tests/test_c_api_config_interpretation.cpp" },
+    { runtime = "cpp", path = "src/cpp/tests/test_cli_config_interpretation.cpp" },
+    { runtime = "wasm-js", path = "src/wasm/openjtalk-web/test/js/test-config-interpretation.js" },
+    { runtime = "rust", path = "src/rust/piper-wasm/src/lib.rs" },
+]
+# Tests that run an openjtalk config through the npm library / Rust
+# WasmPhonemizer and compare the ids with the Python runtime's
+# (tests/fixtures/g2p/ja_openjtalk_runtime_ids.json).
+openjtalk_phonemizer_tests = [
+    "src/wasm/openjtalk-web/test/js/test-config-interpretation.js",
+    "src/wasm/openjtalk-web/test/js/test-g2p-golden-parity.js",
+    "src/rust/piper-wasm/src/lib.rs",
+]
+
+[phoneme_type.error_codes]
+prefix = "piper-plus: config: "
+codes = ["unsupported-phoneme-type"]
 
 # ===========================================================================
 # speaker_id (sid) — multi-speaker models only
@@ -300,9 +655,18 @@ codes = [
 # declares `lid` (i.e. multilingual checkpoints). Mapping from
 # language code to ID is locked by language-id-map-contract.toml.
 #
-# Out-of-range / unparseable language values fall back to None (which
-# the HTTP server treats as "unspecified", and the synthesis path then
-# defaults to lid=0 for declared-multilingual models).
+# A language code or an integer language id that the model's
+# language_id_map does not have is an error, the same in every entry
+# (Issue #1019 rule 3): the CLIs exit non-zero, the Python HTTP server
+# answers 400 for ?language=<code> and for an out-of-range ?language_id=N,
+# both naming the available codes. Only a ?language_id= value that is not
+# an integer still falls back to None ("unspecified"; the synthesis path
+# then defaults to lid=0 for declared-multilingual models). An empty
+# language code (?language=, --language "") is no language (rule 8). A
+# model without a language_id_map has no map to check an integer id
+# against; a CLI's --language on such a model follows
+# cli-flag-contract.toml [language_resolution] no_map (a warning, and a
+# graph that declares lid is fed 0).
 
 [language_id]
 dtype = "int64"
@@ -368,12 +732,6 @@ emb_dim = 192               # CAM++ architecture (PR #222, v2 zero-shot canonica
 encoder_kind = "cam-plus"
 description = "v2 zero-shot canonical. New v2 exports use this dim; the encoder is a bundled external ONNX artifact, not a local cam_plus.py implementation."
 
-# The --speaker-embedding file of the CLIs (Issue #1422). Python reads .npy
-# only (np.load); Rust, Go, C# and C++ also read raw float32 little-endian,
-# telling the two apart by the .npy magic, not the file name. An .npy file is
-# read alike in all five: tests/fixtures/speaker_embedding/cases.json, made by
-# scripts/regenerate_speaker_embedding_fixture.py, lists the values each case
-# gives or the reason (dtype / fortran_order / truncated) it is an error.
 # ---------------------------------------------------------------------------
 # Width of speaker_embedding (Issue #1082)
 # ---------------------------------------------------------------------------
@@ -392,38 +750,62 @@ description = "v2 zero-shot canonical. New v2 exports use this dim; the encoder 
 # none (mask 0), for warm-up, and to check the length of an embedding the
 # caller gives (wrong-dim). export_onnx.py writes a static width (192), and
 # the training side does not write speaker_embedding_dim, so released models
-# load as before. The same rule as PR #1418; the shared cases here are
-# symbolic-embedding-width (config 192) and
-# symbolic-embedding-width-no-config-dim (load-error) of
-# tests/fixtures/onnx_io_kinds/cases.json (onnx-io-signature.toml
-# [runtime_feed]). The WASM loader cannot tell 192.0 from 192 (JSON.parse).
+# load as before.
 [speaker_embedding.resolution]
 source = "graph-input-shape"
 config_key = "speaker_embedding_dim"
 config_key_required = false
 dynamic_axis_without_config = "error"
 checked_when = "voice-load"
-fixture = "tests/fixtures/onnx_io_kinds/cases.json"
-# Test files that load the cases of that fixture through each runtime's
-# load path (public API and CLI).
+fixture = "tests/fixtures/config/config_interpretation_cases.json"
 consumers = [
-    "src/python_run/tests/test_onnx_io_kinds_feed.py",
-    "src/python_run/tests/test_voice_speaker_embedding.py",
-    "src/python_run/tests/test_piper_plus_engine.py",
-    "src/python/tests/test_onnx_runtime_feed_kinds.py",
-    "docker/python-inference/test_openai_api.py",
-    "docker/webui/test_app.py",
-    "src/rust/piper-core/tests/test_onnx_io_kinds.rs",
-    "src/rust/piper-cli/tests/test_onnx_io_kinds.rs",
-    "src/go/piperplus/onnx_io_kinds_integration_test.go",
-    "src/go/cmd/piper-plus/onnx_io_kinds_integration_test.go",
-    "src/csharp/PiperPlus.Core.Tests/OnnxIoKindsContractTests.cs",
-    "src/csharp/PiperPlus.Cli.Tests/OnnxIoKindsCliTests.cs",
-    "src/cpp/tests/test_onnx_io_kinds.cpp",
-    "src/cpp/tests/test_onnx_io_kinds_cli.cpp",
-    "src/wasm/openjtalk-web/test/js/test-onnx-io-kinds.js",
+    { runtime = "python-runtime", path = "src/python_run/tests/test_config_interpretation_contract.py" },
+    { runtime = "python-runtime", path = "src/python_run/tests/test_voice_speaker_embedding.py" },
+    { runtime = "python-runtime", path = "src/python_run/tests/test_piper_plus_engine.py" },
+    { runtime = "python-train", path = "src/python/tests/test_config_interpretation.py" },
+    { runtime = "docker", path = "docker/python-inference/test_openai_api.py" },
+    { runtime = "docker", path = "docker/webui/test_app.py" },
+    { runtime = "rust", path = "src/rust/piper-core/tests/test_config_interpretation.rs" },
+    { runtime = "rust", path = "src/rust/piper-cli/tests/test_cli_smoke.rs" },
+    { runtime = "go", path = "src/go/piperplus/config_interpretation_test.go" },
+    { runtime = "go", path = "src/go/piperplus/config_interpretation_integration_test.go" },
+    { runtime = "csharp", path = "src/csharp/PiperPlus.Core.Tests/ConfigInterpretationContractTests.cs" },
+    { runtime = "csharp", path = "src/csharp/PiperPlus.Cli.Tests/ConfigInterpretationCliTests.cs" },
+    { runtime = "cpp", path = "src/cpp/tests/test_config_interpretation.cpp" },
+    { runtime = "cpp", path = "src/cpp/tests/test_c_api_config_interpretation.cpp" },
+    { runtime = "wasm-js", path = "src/wasm/openjtalk-web/test/js/test-config-interpretation.js" },
 ]
 
+# The kinds of tests/fixtures/onnx_io_kinds/cases.json exercise the same rule
+# through each runtime's load path (public API and CLI):
+# symbolic-embedding-width (config speaker_embedding_dim 192) and
+# symbolic-embedding-width-no-config-dim (load-error dim-unknown)
+# (onnx-io-signature.toml [runtime_feed]). The npm package reads the config
+# text with parseConfigJson, so it also refuses 192.0 when it loads
+# config.json; only a config object passed directly is read as a number.
+[speaker_embedding.resolution.onnx_io_kinds]
+fixture = "tests/fixtures/onnx_io_kinds/cases.json"
+consumers = [
+    { runtime = "python-runtime", path = "src/python_run/tests/test_onnx_io_kinds_feed.py" },
+    { runtime = "python-train", path = "src/python/tests/test_onnx_runtime_feed_kinds.py" },
+    { runtime = "docker", path = "src/python/tests/test_onnx_runtime_feed_kinds.py" },
+    { runtime = "rust", path = "src/rust/piper-core/tests/test_onnx_io_kinds.rs" },
+    { runtime = "rust", path = "src/rust/piper-cli/tests/test_onnx_io_kinds.rs" },
+    { runtime = "go", path = "src/go/piperplus/onnx_io_kinds_integration_test.go" },
+    { runtime = "go", path = "src/go/cmd/piper-plus/onnx_io_kinds_integration_test.go" },
+    { runtime = "csharp", path = "src/csharp/PiperPlus.Core.Tests/OnnxIoKindsContractTests.cs" },
+    { runtime = "csharp", path = "src/csharp/PiperPlus.Cli.Tests/OnnxIoKindsCliTests.cs" },
+    { runtime = "cpp", path = "src/cpp/tests/test_onnx_io_kinds.cpp" },
+    { runtime = "cpp", path = "src/cpp/tests/test_onnx_io_kinds_cli.cpp" },
+    { runtime = "wasm-js", path = "src/wasm/openjtalk-web/test/js/test-onnx-io-kinds.js" },
+]
+
+# The --speaker-embedding file of the CLIs (Issue #1422). Python reads .npy
+# only (np.load); Rust, Go, C# and C++ also read raw float32 little-endian,
+# telling the two apart by the .npy magic, not the file name. An .npy file is
+# read alike in all five: tests/fixtures/speaker_embedding/cases.json, made by
+# scripts/regenerate_speaker_embedding_fixture.py, lists the values each case
+# gives or the reason (dtype / fortran_order / truncated) it is an error.
 # A zero-shot model (speaker_embedding without speaker_embedding_mask) gets
 # the width resolved in [speaker_embedding.resolution] (192 for the public
 # models) in the Rust, Go, C# and C++ CLIs: fewer values are padded with
@@ -662,8 +1044,10 @@ log_grep_pattern = "^piper-plus: "
 # phoneme_ids range     -       -     -   -   -    -     -
 # scales range          ✓       ✓     ✓   ✓   ✓    ✓     ✓    (C++ CLI + C API; Swift through the C API)
 # speaker_id range      ✓       -     -   -   -    -     -    (HTTP server warns)
-# language_id range     ✓       -     -   -   -    -     -    (HTTP server falls back)
-# emb_dim verify        ✓       -     -   -   -    -     -    (Python infer-time)
+# language_id range     ✓       -     -   -   -    -     -    (HTTP server 400)
+# emb_dim verify        ✓       ✓     ✓   ✓   ✓    ✓     -    (voice load, #1082)
+# config scales order   ✓       ✓     ✓   ✓   ✓    ✓     -    (explicit > config > fallback, #1071)
+# phoneme_type check    ✓       ✓     ✓   ✓   ✓    ✓     -    (voice load, #1082)
 # graph-shape mismatch  ORT     ORT   ORT ORT ORT  ORT   ORT  (delegated)
 
 [implementation_status]

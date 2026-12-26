@@ -59,13 +59,16 @@ piper-plus --model path/to/es-model.onnx --language es --output_file output.wav 
 |-----------|------|
 | `--input-file FILE` | テキストファイルを読む (複数回指定可) |
 | `--json-input` | 標準入力を JSONL として読む。各行に `phoneme_ids` (必須) と `speaker_id` / `language_id` / `output_file` / `speaker_embedding` / `prosody_features` (任意) を書く。`prosody_features` は音素 ID と同じ数の要素を持ち、各要素は `{"a1": -2, "a2": 1, "a3": 5}`・`[-2, 1, 5]`・`null` (= 0) のどれでもよい (混在可)。数が合わない、形が違う行はエラー (`piper-plus: prosody_features: <code>`) で止まる。G2P は通らない。`--streaming` と一緒なら、`phoneme_ids` の代わりに `text` を書いた行も読める (`output_file` は書けない) |
-| `--speaker-embedding FILE` | Zero-Shot TTS 用の話者 embedding (`.npy`、float32)。長さはモデルの `speaker_embedding` の幅に合わせる (グラフが幅を決めていればその幅、軸が動的なら config.json の `speaker_embedding_dim`。どちらも無いモデルは `piper-plus: speaker_embedding: dim-unknown` で読み込みが止まる)。値が 0 個のファイルは `unreadable`。`--streaming` でも効く |
+| `--speaker-embedding FILE` | Zero-Shot TTS 用の話者 embedding (`.npy`、float32)。長さはモデルの `speaker_embedding` の幅に合わせる (グラフが幅を決めていればその幅、軸が動的なら config.json の `speaker_embedding_dim`。どちらも無いモデルは `piper-plus: speaker_embedding: dim-unknown` で読み込みが止まる)。違う長さは `piper-plus: speaker_embedding: wrong-dim` で止まる。値が 0 個のファイルは `unreadable`。`--streaming` でも効く |
+| `--noise-scale` / `--length-scale` / `--noise-w` | 推論の scale。未指定ならモデル設定 (config.json) の `inference` 節の値、それも無ければ 0.4 / 1.0 / 0.5 (`noise_w` は旧キー `noise_scale_w` も読む)。指定した値は既定値と同じでも優先される |
 | `--streaming` | 入力を文ごとに合成し、1 文できるたびに raw PCM (int16 little-endian・mono・WAV ヘッダなし) と `--sentence-silence` 秒の無音を標準出力に書く。`<speak>` の SSML 入力は 1 チャンク。`--json-input` では `phoneme_ids` の行が 1 チャンク、`text` の行は文ごと。空白だけの入力は何も書かない。`--output-raw` と一緒なら `--streaming` が優先。`--output-file` / `--output-dir` / `--output-timing` / `--auto-play` とは併用できない (`--streaming cannot be combined with --<flag>` で終了コード 2) |
 | `-s` / `--speaker` | 話者 ID (既定 0) |
 | `-l` / `--language LANG` | テキスト入力の言語。モデル設定の `language_id_map` にあるコード (例 `es`) か数値の言語 ID。ラテン文字を読む規則とモデルの言語 ID を選ぶ。`language_id_map` に無いとエラー (終了コード 2)。未指定ならラテン文字は英語として読み、他の文字は文字種で判定する。`--json-input` では `language_id` の無い行の既定値になる |
 | `-d` / `--output-dir` | 出力ディレクトリ (1 行ごとに WAV を書き出す) |
 
 全オプションは `piper-plus --help` で確認できます。
+
+モデル設定の `phoneme_type` は `openjtalk` / `bilingual` / `multilingual` (無ければ `multilingual`) だけを受け付け、`espeak` などほかの値はモデルの読み込み時に `piper-plus: config: unsupported-phoneme-type` で止まります。`speaker_embedding` 入力の幅はモデルのグラフから読み、グラフの幅が動的なら config.json の `speaker_embedding_dim` を使います (どちらも無ければ読み込み時に `piper-plus: speaker_embedding: dim-unknown`)。規則は全ランタイム共通で、`docs/spec/inference-input-contract.toml` と `tests/fixtures/config/config_interpretation_cases.json` にあります。
 
 ### Python API
 

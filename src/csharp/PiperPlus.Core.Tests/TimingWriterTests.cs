@@ -33,7 +33,7 @@ public sealed class TimingWriterTests
     };
 
     private const int SampleRate = 22050;
-    private const int HopSize = 256;
+    private const int HopSize = ShortTextProcessor.DefaultHopSize;
 
     // ================================================================
     // 1. CalculateTiming_BasicDurations

@@ -507,7 +507,9 @@ def expected_feeds(
 
     session = _session(path)
     names = ort_utils.declared_input_names(session)
-    width = ort_utils.speaker_embedding_width(session, config_dim)
+    width = ort_utils.resolve_speaker_embedding_dim(
+        ort_utils.graph_speaker_embedding_dim(session), config_dim
+    )
     scenarios: dict[str, dict] = {
         "default": ort_utils.build_conditioning_feed(
             session, language_id=language_id, speaker_embedding_dim=width

@@ -13,9 +13,11 @@ import numpy as np
 
 from .ort_utils import (
     SPEAKER_EMBEDDING_ERROR_PREFIX,
-    SPEAKER_EMBEDDING_WRONG_DIM_ERROR,
     build_conditioning_feed,
+    check_speaker_embedding_dim,
     create_session_with_cache,
+    parse_phoneme_type,
+    resolve_scales,
     resolve_session_speaker_embedding_dim,
     run_and_read_outputs,
     warmup_onnx_session,
@@ -170,6 +172,27 @@ TRIM_MIN_SAMPLES = 2205
 TRIM_EOS_MAX_FRAMES = 0
 # Default hop length when config.json does not declare audio.hop_size.
 DEFAULT_HOP_SIZE = 256
+
+
+def resolve_hop_size(config: dict | None) -> int:
+    """The hop length of *config*: ``audio.hop_size`` when it is a positive
+    whole number, else :data:`DEFAULT_HOP_SIZE`.
+
+    A missing, zero or negative value falls back to the default in every
+    runtime (docs/spec/short-text-contract.toml ``[trim] default_hop_size``,
+    shared cases ``trim.hop_size_cases`` of
+    tests/fixtures/short_text/contract.json).
+    """
+    audio = (config or {}).get("audio")
+    hop = audio.get("hop_size") if isinstance(audio, dict) else None
+    if (
+        isinstance(hop, (int, float))
+        and not isinstance(hop, bool)
+        and hop > 0
+        and float(hop).is_integer()
+    ):
+        return int(hop)
+    return DEFAULT_HOP_SIZE
 
 
 def _pad_phoneme_ids(
@@ -337,45 +360,39 @@ def _trim_silence(
 ) -> np.ndarray:
     """Trim leading and trailing silence from int16 audio.
 
-    Uses a sliding RMS window of 256 samples. Keeps at least
-    TRIM_MIN_SAMPLES to avoid producing empty audio.
+    Same rule as the canonical ``_trim_silence`` of
+    ``src/python_run/piper_plus/voice.py`` (``docs/spec/short-text-contract.toml``
+    ``[trim]``, checked against ``tests/fixtures/short_text/rms_trim_cases.json``,
+    #1084): the windows are the ``len // 256`` non-overlapping blocks from 0
+    and the remainder is never measured; a window is sound when the RMS of
+    ``s / 32768`` is above TRIM_THRESHOLD_RMS. At least TRIM_MIN_SAMPLES
+    (a constant, whatever ``sample_rate`` is) are kept. This used a sliding
+    window, so it cut at other sample positions than every other runtime.
+    ``sample_rate`` is only used in the debug log.
     """
     window_size = 256
     n = len(audio)
 
-    if n <= window_size:
+    if n <= TRIM_MIN_SAMPLES:
         return audio
 
-    # Convert to float for RMS calculation
-    audio_f = audio.astype(np.float32) / 32768.0
+    n_windows = n // window_size
+    audio_f = audio[: n_windows * window_size].astype(np.float32) / 32768.0
+    rms_values = np.sqrt(np.mean(audio_f.reshape(n_windows, window_size) ** 2, axis=1))
 
-    # Compute RMS for each window position
-    # Use a cumulative sum approach for efficiency
-    sq = audio_f**2
-    cumsum = np.concatenate([[0.0], np.cumsum(sq)])
-    num_windows = n - window_size + 1
-    if num_windows <= 0:
-        return audio
-
-    window_sums = cumsum[window_size:] - cumsum[:num_windows]
-    rms_values = np.sqrt(window_sums / window_size)
-
-    # Find first window above threshold (start of non-silence)
     above = np.where(rms_values > TRIM_THRESHOLD_RMS)[0]
     if len(above) == 0:
         # Entire audio is silence -- keep minimum
-        return audio[:TRIM_MIN_SAMPLES] if n > TRIM_MIN_SAMPLES else audio
+        return audio[:TRIM_MIN_SAMPLES]
 
-    start = above[0]
-    end = above[-1] + window_size  # include the last non-silent window
+    start = int(above[0]) * window_size
+    end = min((int(above[-1]) + 1) * window_size, n)
 
     # Enforce minimum length
-    trimmed_len = end - start
-    if trimmed_len < TRIM_MIN_SAMPLES:
+    if end - start < TRIM_MIN_SAMPLES:
         # Centre the minimum window around the detected content
         centre = (start + end) // 2
-        half = TRIM_MIN_SAMPLES // 2
-        start = max(0, centre - half)
+        start = max(0, centre - TRIM_MIN_SAMPLES // 2)
         end = min(n, start + TRIM_MIN_SAMPLES)
         start = max(0, end - TRIM_MIN_SAMPLES)
 
@@ -613,6 +630,147 @@ class _DominantLanguageDetector:
         return self._language_id_map.get(dominant, 0)
 
 
+# The Portuguese codes of docs/spec/pt-dialect-contract.toml [language_codes]
+# and the dialect each one selects. All five are read with the model's "pt"
+# language id; the dialect only picks the G2P (Issue #1399). Other spellings
+# (``PT-pt`` ...) are not language codes of the contract.
+PT_DIALECT_CODES: dict[str, str] = {
+    "pt": "pt",
+    "pt-BR": "pt",
+    "pt-br": "pt",
+    "pt-PT": "pt-PT",
+    "pt-pt": "pt-PT",
+}
+
+
+class LanguageNotInModelError(ValueError):
+    """A language code that the model's ``language_id_map`` does not have."""
+
+
+def split_language_codes(language: str) -> list[str]:
+    """The language codes of ``language``, a code or a ``-`` combination.
+
+    ``ja-en`` is ``ja`` and ``en``. A Portuguese code of
+    :data:`PT_DIALECT_CODES` is one language (Issue #1399 rule 9):
+    ``ja-pt-PT`` is ``ja`` and ``pt-PT``, not ``ja``, ``pt`` and ``PT``.
+    """
+    parts = language.split("-")
+    codes: list[str] = []
+    i = 0
+    while i < len(parts):
+        pair = "-".join(parts[i : i + 2])
+        if i + 1 < len(parts) and pair in PT_DIALECT_CODES:
+            codes.append(pair)
+            i += 2
+        else:
+            codes.append(parts[i])
+            i += 1
+    return codes
+
+
+def _available_languages(language_id_map: dict[str, int]) -> str:
+    return ", ".join(
+        code for code, _ in sorted(language_id_map.items(), key=lambda kv: kv[1])
+    )
+
+
+def resolve_language_id(
+    language: str, language_id_map: dict[str, int] | None
+) -> int | None:
+    """The ``language_id_map`` id of a language code (Issues #1399, #1019).
+
+    * A code of the map gives its id. The five Portuguese codes of
+      :data:`PT_DIALECT_CODES` give the id of ``"pt"``.
+    * ``None`` for ``""`` (no language, as when none is given), when the
+      model has no map (the caller warns that the code cannot select a
+      language id and goes on), or for a multilingual combination such as
+      ``ja-en-zh`` or ``ja-pt-PT`` whose languages are all in the map (the
+      caller detects the language from the text, as before). A pt dialect
+      code in a combination is one language (:func:`split_language_codes`).
+
+    Raises :class:`LanguageNotInModelError` (a :class:`ValueError`) naming
+    the code (and, for a combination, the language the map lacks) and the
+    available codes for any other value.
+    """
+    if not language or not language_id_map:
+        return None
+    key = "pt" if language in PT_DIALECT_CODES else language
+    if key in language_id_map:
+        return int(language_id_map[key])
+    codes = split_language_codes(language)
+    if len(codes) > 1:
+        missing = [
+            code
+            for code in codes
+            if ("pt" if code in PT_DIALECT_CODES else code) not in language_id_map
+        ]
+        if not missing:
+            return None
+        raise LanguageNotInModelError(
+            f"language {language!r}: {missing[0]!r} is not in this model's "
+            f"language_id_map (available: {_available_languages(language_id_map)})"
+        )
+    raise LanguageNotInModelError(
+        f"language {language!r} is not in this model's language_id_map "
+        f"(available: {_available_languages(language_id_map)})"
+    )
+
+
+def resolve_jsonl_language_ids(
+    utterances: list[dict], language_id_map: dict[str, int] | None
+) -> list[int | None]:
+    """The ``lid`` of each JSONL line (Issue #1019 rule 5).
+
+    A line's ``language_id`` must be an id of the map; a line's ``language``
+    is one language code, read like ``--language`` (a pt dialect code takes
+    the id of ``pt``; a combination such as ``ja-en`` names no single id and
+    is not a code of the map). ``language_id`` wins when a line has both.
+    ``None`` for a line with neither, with ``"language": ""`` (no language,
+    rule 8), or, for a model without a map, a line with a ``language``: the
+    caller warns once and the line keeps its default id. Raises
+    :class:`LanguageNotInModelError` naming the line, the value and the
+    available codes. A ``language_id`` that is not a JSON integer >= 0
+    raises a plain ``ValueError`` (``piper-plus: language_id: wrong-dtype``
+    / ``out-of-range``, :func:`parse_jsonl_id`); ``null`` is "not given".
+    """
+    ids: list[int | None] = []
+    for line_number, utt in enumerate(utterances, start=1):
+        where = f"JSONL line {line_number}"
+        if utt.get("language_id") is not None:
+            # wrong-dtype / out-of-range first ([runtime_feed.jsonl_ids]);
+            # null is "not given" and falls through to ``language``.
+            try:
+                value = parse_jsonl_id(utt, "language_id")
+            except ValueError as e:
+                raise ValueError(f"{e} [{where}]") from None
+            if language_id_map and value not in language_id_map.values():
+                raise LanguageNotInModelError(
+                    f"{where}: language_id {value!r} is not in this model's "
+                    "language_id_map "
+                    f"(available: {_available_languages(language_id_map)})"
+                )
+            ids.append(value)
+            continue
+        language = utt.get("language")
+        if not language:
+            ids.append(None)
+            continue
+        if not language_id_map:
+            ids.append(None)
+            continue
+        language = str(language)
+        if len(split_language_codes(language)) > 1:
+            raise LanguageNotInModelError(
+                f"{where}: language {language!r} is not in this model's "
+                f"language_id_map (available: {_available_languages(language_id_map)})"
+            )
+        try:
+            ids.append(resolve_language_id(language, language_id_map))
+        except LanguageNotInModelError as e:
+            raise LanguageNotInModelError(f"{where}: {e}") from None
+    return ids
+
+
 def _detect_dominant_language(text: str, language_id_map: dict[str, int]) -> int:
     """Detect the dominant language in text using Unicode ranges.
 
@@ -683,16 +841,23 @@ def _find_speaker_encoder(model_path: Path) -> Path | None:
 _SPK_EMB_ERROR_PREFIX = SPEAKER_EMBEDDING_ERROR_PREFIX
 
 
-def _check_embedding_width(emb: np.ndarray, embedding_dim: int, source) -> None:
-    """Exit with ``piper-plus: speaker_embedding: wrong-dim`` when ``emb`` has
-    not the model's width (resolved when the model loaded,
-    docs/spec/onnx-io-signature.toml [runtime_feed]); the embedding is never
-    padded or cut to fit."""
-    if emb.size != embedding_dim:
-        raise SystemExit(
-            f"{SPEAKER_EMBEDDING_WRONG_DIM_ERROR}: the model takes "
-            f"{embedding_dim} values, {source} has {emb.size}"
-        )
+def _check_embedding_dim(emb: np.ndarray, dim: int, source: str) -> None:
+    """Exit with ``piper-plus: speaker_embedding: wrong-dim`` on a width mismatch."""
+    try:
+        check_speaker_embedding_dim(emb, dim, source)
+    except ValueError as e:
+        raise SystemExit(str(e)) from None
+
+
+def _load_config(path: Path) -> dict:
+    """Read config.json and check ``phoneme_type`` (Issue #1082)."""
+    with open(path, encoding="utf-8") as f:
+        config = json.load(f)
+    try:
+        parse_phoneme_type(config)
+    except ValueError as e:
+        raise SystemExit(f"{e} [{path}]") from None
+    return config
 
 
 def _load_speaker_embedding_file(emb_path: Path) -> np.ndarray:
@@ -757,7 +922,7 @@ def _resolve_speaker_embedding(
     if speaker_embedding_path is not None:
         emb_path = Path(speaker_embedding_path)
         emb = _load_speaker_embedding_file(emb_path)
-        _check_embedding_width(emb, embedding_dim, emb_path)
+        _check_embedding_dim(emb, embedding_dim, str(emb_path))
         _LOGGER.info("Loaded speaker embedding from %s", emb_path)
         return emb
 
@@ -782,7 +947,7 @@ def _resolve_speaker_embedding(
             _extract_speaker_embedding_from_audio(audio_path, encoder_path),
             dtype=np.float32,
         ).reshape(-1)
-        _check_embedding_width(emb, embedding_dim, f"the embedding of {audio_path}")
+        _check_embedding_dim(emb, embedding_dim, f"the embedding of {audio_path}")
         return emb
 
     # 3. Look up by speaker_id in pre-computed embeddings
@@ -797,7 +962,7 @@ def _resolve_speaker_embedding(
             npy_path = search_dir / f"speaker_{speaker_id}.npy"
             if npy_path.exists():
                 emb = _load_speaker_embedding_file(npy_path)
-                _check_embedding_width(emb, embedding_dim, npy_path)
+                _check_embedding_dim(emb, embedding_dim, str(npy_path))
                 _LOGGER.info(
                     "Loaded per-speaker embedding for speaker_id=%d from %s",
                     speaker_id,
@@ -971,8 +1136,17 @@ def encode_phonemes(
     return EncodedPhonemes(ids, prosody_out, id_tokens)
 
 
-def phonemizer_language(language: str, language_id_map: dict[str, int] | None) -> str:
+def phonemizer_language(
+    language: str,
+    language_id_map: dict[str, int] | None,
+    phoneme_type: str | None = None,
+) -> str:
     """The language code to build the G2P with.
+
+    An openjtalk model (``phoneme_type`` of config.json) reads the whole text
+    with the Japanese G2P, whatever its ``language_id_map`` and the requested
+    language are, as ``PiperVoice`` does (``docs/spec/inference-input-contract.toml``
+    ``[phoneme_type]``).
 
     For multilingual models a Japanese text goes through the multilingual G2P
     of all the model's languages, as in ``piper_train.preprocess``, so that
@@ -980,6 +1154,8 @@ def phonemizer_language(language: str, language_id_map: dict[str, int] | None) -
     keep their own G2P: promoting them would let ``UnicodeLanguageDetector``
     send Latin-script text to English.
     """
+    if phoneme_type == "openjtalk":
+        return "ja"
     if (
         language_id_map
         and "-" not in language
@@ -988,6 +1164,41 @@ def phonemizer_language(language: str, language_id_map: dict[str, int] | None) -
     ):
         return "-".join(sorted(language_id_map.keys()))
     return language
+
+
+# The Latin-script language a combination reads Latin text with, in the
+# order of piper_plus_g2p.registry (en > es > pt > fr), then sv.
+_LATIN_DEFAULT_ORDER = ("en", "es", "pt", "pt-PT", "fr", "sv")
+
+
+def get_text_phonemizer(
+    language: str,
+    language_id_map: dict[str, int] | None,
+    phoneme_type: str | None = None,
+):
+    """The G2P for ``language`` (see :func:`phonemizer_language`).
+
+    An openjtalk ``phoneme_type`` reads the whole text with the Japanese G2P
+    (Issue #1082), whatever the language code is.
+
+    A combination with a pt dialect code (``ja-pt-PT``) reads Portuguese
+    with that dialect (Issue #1399 rule 9); ``piper_plus_g2p``'s registry
+    would split ``pt-PT`` into ``pt`` and ``PT``, so the multilingual G2P is
+    built here from the canonical codes.
+    """
+    from piper_plus_g2p import get_phonemizer  # noqa: PLC0415
+
+    code = phonemizer_language(language, language_id_map, phoneme_type)
+    codes = split_language_codes(code)
+    if len(codes) > 1 and any(c in PT_DIALECT_CODES for c in codes if c != "pt"):
+        from piper_plus_g2p.multilingual import (  # noqa: PLC0415
+            MultilingualPhonemizer,
+        )
+
+        g2p_codes = sorted({PT_DIALECT_CODES.get(c, c) for c in codes})
+        latin = next((c for c in _LATIN_DEFAULT_ORDER if c in g2p_codes), g2p_codes[0])
+        return MultilingualPhonemizer(g2p_codes, default_latin_language=latin)
+    return get_phonemizer(code)
 
 
 def encode_text(
@@ -1042,24 +1253,24 @@ def text_to_phoneme_ids_and_prosody(
         language: Language code dispatched via piper_plus_g2p.get_phonemizer().
             Supported: ja/en/zh/ko/es/pt (BR)/pt-PT (EU)/fr/sv. Multi-language
             inputs (e.g. "ja-en-zh-es-fr-pt") auto-promote to MultilingualPhonemizer.
-        language_id_map: Language-to-ID mapping from config. When the model
-            has more than one language, Japanese text goes through the
-            multilingual phonemizer (see :func:`phonemizer_language`).
+        language_id_map: Language-to-ID mapping from config. When a
+            multilingual model has more than one language, Japanese text goes
+            through the multilingual phonemizer (see :func:`phonemizer_language`).
         phoneme_type: ``phoneme_type`` of config.json. ``"openjtalk"`` selects
-            the layout without PAD. When ``None``, a Japanese model with at
-            most one language is taken for an openjtalk model.
+            the Japanese phonemizer for any ``language`` and the layout
+            without PAD, whatever ``language_id_map`` holds. When ``None``, a
+            Japanese model with at most one language is taken for an
+            openjtalk model.
 
     Returns:
         tuple of (phoneme_ids, prosody_features)
         - phoneme_ids: List of phoneme IDs
         - prosody_features: List of {"a1": int, "a2": int, "a3": int} or None
     """
-    from piper_plus_g2p import get_phonemizer  # noqa: PLC0415
-
     encoded = encode_text(
         text,
         phoneme_id_map,
-        get_phonemizer(phonemizer_language(language, language_id_map)),
+        get_text_phonemizer(language, language_id_map, phoneme_type),
         language=language,
         language_id_map=language_id_map,
         phoneme_type=phoneme_type,
@@ -1133,6 +1344,54 @@ def _merge_speaker_source_aliases(args) -> None:
         args.speaker_encoder = args.speaker_encoder_model
 
 
+def _resolve_jsonl_languages(
+    utterances: list[dict], model: str, config: str | None
+) -> None:
+    """Set each JSONL line's ``language_id`` from its ``language`` code.
+
+    The lines are checked against the config's ``language_id_map`` before
+    any synthesis (Issue #1019 rule 5, :func:`resolve_jsonl_language_ids`):
+    a code or id the map lacks stops the run. A model without a map warns
+    once for the lines that name a language. Without a config, a line's
+    numeric ``language_id`` goes to the model unchecked, as before, and a
+    ``language`` code is an error (nothing to resolve it with).
+    """
+    named = [
+        u for u in utterances if u.get("language") or u.get("language_id") is not None
+    ]
+    if not named:
+        return
+    config_path = resolve_config_path(model, config)
+    if not config_path.exists():
+        if any(u.get("language") and u.get("language_id") is None for u in named):
+            raise SystemExit(
+                f"Error: JSONL language: config.json not found at {config_path}; "
+                "a line's language code needs the model's language_id_map "
+                "(use --config)"
+            )
+        return
+    with open(config_path, encoding="utf-8") as f:
+        language_id_map = json.load(f).get("language_id_map") or None
+    try:
+        ids = resolve_jsonl_language_ids(utterances, language_id_map)
+    except LanguageNotInModelError as e:
+        raise SystemExit(f"Error: {e}") from None
+    except ValueError as e:
+        # piper-plus: language_id: wrong-dtype / out-of-range [JSONL line N]
+        raise SystemExit(str(e)) from None
+    for utt, language_id in zip(utterances, ids, strict=True):
+        if language_id is not None:
+            utt["language_id"] = language_id
+    if language_id_map is None:
+        first = next((u["language"] for u in utterances if u.get("language")), None)
+        if first is not None:
+            _LOGGER.warning(
+                "JSONL language %r: the model config has no language_id_map, "
+                "so no language id is selected",
+                first,
+            )
+
+
 def main():
     """Main entry point"""
     logging.basicConfig(level=logging.INFO)
@@ -1169,9 +1428,26 @@ def main():
             "Defaults to 256."
         ),
     )
-    parser.add_argument("--noise-scale", type=float, default=0.4)
-    parser.add_argument("--noise-scale-w", type=float, default=0.5)
-    parser.add_argument("--length-scale", type=float, default=1.0)
+    # No argparse default: an omitted flag takes config.json's ``inference``
+    # section, then 0.4 / 1.0 / 0.5 (ort_utils.resolve_scales, Issue #1071).
+    parser.add_argument(
+        "--noise-scale",
+        type=float,
+        default=None,
+        help="Noise scale (default: config.json inference.noise_scale, else 0.4)",
+    )
+    parser.add_argument(
+        "--noise-scale-w",
+        type=float,
+        default=None,
+        help="Noise width (default: config.json inference.noise_w, else 0.5)",
+    )
+    parser.add_argument(
+        "--length-scale",
+        type=float,
+        default=None,
+        help="Length scale (default: config.json inference.length_scale, else 1.0)",
+    )
     # Text input options
     parser.add_argument(
         "--text",
@@ -1180,13 +1456,21 @@ def main():
     parser.add_argument(
         "--config",
         help="Path to config.json with phoneme_id_map (required with --text). "
-        "If not specified, looks for config.json next to the model.",
+        "If not specified, looks for config.json next to the model. Read in "
+        "JSONL mode too when present (inference scales, phoneme_type, "
+        "speaker_embedding_dim).",
     )
     parser.add_argument(
         "--language",
-        default="ja",
-        help="Language for --text mode. Single (ja, en, zh, ko, es, pt, fr, sv) "
-        "or multilingual combo (ja-en, ja-en-zh-ko-sv, etc.) (default: ja)",
+        default=None,
+        help="Language for --text mode. Single (ja, en, zh, ko, es, pt, fr, sv; "
+        "pt / pt-BR / pt-br read Brazilian and pt-PT / pt-pt European "
+        "Portuguese, all with the model's pt language id) or multilingual "
+        "combo (ja-en, ja-pt-PT, ja-en-zh-ko-sv, etc.; a pt dialect code is "
+        "one language). It is an error if the model's language_id_map has no "
+        "such language (or lacks one language of a combo); a model without a "
+        "language_id_map warns and goes on. An empty value is the same as "
+        "none (default: ja)",
     )
     parser.add_argument(
         "--speaker-id",
@@ -1339,12 +1623,12 @@ def main():
     args.output_dir.mkdir(parents=True, exist_ok=True)
 
     # config.json: required with --text, optional for JSONL input (it then
-    # supplies speaker_embedding_dim). An explicit --config must exist.
+    # supplies the inference scales and speaker_embedding_dim). An explicit
+    # --config must exist.
     config_path = resolve_config_path(args.model, args.config)
     config: dict | None = None
     if config_path.exists():
-        with open(config_path, encoding="utf-8") as f:
-            config = json.load(f)
+        config = _load_config(config_path)
     elif args.text or args.config:
         _LOGGER.error(
             "config.json not found at %s. Use --config to specify path.",
@@ -1369,6 +1653,20 @@ def main():
     # A non-float32 audio output only logs a warning here; the synthesis
     # below exits with "piper-plus: output: wrong-dtype".
     warmup_onnx_session(model, speaker_embedding_dim=spk_emb_dim)
+
+    # Explicit flags > config.json "inference" > 0.4 / 1.0 / 0.5 (Issue #1071).
+    noise_scale, length_scale, noise_scale_w = resolve_scales(
+        config.get("inference") if config else None,
+        noise_scale=args.noise_scale,
+        length_scale=args.length_scale,
+        noise_w=args.noise_scale_w,
+    )
+    _LOGGER.info(
+        "Scales: noise_scale=%s length_scale=%s noise_w=%s",
+        noise_scale,
+        length_scale,
+        noise_scale_w,
+    )
 
     # Check which optional inputs the ONNX model accepts
     input_names = [inp.name for inp in model.get_inputs()]
@@ -1435,25 +1733,50 @@ def main():
             _LOGGER.error("phoneme_id_map not found in config.json")
             sys.exit(1)
 
-        # If --hop-size was left at the default and config supplies it,
-        # honour the config value so durations-based trim has the right
-        # sample/frame conversion (issue #356, cross-runtime contract).
-        config_hop_size = config.get("audio", {}).get("hop_size")
-        if config_hop_size and args.hop_size == DEFAULT_HOP_SIZE:
-            args.hop_size = int(config_hop_size)
+        # If --hop-size was left at the default, take the config's hop so
+        # the durations-based trim has the right sample/frame conversion
+        # (issue #356, cross-runtime contract).
+        if args.hop_size == DEFAULT_HOP_SIZE:
+            args.hop_size = resolve_hop_size(config)
 
         _LOGGER.info("Loaded phoneme_id_map from %s", config_path)
 
+        # --language through the config's language_id_map, before the G2P
+        # (Issues #1399, #1019): a code the map lacks is an error; a model
+        # without a map warns once when --language is given and goes on.
+        # Without --language (or with --language "", rule 8) the text is
+        # read as Japanese, as before.
+        if not args.language:
+            args.language = None
+        language = args.language if args.language is not None else "ja"
+        config_language_id_map = config.get("language_id_map") or {}
+        requested_language_id: int | None = config_language_id_map.get("ja")
+        if args.language is not None:
+            try:
+                requested_language_id = resolve_language_id(
+                    language, config_language_id_map
+                )
+            except LanguageNotInModelError as e:
+                print(f"Error: --language: {e}", file=sys.stderr)
+                sys.exit(2)
+        if args.language is not None and not config_language_id_map:
+            _LOGGER.warning(
+                "--language %r: the model config has no language_id_map, so no "
+                "language id is selected; the text is read as %r",
+                args.language,
+                args.language,
+            )
+
         # Load language_id_map (needed for multilingual auto-promotion)
-        language_id_map = config.get("language_id_map", {}) if has_lid else {}
+        language_id_map = config_language_id_map if has_lid else {}
 
         # Convert text to phoneme_ids and prosody_features
         phoneme_ids, prosody_features_data = text_to_phoneme_ids_and_prosody(
             args.text,
             phoneme_id_map,
-            language=args.language,
+            language=language,
             language_id_map=language_id_map,
-            phoneme_type=config.get("phoneme_type"),
+            phoneme_type=parse_phoneme_type(config),
         )
         _LOGGER.info(
             "Converted text to %d phoneme IDs: %s",
@@ -1464,15 +1787,14 @@ def main():
         # Determine language_id from config
         language_id = 0  # default
         if has_lid:
-            language_id_map = config.get("language_id_map", {})
-            if args.language in language_id_map:
-                language_id = language_id_map[args.language]
-            elif "-" in args.language:
+            if requested_language_id is not None:
+                language_id = requested_language_id
+            elif "-" in language and config_language_id_map:
                 # Multilingual mode: detect dominant language from text
-                language_id = _detect_dominant_language(args.text, language_id_map)
-            _LOGGER.info(
-                "Using language_id=%d for language=%s", language_id, args.language
-            )
+                language_id = _detect_dominant_language(
+                    args.text, config_language_id_map
+                )
+            _LOGGER.info("Using language_id=%d for language=%s", language_id, language)
 
         # Create single utterance
         utt_data: dict = {
@@ -1488,6 +1810,7 @@ def main():
     else:
         # Read from stdin (JSONL mode)
         utterances = parse_jsonl_stream(sys.stdin)
+        _resolve_jsonl_languages(utterances, args.model, args.config)
 
     # prosody_features is validated for every line before any synthesis,
     # before padding and whether or not the model declares the input
@@ -1505,6 +1828,19 @@ def main():
         except ValueError as e:
             where = "" if args.text else f" [JSONL line {line_number}]"
             raise SystemExit(f"{e}{where}") from None
+        # A per-line speaker_embedding must be numbers as wide as the model's
+        # input; checked for every line before any synthesis so no output
+        # file is written for a run that fails.
+        if has_spk_emb and utt.get("speaker_embedding") is not None:
+            try:
+                build_conditioning_feed(
+                    model,
+                    speaker_embedding=utt["speaker_embedding"],
+                    speaker_embedding_dim=spk_emb_dim,
+                )
+            except ValueError as e:
+                where = "" if args.text else f" [JSONL line {line_number}]"
+                raise SystemExit(f"{e}{where}") from None
 
     for i, utt in enumerate(utterances):
         utt_id = str(i)
@@ -1517,9 +1853,9 @@ def main():
         plan = prepare_short_text_input(
             phoneme_ids,
             prosody_features_data,
-            noise_scale=args.noise_scale,
-            length_scale=args.length_scale,
-            noise_scale_w=args.noise_scale_w,
+            noise_scale=noise_scale,
+            length_scale=length_scale,
+            noise_scale_w=noise_scale_w,
         )
         phoneme_ids = plan.phoneme_ids
         prosody_features_data = plan.prosody_features

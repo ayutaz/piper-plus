@@ -538,7 +538,8 @@ def _patch_ssml_phonemize(voice) -> None:
     # The SSML renderer (PiperVoice._render_ssml, also under PiperPlus)
     # phonemizes each segment with _phonemize_one_factory; hand it the
     # fixture's ASCII symbols (the feed under test starts after the G2P).
-    voice._phonemize_one_factory = lambda language_id=None: (
+    # A language code reaches it as phonemizer_language (#1417).
+    voice._phonemize_one_factory = lambda language_id=None, phonemizer_language=None: (
         lambda sentence, language_hint=None: ["a", "b", "c", "d"]
     )
 

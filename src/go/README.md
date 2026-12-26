@@ -17,7 +17,7 @@ with ONNX Runtime inference via [yalue/onnxruntime_go](https://github.com/yalue/
 - Session pooling for concurrent synthesis (`VoicePool`)
 - Phoneme timing extraction (JSON / TSV / SRT)
 - **SSML basic profile** — `<speak>`, `<break>`, `<prosody rate>` via `piperplus/ssml` (W3C SSML subset, shared canonical with the Rust `piper-plus-g2p::ssml` mirror)
-- **Voice cloning** — `--reference-audio` + `--speaker-encoder-model` can supply a model-compatible `speaker_embedding`. The embedding dimension is read from the ONNX model; public zs-v1 uses CAM++ 192-dim embeddings, while legacy models may use ECAPA-TDNN 256-dim embeddings. CI run `38189966578` reports six-runtime inference from shared Python phoneme IDs; native G2P and listening quality were excluded, and quality approval remains false. The published reference-conditioned Python example was separately verified with PyPI `piper-plus==2.0.0`.
+- **Voice cloning** — `--reference-audio` + `--speaker-encoder-model` can supply a model-compatible `speaker_embedding`. The embedding dimension is read from the ONNX model; public zs-v1 uses CAM++ 192-dim embeddings, while legacy models may use ECAPA-TDNN 256-dim embeddings. The width is resolved when the voice is loaded: the model's static width, checked against config.json's optional `speaker_embedding_dim`; a model with a dynamic width needs that key (`piper-plus: speaker_embedding: dim-unknown` otherwise), a value that is not a positive JSON integer (`0`, `192.5`, `"192"`, `true`) fails with `invalid-config-dim`, and an embedding of another width given to the library fails with `wrong-dim` (the CLI pads a `--speaker-embedding` file with zeros or truncates it to a zero-shot model's width, with a warning). CI run `38189966578` reports six-runtime inference from shared Python phoneme IDs; native G2P and listening quality were excluded, and quality approval remains false. The published reference-conditioned Python example was separately verified with PyPI `piper-plus==2.0.0`.
 - Short-text strategies A/B/C (silence padding, dynamic scales, SSML `<break>` auto-injection)
 - ORT warmup: two dummy inferences after loading, as in the other runtimes (skip with `--no-warmup`, `WithNoWarmup()` or `PIPER_PLUS_DISABLE_WARMUP=1`). No `.opt.onnx` optimized-model cache yet: every load optimizes the model again (deferred, like C++ and WASM; see `docs/spec/ort-session-contract.toml`)
 - ZH-EN code-switching loanword dispatch (byte-for-byte in sync with the canonical Python `zh_en_loanword.json` and the 9 other runtime mirrors)
@@ -170,9 +170,9 @@ before loading the model with `--streaming cannot be combined with --<flag>`
 | `-s, --speaker` | `0` | Speaker ID for multi-speaker models. Not with `--reference-audio` / `--speaker-embedding` (a JSONL line may give `speaker_id` and `speaker_embedding` together) |
 | `-f, --output-file` | | Output WAV path (`-` for stdout) |
 | `-d, --output-dir` | `.` | Output directory for generated files |
-| `--noise-scale` | `0.4` | Generation noise scale, in `[0, 5]` (0 = deterministic) |
-| `--length-scale` | `1.0` | Speech rate (length scale), in `(0, 5]` |
-| `--noise-w` | `0.5` | Duration predictor noise scale, in `[0, 5]` (0 = deterministic) |
+| `--noise-scale` | config `inference.noise_scale`, else `0.4` | Generation noise scale, in `[0, 5]` (0 = deterministic). A given flag always wins; an unset one takes the model config's `inference` value |
+| `--length-scale` | config `inference.length_scale`, else `1.0` | Speech rate (length scale), in `(0, 5]` |
+| `--noise-w` | config `inference.noise_w` (legacy key `noise_scale_w`), else `0.5` | Duration predictor noise scale, in `[0, 5]` (0 = deterministic) |
 | `--sentence-silence` | `0.2` | Silence appended after each utterance (seconds) |
 | `--phoneme-silence` | | Per-phoneme silence in `phoneme:seconds` form; repeat the flag for each phoneme (e.g. `--phoneme-silence p:0.1 --phoneme-silence t:0.05`). The phoneme IDs are split after each listed phoneme, every phrase is synthesized separately, and the given seconds of silence are inserted between them (same rule as the Rust CLI). The phoneme must be in the model's `phoneme_id_map`. The joined audio has no single duration tensor, so it cannot be combined with `--output-timing` |
 | `--device` | `cpu` | Inference device (cpu, cuda, coreml, directml) |
@@ -361,10 +361,16 @@ A `phoneme_ids` line may carry `prosody_features`, one A1/A2/A3 entry per phonem
 |----------|---------|-------------|
 | `WithLanguage(lang string)` | `""` | Target language code (ja, en, zh, ko, es, fr, pt, sv). |
 | `WithSpeakerID(id int64)` | `0` | Speaker ID for multi-speaker models. |
-| `WithNoiseScale(v float32)` | `0.4` | Generation noise scale (higher = more variation). |
-| `WithLengthScale(v float32)` | `1.0` | Speech rate (< 1.0 = faster, > 1.0 = slower). |
-| `WithNoiseW(v float32)` | `0.5` | Duration predictor noise scale. |
+| `WithNoiseScale(v float32)` | config `inference.noise_scale`, else `0.4` | Generation noise scale (higher = more variation). |
+| `WithLengthScale(v float32)` | config `inference.length_scale`, else `1.0` | Speech rate (< 1.0 = faster, > 1.0 = slower). |
+| `WithNoiseW(v float32)` | config `inference.noise_w`, else `0.5` | Duration predictor noise scale. |
 | `WithSentenceSilence(seconds float64)` | `0.2` | Silence between sentences in streaming mode. |
+
+A scale option that is given always wins, even when it equals the fallback;
+one that is not given takes config.json's `inference` section, then
+`DefaultNoiseScale` / `DefaultLengthScale` / `DefaultNoiseW` (0.4 / 1.0 / 0.5).
+`ResolveSynthesisOptions(config, opts...)` returns the values `Synthesize`,
+`SynthesizeStream`, the HTTP server and the CLI use.
 
 ## GPU Support / GPUサポート
 
@@ -411,9 +417,9 @@ Synthesize text to WAV audio.
 | `text` | string | Text to synthesize (required) |
 | `lang` | string | Language code |
 | `speaker` | int | Speaker ID |
-| `noise_scale` | float | Generation noise, in `[0, 5]` |
-| `length_scale` | float | Speech rate, in `(0, 5]` |
-| `noise_w` | float | Duration predictor noise, in `[0, 5]` |
+| `noise_scale` | float | Generation noise, in `[0, 5]` (omitted: config `inference.noise_scale`, else 0.4) |
+| `length_scale` | float | Speech rate, in `(0, 5]` (omitted: config `inference.length_scale`, else 1.0) |
+| `noise_w` | float | Duration predictor noise, in `[0, 5]` (omitted: config `inference.noise_w`, else 0.5) |
 
 **POST JSON body:**
 
@@ -561,6 +567,8 @@ flags such as `--text`, `--language`, or `--noise-scale` are not available to `s
 | `SpeakerEmbeddingError` | `piper-plus: speaker_embedding: <code>`. `wrong-dim`: a caller embedding whose size is not the model's `speaker_embedding` width (`Voice.SpeakerEmbeddingDim()`), returned before inference. `dim-unknown` / `config-dim-mismatch` / `invalid-config-dim`: `LoadVoice` fails because the width cannot be resolved (a dynamic graph width needs config.json's `speaker_embedding_dim`; a static one must match it; the value must be a positive JSON integer). |
 | `OutputDtypeError` | The model's `output` (audio) is not float32 (`piper-plus: output: wrong-dtype`). |
 | `OutputMissingError` | The model has no output named `output` (`piper-plus: output: missing`); no other output is read as the audio. |
+| `DurationsError` | Why a model gives no durations (so no phoneme timing): `piper-plus: durations: wrong-dtype` (the `durations` output is not float32; it is ignored), `missing` or `unavailable` (`Voice.DurationsUnavailable()`). The CLI's `--output-timing` then writes the audio, prints one such line per timing file not written (also with `--quiet`) and exits 0. |
+| `SpeakerEmbeddingFileError` | `LoadSpeakerEmbeddingFile`: `piper-plus: speaker_embedding: file-not-found` or `unreadable` (a directory, a broken `.npy`, a raw file whose size is not a multiple of 4, a file with no values). The CLI checks `--speaker-embedding` before loading the model. |
 
 **Sentinel errors:**
 
@@ -571,6 +579,7 @@ flags such as `--text`, `--language`, or `--noise-scale` are not available to `s
 | `ErrEmptyPhonemeIDs` | Empty phoneme_ids passed to inference. |
 | `ErrUnsupportedLang` | Unsupported language code. |
 | `ErrPoolClosed` | VoicePool has been closed. |
+| `ErrUnsupportedPhonemeType` | config.json's `phoneme_type` is not `openjtalk`, `bilingual` or `multilingual` (`piper-plus: config: unsupported-phoneme-type`, wrapped in a `ConfigError`). An absent `phoneme_type` means `multilingual`; `espeak`, `text`, other values, other casing and a value that is not a string (`null`, a number) fail when the voice is loaded. |
 
 ## Project Structure / プロジェクト構造
 

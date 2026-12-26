@@ -1007,12 +1007,13 @@ def _ids_session() -> MagicMock:
     return session
 
 
-def _ids_tts(tmp_path, **scales):
+def _ids_tts(tmp_path, config: dict | None = None, **scales):
+    config = _IDS_CONFIG if config is None else config
     session = _ids_session()
-    onnx, cfg = _write_config(tmp_path, _IDS_CONFIG)
+    onnx, cfg = _write_config(tmp_path, config)
     with (
         patch("piper_plus.api.api.resolve_model", return_value=(onnx, cfg)),
-        patch("piper_plus.api.api.load_config", return_value=dict(_IDS_CONFIG)),
+        patch("piper_plus.api.api.load_config", return_value=dict(config)),
         patch("piper_plus.api.api.create_ort_session", return_value=session),
         patch("piper_plus.api.api.warmup_session"),
     ):
@@ -1108,7 +1109,7 @@ class TestPiperPlusSynthesizeSsml:
         monkeypatch.setattr(
             PiperVoice,
             "_phonemize_one_factory",
-            lambda self, language_id=None: (
+            lambda self, language_id=None, **_: (
                 lambda text, language_hint=None: ["^", "a", "i", "a", "$"]
             ),
         )
@@ -1160,13 +1161,38 @@ class TestPiperPlusSynthesizeSsml:
         assert not with_break.audio[-tail:].any()
         assert len(silent_tail.audio) >= int(0.25 * 16000)
 
-    def test_unknown_language_is_ignored_as_synthesize_does(self, tmp_path):
+    def test_unknown_language_raises_as_synthesize_does(self, tmp_path):
+        """An unknown code is an error, as :meth:`synthesize` raises (Issue
+        #1019 rule 3), before anything is synthesized."""
+        from piper_plus.inference_config import LanguageNotInModelError
+
         tts, session = _ids_tts(tmp_path)
 
-        tts.synthesize_ssml(self.SSML, language="xx")
+        with pytest.raises(LanguageNotInModelError, match="'xx'"):
+            tts.synthesize_ssml(self.SSML, language="xx")
+        with pytest.raises(LanguageNotInModelError, match="'xx'"):
+            tts.synthesize(self.SSML, language="xx")
 
-        assert session.feeds
-        assert all(feed["lid"].tolist() == [0] for feed in session.feeds)
+        assert session.feeds == []
+
+    def test_portuguese_dialect_code_reaches_the_g2p(self, tmp_path, monkeypatch):
+        """``pt-PT`` keeps its dialect for the G2P (pt-dialect-contract)."""
+        from piper_plus.voice import PiperVoice
+
+        seen: list[str | None] = []
+
+        def factory(self, language_id=None, *, phonemizer_language=None):
+            seen.append(phonemizer_language)
+            return lambda text, language_hint=None: ["^", "a", "i", "a", "$"]
+
+        monkeypatch.setattr(PiperVoice, "_phonemize_one_factory", factory)
+        config = {**_IDS_CONFIG, "language_id_map": {"ja": 0, "en": 1, "pt": 2}}
+        tts, session = _ids_tts(tmp_path, config)
+
+        tts.synthesize_ssml(self.SSML, language="pt-PT")
+
+        assert seen and set(seen) == {"pt-PT"}
+        assert all(feed["lid"].tolist() == [2] for feed in session.feeds)
 
     @pytest.mark.parametrize("text", ["One. Two.", "", "   "])
     def test_text_that_is_not_ssml_raises_value_error(self, tmp_path, text):

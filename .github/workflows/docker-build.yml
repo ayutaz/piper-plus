@@ -50,6 +50,9 @@ on:
       # their API test reads the splitter contract fixture (#1078).
       - 'src/python_run/piper_plus/text_splitter.py'
       - 'tests/fixtures/text_splitter/contract.json'
+      - 'tests/fixtures/config/config_interpretation_cases.json'
+      # Mounted into the image for the API test's pt dialect cases (#1399).
+      - 'tests/fixtures/g2p/pt_dialect_parity.json'
       - 'tests/fixtures/ssml/contract.json'
       # Read by docker/python-inference/test_phoneme_encoding.py (the
       # inference-regression job): CJK punctuation with one Latin language.
@@ -145,6 +148,9 @@ on:
       # their API test reads the splitter contract fixture (#1078).
       - 'src/python_run/piper_plus/text_splitter.py'
       - 'tests/fixtures/text_splitter/contract.json'
+      - 'tests/fixtures/config/config_interpretation_cases.json'
+      # Mounted into the image for the API test's pt dialect cases (#1399).
+      - 'tests/fixtures/g2p/pt_dialect_parity.json'
       - 'tests/fixtures/ssml/contract.json'
       # Read by docker/python-inference/test_phoneme_encoding.py (the
       # inference regression in build-python-inference): CJK punctuation with
@@ -245,6 +251,9 @@ jobs:
               - 'docker/webui/app.py'
               - 'src/python_run/piper_plus/text_splitter.py'
               - 'tests/fixtures/text_splitter/contract.json'
+              - 'tests/fixtures/config/config_interpretation_cases.json'
+              # Mounted for the API test's pt dialect cases (#1399).
+              - 'tests/fixtures/g2p/pt_dialect_parity.json'
               - 'tests/fixtures/ssml/contract.json'
               # Read by the inference regression (test_phoneme_encoding.py).
               - 'tests/fixtures/g2p/cjk_punctuation_cases.json'
@@ -353,6 +362,8 @@ jobs:
               - 'src/python_run/overrides_webui.txt'
               - 'src/python_run/piper_plus/text_splitter.py'
               - 'tests/fixtures/text_splitter/contract.json'
+              - 'tests/fixtures/config/config_interpretation_cases.json'
+              - 'tests/fixtures/g2p/pt_dialect_parity.json'
               - 'tests/fixtures/ssml/contract.json'
               - 'tests/fixtures/g2p/cjk_punctuation_cases.json'
               - 'scripts/fetch_nltk_data.py'
@@ -462,10 +473,14 @@ jobs:
           # The test uses FastAPI TestClient with a mocked PiperInferenceEngine,
           # so no ONNX model is required. The runtime image ships without pip
           # (#748), so the test dependencies go in with uv, as root, into this
-          # throwaway container.
+          # throwaway container. tests/fixtures/g2p goes next to the test
+          # (/app/tests/fixtures/g2p), where it looks for the pt dialect
+          # fixture, so those tests run instead of skipping (#1399).
           docker run --rm -u root \
             -v ${{ github.workspace }}/docker/python-inference/test_openai_api.py:/app/test_openai_api.py \
             -v ${{ github.workspace }}/tests/fixtures/text_splitter/contract.json:/app/text_splitter_contract.json:ro \
+            -v ${{ github.workspace }}/tests/fixtures/config/config_interpretation_cases.json:/app/config_interpretation_cases.json:ro \
+            -v ${{ github.workspace }}/tests/fixtures/g2p:/app/tests/fixtures/g2p:ro \
             -v ${{ github.workspace }}/tests/fixtures/ssml/contract.json:/app/ssml_contract.json:ro \
             -e PYTHONUNBUFFERED=1 \
             piper-python-inference:test \

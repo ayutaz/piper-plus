@@ -43,13 +43,17 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 CONTRACT_PATH = REPO_ROOT / "docs/spec/short-text-contract.toml"
 VOICE_PATH = REPO_ROOT / "src/python_run/piper_plus/voice.py"
 INFER_ONNX_PATH = REPO_ROOT / "src/python/piper_train/infer_onnx.py"
+TIMING_PATH = REPO_ROOT / "src/python_run/piper_plus/timing.py"
 
 CONTRACT_REL = "docs/spec/short-text-contract.toml"
 
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 from contract_consumers import Runtime, check_consumers, read_registry  # noqa: E402
 from contract_runtime_labels import consumer_statuses  # noqa: E402
-from gate_source import strip_comments_and_strings  # noqa: E402
+from gate_source import (  # noqa: E402
+    strip_comments_and_docstrings,
+    strip_comments_and_strings,
+)
 
 
 # A definition of the called name: ``def f(``, ``fn f(``, ``func f(``,
@@ -151,6 +155,120 @@ def caller_errors(
 
 def consumer_errors(root: Path, contract: dict, runtimes: list[Runtime]) -> list[str]:
     return check_consumers(root, CONTRACT_REL, contract, runtimes=runtimes)
+
+
+# The default hop of every runtime: (path, regex whose group 1 is the value).
+# [trim] default_hop_size (#1084). Each runtime resolves audio.hop_size with
+# these constants; a hop default written as a bare 256 elsewhere is caught by
+# HOP_LITERAL_RE below.
+DEFAULT_HOP_CONSTANTS: list[tuple[str, str]] = [
+    (
+        "src/python_run/piper_plus/timing.py",
+        r"^DEFAULT_HOP_LENGTH\s*:\s*int\s*=\s*(\d+)",
+    ),
+    ("src/python/piper_train/infer_onnx.py", r"^DEFAULT_HOP_SIZE\s*=\s*(\d+)"),
+    (
+        "src/rust/piper-core/src/timing.rs",
+        r"pub const DEFAULT_HOP_LENGTH: usize = (\d+);",
+    ),
+    ("src/rust/piper-core/src/engine.rs", r"pub const DEFAULT_HOP_SIZE: u32 = (\d+);"),
+    ("src/go/piperplus/timing.go", r"^const DefaultHopLength = (\d+)"),
+    (
+        "src/csharp/PiperPlus.Core/Inference/ShortTextProcessor.cs",
+        r"const int DefaultHopSize = (\d+);",
+    ),
+    (
+        "src/wasm/openjtalk-web/src/short-text.js",
+        r"export const DEFAULT_HOP_SIZE = (\d+);",
+    ),
+    (
+        "src/wasm/openjtalk-web/src/timing.js",
+        r"export const DEFAULT_HOP_LENGTH = (\d+);",
+    ),
+    ("src/cpp/hop_size.hpp", r"constexpr int kDefaultHopSize = (\d+);"),
+]
+
+# Runtime sources where a hop default must name the constant: an assignment
+# or default argument of 256 to a hop-named variable outside the constant
+# definitions above fails the gate.
+HOP_LITERAL_SCAN: list[tuple[str, tuple[str, ...]]] = [
+    ("src/python_run/piper_plus", (".py",)),
+    ("docker/python-inference", (".py",)),
+    ("docker/webui", (".py",)),
+    ("src/rust/piper-core/src", (".rs",)),
+    ("src/rust/piper-cli/src", (".rs",)),
+    ("src/go/piperplus", (".go",)),
+    ("src/go/cmd", (".go",)),
+    ("src/csharp/PiperPlus.Core", (".cs",)),
+    ("src/csharp/PiperPlus.Cli", (".cs",)),
+    ("src/wasm/openjtalk-web/src", (".js",)),
+    ("src/wasm/openjtalk-web/bin", (".js",)),
+    ("src/cpp", (".cpp", ".hpp", ".h")),
+]
+HOP_LITERAL_RE = re.compile(
+    r"\b(?:hop_?size|hop_?length)\b"
+    r"(?:[^=\n;,(){}]*?(?<![=!<>])=(?!=)|\s*:)\s*256\b",
+    re.IGNORECASE,
+)
+
+
+def _is_test_path(path: Path) -> bool:
+    parts = set(path.parts)
+    name = path.name
+    return bool(
+        parts
+        & {"tests", "test", "Tests", "obj", "bin", "target", "node_modules"}
+        - ({"bin"} if "openjtalk-web" in parts else set())
+        or name.endswith(("_test.go", "Tests.cs"))
+        or name.startswith("test_")
+    )
+
+
+def check_default_hop(expected: int) -> list[str]:
+    """[trim] default_hop_size against every runtime's constant, and no bare
+    256 hop default in the runtime sources (#1084)."""
+    errors: list[str] = []
+    definitions: set[tuple[str, int]] = set()
+    for rel_path, pattern in DEFAULT_HOP_CONSTANTS:
+        path = REPO_ROOT / rel_path
+        if not path.is_file():
+            errors.append(f"  {rel_path}: not found (default hop constant)")
+            continue
+        text = path.read_text(encoding="utf-8")
+        m = re.search(pattern, text, flags=re.MULTILINE)
+        if m is None:
+            errors.append(
+                f"  {rel_path}: no match for /{pattern}/ (default hop constant)"
+            )
+            continue
+        if int(m.group(1)) != expected:
+            errors.append(
+                f"  {rel_path}: default hop {m.group(1)} != contract "
+                f"[trim] default_hop_size {expected}"
+            )
+        definitions.add((rel_path, text.count("\n", 0, m.start()) + 1))
+
+    for rel_dir, suffixes in HOP_LITERAL_SCAN:
+        root = REPO_ROOT / rel_dir
+        if not root.is_dir():
+            errors.append(f"  {rel_dir}: not found (hop literal scan)")
+            continue
+        for path in sorted(root.rglob("*")):
+            if not path.is_file() or path.suffix not in suffixes:
+                continue
+            if _is_test_path(path.relative_to(REPO_ROOT)):
+                continue
+            rel = path.relative_to(REPO_ROOT).as_posix()
+            code = strip_comments_and_docstrings(
+                path.read_text(encoding="utf-8", errors="replace"), path.suffix
+            )
+            for lineno, line in enumerate(code.splitlines(), start=1):
+                if HOP_LITERAL_RE.search(line) and (rel, lineno) not in definitions:
+                    errors.append(
+                        f"  {rel}:{lineno}: hop default written as 256; use the "
+                        "runtime's default hop constant (DEFAULT_HOP_CONSTANTS)"
+                    )
+    return errors
 
 
 def _read_constant(path: Path, name: str) -> str | None:
@@ -268,6 +386,43 @@ def main() -> int:
             "NOISE_W_MIN_RATIO",
             contract["scales"]["noise_w_min_ratio"],
         ),
+        # [trim] min_samples / eos_max_frames / default_hop_size (#1084).
+        (
+            "voice.py TRIM_MIN_SAMPLES",
+            VOICE_PATH,
+            "TRIM_MIN_SAMPLES",
+            contract["trim"]["min_samples"],
+        ),
+        (
+            "infer_onnx.py TRIM_MIN_SAMPLES",
+            INFER_ONNX_PATH,
+            "TRIM_MIN_SAMPLES",
+            contract["trim"]["min_samples"],
+        ),
+        (
+            "voice.py TRIM_EOS_MAX_FRAMES",
+            VOICE_PATH,
+            "TRIM_EOS_MAX_FRAMES",
+            contract["trim"]["eos_max_frames"],
+        ),
+        (
+            "infer_onnx.py TRIM_EOS_MAX_FRAMES",
+            INFER_ONNX_PATH,
+            "TRIM_EOS_MAX_FRAMES",
+            contract["trim"]["eos_max_frames"],
+        ),
+        (
+            "infer_onnx.py DEFAULT_HOP_SIZE",
+            INFER_ONNX_PATH,
+            "DEFAULT_HOP_SIZE",
+            contract["trim"]["default_hop_size"],
+        ),
+        (
+            "timing.py DEFAULT_HOP_LENGTH",
+            TIMING_PATH,
+            "DEFAULT_HOP_LENGTH",
+            contract["trim"]["default_hop_size"],
+        ),
     ]
 
     errors: list[str] = []
@@ -286,6 +441,8 @@ def main() -> int:
             print(
                 f"  OK {len(contract.get('strategy_callers', []))} [[strategy_callers]] rows"
             )
+
+    errors.extend(check_default_hop(contract["trim"]["default_hop_size"]))
 
     for label, path, name, expected in expectations:
         literal = _read_constant(path, name)

@@ -32,19 +32,23 @@ public sealed class PiperModel : IDisposable
     /// The parsed <c>config.json</c> that accompanies the ONNX model.
     /// </param>
     /// <exception cref="InvalidOperationException">
-    /// The <c>speaker_embedding</c> width cannot be resolved
-    /// (<c>piper-plus: speaker_embedding: dim-unknown</c> /
-    /// <c>config-dim-mismatch</c> / <c>invalid-config-dim</c>). The session is
-    /// not disposed in that case; the caller still owns it.
+    /// The config's <c>phoneme_type</c> is not supported
+    /// (<c>piper-plus: config: unsupported-phoneme-type</c>), or the
+    /// <c>speaker_embedding</c> width cannot be resolved
+    /// (<c>piper-plus: speaker_embedding: &lt;code&gt;</c>). The session is not
+    /// disposed in that case; the caller still owns it.
     /// </exception>
     public PiperModel(InferenceSession session, PiperConfig config)
     {
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(config);
 
-        // Resolve the speaker_embedding width at load (#1082): an unresolvable
-        // width fails here, not at the first synthesis, and no width is assumed.
+        // Interpret the config at load time (#1071 / #1082): an unsupported
+        // phoneme_type or an unresolvable speaker_embedding width fails here,
+        // not at the first synthesis.
+        PiperConfig.ResolvePhonemeType(config.PhonemeType);
         SpeakerEmbeddingDim = SpeakerEmbeddingWidth.Resolve(session.InputMetadata, config.SpeakerEmbeddingDimJson);
+        Inference = config.Inference;
 
         _session = session;
 
@@ -65,9 +69,8 @@ public sealed class PiperModel : IDisposable
 
         // Hop size needed for durations-based Strategy A trim (issue #356).
         // Falls back to ShortTextProcessor.DefaultHopSize when the config
-        // omits audio.hop_size (older configs).
-        int hop = config.Audio.HopSize ?? 0;
-        HopSize = hop > 0 ? hop : ShortTextProcessor.DefaultHopSize;
+        // omits audio.hop_size (older configs) or declares a non-positive one.
+        HopSize = ResolveHopSize(config);
     }
 
     // ----------------------------------------------------------------
@@ -138,9 +141,29 @@ public sealed class PiperModel : IDisposable
     public int HopSize { get; }
 
     /// <summary>
+    /// Hop length the runtime uses for a config: <c>audio.hop_size</c> when it
+    /// is positive, otherwise <see cref="ShortTextProcessor.DefaultHopSize"/>
+    /// (missing, zero or negative). Contract:
+    /// <c>docs/spec/short-text-contract.toml</c> <c>[trim]</c> <c>hop_size_cases</c>.
+    /// </summary>
+    /// <param name="config">Parsed config.json.</param>
+    /// <returns>The hop length in samples (always positive).</returns>
+    internal static int ResolveHopSize(PiperConfig config)
+    {
+        int? hop = config.Audio.HopSize;
+        return hop is > 0 ? hop.Value : ShortTextProcessor.DefaultHopSize;
+    }
+
+    /// <summary>
     /// Ordered list of input tensor names exposed by the ONNX model.
     /// </summary>
     public IReadOnlyList<string> InputNames { get; }
+
+    /// <summary>
+    /// The config's <c>inference</c> section, for
+    /// <see cref="InferenceScales.Resolve"/> when the caller leaves a scale unset.
+    /// </summary>
+    internal InferenceConfig? Inference { get; }
 
     // ----------------------------------------------------------------
     // Internal access for the inference pipeline

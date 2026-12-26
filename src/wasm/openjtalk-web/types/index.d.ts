@@ -8,6 +8,13 @@
 /** Supported language codes. */
 export type Language = 'ja' | 'en' | 'zh' | 'ko' | 'es' | 'fr' | 'pt' | 'sv';
 
+/**
+ * Codes accepted as `language`: the supported codes and the Portuguese codes
+ * of docs/spec/pt-dialect-contract.toml (`pt-BR` / `pt-br` = Brazilian,
+ * `pt-PT` / `pt-pt` = European; all take the language id of `pt`).
+ */
+export type LanguageCode = Language | 'pt-BR' | 'pt-br' | 'pt-PT' | 'pt-pt';
+
 // ---------------------------------------------------------------------------
 // ModelConfig
 // ---------------------------------------------------------------------------
@@ -18,19 +25,31 @@ export interface ModelConfigAudio {
   quality?: string;
 }
 
-/** Inference parameters from the model configuration. */
+/**
+ * Inference parameters from the model configuration. Any key may be absent:
+ * an absent key falls back to 0.4 / 1.0 / 0.5. `noise_scale_w` is the legacy
+ * name of `noise_w`, read only when `noise_w` is absent.
+ */
 export interface ModelConfigInference {
-  noise_scale: number;
-  length_scale: number;
-  noise_w: number;
+  noise_scale?: number;
+  length_scale?: number;
+  noise_w?: number;
+  /** Legacy name of noise_w. */
+  noise_scale_w?: number;
 }
 
 /** Model configuration loaded from the companion JSON file. */
 export interface ModelConfig {
   audio: ModelConfigAudio;
-  inference: ModelConfigInference;
+  /** Optional; scales the caller does not give come from here, then 0.4 / 1.0 / 0.5. */
+  inference?: ModelConfigInference;
   phoneme_id_map: Record<string, number[]>;
-  phoneme_type?: string;
+  /**
+   * Absent = "multilingual". Only "openjtalk", "bilingual" (read as
+   * multilingual) and "multilingual" load; any other value fails
+   * PiperPlus.initialize() with `piper-plus: config: unsupported-phoneme-type`.
+   */
+  phoneme_type?: PhonemeType;
   /**
    * Width of the speaker_embedding input. Checked against a static width in
    * the model (`config-dim-mismatch` when different); required when the
@@ -108,8 +127,13 @@ export interface PiperPlusOptions {
 
 /** Options for PiperPlus.synthesize(). */
 export interface SynthesizeOptions {
-  /** Target language. Omit for auto-detection. */
-  language?: Language;
+  /**
+   * Target language. Omit, or pass `''`, for auto-detection. A code the
+   * model's language_id_map lacks, or a combined code such as `ja-en`, is
+   * rejected (`piper-plus: language_id: unknown-language-code`); a model
+   * without the map warns once.
+   */
+  language?: LanguageCode | '';
   /**
    * Controls speaker variation. Default: config.json `inference.noise_scale`,
    * else 0.4. Must be in [0, 5] (0 is deterministic).
@@ -130,7 +154,8 @@ export interface SynthesizeOptions {
   lengthScale?: number;
   /**
    * Controls phoneme duration variation. Default: config.json
-   * `inference.noise_w`, else 0.5. Must be in [0, 5] (0 is deterministic).
+   * `inference.noise_w` (or the legacy `noise_scale_w`), else 0.5. Must be in
+   * [0, 5] (0 is deterministic).
    */
   noiseW?: number;
   /**
@@ -267,13 +292,64 @@ export function trimEosRegion(
 ): Float32Array;
 
 /**
- * Strategy A (post-step): Trim leading and trailing silence from audio
- * using a sliding RMS window. Used as a fallback when the model does
- * not expose a `durations` output.
+ * Strategy A (post-step): Trim leading and trailing silence from model
+ * output. Used as a fallback when the model does not expose a `durations`
+ * output.
  *
- * Keeps at least TRIM_MIN_SAMPLES (2205) to avoid producing empty audio.
+ * The decision is made on the peak-normalised int16 samples the WAV writer
+ * stores (scale = 32767 / max(0.01, peak), as `AudioResult.toWav`), so it
+ * does not depend on the model's output level; the cut is applied to the
+ * float samples. See {@link rmsTrimRange} for the rule. Keeps at least
+ * TRIM_MIN_SAMPLES (2205) to avoid producing empty audio.
  */
 export function trimSilence(audio: Float32Array, windowSize?: number): Float32Array;
+
+/**
+ * The range `[start, end)` the RMS silence trim keeps, read from
+ * peak-normalised int16 audio (the rule of `_trim_silence` in the Python
+ * runtime, docs/spec/short-text-contract.toml `[trim]`).
+ *
+ * Length <= 2205: everything. Otherwise non-overlapping `windowSize`-sample
+ * windows from 0 (the remainder is not judged); a window is sound when the
+ * RMS of `s / 32768` is above 0.01. No sound window: the first 2205
+ * samples. Otherwise from the first to the end of the last sound window,
+ * widened around its centre to 2205 samples when shorter.
+ */
+export function rmsTrimRange(
+  pcm16: ArrayLike<number>,
+  windowSize?: number,
+): [number, number];
+
+/**
+ * The hop size the trims and the timing convert frames with: `audio.hop_size`
+ * of config.json, or DEFAULT_HOP_SIZE (256) when it is missing or not a
+ * positive number.
+ */
+export function resolveHopSize(config: unknown): number;
+
+/** Options for {@link applyPostTrim}: the padding of the inference and the hop size. */
+export interface PostTrimOptions {
+  wasPadded: boolean;
+  frontPad: number;
+  backPad: number;
+  hopSize: number;
+}
+
+/**
+ * The post-trim of one inference, in the order of the Python runtime: a
+ * padded input is cut by its durations (or, without durations, by the RMS
+ * trim); an unpadded input with durations loses its EOS region (Issue #499).
+ *
+ * The float samples are cut as they are. `peak` is the peak of the whole
+ * model output before the cut: the int16 conversion scales by it
+ * (`new AudioResult(audio, sampleRate, timing, peak)`), as the Python runtime
+ * converts the whole output to int16 before the trim (#1084).
+ */
+export function applyPostTrim(
+  audio: Float32Array,
+  durations: ArrayLike<number> | null,
+  options: PostTrimOptions,
+): { audio: Float32Array; peak: number };
 
 /**
  * Strategy B: Adjust noise scales for short inputs.
@@ -348,7 +424,7 @@ export class PiperPlus {
    * phoneme ID map lacks (synthesize() leaves them out silently). Includes
    * unmapped whitespace and punctuation. Each symbol once, first-seen order.
    */
-  findDroppedSymbols(text: string, options?: { language?: string }): Promise<string[]>;
+  findDroppedSymbols(text: string, options?: { language?: LanguageCode | '' }): Promise<string[]>;
 
   /** Streaming synthesis -- splits text into sentences and invokes onChunk for each chunk. */
   synthesizeStreaming(text: string, options?: StreamingSynthesizeOptions): Promise<void>;
@@ -361,11 +437,49 @@ export class PiperPlus {
 
   /** Model configuration (config.json contents), or null before initialization. */
   readonly config: ModelConfig | null;
+
+  /**
+   * Phonemizer kind selected by config.json `phoneme_type` ("bilingual" and
+   * an absent key are "multilingual"), or null before initialization.
+   * "openjtalk" reads every text with the Japanese phonemizer of the Rust
+   * WASM G2P, whatever `language` is given, as the Python runtime does.
+   */
+  readonly phonemeType: PhonemizerKind | null;
 }
 
 // ---------------------------------------------------------------------------
 // config.json interpretation (docs/spec/inference-input-contract.toml)
 // ---------------------------------------------------------------------------
+
+/** config.json `phoneme_type` values that load. */
+export type PhonemeType = 'openjtalk' | 'bilingual' | 'multilingual';
+
+/** The phonemizer a phoneme_type selects. */
+export type PhonemizerKind = 'openjtalk' | 'multilingual';
+
+/** Scales fed to the model's `scales` input. */
+export interface ResolvedScales {
+  noiseScale: number;
+  lengthScale: number;
+  noiseW: number;
+}
+
+/**
+ * Scales to feed: each value given in `explicit` (not undefined / null), else
+ * config.json `inference` (`noise_w`, else the legacy `noise_scale_w`), else
+ * DEFAULT_NOISE_SCALE / DEFAULT_LENGTH_SCALE / DEFAULT_NOISE_W.
+ */
+export function resolveScales(
+  config: Partial<ModelConfig> | null | undefined,
+  explicit?: { noiseScale?: number | null; lengthScale?: number | null; noiseW?: number | null },
+): ResolvedScales;
+
+/**
+ * Phonemizer kind of config.json `phoneme_type` ("multilingual" when absent).
+ * Throws `piper-plus: config: unsupported-phoneme-type (...)` for any value
+ * other than the exact lowercase "openjtalk" / "bilingual" / "multilingual".
+ */
+export function resolvePhonemeType(config: Partial<ModelConfig> | null | undefined): PhonemizerKind;
 
 /**
  * Width of the speaker_embedding input: the static `graphDim`, checked against
@@ -373,7 +487,10 @@ export class PiperPlus {
  * dynamic (a string, -1 or 0). Null when the model has no such input
  * (`graphDim` null, or `options.hasInput` false). Throws
  * `piper-plus: speaker_embedding: <code> (...)` with code
- * `invalid-config-dim`, `config-dim-mismatch` or `dim-unknown`.
+ * `invalid-config-dim`, `config-dim-mismatch` or `dim-unknown`. A config read
+ * from text by the package (PiperPlus.initialize(), the Node CLI) refuses a
+ * non-integer literal such as `192.0` with `invalid-config-dim`, although
+ * JSON.parse gives it as 192.
  */
 export function resolveSpeakerEmbeddingDim(
   graphDim: number | string | null | undefined,
@@ -487,8 +604,16 @@ export class AudioResult {
    * @param samples - Audio sample data (range: -1.0 to 1.0)
    * @param sampleRate - Sample rate in Hz (default: 22050)
    * @param timing - Phoneme timing info, or null if unavailable
+   * @param peak - Peak of the whole model output when `samples` is what is
+   *   left after the post-trim; `toWav()` scales by it. Null: the peak of
+   *   `samples`.
    */
-  constructor(samples: Float32Array, sampleRate?: number, timing?: TimingResult | null);
+  constructor(
+    samples: Float32Array,
+    sampleRate?: number,
+    timing?: TimingResult | null,
+    peak?: number | null,
+  );
 
   /** Audio sample data. */
   readonly samples: Float32Array;
@@ -527,9 +652,10 @@ export class AudioResult {
 
   /**
    * Generate a WAV ArrayBuffer (PCM 16-bit, mono). The samples are
-   * peak-normalized as the native runtimes write them: scaled by
-   * `32767 / max(0.01, peak)` and clamped to ±32767. `samples` and `play()`
-   * keep the model output.
+   * peak-normalized bit for bit as every runtime writes them
+   * (docs/spec/audio-parity-contract.toml [int16_conversion]): scaled in
+   * float32 by `float32(32767 / max(0.01, peak))`, clamped to ±32767 and
+   * truncated toward zero. `samples` and `play()` keep the model output.
    */
   toWav(): ArrayBuffer;
 
@@ -1074,6 +1200,15 @@ export function stripControlChars(text: string): string;
 
 /** STFT hop length used by VITS medium-quality models (alias of DEFAULT_HOP_LENGTH). */
 export const DEFAULT_HOP_SIZE: number;
+
+/** length_scale fed when neither the caller nor config.json inference.length_scale gives one. */
+export const DEFAULT_LENGTH_SCALE: number;
+
+/** noise_scale fed when neither the caller nor config.json inference.noise_scale gives one. */
+export const DEFAULT_NOISE_SCALE: number;
+
+/** noise_w fed when neither the caller nor config.json inference.noise_w (or noise_scale_w) gives one. */
+export const DEFAULT_NOISE_W: number;
 
 /** Minimum body length required to apply Strategy A padding. */
 export const MIN_BODY_FOR_STRATEGY_A: number;

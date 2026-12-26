@@ -22,12 +22,17 @@ except ImportError as exc:
     ) from exc
 
 from .config import (
+    DEFAULT_LENGTH_SCALE,
+    DEFAULT_NOISE_SCALE,
+    DEFAULT_NOISE_W,
+    SPEAKER_EMBEDDING_ERROR_PREFIX,
     PhonemeType,
     PiperConfig,
     resolve_speaker_embedding_dim,
     session_speaker_embedding_dim,
 )
 from .const import BOS, DEFAULT_SENTENCE_SILENCE, EOS, PAD
+from .inference_config import resolve_language
 from .inline_phonemes import (
     assemble_inline_phonemes,
     has_inline_phonemes,
@@ -205,20 +210,14 @@ def is_short_text(text: str) -> bool:
 
 
 # Optional: use shared ORT utilities when piper_train is available. The
-# shared warmup must take the width resolved when the voice loads
-# (``speaker_embedding_dim``); an older piper_train without it is not used
-# (the inline session and warmup below follow the same rules).
+# warmup is always the inline one below, which feeds the speaker_embedding
+# width resolved from the config (Issue #1082).
 try:
-    import inspect as _inspect
-
     from piper_train.ort_utils import (
         create_session_with_cache as _shared_create_session_with_cache,
-        warmup_onnx_session as _shared_warmup,
     )
 
-    _HAS_SHARED_ORT_UTILS = (
-        "speaker_embedding_dim" in _inspect.signature(_shared_warmup).parameters
-    )
+    _HAS_SHARED_ORT_UTILS = True
 except ImportError:
     _HAS_SHARED_ORT_UTILS = False
 
@@ -233,7 +232,7 @@ MULTI_CHAR_TO_PUA = {k: chr(v) for k, v in FIXED_PUA_MAPPING.items()}
 OUTPUT_WRONG_DTYPE_ERROR = "piper-plus: output: wrong-dtype"
 OUTPUT_MISSING_ERROR = "piper-plus: output: missing"
 DURATIONS_WRONG_DTYPE_WARNING = "piper-plus: durations: wrong-dtype"
-SPEAKER_EMBEDDING_WRONG_DIM_ERROR = "piper-plus: speaker_embedding: wrong-dim"
+SPEAKER_EMBEDDING_WRONG_DIM_ERROR = f"{SPEAKER_EMBEDDING_ERROR_PREFIX}wrong-dim"
 
 # The audio and durations outputs, read by name ([runtime_feed]
 # read_outputs_by_name).
@@ -317,8 +316,8 @@ def check_speaker_embedding_width(speaker_embedding: Any, width: int) -> np.ndar
     emb = np.asarray(speaker_embedding, dtype=np.float32).reshape(-1)
     if emb.size != width:
         raise ValueError(
-            f"{SPEAKER_EMBEDDING_WRONG_DIM_ERROR}: the speaker embedding has "
-            f"{emb.size} values, the model's speaker_embedding input takes {width}"
+            f"{SPEAKER_EMBEDDING_WRONG_DIM_ERROR} "
+            f"(got {emb.size}, model expects {width})"
         )
     return emb
 
@@ -396,8 +395,8 @@ def _warmup_session(
     Keep in sync with piper_train.ort_utils.warmup_onnx_session().
     *speaker_embedding_dim* is the width resolved when the voice loaded
     (:func:`piper_plus.config.resolve_speaker_embedding_dim`); without it
-    the graph's static width is used, and a dynamic width fails the
-    (non-fatal) warmup with ``dim-unknown``.
+    the graph's static width is used, and a dynamic width with no config
+    value fails the (non-fatal) warmup.
     """
     if os.environ.get("PIPER_PLUS_DISABLE_WARMUP", "").lower() in ("1", "true", "yes"):
         return
@@ -408,7 +407,10 @@ def _warmup_session(
         phoneme_ids[0, 0] = 1  # BOS
         phoneme_ids[0, -1] = 2  # EOS
         input_lengths = np.array([phoneme_length], dtype=np.int64)
-        scales = np.array([0.4, 1.0, 0.5], dtype=np.float32)
+        scales = np.array(
+            [DEFAULT_NOISE_SCALE, DEFAULT_LENGTH_SCALE, DEFAULT_NOISE_W],
+            dtype=np.float32,
+        )
 
         input_names = _graph_input_names(session)
         inputs = {
@@ -1043,6 +1045,87 @@ def _trim_eos_region(
     return audio[:-trim_samples]
 
 
+def _rms_trim_range(
+    audio: np.ndarray,
+    threshold_rms: float = TRIM_THRESHOLD_RMS,
+    window: int = 256,
+    min_samples: int = TRIM_MIN_SAMPLES,
+) -> tuple[int, int]:
+    """``(start, end)`` of the samples :func:`_trim_silence` keeps.
+
+    The canonical RMS trim of ``docs/spec/short-text-contract.toml``
+    ``[trim]`` (``rms_window = "non_overlapping_drop_remainder"``): *audio*
+    is the peak-normalised int16 audio, read as ``s / 32768``; the windows
+    are the ``len // window`` non-overlapping blocks from 0 (the remainder
+    is never measured); a window is sound when its RMS is above
+    *threshold_rms*. Every runtime matches the cases of
+    ``tests/fixtures/short_text/rms_trim_cases.json`` (#1084).
+    """
+    n = len(audio)
+    if n <= min_samples:
+        return 0, n
+
+    float_audio = np.asarray(audio).astype(np.float32) / 32768.0
+    n_windows = n // window
+
+    if n_windows == 0:
+        return 0, n
+
+    # Compute per-window RMS
+    truncated = float_audio[: n_windows * window].reshape(n_windows, window)
+    rms = np.sqrt(np.mean(truncated**2, axis=1))
+
+    # Find first and last window above threshold
+    above = np.where(rms > threshold_rms)[0]
+    if len(above) == 0:
+        return 0, min_samples
+
+    start_sample = int(above[0]) * window
+    end_sample = min((int(above[-1]) + 1) * window, n)
+
+    length = end_sample - start_sample
+    if length < min_samples:
+        center = (start_sample + end_sample) // 2
+        start_sample = max(0, center - min_samples // 2)
+        end_sample = min(n, start_sample + min_samples)
+        start_sample = max(0, end_sample - min_samples)
+
+    return start_sample, end_sample
+
+
+def _apply_post_trim(
+    audio: np.ndarray,
+    durations: np.ndarray | None,
+    was_padded: bool,
+    front_pad: int,
+    back_pad: int,
+    hop_size: int,
+) -> np.ndarray:
+    """Strategy A / issue #499 post-trim of the peak-normalised int16 audio.
+
+    The audio is normalised over the whole model output first and cut
+    afterwards, so a peak in the cut part still sets the level of the kept
+    part (docs/spec/short-text-contract.toml ``[trim]``; shared cases:
+    tests/fixtures/short_text/post_trim_cases.json).
+
+    * Padded input: the durations-based trim, or the RMS trim when the model
+      has no durations output (older VITS exports).
+    * Unpadded input with durations: the EOS-region trim. VITS expands
+      attention with ceil(w) but exposes raw w as durations, so the EOS
+      frame(s) carry decoder leakage that sounds like the final syllable was
+      repeated (Tier 1 workaround for issue #499).
+    """
+    if was_padded:
+        if durations is not None:
+            return _trim_padding_by_durations(
+                audio, durations, front_pad, back_pad, hop_size
+            )
+        return _trim_silence(audio)
+    if durations is not None:
+        return _trim_eos_region(audio, durations, hop_size)
+    return audio
+
+
 def _trim_silence(
     audio: np.ndarray,
     threshold_rms: float = TRIM_THRESHOLD_RMS,
@@ -1055,36 +1138,34 @@ def _trim_silence(
     tokens often produce voiced-looking audio (RMS > threshold), so this
     method is unreliable for Strategy A trimming; prefer
     :func:`_trim_padding_by_durations` whenever durations are present.
+    The kept range is :func:`_rms_trim_range`.
     """
-    if len(audio) <= min_samples:
-        return audio
+    start, end = _rms_trim_range(audio, threshold_rms, window, min_samples)
+    return audio[start:end]
 
-    float_audio = audio.astype(np.float32) / 32768.0
-    n_windows = len(float_audio) // window
 
-    if n_windows == 0:
-        return audio
+def _select_language(
+    voice: "PiperVoice", language_id: int | None, language: str | None
+) -> tuple[int | None, str | None]:
+    """:meth:`PiperVoice._select_language`, a no-op without ``language``.
 
-    # Compute per-window RMS
-    truncated = float_audio[: n_windows * window].reshape(n_windows, window)
-    rms = np.sqrt(np.mean(truncated**2, axis=1))
+    A function so the paths without a code do not touch the voice (tests
+    drive the methods with a stand-in ``self``).
+    """
+    if not language:
+        return language_id, None
+    return voice._select_language(language_id, language)
 
-    # Find first and last window above threshold
-    above = np.where(rms > threshold_rms)[0]
-    if len(above) == 0:
-        return audio[:min_samples]
 
-    start_sample = above[0] * window
-    end_sample = min((above[-1] + 1) * window, len(audio))
-
-    length = end_sample - start_sample
-    if length < min_samples:
-        center = (start_sample + end_sample) // 2
-        start_sample = max(0, center - min_samples // 2)
-        end_sample = min(len(audio), start_sample + min_samples)
-        start_sample = max(0, end_sample - min_samples)
-
-    return audio[start_sample:end_sample]
+def _phonemizer(
+    voice: "PiperVoice", language_id: int | None, phonemizer_language: str | None
+):
+    """``voice._phonemize_one_factory`` for an id and a code's G2P language."""
+    if phonemizer_language is None:
+        return voice._phonemize_one_factory(language_id)
+    return voice._phonemize_one_factory(
+        language_id, phonemizer_language=phonemizer_language
+    )
 
 
 @dataclass
@@ -1124,10 +1205,12 @@ class PiperVoice:
 
         with open(config_path, encoding="utf-8") as config_file:
             config_dict = json.load(config_file)
+
+        # Parsed before the session is built, so an unsupported phoneme_type
+        # fails the load without loading the model (Issue #1082).
         config = PiperConfig.from_dict(config_dict)
 
-        shared = _HAS_SHARED_ORT_UTILS and not use_cuda
-        if shared:
+        if _HAS_SHARED_ORT_UTILS and not use_cuda:
             # CPU: use shared ORT utilities (avoids code duplication)
             session = _shared_create_session_with_cache(model_path, device="cpu")
         else:
@@ -1139,10 +1222,7 @@ class PiperVoice:
         # Building the voice resolves the speaker_embedding width (and fails
         # the load when it cannot); the warmup then feeds that width.
         voice = PiperVoice(config=config, session=session)
-        if shared:
-            _shared_warmup(session, speaker_embedding_dim=voice.speaker_embedding_dim)
-        else:
-            _warmup_session(session, speaker_embedding_dim=voice.speaker_embedding_dim)
+        _warmup_session(session, speaker_embedding_dim=voice.speaker_embedding_dim)
         return voice
 
     def _split_sentences(self, text: str) -> list[str]:
@@ -1160,7 +1240,12 @@ class PiperVoice:
             return []
         return split_sentences(text) or [text]
 
-    def _latin_language(self, language_id: int | None, languages: list[str]) -> str:
+    def _latin_language(
+        self,
+        language_id: int | None,
+        languages: list[str],
+        phonemizer_language: str | None = None,
+    ) -> str:
         """Language that reads Latin-script text for ``language_id``.
 
         The requested language when it is a Latin-script language the
@@ -1168,7 +1253,14 @@ class PiperVoice:
         with each utterance's own language, so Spanish text must be read with
         the Spanish rules, not the English ones (the C API picks its Latin
         default from ``languageId`` the same way).
+
+        ``phonemizer_language`` (from a language code, see
+        :meth:`_select_language`) wins when it is one of ``languages``: it
+        carries the Portuguese dialect (``pt-PT``), which the id of ``pt``
+        does not, and selects the rules of a model without a map.
         """
+        if phonemizer_language is not None and phonemizer_language in languages:
+            return phonemizer_language
         if language_id is None or not self.config.language_id_map:
             return "en"
         for code, lid in self.config.language_id_map.items():
@@ -1178,7 +1270,9 @@ class PiperVoice:
                 break
         return "en"
 
-    def _multilingual_languages(self) -> list[str]:
+    def _multilingual_languages(
+        self, phonemizer_language: str | None = None
+    ) -> list[str]:
         """Languages the multilingual phonemizer segments text into.
 
         Swedish is added only when the model's ``language_id_map`` has ``sv``:
@@ -1191,8 +1285,14 @@ class PiperVoice:
         if self.config.phoneme_type == PhonemeType.BILINGUAL:
             return ["ja", "en"]
         languages = ["ja", "en", "zh", "es", "fr", "pt"]
-        if self.config.language_id_map and "sv" in self.config.language_id_map:
+        if (self.config.language_id_map and "sv" in self.config.language_id_map) or (
+            phonemizer_language == "sv"
+        ):
             languages.append("sv")
+        if phonemizer_language == "pt-PT":
+            # The EU rules read Portuguese in place of the BR ones
+            # (docs/spec/pt-dialect-contract.toml).
+            languages[languages.index("pt")] = "pt-PT"
         return languages
 
     def _needs_prosody(self) -> bool:
@@ -1208,7 +1308,9 @@ class PiperVoice:
         except (AttributeError, TypeError):
             return True
 
-    def _phonemize_one_factory(self, language_id: int | None = None):
+    def _phonemize_one_factory(
+        self, language_id: int | None = None, phonemizer_language: str | None = None
+    ):
         """Return a callable that phonemizes a single sentence.
 
         The G2P of :meth:`_text_phonemize_one_factory`, plus the
@@ -1216,7 +1318,13 @@ class PiperVoice:
         ``[[ ]]`` block is phonemized segment by segment
         (:meth:`_phonemize_inline`); any other sentence goes to the G2P as is.
         """
-        phonemize_text = self._text_phonemize_one_factory(language_id)
+        phonemize_text = (
+            self._text_phonemize_one_factory(language_id)
+            if phonemizer_language is None
+            else self._text_phonemize_one_factory(
+                language_id, phonemizer_language=phonemizer_language
+            )
+        )
 
         def _phonemize_one(sentence: str, language_hint: str | None = None):
             if not has_inline_phonemes(sentence):
@@ -1271,7 +1379,9 @@ class PiperVoice:
             return body
         return SentencePhonemes(body, eos=eos or EOS, prosody=rows)
 
-    def _text_phonemize_one_factory(self, language_id: int | None = None):
+    def _text_phonemize_one_factory(
+        self, language_id: int | None = None, phonemizer_language: str | None = None
+    ):
         """Return the G2P of a single sentence of plain text.
 
         Selecting the per-language backend once (here) lets both the
@@ -1281,7 +1391,8 @@ class PiperVoice:
 
         ``language_id`` selects the language that reads Latin-script text
         (see :meth:`_latin_language`); other scripts are detected per
-        character as before.
+        character as before. ``phonemizer_language`` (from a language code)
+        overrides it, e.g. ``pt-PT`` for the European Portuguese rules.
         """
         # NOTE: PhonemeType.BILINGUAL is a legacy compatibility branch for
         # v3/v4 JA+EN datasets that predate the 6-language multilingual model
@@ -1297,10 +1408,12 @@ class PiperVoice:
                     "MultilingualPhonemizer unavailable; falling back to JA phonemizer"
                 )
             else:
-                languages = self._multilingual_languages()
+                languages = self._multilingual_languages(phonemizer_language)
                 mp = MultilingualPhonemizer(
                     languages=languages,
-                    default_latin_language=self._latin_language(language_id, languages),
+                    default_latin_language=self._latin_language(
+                        language_id, languages, phonemizer_language
+                    ),
                     with_prosody=self._needs_prosody(),
                 )
                 # MultilingualPhonemizer instances are immutable after init
@@ -1352,12 +1465,43 @@ class PiperVoice:
 
         raise ValueError(f"Unsupported phoneme type: {self.config.phoneme_type}")
 
-    def phonemize(self, text: str, language_id: int | None = None) -> list[list[str]]:
+    def _select_language(
+        self, language_id: int | None, language: str | None
+    ) -> tuple[int | None, str | None]:
+        """``(language_id, phonemizer_language)`` for a ``language`` code.
+
+        ``language`` is a code of the config's ``language_id_map``, one of
+        the Portuguese codes of ``docs/spec/pt-dialect-contract.toml``
+        (``pt`` / ``pt-BR`` / ``pt-br`` BR, ``pt-PT`` / ``pt-pt`` EU, all
+        with the id of ``pt``) or a numeric id
+        (:func:`~piper_plus.inference_config.resolve_language`). Raises
+        :class:`~piper_plus.inference_config.LanguageNotInModelError` (a
+        ``ValueError``) for a language the map does not have. A model without
+        a map gets no id; the code still selects the G2P rules. An explicit
+        ``language_id`` is kept. ``""`` is no language (Issue #1019 rule 8).
+        """
+        if not language:
+            return language_id, None
+        selection = resolve_language(language, self.config.language_id_map)
+        if language_id is None:
+            language_id = selection.language_id
+        return language_id, selection.phonemizer_language
+
+    def phonemize(
+        self,
+        text: str,
+        language_id: int | None = None,
+        *,
+        language: str | None = None,
+    ) -> list[list[str]]:
         """Text to phonemes grouped by sentence.
 
         ``language_id`` (an id from the config's ``language_id_map``) selects
         the language that reads Latin-script text in multilingual models,
         as in :meth:`synthesize`. Without it, Latin text is read as English.
+        ``language`` is a language code instead (see :meth:`_select_language`;
+        ``pt-PT`` reads European Portuguese); a code the model's
+        ``language_id_map`` does not have raises ``ValueError``.
 
         Plain text is split at sentence boundaries (`.`, `!`, `?`, `。`,
         `！`, `？`, `．`, including trailing closing punctuation) so callers
@@ -1371,6 +1515,7 @@ class PiperVoice:
         Control characters are stripped first
         (:func:`piper_plus.text_sanitize.strip_control_chars`).
         """
+        language_id, phonemizer_language = _select_language(self, language_id, language)
         text = strip_control_chars(text)
         sentences = self._split_sentences(text)
         sentences = _merge_japanese_compound_markers(
@@ -1378,7 +1523,7 @@ class PiperVoice:
         )
         if not sentences:
             return []
-        fn = self._phonemize_one_factory(language_id)
+        fn = _phonemizer(self, language_id, phonemizer_language)
         parallelism = _resolve_g2p_parallelism(len(sentences))
         return _map_sentences(fn, sentences, parallelism)
 
@@ -1431,8 +1576,13 @@ class PiperVoice:
         volume: float = 1.0,
         language_id: int | None = None,
         speaker_embedding: np.ndarray | None = None,
+        *,
+        language: str | None = None,
     ):
         """Synthesize WAV audio from text.
+
+        ``language`` is a language code (see :meth:`phonemize`); it is
+        checked against the model before any audio is written.
 
         Multi-sentence input is split at sentence boundaries by
         :meth:`phonemize` and rendered chunk-by-chunk via
@@ -1451,6 +1601,8 @@ class PiperVoice:
         >>> with wave.open("out.wav", "wb") as wav:  # doctest: +SKIP
         ...     voice.synthesize("Hello world.", wav)
         """
+        # Raises for an unknown code before the WAV is touched.
+        _select_language(self, language_id, language)
         wav_file.setframerate(self.config.sample_rate)
         wav_file.setsampwidth(2)  # 16-bit
         wav_file.setnchannels(1)  # mono
@@ -1465,6 +1617,7 @@ class PiperVoice:
             volume=volume,
             language_id=language_id,
             speaker_embedding=speaker_embedding,
+            language=language,
         ):
             wav_file.writeframes(audio_bytes)
 
@@ -1499,6 +1652,7 @@ class PiperVoice:
         volume: float,
         language_id: int | None,
         speaker_embedding: np.ndarray | None,
+        phonemizer_language: str | None = None,
     ) -> Iterable[bytes]:
         """Render parsed SSML as one chunk without per-fragment padding."""
         base_length_scale = (
@@ -1528,6 +1682,7 @@ class PiperVoice:
             base_length_scale=base_length_scale,
             language_id=language_id,
             sentence_silence=sentence_silence,
+            phonemizer_language=phonemizer_language,
         )
 
     def _render_ssml(
@@ -1538,6 +1693,7 @@ class PiperVoice:
         base_length_scale: float,
         language_id: int | None,
         sentence_silence: float,
+        phonemizer_language: str | None = None,
     ) -> bytes:
         """Render SSML to 16-bit PCM by the ``[synthesis]`` rules (#1080).
 
@@ -1549,14 +1705,17 @@ class PiperVoice:
         zero samples end the document. ``synthesize_segment(text, phoneme_ids,
         prosody_rows, length_scale)`` returns the PCM of one segment, so the
         public ``PiperPlus`` API renders SSML with these rules over its own
-        inference. Raises :class:`~piper_plus.phonemize.ssml.SSMLInputError`
-        for input over the size limit.
+        inference. ``phonemizer_language`` (from a language code, see
+        :meth:`_select_language`) selects the G2P as on the plain-text path,
+        so ``pt-PT`` reads European Portuguese inside SSML too. Raises
+        :class:`~piper_plus.phonemize.ssml.SSMLInputError` for input over the
+        size limit.
         """
         from .phonemize.multilingual import UnicodeLanguageDetector
         from .phonemize.ssml import process_ssml
 
         segments = process_ssml(text)
-        phonemize_one = self._phonemize_one_factory(language_id)
+        phonemize_one = _phonemizer(self, language_id, phonemizer_language)
         language_map = self.config.language_id_map or {}
         language_by_id = {value: key for key, value in language_map.items()}
         context_language = language_by_id.get(language_id)
@@ -1617,8 +1776,12 @@ class PiperVoice:
         volume: float = 1.0,
         language_id: int | None = None,
         speaker_embedding: np.ndarray | None = None,
+        *,
+        language: str | None = None,
     ) -> Iterable[bytes]:
         """Synthesize raw audio per sentence from text.
+
+        ``language`` is a language code (see :meth:`phonemize`).
 
         Yields one PCM 16-bit mono audio chunk per sentence. Sentence
         boundaries are detected by :func:`piper_plus.text_splitter.split_sentences`
@@ -1633,6 +1796,7 @@ class PiperVoice:
         silence; very short plain-text inputs additionally receive
         Strategy C silence padding around every chunk.
         """
+        language_id, phonemizer_language = _select_language(self, language_id, language)
         # Strip control characters first, so the short-text check, SSML
         # detection and sentence splitting read the text that is spoken.
         text = strip_control_chars(text)
@@ -1648,6 +1812,7 @@ class PiperVoice:
                 volume=volume,
                 language_id=language_id,
                 speaker_embedding=speaker_embedding,
+                phonemizer_language=phonemizer_language,
             )
             return
         # Strategy C: auto-inject silence padding for very short plain text
@@ -1667,7 +1832,7 @@ class PiperVoice:
         if not sentences:
             return
 
-        phonemize_one = self._phonemize_one_factory(language_id)
+        phonemize_one = _phonemizer(self, language_id, phonemizer_language)
         parallelism = _resolve_g2p_parallelism(len(sentences))
 
         # 16-bit mono
@@ -1819,8 +1984,8 @@ class PiperVoice:
             See :meth:`synthesize_with_timing` for parameter descriptions.
         speaker_embedding : np.ndarray or None, optional
             Speaker embedding for zero-shot models: ``speaker_embedding_dim``
-            float32 values (the graph's width, else config.json's
-            ``speaker_embedding_dim``); another size raises
+            float32 values (``(dim,)`` or ``(1, dim)``; the graph's width,
+            else config.json's ``speaker_embedding_dim``); another size raises
             ``piper-plus: speaker_embedding: wrong-dim``.
         prosody_features : sequence of ``[a1, a2, a3]`` or None, optional
             Per-phoneme A1/A2/A3 values, one row per entry of ``phoneme_ids``
@@ -1963,34 +2128,9 @@ class PiperVoice:
         if durations is not None:
             durations = durations.squeeze()
         audio = audio_float_to_int16(audio.squeeze(), volume=volume)
-
-        # Strategy A: trim silence introduced by padding.
-        # Prefer durations-based precise trim; fall back to RMS when the model
-        # has no durations output (older VITS exports).
-        if was_padded:
-            if durations is not None:
-                audio = _trim_padding_by_durations(
-                    audio,
-                    durations,
-                    front_pad,
-                    back_pad,
-                    self.config.hop_size,
-                )
-            else:
-                audio = _trim_silence(audio)
-        elif durations is not None:
-            # Tier 1 workaround for Issue #499: VITS expands attention with
-            # ceil(w) but exposes raw w as durations, so the EOS frame(s)
-            # carry decoder leakage that sounds like the final syllable was
-            # repeated. Strategy A above already drops the EOS region for
-            # padded short text; this branch applies the same drop to every
-            # other input so long-text outputs are not left with the
-            # audible doubled tail.
-            audio = _trim_eos_region(
-                audio,
-                durations,
-                self.config.hop_size,
-            )
+        audio = _apply_post_trim(
+            audio, durations, was_padded, front_pad, back_pad, self.config.hop_size
+        )
 
         return audio.tobytes(), durations, original_phoneme_ids
 
@@ -2068,6 +2208,7 @@ class PiperVoice:
         volume: float = 1.0,
         language_id: int | None = None,
         speaker_embedding: np.ndarray | None = None,
+        language: str | None = None,
     ) -> tuple[bytes, TimingResult | None]:
         """Synthesize audio with phoneme timing information.
 
@@ -2099,6 +2240,10 @@ class PiperVoice:
         language_id : int or None, optional
             Language ID for multilingual models. Required for models that
             expose an ``lid`` input tensor.
+        language : str or None, optional
+            Language code instead of ``language_id`` (see :meth:`phonemize`;
+            ``pt-PT`` reads European Portuguese). ``ValueError`` for a code
+            the model's ``language_id_map`` does not have.
 
         Returns
         -------
@@ -2130,6 +2275,9 @@ class PiperVoice:
         ...         print(f'{p.phoneme}: {p.start_ms:.1f}-{p.end_ms:.1f} ms')
         """
         self._check_scales(length_scale, noise_scale, noise_w)
+        # The id of the code (the code itself reaches the G2P in phonemize);
+        # raises for an unknown code before the caller's WAV is touched.
+        language_id, phonemizer_language = _select_language(self, language_id, language)
         if wav_file is not None:
             # Before the synthesis, as synthesize() does: a synthesis error
             # (e.g. "piper-plus: output: wrong-dtype") must not leave the
@@ -2155,6 +2303,7 @@ class PiperVoice:
                     volume=volume,
                     language_id=language_id,
                     speaker_embedding=speaker_embedding,
+                    phonemizer_language=phonemizer_language,
                 )
             )
             if wav_file is not None:
@@ -2190,7 +2339,11 @@ class PiperVoice:
                 self.config.phoneme_id_map, pua_reverse
             )
 
-            sentence_phonemes = self.phonemize(text, language_id=language_id)
+            sentence_phonemes = (
+                self.phonemize(text, language_id=language_id)
+                if not language
+                else self.phonemize(text, language_id=language_id, language=language)
+            )
             num_silence_samples = int(sentence_silence * self.config.sample_rate)
             all_raw_frames: list[bytes] = []
 

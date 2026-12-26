@@ -672,13 +672,38 @@ TEST_F(OnnxIoKindsCli, JsonlIdsMustBeNonNegativeIntegers) {
     }
 }
 
-// lid is the caller's language id whatever the config's num_languages says
-// ([runtime_feed].lid): --language N and a JSONL language_id reach the graph
-// as given, also when the config has no num_languages (lid-without-language-map,
-// lid 1) or a smaller one (num_languages 2, lid 4 on a 6-language graph).
-TEST_F(OnnxIoKindsCli, LanguageIdIsNotGatedOnConfigNumLanguages) {
+// --language N and a JSONL language_id follow the --language rules of
+// docs/spec/cli-flag-contract.toml [language_resolution] (#1417,
+// language_code.hpp); the id they resolve to is fed as is ([runtime_feed].lid,
+// the engine does not narrow it):
+//   - a config without language_id_map / num_languages whose graph declares
+//     lid (lid-without-language-map): a warning that the id is not passed,
+//     then synthesis with lid 0 -- the load is not refused
+//     ([runtime_feed].config_gates_load = false);
+//   - a config with a map and num_languages 2 on a 6-language graph: id 4 is
+//     outside [0, 2), one "out of range" error line, exit 1, no file.
+TEST_F(OnnxIoKindsCli, LanguageIdFollowsTheLanguageResolutionRules) {
     const json* c = findCase(fixture_, "lid-without-language-map");
     ASSERT_NE(c, nullptr);
+    for (const bool viaFlag : {true, false}) {
+        const std::string stem = std::string("lid-no-map-") + (viaFlag ? "flag" : "jsonl");
+        SCOPED_TRACE(stem);
+        const fs::path wav = dir_ / (stem + ".wav");
+        std::vector<std::string> args = {"--output_file", wav.string()};
+        json extra = json{{"language_id", 1}};
+        if (viaFlag) {
+            args.insert(args.end(), {"--language", "1"});
+            extra = json{{"language_id", nullptr}};  // not given: --language applies
+        }
+        const auto r = jsonl(*c, stem, args, extra);
+        EXPECT_EQ(r.status, 0) << r.err;
+        EXPECT_TRUE(fs::exists(wav)) << r.err;
+        EXPECT_NE(r.err.find("no language_id_map"), std::string::npos) << r.err;
+        const auto feeds = loggedFeeds(r.err, "synthesis");
+        ASSERT_EQ(feeds.size(), 1u) << r.err;
+        EXPECT_EQ(feeds.front().at("lid").at("values"), json::array({0})) << r.err;
+    }
+
     json sixLang = json::parse(readBytes(kRoot / "test/models/multilingual-test-medium.onnx.json"));
     sixLang["num_languages"] = 2;
     const fs::path sixLangConfig = dir_ / "num-languages-2.onnx.json";
@@ -686,30 +711,24 @@ TEST_F(OnnxIoKindsCli, LanguageIdIsNotGatedOnConfigNumLanguages) {
     json sixLangCase = json::object();
     sixLangCase["model"] = (kRoot / "test/models/multilingual-test-medium.onnx").string();
     sixLangCase["config"] = sixLangConfig.string();
-
-    struct Target {
-        const json* c;
-        int lid;
-    };
-    for (const auto& t : {Target{c, 1}, Target{&sixLangCase, 4}}) {
-        const std::string lid = std::to_string(t.lid);
-        for (const bool viaFlag : {true, false}) {
-            const std::string stem = "lid-" + lid + (viaFlag ? "-flag" : "-jsonl");
-            SCOPED_TRACE(stem);
-            const fs::path wav = dir_ / (stem + ".wav");
-            std::vector<std::string> args = {"--output_file", wav.string()};
-            json extra = json{{"language_id", t.lid}};
-            if (viaFlag) {
-                args.insert(args.end(), {"--language", lid});
-                extra = json{{"language_id", nullptr}};  // not given: --language applies
-            }
-            const auto r = jsonl(*t.c, stem, args, extra);
-            EXPECT_EQ(r.status, 0) << r.err;
-            EXPECT_TRUE(fs::exists(wav)) << r.err;
-            const auto feeds = loggedFeeds(r.err, "synthesis");
-            ASSERT_EQ(feeds.size(), 1u) << r.err;
-            EXPECT_EQ(feeds.front().at("lid").at("values"), json::array({t.lid})) << r.err;
+    for (const bool viaFlag : {true, false}) {
+        const std::string stem = std::string("lid-4-of-2-") + (viaFlag ? "flag" : "jsonl");
+        SCOPED_TRACE(stem);
+        const fs::path wav = dir_ / (stem + ".wav");
+        std::vector<std::string> args = {"--output_file", wav.string()};
+        json extra = json{{"language_id", 4}};
+        if (viaFlag) {
+            args.insert(args.end(), {"--language", "4"});
+            extra = json::object();
         }
+        const auto r = jsonl(sixLangCase, stem, args, extra);
+        EXPECT_EQ(r.status, 1) << r.err;
+        EXPECT_FALSE(fs::exists(wav)) << r.err;
+        const std::string head = viaFlag
+                                     ? "piper-plus: --language: Language id 4 out of range [0, 2)"
+                                     : "piper-plus: JSON input: Language id 4 out of range [0, 2)";
+        EXPECT_EQ(linesStartingWith(r.err, head), 1u) << r.err;
+        EXPECT_TRUE(loggedFeeds(r.err, "synthesis").empty()) << r.err;
     }
 }
 

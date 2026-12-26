@@ -325,9 +325,11 @@ public class InferenceTests
     {
         var input = new SynthesisInput(PhonemeIds: [1, 2, 3]);
 
-        Assert.Equal(0.4f, input.NoiseScale);
-        Assert.Equal(1.0f, input.LengthScale);
-        Assert.Equal(0.5f, input.NoiseW);
+        // Unset scales are null: PiperSession resolves them from the config's
+        // inference section, else 0.4 / 1.0 / 0.5 (#1071).
+        Assert.Null(input.NoiseScale);
+        Assert.Null(input.LengthScale);
+        Assert.Null(input.NoiseW);
     }
 
     [Fact]

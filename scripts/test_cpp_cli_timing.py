@@ -1087,8 +1087,17 @@ def case_missing_timing_is_diagnosed(binary: Path, model: Path, config: Path) ->
             not timing.exists(),
             "a timing file was created for input that produced no phonemes",
         )
+        # The one "piper-plus: durations: <code> (...); no timing written to
+        # <path>" line of docs/spec/onnx-io-signature.toml
+        # [runtime_feed.timing] (#1471).
+        diagnostics = [
+            line
+            for line in proc.stderr.splitlines()
+            if line.startswith("piper-plus: durations: ")
+            and line.endswith(f"no timing written to {timing}")
+        ]
         _check(
-            "--output-timing" in log and "no phoneme timing" in log.lower(),
+            len(diagnostics) == 1,
             "the CLI skipped the timing write without saying why. Requesting "
             "--output-timing and receiving neither a file nor a diagnostic is "
             "exactly what made #652 hard to identify.\n" + log,
@@ -1254,6 +1263,40 @@ def case_output_dir_names_are_unique_and_plain(
             )
         return f"3 distinct plain names: {wavs[0].name} .. {wavs[-1].name}"
 
+
+def case_frame_shift_follows_config_hop(
+    binary: Path, model: Path, config: Path
+) -> str:
+    """`frame_shift_ms` is the config's hop, not the constant 256 (#1084 item 2).
+
+    main.cpp passed `/*hopSize=*/256` to outputTimingsAsJSON, so a model whose
+    config says another `audio.hop_size` got a frame shift that did not match
+    its frames. Runs the CLI with the fixture config rewritten to hop 512.
+    """
+    data = json.loads(config.read_text(encoding="utf-8"))
+    data.setdefault("audio", {})["hop_size"] = 512
+    sample_rate = int(data["audio"].get("sample_rate", 22050))
+    with tempfile.TemporaryDirectory() as tmp:
+        workdir = Path(tmp)
+        hop_config = workdir / "hop512.json"
+        hop_config.write_text(json.dumps(data), encoding="utf-8")
+        timing = workdir / "timing.json"
+        proc = run_cli(
+            binary, model, hop_config, REPORTER_TEXT, workdir, timing_path=timing
+        )
+        log = proc.stdout + proc.stderr
+        _check(proc.returncode == 0, f"CLI exited {proc.returncode}\n{log}")
+        _check(timing.is_file(), f"no timing file was written\n{log}")
+        payload = json.loads(timing.read_text(encoding="utf-8"))
+        expected = 512 / sample_rate * 1000.0
+        _check(
+            abs(payload["frame_shift_ms"] - expected) < 1e-6,
+            f"frame_shift_ms {payload['frame_shift_ms']} with audio.hop_size 512; "
+            f"expected {expected} (the constant 256 gives {expected / 2})",
+        )
+        return f"frame_shift_ms {payload['frame_shift_ms']:.4f}"
+
+
 CASES = (
     ("single_sentence_json", case_single_sentence_json),
     ("multi_unit_offsets", case_multi_unit_offsets),
@@ -1274,6 +1317,7 @@ CASES = (
     ("streaming_blank_input_writes_nothing", case_streaming_blank_input_writes_nothing),
     ("streaming_passes_speaker_embedding", case_streaming_passes_speaker_embedding),
     ("ssml_timing_is_written", case_ssml_timing_is_written),
+    ("frame_shift_follows_config_hop", case_frame_shift_follows_config_hop),
     ("output_dir_names_are_unique_and_plain",
      case_output_dir_names_are_unique_and_plain),
 )

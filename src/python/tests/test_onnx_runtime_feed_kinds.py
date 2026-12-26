@@ -1526,8 +1526,9 @@ class TestWarmup:
         self, case, tmp_path, monkeypatch, caplog
     ):
         """symbolic-embedding-width-no-config-dim: the reference refuses the
-        model at load, and a warmup given no width logs dim-unknown as a
-        non-fatal failure without running (no 192 is fed)."""
+        model at load, and a warmup given no width raises dim-unknown (a load
+        error, as in PR #1418, not a non-fatal warmup failure) without
+        running (no 192 is fed)."""
         monkeypatch.delenv("PIPER_PLUS_DISABLE_WARMUP", raising=False)
         model, config = _copy_case(case, tmp_path)
         session = _SpySession(onnxruntime.InferenceSession(str(model)))
@@ -1536,9 +1537,8 @@ class TestWarmup:
             ort_utils.resolve_session_speaker_embedding_dim(
                 session, json.loads(config.read_text(encoding="utf-8"))
             )
-        with caplog.at_level(logging.WARNING, logger=ort_utils.__name__):
+        with pytest.raises(ValueError, match=f"^{prefix}"):
             ort_utils.warmup_onnx_session(session, runs=1)
-        assert f"Warmup failed (non-fatal): {prefix}" in caplog.text
         assert not session.feeds
 
     def test_warmup_without_audio_check_runs_a_graph_without_output(

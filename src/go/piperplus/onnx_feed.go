@@ -113,13 +113,6 @@ func (e *OnnxEngine) checkSpeakerEmbeddingDim(emb []float32) error {
 	return nil
 }
 
-// SpeakerEmbeddingDim returns the width of the speaker_embedding input
-// resolved at load time (the graph's static width, else the config's
-// speaker_embedding_dim), or 0 when the model has no such input.
-func (e *OnnxEngine) SpeakerEmbeddingDim() int {
-	return int(e.speakerEmbeddingDim)
-}
-
 // observeFeed hands the feed to feedObserver (tests) and, at debug level,
 // logs the conditioning inputs (sid / lid / speaker_embedding /
 // speaker_embedding_mask) as one "onnx feed" record per input: the run

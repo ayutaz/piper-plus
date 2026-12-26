@@ -221,7 +221,8 @@ def write_config(output_path: Path) -> None:
             "length_scale": 1.0,
             "noise_w": 0.5,
         },
-        "phoneme_type": "espeak",
+        # "espeak" is rejected by every runtime (#1082); the ids are fed directly.
+        "phoneme_type": "multilingual",
         "phoneme_map": {},
         "phoneme_id_map": {
             "^": [1],

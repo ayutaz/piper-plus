@@ -16,6 +16,7 @@ on:
       - 'src/python/g2p/piper_plus_g2p/data/zh_en_loanword.json'
       - 'tests/fixtures/g2p/zh_en_loanword_matrix.json'
       - 'tests/fixtures/phoneme_input/jsonl_prosody_cases.json'
+      - 'tests/fixtures/config/config_interpretation_cases.json'
       - 'tests/fixtures/phoneme_input/scale_range_cases.json'
       - 'tests/fixtures/audio-corpus/parity/prosody_phoneme_ids.jsonl'
       # Embedded by PiperPlus.Cli / read by ChineseGoldenTests.
@@ -51,6 +52,7 @@ on:
       # Read by InlinePhonemeContractTests (#1087).
       - 'tests/fixtures/phoneme_input/inline_cases.json'
       - 'tests/fixtures/short_text/**'
+      - 'tests/fixtures/int16_conversion/**'
       - 'tests/fixtures/ort_session/**'
       - 'tests/fixtures/onnx_io_kinds/**'
       # Read by the SSML fixture tests (#1091).
@@ -94,6 +96,7 @@ on:
       - 'src/python/g2p/piper_plus_g2p/data/zh_en_loanword.json'
       - 'tests/fixtures/g2p/zh_en_loanword_matrix.json'
       - 'tests/fixtures/phoneme_input/jsonl_prosody_cases.json'
+      - 'tests/fixtures/config/config_interpretation_cases.json'
       - 'tests/fixtures/phoneme_input/scale_range_cases.json'
       - 'tests/fixtures/audio-corpus/parity/prosody_phoneme_ids.jsonl'
       # Embedded by PiperPlus.Cli / read by ChineseGoldenTests.
@@ -129,6 +132,7 @@ on:
       # Read by InlinePhonemeContractTests (#1087).
       - 'tests/fixtures/phoneme_input/inline_cases.json'
       - 'tests/fixtures/short_text/**'
+      - 'tests/fixtures/int16_conversion/**'
       - 'tests/fixtures/ort_session/**'
       - 'tests/fixtures/onnx_io_kinds/**'
       # Read by the SSML fixture tests (#1091).

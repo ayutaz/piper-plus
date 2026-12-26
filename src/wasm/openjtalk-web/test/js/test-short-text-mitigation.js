@@ -660,6 +660,31 @@ describe("trimSilence (Strategy A - post-trim)", { skip }, () => {
     const result = trimSilence(audio);
     assert.ok(result.length >= 2205);
   });
+
+  // #1084: the decision reads the peak-normalised int16 samples, as the
+  // Python runtime (`_trim_silence` on the int16 audio) does.
+  it("keeps quiet model output (judged after peak normalisation)", () => {
+    // Peak 0.005: every raw window is below 0.01, but the WAV writer
+    // scales it by 32767 / 0.01, so the sound is well above the threshold.
+    const audio = new Float32Array(10000);
+    audio.fill(0.005, 5000, 10000);
+    const result = trimSilence(audio);
+    // First sound window 19 (4864..5119), last full window 38 (..9984).
+    assert.equal(result.length, 9984 - 4864);
+    assert.equal(result[result.length - 1], audio[9983]);
+  });
+
+  it("does not judge the remainder after the last full window", () => {
+    // 2600 samples = 10 windows + 40 remainder; sound only in the remainder.
+    const audio = new Float32Array(2600);
+    audio.fill(0.5, 2560);
+    const result = trimSilence(audio);
+    assert.equal(result.length, 2205);
+    assert.ok(
+      result.every((s) => s === 0),
+      "keeps the first 2205 samples"
+    );
+  });
 });
 
 // ===========================================================================

@@ -743,7 +743,7 @@ public sealed class OnnxIoKindsContractTests
         ArgumentException ex = Assert.Throws<ArgumentException>(act);
         Assert.StartsWith(WrongDimPrefix, ex.Message, StringComparison.Ordinal);
         Assert.Contains($"got {got} values", ex.Message, StringComparison.Ordinal);
-        Assert.Contains($"takes {expected}", ex.Message, StringComparison.Ordinal);
+        Assert.Contains($"speaker_embedding input is {expected} wide", ex.Message, StringComparison.Ordinal);
     }
 
     private sealed record Captured(string Dtype, long[] Shape, double[] Values);

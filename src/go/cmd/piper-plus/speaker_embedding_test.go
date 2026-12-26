@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -12,8 +14,8 @@ import (
 // speaker_embedding_mask) a --speaker-embedding file is padded with zeros or
 // truncated to the width resolved at load (the graph's static width, else
 // config.json's speaker_embedding_dim) with a warning, as the Rust / C# / C++
-// CLIs do.
-// Other models get the values as read.
+// CLIs do. Other models get the values as read, and the engine rejects a
+// count other than their width as wrong-dim (#1082).
 func TestFitSpeakerEmbeddingForModel(t *testing.T) {
 	seq := func(n int) []float32 {
 		out := make([]float32, n)
@@ -34,7 +36,8 @@ func TestFitSpeakerEmbeddingForModel(t *testing.T) {
 		{"zero-shot shorter is padded", seq(4), true, 192, 192, true},
 		{"zero-shot longer is truncated", seq(256), true, 192, 192, true},
 		{"zero-shot exact is unchanged", seq(192), true, 192, 192, false},
-		{"zero-shot 256-wide graph pads to 256", seq(192), true, 256, 256, true},
+		{"zero-shot pads to the graph width", seq(192), true, 256, 256, true},
+		{"zero-shot truncates to the graph width", seq(300), true, 256, 256, true},
 		{"not zero-shot shorter is unchanged", seq(4), false, 192, 4, false},
 		{"not zero-shot longer is unchanged", seq(256), false, 192, 256, false},
 	}
@@ -70,5 +73,39 @@ func TestFitSpeakerEmbeddingForModel(t *testing.T) {
 				t.Fatalf("want no log, got %q", logged)
 			}
 		})
+	}
+}
+
+// An empty --speaker-embedding file (no values) is rejected by the CLI, even
+// for a zero-shot model: padding it would synthesize an all-zero speaker and
+// hide the broken file. It is "piper-plus: speaker_embedding: unreadable"
+// (docs/spec/onnx-io-signature.toml [runtime_feed]). The file is read before
+// the model is loaded, so the check needs no ONNX Runtime.
+func TestCLI_EmptySpeakerEmbeddingFileIsRejected(t *testing.T) {
+	dir := t.TempDir()
+	empty := filepath.Join(dir, "empty.bin")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	model := filepath.Join("..", "..", "..", "..", "test", "models", "zero-shot-test.onnx")
+	if _, err := os.Stat(model); err != nil {
+		t.Fatalf("zero-shot test model: %v", err)
+	}
+
+	savedModel, savedText, savedEmb, savedOut := modelPath, textInput, speakerEmbedding, outputFile
+	t.Cleanup(func() {
+		modelPath, textInput, speakerEmbedding, outputFile = savedModel, savedText, savedEmb, savedOut
+		rootCmd.SetArgs(nil)
+	})
+	rootCmd.SetArgs([]string{
+		"--model", model, "--text", "hello", "--speaker-embedding", empty,
+		"--output-file", filepath.Join(dir, "out.wav"),
+	})
+	err := rootCmd.Execute()
+	if err == nil || !strings.HasPrefix(formatCLIError(err), "piper-plus: speaker_embedding: unreadable") {
+		t.Fatalf("error = %v, want piper-plus: speaker_embedding: unreadable", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, "out.wav")); statErr == nil {
+		t.Fatal("an output file was written for an empty speaker embedding")
 	}
 }

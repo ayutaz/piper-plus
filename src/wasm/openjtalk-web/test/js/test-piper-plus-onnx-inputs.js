@@ -122,6 +122,11 @@ describe("PiperPlus speaker feeds accepted by real ORT Web WASM", () => {
           assert.ok(audio.every((x) => Number.isFinite(x) && Math.abs(x - expected) < 1e-5));
           if (fixture.dimension === "embedding_dim" && !supplied) {
             assert.equal(piper._speakerInputContract.embedding.shape[1], "embedding_dim");
+            // Without speaker_embedding_dim the dynamic width is not
+            // guessed: the contract fails with dim-unknown.
+            piper._config = { language_id_map: { en: 0 } };
+            piper._speakerInputSession = null;
+            await assert.rejects(infer, /piper-plus: speaker_embedding: dim-unknown/);
           }
         } finally {
           await session.release();

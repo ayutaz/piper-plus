@@ -23,7 +23,13 @@ namespace PiperPlus.Cli;
 ///   <item>fewer data bytes than <c>shape</c> needs is an error, bytes after them
 ///   are ignored.</item>
 /// </list>
-/// Errors are <see cref="InvalidDataException"/>.
+/// Errors are <see cref="InvalidDataException"/>. <see cref="Load"/> returns the
+/// values as stored; once the model is loaded the CLI fits them with
+/// <see cref="FitToModel"/>: for a zero-shot model (a <c>speaker_embedding</c>
+/// input and no <c>speaker_embedding_mask</c>) they are zero-padded or cut to
+/// the model's resolved width with a warning, as the Rust / Go / C++ CLIs do
+/// (#1422 / #1429). Any other model checks the count and fails with
+/// <c>wrong-dim</c> (#1082).
 /// </remarks>
 internal static class SpeakerEmbeddingFile
 {
@@ -31,38 +37,46 @@ internal static class SpeakerEmbeddingFile
 
     /// <summary>
     /// Reads the file and returns its values as stored;
-    /// <see cref="FitForModel"/> adjusts them to the model once it is loaded.
+    /// <see cref="FitToModel"/> adjusts them to the model once it is loaded.
     /// </summary>
     /// <exception cref="InvalidDataException">The file is malformed or holds no values.</exception>
     internal static float[] Load(string path) => ReadValues(File.ReadAllBytes(path));
 
     /// <summary>
-    /// The file's values as the model takes them
-    /// (<c>docs/spec/inference-input-contract.toml</c> <c>[speaker_embedding.file]</c>).
-    /// A zero-shot model (<c>speaker_embedding</c> without
-    /// <c>speaker_embedding_mask</c>) takes <paramref name="width"/> values, the
-    /// width resolved when the model was loaded (<c>PiperModel.SpeakerEmbeddingDim</c>:
-    /// the graph's axis, else config.json's <c>speaker_embedding_dim</c>), so
-    /// fewer are padded with zeros and more are truncated. Any other model
-    /// (the v1.12 voice-cloning exports with a mask, 256 wide) gets the values
-    /// unchanged; their width is checked at synthesis (<c>wrong-dim</c>).
+    /// The warning <see cref="FitToModel"/> gives, the same text as the Rust /
+    /// Go / C++ CLIs.
     /// </summary>
-    /// <param name="values">The values the file holds (<see cref="ReadValues"/>).</param>
-    /// <param name="zeroShot">The model declares speaker_embedding and no speaker_embedding_mask.</param>
-    /// <param name="width">The model's resolved <c>speaker_embedding</c> width, or <c>null</c> without that input.</param>
-    /// <param name="adjusted"><c>true</c> when the values were padded or truncated (the caller warns).</param>
-    /// <returns>The values to feed.</returns>
-    internal static float[] FitForModel(float[] values, bool zeroShot, int? width, out bool adjusted)
+    /// <param name="count">The values the file holds.</param>
+    /// <param name="width">The model's <c>speaker_embedding</c> width.</param>
+    /// <returns>The warning text.</returns>
+    internal static string FitWarning(int count, int width) =>
+        $"Speaker embedding has {count} values, expected {width}; padding/truncating";
+
+    /// <summary>
+    /// Fits a <c>--speaker-embedding</c> file's values to the model. For a
+    /// zero-shot model (<paramref name="zeroShot"/>: a <c>speaker_embedding</c>
+    /// input and no <c>speaker_embedding_mask</c>) whose width is known, a
+    /// shorter embedding (of at least one value: <see cref="Load"/> rejects an
+    /// empty file) is padded with zeros and a longer one cut, and
+    /// <paramref name="warn"/> gets <see cref="FitWarning"/>. Otherwise the
+    /// values are returned unchanged, so a model with the mask still fails
+    /// with <c>wrong-dim</c> on a count that differs.
+    /// </summary>
+    /// <param name="values">The values <see cref="Load"/> returned.</param>
+    /// <param name="zeroShot">The model has <c>speaker_embedding</c> and no <c>speaker_embedding_mask</c>.</param>
+    /// <param name="width">The model's resolved width (<c>PiperModel.SpeakerEmbeddingDim</c>).</param>
+    /// <param name="warn">Gets the warning when the values are padded or cut.</param>
+    /// <returns><paramref name="values"/>, or a new array of <paramref name="width"/> values.</returns>
+    internal static float[] FitToModel(float[] values, bool zeroShot, int? width, Action<string> warn)
     {
-        ArgumentNullException.ThrowIfNull(values);
-        adjusted = zeroShot && width is int w && values.Length != w;
-        if (!adjusted)
+        if (!zeroShot || width is not int w || values.Length == w)
         {
             return values;
         }
 
-        var fitted = new float[width!.Value];
-        Array.Copy(values, fitted, Math.Min(values.Length, fitted.Length));
+        warn(FitWarning(values.Length, w));
+        var fitted = new float[w];
+        Array.Copy(values, fitted, Math.Min(values.Length, w));
         return fitted;
     }
 
@@ -96,7 +110,7 @@ internal static class SpeakerEmbeddingFile
     }
 
     /// <summary>
-    /// The values the file holds, before <see cref="FitForModel"/>. A file
+    /// The values the file holds, before <see cref="FitToModel"/>. A file
     /// with no values (an empty raw file, or a <c>.npy</c> whose <c>shape</c>
     /// holds 0 values) is an error, not an embedding to zero-pad.
     /// </summary>

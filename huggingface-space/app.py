@@ -39,6 +39,8 @@ from piper_plus.text_sanitize import strip_control_chars  # noqa: E402
 from piper_train.infer_onnx import text_to_phoneme_ids_and_prosody  # noqa: E402
 from piper_train.ort_utils import (  # noqa: E402
     build_conditioning_feed,
+    parse_phoneme_type,
+    resolve_scales,
     resolve_session_speaker_embedding_dim,
     run_and_read_outputs,
 )
@@ -118,9 +120,30 @@ def _get_session(model_path: str) -> onnxruntime.InferenceSession:
 
 
 def load_model_config(config_path: str) -> dict:
-    """Load model configuration from JSON file"""
+    """Load model configuration from JSON file.
+
+    An unsupported ``phoneme_type`` (espeak, text, ...) raises ``ValueError``
+    (Issue #1082).
+    """
     with open(config_path, encoding="utf-8") as f:
-        return json.load(f)
+        config = json.load(f)
+    parse_phoneme_type(config)
+    return config
+
+
+def model_scales(model_name: str) -> tuple[float, float, float]:
+    """``(length_scale, noise_scale, noise_w)`` the sliders start at.
+
+    config.json's ``inference`` section of the model, else 1.0 / 0.4 / 0.5
+    (Issue #1071). Ordered like the sliders.
+    """
+    config_path = MODELS.get(model_name, {}).get("config")
+    inference = None
+    if config_path and Path(config_path).exists():
+        with open(config_path, encoding="utf-8") as f:
+            inference = json.load(f).get("inference")
+    noise_scale, length_scale, noise_w = resolve_scales(inference)
+    return length_scale, noise_scale, noise_w
 
 
 def _synthesize_utterance(
@@ -147,7 +170,11 @@ def _synthesize_utterance(
     phoneme_id_map = config.get("phoneme_id_map", {})
     language_id_map = config.get("language_id_map", {})
     phoneme_ids, prosody_features_data = text_to_phoneme_ids_and_prosody(
-        text, phoneme_id_map, language=language, language_id_map=language_id_map
+        text,
+        phoneme_id_map,
+        language=language,
+        language_id_map=language_id_map,
+        phoneme_type=parse_phoneme_type(config),
     )
 
     if not phoneme_ids:
@@ -216,9 +243,9 @@ def synthesize_speech(
     text: str,
     model_name: str,
     speaker_id: int = 0,
-    length_scale: float = 1.0,
-    noise_scale: float = 0.4,
-    noise_w: float = 0.5,
+    length_scale: float | None = None,
+    noise_scale: float | None = None,
+    noise_w: float | None = None,
 ) -> tuple[int, np.ndarray]:
     """Generate speech from text (plain or SSML) using the selected model.
 
@@ -226,6 +253,10 @@ def synthesize_speech(
     SSML (``<speak>``, docs/spec/ssml-contract.toml) is rendered segment by
     segment by ``zero_shot.render_ssml_segments``, so ``<break>`` and
     ``<prosody rate>`` take effect; plain text is one utterance.
+
+    A scale left ``None`` comes from config.json's ``inference`` section,
+    else 0.4 / 1.0 / 0.5 (Issue #1071); SSML segments scale the resolved
+    length_scale by their rate.
     """
 
     text = strip_control_chars(text)
@@ -242,7 +273,16 @@ def synthesize_speech(
 
     model_info = MODELS[model_name]
     language = model_info["language"]
-    config = load_model_config(model_info["config"])
+    try:
+        config = load_model_config(model_info["config"])
+    except ValueError as e:
+        raise gr.Error(str(e)) from e
+    noise_scale, length_scale, noise_w = resolve_scales(
+        config.get("inference"),
+        noise_scale=noise_scale,
+        length_scale=length_scale,
+        noise_w=noise_w,
+    )
 
     # Get cached ONNX session
     try:
@@ -330,6 +370,11 @@ def on_model_change(model_name: str) -> str:
     return SAMPLE_TEXTS.get(language, "")
 
 
+def on_model_change_scales(model_name: str) -> tuple[float, float, float]:
+    """Slider values (length, noise, noise_w) from the selected model's config."""
+    return model_scales(model_name)
+
+
 def on_zero_shot_language_change(language: str) -> str:
     """Return a sample text the zero-shot model can speak in ``language``."""
     return zero_shot.SAMPLE_TEXTS.get(language, "")
@@ -369,25 +414,27 @@ def _build_zero_shot_tab() -> None:
                 sources=["upload", "microphone"],
                 type="numpy",
             )
+            # Start at the zs-v1 config's inference values (Issue #1071).
+            zs_noise, zs_length, zs_noise_w = zero_shot.default_scales()
             length_scale = gr.Slider(
                 label="Speed (Lower = faster speech)",
                 minimum=0.5,
                 maximum=2.0,
-                value=1.0,
+                value=zs_length,
                 step=0.1,
             )
             noise_scale = gr.Slider(
                 label="Expressiveness",
                 minimum=0.0,
                 maximum=1.0,
-                value=0.667,
+                value=zs_noise,
                 step=0.01,
             )
             noise_w = gr.Slider(
                 label="Phoneme Duration Variance",
                 minimum=0.0,
                 maximum=1.0,
-                value=0.8,
+                value=zs_noise_w,
                 step=0.01,
             )
             synthesize_btn = gr.Button("Generate Speech", variant="primary")
@@ -448,11 +495,16 @@ def create_interface():
                             maximum=10,
                         )
 
+                        # Start at the model config's inference values
+                        # (Issue #1071); a model change updates them.
+                        init_length, init_noise, init_noise_w = model_scales(
+                            next(iter(MODELS.keys()))
+                        )
                         length_scale = gr.Slider(
                             label="Speed (Lower = faster speech)",
                             minimum=0.5,
                             maximum=2.0,
-                            value=1.0,
+                            value=init_length,
                             step=0.1,
                         )
 
@@ -460,7 +512,7 @@ def create_interface():
                             label="Expressiveness",
                             minimum=0.0,
                             maximum=1.0,
-                            value=0.4,
+                            value=init_noise,
                             step=0.01,
                         )
 
@@ -468,7 +520,7 @@ def create_interface():
                             label="Phoneme Duration Variance",
                             minimum=0.0,
                             maximum=1.0,
-                            value=0.5,
+                            value=init_noise_w,
                             step=0.01,
                         )
 
@@ -532,6 +584,11 @@ def create_interface():
                     inputs=[model_dropdown],
                     outputs=[text_input],
                 )
+                model_dropdown.change(
+                    fn=on_model_change_scales,
+                    inputs=[model_dropdown],
+                    outputs=[length_scale, noise_scale, noise_w],
+                )
 
                 synthesize_btn.click(
                     fn=synthesize_speech,
@@ -577,7 +634,8 @@ def create_minimal_interface():
         )
 
         synthesize_btn.click(
-            fn=lambda text, model: synthesize_speech(text, model, 0, 1.0, 0.4, 0.5),
+            # Scales from the model's config.json inference section.
+            fn=lambda text, model: synthesize_speech(text, model, 0),
             inputs=[text_input, model_dropdown],
             outputs=audio_output,
         )

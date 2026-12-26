@@ -20,6 +20,8 @@ import onnxruntime as ort
 
 from ..config import (
     SPEAKER_EMBEDDING_DIM_KEY,
+    resolve_hop_size,
+    resolve_scales,
     resolve_speaker_embedding_dim,
     session_speaker_embedding_dim,
 )
@@ -32,10 +34,10 @@ from ..voice import (
     _create_session_with_cache,
     _get_env_intra_thread_limit,
     _pad_phoneme_ids,
+    _rms_trim_range,
     _short_text_noise_scales,
     _trim_eos_region,
     _trim_padding_by_durations,
-    _trim_silence,
     _warmup_session,
     check_audio_output_declared,
     fill_declared_inputs,
@@ -48,10 +50,6 @@ logger = logging.getLogger(__name__)
 # VITS is a small model (15-75 MB); more than 4 intra-op threads adds
 # synchronization overhead that exceeds the parallelism benefit.
 MAX_INTRA_THREADS = 4
-
-# hop_size of the bundled models (22050 Hz, 256-sample hop); used when the
-# config has no ``audio.hop_size``.
-DEFAULT_HOP_SIZE = 256
 
 
 # ---------------------------------------------------------------------------
@@ -313,9 +311,9 @@ def _synthesize_short_text_aware(
     config: dict | None,
     speaker_id: int,
     language_id: int | None,
-    noise_scale: float,
-    length_scale: float,
-    noise_w: float,
+    noise_scale: float | None,
+    length_scale: float | None,
+    noise_w: float | None,
     prosody_features: list[dict | None] | None,
     convert,
     speaker_embedding: np.ndarray | None = None,
@@ -334,6 +332,13 @@ def _synthesize_short_text_aware(
     without ``durations`` falls back to the RMS trim.
     """
     input_names = {inp.name for inp in session.get_inputs()}
+
+    noise_scale, length_scale, noise_w = resolve_scales(
+        (config or {}).get("inference"),
+        noise_scale=noise_scale,
+        length_scale=length_scale,
+        noise_w=noise_w,
+    )
 
     # Strategy B uses the length before padding.
     noise_scale, noise_w = _short_text_noise_scales(
@@ -396,23 +401,26 @@ def _synthesize_short_text_aware(
     check_audio_output_declared(output_names)
     outputs = session.run(output_names, feed)
     raw_audio, raw_durations = read_audio_and_durations(output_names, outputs)
-    audio = convert(raw_audio.reshape(-1))
+    raw_audio = raw_audio.reshape(-1)
+    audio = convert(raw_audio)
 
     if not has_bos_eos:
         return audio
 
     durations = None if raw_durations is None else raw_durations.reshape(-1)
-    hop_size = int((config or {}).get("audio", {}).get("hop_size", DEFAULT_HOP_SIZE))
+    hop_size = resolve_hop_size(config)
 
     if was_padded:
         if durations is not None:
             return _trim_padding_by_durations(
                 audio, durations, front_pad, back_pad, hop_size
             )
-        if audio.dtype == np.int16:
-            return _trim_silence(audio)
-        # _trim_silence reads int16-scaled samples; keep the float values.
-        return _trim_silence(audio * 32768.0) / 32768.0
+        # The RMS trim decides on the peak-normalised int16 samples, as
+        # PiperVoice does, for the float output too (#1084): scaling the
+        # clipped float by 32768 skipped the peak normalisation, so a quiet
+        # model's speech read as silence.
+        start, end = _rms_trim_range(_voice_audio_float_to_int16(raw_audio))
+        return audio[start:end]
     if durations is not None:
         # Issue #499: the EOS frames carry decoder leakage.
         return _trim_eos_region(audio, durations, hop_size)
@@ -431,9 +439,9 @@ def synthesize(
     config: dict | None = None,
     speaker_id: int = 0,
     language_id: int | None = None,
-    noise_scale: float = 0.4,
-    length_scale: float = 1.0,
-    noise_w: float = 0.5,
+    noise_scale: float | None = None,
+    length_scale: float | None = None,
+    noise_w: float | None = None,
     prosody_features: list[dict | None] | None = None,
     speaker_embedding: np.ndarray | None = None,
 ) -> np.ndarray:
@@ -457,6 +465,8 @@ def synthesize(
         noise_scale: Audio variation control.
         length_scale: Speaking speed (smaller = faster).
         noise_w: Phoneme duration variation.
+            A scale left ``None`` comes from ``config["inference"]``, else
+            0.4 / 1.0 / 0.5 (:func:`piper_plus.config.resolve_scales`).
         prosody_features: Per-phoneme ``{"a1": int, "a2": int, "a3": int}``
             dicts (or *None* entries).  Padded/truncated to match
             *phoneme_ids* length.
@@ -504,9 +514,9 @@ def synthesize_float(
     config: dict | None = None,
     speaker_id: int = 0,
     language_id: int | None = None,
-    noise_scale: float = 0.4,
-    length_scale: float = 1.0,
-    noise_w: float = 0.5,
+    noise_scale: float | None = None,
+    length_scale: float | None = None,
+    noise_w: float | None = None,
     prosody_features: list[dict | None] | None = None,
     speaker_embedding: np.ndarray | None = None,
 ) -> np.ndarray:

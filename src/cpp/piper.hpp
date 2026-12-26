@@ -20,6 +20,11 @@
 #include "phoneme_parser.hpp"
 // DEFAULT_WARMUP_RUNS and the other docs/spec/ort-session-contract.toml values
 #include "ort_session_constants.hpp"
+// DEFAULT_NOISE_SCALE etc. and the config.json resolvers (#1071 / #1082)
+#include "config_interpretation.hpp"
+
+// kDefaultHopSize, the default `hopSize` of the timing writers below
+#include "hop_size.hpp"
 
 namespace piper {
 
@@ -80,32 +85,38 @@ inline PhonemeIdConfig phonemeIdConfigFor(const PhonemizeConfig& phonemizeConfig
 }
 
 struct SynthesisConfig {
-  // VITS inference settings
-  float noiseScale = 0.4f;
-  float lengthScale = 1.0f;
-  float noiseW = 0.5f;
+    // VITS inference settings. loadVoice() sets them from the config's
+    // `inference` section (resolveInferenceScales, config_interpretation.hpp).
+    float noiseScale = DEFAULT_NOISE_SCALE;
+    float lengthScale = DEFAULT_LENGTH_SCALE;
+    float noiseW = DEFAULT_NOISE_W;
 
-  // Audio settings
-  int sampleRate = 22050;
-  int sampleWidth = 2; // 16-bit
-  int channels = 1;    // mono
+    // Audio settings
+    int sampleRate = 22050;
+    int sampleWidth = 2;  // 16-bit
+    int channels = 1;     // mono
 
-  // Speaker id from 0 to numSpeakers - 1
-  std::optional<SpeakerId> speakerId;
+    // Speaker id from 0 to numSpeakers - 1
+    std::optional<SpeakerId> speakerId;
 
-  // Speaker embedding for zero-shot TTS / voice cloning. Its length must be
-  // the width resolved at load (ModelSession::speakerEmbeddingDim).
-  // Empty / unset = zero fallback (mask 0 when the model has a mask).
-  std::optional<std::vector<float>> speakerEmbedding;
+    // Speaker embedding for zero-shot TTS / voice cloning. Its length must be
+    // the width resolved at load (ModelSession::speakerEmbeddingDim, else
+    // synthesis fails with "piper-plus: speaker_embedding: wrong-dim").
+    // Empty / unset = zero fallback (mask 0 when the model has a mask).
+    std::optional<std::vector<float>> speakerEmbedding;
 
-  // Language id fed as `lid` when the graph declares it (unset = 0). Not
-  // bounded by ModelConfig::numLanguages ([runtime_feed].lid).
-  std::optional<LanguageId> languageId;
+    // Language id fed as `lid` when the graph declares it (unset = 0). Not
+    // bounded by ModelConfig::numLanguages ([runtime_feed].lid).
+    std::optional<LanguageId> languageId;
 
-  // Extra silence
-  float sentenceSilenceSeconds = 0.2f;
-  std::optional<std::map<piper::Phoneme, float>> phonemeSilenceSeconds;
+    // Portuguese segments use the European phonemizer (language code pt-PT /
+    // pt-pt) instead of the Brazilian one. The language id stays the one of
+    // "pt" (docs/spec/pt-dialect-contract.toml, language_code.hpp).
+    bool europeanPortuguese = false;
 
+    // Extra silence
+    float sentenceSilenceSeconds = 0.2f;
+    std::optional<std::map<piper::Phoneme, float>> phonemeSilenceSeconds;
 };
 
 struct ModelConfig {
@@ -164,9 +175,9 @@ struct ModelSession {
 // duplicating tensor-construction logic.
 struct InferenceInputs {
   std::vector<int64_t> phonemeIds;
-  float noiseScale  = 0.4f;
-  float lengthScale = 1.0f;
-  float noiseW      = 0.5f;
+  float noiseScale = DEFAULT_NOISE_SCALE;
+  float lengthScale = DEFAULT_LENGTH_SCALE;
+  float noiseW = DEFAULT_NOISE_W;
   std::optional<int64_t> speakerId;
   std::optional<int64_t> languageId;
   // Flat [a1,a2,a3, a1,a2,a3, ...] per phoneme. Empty = no prosody.
@@ -422,13 +433,12 @@ void phonemesToAudioStreaming(PiperConfig &config, Voice &voice,
 // Emits the spec-canonical fields (`start_ms`, `end_ms`, `duration_ms`,
 // `total_duration_ms`, `sample_rate`, `frame_shift_ms`) alongside the legacy
 // fields (`start`, `end`, `start_frame`, `end_frame`, `total_duration`) for
-// backward compatibility.  `hopSize` defaults to 256 (VITS default) and is
-// used for the `frame_shift_ms` calculation.
-void outputTimingsAsJSON(const std::vector<PhonemeInfo> &timings,
-                         std::ostream &output,
-                         const std::string &text = "",
-                         int sampleRate = 22050,
-                         int hopSize = 256);
+// backward compatibility.  `hopSize` defaults to kDefaultHopSize
+// (hop_size.hpp, the VITS default) and is used for the `frame_shift_ms`
+// calculation; callers with a voice pass configHopSize(voice.configRoot).
+void outputTimingsAsJSON(const std::vector<PhonemeInfo>& timings, std::ostream& output,
+                         const std::string& text = "", int sampleRate = 22050,
+                         int hopSize = kDefaultHopSize);
 
 // Overload that is told the emitted stream length, in samples, so
 // `total_duration_ms` can follow the contract's
@@ -469,10 +479,8 @@ void outputTimingsAsTSV(const std::vector<PhonemeInfo> &timings,
 
 // Output phoneme timing information as SubRip (SRT) subtitles.
 // Format: HH:MM:SS,mmm timestamps, 1-based index, UTF-8 (no BOM).
-void outputTimingsAsSRT(const std::vector<PhonemeInfo> &timings,
-                        std::ostream &output,
-                        double sampleRate = 22050.0,
-                        int hopSize = 256);
+void outputTimingsAsSRT(const std::vector<PhonemeInfo>& timings, std::ostream& output,
+                        double sampleRate = 22050.0, int hopSize = kDefaultHopSize);
 
 // Phonemize result (extracted from textToAudio)
 struct PhonemizeResult {

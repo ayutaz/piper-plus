@@ -57,10 +57,25 @@ static PiperPlus.Core.Inference.SentenceAudio.operator !=(PiperPlus.Core.Inferen
 static PiperPlus.Core.Inference.SentenceAudio.operator ==(PiperPlus.Core.Inference.SentenceAudio? left, PiperPlus.Core.Inference.SentenceAudio? right) -> bool
 PiperPlus.Core.Inference.PiperSession.Logger.get -> Microsoft.Extensions.Logging.ILogger!
 PiperPlus.Core.Inference.PiperSession.Logger.set -> void
-PiperPlus.Core.Inference.PiperSession.SynthesizeText(string! text, System.Func<string!, PiperPlus.Core.Inference.SynthesisInput!>! encode) -> short[]!
-PiperPlus.Core.Inference.SsmlSynthesizer
-static PiperPlus.Core.Inference.SsmlSynthesizer.Synthesize(string! ssml, int sampleRate, float sentenceSilenceSeconds, System.Func<string!, float, short[]!>! synthesizeSegment) -> short[]!
+*REMOVED*PiperPlus.Core.Inference.SynthesisInput.Deconstruct(out long[]! PhonemeIds, out int SpeakerId, out int LanguageId, out long[]? ProsodyFeatures, out float NoiseScale, out float LengthScale, out float NoiseW, out float[]? SpeakerEmbedding) -> void
+*REMOVED*PiperPlus.Core.Inference.SynthesisInput.LengthScale.get -> float
+*REMOVED*PiperPlus.Core.Inference.SynthesisInput.NoiseScale.get -> float
+*REMOVED*PiperPlus.Core.Inference.SynthesisInput.NoiseW.get -> float
+*REMOVED*PiperPlus.Core.Inference.SynthesisInput.SynthesisInput(long[]! PhonemeIds, int SpeakerId = 0, int LanguageId = 0, long[]? ProsodyFeatures = null, float NoiseScale = 0.4, float LengthScale = 1, float NoiseW = 0.5, float[]? SpeakerEmbedding = null) -> void
+PiperPlus.Core.Inference.SynthesisInput.Deconstruct(out long[]! PhonemeIds, out int SpeakerId, out int LanguageId, out long[]? ProsodyFeatures, out float? NoiseScale, out float? LengthScale, out float? NoiseW, out float[]? SpeakerEmbedding) -> void
+PiperPlus.Core.Inference.SynthesisInput.LengthScale.get -> float?
+PiperPlus.Core.Inference.SynthesisInput.NoiseScale.get -> float?
+PiperPlus.Core.Inference.SynthesisInput.NoiseW.get -> float?
+PiperPlus.Core.Inference.SynthesisInput.SynthesisInput(long[]! PhonemeIds, int SpeakerId = 0, int LanguageId = 0, long[]? ProsodyFeatures = null, float? NoiseScale = null, float? LengthScale = null, float? NoiseW = null, float[]? SpeakerEmbedding = null) -> void
+PiperPlus.Core.Config.InferenceScales
+const PiperPlus.Core.Config.InferenceScales.DefaultLengthScale = 1 -> float
+const PiperPlus.Core.Config.InferenceScales.DefaultNoiseScale = 0.4 -> float
+const PiperPlus.Core.Config.InferenceScales.DefaultNoiseW = 0.5 -> float
+static PiperPlus.Core.Config.InferenceScales.Resolve(float? noiseScale, float? lengthScale, float? noiseW, PiperPlus.Core.Config.InferenceConfig? config) -> (float NoiseScale, float LengthScale, float NoiseW)
 PiperPlus.Core.Config.PiperConfig.SpeakerEmbeddingDim.get -> int?
 PiperPlus.Core.Config.PiperConfig.SpeakerEmbeddingDim.set -> void
 PiperPlus.Core.Inference.PiperModel.SpeakerEmbeddingDim.get -> int?
 PiperPlus.Core.Inference.PiperModel.Warmup(int runs = 2, Microsoft.Extensions.Logging.ILogger? logger = null) -> void
+PiperPlus.Core.Inference.PiperSession.SynthesizeText(string! text, System.Func<string!, PiperPlus.Core.Inference.SynthesisInput!>! encode) -> short[]!
+PiperPlus.Core.Inference.SsmlSynthesizer
+static PiperPlus.Core.Inference.SsmlSynthesizer.Synthesize(string! ssml, int sampleRate, float sentenceSilenceSeconds, System.Func<string!, float, short[]!>! synthesizeSegment) -> short[]!

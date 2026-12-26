@@ -28,9 +28,9 @@ use crate::token_map::token_to_pua;
 // ---------------------------------------------------------------------------
 
 const PUA_Y_VOWEL: char = '\u{E01E}'; // y_vowel [y] (lune, tu)
-const PUA_NASAL_EIN: char = '\u{E056}'; // nasal open-mid front unrounded
-const PUA_NASAL_AN: char = '\u{E057}'; // nasal open back unrounded
-const PUA_NASAL_ON: char = '\u{E058}'; // nasal open-mid back rounded
+const PUA_NASAL_EIN: char = '\u{E056}'; // ɛ̃ -- nasal open-mid front unrounded
+const PUA_NASAL_AN: char = '\u{E057}'; // ɑ̃ -- nasal open back unrounded
+const PUA_NASAL_ON: char = '\u{E058}'; // ɔ̃ -- nasal open-mid back rounded
 
 // Single IPA codepoints
 const IPA_OPEN_E: char = '\u{025B}'; // open-mid front unrounded

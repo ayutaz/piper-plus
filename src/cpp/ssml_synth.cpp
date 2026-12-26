@@ -6,29 +6,13 @@
 #include <cmath>
 #include <exception>
 
+#include "hop_size.hpp"
 #include "phoneme_timing_concat.hpp"
 #include "ssml.hpp"
 
 namespace piper {
 
 namespace {
-
-// The model's hop size, read the way piper.cpp's resolveHopSize does:
-// audio.hop_size in the voice config, else 256. The SSML loop used the
-// constant 256, so a model with another hop got segment frame offsets that
-// disagreed with the frames inside each segment (issue #1084).
-int ssmlHopSize(const Voice& voice) {
-    constexpr int kDefaultHopSize = 256;
-    const auto& root = voice.configRoot;
-    if (root.contains("audio") && root["audio"].contains("hop_size") &&
-        root["audio"]["hop_size"].is_number_integer()) {
-        const int hop = root["audio"]["hop_size"].get<int>();
-        if (hop > 0) {
-            return hop;
-        }
-    }
-    return kDefaultHopSize;
-}
 
 // Round half to even, as Python's round() does (`[synthesis]` in
 // docs/spec/ssml-contract.toml): 220.5 -> 220, 661.5 -> 662. Written out
@@ -75,7 +59,11 @@ void synthesizeSsmlSegments(const std::string& ssmlText, Voice& voice, Synthesis
     const float originalSentenceSilence = voice.synthesisConfig.sentenceSilenceSeconds;
     const int sampleRate = voice.synthesisConfig.sampleRate;
     const int channels = voice.synthesisConfig.channels;
-    const int hopSize = ssmlHopSize(voice);
+    // audio.hop_size in the voice config, else 256 (hop_size.hpp, the one
+    // reader for every C++ caller). The SSML loop used the constant 256, so a
+    // model with another hop got segment frame offsets that disagreed with the
+    // frames inside each segment (issue #1084).
+    const int hopSize = configHopSize(voice.configRoot);
     bool anyOutput = false;
 
     for (std::size_t segIdx = 0; segIdx < segments.size(); ++segIdx) {

@@ -13,8 +13,11 @@ import onnxruntime
 from piper_plus_g2p.base import Phonemizer
 from piper_plus_g2p.ssml import SSMLParser
 from piper_train.infer_onnx import (
+    LanguageNotInModelError,
     ids_have_bos_eos,
     prepare_short_text_input,
+    resolve_hop_size,
+    resolve_language_id,
     text_to_phoneme_ids_and_prosody,
     trim_short_text_output,
 )
@@ -22,6 +25,8 @@ from piper_train.model_manager import print_model_notice
 from piper_train.ort_utils import (
     build_conditioning_feed,
     create_session_with_cache,
+    parse_phoneme_type,
+    resolve_scales,
     resolve_session_speaker_embedding_dim,
     run_and_read_outputs,
     warmup_onnx_session,
@@ -45,6 +50,9 @@ from piper_train.ort_utils import (
 #   is neither Swedish nor Japanese — just confusing. We hide these
 #   languages from the UI rather than ship that footgun. Re-add `ko` / `sv`
 #   here once a checkpoint with those language ids is published.
+#
+# `pt-PT` reads European Portuguese with the model's `pt` language id
+# (docs/spec/pt-dialect-contract.toml, Issue #1399); `pt` is Brazilian.
 SAMPLE_TEXTS = {
     "ja": "こんにちは、今日はとても良い天気ですね。散歩に出かけましょう。",
     "en": "Hello, how are you today? The weather is beautiful, let's go for a walk.",
@@ -52,6 +60,7 @@ SAMPLE_TEXTS = {
     "es": "Hola, ¿cómo estás hoy? El clima es hermoso, vamos a dar un paseo.",
     "fr": "Bonjour, comment allez-vous aujourd'hui? Il fait beau, allons nous promener.",
     "pt": "Olá, como você está hoje? O tempo está lindo, vamos dar um passeio.",
+    "pt-PT": "Olá, como está hoje? Está um dia lindo, vamos dar um passeio.",
 }
 
 
@@ -101,14 +110,30 @@ def _get_speaker_embedding_dim(model_path: str) -> int | None:
 
 
 def _get_config(model_path: str) -> dict | None:
-    """Return a cached config dict, loading from disk if needed."""
+    """Return a cached config dict, loading from disk if needed.
+
+    An unsupported ``phoneme_type`` (espeak, text, ...) raises ``ValueError``
+    (Issue #1082).
+    """
     with _cache_lock:
         if model_path not in _config_cache:
             config = load_config(model_path)
             if config is None:
                 return None
+            parse_phoneme_type(config)
             _config_cache[model_path] = config
         return _config_cache[model_path]
+
+
+def model_scales(model_path: str | None) -> tuple[float, float, float]:
+    """``(noise_scale, length_scale, noise_w)`` the sliders start at.
+
+    config.json's ``inference`` section of the model, else 0.4 / 1.0 / 0.5
+    (Issue #1071). The sliders always pass a value, so what the user sees is
+    what the model gets.
+    """
+    config = load_config(model_path) if model_path else None
+    return resolve_scales(config.get("inference") if config else None)
 
 
 def audio_float_to_int16(
@@ -189,17 +214,25 @@ def _build_session_inputs(
     docs/spec/onnx-io-signature.toml [runtime_feed]: ``sid`` / ``lid``
     whenever declared; the WebUI takes no embedding, so ``speaker_embedding``
     is zeros of ``speaker_embedding_dim`` (the width resolved when the model
-    loaded, ``_get_speaker_embedding_dim``; without it a dynamic axis is
-    ``piper-plus: speaker_embedding: dim-unknown``) and
+    loaded, ``_get_speaker_embedding_dim``, Issue #1082; without it a dynamic
+    axis is ``piper-plus: speaker_embedding: dim-unknown``) and
     ``speaker_embedding_mask``, only when declared, is 0 (Issue #426 models
     then use ``emb_g(sid)``). The current zero-shot exports declare
     ``speaker_embedding`` without the mask and get no mask.
+
+    ``lid`` is ``resolve_language_id``: the five pt dialect codes use the id
+    of ``pt`` and a code the map lacks raises ``LanguageNotInModelError``
+    (Issues #1399, #1019); no map or a combination such as ja-en is 0.
     """
     input_names = {inp.name for inp in session.get_inputs()}
 
     text_array = np.expand_dims(np.array(phoneme_ids, dtype=np.int64), 0)
     text_lengths = np.array([text_array.shape[1]], dtype=np.int64)
     scales = np.array([noise_scale, length_scale, noise_scale_w], dtype=np.float32)
+
+    language_id = None
+    if "lid" in input_names:
+        language_id = resolve_language_id(language, language_id_map)
 
     inputs: dict = {
         "input": text_array,
@@ -208,7 +241,7 @@ def _build_session_inputs(
         **build_conditioning_feed(
             session,
             speaker_id=int(speaker_id),
-            language_id=language_id_map.get(language, 0),
+            language_id=language_id,
             speaker_embedding_dim=speaker_embedding_dim,
         ),
     }
@@ -242,13 +275,11 @@ def _synthesize_utterance(
     noise_scale: float,
     length_scale: float,
     noise_scale_w: float,
-    skip_empty: bool = False,
+    phoneme_type: str | None = None,
     speaker_embedding_dim: int | None = None,
+    skip_empty: bool = False,
 ) -> np.ndarray:
     """Synthesize one utterance (plain text or one SSML segment) to int16.
-
-    ``speaker_embedding_dim`` is the width resolved when the model loaded
-    (``_get_speaker_embedding_dim``).
 
     ``skip_empty`` (SSML segments) returns no audio when no phoneme ID can be
     made, so the segment's break and the document silence stay, as a
@@ -256,10 +287,16 @@ def _synthesize_utterance(
 
     Runs the short-text steps of PiperVoice (docs/spec/short-text-contract.toml,
     issue #1078): Strategy B always; Strategy A and the post-trims only when
-    the IDs are bracketed by BOS/EOS.
+    the IDs are bracketed by BOS/EOS. ``phoneme_type`` is config.json's,
+    parsed by ``parse_phoneme_type``; ``speaker_embedding_dim`` is the width
+    resolved when the model loaded (Issue #1082).
     """
     phoneme_ids, prosody_features_data = text_to_phoneme_ids_and_prosody(
-        text, phoneme_id_map, language=language, language_id_map=language_id_map
+        text,
+        phoneme_id_map,
+        language=language,
+        language_id_map=language_id_map,
+        phoneme_type=phoneme_type,
     )
     if skip_empty and not phoneme_ids:
         return np.zeros(0, dtype=np.int16)
@@ -342,9 +379,9 @@ def synthesize(
     model_path: str,
     speaker_id: int,
     language: str,
-    noise_scale: float,
-    length_scale: float,
-    noise_scale_w: float,
+    noise_scale: float | None,
+    length_scale: float | None,
+    noise_scale_w: float | None,
 ) -> tuple[int, np.ndarray] | None:
     """Synthesize text (plain or SSML) to speech.
 
@@ -377,7 +414,10 @@ def synthesize(
             "より長い文章をお試しください。"
         )
 
-    config = _get_config(model_path)
+    try:
+        config = _get_config(model_path)
+    except ValueError as e:
+        raise gr.Error(str(e)) from e
     if config is None:
         raise gr.Error("config.json not found for selected model")
 
@@ -387,9 +427,26 @@ def synthesize(
 
     audio_config = config.get("audio", {})
     sample_rate = int(audio_config.get("sample_rate", 22050))
-    hop_size = int(audio_config.get("hop_size", 256))
+    hop_size = resolve_hop_size(config)
 
     language_id_map = config.get("language_id_map", {})
+    # A language the model does not have stops here with the available codes
+    # instead of being read with the Japanese language id (Issue #1019).
+    try:
+        resolve_language_id(language, language_id_map)
+    except LanguageNotInModelError as e:
+        raise gr.Error(str(e)) from None
+
+    # A slider value wins; None (a direct call) takes config.json's
+    # ``inference`` section, else 0.4 / 1.0 / 0.5 (Issue #1071). SSML
+    # segments scale the resolved length_scale by their rate.
+    noise_scale, length_scale, noise_scale_w = resolve_scales(
+        config.get("inference"),
+        noise_scale=noise_scale,
+        length_scale=length_scale,
+        noise_w=noise_scale_w,
+    )
+    phoneme_type = parse_phoneme_type(config)
 
     # The speaker_embedding width is resolved when the model loads; a model
     # whose width cannot be resolved is a Gradio error before any run.
@@ -414,8 +471,9 @@ def synthesize(
             noise_scale=noise_scale,
             length_scale=length_scale,
             noise_scale_w=noise_scale_w,
-            skip_empty=skip_empty,
+            phoneme_type=phoneme_type,
             speaker_embedding_dim=speaker_embedding_dim,
+            skip_empty=skip_empty,
         )
 
     if segments is not None:
@@ -435,6 +493,10 @@ def create_ui(model_dir: str, output_dir: str):
     """Create the Gradio UI."""
     models = find_models(model_dir)
     model_choices = models if models else ["No models found"]
+    # Sliders start at the first model's config.json ``inference`` values.
+    initial_noise, initial_length, initial_noise_w = model_scales(
+        models[0] if models else None
+    )
 
     with gr.Blocks(title="piper-plus") as demo:
         gr.Markdown("# piper-plus")
@@ -467,10 +529,14 @@ def create_ui(model_dir: str, output_dir: str):
                 speaker_id = gr.Number(label="Speaker ID", value=0, precision=0)
 
                 with gr.Accordion("Advanced", open=False):
-                    noise_scale = gr.Slider(0.0, 1.0, value=0.4, label="Noise Scale")
-                    length_scale = gr.Slider(0.1, 3.0, value=1.0, label="Length Scale")
+                    noise_scale = gr.Slider(
+                        0.0, 1.0, value=initial_noise, label="Noise Scale"
+                    )
+                    length_scale = gr.Slider(
+                        0.1, 3.0, value=initial_length, label="Length Scale"
+                    )
                     noise_scale_w = gr.Slider(
-                        0.0, 1.0, value=0.5, label="Noise Scale W"
+                        0.0, 1.0, value=initial_noise_w, label="Noise Scale W"
                     )
 
                 btn = gr.Button("Synthesize", variant="primary")
@@ -482,6 +548,12 @@ def create_ui(model_dir: str, output_dir: str):
             fn=on_language_change,
             inputs=[language],
             outputs=[text_input],
+        )
+        # Another model: its own config.json ``inference`` values.
+        model_dropdown.change(
+            fn=model_scales,
+            inputs=[model_dropdown],
+            outputs=[noise_scale, length_scale, noise_scale_w],
         )
 
         btn.click(

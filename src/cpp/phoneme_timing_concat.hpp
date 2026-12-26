@@ -25,10 +25,11 @@
 // Frame fields truncate, so they can drift by up to one frame per silence gap.
 // The millisecond/second fields are canonical across unit boundaries.
 //
-// stdlib-only on purpose: piper.hpp pulls in <onnxruntime_cxx_api.h>, so a
-// model-free unit test cannot include it. Templating on the entry type lets
-// piper.cpp instantiate this for `piper::PhonemeInfo` while the test
-// instantiates it for a stand-in struct with the same five fields.
+// Free of onnxruntime on purpose: piper.hpp pulls in <onnxruntime_cxx_api.h>,
+// so a model-free unit test cannot include it. The only project header is
+// hop_size.hpp (header-only, json.hpp) for the default hop. Templating on the
+// entry type lets piper.cpp instantiate this for `piper::PhonemeInfo` while
+// the test instantiates it for a stand-in struct with the same five fields.
 
 #ifndef PIPER_PLUS_PHONEME_TIMING_CONCAT_HPP
 #define PIPER_PLUS_PHONEME_TIMING_CONCAT_HPP
@@ -37,6 +38,8 @@
 #include <cstddef>
 #include <utility>
 #include <vector>
+
+#include "hop_size.hpp"
 
 namespace piper_plus {
 namespace timing {
@@ -48,7 +51,7 @@ struct ConcatCursor {
     std::size_t samples = 0;
     int sampleRate = 22050;
     int channels = 1;
-    int hopSize = 256;
+    int hopSize = piper::kDefaultHopSize;
 
     // Cursor position in seconds. Returns 0.0 for a non-positive divisor
     // instead of dividing.

@@ -542,6 +542,9 @@ jobs:
             piper_plus_sample_rate
             piper_plus_num_speakers
             piper_plus_num_languages
+            # Issue #1399: the Swift and Kotlin wrappers call it to read
+            # pt-PT / pt-pt as European Portuguese in synthesis.
+            piper_plus_set_language
             piper_plus_phonemize
             piper_plus_available_languages
             piper_plus_get_library_dir

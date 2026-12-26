@@ -6,6 +6,9 @@ on:
     paths:
       - 'src/rust/piper-core/**'
       - 'src/rust/piper-wasm/**'
+      - 'tests/fixtures/g2p/ja_openjtalk_runtime_ids.json'
+      - 'tests/fixtures/preprocess/legacy_paths_golden.json'
+      - 'tests/fixtures/config/config_interpretation_cases.json'
       - 'src/rust/Cargo.toml'
       - '.github/workflows/wasm-build.yml'
       - '.github/workflows/build-wasm-reusable.yml'
@@ -14,6 +17,9 @@ on:
     paths:
       - 'src/rust/piper-core/**'
       - 'src/rust/piper-wasm/**'
+      - 'tests/fixtures/g2p/ja_openjtalk_runtime_ids.json'
+      - 'tests/fixtures/preprocess/legacy_paths_golden.json'
+      - 'tests/fixtures/config/config_interpretation_cases.json'
       - 'src/rust/Cargo.toml'
       - '.github/workflows/wasm-build.yml'
       - '.github/workflows/build-wasm-reusable.yml'

@@ -35,7 +35,7 @@ max_gaps = 169
 
 [meta]
 spec_version = "1.0"
-last_updated = "2026-12-26"
+last_updated = "2026-12-27"
 canonical_source = "scripts/check_feature_matrix.py"
 forward_compat_policy = "strict"
 
@@ -1449,7 +1449,7 @@ status = "implemented"
 files = ["src/rust/piper-cli/src/main.rs"]
 tests = ["src/rust/piper-cli/tests/test_cli_smoke.rs"]
 refs = ["--length-scale", "--noise-scale", "--noise-w"]
-note = "clap の noise_scale/length_scale/noise_w (既定 0.4/1.0/0.5) を SynthesisParams と JSONL の to_request に渡す"
+note = "clap の noise_scale/length_scale/noise_w は Option<f32> (既定値なし)。未指定は config の inference 節、無ければ 0.4/1.0/0.5 で解決して SynthesisParams と JSONL の to_request に渡す (config_scales_resolution)"
 
 [feature.cells."Go runtime"]
 status = "implemented"
@@ -1495,7 +1495,7 @@ tests = [
     "tests/scripts/test_cpp_cli_jsonl_prosody.py",
 ]
 refs = ["noise_scale", "length_scale", "--length_scale"]
-note = "PiperPlusSynthOptions.noise_scale/length_scale/noise_w → SynthesisConfig → scales。length_scale=0 だけ 1.0 に置き換える。C++ CLI は --noise-scale/--length-scale/--noise-w (アンダースコア形も)。CLI のテストはアンダースコア形で渡す"
+note = "PiperPlusSynthOptions.noise_scale/length_scale/noise_w → SynthesisConfig → scales。PIPER_PLUS_SCALE_FROM_CONFIG (-1.0 ちょうど)・length_scale=0 は config の inference 節から取る (config_scales_resolution)。ほかの負の値・NaN・±Inf は範囲外で拒否 ([scales])。C++ CLI は --noise-scale/--length-scale/--noise-w (アンダースコア形も)。CLI のテストはアンダースコア形で渡す"
 
 [feature.cells."iOS SPM"]
 status = "implemented"
@@ -1525,6 +1525,376 @@ note = "Gradio スライダー Noise Scale / Length Scale / Noise Scale W を sy
 "WASM npm (G2P)" = { status = "n/a", reason = "G2P だけのパッケージで合成の入口が無い" }
 "Swift G2P" = { status = "n/a", reason = "G2P だけの FFI ラッパーで合成の入口が無い" }
 "Kotlin Android" = { status = "n/a", reason = "G2P だけのパッケージで合成の入口が無い" }
+
+# ---------------------------------------------------------------------------
+# config_scales_resolution: 指定しない scale を config.json の inference 節から取る
+# ---------------------------------------------------------------------------
+[[feature]]
+key = "config_scales_resolution"
+label = "指定しない合成パラメータを config.json の inference 節から取る (明示 > config > 0.4 / 1.0 / 0.5)"
+contract = "docs/spec/inference-input-contract.toml"
+gates = ["check_inference_input_contract.py"]
+test_pattern = "config_interpretation|config_scales|inference"
+env = []
+cli_flags = []
+
+[feature.cells."Python G2P"]
+status = "n/a"
+reason = "G2P だけのパッケージで、モデルの config.json を読んで合成する入口が無い"
+
+[feature.cells."Python runtime"]
+status = "implemented"
+files = ["src/python_run/piper_plus/config.py", "src/python_run/piper_plus/inference_config.py", "src/python_run/piper_plus/voice.py", "src/python_run/piper_plus/api/api.py", "src/python_run/piper_plus/api/engine.py", "src/python_run/piper_plus/webui.py", "src/python/piper_wyoming/__main__.py"]
+tests = ["src/python_run/tests/test_config_interpretation_contract.py", "src/python/tests/test_wyoming_handler.py"]
+refs = ["tests/fixtures/config/config_interpretation_cases.json"]
+note = "config.resolve_scales が 1 か所で解決し、CLI・PiperVoice・PiperPlus・engine・HTTP・WebUI・Wyoming (PIPER_NOISE_SCALE 等も) が通る。旧キー noise_scale_w も読む (#1071)"
+
+[feature.cells."C# Core"]
+status = "implemented"
+files = ["src/csharp/PiperPlus.Core/Config/InferenceScales.cs", "src/csharp/PiperPlus.Core/Inference/PiperSession.cs", "src/csharp/PiperPlus.Core/Config/PiperConfig.cs"]
+tests = ["src/csharp/PiperPlus.Core.Tests/ConfigInterpretationContractTests.cs"]
+refs = ["tests/fixtures/config/config_interpretation_cases.json"]
+note = "SynthesisInput の scale は float? (null = config)。PiperSession が InferenceScales.Resolve で解決する"
+
+[feature.cells."C# CLI"]
+status = "implemented"
+files = ["src/csharp/PiperPlus.Cli/Program.cs"]
+tests = ["src/csharp/PiperPlus.Cli.Tests/ConfigInterpretationCliTests.cs"]
+refs = ["--noise-scale", "noise_scale_w"]
+note = "--noise-scale 等は Option<float?> で既定値を持たない。CLI を子プロセスで動かし wav を比べる"
+
+[feature.cells."Rust core"]
+status = "implemented"
+files = ["src/rust/piper-core/src/config.rs", "src/rust/piper-core/src/engine.rs", "src/rust/piper-core/src/voice.rs", "src/rust/piper-core/src/wasm.rs"]
+tests = ["src/rust/piper-core/tests/test_config_interpretation.rs"]
+refs = ["tests/fixtures/config/config_interpretation_cases.json"]
+note = "config::resolve_scales と PiperVoice / OnnxEngine / WasmVoice の resolve_scales + with_scales が未指定を解決する。SynthesisRequest / SynthesisParams の f32 は明示値のまま (公開 API は追加だけ)"
+
+[feature.cells."Rust CLI"]
+status = "implemented"
+files = ["src/rust/piper-cli/src/main.rs"]
+tests = ["src/rust/piper-cli/tests/test_cli_smoke.rs"]
+refs = ["--noise-scale"]
+note = "--noise-scale 等は Option<f32>。テキストと JSONL の両経路が resolve_scales を通る"
+
+[feature.cells."Rust G2P"]
+status = "n/a"
+reason = "G2P だけのパッケージで、モデルの config.json を読んで合成する入口が無い"
+
+[feature.cells."Rust WASM"]
+status = "n/a"
+reason = "piper-wasm は音素化と SSML 解析だけを出し、合成 (scales) の入口が無い"
+
+[feature.cells."Go runtime"]
+status = "implemented"
+files = ["src/go/piperplus/options.go", "src/go/piperplus/synthesize.go", "src/go/piperplus/streaming.go", "src/go/piperplus/server.go"]
+tests = ["src/go/piperplus/config_interpretation_test.go"]
+refs = ["configInterpretationFixture"]
+note = "ResolveSynthesisOptions が Synthesize / SynthesizeStream / HTTP サーバーの解決を受け持つ"
+
+[feature.cells."Go CLI"]
+status = "implemented"
+files = ["src/go/cmd/piper-plus/main.go"]
+tests = ["src/go/cmd/piper-plus/config_scales_test.go"]
+refs = ["configInterpretationFixture"]
+note = "--noise-scale 等は未指定を区別するフラグ (既定値なし)。テキスト経路と phoneme ID 経路を本物の rootCmd で確かめる"
+
+[feature.cells."Go G2P"]
+status = "n/a"
+reason = "G2P だけのパッケージで、モデルの config.json を読んで合成する入口が無い"
+
+[feature.cells."WASM npm (TTS)"]
+status = "implemented"
+files = ["src/wasm/openjtalk-web/src/config-contract.js", "src/wasm/openjtalk-web/src/index.js", "src/wasm/openjtalk-web/bin/piper-cli.js"]
+tests = ["src/wasm/openjtalk-web/test/js/test-config-interpretation.js"]
+refs = ["tests/fixtures/config/config_interpretation_cases.json"]
+note = "resolveScales を synthesize / streaming / SSML と npm bin が通る。bin のフラグは既定値を持たない"
+
+[feature.cells."WASM npm (G2P)"]
+status = "n/a"
+reason = "G2P だけのパッケージで、モデルの config.json を読んで合成する入口が無い"
+
+[feature.cells."C API"]
+status = "implemented"
+files = ["src/cpp/config_interpretation.hpp", "src/cpp/piper.cpp", "src/cpp/piper_plus_c_api.cpp", "src/cpp/piper_plus.h", "src/cpp/main.cpp"]
+tests = ["src/cpp/tests/test_config_interpretation.cpp", "src/cpp/tests/test_c_api_config_interpretation.cpp", "src/cpp/tests/test_cli_config_interpretation.cpp"]
+refs = ["tests/fixtures/config/config_interpretation_cases.json"]
+note = "piper_plus_default_options() は PIPER_PLUS_SCALE_FROM_CONFIG (-1) を返し、-1.0 ちょうどと length_scale 0 は config から取る (ほかの負・NaN・±Inf は範囲外で拒否、ABI は不変)。C++ CLI のフラグも同じ関数で解決する"
+
+[feature.cells."iOS SPM"]
+status = "implemented"
+via = "C API"
+files = ["Sources/PiperPlus/PiperPlus.swift"]
+note = "C API を再公開するだけで、PIPER_PLUS_SCALE_FROM_CONFIG もそのまま使える"
+
+[feature.cells."Swift G2P"]
+status = "n/a"
+reason = "G2P だけのパッケージで、モデルの config.json を読んで合成する入口が無い"
+
+[feature.cells."Kotlin Android"]
+status = "n/a"
+reason = "G2P だけのパッケージ (C API の JNI) で、合成の入口が無い"
+
+[feature.cells."Docker python-inference"]
+status = "implemented"
+files = ["docker/python-inference/inference.py", "src/python/piper_train/ort_utils.py"]
+tests = ["docker/python-inference/test_openai_api.py"]
+refs = ["tests/fixtures/config/config_interpretation_cases.json"]
+note = "piper_train.ort_utils.resolve_scales で、HTTP の項目・CLI の未指定を config から取る (speed 省略時の length_scale も)"
+
+[feature.cells."Docker webui"]
+status = "implemented"
+files = ["docker/webui/app.py", "src/python/piper_train/ort_utils.py"]
+tests = ["docker/webui/test_app.py"]
+refs = ["tests/fixtures/config/config_interpretation_cases.json"]
+note = "スライダーの初期値をモデルの config の inference 節から取る (model_scales)"
+
+# ---------------------------------------------------------------------------
+# config_phoneme_type: config.json の phoneme_type を読み込み時に検査する
+# ---------------------------------------------------------------------------
+[[feature]]
+key = "config_phoneme_type"
+label = "config.json の phoneme_type を読み込み時に検査する (無ければ multilingual、3 値以外はエラー)"
+contract = "docs/spec/inference-input-contract.toml"
+gates = ["check_inference_input_contract.py"]
+test_pattern = "config_interpretation|phoneme_?type"
+env = []
+cli_flags = []
+
+[feature.cells."Python G2P"]
+status = "n/a"
+reason = "G2P だけのパッケージで、モデルの config.json を読み込む入口が無い (学習側の preprocess は書く側)"
+
+[feature.cells."Python runtime"]
+status = "implemented"
+files = ["src/python_run/piper_plus/config.py", "src/python_run/piper_plus/voice.py", "src/python_run/piper_plus/api/api.py"]
+tests = ["src/python_run/tests/test_config_interpretation_contract.py"]
+refs = ["tests/fixtures/config/config_interpretation_cases.json"]
+note = "parse_phoneme_type が openjtalk / bilingual / multilingual 以外 (null・数値を含む) を unsupported-phoneme-type で止める。openjtalk は日本語の phonemizer と PAD なしの ID"
+
+[feature.cells."C# Core"]
+status = "implemented"
+files = ["src/csharp/PiperPlus.Core/Config/PiperConfig.cs", "src/csharp/PiperPlus.Core/Inference/PiperModel.cs"]
+tests = ["src/csharp/PiperPlus.Core.Tests/ConfigInterpretationContractTests.cs"]
+refs = ["tests/fixtures/config/config_interpretation_cases.json"]
+note = "PiperConfig.LoadFromFile と PiperModel の読み込みで検査する (以前は値を見ていなかった)"
+
+[feature.cells."C# CLI"]
+status = "implemented"
+files = ["src/csharp/PiperPlus.Cli/Program.cs", "src/csharp/PiperPlus.Cli/TextModePhonemizer.cs"]
+tests = ["src/csharp/PiperPlus.Cli.Tests/ConfigInterpretationCliTests.cs"]
+refs = ["tests/fixtures/config/config_interpretation_cases.json"]
+note = "モデルの読み込み失敗をメッセージにして exit 1。--text の openjtalk モデルは language_id_map や --language によらず JapanesePhonemizer と PAD なしの ID (TextModePhonemizer.cs)"
+
+[feature.cells."Rust core"]
+status = "implemented"
+files = ["src/rust/piper-core/src/config.rs", "src/rust/piper-core/src/voice.rs"]
+tests = ["src/rust/piper-core/tests/test_config_interpretation.rs"]
+refs = ["tests/fixtures/config/config_interpretation_cases.json"]
+note = "PhonemeType の Deserialize で検査し、キーが無ければ Multilingual。Espeak / Text は #[deprecated] で残す (読み込みで弾くので届かない)"
+
+[feature.cells."Rust CLI"]
+status = "implemented"
+files = ["src/rust/piper-cli/src/main.rs"]
+tests = ["src/rust/piper-cli/tests/test_cli_smoke.rs"]
+refs = ["phoneme_type"]
+note = "config の読み込み時に止まる"
+
+[feature.cells."Rust G2P"]
+status = "n/a"
+reason = "G2P だけのパッケージで、モデルの config.json を読んで合成する入口が無い"
+
+[feature.cells."Rust WASM"]
+status = "implemented"
+files = ["src/rust/piper-wasm/src/lib.rs"]
+tests = ["src/rust/piper-wasm/src/lib.rs"]
+refs = ["tests/fixtures/config/config_interpretation_cases.json"]
+note = "WasmPhonemizer の読み込みで検査し、openjtalk の config では日本語の phonemizer だけを使い PAD なしの ID を作る (Python の ja_openjtalk_runtime_ids.json と一致)"
+
+[feature.cells."Go runtime"]
+status = "implemented"
+files = ["src/go/piperplus/config.go", "src/go/piperplus/synthesize.go"]
+tests = ["src/go/piperplus/config_interpretation_test.go"]
+refs = ["configInterpretationFixture"]
+note = "LoadConfig が ErrUnsupportedPhonemeType を返す (以前は espeak を英語 G2P で合成)。NeedsProsody / PhonemeTypeText は Deprecated で残す。openjtalk は language_id_map の言語数によらず日本語 G2P と PAD なしの ID (以前は 2 言語以上で multilingual G2P)"
+
+[feature.cells."Go CLI"]
+status = "implemented"
+via = "Go runtime"
+files = ["src/go/cmd/piper-plus/main.go"]
+note = "LoadVoice の読み込みエラーをそのまま出す"
+
+[feature.cells."Go G2P"]
+status = "n/a"
+reason = "G2P だけのパッケージで、モデルの config.json を読んで合成する入口が無い"
+
+[feature.cells."WASM npm (TTS)"]
+status = "implemented"
+files = ["src/wasm/openjtalk-web/src/config-contract.js", "src/wasm/openjtalk-web/src/index.js", "src/wasm/openjtalk-web/bin/piper-cli.js"]
+tests = ["src/wasm/openjtalk-web/test/js/test-config-interpretation.js", "src/wasm/openjtalk-web/test/js/test-g2p-golden-parity.js"]
+refs = ["tests/fixtures/config/config_interpretation_cases.json", "ja_openjtalk_runtime_ids.json"]
+note = "PiperPlus.initialize と npm bin が resolvePhonemeType で検査する。openjtalk の config では Rust WASM の日本語 phonemizer だけを使い、JS の G2P を作らない"
+
+[feature.cells."WASM npm (G2P)"]
+status = "n/a"
+reason = "G2P だけのパッケージで、モデルの config.json を読んで合成する入口が無い"
+
+[feature.cells."C API"]
+status = "implemented"
+files = ["src/cpp/config_interpretation.hpp", "src/cpp/piper.cpp", "src/cpp/piper_plus_c_api.cpp", "src/cpp/main.cpp"]
+tests = ["src/cpp/tests/test_config_interpretation.cpp", "src/cpp/tests/test_c_api_config_interpretation.cpp", "src/cpp/tests/test_cli_config_interpretation.cpp"]
+refs = ["tests/fixtures/config/config_interpretation_cases.json"]
+note = "loadVoice が unsupported-phoneme-type で止まる (以前は警告して multilingual)。C API は PIPER_PLUS_ERR_CONFIG、CLI は exit 1"
+
+[feature.cells."iOS SPM"]
+status = "implemented"
+via = "C API"
+files = ["Sources/PiperPlus/PiperPlus.swift"]
+note = "C API の piper_plus_create がそのまま検査する"
+
+[feature.cells."Swift G2P"]
+status = "n/a"
+reason = "G2P だけのパッケージで、モデルの config.json を読んで合成する入口が無い"
+
+[feature.cells."Kotlin Android"]
+status = "n/a"
+reason = "G2P だけのパッケージ (C API の JNI) で、モデルの config.json を読む入口が無い"
+
+[feature.cells."Docker python-inference"]
+status = "implemented"
+files = ["docker/python-inference/inference.py", "src/python/piper_train/ort_utils.py", "src/python/piper_train/infer_onnx.py"]
+tests = ["docker/python-inference/test_openai_api.py"]
+refs = ["tests/fixtures/config/config_interpretation_cases.json"]
+note = "読み込み時に piper_train.ort_utils.parse_phoneme_type で検査する。openjtalk は言語数によらず日本語 G2P (infer_onnx.phonemizer_language)"
+
+[feature.cells."Docker webui"]
+status = "implemented"
+files = ["docker/webui/app.py", "src/python/piper_train/ort_utils.py", "src/python/piper_train/infer_onnx.py"]
+tests = ["docker/webui/test_app.py"]
+refs = ["tests/fixtures/config/config_interpretation_cases.json"]
+note = "読み込み時に検査し、結果を G2P の選択と layout に渡す (openjtalk は言語数によらず日本語 G2P)"
+
+# ---------------------------------------------------------------------------
+# speaker_embedding_width: speaker_embedding 入力の幅を読み込み時に決める
+# ---------------------------------------------------------------------------
+[[feature]]
+key = "speaker_embedding_width"
+label = "speaker_embedding の幅をモデルの入力と config の speaker_embedding_dim から読み込み時に決める (192 / 256 を仮定しない)"
+contract = "docs/spec/inference-input-contract.toml"
+gates = ["check_inference_input_contract.py"]
+test_pattern = "config_interpretation|speaker_?embedding"
+env = []
+cli_flags = []
+
+[feature.cells."Python G2P"]
+status = "n/a"
+reason = "G2P だけのパッケージで、モデルを読み込む入口が無い"
+
+[feature.cells."Python runtime"]
+status = "implemented"
+files = ["src/python_run/piper_plus/config.py", "src/python_run/piper_plus/voice.py", "src/python_run/piper_plus/api/engine.py", "src/python_run/piper_plus/http_server.py"]
+tests = ["src/python_run/tests/test_config_interpretation_contract.py"]
+refs = ["tests/fixtures/config/config_interpretation_cases.json"]
+note = "resolve_speaker_embedding_dim を読み込み時に呼び、ゼロ埋め・warmup・wrong-dim の検査に同じ幅を使う"
+
+[feature.cells."C# Core"]
+status = "implemented"
+files = ["src/csharp/PiperPlus.Core/Inference/SpeakerEmbeddingWidth.cs", "src/csharp/PiperPlus.Core/Inference/PiperModel.cs", "src/csharp/PiperPlus.Core/Inference/PiperSession.cs"]
+tests = ["src/csharp/PiperPlus.Core.Tests/ConfigInterpretationContractTests.cs"]
+refs = ["tests/fixtures/config/config_interpretation_cases.json"]
+note = "PiperModel.SpeakerEmbeddingDim に読み込み時の幅を入れる"
+
+[feature.cells."C# CLI"]
+status = "implemented"
+files = ["src/csharp/PiperPlus.Cli/Program.cs"]
+tests = ["src/csharp/PiperPlus.Cli.Tests/ConfigInterpretationCliTests.cs"]
+refs = ["speaker_embedding_dim"]
+note = "--speaker-embedding は zero-shot のモデル (mask 無し) では読み込み時の幅に 0 埋め・切り詰めて警告し、mask 付きのモデルでは幅が違えば wrong-dim で止める"
+
+[feature.cells."Rust core"]
+status = "implemented"
+files = ["src/rust/piper-core/src/config.rs", "src/rust/piper-core/src/engine.rs"]
+tests = ["src/rust/piper-core/tests/test_config_interpretation.rs"]
+refs = ["tests/fixtures/config/config_interpretation_cases.json"]
+note = "OnnxEngine::load が config::resolve_speaker_embedding_dim で決める (256 の fallback なし)。VoiceConfig.speaker_embedding_dim は ConfigDim"
+
+[feature.cells."Rust CLI"]
+status = "implemented"
+files = ["src/rust/piper-cli/src/main.rs"]
+tests = ["src/rust/piper-cli/tests/test_cli_smoke.rs"]
+refs = ["speaker_embedding_dim"]
+note = "--speaker-embedding は zero-shot のモデル (mask 無し) では読み込み時の幅に 0 埋め・切り詰めて警告し、ほかのモデルでは詰めずに渡してエンジンが wrong-dim を出す"
+
+[feature.cells."Rust G2P"]
+status = "n/a"
+reason = "G2P だけの crate で、モデルを読み込む入口が無い"
+
+[feature.cells."Rust WASM"]
+status = "n/a"
+reason = "piper-wasm は音素化と SSML 解析だけを出し、speaker_embedding を渡す合成の入口が無い"
+
+[feature.cells."Go runtime"]
+status = "implemented"
+files = ["src/go/piperplus/engine.go", "src/go/piperplus/ort_session.go"]
+tests = ["src/go/piperplus/config_interpretation_test.go", "src/go/piperplus/config_interpretation_integration_test.go"]
+refs = ["configInterpretationFixture", "LoadVoice"]
+note = "resolveSpeakerEmbeddingDim を読み込み時に呼び、ゼロ埋め・warmup・wrong-dim に同じ幅を使う (192 の fallback なし)"
+
+[feature.cells."Go CLI"]
+status = "implemented"
+via = "Go runtime"
+files = ["src/go/cmd/piper-plus/main.go"]
+note = "LoadVoice の幅の解決を使い、--speaker-embedding は zero-shot のモデルではその幅 (Voice.SpeakerEmbeddingDim) に 0 埋め・切り詰めて警告する。ほかのモデルと JSONL は wrong-dim"
+
+[feature.cells."Go G2P"]
+status = "n/a"
+reason = "G2P だけのパッケージで、モデルを読み込む入口が無い"
+
+[feature.cells."WASM npm (TTS)"]
+status = "implemented"
+files = ["src/wasm/openjtalk-web/src/config-contract.js", "src/wasm/openjtalk-web/src/onnx-input-contract.js", "src/wasm/openjtalk-web/bin/piper-cli.js"]
+tests = ["src/wasm/openjtalk-web/test/js/test-config-interpretation.js"]
+refs = ["tests/fixtures/config/config_interpretation_cases.json"]
+note = "initialize で幅を決め、ゼロ埋め・warmup・長さの検査に使う。npm bin の 256 の直書きを消した"
+
+[feature.cells."WASM npm (G2P)"]
+status = "n/a"
+reason = "G2P だけのパッケージで、モデルを読み込む入口が無い"
+
+[feature.cells."C API"]
+status = "implemented"
+files = ["src/cpp/config_interpretation.hpp", "src/cpp/piper.cpp", "src/cpp/piper_plus_c_api.cpp", "src/cpp/main.cpp"]
+tests = ["src/cpp/tests/test_config_interpretation.cpp", "src/cpp/tests/test_c_api_config_interpretation.cpp", "src/cpp/tests/test_cli_config_interpretation.cpp"]
+refs = ["tests/fixtures/config/config_interpretation_cases.json"]
+note = "loadVoice が辞書を読む前に幅を決め、ゼロ埋め・warmup・C API と CLI の wrong-dim に使う (256 / 192 の fallback なし)"
+
+[feature.cells."iOS SPM"]
+status = "implemented"
+via = "C API"
+files = ["Sources/PiperPlus/PiperPlus.swift"]
+note = "C API の piper_plus_create がそのまま幅を決める"
+
+[feature.cells."Swift G2P"]
+status = "n/a"
+reason = "G2P だけの FFI ラッパーで、モデルを読み込む入口が無い"
+
+[feature.cells."Kotlin Android"]
+status = "n/a"
+reason = "G2P だけのパッケージ (C API の JNI) で、モデルを読み込む入口が無い"
+
+[feature.cells."Docker python-inference"]
+status = "implemented"
+files = ["docker/python-inference/inference.py", "src/python/piper_train/ort_utils.py"]
+tests = ["docker/python-inference/test_openai_api.py"]
+refs = ["tests/fixtures/config/config_interpretation_cases.json"]
+note = "読み込み時に resolve_session_speaker_embedding_dim で決め、その幅で warmup とゼロ埋めをする"
+
+[feature.cells."Docker webui"]
+status = "implemented"
+files = ["docker/webui/app.py", "src/python/piper_train/ort_utils.py"]
+tests = ["docker/webui/test_app.py"]
+refs = ["tests/fixtures/config/config_interpretation_cases.json"]
+note = "読み込み時に幅を決める (192 の fallback なし)"
 
 # ---------------------------------------------------------------------------
 # volume: 出力音量の倍率
@@ -1590,7 +1960,7 @@ status = "implemented"
 files = ["src/python_run/piper_plus/__main__.py", "src/python_run/piper_plus/inference_config.py", "src/python_run/piper_plus/voice.py", "src/python_run/piper_plus/http_server.py"]
 tests = ["src/python_run/tests/test_speaker_embedding.py", "src/python_run/tests/test_json_input_cli.py", "src/python_run/tests/test_speaker_embedding_npy_fixture.py"]
 refs = ["speaker_embedding", "--speaker-embedding"]
-note = "CLI の --speaker-embedding は .npy だけを InferenceConfig.from_args (load_speaker_embedding_file) が読む。dtype は <f4 / >f4 / <f8 / >f8 (float64 は float32 に)、ほかの dtype・2 次元以上の fortran_order・データ不足はエラー。共通 fixture tests/fixtures/speaker_embedding/cases.json を全ランタイムと同じに読む (#1422)。raw float32 は読まず、長さの 0 埋め・切り詰めもしない (ほかの CLI との差)。HTTP サーバー (http_server.py) は JSON の speaker_embedding (list か base64)。テストは from_args の .npy 読み込み、PiperVoice への受け渡し、--json-input 行の speaker_embedding"
+note = "CLI の --speaker-embedding は .npy だけを InferenceConfig.from_args (load_speaker_embedding_file) が読む。dtype は <f4 / >f4 / <f8 / >f8 (float64 は float32 に)、ほかの dtype・2 次元以上の fortran_order・データ不足はエラー。共通 fixture tests/fixtures/speaker_embedding/cases.json を全ランタイムと同じに読む (#1422)。幅はモデルの入力で決まり、違えば wrong-dim (#1082)。raw float32 は読まず、長さの 0 埋め・切り詰めもしない (ほかの CLI は zero-shot のモデルで幅に合わせる。ほかの CLI との差)。HTTP サーバー (http_server.py) は JSON の speaker_embedding (list か base64)。テストは from_args の .npy 読み込み、PiperVoice への受け渡し、--json-input 行の speaker_embedding"
 
 [feature.cells."C# Core"]
 status = "implemented"
@@ -1604,7 +1974,7 @@ status = "implemented"
 files = ["src/csharp/PiperPlus.Cli/Program.cs", "src/csharp/PiperPlus.Cli/SpeakerEmbeddingFile.cs"]
 tests = ["src/csharp/PiperPlus.Core.Tests/CliIntegrationTests.cs", "src/csharp/PiperPlus.Cli.Tests/SpeakerEmbeddingFileTests.cs"]
 refs = ["--speaker-embedding", "SpeakerEmbeddingFile"]
-note = "CLI が SpeakerEmbeddingFile.Load でファイルを読む (.npy は magic で判定、それ以外は raw float32 LE)。.npy の dtype・fortran_order・データ不足は共通 fixture tests/fixtures/speaker_embedding/cases.json の規則で、SpeakerEmbeddingFileTests が本番コードで全 case を読む (#1422)。zero-shot モデルは解決した幅 (公開モデルは 192) に 0 埋め・切り詰め。読めた embedding で合成するのは onnx_runtime_feed の OnnxIoKindsCliTests"
+note = "CLI が SpeakerEmbeddingFile.Load でファイルを読む (.npy は magic で判定、それ以外は raw float32 LE)。.npy の dtype・fortran_order・データ不足は共通 fixture tests/fixtures/speaker_embedding/cases.json の規則で、SpeakerEmbeddingFileTests が本番コードで全 case を読む (#1422)。zero-shot のモデル (mask 無し) では読み込み時の幅 (PiperModel.SpeakerEmbeddingDim、公開モデルは 192) に 0 埋め・切り詰めて警告し、mask 付きのモデルでは幅が違えば wrong-dim (#1082)。無いファイルは file-not-found、ディレクトリ・壊れた .npy・4 の倍数でない raw・値が 0 個のファイルは unreadable の 1 行で、モデルを読む前に止まる (onnx-io-signature.toml [runtime_feed.cli]、R2)。CLI を通すテスト (ConfigInterpretationCliTests) は短い・長いファイルの幅合わせと警告、空のファイルの拒否を確かめる"
 
 [feature.cells."Rust core"]
 status = "implemented"
@@ -1617,8 +1987,8 @@ note = "SynthesisParams.speaker_embedding / SynthesisRequest.speaker_embedding�
 status = "implemented"
 files = ["src/rust/piper-cli/src/main.rs"]
 tests = ["src/rust/piper-cli/tests/test_cli_smoke.rs", "src/rust/piper-cli/src/main.rs"]
-refs = ["--speaker-embedding", "load_speaker_embedding"]
-note = "--speaker-embedding PATH (.npy か raw float32 LE を magic で判定、zero-shot モデルは解決した幅に 0 埋め・切り詰め) を load_speaker_embedding が読む。.npy の dtype・fortran_order・データ不足は共通 fixture tests/fixtures/speaker_embedding/cases.json の規則 (main.rs の単体テストが全 case を読む、#1422)。--speaker / --reference-audio との排他を CLI で判定する。CLI を起動するテストは --speaker との排他エラーだけで、埋め込みで合成するテストは無い (読み込みは main.rs 内の単体テスト)"
+refs = ["--speaker-embedding", "read_speaker_embedding_values"]
+note = "--speaker-embedding PATH (.npy か raw float32 LE を magic で判定、zero-shot のモデル (mask 無し) では読み込み時の幅に 0 埋め・切り詰めて警告し、ほかのモデルでは幅が違えば wrong-dim、#1082) を read_speaker_embedding_values が読む。.npy の dtype・fortran_order・データ不足は共通 fixture tests/fixtures/speaker_embedding/cases.json の規則 (main.rs の単体テストが全 case を読む、#1422)。--speaker / --reference-audio との排他を CLI で判定する。無いファイルは file-not-found、ディレクトリ・壊れた .npy・4 の倍数でない raw・値が 0 個のファイルは unreadable の 1 行で、モデルを読む前に止まる (onnx-io-signature.toml [runtime_feed.cli]、R2)。CLI を起動するテスト (test_cli_smoke.rs) は zero-shot モデルへの幅合わせと警告、空のファイルの拒否、JSONL の埋め込みの wrong-dim を確かめる"
 
 [feature.cells."Rust G2P"]
 status = "n/a"
@@ -1633,14 +2003,14 @@ status = "implemented"
 files = ["src/go/piperplus/options.go", "src/go/piperplus/speaker_encoder.go", "src/go/piperplus/engine.go"]
 tests = ["src/go/piperplus/zero_shot_test.go", "src/go/piperplus/options_test.go", "src/go/piperplus/synthesize_test.go", "src/go/piperplus/speaker_embedding_file_test.go"]
 refs = ["LoadSpeakerEmbeddingFile", "WithSpeakerEmbedding", "SpeakerEmbedding"]
-note = "WithSpeakerEmbedding / SynthesisRequest.SpeakerEmbedding / LoadSpeakerEmbeddingFile (.npy は magic で判定、それ以外は raw float32 LE。.npy の dtype・fortran_order・データ不足は共通 fixture tests/fixtures/speaker_embedding/cases.json の規則で speaker_embedding_file_test.go が全 case を読む、#1422)。FitSpeakerEmbedding が長さを合わせる。推論まで通す zero_shot_test.go は build tag integration"
+note = "WithSpeakerEmbedding / SynthesisRequest.SpeakerEmbedding / LoadSpeakerEmbeddingFile (.npy は magic で判定、それ以外は raw float32 LE。.npy の dtype・fortran_order・データ不足は共通 fixture tests/fixtures/speaker_embedding/cases.json の規則で speaker_embedding_file_test.go が全 case を読む、#1422)。API に渡した埋め込みは長さを合わせず、読み込み時の幅と違えば wrong-dim (TestSpeakerEmbeddingOfAnotherWidthIsWrongDim、#1082)。FitSpeakerEmbedding は CLI が zero-shot のモデルで長さを合わせるのに使う。推論まで通す zero_shot_test.go は build tag integration"
 
 [feature.cells."Go CLI"]
 status = "implemented"
 files = ["src/go/cmd/piper-plus/main.go"]
 tests = ["src/go/cmd/piper-plus/main_test.go"]
 refs = ["speaker-embedding"]
-note = "ファイル読み込みは runtime の LoadSpeakerEmbeddingFile。zero-shot モデル (Voice.IsZeroShot: speaker_embedding があり mask が無い) では解決した幅 (公開モデルは 192) に 0 埋め・切り詰めて警告する (Rust / C# / C++ と同じ、speaker_embedding_test.go、#1422)。CLI は --reference-audio / --speaker との排他を自前で判定する。CLI のテストはフラグ登録の確認 (TestRootCmd_LocalFlags_Defined) だけ"
+note = "ファイル読み込みは runtime の LoadSpeakerEmbeddingFile。.npy は共通 fixture の規則で読む (speaker_embedding_file_test.go、#1422)。zero-shot のモデル (Voice.IsZeroShot: speaker_embedding があり mask が無い) では LoadVoice が決めた幅 (Voice.SpeakerEmbeddingDim、公開モデルは 192) に 0 埋め・切り詰めて警告する (Rust / C# / C++ と同じ、speaker_embedding_test.go、#1422)。mask 付きのモデルでは幅が違えば wrong-dim (#1082)。CLI は --reference-audio / --speaker との排他を自前で判定する。無いファイルは file-not-found、ディレクトリ・壊れた .npy・4 の倍数でない raw・値が 0 個のファイルは unreadable の 1 行で、モデルを読む前に止まる (onnx-io-signature.toml [runtime_feed.cli]、R2)。空のファイルの拒否は TestCLI_EmptySpeakerEmbeddingFileIsRejected が CLI を通して確かめる。幅合わせは fitSpeakerEmbeddingForModel の単体テスト"
 
 [feature.cells."Go G2P"]
 status = "n/a"
@@ -1662,7 +2032,7 @@ status = "implemented"
 files = ["src/cpp/main.cpp", "src/cpp/speaker_embedding_io.hpp", "src/cpp/piper_plus_c_api.cpp", "src/cpp/piper_plus.h"]
 tests = ["src/cpp/tests/test_zero_shot_e2e.cpp", "src/cpp/tests/test_speaker_embedding.cpp"]
 refs = ["speaker_embedding_dim", "readSpeakerEmbeddingFileIn"]
-note = "CLI は --speaker-embedding を readSpeakerEmbeddingFileIn で 1 回だけ読み、.npy (先頭の \\x93NUMPY で判定) か raw float32 LE かをファイルの中身で見分ける (Rust / Go / C# と同じ。名前は見ない)。.npy の dtype・fortran_order・データ不足は共通 fixture tests/fixtures/speaker_embedding/cases.json の規則 (test_speaker_embedding が全 case を読む)。長さはモデルで決める: zero-shot (mask 無しの speaker_embedding) は解決した幅 (公開モデルは 192) に 0 埋め・切り詰め (Rust / C# / Go と同じ)、mask 付きはモデルの次元と違えばエラー、入力の無いモデルは警告して無視。Python は .npy だけを読み、長さを合わせない。C API は PiperPlusSynthOptions.speaker_embedding / speaker_embedding_dim。test_zero_shot_e2e は C API 経由で合成する (モデルが無いと GTEST_SKIP)。test_speaker_embedding_cli は CLI を起動し、.npy (1.0 / 2.0) と raw で同じ値なら同じ WAV、値が違えば違う WAV、短い .npy は 0 埋め、警告はモデルに入力が無いときだけ、を確かめる (#1422)。test_voice_cloning_cli.cpp は main.cpp の解析を写した複製を検査するだけ"
+note = "CLI は --speaker-embedding を readSpeakerEmbeddingFileIn で 1 回だけ読み、.npy (先頭の \\x93NUMPY で判定) か raw float32 LE かをファイルの中身で見分ける (Rust / Go / C# と同じ。名前は見ない)。.npy の dtype・fortran_order・データ不足は共通 fixture tests/fixtures/speaker_embedding/cases.json の規則 (test_speaker_embedding が全 case を読む)。長さはモデルで決める: zero-shot (mask 無しの speaker_embedding) は読み込み時の幅に 0 埋め・切り詰めて警告し (Rust / C# / Go と同じ)、mask 付きはモデルの幅と違えば wrong-dim (#1082)、入力の無いモデルは警告して無視。無いファイルは file-not-found、ディレクトリ・壊れた .npy・4 の倍数でない raw・値が 0 個のファイルは unreadable の 1 行で、モデルを読む前に止まる (onnx-io-signature.toml [runtime_feed.cli]、R2)。Python は .npy だけを読み、長さを合わせない。C API は PiperPlusSynthOptions.speaker_embedding / speaker_embedding_dim。test_zero_shot_e2e は C API 経由で合成する (モデルが無いと GTEST_SKIP)。test_speaker_embedding_cli は CLI を起動し、.npy (1.0 / 2.0) と raw で同じ値なら同じ WAV、値が違えば違う WAV、短い .npy・長い raw は zero-shot モデルの幅に 0 埋め・切り詰めて警告する、空のファイルは非 0 で止まる、を確かめる (#1422)。test_voice_cloning_cli.cpp は main.cpp の解析を写した複製を検査するだけ"
 
 [feature.cells."iOS SPM"]
 status = "implemented"

@@ -329,6 +329,82 @@ def _discard_temp_cache(temp_cache_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
+# config.json interpretation (Issues #1071, #1082)
+# ---------------------------------------------------------------------------
+#
+# docs/spec/inference-input-contract.toml, shared cases in
+# tests/fixtures/config/config_interpretation_cases.json. Used by
+# piper_train.infer_onnx, docker/python-inference, docker/webui and the
+# Hugging Face Space so they read a config the same way.
+
+# Scales used when neither the caller nor config.json's ``inference`` section
+# gives a value.
+DEFAULT_NOISE_SCALE = 0.4
+DEFAULT_LENGTH_SCALE = 1.0
+DEFAULT_NOISE_W = 0.5
+
+ACCEPTED_PHONEME_TYPES = ("openjtalk", "bilingual", "multilingual")
+DEFAULT_PHONEME_TYPE = "multilingual"
+CONFIG_ERROR_PREFIX = "piper-plus: config: "
+SPEAKER_EMBEDDING_ERROR_PREFIX = "piper-plus: speaker_embedding: "
+
+
+def _inference_value(inference: dict | None, *keys: str) -> float | None:
+    if not isinstance(inference, dict):
+        return None
+    for key in keys:
+        value = inference.get(key)
+        if value is not None:
+            return float(value)
+    return None
+
+
+def resolve_scales(
+    inference: dict | None,
+    *,
+    noise_scale: float | None = None,
+    length_scale: float | None = None,
+    noise_w: float | None = None,
+) -> tuple[float, float, float]:
+    """``(noise_scale, length_scale, noise_w)`` for the model's scales input.
+
+    A value the caller gave (not ``None``) wins, then config.json's
+    ``inference`` section, then 0.4 / 1.0 / 0.5. ``noise_w`` falls back to
+    the legacy key ``noise_scale_w``.
+    """
+
+    def pick(explicit: float | None, fallback: float, *keys: str) -> float:
+        if explicit is not None:
+            return float(explicit)
+        configured = _inference_value(inference, *keys)
+        return fallback if configured is None else configured
+
+    return (
+        pick(noise_scale, DEFAULT_NOISE_SCALE, "noise_scale"),
+        pick(length_scale, DEFAULT_LENGTH_SCALE, "length_scale"),
+        pick(noise_w, DEFAULT_NOISE_W, "noise_w", "noise_scale_w"),
+    )
+
+
+def parse_phoneme_type(config: dict | None) -> str:
+    """The phonemizer config.json's ``phoneme_type`` selects.
+
+    Returns ``"openjtalk"`` or ``"multilingual"`` (absent key and the legacy
+    ``"bilingual"`` alias). Any other value, including ``"espeak"`` /
+    ``"text"`` / a different case, raises ``ValueError``.
+    """
+    if not isinstance(config, dict) or "phoneme_type" not in config:
+        return DEFAULT_PHONEME_TYPE
+    value = config["phoneme_type"]
+    if value not in ACCEPTED_PHONEME_TYPES or not isinstance(value, str):
+        raise ValueError(
+            f"{CONFIG_ERROR_PREFIX}unsupported-phoneme-type "
+            f"(phoneme_type={value!r}; accepted: {', '.join(ACCEPTED_PHONEME_TYPES)})"
+        )
+    return "openjtalk" if value == "openjtalk" else "multilingual"
+
+
+# ---------------------------------------------------------------------------
 # Graph-driven input feed and output reading
 # (docs/spec/onnx-io-signature.toml [runtime_feed])
 # ---------------------------------------------------------------------------
@@ -336,14 +412,13 @@ def _discard_temp_cache(temp_cache_path: Path) -> None:
 # No width is assumed: a graph whose speaker_embedding axis is dynamic takes
 # config.json's speaker_embedding_dim and fails with dim-unknown without it
 # (resolve_speaker_embedding_dim).
-SPEAKER_EMBEDDING_ERROR_PREFIX = "piper-plus: speaker_embedding: "
 AUDIO_OUTPUT_NAME = "output"
 DURATIONS_OUTPUT_NAME = "durations"
 OUTPUT_WRONG_DTYPE_ERROR = "piper-plus: output: wrong-dtype"
 OUTPUT_MISSING_ERROR = "piper-plus: output: missing"
 DURATIONS_WRONG_DTYPE_WARNING = "piper-plus: durations: wrong-dtype"
-SPEAKER_EMBEDDING_WRONG_DIM_ERROR = "piper-plus: speaker_embedding: wrong-dim"
-SPEAKER_EMBEDDING_WRONG_DTYPE_ERROR = "piper-plus: speaker_embedding: wrong-dtype"
+SPEAKER_EMBEDDING_WRONG_DIM_ERROR = f"{SPEAKER_EMBEDDING_ERROR_PREFIX}wrong-dim"
+SPEAKER_EMBEDDING_WRONG_DTYPE_ERROR = f"{SPEAKER_EMBEDDING_ERROR_PREFIX}wrong-dtype"
 
 
 def declared_input_names(session) -> set[str]:
@@ -374,14 +449,12 @@ def graph_speaker_embedding_dim(session) -> int | str | None:
 def resolve_speaker_embedding_dim(graph_dim, config_dim) -> int | None:
     """Width of the ``speaker_embedding`` input, checked when a model loads.
 
-    docs/spec/inference-input-contract.toml [speaker_embedding.resolution]
-    (the same rule as PR #1418). ``graph_dim`` is from
-    :func:`graph_speaker_embedding_dim` (a positive int, ``None`` for no
-    input, anything else is a dynamic axis); ``config_dim`` is config.json's
-    optional ``speaker_embedding_dim``. The graph's static width wins and a
-    config value must agree with it; a dynamic axis takes the config value.
-    Raises ``ValueError`` with the codes ``config-dim-mismatch`` /
-    ``dim-unknown`` / ``invalid-config-dim``.
+    ``graph_dim`` is from :func:`graph_speaker_embedding_dim` (a positive
+    int, ``None`` for no input, anything else is a dynamic axis);
+    ``config_dim`` is config.json's optional ``speaker_embedding_dim``.
+    The graph's static width wins and a config value must agree with it; a
+    dynamic axis takes the config value. Raises ``ValueError`` with the
+    codes ``config-dim-mismatch`` / ``dim-unknown`` / ``invalid-config-dim``.
     """
     if graph_dim is None:
         return None
@@ -424,18 +497,14 @@ def resolve_session_speaker_embedding_dim(session, config: dict | None) -> int |
     )
 
 
-def speaker_embedding_width(session, config_dim=None) -> int | None:
-    """Width of the graph's ``speaker_embedding`` input.
-
-    ``None`` when the graph does not declare the input; otherwise
-    :func:`resolve_speaker_embedding_dim` of the graph axis and
-    ``config_dim`` (config.json's ``speaker_embedding_dim``): a dynamic axis
-    without ``config_dim`` raises ``piper-plus: speaker_embedding:
-    dim-unknown``.
-    """
-    return resolve_speaker_embedding_dim(
-        graph_speaker_embedding_dim(session), config_dim
-    )
+def check_speaker_embedding_dim(embedding: np.ndarray, dim: int, source: str) -> None:
+    """Raise ``wrong-dim`` unless ``embedding`` is one vector of ``dim`` values."""
+    shape = tuple(np.shape(embedding))
+    if shape != (dim,):
+        raise ValueError(
+            f"{SPEAKER_EMBEDDING_ERROR_PREFIX}wrong-dim "
+            f"({source} has shape {shape}, the model takes ({dim},))"
+        )
 
 
 def build_conditioning_feed(
@@ -476,7 +545,7 @@ def build_conditioning_feed(
         width = (
             speaker_embedding_dim
             if speaker_embedding_dim is not None
-            else speaker_embedding_width(session)
+            else resolve_session_speaker_embedding_dim(session, None)
         )
     if width is not None:
         if speaker_embedding is None:
@@ -489,12 +558,9 @@ def build_conditioning_feed(
                     f"{SPEAKER_EMBEDDING_WRONG_DTYPE_ERROR}: expected numbers, "
                     f"got {type(speaker_embedding).__name__}"
                 ) from None
-            embedding = embedding.reshape(1, -1)
-            if embedding.shape[1] != width:
-                raise ValueError(
-                    f"{SPEAKER_EMBEDDING_WRONG_DIM_ERROR}: the model takes "
-                    f"{width} values, got {embedding.shape[1]}"
-                )
+            embedding = embedding.reshape(-1)
+            check_speaker_embedding_dim(embedding, width, "the speaker embedding")
+            embedding = embedding.reshape(1, width)
         feed["speaker_embedding"] = embedding
     if "speaker_embedding_mask" in names:
         mask = 1 if width is not None and speaker_embedding is not None else 0
@@ -582,27 +648,34 @@ def warmup_onnx_session(
     point.  Running a small dummy input before real traffic eliminates
     that cold-start penalty.
 
+    ``speaker_embedding_dim`` is the width the caller resolved with
+    :func:`resolve_session_speaker_embedding_dim` when it loaded the model.
+    Without it the model's static axis is used; a dynamic axis then raises
+    ``dim-unknown`` (no 192 / 256 is guessed).
+
     Set the environment variable ``PIPER_PLUS_DISABLE_WARMUP=1`` to skip.
 
     ``read_audio_output=False`` is for a graph that is not a whole TTS model
     (the streaming encoder): its outputs are run but not checked for an
     ``output`` audio tensor.
-
-    ``speaker_embedding_dim`` is the width resolved when the model was
-    loaded (:func:`resolve_session_speaker_embedding_dim`), for a graph whose
-    embedding axis is dynamic.
     """
     if os.environ.get("PIPER_PLUS_DISABLE_WARMUP", "").lower() in ("1", "true", "yes"):
         return
     if runs <= 0:
         return
+    if speaker_embedding_dim is None:
+        # Fails loud (outside the non-fatal block) on a dynamic axis.
+        speaker_embedding_dim = resolve_session_speaker_embedding_dim(session, None)
     try:
         # Dummy input: fill with phoneme ID 8, bookend with BOS=1 / EOS=2
         phoneme_ids = np.full((1, phoneme_length), 8, dtype=np.int64)
         phoneme_ids[0, 0] = 1  # BOS
         phoneme_ids[0, -1] = 2  # EOS
         input_lengths = np.array([phoneme_length], dtype=np.int64)
-        scales = np.array([0.4, 1.0, 0.5], dtype=np.float32)
+        scales = np.array(
+            [DEFAULT_NOISE_SCALE, DEFAULT_LENGTH_SCALE, DEFAULT_NOISE_W],
+            dtype=np.float32,
+        )
 
         # Only the inputs the graph declares ([runtime_feed]): sid / lid 0,
         # the zero embedding of the graph width with mask 0 when declared.

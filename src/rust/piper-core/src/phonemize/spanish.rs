@@ -44,8 +44,8 @@ const IPA_PALATAL_FRIC: char = '\u{029D}';
 const IPA_STRESS: char = '\u{02C8}';
 
 // PUA codepoints
-const PUA_RR: char = '\u{E01D}';
-const PUA_TCH: char = '\u{E054}';
+const PUA_RR: char = '\u{E01D}'; // rr
+const PUA_TCH: char = '\u{E054}'; // tʃ
 
 // ---------------------------------------------------------------------------
 // Punctuation

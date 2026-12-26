@@ -74,8 +74,10 @@ public sealed class SsmlSessionInferenceTests : IDisposable
         LengthScale: lengthScale,
         NoiseW: 0f);
 
+    // One segment: Synthesize without the sentence silence, the int16 path
+    // that normalises the whole model output before it trims (#1084).
     private short[] Segment(float lengthScale) =>
-        PiperSession.ConvertToInt16(_session.SynthesizeToFloat(Input(lengthScale)));
+        new PiperSession(_model) { SentenceSilenceSeconds = 0f }.Synthesize(Input(lengthScale));
 
     private int Samples(double seconds) =>
         (int)Math.Round(_model.SampleRate * seconds, MidpointRounding.ToEven);
@@ -112,6 +114,30 @@ public sealed class SsmlSessionInferenceTests : IDisposable
         short[] expected = [.. Segment(0.9f * 1.5f), .. new short[Samples(0.2)]];
         Assert.Equal(expected, audio);
         Assert.NotEqual(Segment(0.9f).Length + Samples(0.2), audio.Length);
+    }
+
+    [Fact]
+    public void SynthesizeText_ProsodyRate_MultipliesTheConfigLengthScale_WhenUnset()
+    {
+        // #1071 x #1080: an encode that leaves LengthScale unset takes the
+        // config.json inference value, and the segment's rate multiplies
+        // that value (null * rate must not drop the rate).
+        string modelPath = FindRepoFile("test", "models", "multilingual-test-medium.onnx");
+        PiperConfig config = PiperConfig.LoadFromFile(modelPath + ".json");
+        config.Inference.LengthScale = 0.8f;
+        using var model = new PiperModel(new InferenceSession(modelPath, new SessionOptions()), config);
+        var session = new PiperSession(model);
+
+        short[] audio = session.SynthesizeText(
+            "<speak><prosody rate=\"x-slow\">uno</prosody></speak>",
+            _ => Input(0.9f) with { LengthScale = null });
+
+        short[] expected =
+        [
+            .. PiperSession.ConvertToInt16(session.SynthesizeToFloat(Input(0.8f * 1.5f))),
+            .. new short[(int)Math.Round(model.SampleRate * 0.2, MidpointRounding.ToEven)],
+        ];
+        Assert.Equal(expected, audio);
     }
 
     [Fact]
