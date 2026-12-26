@@ -33,9 +33,7 @@ public class SynthesisInputSpeakerEmbeddingTests
     public void Validate_AllowsSpeakerEmbeddingWithoutSpeakerId()
     {
         // Voice cloning request: SpeakerEmbedding provided, SpeakerId omitted
-        // (defaults to 0 — the multispeaker-default sentinel). The Validate()
-        // contract permits this because mutual-exclusivity is enforced only
-        // when SpeakerId > 0 (see PiperSession.cs:SynthesisInput.Validate).
+        // (defaults to 0 — the multispeaker-default sentinel).
         var input = new SynthesisInput(
             PhonemeIds: [1, 10, 5, 2],
             SpeakerEmbedding: new float[256]);
@@ -44,16 +42,17 @@ public class SynthesisInputSpeakerEmbeddingTests
     }
 
     [Fact]
-    public void Validate_RejectsBothSpeakerIdAndSpeakerEmbedding()
+    public void Validate_AcceptsBothSpeakerIdAndSpeakerEmbedding()
     {
-        // Mutual exclusivity (matches Python / Rust / Go behaviour).
+        // Both go to the inputs the graph declares for them
+        // (docs/spec/onnx-io-signature.toml [runtime_feed] sid: declared ->
+        // the speaker id, also alongside an embedding).
         var input = new SynthesisInput(
             PhonemeIds: [1, 10, 5, 2],
             SpeakerId: 3,
             SpeakerEmbedding: new float[256]);
 
-        var ex = Assert.Throws<ArgumentException>(() => input.Validate());
-        Assert.Contains("mutually exclusive", ex.Message);
+        input.Validate();
     }
 
     [Fact]

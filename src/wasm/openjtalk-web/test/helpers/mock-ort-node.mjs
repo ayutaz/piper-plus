@@ -22,6 +22,10 @@ const DEFAULT_INPUTS = [
   { name: "scales", type: "float32", shape: [3] },
 ];
 
+// onnxruntime-node exports onnxruntime-common's env; the CLI sets
+// env.logLevel before its first session.
+export const env = { logLevel: "warning" };
+
 export const InferenceSession = {
   async create() {
     const inputs = process.env.PIPER_PLUS_TEST_ORT_INPUTS

@@ -165,16 +165,29 @@ def _summarize_rtf(results: list[dict]) -> dict[tuple[str, str], dict]:
     return summary
 
 
-def _create_onnx_session(model_path: str, device: str = "cpu"):
-    """Create an ONNX Runtime InferenceSession."""
+def _create_onnx_session(
+    model_path: str, device: str = "cpu", config: dict | None = None
+):
+    """Create an ONNX Runtime InferenceSession.
+
+    The width of the ``speaker_embedding`` input is resolved here, when the
+    model loads (docs/spec/inference-input-contract.toml
+    [speaker_embedding.resolution]): the graph's static width, else
+    ``config``'s ``speaker_embedding_dim``. A model whose width cannot be
+    resolved raises ``ValueError`` starting with ``piper-plus:
+    speaker_embedding:`` (``dim-unknown`` / ``config-dim-mismatch`` /
+    ``invalid-config-dim``).
+    """
     try:
         from piper_train.ort_utils import (  # noqa: PLC0415
             create_session_with_cache,
+            resolve_session_speaker_embedding_dim,
             warmup_onnx_session,
         )
 
         session = create_session_with_cache(model_path, device=device)
-        warmup_onnx_session(session)
+        dim = resolve_session_speaker_embedding_dim(session, config)
+        warmup_onnx_session(session, speaker_embedding_dim=dim)
         return session
     except ImportError:
         import onnxruntime  # noqa: PLC0415
@@ -188,13 +201,24 @@ def _create_onnx_session(model_path: str, device: str = "cpu"):
         return session
 
 
-def _get_session_info(session) -> dict[str, bool]:
-    """Detect optional inputs supported by the ONNX model."""
+def _get_session_info(session, config: dict | None = None) -> dict:
+    """Detect optional inputs supported by the ONNX model.
+
+    ``speaker_embedding_dim`` is the width of the ``speaker_embedding`` input
+    (None without one): the graph's static width, else ``config``'s
+    ``speaker_embedding_dim``; ``ValueError`` (``dim-unknown`` ...) when it
+    cannot be resolved.
+    """
+    from piper_train.ort_utils import (  # noqa: PLC0415
+        resolve_session_speaker_embedding_dim,
+    )
+
     input_names = {inp.name for inp in session.get_inputs()}
     return {
         "has_prosody": "prosody_features" in input_names,
         "has_sid": "sid" in input_names,
         "has_lid": "lid" in input_names,
+        "speaker_embedding_dim": resolve_session_speaker_embedding_dim(session, config),
     }
 
 
@@ -229,7 +253,7 @@ def _detect_language_id(
 
 def _synthesize_piper_plus(
     session,
-    session_info: dict[str, bool],
+    session_info: dict,
     phoneme_ids: list[int],
     prosody_features: list[dict | None],
     speaker_id: int = 0,
@@ -238,7 +262,18 @@ def _synthesize_piper_plus(
     length_scale: float = 1.0,
     noise_scale_w: float = 0.5,
 ) -> tuple[np.ndarray, float]:
-    """Run ONNX inference and return (int16_audio, inference_seconds)."""
+    """Run ONNX inference and return (int16_audio, inference_seconds).
+
+    The inputs are the ones the graph declares, the outputs are read by name
+    (docs/spec/onnx-io-signature.toml [runtime_feed]); a zero-shot model gets
+    the zero speaker embedding of the width resolved at load
+    (``session_info["speaker_embedding_dim"]``).
+    """
+    from piper_train.ort_utils import (  # noqa: PLC0415
+        build_conditioning_feed,
+        run_and_read_outputs,
+    )
+
     text = np.expand_dims(np.array(phoneme_ids, dtype=np.int64), 0)
     text_lengths = np.array([text.shape[1]], dtype=np.int64)
     scales = np.array([noise_scale, length_scale, noise_scale_w], dtype=np.float32)
@@ -249,10 +284,14 @@ def _synthesize_piper_plus(
         "scales": scales,
     }
 
-    if session_info["has_sid"]:
-        inputs["sid"] = np.array([speaker_id], dtype=np.int64)
-    if session_info["has_lid"]:
-        inputs["lid"] = np.array([language_id], dtype=np.int64)
+    inputs.update(
+        build_conditioning_feed(
+            session,
+            speaker_id=speaker_id,
+            language_id=language_id,
+            speaker_embedding_dim=session_info.get("speaker_embedding_dim"),
+        )
+    )
     if session_info["has_prosody"]:
         if prosody_features:
             prosody_array = []
@@ -268,10 +307,11 @@ def _synthesize_piper_plus(
             inputs["prosody_features"] = np.zeros((1, text.shape[1], 3), dtype=np.int64)
 
     start = time.perf_counter()
-    outputs = session.run(None, inputs)
+    # Read by name; a non-float32 audio output raises
+    # "piper-plus: output: wrong-dtype".
+    audio, _durations = run_and_read_outputs(session, inputs)
     elapsed = time.perf_counter() - start
 
-    audio = outputs[0].squeeze(0)
     audio_int16 = _audio_float_to_int16(audio.squeeze())
     return audio_int16, elapsed
 
@@ -368,8 +408,14 @@ def _generate_for_piper_model(
 
     # Create session
     _LOGGER.info("Loading model: %s (%s)", model_name, model_path)
-    session = _create_onnx_session(model_path, device=device)
-    session_info = _get_session_info(session)
+    try:
+        session = _create_onnx_session(model_path, device=device, config=config)
+        session_info = _get_session_info(session, config)
+    except ValueError as e:
+        # The speaker_embedding width cannot be resolved (dim-unknown, ...):
+        # the model is not loaded, like a missing model or config.
+        _LOGGER.error("%s (skipping %s)", e, model_name)
+        return []
 
     # Per-language speaker IDs from model definition
     model_speaker_ids = model_def.get("speaker_ids", {})

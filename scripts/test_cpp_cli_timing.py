@@ -1087,8 +1087,17 @@ def case_missing_timing_is_diagnosed(binary: Path, model: Path, config: Path) ->
             not timing.exists(),
             "a timing file was created for input that produced no phonemes",
         )
+        # The one "piper-plus: durations: <code> (...); no timing written to
+        # <path>" line of docs/spec/onnx-io-signature.toml
+        # [runtime_feed.timing] (#1471).
+        diagnostics = [
+            line
+            for line in proc.stderr.splitlines()
+            if line.startswith("piper-plus: durations: ")
+            and line.endswith(f"no timing written to {timing}")
+        ]
         _check(
-            "--output-timing" in log and "no phoneme timing" in log.lower(),
+            len(diagnostics) == 1,
             "the CLI skipped the timing write without saying why. Requesting "
             "--output-timing and receiving neither a file nor a diagnostic is "
             "exactly what made #652 hard to identify.\n" + log,

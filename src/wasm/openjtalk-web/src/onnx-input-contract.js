@@ -1,4 +1,21 @@
+/**
+ * Feeds follow the loaded ONNX graph (docs/spec/onnx-io-signature.toml
+ * [runtime_feed]): an input is fed if and only if the graph declares it,
+ * with the declared dtype and width, and outputs are read by name.
+ */
 import { resolveSpeakerEmbeddingDim, speakerEmbeddingError } from "./config-contract.js";
+
+/** Message prefix when the audio output is not float32 ([runtime_feed] audio_dtype_error). */
+export const OUTPUT_DTYPE_ERROR = "piper-plus: output: wrong-dtype";
+
+/** Message prefix when the graph has no output named "output" ([runtime_feed] audio_missing_error). */
+export const OUTPUT_MISSING_ERROR = "piper-plus: output: missing";
+
+/**
+ * Warning prefix when the durations output is not float32: the durations are
+ * treated as absent ([runtime_feed] durations_dtype_warning).
+ */
+export const DURATIONS_DTYPE_WARNING = "piper-plus: durations: wrong-dtype";
 
 /**
  * Speaker feeds follow the loaded ONNX graph, including legacy exports.
@@ -21,7 +38,7 @@ export function readSpeakerInputContract(session, config = null) {
     }
     if (!Array.isArray(session.inputMetadata)) {
       throw new Error(
-        "ONNX inputMetadata is required for speaker inputs; use onnxruntime-web >=1.22.0."
+        "ONNX inputMetadata is required for speaker inputs; use onnxruntime-web / onnxruntime-node >=1.22.0."
       );
     }
     const meta = session.inputMetadata.find((m) => m.name === name);
@@ -53,18 +70,36 @@ export function readSpeakerInputContract(session, config = null) {
   return { embedding, mask };
 }
 
+/**
+ * Refuse a caller embedding that is not a Float32Array with
+ * `piper-plus: speaker_embedding: wrong-dtype` (a TypeError). undefined /
+ * null pass unless `required` is set.
+ */
+export function checkSpeakerEmbeddingType(speakerEmbedding, required = false) {
+  if (!required && (speakerEmbedding === undefined || speakerEmbedding === null)) {
+    return;
+  }
+  if (!(speakerEmbedding instanceof Float32Array)) {
+    const error = new TypeError(
+      "piper-plus: speaker_embedding: wrong-dtype (speaker_embedding must be a Float32Array)"
+    );
+    error.code = "wrong-dtype";
+    throw error;
+  }
+}
+
 export function createSpeakerFeeds(ort, contract, speakerEmbedding) {
   const provided = speakerEmbedding !== undefined && speakerEmbedding !== null;
   const { embedding, mask } = contract;
-  if (provided && !(speakerEmbedding instanceof Float32Array)) {
-    throw new TypeError("speaker_embedding must be a Float32Array.");
-  }
+  checkSpeakerEmbeddingType(speakerEmbedding);
   if (provided && !embedding) {
     throw new Error("speaker_embedding is not an input of the loaded model.");
   }
   const feeds = {};
   if (embedding) {
-    // Resolved by readSpeakerInputContract when the voice was loaded.
+    // Resolved by readSpeakerInputContract when the voice was loaded. Checked
+    // here, before the session runs, so a wrong width is never left to
+    // onnxruntime's own error.
     const dim = embedding.dim;
     if (provided && speakerEmbedding.length !== dim) {
       throw speakerEmbeddingError(
@@ -89,4 +124,155 @@ export function createSpeakerFeeds(ort, contract, speakerEmbedding) {
     );
   }
   return feeds;
+}
+
+/**
+ * The id inputs (`sid`, `lid`) the graph declares, with their declared rank.
+ * Legacy upstream exports declare `sid` as [1]; piper-plus exports as
+ * [batch]. Both are fed one value, in a tensor of the declared rank.
+ * Without input metadata (older ORT builds, test doubles) the rank is 1.
+ */
+function readIdInput(session, name) {
+  if (!(session.inputNames || []).includes(name)) {
+    return null;
+  }
+  const meta = Array.isArray(session.inputMetadata)
+    ? session.inputMetadata.find((m) => m.name === name)
+    : undefined;
+  if (meta && meta.isTensor !== false && meta.type !== undefined && meta.type !== "int64") {
+    throw new Error(`${name}: expected int64 tensor, the model declares ${meta.type}.`);
+  }
+  const rank = meta && Array.isArray(meta.shape) && meta.shape.length > 0 ? meta.shape.length : 1;
+  return { shape: new Array(rank).fill(1) };
+}
+
+/**
+ * Every graph-dependent feed of a session: speaker_embedding /
+ * speaker_embedding_mask (see readSpeakerInputContract; `config` gives the
+ * width of a dynamic axis), sid, lid and prosody_features.
+ */
+export function readInputContract(session, config = null) {
+  const { embedding, mask } = readSpeakerInputContract(session, config);
+  return {
+    embedding,
+    mask,
+    sid: readIdInput(session, "sid"),
+    lid: readIdInput(session, "lid"),
+    prosody: (session.inputNames || []).includes("prosody_features"),
+  };
+}
+
+/**
+ * The `sid` / `lid` feeds: fed whenever the graph declares them, never gated
+ * on config num_speakers / language_id_map or on a language being passed.
+ * A missing or unknown id is 0.
+ */
+export function createIdFeeds(ort, contract, { speakerId, languageId } = {}) {
+  const feeds = {};
+  if (contract.sid) {
+    feeds.sid = new ort.Tensor(
+      "int64",
+      new BigInt64Array([toIdValue(speakerId, "speaker_id")]),
+      contract.sid.shape
+    );
+  }
+  if (contract.lid) {
+    feeds.lid = new ort.Tensor(
+      "int64",
+      new BigInt64Array([toIdValue(languageId, "language_id")]),
+      contract.lid.shape
+    );
+  }
+  return feeds;
+}
+
+/**
+ * Check one speaker / language id (docs/spec/onnx-io-signature.toml
+ * [runtime_feed.jsonl_ids], inference-input-contract.toml [speaker_id] /
+ * [language_id]): undefined / null is "not given" (null is returned); an
+ * integer >= 0 is the id; a negative integer is `out-of-range`; anything
+ * else (a string such as "1", a non-integer number, a boolean) is
+ * `wrong-dtype`.
+ * @param {unknown} value
+ * @param {"speaker_id"|"language_id"} name
+ * @returns {number|null}
+ */
+export function checkIdValue(value, name) {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  if (typeof value !== "number" || !Number.isInteger(value)) {
+    throw new TypeError(
+      `piper-plus: ${name}: wrong-dtype (got ${describeValue(value)}; expected an integer >= 0)`
+    );
+  }
+  if (value < 0 || !Number.isSafeInteger(value)) {
+    throw new RangeError(
+      `piper-plus: ${name}: out-of-range (got ${value}; expected an integer >= 0)`
+    );
+  }
+  return value;
+}
+
+function describeValue(value) {
+  if (typeof value === "string") {
+    return JSON.stringify(value);
+  }
+  if (typeof value === "number" || typeof value === "boolean") {
+    return String(value);
+  }
+  return Array.isArray(value) ? "an array" : `a ${typeof value}`;
+}
+
+/** The int64 value fed for an id: the checked id, or 0 when not given. */
+function toIdValue(value, name) {
+  const id = checkIdValue(value, name);
+  return id === null ? 0n : BigInt(id);
+}
+
+function tensorDtype(tensor) {
+  if (typeof tensor.type === "string") {
+    return tensor.type;
+  }
+  // Test doubles may hand back a bare { data }; ORT tensors always carry type.
+  return tensor.data instanceof Float32Array ? "float32" : typeof tensor.data;
+}
+
+/**
+ * Read the run results by name ([runtime_feed] read_outputs_by_name):
+ * `output` is the audio and must be float32 (`piper-plus: output: missing` /
+ * `piper-plus: output: wrong-dtype` otherwise; no other output is read as
+ * the audio). `durations` is optional: when it is not float32 it is treated
+ * as absent and `durationsWarning` carries the
+ * `piper-plus: durations: wrong-dtype` message for the caller to log.
+ * @returns {{ audio: Float32Array, durations: Float32Array|null, durationsWarning: string|null }}
+ */
+export function readSynthesisOutputs(results) {
+  const output = results.output;
+  if (!output) {
+    throw new Error(
+      `${OUTPUT_MISSING_ERROR} (the model returned ${Object.keys(results).join(", ") || "nothing"}; expected "output")`
+    );
+  }
+  const audioDtype = tensorDtype(output);
+  if (audioDtype !== "float32") {
+    // Reinterpreting float16 bits (Uint16Array / Float16Array) as float32
+    // would give noise instead of an error.
+    throw new Error(`${OUTPUT_DTYPE_ERROR} (output is ${audioDtype}; expected float32)`);
+  }
+  // A copy, as before: the caller trims and keeps the samples.
+  const audio = new Float32Array(output.data);
+  const raw = results.durations;
+  if (!raw) {
+    return { audio, durations: null, durationsWarning: null };
+  }
+  const durationsDtype = tensorDtype(raw);
+  if (durationsDtype !== "float32") {
+    return {
+      audio,
+      durations: null,
+      durationsWarning: `${DURATIONS_DTYPE_WARNING} (durations is ${durationsDtype}; expected float32; no phoneme timing)`,
+    };
+  }
+  return { audio, durations: new Float32Array(raw.data), durationsWarning: null };
 }

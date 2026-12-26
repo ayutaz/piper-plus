@@ -197,8 +197,9 @@ func TestZeroShotZeroEmbedding(t *testing.T) {
 		t.Skip("model does not have speaker_embedding input; skipping zero-shot test")
 	}
 
-	// 192-dimensional zero vector (matching CAM++ embedding size).
-	zeroEmb := make([]float32, 192)
+	// A zero vector as wide as the model's speaker_embedding input (the width
+	// resolved at load, not an assumed 192).
+	zeroEmb := make([]float32, engine.SpeakerEmbeddingDim())
 
 	req := &SynthesisRequest{
 		PhonemeIDs:       []int64{1, 10, 57, 14, 2},

@@ -588,7 +588,7 @@ CUDA_VISIBLE_DEVICES="" uv run python -m piper_train.infer_onnx \
   -f output.wav
 ```
 
-The `--speaker-embedding` option accepts a `.npy` file (192 × float32) or a raw binary (768 bytes). It is supported across all native CLIs (C++, C#, Rust, Go) and the Python CLI.
+The `--speaker-embedding` option accepts a `.npy` file of float32 values (192 for a zero-shot model) or, in the native CLIs, a raw float32 little-endian binary (768 bytes for 192 values). It is supported across all native CLIs (C++, C#, Rust, Go) and the Python CLI. The C++, C#, Rust and Go CLIs pad or truncate the values to 192 for a zero-shot model; a model with `speaker_embedding_mask` takes them at its own width (e.g. 256), and the Python CLI passes the file's length through.
 
 Recommended inference defaults for zero-shot models: `noise_scale=0.4`, `noise_scale_w=0.5`.
 
@@ -1137,8 +1137,11 @@ prosody model) and exits non-zero when it fails.
 The piper-plus runtimes do not load this pair; they load the single model from
 `export_onnx`. `python -m piper_train.infer_onnx_streaming --encoder ... --decoder ...`
 reads it: JSONL lines on stdin with the fields of `piper_train.infer_onnx`
-(`phoneme_ids`, `language_id`, `prosody_features`, `speaker_embedding`, the
-last required for multi-speaker models), raw int16 PCM on stdout, decoded in
+(`phoneme_ids`, `language_id`, `prosody_features`, `speaker_embedding`; a
+missing `speaker_embedding` is fed as zeros of the encoder's width, and
+`speaker_id` / `language_id` must be JSON integers >= 0 or the line stops
+with one `piper-plus: <key>: wrong-dtype|out-of-range` line), raw int16 PCM
+on stdout, decoded in
 chunks of `--chunk-size` frames. Samples are written with one fixed scale
 (`clip(audio * 32767)`), not peak-normalised like `infer_onnx` and the
 runtimes, which normalise each inference to its own peak: that needs the whole

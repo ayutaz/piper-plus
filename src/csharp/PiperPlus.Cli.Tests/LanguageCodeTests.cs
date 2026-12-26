@@ -200,7 +200,11 @@ public sealed class LanguageCodeTests
     [InlineData(5)]
     public void JsonlLanguageId_InMap_IsAccepted(int? id)
     {
-        Assert.Null(Program.CheckJsonlLanguageId(SixLanguageConfig(), id));
+        Program.JsonlLanguage resolved = Program.ResolveJsonlLanguageId(SixLanguageConfig(), id);
+
+        Assert.Null(resolved.Error);
+        Assert.Null(resolved.Warning);
+        Assert.Equal(id, resolved.LanguageId);
     }
 
     [Theory]
@@ -208,10 +212,74 @@ public sealed class LanguageCodeTests
     [InlineData(-1)]
     public void JsonlLanguageId_NotInMap_IsError(int id)
     {
-        string? error = Program.CheckJsonlLanguageId(SixLanguageConfig(), id);
+        Program.JsonlLanguage resolved = Program.ResolveJsonlLanguageId(SixLanguageConfig(), id);
 
-        Assert.NotNull(error);
-        Assert.Contains(id.ToString(System.Globalization.CultureInfo.InvariantCulture), error, StringComparison.Ordinal);
+        Assert.NotNull(resolved.Error);
+        Assert.Null(resolved.LanguageId);
+        Assert.Contains(id.ToString(System.Globalization.CultureInfo.InvariantCulture), resolved.Error, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// No <c>language_id_map</c> and <c>num_languages</c> at most 1 (or
+    /// none): the model takes no language ID, so the line's ID warns and the
+    /// CLI default is fed (<c>[language_resolution]</c> <c>no_map</c>).
+    /// </summary>
+    [Theory]
+    [InlineData(null, 0)]
+    [InlineData(null, 1)]
+    [InlineData(1, 1)]
+    [InlineData(1, 4)]
+    [InlineData(0, 0)]
+    public void JsonlLanguageId_NoMap_SingleLanguage_WarnsAndIsNotPassed(int? numLanguages, int id)
+    {
+        Program.JsonlLanguage resolved = Program.ResolveJsonlLanguageId(new PiperConfig { NumLanguages = numLanguages }, id);
+
+        Assert.Null(resolved.Error);
+        Assert.Null(resolved.LanguageId);
+        Assert.NotNull(resolved.Warning);
+        Assert.Contains("language_id_map", resolved.Warning, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// No <c>language_id_map</c> but <c>num_languages</c> N above 1: an ID in
+    /// [0, N) is fed as it is.
+    /// </summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void JsonlLanguageId_NoMap_SeveralLanguages_InRange_IsPassed(int id)
+    {
+        Program.JsonlLanguage resolved = Program.ResolveJsonlLanguageId(new PiperConfig { NumLanguages = 2 }, id);
+
+        Assert.Null(resolved.Error);
+        Assert.Null(resolved.Warning);
+        Assert.Equal(id, resolved.LanguageId);
+    }
+
+    /// <summary>
+    /// No <c>language_id_map</c> but <c>num_languages</c> N above 1: an ID
+    /// outside [0, N) is the same error as an ID a map does not have, and
+    /// the message names the range.
+    /// </summary>
+    [Theory]
+    [InlineData(2)]
+    [InlineData(4)]
+    public void JsonlLanguageId_NoMap_SeveralLanguages_OutOfRange_IsError(int id)
+    {
+        Program.JsonlLanguage resolved = Program.ResolveJsonlLanguageId(new PiperConfig { NumLanguages = 2 }, id);
+
+        Assert.Null(resolved.LanguageId);
+        Assert.Null(resolved.Warning);
+        Assert.NotNull(resolved.Error);
+        Assert.Contains($"language_id {id.ToString(System.Globalization.CultureInfo.InvariantCulture)}", resolved.Error, StringComparison.Ordinal);
+        Assert.Contains("[0, 2)", resolved.Error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void JsonlLanguageId_NoIdOrNoConfig_IsNotChecked()
+    {
+        Assert.Equal(new Program.JsonlLanguage(null, null, null), Program.ResolveJsonlLanguageId(new PiperConfig(), null));
+        Assert.Equal(new Program.JsonlLanguage(3, null, null), Program.ResolveJsonlLanguageId(null, 3));
     }
 
     // ------------------------------------------------------------------
@@ -339,6 +407,24 @@ public sealed class LanguageCodeTests
         {
             Directory.Delete(outDir, recursive: true);
         }
+    }
+
+    /// <summary>
+    /// <c>--test-mode</c> rejects the JSONL <c>language_id</c> synthesis
+    /// rejects: an integer the model's <c>language_id_map</c> does not have,
+    /// after the type and range check of <c>JsonlIdParser</c> (#1471) passed.
+    /// </summary>
+    [Fact]
+    public void Cli_TestMode_Jsonl_LanguageIdNotInMap_ExitsNonZero()
+    {
+        string model = CliRunner.RepoPath(Model);
+
+        (int exit, string stderr) = CliRunner.Run(
+            ["{\"phoneme_ids\": [1, 10, 2], \"language_id\": 9}"],
+            "--model", model, "--config", model + ".json", "--json-input", "--test-mode");
+
+        Assert.True(exit != 0, $"CLI exited 0: {stderr}");
+        Assert.Contains("language_id 9", stderr, StringComparison.Ordinal);
     }
 
     /// <summary>

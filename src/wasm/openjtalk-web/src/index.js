@@ -19,11 +19,18 @@ export { ModelManager, MODEL_NOTICE_FOOTER, getModelNotice } from "./model-manag
 export { AudioResult } from "./audio-result.js";
 export { SpeakerEncoder } from "./speaker-encoder.js";
 
-import { readSpeakerInputContract, createSpeakerFeeds } from "./onnx-input-contract.js";
+import {
+  checkSpeakerEmbeddingType,
+  createIdFeeds,
+  createSpeakerFeeds,
+  readInputContract,
+  readSynthesisOutputs,
+} from "./onnx-input-contract.js";
 import {
   DEFAULT_LENGTH_SCALE,
   DEFAULT_NOISE_SCALE,
   DEFAULT_NOISE_W,
+  parseConfigJson,
   resolvePhonemeType,
   resolveScales,
 } from "./config-contract.js";
@@ -303,9 +310,13 @@ export class PiperPlus {
    * @param {number} [options.lengthScale]
    * @param {number} [options.noiseW]
    * @param {Float32Array} [options.speakerEmbedding] - Optional speaker
-   *   embedding (dimension must match the loaded model) for voice cloning. When
-   *   present, the `speaker_embedding` / `speaker_embedding_mask` tensors are
-   *   wired into the VITS ONNX feed alongside the standard inputs. This is the
+   *   embedding (dimension must match the loaded model) for voice cloning. It
+   *   is fed as `speaker_embedding` (with `speaker_embedding_mask` = 1 when the
+   *   model declares a mask). Without it, a model that declares
+   *   `speaker_embedding` gets zeros of the width resolved at load (the
+   *   model's, or config.json `speaker_embedding_dim` when it is dynamic)
+   *   and mask 0. A value that is not a Float32Array is refused with
+   *   `piper-plus: speaker_embedding: wrong-dtype`. This is the
    *   unified entry point — backward compatible with the older
    *   `synthesizeWithVoiceCloning()` method.
    * @returns {Promise<AudioResult>}
@@ -320,13 +331,7 @@ export class PiperPlus {
     if (!text) {
       throw new Error("text is required");
     }
-    if (
-      options.speakerEmbedding !== undefined &&
-      options.speakerEmbedding !== null &&
-      !(options.speakerEmbedding instanceof Float32Array)
-    ) {
-      throw new TypeError("options.speakerEmbedding must be a Float32Array");
-    }
+    checkSpeakerEmbeddingType(options.speakerEmbedding);
     // Before any phonemizing or inference (docs/spec/inference-input-contract.toml [scales]).
     const scales = this._resolveScales(options);
 
@@ -348,6 +353,7 @@ export class PiperPlus {
       ...scales,
       language,
       speakerEmbedding: options.speakerEmbedding,
+      warnings: {},
     });
 
     // 3. Wrap result — include phoneme timing when the model supports it
@@ -390,7 +396,7 @@ export class PiperPlus {
   async _synthesizeIds(
     phonemeIds,
     prosodyFeatures,
-    { noiseScale, lengthScale, noiseW, language, speakerEmbedding }
+    { noiseScale, lengthScale, noiseW, language, speakerEmbedding, warnings }
   ) {
     // --- Strategy B: Dynamic Scales Adjustment for short inputs ---
     const adjusted = adjustScalesForShortInput(phonemeIds.length, noiseScale, noiseW);
@@ -405,6 +411,7 @@ export class PiperPlus {
       noiseW: adjusted.noiseW,
       language,
       speakerEmbedding,
+      warnings,
     });
     const durations = inferResult.durations;
     // --- Strategy A (post-step) / Issue #499 EOS-region trim ---
@@ -456,10 +463,11 @@ export class PiperPlus {
     if (typeof ssmlText !== "string" || ssmlText.length === 0) {
       throw new Error("ssmlText is required");
     }
+    checkSpeakerEmbeddingType(options.speakerEmbedding);
     resolveSentenceSilence(options);
     this._resolveScales(options);
 
-    const { audio } = await this._renderSsml(ssmlText, options);
+    const { audio } = await this._renderSsml(ssmlText, options, {});
     const sampleRate = this._config.audio?.sample_rate ?? DEFAULT_SAMPLE_RATE;
     return new AudioResult(audio, sampleRate, null);
   }
@@ -474,7 +482,7 @@ export class PiperPlus {
    * @returns {Promise<{ audio: Float32Array, segmentCount: number }>}
    * @private
    */
-  async _renderSsml(ssmlText, options) {
+  async _renderSsml(ssmlText, options, warnings = {}) {
     const sentenceSilence = resolveSentenceSilence(options);
     // Checked before the first segment, so an unknown code fails even when
     // the document has no text.
@@ -508,6 +516,7 @@ export class PiperPlus {
             noiseW: base.noiseW,
             language,
             speakerEmbedding: options.speakerEmbedding,
+            warnings,
           });
           chunks.push(audio);
         }
@@ -567,18 +576,15 @@ export class PiperPlus {
     if (!text) {
       throw new Error("text is required");
     }
-    if (!speakerEmbedding || !(speakerEmbedding instanceof Float32Array)) {
-      throw new Error("speakerEmbedding must be a Float32Array");
-    }
-    if (speakerEmbedding.length === 0) {
-      throw new Error("speakerEmbedding must be non-empty");
-    }
+    checkSpeakerEmbeddingType(speakerEmbedding, true);
     // PR #222 split-by-export-mode: 192 (CAM++ canonical) and 256
     // (ECAPA-TDNN legacy) are both valid. The width was resolved when the
     // voice was loaded (the model's, or config.json speaker_embedding_dim for
-    // a dynamic one), and the input contract refuses any other length
-    // (wrong-dim), so no value is hard-coded here. See
-    // docs/spec/inference-input-contract.toml.
+    // a dynamic one), and createSpeakerFeeds refuses any other length before
+    // the session runs, an empty embedding included
+    // (`piper-plus: speaker_embedding: wrong-dim`), so no value is hard-coded
+    // here. See docs/spec/inference-input-contract.toml and
+    // docs/spec/onnx-io-signature.toml [runtime_feed].
     const scales = this._resolveScales(options);
 
     const language = this._requestLanguage(options.language, text);
@@ -592,6 +598,7 @@ export class PiperPlus {
       ...scales,
       language,
       speakerEmbedding,
+      warnings: {},
     });
 
     // 3. Wrap result — include phoneme timing when the model supports it.
@@ -713,16 +720,12 @@ export class PiperPlus {
     if (!text) {
       throw new Error("text is required");
     }
-    if (
-      options.speakerEmbedding !== undefined &&
-      options.speakerEmbedding !== null &&
-      !(options.speakerEmbedding instanceof Float32Array)
-    ) {
-      throw new TypeError("options.speakerEmbedding must be a Float32Array");
-    }
+    checkSpeakerEmbeddingType(options.speakerEmbedding);
     const sentenceSilence = resolveSentenceSilence(options);
     const scales = this._resolveScales(options);
     const onChunk = options.onChunk || (() => {});
+    // One durations warning per call, however many sentences it has.
+    const warnings = {};
     throwIfAborted(signal);
 
     // An SSML text is one chunk, as PiperVoice.synthesize_stream_raw yields
@@ -733,7 +736,7 @@ export class PiperPlus {
     // by TextChunker.split below, so an envelope that is not SSML
     // (`<speakers>…`, `<speak/>…`) is one plain chunk (#1080).
     if (options.ssml !== false && isSsml(text)) {
-      const { audio, segmentCount } = await this._renderSsml(text, options);
+      const { audio, segmentCount } = await this._renderSsml(text, options, warnings);
       throwIfAborted(signal);
       if (segmentCount > 0) {
         onChunk(audio);
@@ -770,6 +773,7 @@ export class PiperPlus {
           ...scales,
           language,
           speakerEmbedding: options.speakerEmbedding,
+          warnings,
         });
         if (silenceSamples === 0) {
           return audio;
@@ -875,7 +879,11 @@ export class PiperPlus {
           `Failed to fetch config: ${configResponse.status} ${configResponse.statusText}`
         );
       }
-      this._config = await configResponse.json();
+      // Read as text so that speaker_embedding_dim 192.0 is told apart from 192.
+      this._config =
+        typeof configResponse.text === "function"
+          ? parseConfigJson(await configResponse.text())
+          : await configResponse.json();
       // An unsupported phoneme_type (espeak, text, ...) fails the load
       // instead of being read as multilingual (Issue #1082).
       this._phonemeType = resolvePhonemeType(this._config);
@@ -1058,7 +1066,8 @@ export class PiperPlus {
    *   `piper-plus: language_id: unknown-language-code` for a code the map
    *   does not hold.
    * - Without it (a single-language model): a console.warn, once per
-   *   instance, then the code goes to the phonemizer; no `lid` is fed.
+   *   instance, then the code goes to the phonemizer; there is no language
+   *   id, so a `lid` the graph declares is fed as 0 ([runtime_feed] lid).
    *
    * An openjtalk model (#1082) is checked the same way, since the code
    * still picks the `lid`, but _textToPhonemeIds reads its text in Japanese
@@ -1238,11 +1247,19 @@ export class PiperPlus {
   }
 
   /**
-   * Run ONNX inference.  Builds tensors matching the VITS model inputs:
+   * Run ONNX inference.  Feeds exactly the inputs the loaded graph declares
+   * (docs/spec/onnx-io-signature.toml [runtime_feed]):
    *   - input        (int64)   [1, seq_len]
    *   - input_lengths (int64)  [1]
    *   - scales       (float32) [3]
-   *   - prosody_features (int64, optional) [1, seq_len, 3]
+   *   - sid  (int64, when declared) speaker 0 (this API has no speaker id)
+   *   - lid  (int64, when declared) the language_id_map id of the language
+   *     (every Portuguese code takes the id of pt), or 0 without a language
+   *     (warmup), without a map or for a detected language the map does not
+   *     know
+   *   - speaker_embedding / speaker_embedding_mask (when declared), see
+   *     createSpeakerFeeds
+   *   - prosody_features (int64, when declared) [1, seq_len, 3]
    *
    * `prosody_features` is fed whenever the model declares the input, as the
    * Python runtime does (docs/spec/inference-input-contract.toml
@@ -1250,67 +1267,29 @@ export class PiperPlus {
    * `prosodyFeatures` is null. Rows that do not match the ids are refused
    * (`wrong-shape-time-dim`).
    *
-   * Returns raw Float32Array of audio samples.
+   * The outputs are read by name (readSynthesisOutputs): no "output"
+   * throws `piper-plus: output: missing`, a non-float32 "output" throws
+   * `piper-plus: output: wrong-dtype`. A non-float32 "durations" is treated
+   * as absent (null) with a `piper-plus: durations: wrong-dtype` warning,
+   * logged once per `warnings` object (one per synthesis call); `warnings:
+   * null` (the warmup) skips it.
+   *
+   * @returns {Promise<{ audio: Float32Array, durations: Float32Array|null }>}
    * @private
    */
   async _infer(
     phonemeIds,
     prosodyFeatures,
-    { noiseScale, lengthScale, noiseW, language, speakerEmbedding }
+    { noiseScale, lengthScale, noiseW, language, speakerEmbedding, warnings }
   ) {
-    const ort = this._ort;
     if (this._speakerInputSession !== this._session) {
       this._refreshInputContract();
     }
-
-    const inputTensor = new ort.Tensor(
-      "int64",
-      new BigInt64Array(Array.from(phonemeIds, (id) => BigInt(id))),
-      [1, phonemeIds.length]
-    );
-
-    const lengthTensor = new ort.Tensor(
-      "int64",
-      new BigInt64Array([BigInt(phonemeIds.length)]),
-      [1]
-    );
-
-    const scalesTensor = new ort.Tensor(
-      "float32",
-      new Float32Array([noiseScale, lengthScale, noiseW]),
-      [3]
-    );
-
-    const feeds = {
-      input: inputTensor,
-      input_lengths: lengthTensor,
-      scales: scalesTensor,
-    };
-
-    // Attach language ID tensor for multilingual models
-    if (this._config.language_id_map && language) {
-      // pt-PT and the other Portuguese codes take the id of pt.
-      const langId = languageId(language, this._config.language_id_map);
-      if (langId !== undefined) {
-        feeds.lid = new ort.Tensor("int64", new BigInt64Array([BigInt(langId)]), [1]);
-      }
-    }
-
-    Object.assign(feeds, createSpeakerFeeds(ort, this._speakerInputContract, speakerEmbedding));
-
-    // A model that declares prosody_features always gets it: the G2P rows,
-    // or zeros without them (a missing input fails the run).
-    if (this._hasProsodyFeatures) {
-      feeds.prosody_features = new ort.Tensor(
-        "int64",
-        prosodyFeedData(prosodyFeatures, phonemeIds.length),
-        [1, phonemeIds.length, 3]
-      );
-    }
+    const request = { noiseScale, lengthScale, noiseW, language, speakerEmbedding };
 
     let results;
     try {
-      results = await this._session.run(feeds);
+      results = await this._session.run(this._buildFeeds(phonemeIds, prosodyFeatures, request));
     } catch (e) {
       // Detect WebGPU int64 kernel failure and fall back to WASM
       if (
@@ -1328,25 +1307,65 @@ export class PiperPlus {
         // Force WASM by removing GPU reference
         this._sessionManager._gpu = undefined;
         this._session = await this._sessionManager.createSession(this._modelUrl);
+        // The recreated session gets feeds built from its own graph.
         this._refreshInputContract();
-        delete feeds.speaker_embedding;
-        delete feeds.speaker_embedding_mask;
-        Object.assign(feeds, createSpeakerFeeds(ort, this._speakerInputContract, speakerEmbedding));
-        results = await this._session.run(feeds);
+        results = await this._session.run(this._buildFeeds(phonemeIds, prosodyFeatures, request));
       } else {
         throw e;
       }
     }
-    const audioTensor = results.output || results[Object.keys(results)[0]];
-    const audio = new Float32Array(audioTensor.data);
-
-    // Extract durations tensor if the model supports it (optional output)
-    let durations = null;
-    if (results.durations && results.durations.data) {
-      durations = new Float32Array(results.durations.data);
+    const { audio, durations, durationsWarning } = readSynthesisOutputs(results);
+    if (durationsWarning && warnings !== null) {
+      if (warnings === undefined) {
+        console.warn(`[piper-plus] ${durationsWarning}`);
+      } else if (!warnings.durations) {
+        warnings.durations = true;
+        console.warn(`[piper-plus] ${durationsWarning}`);
+      }
     }
-
     return { audio, durations };
+  }
+
+  /**
+   * The feeds of one run, from the input contract of the current session.
+   * @private
+   */
+  _buildFeeds(
+    phonemeIds,
+    prosodyFeatures,
+    { noiseScale, lengthScale, noiseW, language, speakerEmbedding }
+  ) {
+    const ort = this._ort;
+    const contract = this._speakerInputContract;
+    const feeds = {
+      input: new ort.Tensor(
+        "int64",
+        new BigInt64Array(Array.from(phonemeIds, (id) => BigInt(id))),
+        [1, phonemeIds.length]
+      ),
+      input_lengths: new ort.Tensor("int64", new BigInt64Array([BigInt(phonemeIds.length)]), [1]),
+      scales: new ort.Tensor("float32", new Float32Array([noiseScale, lengthScale, noiseW]), [3]),
+    };
+
+    // sid / lid whenever the graph declares them; the config decides only
+    // the language id's value, never whether lid is fed. pt-PT and the other
+    // Portuguese codes take the id of pt (docs/spec/pt-dialect-contract.toml).
+    const languageIdMap = this._config?.language_id_map;
+    const lidValue = language && languageIdMap ? languageId(language, languageIdMap) : undefined;
+    Object.assign(feeds, createIdFeeds(ort, contract, { languageId: lidValue }));
+
+    Object.assign(feeds, createSpeakerFeeds(ort, contract, speakerEmbedding));
+
+    // A model that declares prosody_features always gets it: the G2P rows,
+    // or zeros without them (a missing input fails the run).
+    if (contract.prosody) {
+      feeds.prosody_features = new ort.Tensor(
+        "int64",
+        prosodyFeedData(prosodyFeatures, phonemeIds.length),
+        [1, phonemeIds.length, 3]
+      );
+    }
+    return feeds;
   }
 
   /**
@@ -1377,6 +1396,9 @@ export class PiperPlus {
           noiseScale: WARMUP_NOISE_SCALE,
           lengthScale: WARMUP_LENGTH_SCALE,
           noiseW: WARMUP_NOISE_W,
+          // The warmup does not log the durations warning
+          // ([runtime_feed] durations: "a warmup may skip it").
+          warnings: null,
         });
       } catch (e) {
         if (this._session === session) {
@@ -1399,10 +1421,15 @@ export class PiperPlus {
 
   /** Refresh capabilities whenever a new ONNX session is installed. */
   _refreshInputContract() {
-    const contract = readSpeakerInputContract(this._session, this._config);
+    // speaker_embedding / mask / sid / lid / prosody_features as the graph
+    // declares them (docs/spec/onnx-io-signature.toml [runtime_feed]).
+    // The speaker_embedding width is resolved here, from the graph and
+    // config.json: a dynamic width without speaker_embedding_dim fails the
+    // load with `piper-plus: speaker_embedding: dim-unknown` (Issue #1082).
+    const contract = readInputContract(this._session, this._config);
     this._speakerInputContract = contract;
     this._speakerInputSession = this._session;
     this._hasSpeakerEmbedding = contract.embedding !== null;
-    this._hasProsodyFeatures = (this._session.inputNames || []).includes("prosody_features");
+    this._hasProsodyFeatures = contract.prosody;
   }
 }

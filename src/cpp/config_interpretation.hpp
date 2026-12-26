@@ -19,6 +19,12 @@
 // src/python_run/piper_plus/config.py). Tests:
 // src/cpp/tests/test_config_interpretation.cpp.
 //
+// The embedding width also feeds the graph-declared inputs (#1471): contract
+// docs/spec/onnx-io-signature.toml [runtime_feed], cases
+// tests/fixtures/onnx_io_kinds/cases.json (symbolic-embedding-width,
+// symbolic-embedding-width-no-config-dim), tests
+// src/cpp/tests/test_onnx_io_kinds.cpp and test_onnx_io_kinds_cli.cpp.
+//
 // Depends only on json.hpp and phoneme_parser.hpp (the PhonemeType enum).
 
 #ifndef PIPER_PLUS_CONFIG_INTERPRETATION_HPP

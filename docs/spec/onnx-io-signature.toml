@@ -33,9 +33,10 @@
 #   status = "unverified": `reason` says why there is no evidence
 # The tests fail when a kind claims evidence that does not run.
 #
-# Output order is checked (C++ looks for `durations` at output index 1,
-# docker/python-inference and infer_onnx.py read outputs by index). Input
-# order is not: every runtime feeds inputs by name.
+# Output order is checked: every runtime reads the outputs by name
+# ([runtime_feed] below), but a model in the field may still be read by an
+# older release that took them by index. Input order is not: every runtime
+# feeds inputs by name.
 
 [meta]
 schema_version = 1
@@ -248,9 +249,12 @@ overrides = { sid = { shape = [1] }, output = { shape = ["batch", "legacy_axis1"
 # ============================================================================
 # - export_onnx_streaming.py (encoder / decoder split): none of the six
 #   runtimes loads it; only piper_train/infer_onnx_streaming.py does. Its
-#   encoder input is `speaker_embeddings` (plural) and it has no lid /
-#   prosody_features, so it is a different ABI, not one of the kinds above,
-#   and its signature is not pinned yet.
+#   encoder takes input / input_lengths / scales and, when the model has
+#   them, speaker_embedding / lid / prosody_features, and returns z / y_mask
+#   (and g); the decoder takes z / y_mask (and g) and returns output. It is
+#   a different ABI, not one of the kinds above, and its signature is not
+#   pinned here. infer_onnx_streaming builds the encoder's conditioning feed
+#   with build_conditioning_feed and reads both graphs' outputs by name.
 # - v1.11 multi-speaker exports (sid + lid + prosody): no model was compared.
 # - The speaker encoder ONNX (CAM++ / ECAPA-TDNN): a separate model.
 # - Operators, opset of non-default domains, the IR version, default values
@@ -261,61 +265,159 @@ overrides = { sid = { shape = [1] }, output = { shape = ["batch", "legacy_axis1"
 #   (int8) export exists.
 
 # ============================================================================
-# Where the runtimes disagree with this file or with each other
-# (recorded for follow-up; runtime code is not changed by Issue #1442)
+# How a runtime feeds and reads a model
 # ============================================================================
+# The graph, not config.json and not the caller, decides what is fed. Every
+# runtime entry point that runs the TTS model (synthesize, streaming, SSML,
+# JSONL / phoneme-ID input, HTTP, warmup) follows these rules for every kind
+# above. tests/fixtures/onnx_io_kinds/ holds one tiny model per kind (made by
+# build_fixtures.py from export_onnx.py) and cases.json lists them; each
+# runtime's tests synthesize every case through a public entry point.
 
-[[runtime_gaps]]
-runtime = "docker/python-inference"
-where = "docker/python-inference/inference.py (session load)"
-issue = "rejects a model that declares speaker_embedding without speaker_embedding_mask, which is every current zero-shot export"
+[runtime_feed]
+fixture = "tests/fixtures/onnx_io_kinds/cases.json"
+fixture_builder = "tests/fixtures/onnx_io_kinds/build_fixtures.py"
+# cases.json `expected_feed` lists, per case and scenario (default /
+# with_embedding / with_speaker_id_1), the sid / lid / speaker_embedding /
+# mask values a runtime must feed. build_fixtures.py computes them with the
+# training-side reference piper_train.ort_utils.build_conditioning_feed; the
+# runtimes' tests check the values they feed against it.
+# Feed an input if and only if the graph declares it.
+feed_only_declared = true
+# sid: whenever declared (also when a speaker_embedding is given); the
+# caller's speaker id, else 0. A caller that gives both a speaker id and an
+# embedding gets both fed: they are not exclusive (Python / Rust / Go / C# /
+# C++). Not gated on config num_speakers (1 or missing included: case
+# sid-single-speaker-config).
+sid = "declared -> speaker id or 0"
+# lid: whenever declared; the language id, else 0. Not gated on config
+# language_id_map or on a language being passed (warmup included; case
+# lid-without-language-map). Which language id an entry point takes (an
+# unknown --language code, a map-less model's warning) is the entry's rule:
+# docs/spec/cli-flag-contract.toml [language_resolution] (#1417).
+lid = "declared -> language id or 0"
+# The config never stops a model from loading because of these inputs: a
+# config with num_speakers 1 whose graph declares sid, or without
+# language_id_map / num_languages whose graph declares lid, loads in every
+# runtime (public API and CLI) and synthesizes phoneme-ID input. A text
+# language that is not in the (absent) map is the language_id contract's
+# business, not a load error.
+config_gates_load = false
+# speaker_embedding: the caller's embedding, else zeros of the width
+# resolved when the voice loads (inference-input-contract.toml
+# [speaker_embedding.resolution], the rule of PR #1418): the graph's static
+# width (a config.json speaker_embedding_dim must equal it:
+# config-dim-mismatch), else config.json's speaker_embedding_dim for a
+# dynamic axis (case symbolic-embedding-width, config 192). A dynamic axis
+# without speaker_embedding_dim fails the load with
+# speaker_embedding_dim_error (case symbolic-embedding-width-no-config-dim,
+# expect "load-error": public API load / initialize, the CLIs with one line
+# and exit 1, C API piper_plus_create with PIPER_PLUS_ERR_CONFIG); a config
+# value that is not a positive JSON integer is invalid-config-dim. No
+# runtime assumes 192 or 256. The same width is used by the warmup.
+speaker_embedding = "declared -> embedding, else zeros of the resolved width (graph, else config speaker_embedding_dim, else load error)"
+speaker_embedding_dim_error = "piper-plus: speaker_embedding: dim-unknown"
+# A caller embedding whose size is not that width is refused before the
+# session runs, in every public API and CLI path that does not fit it to the
+# model (a model with a mask, JSONL, the C API), with a message that starts
+# with this prefix (inference-input-contract.toml
+# [speaker_embedding.error_codes]). It is never left to onnxruntime's own
+# error.
+speaker_embedding_width_error = "piper-plus: speaker_embedding: wrong-dim"
+# speaker_embedding_mask: only when declared; 1 with a caller embedding,
+# 0 for the zero fallback. Never fed to a graph that does not declare it
+# (every current zero-shot export).
+speaker_embedding_mask = "declared -> 1 with an embedding, 0 for the zero fallback"
+# Outputs are read by name ("output", "durations"), never by index (case
+# reversed-output-order). The audio output must be float32; any other dtype
+# is an error with audio_dtype_error instead of reinterpreting the bytes. A
+# graph with no output named "output" is an error with audio_missing_error
+# (case missing-output); no runtime reads another output as the audio. A
+# warmup that meets either logs the error and the model still loads; the
+# first synthesis raises it (Python / Rust CLI / C# / Go / WASM; the C++
+# warmup does not read the outputs).
+read_outputs_by_name = true
+audio_dtype = "float32"
+audio_dtype_error = "piper-plus: output: wrong-dtype"
+audio_missing_error = "piper-plus: output: missing"
+# durations: optional. A durations output that is not float32 (case
+# int64-durations) does not fail the synthesis: the audio is returned, the
+# durations are treated as absent (no phoneme timing, no duration-based
+# trimming, as for a graph without durations) and a warning whose message
+# starts with durations_dtype_warning is logged through the runtime's
+# logger. The logger may put its own prefix before the message (Python
+# logging's "WARNING:<name>:", Rust tracing's time / level / target, the
+# WASM library's "[piper-plus] " console prefix). How often it is logged is
+# not fixed: the training-side canonical (ort_utils.run_and_read_outputs)
+# logs it per session run, so a runtime may log it per inference (each
+# sentence, each SSML segment, a warmup run) or once per call, and tests
+# check that it appears, not how many times. Whether --quiet silences it is
+# the CLI's own logging rule. The one line with a fixed count and no logger
+# prefix is the --output-timing line ([runtime_feed.timing]).
+durations_dtype = "float32"
+durations_dtype_policy = "warn-and-ignore"
+durations_dtype_warning = "piper-plus: durations: wrong-dtype"
 
-[[runtime_gaps]]
-runtime = "python (api/engine.py)"
-where = "src/python_run/piper_plus/api/engine.py _fill_speaker_embedding_inputs"
-issue = "feeds speaker_embedding_mask without checking that the graph declares it (current zero-shot exports do not)"
+# What a CLI does with these errors (Python runtime / Rust / Go / C# / C++ /
+# WASM Node CLI, and piper_train.infer_onnx):
+# - the error is one line on stderr that starts with "piper-plus: " (the
+#   codes above, speaker_id / language_id codes of
+#   inference-input-contract.toml); no stack trace; non-zero exit.
+# - a synthesis that fails leaves no output file behind: no 0-byte or
+#   44-byte header-only WAV is created, and an existing file is not
+#   truncated (synthesize first and write after, or write a temporary file
+#   and rename it). Files of lines that succeeded before the failure stay.
+[runtime_feed.cli]
+error_line_prefix = "piper-plus: "
+stack_trace = false
+leave_output_on_failure = false
 
-[[runtime_gaps]]
-runtime = "python (api/engine.py)"
-where = "src/python_run/piper_plus/api/engine.py (lid feed)"
-issue = "feeds lid only when language_id is not None, although every multilingual kind requires lid"
+# --output-timing when the durations cannot be used (Python runtime / Rust /
+# Go / C# / C++ CLIs; the WASM Node CLI, piper_train.infer_onnx and the
+# docker CLI have no --output-timing):
+# - the audio is written, no timing file is created (an existing one is left
+#   as it was), and the exit status is 0;
+# - one line per timing file not written (N lines for N JSONL / batch
+#   utterances), on stderr, starting with "piper-plus: durations: " and
+#   without another prefix ([WRN] / WARNING: / time=...):
+#     piper-plus: durations: <code> (<reason>); no timing written to <path>
+#   Rust's deprecated --timing writes "...; no timing written to stderr";
+#   Python writes "stdout" for the path "-".
+# - code: wrong-dtype (the durations output is not float32, case
+#   int64-durations), missing (the graph has no durations output, case
+#   legacy-upstream-multispeaker), unavailable (float32 durations are
+#   declared but this synthesis has none aligned with its phonemes: SSML in
+#   Python / Rust / Go / C#, an input without phoneme timing such as SSML of
+#   only <break> in C++).
+# - the library's per-synthesis durations warning is not printed besides
+#   that line: exactly one stderr line contains "piper-plus: durations:" per
+#   timing file not written.
+# - printed with --quiet too: it is the only notice that a requested file
+#   was not written. Without --output-timing, a non-float32 durations output
+#   gets the library warning once per synthesis (--quiet may silence it) and
+#   a graph without durations gets nothing.
+# SSML timing differs: C++ writes the concatenated timing of the SSML text
+# segments when each has phonemes; Python, Rust, Go and C# write no timing
+# for SSML (unavailable).
+[runtime_feed.timing]
+applies_to = ["python-runtime", "rust", "go", "csharp", "cpp"]
+audio_written = true
+timing_file_written = false
+exit_status = 0
+line_format = "piper-plus: durations: <code> (<reason>); no timing written to <path>"
+lines = "one per timing file not written"
+codes = ["wrong-dtype", "missing", "unavailable"]
+library_warning_besides = false
+shown_with_quiet = true
 
-[[runtime_gaps]]
-runtime = "wasm"
-where = "src/wasm/openjtalk-web/src/index.js _infer / warmup"
-issue = "feeds lid from config + language instead of the graph inputs (warmup passes no language); never feeds sid (legacy kinds)"
-
-[[runtime_gaps]]
-runtime = "rust (wasm.rs)"
-where = "src/rust/piper-core/src/wasm.rs"
-issue = "never feeds speaker_embedding, so the zero-shot kinds fail to run"
-
-[[runtime_gaps]]
-runtime = "go"
-where = "src/go/piperplus/engine.go (session input list)"
-issue = "never feeds speaker_embedding_mask (the v1.12 voice-cloning kinds and fixture-426-sid-mask fail); a missing embedding is zero [1, 192] regardless of the graph size"
-
-[[runtime_gaps]]
-runtime = "csharp"
-where = "src/csharp/PiperPlus.Core/Inference/PiperSession.cs, SessionFactory.cs warmup"
-issue = "drops sid when an embedding is given (fixture-426-sid-mask and v1.12-voice-cloning-multispeaker-* require both); warmup never feeds speaker_embedding_mask"
-
-[[runtime_gaps]]
-runtime = "go / cpp / python (infer_onnx.py)"
-where = "src/go/piperplus/engine.go, src/cpp/piper.cpp (zero-shot path and warmup), src/python/piper_train/infer_onnx.py"
-issue = "feed a 192-wide zero embedding without reading the graph; the v1.12 voice-cloning kinds declare 256"
-
-[[runtime_gaps]]
-runtime = "docker/python-inference"
-where = "docker/python-inference/inference.py (synthesize)"
-issue = "reads the audio as outputs[0] (by index, not by name)"
-
-[[runtime_gaps]]
-runtime = "cpp / wasm"
-where = "src/cpp/piper.cpp GetTensorData<float>, src/wasm/openjtalk-web/src/index.js new Float32Array"
-issue = "read the audio output as float32 without checking its dtype; an FP16 output would be misread silently (Rust / Go / C# raise an error)"
-
-[[runtime_gaps]]
-runtime = "python (infer_onnx.py)"
-where = "src/python/piper_train/infer_onnx.py"
-issue = "reads outputs by index (0 = audio, 1 = durations) instead of by name, and feeds speaker_embedding_mask=1 even for the zero fallback"
+# speaker_id / language_id in a JSONL line (every runtime that reads JSONL):
+# a JSON integer >= 0. A string ("1"), a float, a boolean or another type is
+# refused with "piper-plus: speaker_id: wrong-dtype" (or language_id); a
+# negative integer with "...: out-of-range". The line is refused as one
+# error line, as above; null or a missing key means "not given" (0 when the
+# graph declares the input).
+[runtime_feed.jsonl_ids]
+accepted = "JSON integer >= 0"
+non_integer_error = "wrong-dtype"
+negative_error = "out-of-range"
+null_means = "not given"

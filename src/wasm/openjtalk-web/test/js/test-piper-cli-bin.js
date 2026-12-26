@@ -13,20 +13,47 @@
 
 import { strict as assert } from "assert";
 import { describe, it } from "node:test";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { dirname, resolve } from "node:path";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import {
+  closeSync,
+  existsSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const BIN = resolve(__dirname, "../../bin/piper-cli.js");
+const REPO_ROOT = resolve(__dirname, "../../../../..");
 
 function runBin(args, stdin = "") {
   return spawnSync("node", [BIN, ...args], {
     input: Buffer.from(stdin),
     timeout: 30_000,
   });
+}
+
+/**
+ * docs/spec/onnx-io-signature.toml [runtime_feed.cli]: an error is one
+ * stderr line that starts with "piper-plus: ", with no stack trace.
+ * @returns {string} the line
+ */
+function assertOneErrorLine(out) {
+  assert.notEqual(out.status, 0);
+  const err = out.stderr.toString();
+  const lines = err.split("\n").filter((l) => l.length > 0);
+  assert.equal(lines.length, 1, `one stderr line, got:\n${err}`);
+  assert.match(lines[0], /^piper-plus: /);
+  assert.doesNotMatch(err, /^\s+at /m, "no stack trace");
+  assert.doesNotMatch(err, /FATAL|ERROR:/);
+  return lines[0];
 }
 
 describe("piper-plus bin: argv parser", () => {
@@ -48,14 +75,14 @@ describe("piper-plus bin: argv parser", () => {
     const out = runBin([]);
     assert.equal(out.status, 2);
     const err = out.stderr.toString();
-    assert.match(err, /required/);
+    assert.match(err, /^piper-plus: .*required/);
     assert.match(err, /Usage: piper-plus/);
   });
 
   it("unknown flag exits 2", () => {
     const out = runBin(["--bogus"]);
     assert.equal(out.status, 2);
-    assert.match(out.stderr.toString(), /Unknown flag: --bogus/);
+    assert.match(out.stderr.toString(), /^piper-plus: Unknown flag: --bogus/);
   });
 
   it("flag value missing exits 2 (--model)", () => {
@@ -162,18 +189,12 @@ describe("piper-plus bin: JSONL / config preflight", () => {
       ["--model", fakeModel, "--config", config, "--json-input", "--output-file", `${tmp}/out.wav`],
       "",
     );
-    // onnxruntime-node が現環境で未 install なら ERROR を返して exit 1。
-    // install 済みでも空モデルは load 失敗で FATAL → exit 1。
-    // 空 stdin に到達するためには ORT load を通過する必要があるため、
-    // 「ORT 未 install / モデル不正」 のどちらかで exit 1 になるのが期待挙動。
-    assert.notEqual(out.status, 0);
-    const err = out.stderr.toString();
-    assert.ok(
-      err.includes("onnxruntime-node") ||
-        err.includes("FATAL") ||
-        err.includes("no JSONL input"),
-      `unexpected stderr: ${err}`,
-    );
+    // onnxruntime-node が現環境で未 install なら import 失敗、 install 済み
+    // でも空モデルは load 失敗で exit 1。 空 stdin に到達するためには ORT
+    // load を通過する必要があるため、 「ORT 未 install / モデル不正」 の
+    // どちらかで、 `piper-plus: ` で始まる 1 行になるのが期待挙動。
+    const line = assertOneErrorLine(out);
+    assert.match(line, /onnxruntime-node|^piper-plus: model: |no JSONL input/);
   });
 
   it("missing config file results in non-zero exit (ENOENT propagated)", () => {
@@ -188,11 +209,11 @@ describe("piper-plus bin: JSONL / config preflight", () => {
       ],
       '{"phoneme_ids":[1,2]}\n',
     );
-    assert.notEqual(out.status, 0);
-    assert.match(out.stderr.toString(), /FATAL|ENOENT|no such file/);
+    const line = assertOneErrorLine(out);
+    assert.match(line, /^piper-plus: config: .*(ENOENT|no such file)/);
   });
 
-  it("invalid JSON in config file → non-zero exit with FATAL", () => {
+  it("invalid JSON in config file → non-zero exit with one piper-plus: line", () => {
     const tmp = mkdtempSync(`${tmpdir()}/piper-cli-test-`);
     const config = `${tmp}/config.json`;
     const fakeModel = `${tmp}/model.onnx`;
@@ -202,8 +223,7 @@ describe("piper-plus bin: JSONL / config preflight", () => {
       ["--model", fakeModel, "--config", config, "--json-input"],
       '{"phoneme_ids":[1,2]}\n',
     );
-    assert.notEqual(out.status, 0);
-    assert.match(out.stderr.toString(), /FATAL/);
+    assert.match(assertOneErrorLine(out), /^piper-plus: config: /);
   });
 
   it("config missing audio.sample_rate falls back to default in bin source", () => {
@@ -213,10 +233,16 @@ describe("piper-plus bin: JSONL / config preflight", () => {
     assert.match(content, /config\?\.audio\?\.sample_rate\s*\?\?\s*22050/);
   });
 
-  it("num_speakers / num_languages defaults in bin source (single-speaker / non-multilingual)", () => {
+  it("sid / lid are not gated on config num_speakers / num_languages", () => {
+    // docs/spec/onnx-io-signature.toml [runtime_feed]: fed whenever the graph
+    // declares them (tests/fixtures/onnx_io_kinds runs them in
+    // test-onnx-io-kinds.js). The JSONL language_id is checked against the
+    // config's languages only at the entry, by resolveEntryLanguageId
+    // ([language_resolution]); the bin reads neither count itself.
     const content = readFileSync(BIN, "utf8");
-    assert.match(content, /num_speakers\s*\?\?\s*1/);
-    assert.match(content, /num_languages\s*\?\?\s*0/);
+    assert.doesNotMatch(content, /num_speakers/);
+    assert.doesNotMatch(content, /\.num_languages|\[["']num_languages["']\]/);
+    assert.match(content, /resolveEntryLanguageId\(/);
   });
 });
 
@@ -243,16 +269,10 @@ describe("piper-plus bin: JSONL handling edge cases", () => {
       ["--model", fakeModel, "--config", config, "--json-input"],
       '{"phoneme_ids":[]}\n',
     );
-    assert.notEqual(out.status, 0);
-    // ORT 不在なら "onnxruntime-node"、 install 済みなら model 読み込み失敗で FATAL。
+    // ORT 不在なら "onnxruntime-node"、 install 済みなら model 読み込み失敗。
     // どちらか一方が出れば preflight が path 上で 0 を返していないことを担保。
-    const err = out.stderr.toString();
-    assert.ok(
-      err.includes("onnxruntime-node") ||
-        err.includes("FATAL") ||
-        err.includes("missing phoneme_ids"),
-      `unexpected stderr: ${err}`,
-    );
+    const line = assertOneErrorLine(out);
+    assert.match(line, /onnxruntime-node|^piper-plus: model: |^piper-plus: phoneme_ids: missing/);
   });
 
   it("phoneme_ids is not an array (object) → ORT path で fail", () => {
@@ -264,19 +284,15 @@ describe("piper-plus bin: JSONL handling edge cases", () => {
     assert.notEqual(out.status, 0);
   });
 
-  it("malformed JSON line → FATAL with non-zero exit", () => {
+  it("malformed JSON line → one piper-plus: line with non-zero exit", () => {
     const { config, fakeModel } = makeStubFiles();
     const out = runBin(
       ["--model", fakeModel, "--config", config, "--json-input"],
       "{not valid\n",
     );
-    assert.notEqual(out.status, 0);
     // ORT 不在環境では preflight 段で先に fail するので、 どちらの error 経路でも regression を捉えられればよい。
-    const err = out.stderr.toString();
-    assert.ok(
-      err.includes("FATAL") || err.includes("onnxruntime-node"),
-      `unexpected stderr: ${err}`,
-    );
+    const line = assertOneErrorLine(out);
+    assert.match(line, /onnxruntime-node|^piper-plus: model: |^piper-plus: jsonl: invalid JSON/);
   });
 
   it("blank lines in JSONL are skipped (whitespace tolerance)", () => {
@@ -287,14 +303,8 @@ describe("piper-plus bin: JSONL handling edge cases", () => {
       ["--model", fakeModel, "--config", config, "--json-input"],
       "\n   \n\t\n",
     );
-    assert.notEqual(out.status, 0);
-    const err = out.stderr.toString();
-    assert.ok(
-      err.includes("onnxruntime-node") ||
-        err.includes("FATAL") ||
-        err.includes("no JSONL input"),
-      `unexpected stderr: ${err}`,
-    );
+    const line = assertOneErrorLine(out);
+    assert.match(line, /onnxruntime-node|^piper-plus: model: |no JSONL input/);
   });
 });
 
@@ -321,13 +331,14 @@ describe("piper-plus bin: bin source structural contract", () => {
 
   it("multi-speaker / multilingual / prosody_features / speaker_embedding の optional inputs を条件付きで feed する", () => {
     const content = readFileSync(BIN, "utf8");
-    // input 名で条件分岐していること
-    assert.match(content, /inputNames\.has\(['"]sid['"]\)/);
-    assert.match(content, /inputNames\.has\(['"]lid['"]\)/);
-    assert.match(content, /inputNames\.has\(['"]prosody_features['"]\)/);
-    // speaker_embedding の幅は読み込み時に graph と config から決める (Issue #1082)
-    assert.match(content, /readSpeakerInputContract\(session, config\)/);
-    assert.match(content, /createSpeakerFeeds\(ort, speakerContract\)/);
+    // グラフの宣言 (readInputContract) で分岐し、 src/index.js と同じ関数で feed すること
+    // speaker_embedding の幅も読み込み時に graph と config から決める (Issue #1082)
+    assert.match(content, /readInputContract\(session, config\)/);
+    assert.match(content, /createIdFeeds\(ort, contract/);
+    assert.match(content, /contract\.prosody/);
+    assert.match(content, /createSpeakerFeeds\(ort, contract\)/);
+    // 出力は名前で読み dtype を確かめる
+    assert.match(content, /readSynthesisOutputs\(/);
   });
 
   it("per-line output_file が --output-file を上書きする経路を保つ", () => {
@@ -337,8 +348,10 @@ describe("piper-plus bin: bin source structural contract", () => {
 
   it("output sink `-` を stdout として扱う", () => {
     const content = readFileSync(BIN, "utf8");
-    assert.match(content, /sink === ['"]-['"]/);
-    assert.match(content, /writeWav\(audio, sampleRate, stdout\)/);
+    // `-` (and no output) is one of the stdout sinks, written to the stream
+    // (the behavior is run in "--output-file that is not a regular file").
+    assert.match(content, /STDOUT_PATHS = new Set\(\[['"]-['"]/);
+    assert.match(content, /await writeStream\(stream, wav\)/);
   });
 
   it("空 stdin → exit 2 (no JSONL input)", () => {
@@ -349,7 +362,7 @@ describe("piper-plus bin: bin source structural contract", () => {
   it("phoneme_ids array validation を実装している", () => {
     const content = readFileSync(BIN, "utf8");
     assert.match(content, /Array\.isArray\(originalIds\)/);
-    assert.match(content, /missing phoneme_ids/);
+    assert.match(content, /phoneme_ids: missing/);
   });
 
   it("PiperPlus.synthesize() と同じ短文対策と EOS trim を src/short-text.js から使う", () => {
@@ -461,5 +474,161 @@ describe("piper-plus bin: file shape contract", () => {
       /^import .*onnxruntime-node.*;\s*$/m.test(content),
       false,
     );
+  });
+});
+
+describe("piper-plus bin: --output-file that is not a regular file", () => {
+  // A device or a pipe (/dev/stdout, a FIFO) cannot be replaced by renaming a
+  // temporary file over it, so the WAV is written to it directly, as the Go
+  // and Python CLIs do. POSIX only: Windows has neither /dev/stdout nor mkfifo.
+  const skip = process.platform === "win32" && "no /dev/stdout or mkfifo on Windows";
+  const MODEL = join(REPO_ROOT, "tests/fixtures/onnx_io_kinds/multilingual-prosody.onnx");
+  const CONFIG = `${MODEL}.json`;
+  const LINE = `${JSON.stringify({
+    phoneme_ids: JSON.parse(
+      readFileSync(join(REPO_ROOT, "tests/fixtures/onnx_io_kinds/cases.json"), "utf8"),
+    ).phoneme_ids,
+  })}\n`;
+
+  /** A WAV of the CLI: RIFF/WAVE header and a data chunk of int16 samples. */
+  function assertWav(bytes) {
+    assert.ok(bytes.length > 44, `WAV bytes: ${bytes.length}`);
+    assert.equal(bytes.toString("latin1", 0, 4), "RIFF");
+    assert.equal(bytes.toString("latin1", 8, 12), "WAVE");
+    assert.equal(bytes.readUInt32LE(40), bytes.length - 44, "data size");
+  }
+
+  it("--output-file /dev/stdout writes the WAV to stdout", { skip }, () => {
+    const out = runBin(
+      ["--model", MODEL, "--config", CONFIG, "--json-input", "--output-file", "/dev/stdout"],
+      LINE,
+    );
+    assert.equal(out.status, 0, `stderr:\n${out.stderr}`);
+    assert.doesNotMatch(out.stderr.toString(), /piper-plus: /);
+    assertWav(out.stdout);
+  });
+
+  // Linux opens /dev/stdout (/proc/self/fd/1) anew, and that fails with ENXIO
+  // when fd 1 is a Unix socket, which Node's spawn stdio 'pipe' is; macOS
+  // duplicates the descriptor instead. The preload makes the open fail as on
+  // Linux, so these run the Linux case everywhere: the CLI must write to fd 1
+  // / fd 2 without opening the path.
+  const ENXIO_PRELOAD = resolve(__dirname, "helpers/enxio-on-std-device-paths.mjs");
+  for (const device of ["-", "/dev/stdout", "/dev/fd/1", "/proc/self/fd/1"]) {
+    it(`--output-file ${device} writes the WAV to fd 1 without opening the path`, { skip }, () => {
+      const out = spawnSync(
+        process.execPath,
+        ["--import", ENXIO_PRELOAD, BIN, "--model", MODEL, "--config", CONFIG, "--json-input", "--output-file", device],
+        { input: Buffer.from(LINE), timeout: 30_000 },
+      );
+      assert.equal(out.status, 0, `stderr:\n${out.stderr}`);
+      assert.doesNotMatch(out.stderr.toString(), /piper-plus: /);
+      assertWav(out.stdout);
+    });
+  }
+  for (const device of ["/dev/stderr", "/dev/fd/2", "/proc/self/fd/2"]) {
+    it(`--output-file ${device} writes the WAV to fd 2 without opening the path`, { skip }, () => {
+      const out = spawnSync(
+        process.execPath,
+        ["--import", ENXIO_PRELOAD, BIN, "--model", MODEL, "--config", CONFIG, "--json-input", "--output-file", device],
+        { input: Buffer.from(LINE), timeout: 30_000 },
+      );
+      assert.equal(out.status, 0, `stderr:\n${out.stderr}`);
+      assert.equal(out.stdout.length, 0, "nothing on stdout");
+      // Only the WAV: no "Wrote ..." line appended to it.
+      assertWav(out.stderr);
+    });
+  }
+
+  it("--output-file <fifo> writes the WAV into the FIFO", { skip }, async () => {
+    const dir = mkdtempSync(join(tmpdir(), "piper-cli-fifo-"));
+    const fifo = join(dir, "out.fifo");
+    const copy = join(dir, "copy.wav");
+    try {
+      const made = spawnSync("mkfifo", [fifo]);
+      assert.equal(made.status, 0, `mkfifo: ${made.stderr}`);
+      const copyFd = openSync(copy, "w");
+      const reader = spawn("cat", [fifo], { stdio: ["ignore", copyFd, "ignore"] });
+      closeSync(copyFd);
+      const readerDone = new Promise((done) => reader.on("close", done));
+      const result = spawn(
+        process.execPath,
+        [BIN, "--model", MODEL, "--config", CONFIG, "--json-input", "--output-file", fifo],
+        { stdio: ["pipe", "ignore", "pipe"] },
+      );
+      let stderr = "";
+      result.stderr.on("data", (d) => (stderr += d));
+      result.stdin.end(LINE);
+      const status = await new Promise((done) => result.on("close", done));
+      const stillFifo = statSync(fifo).isFIFO();
+      if (status !== 0 || !stillFifo) {
+        // The reader waits on the FIFO forever when the CLI never opened it
+        // or renamed a file over it: stop it.
+        reader.kill();
+      }
+      await readerDone;
+      assert.equal(status, 0, `stderr:\n${stderr}`);
+      assert.ok(stillFifo, "the FIFO is not replaced by a regular file");
+      assertWav(readFileSync(copy));
+      assert.deepEqual(readdirSync(dir).sort(), ["copy.wav", "out.fifo"], "no temporary file left");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a failing line writes nothing to a regular --output-file", () => {
+    const dir = mkdtempSync(join(tmpdir(), "piper-cli-fail-"));
+    const out = join(dir, "out.wav");
+    try {
+      const result = runBin(
+        ["--model", MODEL, "--config", CONFIG, "--json-input", "--output-file", out],
+        '{"phoneme_ids": "x"}\n',
+      );
+      assertOneErrorLine(result);
+      assert.equal(existsSync(out), false);
+      assert.deepEqual(readdirSync(dir), [], "no temporary file left");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("piper-plus bin: onnxruntime-node log level", () => {
+  // The CLI's stderr carries one `piper-plus: ` line per error
+  // ([runtime_feed.cli]). onnxruntime-node writes its own warnings there too:
+  // on some cloud VMs (GitHub's Azure runners) the ORT environment warns
+  // `[W:onnxruntime:onnxruntime-node, device_discovery.cc:95 GetPciBusId]
+  // Skipping pci_bus_id ...` while it is created, in the first
+  // InferenceSession.create(), at the level env.logLevel has then. So the
+  // CLI sets env.logLevel = "error" before its first session, and passes
+  // logSeverityLevel 3 (error) to the session for the session's own logger.
+  // The warning does not show on every machine, so the settings are checked.
+  const MODEL = join(REPO_ROOT, "tests/fixtures/onnx_io_kinds/multilingual-prosody.onnx");
+  const CONFIG = `${MODEL}.json`;
+  const PRELOAD = resolve(__dirname, "helpers/record-ort-node-session-create.mjs");
+  const LINE = `${JSON.stringify({
+    phoneme_ids: JSON.parse(
+      readFileSync(join(REPO_ROOT, "tests/fixtures/onnx_io_kinds/cases.json"), "utf8"),
+    ).phoneme_ids,
+  })}\n`;
+
+  it("env.logLevel is \"error\" before the first session and the session gets logSeverityLevel 3", () => {
+    const dir = mkdtempSync(join(tmpdir(), "piper-cli-ort-log-"));
+    const log = join(dir, "sessions.jsonl");
+    try {
+      const out = spawnSync(
+        process.execPath,
+        ["--import", PRELOAD, BIN, "--model", MODEL, "--config", CONFIG, "--json-input", "--output-file", join(dir, "out.wav")],
+        { input: Buffer.from(LINE), timeout: 30_000, env: { ...process.env, PIPER_PLUS_SESSION_LOG: log } },
+      );
+      assert.equal(out.status, 0, `stderr:\n${out.stderr}`);
+      const calls = readFileSync(log, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+      assert.equal(calls.length, 1, "one session");
+      assert.equal(calls[0].envLogLevel, "error", "env.logLevel when the first session is created");
+      assert.equal(calls[0].options?.logSeverityLevel, 3, "session logSeverityLevel");
+      assert.doesNotMatch(out.stderr.toString(), /^\S*\s*\[[WI]:onnxruntime/m, "no ORT warning on stderr");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

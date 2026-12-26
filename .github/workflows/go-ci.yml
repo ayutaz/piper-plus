@@ -25,6 +25,7 @@ on:
       - 'tests/fixtures/short_text/**'
       - 'tests/fixtures/int16_conversion/**'
       - 'tests/fixtures/ort_session/**'
+      - 'tests/fixtures/onnx_io_kinds/**'
       # Read by the SSML fixture tests (#1091).
       - 'tests/fixtures/ssml/**'
       # Read by phonemize/golden_test.go and golden_ja_test.go.
@@ -97,6 +98,7 @@ on:
       - 'tests/fixtures/short_text/**'
       - 'tests/fixtures/int16_conversion/**'
       - 'tests/fixtures/ort_session/**'
+      - 'tests/fixtures/onnx_io_kinds/**'
       # Read by the SSML fixture tests (#1091).
       - 'tests/fixtures/ssml/**'
       # Read by phonemize/golden_test.go and golden_ja_test.go.

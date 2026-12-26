@@ -23,6 +23,8 @@ from piper_train.ort_utils import (
     create_session_options,
     create_session_with_cache,
     get_providers,
+    resolve_session_speaker_embedding_dim,
+    resolve_speaker_embedding_dim,
     warmup_onnx_session,
 )
 
@@ -491,31 +493,38 @@ class TestWarmup:
         assert feeds["speaker_embedding_mask"].shape == (1, 1)
         assert feeds["speaker_embedding_mask"].dtype == np.int64
 
+    @staticmethod
+    def _symbolic_session():
+        session = _make_mock_session(has_speaker_embedding=True)
+        for inp in session.get_inputs.return_value:
+            if inp.name == "speaker_embedding":
+                inp.shape = ["batch_size", "emb_dim"]
+                break
+        return session
+
+    def test_speaker_embedding_symbolic_shape_uses_the_resolved_dim(self):
+        """A symbolic axis takes the width resolved at load (config.json
+        speaker_embedding_dim, docs/spec/inference-input-contract.toml
+        [speaker_embedding.resolution]); 192 is not assumed."""
+        for dim in (192, 7, 256):
+            session = self._symbolic_session()
+            warmup_onnx_session(session, speaker_embedding_dim=dim)
+            inputs = session.run.call_args[0][1]
+            assert inputs["speaker_embedding"].shape == (1, dim)
+
     def test_speaker_embedding_symbolic_shape_without_dim_fails(self):
         """symbolic な軸で幅が渡されないときは 192 を推測せず dim-unknown (Issue #1082).
 
         幅はモデル読み込み時に config.json の speaker_embedding_dim から解決して
-        warmup に渡す (ort_utils.resolve_session_speaker_embedding_dim)。
+        warmup に渡す (ort_utils.resolve_session_speaker_embedding_dim)。読み込みの
+        失敗なので、warmup の non-fatal な失敗にはしない。
         """
-        session = _make_mock_session(has_speaker_embedding=True)
-        for inp in session.get_inputs.return_value:
-            if inp.name == "speaker_embedding":
-                inp.shape = ["batch_size", "emb_dim"]
-                break
-        with pytest.raises(ValueError, match="dim-unknown"):
+        session = self._symbolic_session()
+        with pytest.raises(
+            ValueError, match="piper-plus: speaker_embedding: dim-unknown"
+        ):
             warmup_onnx_session(session)
         session.run.assert_not_called()
-
-    def test_speaker_embedding_symbolic_shape_uses_the_resolved_dim(self):
-        """symbolic な軸には呼び出し側が解決した幅を使う."""
-        session = _make_mock_session(has_speaker_embedding=True)
-        for inp in session.get_inputs.return_value:
-            if inp.name == "speaker_embedding":
-                inp.shape = ["batch_size", "emb_dim"]
-                break
-        warmup_onnx_session(session, speaker_embedding_dim=256)
-        inputs = session.run.call_args[0][1]
-        assert inputs["speaker_embedding"].shape == (1, 256)
 
 
 # ---------------------------------------------------------------------------
@@ -1294,3 +1303,86 @@ class TestModelCacheConcurrency:
         assert calls[1]["sentinel"] is True
         assert cache_path.read_bytes() == b"rebuilt"
         assert sentinel_path.exists()
+
+
+# ---------------------------------------------------------------------------
+# speaker_embedding width at load (docs/spec/inference-input-contract.toml
+# [speaker_embedding.resolution], the rule of PR #1418)
+# ---------------------------------------------------------------------------
+_SPK = "piper-plus: speaker_embedding: "
+
+
+@pytest.mark.unit
+class TestResolveSpeakerEmbeddingDim:
+    @pytest.mark.parametrize(
+        ("graph_dim", "config_dim", "expected"),
+        [
+            (None, None, None),
+            (None, "abc", None),  # no input: the config key is ignored
+            (None, 0, None),
+            (256, None, 256),
+            (256, 256, 256),
+            (192, 192, 192),
+            ("dynamic", 192, 192),
+            ("dynamic", 7, 7),
+        ],
+    )
+    def test_width(self, graph_dim, config_dim, expected):
+        assert resolve_speaker_embedding_dim(graph_dim, config_dim) == expected
+
+    @pytest.mark.parametrize(
+        ("graph_dim", "config_dim", "code"),
+        [
+            ("dynamic", None, "dim-unknown"),
+            (256, 192, "config-dim-mismatch"),
+            (192, 256, "config-dim-mismatch"),
+            ("dynamic", 0, "invalid-config-dim"),
+            ("dynamic", -192, "invalid-config-dim"),
+            ("dynamic", 192.0, "invalid-config-dim"),
+            ("dynamic", "192", "invalid-config-dim"),
+            ("dynamic", True, "invalid-config-dim"),
+            (192, "192", "invalid-config-dim"),
+            (192, False, "invalid-config-dim"),
+        ],
+    )
+    def test_error(self, graph_dim, config_dim, code):
+        with pytest.raises(ValueError) as excinfo:
+            resolve_speaker_embedding_dim(graph_dim, config_dim)
+        message = str(excinfo.value)
+        assert message.startswith(f"{_SPK}{code} ("), message
+        assert "\n" not in message
+
+    @pytest.mark.parametrize(
+        ("shape", "config", "expected"),
+        [
+            (["batch_size", 256], None, 256),
+            (["batch_size", "emb_dim"], {"speaker_embedding_dim": 192}, 192),
+            (["batch_size", -1], {"speaker_embedding_dim": 192}, 192),
+            (["batch_size", 0], {"speaker_embedding_dim": 192}, 192),
+            (["batch_size", None], {"speaker_embedding_dim": 192}, 192),
+        ],
+    )
+    def test_session(self, shape, config, expected):
+        session = _make_mock_session(has_speaker_embedding=True)
+        for inp in session.get_inputs.return_value:
+            if inp.name == "speaker_embedding":
+                inp.shape = shape
+        assert resolve_session_speaker_embedding_dim(session, config) == expected
+
+    def test_session_dynamic_without_config(self):
+        session = _make_mock_session(has_speaker_embedding=True)
+        for inp in session.get_inputs.return_value:
+            if inp.name == "speaker_embedding":
+                inp.shape = ["batch_size", "emb_dim"]
+        for config in (None, {}, {"speaker_embedding_dim": None}):
+            with pytest.raises(ValueError, match=f"^{_SPK}dim-unknown"):
+                resolve_session_speaker_embedding_dim(session, config)
+
+    def test_session_without_speaker_embedding(self):
+        session = _make_mock_session(has_sid=True)
+        assert (
+            resolve_session_speaker_embedding_dim(
+                session, {"speaker_embedding_dim": "bad"}
+            )
+            is None
+        )

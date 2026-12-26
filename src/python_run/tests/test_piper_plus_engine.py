@@ -548,13 +548,16 @@ class TestSynthesize:
         feed = session.run.call_args[0][1]
         np.testing.assert_array_equal(feed["lid"], np.array([3], dtype=np.int64))
 
-    def test_does_not_pass_lid_when_language_id_is_none(self):
+    def test_passes_lid_zero_when_language_id_is_none(self):
+        # A graph that declares lid always gets it ([runtime_feed] of
+        # docs/spec/onnx-io-signature.toml): the multilingual exports require
+        # it, so dropping it made ORT reject the feed.
         session = _make_mock_session(has_lid=True)
 
         synthesize(session, [1, 8, 2], language_id=None)
 
         feed = session.run.call_args[0][1]
-        assert "lid" not in feed
+        np.testing.assert_array_equal(feed["lid"], np.array([0], dtype=np.int64))
 
     def test_passes_scales_correctly(self):
         session = _make_mock_session()
@@ -724,9 +727,7 @@ class TestCreateOrtSessionCache:
         assert _session_opts(mock_cls).optimized_model_filepath == ""
 
     @patch("piper_plus.api.engine.ort.InferenceSession")
-    def test_cuda_device_uses_its_own_cache_file(
-        self, mock_cls, tmp_path, monkeypatch
-    ):
+    def test_cuda_device_uses_its_own_cache_file(self, mock_cls, tmp_path, monkeypatch):
         monkeypatch.delenv("PIPER_PLUS_DISABLE_CACHE", raising=False)
         model = tmp_path / "model.onnx"
         model.write_bytes(b"dummy")
@@ -799,7 +800,14 @@ class TestSpeakerEmbeddingDimFromConfig:
 _BOS, _EOS, _PAD = 1, 2, 0
 _SHORT_TEXT_CONFIG = {
     "audio": {"sample_rate": 22050, "hop_size": 4},
-    "phoneme_id_map": {"^": [_BOS], "$": [_EOS], "_": [_PAD], "a": [5], "b": [6], "c": [7]},
+    "phoneme_id_map": {
+        "^": [_BOS],
+        "$": [_EOS],
+        "_": [_PAD],
+        "a": [5],
+        "b": [6],
+        "c": [7],
+    },
 }
 
 
@@ -864,15 +872,22 @@ class TestSynthesizeShortText:
         session = _durations_session()
         ids = [_BOS] + [5] * 13 + [_EOS]
 
-        synthesize(session, ids, config=_SHORT_TEXT_CONFIG, noise_scale=0.4, noise_w=0.5)
+        synthesize(
+            session, ids, config=_SHORT_TEXT_CONFIG, noise_scale=0.4, noise_w=0.5
+        )
 
         scales = session.run.call_args[0][1]["scales"]
         np.testing.assert_allclose(scales, [0.4, 1.0, 0.5], atol=1e-6)
 
     def test_strategy_a_pads_after_bos_and_before_eos(self):
         session = _durations_session(has_prosody=True)
-        prosody = [None, {"a1": 1, "a2": 2, "a3": 3}, {"a1": 4, "a2": 5, "a3": 6},
-                   {"a1": 7, "a2": 8, "a3": 9}, None]
+        prosody = [
+            None,
+            {"a1": 1, "a2": 2, "a3": 3},
+            {"a1": 4, "a2": 5, "a3": 6},
+            {"a1": 7, "a2": 8, "a3": 9},
+            None,
+        ]
 
         synthesize(
             session,

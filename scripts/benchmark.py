@@ -164,13 +164,77 @@ def _get_system_info() -> dict:
     return info
 
 
+_SPEAKER_EMBEDDING_ERROR_PREFIX = "piper-plus: speaker_embedding: "
+
+
+def _resolve_speaker_embedding_dim(
+    session: ort.InferenceSession, config: dict | None
+) -> int | None:
+    """Width of the ``speaker_embedding`` input, checked when the model loads.
+
+    The rule of ``piper_train.ort_utils.resolve_session_speaker_embedding_dim``
+    (docs/spec/inference-input-contract.toml [speaker_embedding.resolution],
+    PR #1418), kept here so the ONNX-only benchmark needs no piper_train:
+    ``None`` without the input (the config key is then ignored); the graph's
+    static width, which config.json ``speaker_embedding_dim`` must equal when
+    given; for a dynamic axis the config value. ``ValueError`` with
+    ``dim-unknown`` / ``config-dim-mismatch`` / ``invalid-config-dim``.
+    """
+    graph_dim: int | str | None = None
+    for inp in session.get_inputs():
+        if inp.name != "speaker_embedding":
+            continue
+        try:
+            axis = inp.shape[1]
+        except (TypeError, IndexError, KeyError):
+            axis = None
+        static = isinstance(axis, int) and not isinstance(axis, bool) and axis > 0
+        graph_dim = axis if static else "dynamic"
+        break
+    if graph_dim is None:
+        return None
+    config_dim = (
+        config.get("speaker_embedding_dim") if isinstance(config, dict) else None
+    )
+    if config_dim is not None and (
+        not isinstance(config_dim, int)
+        or isinstance(config_dim, bool)
+        or config_dim <= 0
+    ):
+        raise ValueError(
+            f"{_SPEAKER_EMBEDDING_ERROR_PREFIX}invalid-config-dim "
+            f"(config.json speaker_embedding_dim={config_dim!r} must be a positive integer)"
+        )
+    if isinstance(graph_dim, int):
+        if config_dim is not None and config_dim != graph_dim:
+            raise ValueError(
+                f"{_SPEAKER_EMBEDDING_ERROR_PREFIX}config-dim-mismatch "
+                f"(model input is {graph_dim}, config.json speaker_embedding_dim "
+                f"is {config_dim})"
+            )
+        return graph_dim
+    if config_dim is None:
+        raise ValueError(
+            f"{_SPEAKER_EMBEDDING_ERROR_PREFIX}dim-unknown "
+            "(the model's speaker_embedding axis is dynamic and config.json "
+            "has no speaker_embedding_dim)"
+        )
+    return config_dim
+
+
 def _build_inputs(
     session: ort.InferenceSession,
     phoneme_ids: list[int],
     speaker_id: int = 0,
     language_id: int = 0,
+    speaker_embedding_dim: int | None = None,
 ) -> dict[str, np.ndarray]:
-    """Build the feed dict for an ONNX inference session."""
+    """Build the feed dict for an ONNX inference session.
+
+    ``speaker_embedding_dim`` is the width resolved when the model loaded
+    (:func:`_resolve_speaker_embedding_dim`); without it the graph's static
+    width is used and a dynamic axis raises ``dim-unknown``.
+    """
     input_names = {inp.name for inp in session.get_inputs()}
 
     ids = np.array([phoneme_ids], dtype=np.int64)
@@ -194,14 +258,15 @@ def _build_inputs(
         seq_len = len(phoneme_ids)
         feeds["prosody_features"] = np.zeros((1, seq_len, 3), dtype=np.int64)
 
-    # Optional Voice Cloning inputs introduced for MB-iSTFT-VITS2 ONNX models.
-    # Pass zero vectors with mask=0 so they remain disabled during the benchmark.
+    # Optional voice-cloning inputs (docs/spec/onnx-io-signature.toml
+    # [runtime_feed]): a zero embedding of the width resolved at load, and
+    # mask 0 only when the graph declares it.
     if "speaker_embedding" in input_names:
-        emb_dim = 256
-        for inp in session.get_inputs():
-            if inp.name == "speaker_embedding" and isinstance(inp.shape[1], int):
-                emb_dim = inp.shape[1]
-                break
+        emb_dim = (
+            speaker_embedding_dim
+            if speaker_embedding_dim is not None
+            else _resolve_speaker_embedding_dim(session, None)
+        )
         feeds["speaker_embedding"] = np.zeros((1, emb_dim), dtype=np.float32)
     if "speaker_embedding_mask" in input_names:
         feeds["speaker_embedding_mask"] = np.zeros((1, 1), dtype=np.int64)
@@ -213,11 +278,26 @@ def _run_inference(
     session: ort.InferenceSession,
     feeds: dict[str, np.ndarray],
 ) -> np.ndarray:
-    """Run inference and return audio samples."""
-    results = session.run(None, feeds)
+    """Run inference and return audio samples.
+
+    The audio is read by its output name ("output") and must be float32
+    (docs/spec/onnx-io-signature.toml [runtime_feed]); any other dtype raises
+    ``ValueError`` starting with ``piper-plus: output: wrong-dtype``.
+    """
+    output_names = [out.name for out in session.get_outputs()]
+    if "output" not in output_names:
+        raise ValueError(
+            f"piper-plus: output: missing: the model has no 'output' ({output_names})"
+        )
+    results = session.run(output_names, feeds)
+    audio = np.asarray(results[output_names.index("output")])
+    if audio.dtype != np.float32:
+        raise ValueError(
+            f"piper-plus: output: wrong-dtype: 'output' is {audio.dtype}, "
+            "expected float32"
+        )
     # Output shape is typically [1, 1, num_samples]
-    audio = results[0].squeeze()
-    return audio
+    return audio.squeeze()
 
 
 def _load_text_voice(model_path: str, config_path: str, threads: int | None = None):
@@ -456,8 +536,18 @@ def benchmark_model(
     session = ort.InferenceSession(
         model_path, sess_opts, providers=["CPUExecutionProvider"]
     )
+    # The speaker_embedding width is fixed at load; a model whose width
+    # cannot be resolved (dim-unknown, ...) is one line on stderr, exit 1.
+    try:
+        speaker_embedding_dim = _resolve_speaker_embedding_dim(session, config)
+    except ValueError as e:
+        raise SystemExit(str(e)) from None
     feeds = _build_inputs(
-        session, phoneme_ids, speaker_id=speaker_id, language_id=language_id
+        session,
+        phoneme_ids,
+        speaker_id=speaker_id,
+        language_id=language_id,
+        speaker_embedding_dim=speaker_embedding_dim,
     )
     _run_inference(session, feeds)
     cold_start_ms = (time.perf_counter() - cold_start) * 1000.0

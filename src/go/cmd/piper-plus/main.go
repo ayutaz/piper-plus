@@ -79,7 +79,8 @@ func parseJSONLInput(line string) (*jsonlInput, error) {
 	var input jsonlInput
 	if err := json.Unmarshal([]byte(line), &input); err != nil {
 		var perr *piperplus.ProsodyFeaturesError
-		if errors.As(err, &perr) {
+		var iderr *piperplus.JSONLIDError
+		if errors.As(err, &perr) || errors.As(err, &iderr) {
 			return nil, err
 		}
 		return nil, fmt.Errorf("invalid JSON: %w", err)
@@ -91,7 +92,10 @@ var rootCmd = &cobra.Command{
 	Use:          "piper-plus",
 	Short:        "Neural text-to-speech synthesis",
 	SilenceUsage: true,
-	RunE:         runSynthesize,
+	// main prints the error itself, as one "piper-plus: " line
+	// (formatCLIError).
+	SilenceErrors: true,
+	RunE:          runSynthesize,
 }
 
 func init() {
@@ -146,8 +150,39 @@ func appendWarmupOption(opts []piperplus.LoadOption, noWarmup bool) []piperplus.
 
 func main() {
 	if err := rootCmd.Execute(); err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, formatCLIError(err))
 		os.Exit(1)
 	}
+}
+
+// formatCLIError renders err as the one stderr line of a failed run
+// (docs/spec/onnx-io-signature.toml [runtime_feed.cli]): it starts with
+// "piper-plus: ", has no stack trace and no line breaks. When the chain
+// holds a contract error ("piper-plus: <field>: <code> ..."), the line
+// starts with it and the CLI's context ("synthesis failed on line 2")
+// follows in brackets.
+func formatCLIError(err error) string {
+	const prefix = "piper-plus: "
+	msg := err.Error()
+	var contract error
+	for e := err; e != nil; e = errors.Unwrap(e) {
+		if strings.HasPrefix(e.Error(), prefix) {
+			contract = e
+		}
+	}
+	var line string
+	switch {
+	case contract != nil:
+		line = contract.Error()
+		if ctx := strings.TrimSuffix(strings.TrimSuffix(msg, contract.Error()), ": "); ctx != "" && ctx != msg {
+			line += " [" + ctx + "]"
+		}
+	case strings.HasPrefix(msg, prefix):
+		line = msg
+	default:
+		line = prefix + strings.TrimPrefix(msg, "piperplus: ")
+	}
+	return strings.Join(strings.Fields(line), " ")
 }
 
 // modelNoticeMu and modelNoticeShown keep the model usage notice to one print
@@ -257,6 +292,10 @@ func runSynthesize(cmd *cobra.Command, args []string) error {
 	defer stop()
 
 	logger := newCLILogger(cmd.ErrOrStderr())
+	// Library code that logs through the default logger (the G2P's
+	// "unknown phoneme token" warning) follows the same level, so --quiet
+	// silences it too.
+	slog.SetDefault(logger)
 
 	// --list-models: list downloaded models and exit.
 	if listModels {
@@ -324,9 +363,10 @@ func runSynthesize(cmd *cobra.Command, args []string) error {
 
 	// Validate voice-cloning flags. --reference-audio and --speaker-embedding
 	// are mutually exclusive (matches Rust CLI behavior). When either is
-	// specified, an explicit --speaker is also rejected because the embedding
-	// path overrides speaker_id selection inside the engine and combining the
-	// two is ambiguous (matches piperplus.SynthesisRequest.Validate).
+	// specified, an explicit --speaker is also rejected: a flag rule, as in
+	// the Rust and C# CLIs. The library and a JSONL line accept a speaker id
+	// with an embedding (sid gets the id, the embedding goes beside it;
+	// docs/spec/onnx-io-signature.toml [runtime_feed]).
 	if referenceAudio != "" && speakerEmbedding != "" {
 		return fmt.Errorf("--reference-audio and --speaker-embedding are mutually exclusive")
 	}
@@ -334,8 +374,10 @@ func runSynthesize(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("--speaker and --reference-audio/--speaker-embedding are mutually exclusive (speaker_id and speaker_embedding cannot both be specified)")
 	}
 
-	// Read --speaker-embedding before the model is loaded, so an unreadable or
-	// empty file fails first. It is fitted to the model's width below.
+	// Read --speaker-embedding before ONNX Runtime and the model are loaded:
+	// a missing file is "piper-plus: speaker_embedding: file-not-found", one
+	// that cannot be read or holds no values "...: unreadable" (one line,
+	// exit 1). It is fitted to the model's width below.
 	var speakerEmbeddingValues []float32
 	if speakerEmbedding != "" {
 		speakerEmbeddingValues, err = loadSpeakerEmbeddingFlag(speakerEmbedding)
@@ -364,6 +406,12 @@ func runSynthesize(cmd *cobra.Command, args []string) error {
 		loadOpts = append(loadOpts, piperplus.WithPhonemeSilenceLoad(phonemeSilenceMap))
 	}
 	loadOpts = appendWarmupOption(loadOpts, noWarmup)
+	if timingOutput != "" {
+		// Unusable durations are reported by writeTimingFile, one
+		// "piper-plus: durations:" line per timing file not written; the
+		// engine's per-synthesis wrong-dtype warning would repeat it.
+		loadOpts = append(loadOpts, piperplus.WithoutDurationsWarning())
+	}
 
 	voice, err := piperplus.LoadVoice(ctx, modelPath, loadOpts...)
 	if err != nil {
@@ -538,7 +586,10 @@ func synthesizeText(ctx context.Context, voice *piperplus.Voice, text string) (*
 // SynthesizeFromIDs; if it has text, use Synthesize; otherwise error.
 func synthesizeJSONL(ctx context.Context, voice *piperplus.Voice, input *jsonlInput) (*piperplus.SynthesisResult, error) {
 	if len(input.PhonemeIDs) > 0 {
-		req := buildRequest(voice.Config(), input)
+		req, err := buildJSONLRequest(voice, input)
+		if err != nil {
+			return nil, err
+		}
 		return voice.SynthesizeFromIDs(ctx, req)
 	}
 	if input.Text != "" {
@@ -586,9 +637,7 @@ func runTextMode(ctx context.Context, voice *piperplus.Voice, logger *slog.Logge
 		"rtf", fmt.Sprintf("%.3f", result.RTF()),
 	)
 
-	outPath := outputFilePath(outputFile, outputDir, "output.wav")
 	if err := writeResult(ctx, result, outputFile, outputDir, "output.wav", textTrailingSilence(textInput)); err != nil {
-		cleanupPartial(outPath, logger)
 		return err
 	}
 
@@ -632,9 +681,7 @@ func runBatchMode(ctx context.Context, voice *piperplus.Voice, logger *slog.Logg
 		}
 
 		filename := fmt.Sprintf("line_%03d.wav", lineNum)
-		outPath := outputFilePath("", outputDir, filename)
 		if err := writeResult(ctx, result, "", outputDir, filename, lineTrailingSilence(line)); err != nil {
-			cleanupPartial(outPath, logger)
 			return err
 		}
 
@@ -687,9 +734,7 @@ func runJSONLMode(ctx context.Context, voice *piperplus.Voice, logger *slog.Logg
 		}
 
 		filename := fmt.Sprintf("line_%03d.wav", lineNum)
-		outPath := outputFilePath("", outputDir, filename)
 		if err := writeResult(ctx, result, "", outputDir, filename, jsonlTrailingSilence(input)); err != nil {
-			cleanupPartial(outPath, logger)
 			return err
 		}
 
@@ -717,6 +762,31 @@ func synthesizeLine(ctx context.Context, voice *piperplus.Voice, line string) (*
 		return synthesizeJSONL(ctx, voice, input)
 	}
 	return synthesizeText(ctx, voice, line)
+}
+
+// jsonlRequester is the part of *piperplus.Voice that builds the request of
+// a phoneme_ids JSONL entry.
+type jsonlRequester interface {
+	Config() *piperplus.VoiceConfig
+	ResolveInputLanguageID(id int64) (int64, error)
+}
+
+// buildJSONLRequest builds the request of a phoneme_ids JSONL entry
+// (buildRequest) and checks its language_id as every entry point does
+// (docs/spec/cli-flag-contract.toml [language_resolution]): an ID outside
+// the model's languages stops the entry before inference, and on a model
+// without a language_id_map the ID is dropped (lid 0) with one warning that
+// --quiet hides. Voice.SynthesizeFromIDs itself feeds the ID unchanged.
+func buildJSONLRequest(voice jsonlRequester, input *jsonlInput) (*piperplus.SynthesisRequest, error) {
+	req := buildRequest(voice.Config(), input)
+	if input.LanguageID != nil {
+		id, err := voice.ResolveInputLanguageID(*input.LanguageID)
+		if err != nil {
+			return nil, err
+		}
+		req.LanguageID = id
+	}
+	return req, nil
 }
 
 // buildRequest constructs a SynthesisRequest from CLI flags and optional JSONL input.
@@ -756,19 +826,6 @@ func buildRequest(config *piperplus.VoiceConfig, input *jsonlInput) *piperplus.S
 	}
 
 	return req
-}
-
-// outputFilePath returns the resolved output path for a given file, used for
-// cleanup tracking. --streaming and --output-raw both write to stdout, so
-// there is no file to clean up.
-func outputFilePath(outFile, outDir, defaultName string) string {
-	if streaming || outputRaw || outFile == "-" {
-		return ""
-	}
-	if outFile != "" {
-		return outFile
-	}
-	return filepath.Join(outDir, defaultName)
 }
 
 // withSentenceSilence returns a copy of result that ends with seconds of
@@ -847,27 +904,51 @@ func writeResult(_ context.Context, result *piperplus.SynthesisResult, outFile, 
 		return fmt.Errorf("failed to create output directory %s: %w", dir, err)
 	}
 
-	f, err := os.Create(path)
+	return writeFileAtomic(path, result.WriteWAV)
+}
+
+// writeFileAtomic writes path through a temporary file in the same
+// directory that is renamed over path once write succeeded. A failed write
+// leaves no file behind and does not touch an existing path
+// (docs/spec/onnx-io-signature.toml [runtime_feed.cli]
+// leave_output_on_failure = false).
+func writeFileAtomic(path string, write func(io.Writer) error) (err error) {
+	if st, statErr := os.Stat(path); statErr == nil && !st.Mode().IsRegular() {
+		// A device or pipe (/dev/stdout, a FIFO) cannot be replaced by a
+		// rename: write to it directly.
+		f, openErr := os.OpenFile(path, os.O_WRONLY, 0)
+		if openErr != nil {
+			return fmt.Errorf("failed to open output %s: %w", path, openErr)
+		}
+		defer func() { _ = f.Close() }()
+		if err = write(f); err != nil {
+			return fmt.Errorf("failed to write WAV to %s: %w", path, err)
+		}
+		return nil
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
 	if err != nil {
 		return fmt.Errorf("failed to create output file %s: %w", path, err)
 	}
-	defer func() { _ = f.Close() }()
-
-	if err := result.WriteWAV(f); err != nil {
+	defer func() {
+		if err != nil {
+			_ = tmp.Close()
+			_ = os.Remove(tmp.Name())
+		}
+	}()
+	if err = write(tmp); err != nil {
+		return fmt.Errorf("failed to write WAV to %s: %w", path, err)
+	}
+	if err = tmp.Chmod(0o644); err != nil {
+		return fmt.Errorf("failed to write WAV to %s: %w", path, err)
+	}
+	if err = tmp.Close(); err != nil {
+		return fmt.Errorf("failed to write WAV to %s: %w", path, err)
+	}
+	if err = os.Rename(tmp.Name(), path); err != nil {
 		return fmt.Errorf("failed to write WAV to %s: %w", path, err)
 	}
 	return nil
-}
-
-// cleanupPartial removes a partial output file on cancellation or error.
-// Failures are logged but not propagated.
-func cleanupPartial(path string, logger *slog.Logger) {
-	if path == "" {
-		return
-	}
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-		logger.Warn("failed to clean up partial output", "path", path, "error", err)
-	}
 }
 
 // writeTiming writes phoneme timing data if --output-timing is set and durations are available.
@@ -932,7 +1013,18 @@ func writeTimingFile(result *piperplus.SynthesisResult, voice *piperplus.Voice, 
 		return nil
 	}
 	if result.Durations == nil {
-		return fmt.Errorf("timing requested but no aligned durations are available (model, segmented SSML, or --phoneme-silence)")
+		// The audio is written; the timing is not. One warning line, exit 0
+		// (wrong-dtype / missing durations output, or a segmented SSML
+		// synthesis without aligned durations).
+		reason := voice.DurationsUnavailable()
+		if reason == nil {
+			reason = &piperplus.DurationsError{
+				Code:   piperplus.DurationsErrUnavailable,
+				Detail: "this synthesis has no aligned durations",
+			}
+		}
+		_, _ = fmt.Fprintf(os.Stderr, "%s; no timing written to %s\n", reason, path)
+		return nil
 	}
 
 	timing, err := buildTiming(result, voice.Config(), logger)
@@ -969,29 +1061,30 @@ func writeTimingFile(result *piperplus.SynthesisResult, voice *piperplus.Voice, 
 	return nil
 }
 
-// loadSpeakerEmbeddingFlag reads a --speaker-embedding file. A file with no
-// values is an error: padding it would synthesize an all-zero speaker and
-// hide the broken file, so only an embedding with at least one value is
-// fitted to a zero-shot model's width.
+// loadSpeakerEmbeddingFlag reads a --speaker-embedding file. A missing file
+// is "piper-plus: speaker_embedding: file-not-found"; one that cannot be read
+// or parsed is "...: unreadable", and so is a file with no values: padding it
+// would synthesize an all-zero speaker and hide the broken file, so only an
+// embedding with at least one value is fitted to a zero-shot model's width
+// (piperplus.LoadSpeakerEmbeddingFile, *piperplus.SpeakerEmbeddingFileError).
 func loadSpeakerEmbeddingFlag(path string) ([]float32, error) {
 	emb, err := piperplus.LoadSpeakerEmbeddingFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load speaker embedding: %w", err)
-	}
-	if len(emb) == 0 {
-		return nil, fmt.Errorf("failed to load speaker embedding: speaker embedding file is empty: %s", path)
 	}
 	return emb, nil
 }
 
 // fitSpeakerEmbeddingForModel returns a --speaker-embedding file's values as
 // the model takes them. A zero-shot model (speaker_embedding input, no
-// speaker_embedding_mask) takes dim values, the width resolved when the voice
-// was loaded (the graph's, else the config's speaker_embedding_dim), so a
-// shorter embedding is padded with zeros and a longer one truncated, with a
-// warning, as the Rust / C# / C++ CLIs do (Issue #1422). Any other model gets
-// emb unchanged, and a count other than its width is wrong-dim at synthesis
-// (#1082); so is an embedding given through JSONL or the library API.
+// speaker_embedding_mask) takes dim values (Voice.SpeakerEmbeddingDim: the
+// width resolved when the voice was loaded, the graph's, else the config's
+// speaker_embedding_dim), so a shorter embedding is padded with
+// zeros and a longer one truncated, with a warning, as the Rust / C# / C++
+// CLIs do (Issue #1422). Any other model gets emb unchanged; a size it does
+// not take is refused before inference with
+// "piper-plus: speaker_embedding: wrong-dim" (#1082), as is an embedding
+// given through JSONL or the library API.
 func fitSpeakerEmbeddingForModel(emb []float32, zeroShot bool, dim int, logger *slog.Logger) []float32 {
 	if !zeroShot || dim <= 0 || len(emb) == dim {
 		return emb

@@ -36,22 +36,11 @@ internal static class SpeakerEmbeddingFile
     private static ReadOnlySpan<byte> NpyMagic => [0x93, (byte)'N', (byte)'U', (byte)'M', (byte)'P', (byte)'Y'];
 
     /// <summary>
-    /// Reads the file and returns its values as stored; <see cref="FitToModel"/>
-    /// adjusts them to the model once it is loaded. A file with no values (an
-    /// empty raw file, or a <c>.npy</c> whose <c>shape</c> holds 0 values) is an
-    /// error, not an embedding to zero-pad, as in the Rust / Go CLIs.
+    /// Reads the file and returns its values as stored;
+    /// <see cref="FitToModel"/> adjusts them to the model once it is loaded.
     /// </summary>
     /// <exception cref="InvalidDataException">The file is malformed or holds no values.</exception>
-    internal static float[] Load(string path)
-    {
-        float[] values = ReadValues(File.ReadAllBytes(path));
-        if (values.Length == 0)
-        {
-            throw new InvalidDataException($"--speaker-embedding file is empty: it holds no values ({path})");
-        }
-
-        return values;
-    }
+    internal static float[] Load(string path) => ReadValues(File.ReadAllBytes(path));
 
     /// <summary>
     /// The warning <see cref="FitToModel"/> gives, the same text as the Rust /
@@ -91,16 +80,55 @@ internal static class SpeakerEmbeddingFile
         return fitted;
     }
 
+    /// <summary>Error line for a <c>--speaker-embedding</c> path that does not exist.</summary>
+    internal const string FileNotFoundError = "piper-plus: speaker_embedding: file-not-found";
+
     /// <summary>
-    /// The values the file holds.
+    /// Error line for a <c>--speaker-embedding</c> file that cannot be opened or
+    /// read (a malformed <c>.npy</c>, a raw file whose size is not a multiple of 4,
+    /// a file that holds no values).
     /// </summary>
+    internal const string UnreadableError = "piper-plus: speaker_embedding: unreadable";
+
+    /// <summary>
+    /// The one stderr line for a <c>--speaker-embedding</c> file the CLI cannot
+    /// use: <see cref="FileNotFoundError"/> when the path does not exist,
+    /// otherwise <see cref="UnreadableError"/>, each followed by the path and
+    /// the reason (<c>docs/spec/onnx-io-signature.toml</c> <c>[runtime_feed.cli]</c>).
+    /// </summary>
+    /// <param name="ex">The <see cref="InvalidDataException"/>, <see cref="IOException"/> or <see cref="UnauthorizedAccessException"/> reading the file threw.</param>
+    /// <param name="path">The path given to <c>--speaker-embedding</c>.</param>
+    /// <returns>The line, without the newline.</returns>
+    internal static string ErrorLine(Exception ex, string path)
+    {
+        ArgumentNullException.ThrowIfNull(ex);
+        string code = ex is FileNotFoundException or DirectoryNotFoundException
+            ? FileNotFoundError
+            : UnreadableError;
+        string reason = ex.Message.ReplaceLineEndings(" ");
+        return $"{code} ({path}: {reason})";
+    }
+
+    /// <summary>
+    /// The values the file holds, before <see cref="FitToModel"/>. A file
+    /// with no values (an empty raw file, or a <c>.npy</c> whose <c>shape</c>
+    /// holds 0 values) is an error, not an embedding to zero-pad.
+    /// </summary>
+    /// <exception cref="InvalidDataException">The file is malformed or holds no values.</exception>
     internal static float[] ReadValues(byte[] bytes)
     {
         ArgumentNullException.ThrowIfNull(bytes);
 
         if (bytes.AsSpan().StartsWith(NpyMagic))
         {
-            return ReadNpy(bytes);
+            float[] npyValues = ReadNpy(bytes);
+            if (npyValues.Length == 0)
+            {
+                throw new InvalidDataException(
+                    "--speaker-embedding .npy holds no values: its shape has 0 elements");
+            }
+
+            return npyValues;
         }
 
         if (bytes.Length == 0 || bytes.Length % sizeof(float) != 0)

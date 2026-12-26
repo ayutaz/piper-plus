@@ -1,7 +1,8 @@
 using System;
-using System.Buffers;
 using System.Collections.Generic;
 using System.Threading;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.ML.OnnxRuntime;
 
 namespace PiperPlus.Core.Inference;
@@ -42,10 +43,14 @@ public record SynthesisResult(short[] Audio, float[]? Durations);
 /// <c>noise_scale_w</c>), else 0.5. Range <c>[0, 5]</c>.
 /// </param>
 /// <param name="SpeakerEmbedding">
-/// Optional speaker embedding for zero-shot TTS, exactly
-/// <see cref="PiperModel.SpeakerEmbeddingDim"/> values long.
-/// When provided and the model has a <c>speaker_embedding</c> input,
-/// this takes priority over <see cref="SpeakerId"/>.
+/// Optional speaker embedding for voice cloning, as wide as the model's
+/// <c>speaker_embedding</c> input is wide (<see cref="PiperModel.SpeakerEmbeddingDim"/>,
+/// resolved when the model is loaded; the public zs-v1 export takes the
+/// 192-value CAM++ embedding, v1.12 voice-cloning exports 256). A
+/// model that also declares <c>sid</c> still gets <c>sid</c>
+/// (<see cref="SpeakerId"/>, which may be non-zero), and a declared
+/// <c>speaker_embedding_mask</c> gets 1
+/// (<c>docs/spec/onnx-io-signature.toml</c> <c>[runtime_feed]</c>).
 /// </param>
 public record SynthesisInput(
     long[] PhonemeIds,
@@ -58,24 +63,17 @@ public record SynthesisInput(
     float[]? SpeakerEmbedding = null)
 {
     /// <summary>
-    /// Validates that the scales are in range and that <see cref="SpeakerId"/>
-    /// and <see cref="SpeakerEmbedding"/> are not both used in the same
-    /// synthesis call. Every <see cref="PiperSession"/> synthesis method calls
-    /// this first.
+    /// Validates that the scales are in range. Every <see cref="PiperSession"/>
+    /// synthesis method calls this first.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Speaker selection is mutually exclusive: a model is conditioned on either
-    /// a discrete speaker index (<c>sid</c>) or a continuous speaker embedding
-    /// vector (<c>speaker_embedding</c>), never both. Mixing them yields an
-    /// undefined identity and is treated as a caller error rather than silently
-    /// preferring one branch. <see cref="SpeakerId"/> is considered "set" when
-    /// it is non-zero (the record's default is <c>0</c>); a non-empty
-    /// <see cref="SpeakerEmbedding"/> array is considered "set".
-    /// </para>
-    /// <para>
-    /// Mirrors the same check applied by the Python / Rust / Go runtimes when
-    /// the user passes both <c>speaker_id</c> and a reference audio / embedding.
+    /// <see cref="SpeakerId"/> and <see cref="SpeakerEmbedding"/> may be given
+    /// together: each goes to the input the graph declares for it, so a graph
+    /// with both <c>sid</c> and <c>speaker_embedding</c> (the #426 and v1.12
+    /// exports) gets both (<c>docs/spec/onnx-io-signature.toml</c>
+    /// <c>[runtime_feed]</c> <c>sid</c>), and a graph without <c>sid</c>
+    /// ignores the id as it always has.
     /// </para>
     /// <para>
     /// Scale ranges (Issue #1084, <c>docs/spec/inference-input-contract.toml</c>
@@ -91,10 +89,6 @@ public record SynthesisInput(
     /// with <c>piper-plus: scales: &lt;code&gt;</c> followed by the value, e.g.
     /// <c>piper-plus: scales: length-scale-out-of-range (length_scale=5.01, expected (0, 5])</c>.
     /// </exception>
-    /// <exception cref="ArgumentException">
-    /// Thrown when both a non-zero <see cref="SpeakerId"/> and a non-empty
-    /// <see cref="SpeakerEmbedding"/> are supplied.
-    /// </exception>
     public void Validate()
     {
         // Unset scales are filled from the config later and checked there;
@@ -103,16 +97,6 @@ public record SynthesisInput(
             NoiseScale ?? Config.InferenceScales.DefaultNoiseScale,
             LengthScale ?? Config.InferenceScales.DefaultLengthScale,
             NoiseW ?? Config.InferenceScales.DefaultNoiseW);
-
-        bool hasSpeakerId = SpeakerId != 0;
-        bool hasSpeakerEmbedding = SpeakerEmbedding is not null && SpeakerEmbedding.Length > 0;
-
-        if (hasSpeakerId && hasSpeakerEmbedding)
-        {
-            throw new ArgumentException(
-                "SpeakerId and SpeakerEmbedding are mutually exclusive",
-                nameof(SpeakerEmbedding));
-        }
     }
 }
 
@@ -130,10 +114,17 @@ public record SynthesisInput(
 /// The inference flow mirrors the C++ implementation in <c>piper.cpp:synthesize</c> and
 /// the Python implementation in <c>infer_onnx.py</c>:
 /// <list type="number">
-///   <item>Build input tensors (<c>input</c>, <c>input_lengths</c>, <c>scales</c>,
-///         optional <c>sid</c>, optional <c>prosody_features</c>).</item>
+///   <item>Build the input tensors the graph declares (<c>input</c>, <c>input_lengths</c>,
+///         <c>scales</c>, and <c>sid</c> / <c>lid</c> / <c>prosody_features</c> /
+///         <c>speaker_embedding</c> / <c>speaker_embedding_mask</c> when declared;
+///         <c>docs/spec/onnx-io-signature.toml</c> <c>[runtime_feed]</c>).</item>
 ///   <item>Run <c>session.Run()</c>.</item>
-///   <item>Squeeze the output float32 audio from shape <c>[1, 1, samples]</c>.</item>
+///   <item>Read the <c>output</c> tensor by name (a graph without it is
+///         <c>piper-plus: output: missing</c>), check that it is float32
+///         (otherwise <c>piper-plus: output: wrong-dtype</c>), and flatten it.
+///         A <c>durations</c> output that is not float32 is treated as absent
+///         and <see cref="Logger"/> gets a warning that starts with
+///         <c>piper-plus: durations: wrong-dtype</c>.</item>
 ///   <item>Peak-normalize and convert to int16 PCM.</item>
 /// </list>
 /// </para>
@@ -141,6 +132,7 @@ public record SynthesisInput(
 public sealed class PiperSession
 {
     private readonly PiperModel _model;
+    private ILogger _logger = NullLogger.Instance;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="PiperSession"/> class.
@@ -162,6 +154,27 @@ public sealed class PiperSession
     /// Set to <c>0</c> to disable.
     /// </summary>
     public float SentenceSilenceSeconds { get; set; } = 0.2f;
+
+    /// <summary>
+    /// Receives the warning for a <c>durations</c> output that is not
+    /// float32 (<c>piper-plus: durations: wrong-dtype</c>; the audio is still
+    /// returned, without durations) and, at debug level, the inputs fed to
+    /// each run (<c>ONNX feed: ...</c>). Defaults to
+    /// <see cref="NullLogger.Instance"/>; setting <c>null</c> restores it.
+    /// </summary>
+    public ILogger Logger
+    {
+        get => _logger;
+        set => _logger = value ?? NullLogger.Instance;
+    }
+
+    /// <summary>
+    /// Called with the input names and tensors of every ONNX run, just
+    /// before the run. Tests set it to check the values fed through the
+    /// public entry points against <c>tests/fixtures/onnx_io_kinds/cases.json</c>
+    /// <c>expected_feed</c>; production code leaves it <c>null</c>.
+    /// </summary>
+    internal Action<IReadOnlyList<string>, IReadOnlyList<OrtValue>>? FeedObserver { get; set; }
 
     /// <summary>
     /// Called with the input of every ONNX run, just before the run. Tests
@@ -484,19 +497,6 @@ public sealed class PiperSession
         // config (inference-input-contract.toml [scales], #1084).
         ScaleRange.Validate(noiseScale, lengthScale, noiseW);
 
-        // A caller's embedding must have the width resolved at load (#1082).
-        // Checked before any tensor is pinned.
-        if (_model.HasSpeakerEmbedding
-            && input.SpeakerEmbedding is { Length: > 0 } callerEmbedding
-            && callerEmbedding.Length != _model.SpeakerEmbeddingDim)
-        {
-            throw new ArgumentException(
-                SpeakerEmbeddingWidth.ErrorPrefix
-                + $"wrong-dim (got {callerEmbedding.Length} values, "
-                + $"the model's speaker_embedding input is {_model.SpeakerEmbeddingDim} wide)",
-                nameof(input));
-        }
-
         // ----- Strategy A: Silence Padding -----
         bool wasPadded = ShortTextProcessor.NeedsPadding(phonemeIds);
         int frontPad = 0;
@@ -515,191 +515,80 @@ public sealed class PiperSession
                 input.PhonemeIds.Length, noiseScale, noiseW);
         }
 
-        int phonemeLength = phonemeIds.Length;
-
         // ----- Build input tensors -----
-        // All OrtValues pin managed arrays; dispose them after Run().
+        // The feed follows the graph (docs/spec/onnx-io-signature.toml
+        // [runtime_feed]): sid / lid whenever declared (sid also alongside an
+        // embedding), speaker_embedding or zeros of the resolved width, and the
+        // mask only when declared. The OrtValues pin managed arrays; the feed
+        // disposes them after Run().
+        using OnnxFeed feed = OnnxFeed.Build(
+            _model.Session.InputMetadata,
+            phonemeIds,
+            [noiseScale, lengthScale, noiseW],
+            input.SpeakerId,
+            input.LanguageId,
+            prosodyFlat,
+            input.SpeakerEmbedding,
+            _model.SpeakerEmbeddingDim);
 
-        // input: [1, phoneme_length]
-        using var inputTensor = OrtValue.CreateTensorValueFromMemory(
-            phonemeIds, new long[] { 1, phonemeLength });
+        // ----- Build output names -----
+        // Always request durations when the model has them: the
+        // Strategy A and Issue #499 EOS-region trims below depend on
+        // them. Gating this on includeDurations left Synthesize() and
+        // SynthesizeToFloat() untrimmed. A graph without "output" is
+        // "piper-plus: output: missing"; no other output is the audio.
+        string[] outputNames = OnnxFeed.OutputNames(_model.Session.OutputMetadata);
+        bool requestDurations = outputNames.Length == 2;
 
-        // input_lengths: [1]
-        long[] lengths = new long[] { phonemeLength };
-        using var inputLengths = OrtValue.CreateTensorValueFromMemory(
-            lengths, new long[] { 1 });
-
-        // scales: [3] -- noise_scale, length_scale, noise_w
-        float[] scales = new float[] { noiseScale, lengthScale, noiseW };
-        using var scalesTensor = OrtValue.CreateTensorValueFromMemory(
-            scales, new long[] { 3 });
-
-        // Collect names and values in order.
-        var inputNames = new List<string>(6) { "input", "input_lengths", "scales" };
-        var inputValues = new List<OrtValue>(6) { inputTensor, inputLengths, scalesTensor };
-
-        // sid (optional): [1] — speaker ID for multi-speaker models.
-        // Send sid when the model has a sid input AND either:
-        //   - the model has no speaker_embedding input (sid-only model), or
-        //   - the model has speaker_embedding but no embedding was provided (dual-mode fallback)
-        OrtValue? sidTensor = null;
-        if (_model.HasSpeakerId && (!_model.HasSpeakerEmbedding || input.SpeakerEmbedding is null))
+        if (Logger.IsEnabled(LogLevel.Debug))
         {
-            long[] sidArray = new long[] { input.SpeakerId };
-            sidTensor = OrtValue.CreateTensorValueFromMemory(sidArray, new long[] { 1 });
-            inputNames.Add("sid");
-            inputValues.Add(sidTensor);
+            Logger.LogDebug("ONNX feed: {Feed}", feed.Describe());
         }
 
-        // lid (optional): [1] -- language ID for multilingual models
-        OrtValue? lidTensor = null;
-        if (_model.HasLanguageId)
+        FeedObserver?.Invoke(feed.Names, feed.Values);
+
+        // ----- Run inference -----
+        using var runOptions = new RunOptions();
+        using IDisposableReadOnlyCollection<OrtValue> results = _model.Session.Run(
+            runOptions,
+            feed.Names,
+            feed.Values,
+            outputNames);
+
+        // Outputs come back in the order of outputNames, so they are read
+        // by name. The audio must be float32 (shape [1, 1, T], or
+        // [1, 1, 1, T] for legacy exports; flattened either way).
+        float[] audio = OnnxFeed.ReadAudio(results[0]);
+
+        // Extract durations BEFORE post-trim so the precise trimmer can
+        // use them. Always copy out the full padded-sequence durations
+        // first; the value returned to callers is truncated below to the
+        // original phoneme length so timing alignment is preserved. A
+        // non-float32 durations output is null here, with a warning: the
+        // synthesis goes on as for a graph without durations.
+        float[]? paddedDurations = requestDurations && results.Count >= 2
+            ? OnnxFeed.ReadDurations(results[1], Logger)
+            : null;
+
+        // ----- Strategy A: Post-inference padding-induced trim -----
+        // Not applied here: the int16 paths normalise the whole output
+        // first and trim afterwards (#1084), the float path trims the
+        // float. Durations-based trim (issue #356), RMS fallback without
+        // durations, EOS-region trim without padding (Issue #499 Tier 1).
+
+        // Truncate durations back to the original phoneme length for
+        // timing consumers (they treat the padded extras as out-of-band).
+        float[]? durations = paddedDurations;
+        if (durations is not null && wasPadded && durations.Length > input.PhonemeIds.Length)
         {
-            long[] lidArray = new long[] { input.LanguageId };
-            lidTensor = OrtValue.CreateTensorValueFromMemory(lidArray, new long[] { 1 });
-            inputNames.Add("lid");
-            inputValues.Add(lidTensor);
+            var trimmed = new float[input.PhonemeIds.Length];
+            Array.Copy(durations, trimmed, input.PhonemeIds.Length);
+            durations = trimmed;
         }
 
-        // prosody_features (optional): [1, phoneme_length, 3]
-        // Use ArrayPool for the zero-filled fallback array to avoid per-call allocations
-        // when no prosody data is provided. The rented buffer must stay alive through
-        // Session.Run() because OrtValue pins the managed array.
-        OrtValue? prosodyTensor = null;
-        long[]? rentedProsody = null;
-        if (_model.HasProsody)
-        {
-            long[] prosodyArray;
-            int prosodySize = phonemeLength * 3;
-            if (prosodyFlat is not null
-                && prosodyFlat.Length == prosodySize)
-            {
-                prosodyArray = prosodyFlat;
-            }
-            else if (prosodySize > 64)
-            {
-                // Pool the zero-fill buffer for non-trivial sizes.
-                rentedProsody = ArrayPool<long>.Shared.Rent(prosodySize);
-                Array.Clear(rentedProsody, 0, prosodySize);
-                prosodyArray = rentedProsody;
-            }
-            else
-            {
-                // Small arrays: plain allocation is cheaper than pool overhead.
-                prosodyArray = new long[prosodySize];
-            }
-
-            prosodyTensor = OrtValue.CreateTensorValueFromMemory(
-                prosodyArray, new long[] { 1, phonemeLength, 3 });
-            inputNames.Add("prosody_features");
-            inputValues.Add(prosodyTensor);
-        }
-
-        // speaker_embedding (optional): [1, embedding_dim], the width
-        // resolved when the model was loaded (#1082).
-        OrtValue? speakerEmbTensor = null;
-        bool hasEmbedding = input.SpeakerEmbedding is not null && input.SpeakerEmbedding.Length > 0;
-        if (_model.HasSpeakerEmbedding)
-        {
-            int embDim = _model.SpeakerEmbeddingDim!.Value;
-            if (hasEmbedding)
-            {
-                speakerEmbTensor = OrtValue.CreateTensorValueFromMemory(
-                    input.SpeakerEmbedding, [1, embDim]);
-                inputNames.Add("speaker_embedding");
-                inputValues.Add(speakerEmbTensor);
-            }
-            else
-            {
-                // Model supports it but no embedding provided — send zeros.
-                float[] zeroEmb = new float[embDim];
-                speakerEmbTensor = OrtValue.CreateTensorValueFromMemory(zeroEmb, [1, embDim]);
-                inputNames.Add("speaker_embedding");
-                inputValues.Add(speakerEmbTensor);
-            }
-        }
-
-        // speaker_embedding_mask (optional, Issue #426 dual-input path): [1, 1]
-        // PR #222 ZS exports may omit this; only feed when the model declares it.
-        // mask=1 → use embedding; mask=0 → fall back to sid (emb_g(sid)).
-        OrtValue? speakerEmbMaskTensor = null;
-        if (_model.HasSpeakerEmbeddingMask)
-        {
-            long[] maskValue = [hasEmbedding ? 1L : 0L];
-            speakerEmbMaskTensor = OrtValue.CreateTensorValueFromMemory(maskValue, [1, 1]);
-            inputNames.Add("speaker_embedding_mask");
-            inputValues.Add(speakerEmbMaskTensor);
-        }
-
-        try
-        {
-            // ----- Build output names -----
-            // Always request durations when the model has them: the
-            // Strategy A and Issue #499 EOS-region trims below depend on
-            // them. Gating this on includeDurations left Synthesize() and
-            // SynthesizeToFloat() untrimmed.
-            bool requestDurations = _model.HasDurationOutput;
-            string[] outputNames = requestDurations
-                ? ["output", "durations"]
-                : ["output"];
-
-            // ----- Run inference -----
-            using var runOptions = new RunOptions();
-            using IDisposableReadOnlyCollection<OrtValue> results = _model.Session.Run(
-                runOptions,
-                inputNames,
-                inputValues,
-                outputNames);
-
-            // Output shape: [1, 1, audio_samples] -- squeeze to 1-D.
-            ReadOnlySpan<float> outputSpan = results[0].GetTensorDataAsSpan<float>();
-            float[] audio = outputSpan.ToArray();
-
-            // Extract durations BEFORE post-trim so the precise trimmer can
-            // use them. Always copy out the full padded-sequence durations
-            // first; the value returned to callers is truncated below to the
-            // original phoneme length so timing alignment is preserved.
-            float[]? paddedDurations = null;
-            if (requestDurations && results.Count >= 2)
-            {
-                ReadOnlySpan<float> durSpan = results[1].GetTensorDataAsSpan<float>();
-                paddedDurations = durSpan.ToArray();
-            }
-
-            // ----- Strategy A: Post-inference padding-induced trim -----
-            // Not applied here: the int16 paths normalise the whole output
-            // first and trim afterwards (#1084), the float path trims the
-            // float. Durations-based trim (issue #356), RMS fallback without
-            // durations, EOS-region trim without padding (Issue #499 Tier 1).
-
-            // Truncate durations back to the original phoneme length for
-            // timing consumers (they treat the padded extras as out-of-band).
-            float[]? durations = paddedDurations;
-            if (durations is not null && wasPadded && durations.Length > input.PhonemeIds.Length)
-            {
-                var trimmed = new float[input.PhonemeIds.Length];
-                Array.Copy(durations, trimmed, input.PhonemeIds.Length);
-                durations = trimmed;
-            }
-
-            return new RawInference(
-                audio, paddedDurations, wasPadded, frontPad, backPad,
-                includeDurations ? durations : null);
-        }
-        finally
-        {
-            // Dispose optional tensors that were created outside the using declarations.
-            sidTensor?.Dispose();
-            lidTensor?.Dispose();
-            prosodyTensor?.Dispose();
-            speakerEmbTensor?.Dispose();
-
-            // Return the pooled prosody buffer after the tensor is disposed.
-            if (rentedProsody is not null)
-            {
-                ArrayPool<long>.Shared.Return(rentedProsody);
-            }
-        }
+        return new RawInference(
+            audio, paddedDurations, wasPadded, frontPad, backPad,
+            includeDurations ? durations : null);
     }
 
     // ------------------------------------------------------------------

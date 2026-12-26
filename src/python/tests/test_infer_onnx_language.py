@@ -77,6 +77,14 @@ def _session(input_names: list[str]) -> MagicMock:
         m.name = name
         inputs.append(m)
     session.get_inputs.return_value = inputs
+    # The CLI reads the outputs by name (docs/spec/onnx-io-signature.toml
+    # [runtime_feed]), so the graph's output names are declared too.
+    outputs = []
+    for name in ("output", "durations"):
+        m = MagicMock()
+        m.name = name
+        outputs.append(m)
+    session.get_outputs.return_value = outputs
     session.run.return_value = [
         np.zeros((1, 1, 4096), dtype=np.float32),
         np.ones((1, 8), dtype=np.float32),
@@ -461,8 +469,6 @@ def test_jsonl_line_empty_language_is_the_default(tmp_path, caplog):
         ({"language": "PT-pt"}, "'PT-pt'"),
         ({"language": "ja-en"}, "'ja-en'"),  # one line, one language
         ({"language_id": 9}, "language_id 9"),
-        ({"language_id": -1}, "language_id -1"),
-        ({"language_id": "3"}, "language_id '3'"),
     ],
 )
 def test_jsonl_line_not_in_the_map_stops_before_synthesis(
@@ -476,6 +482,38 @@ def test_jsonl_line_not_in_the_map_stops_before_synthesis(
     assert needle in message
     assert "line 2" in message
     assert "available: ja, en, zh, es, fr, pt" in message
+
+
+@pytest.mark.parametrize(
+    ("value", "code"),
+    [(-1, "out-of-range"), ("3", "wrong-dtype"), (True, "wrong-dtype")],
+)
+def test_jsonl_language_id_that_is_not_an_id_is_refused_before_the_map(
+    tmp_path, value, code
+):
+    """A language_id that is not a JSON integer >= 0 gets the
+    [runtime_feed.jsonl_ids] code (docs/spec/onnx-io-signature.toml), not
+    "not in the map", also for a model with a language_id_map."""
+    lines = [{"phoneme_ids": _IDS}, {"phoneme_ids": _IDS, "language_id": value}]
+    with pytest.raises(SystemExit) as excinfo:
+        _run_jsonl(tmp_path, lines)
+    message = str(excinfo.value.code)
+    assert message.startswith(f"piper-plus: language_id: {code}"), message
+    assert "[JSONL line 2]" in message
+    assert "\n" not in message
+
+
+def test_jsonl_null_language_id_is_not_given_with_a_map(tmp_path):
+    """``"language_id": null`` is "not given" ([runtime_feed.jsonl_ids]): the
+    line's ``language`` (or the default id 0) is used, not an error."""
+    session = _run_jsonl(
+        tmp_path,
+        [
+            {"phoneme_ids": _IDS, "language_id": None},
+            {"phoneme_ids": _IDS, "language_id": None, "language": "es"},
+        ],
+    )
+    assert _lids(session) == [[0], [3]]
 
 
 def test_jsonl_line_not_in_the_map_runs_nothing(tmp_path):

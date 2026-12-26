@@ -6,9 +6,13 @@
  */
 
 #include <gtest/gtest.h>
-#include <vector>
-#include <string>
+
 #include <algorithm>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "../config_interpretation.hpp"
 
 // Simulate the ModelSession flags from piper.hpp
 struct TestModelSession {
@@ -18,7 +22,7 @@ struct TestModelSession {
     // Issue #426: MB-iSTFT-VITS2 + Voice Cloning exports declare these
     // unconditionally; runtimes feed zero+mask=0 to fall back to emb_g(sid).
     bool hasSpeakerEmbeddingInput = false;
-    int64_t speakerEmbeddingDim = 256;
+    int64_t speakerEmbeddingDim = 192;  // resolved at load in piper.hpp (no default width)
 };
 
 // Helper function that mirrors the input name building logic from piper.cpp
@@ -261,12 +265,25 @@ TEST(ModelSpeakerDetectionTest, SpeakerEmbeddingOrderAfterProsody) {
     EXPECT_LT(embPos, maskPos);
 }
 
-TEST(ModelSpeakerDetectionTest, SpeakerEmbeddingDefaultDim256) {
-    // ECAPA-TDNN canonical fallback when the ONNX graph uses a dynamic
-    // axis for emb_dim. Mirrors src/python_run/piper_plus/voice.py:200-208 and
-    // docker/python-inference/inference.py.
-    TestModelSession session;
-    EXPECT_EQ(session.speakerEmbeddingDim, 256);
+TEST(ModelSpeakerDetectionTest, SymbolicSpeakerEmbeddingWidthIsNotAssumed) {
+    // A symbolic speaker_embedding axis (ORT reports -1) takes config.json's
+    // speaker_embedding_dim; without it the width is unknown and the load
+    // fails -- no 192 is assumed (resolveSpeakerEmbeddingDim, #1082). The real
+    // loadVoice() / piper_plus_create() are checked against the fixture models
+    // in test_onnx_io_kinds.cpp (OnnxIoKinds.SpeakerEmbeddingWidthIsResolvedAtLoad).
+    EXPECT_EQ(piper::resolveSpeakerEmbeddingDim(-1, nlohmann::json{{"speaker_embedding_dim", 192}}),
+              std::optional<int64_t>(192));
+    try {
+        piper::resolveSpeakerEmbeddingDim(-1, nlohmann::json::object());
+        ADD_FAILURE() << "a symbolic width without speaker_embedding_dim must not load";
+    } catch (const std::runtime_error& e) {
+        EXPECT_EQ(std::string(e.what()).rfind("piper-plus: speaker_embedding: dim-unknown (", 0),
+                  0u)
+            << e.what();
+    }
+    EXPECT_EQ(piper::resolveSpeakerEmbeddingDim(std::nullopt,
+                                                nlohmann::json{{"speaker_embedding_dim", 0}}),
+              std::nullopt);
 }
 
 // ----------------------------------------------------------------------------

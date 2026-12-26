@@ -156,7 +156,10 @@ class PiperPlus:
         self._has_lid = "lid" in input_names
 
         # PiperVoice over the same session gives the G2P and the ID layout
-        # (issue #1078); inference stays with piper_plus.api.engine.
+        # (issue #1078); inference stays with piper_plus.api.engine. Building
+        # it resolves the speaker_embedding width from the graph and the
+        # config, so an unresolvable width fails the load here
+        # (``piper-plus: speaker_embedding: dim-unknown`` and the others).
         self._voice = PiperVoice(
             session=self._session,
             config=PiperConfig.from_dict(
@@ -239,8 +242,9 @@ class PiperPlus:
                 ``pt-br`` Brazilian, ``pt-PT`` / ``pt-pt`` European, all
                 with the id of ``pt``).  When *None*, the language is
                 auto-detected from the text for multilingual models.
-            speaker_embedding: Speaker embedding (e.g. 192-dim float32) for
-                a zero-shot model, fed with ``speaker_embedding_mask`` = 1.
+            speaker_embedding: Speaker embedding (the model's width) for
+                a zero-shot model, fed with ``speaker_embedding_mask`` = 1
+                when the graph declares the mask.
                 *None* (default) keeps the speaker_id conditioning. A model
                 without a ``speaker_embedding`` input ignores it, as
                 :class:`~piper_plus.voice.PiperVoice` does.
@@ -267,7 +271,10 @@ class PiperPlus:
         if SSMLParser.is_ssml(text):
             return AudioResult(
                 audio=self._synthesize_ssml(
-                    text, speaker_id=speaker_id, language=language
+                    text,
+                    speaker_id=speaker_id,
+                    language=language,
+                    speaker_embedding=speaker_embedding,
                 ),
                 sample_rate=self._sample_rate,
             )
@@ -340,7 +347,10 @@ class PiperPlus:
                 # Rendered as SSML (no Strategy C padding), as PiperVoice does.
                 yield AudioResult(
                     audio=self._synthesize_ssml(
-                        sentence, speaker_id=speaker_id, language=language
+                        sentence,
+                        speaker_id=speaker_id,
+                        language=language,
+                        speaker_embedding=speaker_embedding,
                     ),
                     sample_rate=self._sample_rate,
                 )
@@ -538,13 +548,17 @@ class PiperPlus:
         *,
         speaker_id: int = 0,
         language: str | None = None,
+        speaker_embedding: np.ndarray | None = None,
     ) -> np.ndarray:
         """Render SSML by PiperVoice's rules over ``engine.synthesize``.
 
         ``PiperVoice._render_ssml`` parses the document and lays out the
         segments and silences; each segment's text is synthesized here, at
         ``length_scale * rate``, with the language ID resolved as in
-        :meth:`_synthesize_raw`.
+        :meth:`_synthesize_raw`. Every segment gets *speaker_embedding*
+        (``[runtime_feed]`` of ``docs/spec/onnx-io-signature.toml``: the
+        caller's embedding with mask 1, refused with ``piper-plus:
+        speaker_embedding: wrong-dim`` at another width), as plain text does.
         """
         # The code (not only its id) selects the G2P, so a Portuguese dialect
         # code keeps its dialect (docs/spec/pt-dialect-contract.toml).
@@ -571,6 +585,7 @@ class PiperPlus:
                 length_scale=length_scale,
                 noise_w=self.noise_scale_w,
                 prosody_features=prosody,
+                speaker_embedding=speaker_embedding,
             )
             return np.asarray(audio, dtype=np.int16).tobytes()
 

@@ -377,9 +377,10 @@ fn jsonl_prosody_length_mismatch_fails_with_contract_code() {
         ));
 }
 
-/// `--speaker-id` と `--speaker-embedding` は voice conditioning の
-/// 排他的な指定方法であるため、両方与えられた場合は推論を始める前に
-/// reject されること (engine 側 `SynthesisRequest::validate()` と仕様一致)。
+/// `--speaker` と `--speaker-embedding` を一緒に指定するとモデルを読む前に
+/// reject されること (CLI のフラグの規則。C# / Go の CLI も同じ)。ライブラリ
+/// (`SynthesisRequest`) と JSONL の 1 行は speaker_id と speaker_embedding を
+/// 両方受ける (`docs/spec/onnx-io-signature.toml` `[runtime_feed]`)。
 #[test]
 fn rejects_speaker_id_with_speaker_embedding() {
     cli()
@@ -398,6 +399,32 @@ fn rejects_speaker_id_with_speaker_embedding() {
         .stderr(
             predicate::str::contains("--speaker-id")
                 .and(predicate::str::contains("--speaker-embedding"))
+                .and(predicate::str::contains("mutually exclusive")),
+        );
+}
+
+/// `--speaker` と `--reference-audio` も同じフラグの規則で、モデルや
+/// エンコーダーを読む前に reject されること。
+#[test]
+fn rejects_speaker_id_with_reference_audio() {
+    cli()
+        .args([
+            "--speaker",
+            "0",
+            "--reference-audio",
+            "/nonexistent/ref.wav",
+            "--speaker-encoder-model",
+            "/nonexistent/encoder.onnx",
+            "--text",
+            "test",
+            "--model",
+            "/nonexistent/model.onnx",
+        ])
+        .assert()
+        .failure()
+        .stderr(
+            predicate::str::contains("--speaker-id")
+                .and(predicate::str::contains("--reference-audio"))
                 .and(predicate::str::contains("mutually exclusive")),
         );
 }
@@ -1075,7 +1102,8 @@ fn cli_fits_a_speaker_embedding_file_to_the_zero_shot_width() {
 
 /// An empty `--speaker-embedding` file (no values) is rejected, even for a
 /// zero-shot model: padding it would synthesize an all-zero speaker and hide
-/// the broken file. Only a file with at least one value is fitted.
+/// the broken file. Only a file with at least one value is fitted. The
+/// error is the one `unreadable` line of `[speaker_embedding.file]`.
 #[test]
 fn cli_rejects_an_empty_speaker_embedding_file() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1102,7 +1130,10 @@ fn cli_rejects_an_empty_speaker_embedding_file() {
         .write_stdin("{\"phoneme_ids\": [1, 8, 8, 8, 8, 8, 2]}\n")
         .assert()
         .failure()
-        .stderr(predicate::str::contains("Speaker embedding file is empty"));
+        .stderr(predicate::str::contains(
+            "piper-plus: speaker_embedding: unreadable (",
+        ))
+        .stderr(predicate::str::contains("no values"));
     assert!(!out.exists(), "no audio for an empty speaker embedding");
 }
 

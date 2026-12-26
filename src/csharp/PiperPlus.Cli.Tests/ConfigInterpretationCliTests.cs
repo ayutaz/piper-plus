@@ -285,8 +285,11 @@ public sealed class ConfigInterpretationCliTests : IDisposable
             "--config", CliRunner.RepoPath(ZeroShotModel) + ".json", "--json-input",
             "--output-dir", outDir, "--no-warmup", "--speaker-embedding", embedding);
 
+        // One "piper-plus: speaker_embedding: unreadable" line (#1471,
+        // docs/spec/onnx-io-signature.toml [runtime_feed.cli]).
         Assert.NotEqual(0, exit);
-        Assert.Contains(npy ? "is empty" : "non-zero multiple of 4", stderr, StringComparison.Ordinal);
+        Assert.Contains("piper-plus: speaker_embedding: unreadable", stderr, StringComparison.Ordinal);
+        Assert.Contains(npy ? "holds no values" : "non-zero multiple of 4", stderr, StringComparison.Ordinal);
         Assert.DoesNotContain("padding/truncating", stderr, StringComparison.Ordinal);
         Assert.Empty(Directory.GetFiles(outDir));
     }

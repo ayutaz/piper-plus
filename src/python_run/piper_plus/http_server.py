@@ -23,6 +23,7 @@ import io
 import json
 import logging
 import struct
+import sys
 import wave
 from pathlib import Path
 from typing import Any
@@ -34,6 +35,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 
 from . import PiperVoice
+from .config import SPEAKER_EMBEDDING_ERROR_PREFIX
 from .const import DEFAULT_SENTENCE_SILENCE
 from .download import ensure_voice_exists, find_voice, get_voices, print_model_notice
 from .inference_config import LanguageNotInModelError, resolve_language
@@ -41,6 +43,7 @@ from .phonemize.ssml import SSMLInputError, SSMLParser
 from .scales import check_scale_args
 from .text_sanitize import strip_control_chars
 from .timing import timing_to_json, timing_to_tsv
+from .voice import SPEAKER_EMBEDDING_WRONG_DIM_ERROR
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -180,7 +183,8 @@ class _InvalidEmbedding(Exception):
 
 def _voice_embedding_dim(voice: Any) -> int | None:
     """The width ``PiperVoice`` resolved for its ``speaker_embedding`` input
-    when it loaded (``None`` when the model has no such input)."""
+    when it loaded (the graph's width, else config.json's
+    ``speaker_embedding_dim``); ``None`` when the model has no such input."""
     dim = getattr(voice, "speaker_embedding_dim", None)
     return dim if isinstance(dim, int) and not isinstance(dim, bool) else None
 
@@ -220,12 +224,12 @@ def _parse_speaker_embedding(value: Any, expected_dim: int | None) -> np.ndarray
 
     if emb.ndim != 1:
         raise _InvalidEmbedding(
-            "piper-plus: speaker_embedding: wrong-rank "
+            f"{SPEAKER_EMBEDDING_ERROR_PREFIX}wrong-rank "
             "(speaker_embedding must be a flat list of float32 values)"
         )
     if expected_dim is not None and emb.shape[-1] != expected_dim:
         raise _InvalidEmbedding(
-            "piper-plus: speaker_embedding: wrong-dim (speaker_embedding must "
+            f"{SPEAKER_EMBEDDING_WRONG_DIM_ERROR} (speaker_embedding must "
             f"contain {expected_dim} float32 values, got {emb.shape[-1]})"
         )
     return emb
@@ -301,6 +305,9 @@ def _error_response(status_code: int, message: str) -> JSONResponse:
 
 def create_app(voice: Any, synthesize_args: dict[str, Any]) -> FastAPI:
     """Build a FastAPI app wired to the loaded voice."""
+    # speaker_embedding payloads are checked against the width the voice
+    # resolved when it loaded (no check for a model without the input).
+    embedding_dim = _voice_embedding_dim(voice)
     app = FastAPI(
         title="Piper TTS HTTP Server",
         description="Synthesize speech and return WAV audio.",
@@ -327,7 +334,7 @@ def create_app(voice: Any, synthesize_args: dict[str, Any]) -> FastAPI:
         body_text: str | None = None
         try:
             json_text, json_emb, json_sid = await _parse_json_body(
-                request, _voice_embedding_dim(voice)
+                request, embedding_dim
             )
         except _RequestTooLarge:
             return _error_response(413, f"Request body exceeds {MAX_TEXT_BYTES} bytes")
@@ -465,7 +472,7 @@ def create_app(voice: Any, synthesize_args: dict[str, Any]) -> FastAPI:
         body_text: str | None = None
         try:
             json_text, json_emb, json_sid = await _parse_json_body(
-                request, _voice_embedding_dim(voice)
+                request, embedding_dim
             )
         except _RequestTooLarge:
             return _error_response(413, f"Request body exceeds {MAX_TEXT_BYTES} bytes")
@@ -636,7 +643,16 @@ def main() -> None:
     # Usage notice for models with terms (docs/reference/model-resolution.md §9)
     print_model_notice(model_arg, args.model)
 
-    voice = PiperVoice.load(args.model, config_path=args.config, use_cuda=args.cuda)
+    try:
+        voice = PiperVoice.load(args.model, config_path=args.config, use_cuda=args.cuda)
+    except ValueError as exc:
+        # A load error such as ``piper-plus: speaker_embedding: dim-unknown``
+        # is one stderr line and exit 1, as in ``python -m piper_plus``.
+        message = str(exc)
+        if not message.startswith("piper-plus: "):
+            raise
+        print(message.splitlines()[0], file=sys.stderr)
+        sys.exit(1)
     synthesize_args: dict[str, Any] = {
         "speaker_id": args.speaker,
         "length_scale": args.length_scale,

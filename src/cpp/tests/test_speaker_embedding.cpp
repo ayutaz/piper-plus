@@ -35,8 +35,8 @@ struct DimensionAdjustment {
   int64_t expected = 0;
 };
 
-std::vector<float> loadSpeakerEmbeddingImpl(const std::filesystem::path &path,
-                                            DimensionAdjustment *adjust = nullptr) {
+std::vector<float> loadSpeakerEmbeddingImpl(const std::filesystem::path& path,
+                                            DimensionAdjustment* adjust = nullptr) {
     return piper::loadSpeakerEmbeddingIn(path, EXPECTED_DIM,
                                          [adjust](std::size_t actual, int64_t expected) {
                                              if (adjust != nullptr) {

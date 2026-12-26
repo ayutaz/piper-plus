@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
+using Microsoft.Extensions.Logging;
 using Microsoft.ML.OnnxRuntime;
 
 using PiperPlus.Core.Config;
@@ -22,11 +23,21 @@ internal sealed class JsonlUtterance
     [JsonPropertyName("phoneme_ids")]
     public int[]? PhonemeIds { get; set; }
 
+    /// <summary>
+    /// Kept raw here and read by <see cref="JsonlIdParser"/>: a JSON integer
+    /// &gt;= 0, else <c>piper-plus: speaker_id: wrong-dtype</c> /
+    /// <c>out-of-range</c> (<c>docs/spec/onnx-io-signature.toml</c>
+    /// <c>[runtime_feed.jsonl_ids]</c>).
+    /// </summary>
     [JsonPropertyName("speaker_id")]
-    public int? SpeakerId { get; set; }
+    public JsonElement? SpeakerId { get; set; }
 
+    /// <summary>
+    /// Kept raw here and read by <see cref="JsonlIdParser"/>, as
+    /// <see cref="SpeakerId"/>.
+    /// </summary>
     [JsonPropertyName("language_id")]
-    public int? LanguageId { get; set; }
+    public JsonElement? LanguageId { get; set; }
 
     [JsonPropertyName("output_file")]
     public string? OutputFile { get; set; }
@@ -54,9 +65,11 @@ internal sealed class JsonlUtterance
     public string? Speaker { get; set; }
 
     /// <summary>
-    /// Speaker embedding for zero-shot TTS, as many values as the model's
-    /// <c>speaker_embedding</c> input is wide (192 for the zs-v1 CAM++ models).
-    /// When present, takes priority over <see cref="SpeakerId"/>.
+    /// Speaker embedding for zero-shot TTS, as wide as the model's
+    /// <c>speaker_embedding</c> input (resolved when the model is loaded; a
+    /// line of another width is <c>piper-plus: speaker_embedding: wrong-dim</c>).
+    /// A model that also declares <c>sid</c> still gets <see cref="SpeakerId"/>
+    /// (<c>docs/spec/onnx-io-signature.toml</c> <c>[runtime_feed]</c>).
     /// </summary>
     [JsonPropertyName("speaker_embedding")]
     public float[]? SpeakerEmbedding { get; set; }
@@ -175,7 +188,7 @@ internal static partial class Program
         // --speaker-embedding
         var speakerEmbeddingOption = new Option<string?>("--speaker-embedding")
         {
-            Description = "Path to speaker embedding file (float32 values, raw binary or .npy; as many as the model's speaker_embedding input is wide, e.g. 192) for zero-shot TTS",
+            Description = "Path to speaker embedding file (float32 values, raw binary or .npy). A zero-shot model takes as many values as its speaker_embedding input is wide (fewer are padded with zeros, more truncated); a model with speaker_embedding_mask takes them at its own width (e.g. 256)",
         };
 
         // --noise_scale / --noise-scale
@@ -797,15 +810,13 @@ internal static partial class Program
                                 quiet,
                                 $"Loaded speaker embedding: {speakerEmbedding.Length} dims from {speakerEmbeddingPath}");
                         }
-                        catch (InvalidDataException ex)
+                        catch (Exception ex) when (
+                            ex is InvalidDataException or IOException or UnauthorizedAccessException)
                         {
-                            LogError(ex.Message);
-                            Environment.ExitCode = 1;
-                            return Environment.ExitCode;
-                        }
-                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                        {
-                            LogError($"Failed to read --speaker-embedding file: {ex.Message}");
+                            // One "piper-plus: speaker_embedding: file-not-found" /
+                            // "unreadable" line, no "[ERR] " (docs/spec/onnx-io-signature.toml
+                            // [runtime_feed.cli]).
+                            Console.Error.WriteLine(SpeakerEmbeddingFile.ErrorLine(ex, speakerEmbeddingPath));
                             Environment.ExitCode = 1;
                             return Environment.ExitCode;
                         }
@@ -909,6 +920,10 @@ internal static partial class Program
 
                     int lineNum = 0;
                     string? line;
+
+                    // The warning of a language_id the model takes no ID for
+                    // is printed once per run, as the one of --language.
+                    bool languageIdWarned = false;
                     while ((line = stdinReader.ReadLine()) is not null)
                     {
                         // A blank line is no utterance in either mode
@@ -947,12 +962,37 @@ internal static partial class Program
                             JsonlUtterance? utterance = JsonSerializer.Deserialize(
                                 line, CliJsonContext.Default.JsonlUtterance);
 
-                            // --test-mode rejects the language_id synthesis would reject.
-                            if (CheckJsonlLanguageId(config, utterance?.LanguageId) is { } languageIdError)
+                            // speaker_id / language_id are checked as inference
+                            // checks them: the type and range first (JsonlIdParser),
+                            // then the language_id against the model's
+                            // language_id_map (Issue #1019).
+                            int? testLanguageId;
+                            try
+                            {
+                                _ = JsonlIdParser.Read(utterance?.SpeakerId, "speaker_id");
+                                testLanguageId = JsonlIdParser.Read(utterance?.LanguageId, "language_id");
+                            }
+                            catch (FormatException ex)
+                            {
+                                Console.Error.WriteLine($"{ex.Message} on line {lineNum}");
+                                Environment.ExitCode = 1;
+                                return Environment.ExitCode;
+                            }
+
+                            // --test-mode rejects the language_id synthesis would
+                            // reject, and warns where synthesis warns.
+                            JsonlLanguage testLanguage = ResolveJsonlLanguageId(config, testLanguageId);
+                            if (testLanguage.Error is { } languageIdError)
                             {
                                 LogError($"{languageIdError} (line {lineNum})");
                                 Environment.ExitCode = 1;
                                 return Environment.ExitCode;
+                            }
+
+                            if (testLanguage.Warning is { } languageIdWarning && !languageIdWarned)
+                            {
+                                LogWarning(quiet, languageIdWarning);
+                                languageIdWarned = true;
                             }
 
                             if (utterance?.PhonemeIds is not null)
@@ -1035,8 +1075,10 @@ internal static partial class Program
                     return Environment.ExitCode;
                 }
 
-                // PiperModel interprets the config at load: phoneme_type and the
-                // speaker_embedding width (#1082) fail here with their code.
+                // PiperModel interprets the config at load: an unsupported
+                // phoneme_type and an unresolvable speaker_embedding width (#1082:
+                // dim-unknown / config-dim-mismatch / invalid-config-dim) end the run
+                // with that one "piper-plus: " line, exit 1.
                 PiperModel loadedModel;
                 try
                 {
@@ -1045,7 +1087,7 @@ internal static partial class Program
                 catch (InvalidOperationException ex)
                 {
                     session.Dispose();
-                    LogError(ex.Message);
+                    ReportSynthesisError(ex, "Failed to load model", line: null);
                     Environment.ExitCode = 1;
                     return Environment.ExitCode;
                 }
@@ -1053,9 +1095,13 @@ internal static partial class Program
                 using PiperModel model = loadedModel;
 
                 // A --speaker-embedding file is padded / cut to a zero-shot model's
-                // width with a warning (#1422 / #1429); a model with
-                // speaker_embedding_mask and an encoded --reference-audio embedding
-                // are checked as they are.
+                // width (speaker_embedding without speaker_embedding_mask; the width
+                // resolved at load, model.SpeakerEmbeddingDim) with a warning
+                // (#1422 / #1429, docs/spec/inference-input-contract.toml
+                // [speaker_embedding.file]). A model with speaker_embedding_mask and
+                // an encoded --reference-audio embedding take the values as they are;
+                // another width is one "piper-plus: speaker_embedding: wrong-dim" line
+                // from the session before any run.
                 if (speakerEmbedding is not null && speakerEmbeddingFromFile)
                 {
                     speakerEmbedding = SpeakerEmbeddingFile.FitToModel(
@@ -1065,28 +1111,31 @@ internal static partial class Program
                         message => LogWarn(quiet, message));
                 }
 
-                if (speakerEmbedding is not null
-                    && model.HasSpeakerEmbedding
-                    && speakerEmbedding.Length != model.SpeakerEmbeddingDim)
-                {
-                    LogError(
-                        "piper-plus: speaker_embedding: wrong-dim "
-                        + $"(got {speakerEmbedding.Length} values, the model's speaker_embedding input is "
-                        + $"{model.SpeakerEmbeddingDim} wide)");
-                    Environment.ExitCode = 1;
-                    return Environment.ExitCode;
-                }
-
                 LogInfo(quiet, $"Model loaded (speakers={config.NumSpeakers}, " +
                                $"hasSid={model.HasSpeakerId}, " +
                                $"hasLid={model.HasLanguageId}, " +
                                $"hasProsody={model.HasProsody})");
 
+                // Warnings of the core (warmup, "piper-plus: durations:
+                // wrong-dtype") go to stderr; with --debug also the inputs
+                // fed to each run ("ONNX feed: ..."). With --output-timing the
+                // durations warning of each synthesis is left out: the CLI prints
+                // one "piper-plus: durations: <code>" line per timing file it does
+                // not write instead (docs/spec/onnx-io-signature.toml [runtime_feed.cli]).
+                var coreLogger = new StderrWarningLogger(Console.Error, debug && !quiet)
+                {
+                    DropDurationsWarnings = !string.IsNullOrEmpty(outputTimingPath),
+                };
+
+                // Why a timing file cannot be written for this model: missing /
+                // wrong-dtype, or null when it has a float32 durations output.
+                string? durationsProblem = DurationsProblem(session.OutputMetadata);
+
                 // Warmup: run dummy inferences to eliminate ORT JIT overhead
                 if (!noWarmup)
                 {
                     LogDebug(debug, quiet, "Running ORT warmup...");
-                    model.Warmup();
+                    model.Warmup(logger: coreLogger);
                     LogDebug(debug, quiet, "ORT warmup complete");
                 }
 
@@ -1099,7 +1148,7 @@ internal static partial class Program
                 }
 
                 // Create PiperSession for inference
-                var piperSession = new PiperSession(model);
+                var piperSession = new PiperSession(model) { Logger = coreLogger };
 
                 int sampleRate = model.SampleRate;
                 piperSession.SentenceSilenceSeconds = sentenceSilence;
@@ -1258,7 +1307,7 @@ internal static partial class Program
                             }
                             catch (Exception ex)
                             {
-                                LogError($"Synthesis failed for sentence: {ex.Message}");
+                                ReportSynthesisError(ex, "Synthesis failed for sentence", line: null);
                                 Environment.ExitCode = 1;
                                 return Environment.ExitCode;
                             }
@@ -1278,13 +1327,6 @@ internal static partial class Program
                     // automatic (docs/spec/ssml-contract.toml [detection]).
                     if (SsmlParser.IsSsml(textInput))
                     {
-                        if (!string.IsNullOrEmpty(outputTimingPath))
-                        {
-                            LogError(SsmlTimingError);
-                            Environment.ExitCode = 1;
-                            return Environment.ExitCode;
-                        }
-
                         short[] ssmlAudio;
                         try
                         {
@@ -1293,14 +1335,21 @@ internal static partial class Program
                                 segment => InlinePhonemeAssembler.EncodeText(segment, phonemizer, phonemeIdMap),
                                 speaker, languageId, effectiveNoiseScale, effectiveLengthScale, effectiveNoiseW,
                                 phonemeSilenceMap, config.PhonemeIdMap, sentenceSilence,
-                                speakerEmbedding);
+                                speakerEmbedding, coreLogger);
                         }
                         catch (Exception ex)
                         {
-                            LogError($"Synthesis failed: {ex.Message}");
+                            ReportSynthesisError(ex, "Synthesis failed", line: null);
                             Environment.ExitCode = 1;
                             return Environment.ExitCode;
                         }
+
+                        // Segmented synthesis has no aligned durations: the audio is
+                        // written and --output-timing gets one "unavailable" line (or
+                        // missing / wrong-dtype for a model without usable durations).
+                        WriteTimingOutput(
+                            outputTimingPath, timingFormat, [], sampleRate,
+                            unavailableReason: SsmlTimingUnavailable, durationsProblem);
 
                         WriteTextModeOutput(
                             outputMode, outputFile, outputDir,
@@ -1352,6 +1401,7 @@ internal static partial class Program
 
                     // Synthesize (with optional --phoneme_silence splitting)
                     var timingEntries = new List<TimingWriter.PhonemeTimingEntry>();
+                    bool timingUnavailable = false;
                     short[] audio;
                     try
                     {
@@ -1359,11 +1409,11 @@ internal static partial class Program
                             piperSession, phonemeIdsLong, prosodyFlat,
                             speaker, languageId, noiseScale, lengthScale, noiseW,
                             phonemeSilenceMap, config.PhonemeIdMap, sampleRate,
-                            speakerEmbedding, string.IsNullOrEmpty(outputTimingPath) ? null : timingEntries.AddRange, model.HopSize);
+                            speakerEmbedding, string.IsNullOrEmpty(outputTimingPath) ? null : timingEntries.AddRange, model.HopSize, () => timingUnavailable = true);
                     }
                     catch (Exception ex)
                     {
-                        LogError($"Synthesis failed: {ex.Message}");
+                        ReportSynthesisError(ex, "Synthesis failed", line: null);
                         Environment.ExitCode = 1;
                         return Environment.ExitCode;
                     }
@@ -1383,7 +1433,7 @@ internal static partial class Program
                         timingEntries = timingEntries.Select(e => e with { StartMs = e.StartMs + offsetMs, EndMs = e.EndMs + offsetMs }).ToList();
                     }
 
-                    WriteTimingOutput(outputTimingPath, timingFormat, timingEntries, sampleRate);
+                    WriteTimingOutput(outputTimingPath, timingFormat, timingEntries, sampleRate, timingUnavailable ? NoDurationsReturned : null, durationsProblem);
 
                     WriteTextModeOutput(
                         outputMode, outputFile, outputDir,
@@ -1442,6 +1492,7 @@ internal static partial class Program
                                 $"{phonemeIdsLong.Length} IDs, speaker={speaker}");
 
                             var timingEntries = new List<TimingWriter.PhonemeTimingEntry>();
+                            bool timingUnavailable = false;
                             short[] audio;
                             try
                             {
@@ -1449,11 +1500,11 @@ internal static partial class Program
                                     piperSession, phonemeIdsLong, null,
                                     speaker, languageId, noiseScale, lengthScale, noiseW,
                                     phonemeSilenceMap, config.PhonemeIdMap, sampleRate,
-                                    speakerEmbedding, string.IsNullOrEmpty(outputTimingPath) ? null : timingEntries.AddRange, model.HopSize);
+                                    speakerEmbedding, string.IsNullOrEmpty(outputTimingPath) ? null : timingEntries.AddRange, model.HopSize, () => timingUnavailable = true);
                             }
                             catch (Exception ex)
                             {
-                                LogError($"Synthesis failed on line {utteranceIndex + 1}: {ex.Message}");
+                                ReportSynthesisError(ex, $"Synthesis failed on line {utteranceIndex + 1}", line: utteranceIndex + 1);
                                 Environment.ExitCode = 1;
                                 return Environment.ExitCode;
                             }
@@ -1468,7 +1519,7 @@ internal static partial class Program
                                     $"Streamed utterance {utteranceIndex + 1} ({audio.Length} samples)");
                             }
 
-                            WriteTimingOutput(TimingPathForUtterance(outputTimingPath, utteranceIndex + 1), timingFormat, timingEntries, sampleRate);
+                            WriteTimingOutput(TimingPathForUtterance(outputTimingPath, utteranceIndex + 1), timingFormat, timingEntries, sampleRate, timingUnavailable ? NoDurationsReturned : null, durationsProblem);
                             utteranceIndex++;
                         }
 
@@ -1507,6 +1558,10 @@ internal static partial class Program
                         int utteranceIndex = 0;
                         string? line;
 
+                        // The warning of a language_id the model takes no ID for
+                        // is printed once per run, as the one of --language.
+                        bool languageIdWarned = false;
+
                         using var stdinReader = new StreamReader(
                             Console.OpenStandardInput(), Console.InputEncoding);
 
@@ -1531,14 +1586,32 @@ internal static partial class Program
                                 return Environment.ExitCode;
                             }
 
+                            // speaker_id / language_id: a JSON integer >= 0, null or
+                            // missing (docs/spec/onnx-io-signature.toml
+                            // [runtime_feed.jsonl_ids]); anything else is one
+                            // "piper-plus: <field>: <code>" line and exit 1.
+                            int? lineSpeakerId;
+                            int? lineLanguageId;
+                            try
+                            {
+                                lineSpeakerId = JsonlIdParser.Read(utterance?.SpeakerId, "speaker_id");
+                                lineLanguageId = JsonlIdParser.Read(utterance?.LanguageId, "language_id");
+                            }
+                            catch (FormatException ex)
+                            {
+                                Console.Error.WriteLine($"{ex.Message} on line {utteranceIndex + 1}");
+                                Environment.ExitCode = 1;
+                                return Environment.ExitCode;
+                            }
+
                             // ---------------------------------------------------
                             // Resolve speaker: speaker_id > "speaker" name > CLI default
                             // (C++ compatible: speaker_id takes precedence)
                             // ---------------------------------------------------
                             int uttSpeaker;
-                            if (utterance?.SpeakerId.HasValue == true)
+                            if (lineSpeakerId is int jsonlSpeakerId)
                             {
-                                uttSpeaker = utterance.SpeakerId.Value;
+                                uttSpeaker = jsonlSpeakerId;
                             }
                             else if (!string.IsNullOrEmpty(utterance?.Speaker)
                                 && config.SpeakerIdMap is not null)
@@ -1566,15 +1639,24 @@ internal static partial class Program
 
                             // Resolve language_id from JSONL (overrides CLI default).
                             // An ID the model's language_id_map does not have is an
-                            // error, as an unknown --language is (Issue #1019).
-                            if (CheckJsonlLanguageId(config, utterance?.LanguageId) is { } languageIdError)
+                            // error, as an unknown --language is (Issue #1019); a
+                            // model without a map and with num_languages <= 1 takes
+                            // no ID: a warning, and the CLI default is fed.
+                            JsonlLanguage lineLanguage = ResolveJsonlLanguageId(config, lineLanguageId);
+                            if (lineLanguage.Error is { } languageIdError)
                             {
                                 LogError($"{languageIdError} (line {utteranceIndex + 1})");
                                 Environment.ExitCode = 1;
                                 return Environment.ExitCode;
                             }
 
-                            int uttLanguageId = utterance?.LanguageId ?? languageId;
+                            if (lineLanguage.Warning is { } languageIdWarning && !languageIdWarned)
+                            {
+                                LogWarning(quiet, languageIdWarning);
+                                languageIdWarned = true;
+                            }
+
+                            int uttLanguageId = lineLanguage.LanguageId ?? languageId;
 
                             // Resolve speaker_embedding: JSONL > CLI default
                             float[]? uttSpeakerEmbedding = utterance?.SpeakerEmbedding ?? speakerEmbedding;
@@ -1661,7 +1743,7 @@ internal static partial class Program
                                     }
                                     catch (Exception ex)
                                     {
-                                        LogError($"Synthesis failed on line {utteranceIndex + 1}: {ex.Message}");
+                                        ReportSynthesisError(ex, $"Synthesis failed on line {utteranceIndex + 1}", line: utteranceIndex + 1);
                                         Environment.ExitCode = 1;
                                         return Environment.ExitCode;
                                     }
@@ -1677,13 +1759,6 @@ internal static partial class Program
 
                                 if (SsmlParser.IsSsml(textToPhon))
                                 {
-                                    if (!string.IsNullOrEmpty(outputTimingPath))
-                                    {
-                                        LogError($"{SsmlTimingError} (line {utteranceIndex + 1})");
-                                        Environment.ExitCode = 1;
-                                        return Environment.ExitCode;
-                                    }
-
                                     uttSsml = textToPhon;
                                     phonemeIdsLong = [];
                                     LogDebug(debug, quiet, $"JSONL text line {utteranceIndex}: SSML input");
@@ -1736,6 +1811,7 @@ internal static partial class Program
 
                             // Run inference (with optional --phoneme_silence splitting)
                             var timingEntries = new List<TimingWriter.PhonemeTimingEntry>();
+                            bool timingUnavailable = false;
                             short[] audio;
                             try
                             {
@@ -1748,7 +1824,10 @@ internal static partial class Program
                                             jsonlPhonemizer!.GetPhonemeIdMap() ?? config.PhonemeIdMap),
                                         uttSpeaker, uttLanguageId, effectiveNoiseScale, effectiveLengthScale, effectiveNoiseW,
                                         phonemeSilenceMap, config.PhonemeIdMap, sentenceSilence,
-                                        uttSpeakerEmbedding);
+                                        uttSpeakerEmbedding, coreLogger);
+
+                                    // Segmented: no aligned durations for this line's timing file.
+                                    timingUnavailable = true;
                                 }
                                 else
                                 {
@@ -1756,12 +1835,12 @@ internal static partial class Program
                                         piperSession, phonemeIdsLong, prosodyFlat,
                                         uttSpeaker, uttLanguageId, noiseScale, lengthScale, noiseW,
                                         phonemeSilenceMap, config.PhonemeIdMap, sampleRate,
-                                        uttSpeakerEmbedding, string.IsNullOrEmpty(outputTimingPath) ? null : timingEntries.AddRange, model.HopSize);
+                                        uttSpeakerEmbedding, string.IsNullOrEmpty(outputTimingPath) ? null : timingEntries.AddRange, model.HopSize, () => timingUnavailable = true);
                                 }
                             }
                             catch (Exception ex)
                             {
-                                LogError($"Synthesis failed on line {utteranceIndex + 1}: {ex.Message}");
+                                ReportSynthesisError(ex, $"Synthesis failed on line {utteranceIndex + 1}", line: utteranceIndex + 1);
                                 Environment.ExitCode = 1;
                                 return Environment.ExitCode;
                             }
@@ -1791,7 +1870,15 @@ internal static partial class Program
                                 timingEntries = timingEntries.Select(e => e with { StartMs = e.StartMs + offsetMs, EndMs = e.EndMs + offsetMs }).ToList();
                             }
 
-                            WriteTimingOutput(TimingPathForUtterance(outputTimingPath, utteranceIndex + 1), timingFormat, timingEntries, sampleRate);
+                            string? uttUnavailable = null;
+                            if (timingUnavailable)
+                            {
+                                uttUnavailable = uttSsml is not null ? SsmlTimingUnavailable : NoDurationsReturned;
+                            }
+
+                            WriteTimingOutput(
+                                TimingPathForUtterance(outputTimingPath, utteranceIndex + 1), timingFormat, timingEntries, sampleRate,
+                                uttUnavailable, durationsProblem);
                             utteranceIndex++;
                         }
 
@@ -1828,12 +1915,15 @@ internal static partial class Program
     // ----------------------------------------------------------------
 
     /// <summary>
-    /// The error of <c>--output-timing</c> with SSML input: the joined audio
-    /// of the segments and breaks has no single duration tensor (as in the Go
-    /// and Rust CLIs).
+    /// The <c>unavailable</c> reason for SSML input with <c>--output-timing</c>:
+    /// the document is synthesized segment by segment, so no durations line
+    /// up with its phonemes.
     /// </summary>
-    private const string SsmlTimingError =
-        "--output-timing is not available for SSML input: segmented synthesis has no aligned phoneme timing";
+    private const string SsmlTimingUnavailable =
+        "SSML input is synthesized segment by segment, so there are no aligned durations";
+
+    /// <summary>The <c>unavailable</c> reason when a synthesis returned no durations.</summary>
+    private const string NoDurationsReturned = "the synthesis returned no durations";
 
     /// <summary>
     /// Synthesize an SSML document (Issue #1080) with
@@ -1847,7 +1937,7 @@ internal static partial class Program
     /// Each segment goes through <see cref="SynthesizeWithPhonemeSilence"/>,
     /// so <c>--phoneme-silence</c> applies inside a segment, as in the Go and
     /// Rust CLIs. The segments are synthesized by a session with no sentence
-    /// silence of its own.
+    /// silence of its own, reporting through <paramref name="logger"/>.
     /// </remarks>
     /// <returns>Mono int16 PCM audio.</returns>
     /// <exception cref="ArgumentException">The document is over the SSML size limit.</exception>
@@ -1863,9 +1953,12 @@ internal static partial class Program
         Dictionary<string, float>? phonemeSilenceMap,
         Dictionary<string, int[]> phonemeIdMap,
         float sentenceSilence,
-        float[]? speakerEmbedding)
+        float[]? speakerEmbedding,
+        ILogger logger)
     {
-        var segmentSession = new PiperSession(model) { SentenceSilenceSeconds = 0f };
+        // The CLI's logger, so a non-float32 durations output warns here as in
+        // the other paths (and is left out with --output-timing).
+        var segmentSession = new PiperSession(model) { SentenceSilenceSeconds = 0f, Logger = logger };
         return SsmlSynthesizer.Synthesize(
             ssml,
             model.SampleRate,
@@ -1902,16 +1995,15 @@ internal static partial class Program
         int sampleRate,
         float[]? speakerEmbedding,
         Action<List<TimingWriter.PhonemeTimingEntry>>? timingSink,
-        int hopSize)
+        int hopSize,
+        Action? timingUnavailable = null)
     {
-        // When a speaker embedding is supplied, the discrete sid is dropped
-        // (the two are mutually exclusive — see SynthesisInput.Validate). The
-        // CLI mutex check at line 413 already prevents an *explicit* --speaker
-        // alongside cloning options, so the only sid value that can reach this
-        // method when speakerEmbedding != null is the default 0 — which the
-        // record's Validate() also treats as "unset". We still null it out
-        // explicitly to make the intent obvious to readers.
-        int effectiveSpeaker = speakerEmbedding is null ? speaker : 0;
+        // A graph that declares sid gets the speaker id also alongside an
+        // embedding (docs/spec/onnx-io-signature.toml [runtime_feed] sid): a
+        // JSONL line may carry both speaker_id and speaker_embedding. The
+        // --speaker flag together with --speaker-embedding / --reference-audio
+        // is still refused up front, as in the Rust and Go CLIs.
+        int effectiveSpeaker = speaker;
 
         // Normal (non-split) path
         if (phonemeSilenceMap is null || phonemeSilenceMap.Count == 0)
@@ -1933,7 +2025,10 @@ internal static partial class Program
             var synthesis = piperSession.SynthesizeWithDurations(input);
             if (synthesis.Durations is null)
             {
-                throw new InvalidOperationException("Timing requested but model has no durations output.");
+                // No durations (no output, or not float32): the audio is
+                // still written; the caller writes no timing file and warns.
+                timingUnavailable?.Invoke();
+                return synthesis.Audio;
             }
 
             timingSink(TimingWriter.CalculateTiming(phonemeIdsLong, synthesis.Durations, phonemeIdMap, sampleRate, hopSize));
@@ -1978,12 +2073,15 @@ internal static partial class Program
                 var synthesis = piperSession.SynthesizeWithDurations(input);
                 if (synthesis.Durations is null)
                 {
-                    throw new InvalidOperationException("Timing requested but model has no durations output.");
+                    timingUnavailable?.Invoke();
+                }
+                else
+                {
+                    float offsetMs = (float)totalLength / sampleRate * 1000;
+                    var entries = TimingWriter.CalculateTiming(phraseIds, synthesis.Durations, phonemeIdMap, sampleRate, hopSize);
+                    timingSink(entries.Select(e => e with { StartMs = e.StartMs + offsetMs, EndMs = e.EndMs + offsetMs }).ToList());
                 }
 
-                float offsetMs = (float)totalLength / sampleRate * 1000;
-                var entries = TimingWriter.CalculateTiming(phraseIds, synthesis.Durations, phonemeIdMap, sampleRate, hopSize);
-                timingSink(entries.Select(e => e with { StartMs = e.StartMs + offsetMs, EndMs = e.EndMs + offsetMs }).ToList());
                 phraseAudio = synthesis.Audio;
             }
 

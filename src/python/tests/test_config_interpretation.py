@@ -478,6 +478,8 @@ class TestStreamingCliScales:
         class _Streamer:
             def __init__(self, **_kwargs):
                 self.encoder = _Encoder()
+                # Resolved at load; this encoder has no speaker_embedding.
+                self.speaker_embedding_dim = None
 
             def stream(self, inputs):
                 captured["scales"] = inputs["scales"].tolist()

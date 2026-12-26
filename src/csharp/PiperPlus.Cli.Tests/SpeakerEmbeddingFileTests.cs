@@ -39,8 +39,10 @@ public sealed class SpeakerEmbeddingFileTests
 
         Assert.Equal(expected, values);
 
-        // The CLI entry point adds the adjustment to a zero-shot model's
-        // width (192 for zs-v1) on top.
+        // Load returns the values as stored; the CLI entry point adds
+        // FitToModel's adjustment to a zero-shot model's resolved width
+        // (192 for zs-v1) once the model is loaded.
+        Assert.Equal(expected, SpeakerEmbeddingFile.Load(FixturePath(file)));
         float[] loaded = FitZeroShot(SpeakerEmbeddingFile.Load(FixturePath(file)), 192, out _);
         int kept = Math.Min(expected.Length, 192);
         Assert.Equal(192, loaded.Length);
@@ -122,13 +124,15 @@ public sealed class SpeakerEmbeddingFileTests
     }
 
     [Fact]
-    public void Raw_ShorterThan192_LoadPadsWithZeros()
+    public void Raw_ShorterThan192_LoadKeepsTheValues()
     {
         float[] partial = Enumerable.Range(1, 10).Select(x => (float)x).ToArray();
         string path = Path.Join(Path.GetTempPath(), $"piper_spk_{Guid.NewGuid():N}.bin");
         File.WriteAllBytes(path, RawLe(partial));
         try
         {
+            Assert.Equal(partial, SpeakerEmbeddingFile.Load(path));
+
             float[] result = FitZeroShot(SpeakerEmbeddingFile.Load(path), 192, out List<string> warnings);
 
             Assert.Equal(192, result.Length);
@@ -204,6 +208,60 @@ public sealed class SpeakerEmbeddingFileTests
 
         Assert.Same(values, result);
         Assert.Empty(warnings);
+    }
+
+    [Theory]
+    [InlineData("(0,)")]
+    [InlineData("(1, 0)")]
+    public void Npy_WithNoValues_IsAnError(string shape)
+    {
+        // A file with no values is unreadable, not a zero embedding to pad.
+        string header = $"{{'descr': '<f4', 'fortran_order': False, 'shape': {shape}, }}";
+        int total = 10 + header.Length + 1;
+        header = header.PadRight(header.Length + ((64 - (total % 64)) % 64)) + "\n";
+        byte[] npy = [0x93, (byte)'N', (byte)'U', (byte)'M', (byte)'P', (byte)'Y', 1, 0,
+            (byte)(header.Length & 0xFF), (byte)(header.Length >> 8), .. System.Text.Encoding.ASCII.GetBytes(header)];
+
+        InvalidDataException ex = Assert.Throws<InvalidDataException>(() => SpeakerEmbeddingFile.ReadValues(npy));
+        Assert.Contains("no values", ex.Message, StringComparison.Ordinal);
+    }
+
+    // ----------------------------------------------------------------
+    // Fitting to the model (docs/spec/inference-input-contract.toml
+    // [speaker_embedding.file]): only a zero-shot model is fitted, to the
+    // width resolved when the model was loaded
+    // ----------------------------------------------------------------
+    [Theory]
+    [InlineData(100, 192)]
+    [InlineData(256, 192)]
+    [InlineData(100, 64)]
+    [InlineData(10, 64)]
+    public void FitToModel_ZeroShot_PadsOrTruncatesToTheModelWidth(int length, int width)
+    {
+        float[] values = Enumerable.Range(1, length).Select(x => (float)x).ToArray();
+
+        float[] fitted = FitZeroShot(values, width, out List<string> warnings);
+
+        Assert.Equal([SpeakerEmbeddingFile.FitWarning(length, width)], warnings);
+        Assert.Equal(width, fitted.Length);
+        int kept = Math.Min(length, width);
+        Assert.Equal(values.Take(kept), fitted.Take(kept));
+        Assert.All(fitted.Skip(kept), v => Assert.Equal(0f, v));
+    }
+
+    [Theory]
+    [InlineData(100)]
+    [InlineData(192)]
+    [InlineData(256)]
+    public void FitToModel_ModelWithMask_KeepsTheValues(int length)
+    {
+        float[] values = Enumerable.Range(1, length).Select(x => (float)x).ToArray();
+        var warnings = new List<string>();
+
+        float[] fitted = SpeakerEmbeddingFile.FitToModel(values, zeroShot: false, 192, warnings.Add);
+
+        Assert.Empty(warnings);
+        Assert.Same(values, fitted);
     }
 
     [Theory]

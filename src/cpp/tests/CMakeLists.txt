@@ -1010,6 +1010,25 @@ if(TARGET piper)
     )
     add_test(NAME test_speaker_embedding_cli COMMAND test_speaker_embedding_cli)
     set_tests_properties(test_speaker_embedding_cli PROPERTIES TIMEOUT 180)
+
+    # docs/spec/onnx-io-signature.toml [runtime_feed]: the CLI (JSONL
+    # phoneme_ids, warmup on) against every kind of
+    # tests/fixtures/onnx_io_kinds/cases.json, and the JSONL speaker_embedding
+    # width rule for a model with speaker_embedding_mask.
+    add_executable(test_onnx_io_kinds_cli test_onnx_io_kinds_cli.cpp)
+    target_link_libraries(test_onnx_io_kinds_cli gtest_main)
+    add_dependencies(test_onnx_io_kinds_cli piper)
+    target_compile_definitions(test_onnx_io_kinds_cli PRIVATE
+        PIPER_PLUS_CLI_PATH="$<TARGET_FILE:piper>"
+        PIPER_PLUS_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    )
+    add_test(NAME test_onnx_io_kinds_cli COMMAND test_onnx_io_kinds_cli)
+    # It starts the CLI about 190 times (every kind, with warmup on): 53-89 s
+    # on macOS (ctest -j 6, Release and an unoptimized build). The Windows
+    # Debug and sanitizer Debug jobs run the same starts several times slower,
+    # so it gets twice the 300 s budget of the other model-backed tests
+    # (Issue #652) rather than 180 s.
+    set_tests_properties(test_onnx_io_kinds_cli PROPERTIES TIMEOUT 600)
 endif()
 
 # Add test_ssml - self-contained SSML parser unit tests + contract fixture parity.
@@ -1362,6 +1381,10 @@ add_executable(test_c_api
     test_input_sanitize_contract.cpp
     test_c_api_scale_range.cpp
     test_pt_dialect_parity.cpp
+    # docs/spec/onnx-io-signature.toml [runtime_feed]: every model kind in
+    # tests/fixtures/onnx_io_kinds/cases.json through warmup, the int16 /
+    # float synthesis paths and piper_plus_create.
+    test_onnx_io_kinds.cpp
     test_language_code.cpp
     ../piper_plus_c_api.cpp
 )
@@ -1451,7 +1474,11 @@ add_test(NAME test_c_api COMMAND test_c_api)
 # of its suites load the fixture model and the dictionaries, about 6 s each in
 # a Windows Debug build. The run took 25 s before it and 58.8 s after (60 s
 # limit), and timed out on the next run. Same 300 s budget as the other
-# model-backed tests (Issue #652).
+# model-backed tests (Issue #652). test_onnx_io_kinds.cpp (every kind of
+# tests/fixtures/onnx_io_kinds/cases.json) added the most: 37 s of the 65 s
+# run in an unoptimized macOS build (ctest -j 6), about 57 s on its own
+# elsewhere; on top of the 58.8 s Windows Debug run that is still well inside
+# 300 s, so the budget is kept.
 set_tests_properties(test_c_api PROPERTIES TIMEOUT 300)
 
 # Stage zh_en_loanword.json next to the test_c_api binary so the bundled

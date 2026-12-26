@@ -8,12 +8,16 @@ import (
 	"strconv"
 )
 
-// ErrSpeakerIDEmbeddingExclusive indicates that a synthesis request specified
-// both a non-zero speaker_id and a non-empty speaker_embedding. The two inputs
-// are mutually exclusive — speaker_id selects a learned embedding from the
-// model, while speaker_embedding overrides it with an externally-provided
-// vector (voice cloning). Specifying both is ambiguous and matches the
-// behavior of the Python and Rust runtimes (explicit error).
+// ErrSpeakerIDEmbeddingExclusive was returned by SynthesisRequest.Validate
+// when a request had both a non-zero speaker_id and a speaker_embedding.
+//
+// Deprecated: a request may give both. sid, when the graph declares it, is
+// always fed the caller's speaker id, also with an embedding, and the
+// embedding (with speaker_embedding_mask 1 when declared) is fed beside it
+// (docs/spec/onnx-io-signature.toml [runtime_feed]), as the training-side
+// build_conditioning_feed and the Python, C++ and C# runtimes do. Nothing
+// returns this error any more; it is kept so code that refers to it still
+// builds.
 var ErrSpeakerIDEmbeddingExclusive = errors.New("speaker_id and speaker_embedding are mutually exclusive")
 
 // ---------------------------------------------------------------------------
@@ -32,7 +36,7 @@ type SynthesisRequest struct {
 	NoiseW           float32            // duration predictor noise, used as given (fallback DefaultNoiseW)
 	ProsodyFeatures  [][3]int64         // A1/A2/A3 per phoneme ID, one row per ID (nil = zero-fill; see Validate)
 	PhonemeSilence   map[string]float64 // phoneme -> seconds of silence to insert after it (nil = use the WithPhonemeSilenceLoad default; empty = disabled)
-	SpeakerEmbedding []float32          // speaker embedding from encoder (nil = use SpeakerID)
+	SpeakerEmbedding []float32          // speaker embedding from encoder (nil = none; sid still gets SpeakerID, see Validate)
 }
 
 // ---------------------------------------------------------------------------
@@ -49,7 +53,7 @@ type SynthesisOptions struct {
 	NoiseW           float32
 	SentenceSilence  float64            // seconds of silence between sentences (default 0.2)
 	PhonemeSilence   map[string]float64 // phoneme -> seconds of silence to insert after it (nil = use the WithPhonemeSilenceLoad default; empty = disabled)
-	SpeakerEmbedding []float32          // pre-computed speaker embedding (nil = use SpeakerID)
+	SpeakerEmbedding []float32          // pre-computed speaker embedding (nil = none; sid still gets SpeakerID)
 }
 
 // SynthesisOption is a functional option applied to SynthesisOptions.
@@ -195,7 +199,13 @@ func WithPhonemeSilence(m map[string]float64) SynthesisOption {
 }
 
 // WithSpeakerEmbedding sets a pre-computed speaker embedding for zero-shot
-// voice cloning. When set, it takes priority over SpeakerID.
+// voice cloning. It may be given with WithSpeakerID: a graph that declares
+// sid still gets that speaker id, and the embedding goes to
+// speaker_embedding (speaker_embedding_mask 1 when declared).
+// It must have the width the model's speaker_embedding input takes
+// (Voice.SpeakerEmbeddingDim, resolved when the voice was loaded); any
+// other size is refused before inference with a *SpeakerEmbeddingError
+// ("piper-plus: speaker_embedding: wrong-dim").
 func WithSpeakerEmbedding(emb []float32) SynthesisOption {
 	return func(o *SynthesisOptions) { o.SpeakerEmbedding = emb }
 }
@@ -205,8 +215,8 @@ func WithSpeakerEmbedding(emb []float32) SynthesisOption {
 // NoiseW in [0, 5], LengthScale in (0, 5], NaN and Inf rejected. The error
 // message starts with "piper-plus: scales: <code>". Synthesize and
 // SynthesizeStream call it after filling the defaults from the model config.
-// The speaker_id × speaker_embedding mutual-exclusion check lives on
-// SynthesisRequest.Validate, the engine-facing gate. A nil receiver is valid.
+// A speaker id and a speaker embedding may be given together (see
+// SynthesisRequest.Validate). A nil receiver is valid.
 func (o *SynthesisOptions) Validate() error {
 	if o == nil {
 		return nil
@@ -214,10 +224,13 @@ func (o *SynthesisOptions) Validate() error {
 	return validateScales(o.NoiseScale, o.LengthScale, o.NoiseW)
 }
 
-// Validate checks a SynthesisRequest for cross-field invariants. It returns
-// ErrSpeakerIDEmbeddingExclusive when both SpeakerID is non-zero and
-// SpeakerEmbedding is non-empty. SpeakerID == 0 is treated as "unset" since
-// 0 is the default speaker for single-speaker models.
+// Validate checks a SynthesisRequest for cross-field invariants.
+//
+// SpeakerID and SpeakerEmbedding may both be set: a graph that declares sid
+// is fed SpeakerID, also when an embedding is given, and the embedding goes
+// to speaker_embedding (speaker_embedding_mask 1 when declared); a graph
+// without sid does not read SpeakerID (docs/spec/onnx-io-signature.toml
+// [runtime_feed]).
 //
 // ProsodyFeatures, when not nil, must have one row per phoneme ID; otherwise
 // Validate returns a *ProsodyFeaturesError with code
@@ -231,9 +244,6 @@ func (o *SynthesisOptions) Validate() error {
 func (r *SynthesisRequest) Validate() error {
 	if r == nil {
 		return nil
-	}
-	if r.SpeakerID != 0 && len(r.SpeakerEmbedding) > 0 {
-		return ErrSpeakerIDEmbeddingExclusive
 	}
 	if r.ProsodyFeatures != nil && len(r.ProsodyFeatures) != len(r.PhonemeIDs) {
 		return &ProsodyFeaturesError{
@@ -258,6 +268,9 @@ type LoadOptions struct {
 	Logger          *slog.Logger       // default slog.Default()
 	PhonemeSilence  map[string]float64 // phoneme -> seconds of silence after it (applied at load time as default)
 	NoWarmup        bool               // skip the load-time ORT warmup (see WithNoWarmup)
+	// NoDurationsWarning drops the per-synthesis durations warning (see
+	// WithoutDurationsWarning).
+	NoDurationsWarning bool
 }
 
 // LoadOption is a functional option applied to LoadOptions.
@@ -289,6 +302,17 @@ func WithDevice(device string) LoadOption {
 // WithLogger sets a custom structured logger.
 func WithLogger(logger *slog.Logger) LoadOption {
 	return func(o *LoadOptions) { o.Logger = logger }
+}
+
+// WithoutDurationsWarning drops the "piper-plus: durations: wrong-dtype"
+// warning that every synthesis otherwise logs when the model's durations
+// output is not float32. It is for a caller that reports the unusable
+// durations itself: the CLI's --output-timing writes one
+// "piper-plus: durations: <code> (...); no timing written to <path>" line
+// per timing file instead (docs/spec/onnx-io-signature.toml [runtime_feed]).
+// The durations are ignored either way ([Voice.DurationsUnavailable]).
+func WithoutDurationsWarning() LoadOption {
+	return func(o *LoadOptions) { o.NoDurationsWarning = true }
 }
 
 // WithPhonemeSilenceLoad sets a default phoneme silence map at model-load time.

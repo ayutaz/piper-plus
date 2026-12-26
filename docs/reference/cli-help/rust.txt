@@ -38,7 +38,7 @@ Options:
       --stream
           非推奨 (互換用): --streaming の旧名。同じ動きで、stderr に警告を出す
       --output-timing <PATH>
-          音素タイミングを PATH に書き出す (- で stdout、形式は --timing-format、--text 入力のみ。duration 出力を持つモデルが必要)
+          音素タイミングを PATH に書き出す (- で stdout、形式は --timing-format、--text 入力のみ。durations が使えないモデルでは音声だけ書き、警告 1 行で exit 0)
       --timing-format <FORMAT>
           --output-timing の形式 [default: json] [possible values: json, tsv, srt]
       --timing <FORMAT>

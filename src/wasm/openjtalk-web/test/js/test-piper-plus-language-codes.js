@@ -16,8 +16,10 @@
  *   entry that takes `options.language` (before, the request went on with no
  *   `lid`, so the model read it in its default language).
  * - A model without language_id_map (single language) warns once when a
- *   language is given and goes on without `lid`; it does not warn when none
- *   is given.
+ *   language is given and goes on without a language id; it does not warn
+ *   when none is given. Its graph still declares `lid` here, so `lid` is fed
+ *   as 0 (docs/spec/onnx-io-signature.toml [runtime_feed] lid: whenever
+ *   declared, the language id, else 0; case lid-without-language-map).
  *
  * The session is a fake that records its feeds; the G2P is the real
  * `@piper-plus/g2p` (the local package in CI).
@@ -378,17 +380,17 @@ describe("PiperPlus language codes", () => {
       }
     });
 
-    it("warns once when a language is given and feeds no lid", async () => {
+    it("warns once when a language is given and feeds no language id (declared lid = 0)", async () => {
       const piper = await initPiper(BASE_CONFIG);
       try {
         const ex = EXAMPLES[0];
         const warnings = await captureWarnings(async () => {
           await piper.synthesize(ex.word, { language: "pt-PT" });
           assert.deepEqual(lastTokens(), ex.eu.map(toPua));
-          assert.equal(lastLid(), undefined);
+          assert.equal(lastLid(), 0);
           await piper.synthesize(ex.word, { language: "pt-br" });
           assert.deepEqual(lastTokens(), ex.br.map(toPua));
-          assert.equal(lastLid(), undefined);
+          assert.equal(lastLid(), 0);
         });
         const languageWarnings = warnings.filter((w) => w.includes("language_id_map"));
         assert.equal(languageWarnings.length, 1, warnings.join("\n"));
@@ -416,7 +418,8 @@ describe("PiperPlus language codes", () => {
       try {
         await piper.synthesize("你好");
         assert.equal(runs.length, 1, "Chinese text is synthesized");
-        assert.equal(lastLid(), undefined);
+        // No language id without the map; the declared lid is fed as 0.
+        assert.equal(lastLid(), 0);
         for (const call of [
           () => piper.synthesize("こんにちは"),
           () => piper.synthesize("こんにちは", { language: "ja" }),

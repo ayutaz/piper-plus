@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"log/slog"
 	"math"
 	"regexp"
@@ -43,8 +42,48 @@ type OnnxEngine struct {
 	// of the caller's embedding.
 	speakerEmbeddingDim int64
 	// hasSpeakerEmbeddingMask is true when the model has a
-	// speaker_embedding_mask input; IsZeroShot reads it.
+	// speaker_embedding_mask input; it is fed only then, and IsZeroShot
+	// reads it.
 	hasSpeakerEmbeddingMask bool
+	// audioDtype is the declared element type of the "output" (audio)
+	// output; anything but float32 is rejected with an *OutputDtypeError.
+	audioDtype ort.TensorElementDataType
+	// hasAudioOutput is false when the graph has no output named "output";
+	// synthesis and warmup then return an *OutputMissingError.
+	hasAudioOutput bool
+	// graphOutputs lists the outputs the graph declares, in order.
+	graphOutputs []string
+	// durationsDtype is the element type of a declared "durations" output
+	// that is not float32 (0 otherwise). Such durations are treated as
+	// absent: HasDurationOutput is false and each synthesis logs
+	// durationsDtypeWarning.
+	durationsDtype ort.TensorElementDataType
+	// noDurationsWarning (WithoutDurationsWarning) drops the per-synthesis
+	// durationsDtypeWarning: the caller reports the unusable durations
+	// itself (the CLI's --output-timing line).
+	noDurationsWarning bool
+	// feedObserver, when set (tests only), sees every feed right before the
+	// session runs it ("synthesis" or "warmup"), in inputNames order.
+	feedObserver func(run string, names []string, values []ort.Value)
+}
+
+// modelIO is what inspectModel reads from the ONNX graph.
+type modelIO struct {
+	caps ModelCapabilities
+	// speakerEmbeddingDim is the second axis of speaker_embedding: the
+	// static width, or -1 when the axis is symbolic or missing; 0 when the
+	// model has no speaker_embedding input.
+	speakerEmbeddingDim     int64
+	hasSpeakerEmbeddingMask bool
+	// audioDtype is the element type of the "output" output.
+	audioDtype ort.TensorElementDataType
+	// hasAudioOutput reports whether the graph has an output named "output".
+	hasAudioOutput bool
+	// outputs lists the graph's output names in declaration order.
+	outputs []string
+	// durationsDtype is the element type of a "durations" output that is
+	// not float32 (0 when float32 or absent).
+	durationsDtype ort.TensorElementDataType
 }
 
 // containsName checks whether name exists in the given InputOutputInfo slice.
@@ -57,37 +96,54 @@ func containsName(infos []ort.InputOutputInfo, name string) bool {
 	return false
 }
 
-// inspectModel returns the model's capabilities, the second axis of its
-// speaker_embedding input (the static width, or -1 when the axis is
-// symbolic or missing; 0 when the model has no speaker_embedding input) and
-// whether it has a speaker_embedding_mask input.
-func inspectModel(modelPath string) (*ModelCapabilities, int64, bool, error) {
+// inspectModel reads the model's inputs and outputs: its capabilities, the
+// second axis of speaker_embedding (see modelIO), whether it declares
+// speaker_embedding_mask, and the element type of the audio output.
+func inspectModel(modelPath string) (*modelIO, error) {
 	inputs, outputs, err := ort.GetInputOutputInfo(modelPath)
 	if err != nil {
-		return nil, 0, false, &ModelLoadError{
+		return nil, &ModelLoadError{
 			Path: modelPath,
 			Err:  fmt.Errorf("failed to read model info: %w", err),
 		}
 	}
 
-	caps := &ModelCapabilities{
-		HasSpeakerID:        containsName(inputs, "sid"),
-		HasLanguageID:       containsName(inputs, "lid"),
-		HasProsody:          containsName(inputs, "prosody_features"),
-		HasDurationOutput:   containsName(outputs, "durations"),
-		HasSpeakerEmbedding: containsName(inputs, "speaker_embedding"),
+	mio := &modelIO{
+		caps: ModelCapabilities{
+			HasSpeakerID:        containsName(inputs, "sid"),
+			HasLanguageID:       containsName(inputs, "lid"),
+			HasProsody:          containsName(inputs, "prosody_features"),
+			HasDurationOutput:   containsName(outputs, "durations"),
+			HasSpeakerEmbedding: containsName(inputs, "speaker_embedding"),
+		},
+		hasSpeakerEmbeddingMask: containsName(inputs, "speaker_embedding_mask"),
+		audioDtype:              ort.TensorElementDataTypeFloat,
 	}
-	var embDim int64
 	for _, info := range inputs {
 		if info.Name != "speaker_embedding" {
 			continue
 		}
-		embDim = -1
+		mio.speakerEmbeddingDim = -1
 		if len(info.Dimensions) >= 2 && info.Dimensions[1] > 0 {
-			embDim = info.Dimensions[1]
+			mio.speakerEmbeddingDim = info.Dimensions[1]
 		}
 	}
-	return caps, embDim, containsName(inputs, "speaker_embedding_mask"), nil
+	for _, info := range outputs {
+		mio.outputs = append(mio.outputs, info.Name)
+		switch info.Name {
+		case audioOutputName:
+			mio.hasAudioOutput = true
+			mio.audioDtype = info.DataType
+		case durationOutputName:
+			if info.DataType != ort.TensorElementDataTypeFloat {
+				// Treated as absent (warn-and-ignore): not requested from
+				// the session, no timing, no duration-based trim.
+				mio.durationsDtype = info.DataType
+				mio.caps.HasDurationOutput = false
+			}
+		}
+	}
+	return mio, nil
 }
 
 // jsonIntegerPattern is the JSON grammar of an integer: no fraction, no
@@ -121,7 +177,8 @@ func parseConfigSpeakerEmbeddingDim(raw json.RawMessage) (dim int64, present boo
 
 // resolveSpeakerEmbeddingDim resolves the width of the speaker_embedding
 // input when the voice is loaded (#1082, docs/spec/inference-input-contract.toml,
-// tests/fixtures/config/config_interpretation_cases.json). configDim is
+// tests/fixtures/config/config_interpretation_cases.json,
+// docs/spec/onnx-io-signature.toml [runtime_feed]). configDim is
 // config.json's raw speaker_embedding_dim (VoiceConfig.SpeakerEmbeddingDim):
 //   - no speaker_embedding input: no width (0), whatever the config says;
 //   - a config value that is not a positive JSON integer: invalid-config-dim;
@@ -155,18 +212,16 @@ func resolveSpeakerEmbeddingDim(hasInput bool, graphDim int64, configDim json.Ra
 	return cfgDim, nil
 }
 
-// newOnnxEngine creates a new OnnxEngine for the given model and config.
-func newOnnxEngine(modelPath string, config *VoiceConfig, sessOpts *ort.SessionOptions, logger *slog.Logger) (*OnnxEngine, error) {
-	caps, graphEmbDim, hasMask, err := inspectModel(modelPath)
-	if err != nil {
-		return nil, err
-	}
-	embDim, err := resolveSpeakerEmbeddingDim(caps.HasSpeakerEmbedding, graphEmbDim, config.SpeakerEmbeddingDim)
-	if err != nil {
-		return nil, &ModelLoadError{Path: modelPath, Err: err}
-	}
+// Output names, read by name (never by position).
+const (
+	audioOutputName    = "output"
+	durationOutputName = "durations"
+)
 
-	// Build input names: always include base inputs, conditionally add optional ones.
+// buildInputNames lists the session inputs: exactly the inputs the graph
+// declares (docs/spec/onnx-io-signature.toml [runtime_feed]). The order only
+// has to match buildFeed, which walks this list.
+func buildInputNames(caps ModelCapabilities, hasSpeakerEmbeddingMask bool) []string {
 	inputNames := []string{"input", "input_lengths", "scales"}
 	if caps.HasSpeakerID {
 		inputNames = append(inputNames, "sid")
@@ -180,11 +235,36 @@ func newOnnxEngine(modelPath string, config *VoiceConfig, sessOpts *ort.SessionO
 	if caps.HasSpeakerEmbedding {
 		inputNames = append(inputNames, "speaker_embedding")
 	}
+	if hasSpeakerEmbeddingMask {
+		inputNames = append(inputNames, "speaker_embedding_mask")
+	}
+	return inputNames
+}
 
-	// Build output names: always include audio output, conditionally add durations.
-	outputNames := []string{"output"}
+// newOnnxEngine creates a new OnnxEngine for the given model and config.
+func newOnnxEngine(modelPath string, config *VoiceConfig, sessOpts *ort.SessionOptions, logger *slog.Logger) (*OnnxEngine, error) {
+	mio, err := inspectModel(modelPath)
+	if err != nil {
+		return nil, err
+	}
+	caps := &mio.caps
+	embDim, err := resolveSpeakerEmbeddingDim(caps.HasSpeakerEmbedding, mio.speakerEmbeddingDim, config.SpeakerEmbeddingDim)
+	if err != nil {
+		return nil, &ModelLoadError{Path: modelPath, Err: err}
+	}
+
+	inputNames := buildInputNames(*caps, mio.hasSpeakerEmbeddingMask)
+
+	// Outputs are requested by name: the audio, and the durations when the
+	// graph declares them as float32. A graph without an "output" output
+	// still loads (the session needs one output, so it gets the graph's
+	// own); synthesis and warmup then return an *OutputMissingError.
+	outputNames := []string{audioOutputName}
 	if caps.HasDurationOutput {
-		outputNames = append(outputNames, "durations")
+		outputNames = append(outputNames, durationOutputName)
+	}
+	if !mio.hasAudioOutput {
+		outputNames = append([]string(nil), mio.outputs...)
 	}
 
 	session, err := ort.NewDynamicAdvancedSession(modelPath, inputNames, outputNames, sessOpts)
@@ -203,6 +283,7 @@ func newOnnxEngine(modelPath string, config *VoiceConfig, sessOpts *ort.SessionO
 		"has_prosody", caps.HasProsody,
 		"has_duration_output", caps.HasDurationOutput,
 		"has_speaker_embedding", caps.HasSpeakerEmbedding,
+		"has_speaker_embedding_mask", mio.hasSpeakerEmbeddingMask,
 	)
 
 	hopSize := config.Audio.ResolvedHopSize()
@@ -217,7 +298,11 @@ func newOnnxEngine(modelPath string, config *VoiceConfig, sessOpts *ort.SessionO
 		logger:       logger,
 
 		speakerEmbeddingDim:     embDim,
-		hasSpeakerEmbeddingMask: hasMask,
+		hasSpeakerEmbeddingMask: mio.hasSpeakerEmbeddingMask,
+		audioDtype:              mio.audioDtype,
+		hasAudioOutput:          mio.hasAudioOutput,
+		graphOutputs:            mio.outputs,
+		durationsDtype:          mio.durationsDtype,
 	}, nil
 }
 
@@ -231,18 +316,25 @@ func (e *OnnxEngine) Synthesize(ctx context.Context, req *SynthesisRequest) (*Sy
 		return nil, ErrEmptyPhonemeIDs
 	}
 
-	// Cross-field invariants (e.g. speaker_id × speaker_embedding mutual
-	// exclusion). Run before any tensor allocation so callers receive a
-	// fast, deterministic error matching the Python/Rust runtimes.
+	// Cross-field invariants (prosody_features rows). Run before any tensor
+	// allocation so callers receive a fast, deterministic error.
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
-	if e.capabilities.HasSpeakerEmbedding && len(req.SpeakerEmbedding) > 0 &&
-		int64(len(req.SpeakerEmbedding)) != e.speakerEmbeddingDim {
-		return nil, &SpeakerEmbeddingError{
-			Code:   SpeakerEmbeddingErrWrongDim,
-			Detail: fmt.Sprintf("got %d values, the model takes %d", len(req.SpeakerEmbedding), e.speakerEmbeddingDim),
-		}
+
+	// The audio output must exist and be float32; reject the model before
+	// running instead of reading another output or reinterpreting bytes.
+	if err := e.checkAudioOutput(); err != nil {
+		return nil, err
+	}
+	// A caller embedding must have the width the graph takes; refuse it
+	// before the session runs instead of leaving it to onnxruntime.
+	if err := e.checkSpeakerEmbeddingDim(req.SpeakerEmbedding); err != nil {
+		return nil, err
+	}
+	if e.durationsDtype != 0 && !e.noDurationsWarning {
+		e.logger.Warn(durationsDtypeWarning + " (durations output is " + dtypeName(e.durationsDtype) +
+			", want float32; durations ignored)")
 	}
 
 	// Check for pre-canceled context.
@@ -279,75 +371,18 @@ func (e *OnnxEngine) Synthesize(ctx context.Context, req *SynthesisRequest) (*Sy
 		}
 	}
 
-	// Collect all input tensors for cleanup.
-	var tensors []ort.Value
-
-	cleanup := func() {
-		for _, t := range tensors {
-			_ = t.Destroy()
-		}
+	// One tensor per declared input, in e.inputNames order.
+	var embedding []float32
+	if len(req.SpeakerEmbedding) > 0 {
+		embedding = req.SpeakerEmbedding
+	} else if e.capabilities.HasSpeakerEmbedding && !e.hasSpeakerEmbeddingMask {
+		// A zero-shot graph has no mask to fall back to emb_g(sid); the
+		// zero vector is a placeholder, not a speaker.
+		e.logger.Warn("model expects 'speaker_embedding' but none was provided; using zero vector")
 	}
-	defer cleanup()
-
-	// Build input tensors in order matching inputNames.
-	inputs := make([]ort.Value, 0, len(e.inputNames))
-
-	// "input": int64 [1, phonemeLen]
-	inputTensor, err := ort.NewTensor(ort.NewShape(1, int64(phonemeLen)), phonemeIDs)
-	if err != nil {
-		return nil, &InferenceError{Msg: "failed to create input tensor", Err: err}
-	}
-	tensors = append(tensors, inputTensor)
-	inputs = append(inputs, inputTensor)
-
-	// "input_lengths": int64 [1]
-	lengthsTensor, err := ort.NewTensor(ort.NewShape(1), []int64{int64(phonemeLen)})
-	if err != nil {
-		return nil, &InferenceError{Msg: "failed to create input_lengths tensor", Err: err}
-	}
-	tensors = append(tensors, lengthsTensor)
-	inputs = append(inputs, lengthsTensor)
-
-	// "scales": float32 [3]
-	scalesTensor, err := ort.NewTensor(ort.NewShape(3), []float32{noiseScale, req.LengthScale, noiseW})
-	if err != nil {
-		return nil, &InferenceError{Msg: "failed to create scales tensor", Err: err}
-	}
-	tensors = append(tensors, scalesTensor)
-	inputs = append(inputs, scalesTensor)
-
-	// "sid": int64 [1] (if HasSpeakerID)
-	// In dual-mode models (HasSpeakerID && HasSpeakerEmbedding both true), sid is
-	// still sent (as 0 or the requested ID) so the tensor count matches the session
-	// registration. The model's ONNX forward ignores sid when speaker_embedding is
-	// non-zero. For pure zero-shot models (HasSpeakerID=false), sid is never sent.
-	if e.capabilities.HasSpeakerID {
-		sidValue := req.SpeakerID
-		// When using speaker_embedding on a dual-mode model, always use sid=0.
-		if e.capabilities.HasSpeakerEmbedding && len(req.SpeakerEmbedding) > 0 {
-			sidValue = 0
-		}
-		sidTensor, err := ort.NewTensor(ort.NewShape(1), []int64{sidValue})
-		if err != nil {
-			return nil, &InferenceError{Msg: "failed to create sid tensor", Err: err}
-		}
-		tensors = append(tensors, sidTensor)
-		inputs = append(inputs, sidTensor)
-	}
-
-	// "lid": int64 [1] (if HasLanguageID)
-	if e.capabilities.HasLanguageID {
-		lidTensor, err := ort.NewTensor(ort.NewShape(1), []int64{req.LanguageID})
-		if err != nil {
-			return nil, &InferenceError{Msg: "failed to create lid tensor", Err: err}
-		}
-		tensors = append(tensors, lidTensor)
-		inputs = append(inputs, lidTensor)
-	}
-
-	// "prosody_features": int64 [1, phonemeLen, 3] (if HasProsody)
+	var prosodyData []int64
 	if e.capabilities.HasProsody {
-		prosodyData := make([]int64, phonemeLen*3)
+		prosodyData = make([]int64, phonemeLen*3)
 		for i, pf := range prosodyFeatures {
 			if i >= phonemeLen {
 				break
@@ -356,36 +391,21 @@ func (e *OnnxEngine) Synthesize(ctx context.Context, req *SynthesisRequest) (*Sy
 			prosodyData[i*3+1] = pf[1]
 			prosodyData[i*3+2] = pf[2]
 		}
-		prosodyTensor, err := ort.NewTensor(ort.NewShape(1, int64(phonemeLen), 3), prosodyData)
-		if err != nil {
-			return nil, &InferenceError{Msg: "failed to create prosody_features tensor", Err: err}
-		}
-		tensors = append(tensors, prosodyTensor)
-		inputs = append(inputs, prosodyTensor)
 	}
-
-	// "speaker_embedding": float32 [1, embDim] (if HasSpeakerEmbedding)
-	if e.capabilities.HasSpeakerEmbedding {
-		if len(req.SpeakerEmbedding) > 0 {
-			embDim := len(req.SpeakerEmbedding)
-			embTensor, err := ort.NewTensor(ort.NewShape(1, int64(embDim)), req.SpeakerEmbedding)
-			if err != nil {
-				return nil, &InferenceError{Msg: "failed to create speaker_embedding tensor", Err: err}
-			}
-			tensors = append(tensors, embTensor)
-			inputs = append(inputs, embTensor)
-		} else {
-			// No embedding provided — warn and send a zero vector of the
-			// width resolved at load time as placeholder.
-			log.Println("WARNING: Model expects 'speaker_embedding' but none was provided; using zero vector")
-			placeholderTensor, err := ort.NewTensor(ort.NewShape(1, e.speakerEmbeddingDim), make([]float32, e.speakerEmbeddingDim))
-			if err != nil {
-				return nil, &InferenceError{Msg: "failed to create speaker_embedding placeholder", Err: err}
-			}
-			tensors = append(tensors, placeholderTensor)
-			inputs = append(inputs, placeholderTensor)
-		}
+	inputs, err := e.buildFeed(feedInputs{
+		phonemeIDs: phonemeIDs,
+		scales:     []float32{noiseScale, req.LengthScale, noiseW},
+		// sid is the caller's id, also when an embedding is given.
+		speakerID:           req.SpeakerID,
+		languageID:          req.LanguageID,
+		prosody:             prosodyData,
+		speakerEmbedding:    embedding,
+		embeddingFromCaller: len(embedding) > 0,
+	})
+	if err != nil {
+		return nil, &InferenceError{Msg: "failed to create input tensors", Err: err}
 	}
+	defer destroyValues(inputs)
 
 	// Prepare outputs: nil for auto-allocation.
 	outputs := make([]ort.Value, len(e.outputNames))
@@ -411,16 +431,13 @@ func (e *OnnxEngine) Synthesize(ctx context.Context, req *SynthesisRequest) (*Sy
 		}
 	}()
 
+	e.observeFeed("synthesis", inputs)
+
 	// Run inference.
 	start := time.Now()
 	if err := e.session.RunWithOptions(inputs, outputs, runOpts); err != nil {
 		// Destroy any auto-allocated output tensors on error.
-		for i, o := range outputs {
-			if o != nil {
-				_ = o.Destroy()
-				outputs[i] = nil
-			}
-		}
+		destroyValues(outputs)
 		// Determine whether the error is from context cancellation or an
 		// inference failure. Check the canceled channel (non-blocking) to
 		// avoid racing on ctx.Err() alone.
@@ -442,19 +459,13 @@ func (e *OnnxEngine) Synthesize(ctx context.Context, req *SynthesisRequest) (*Sy
 
 	// Destroy all auto-allocated output tensors when we are done.
 	// This prevents memory leaks when type assertions fail or errors occur.
-	defer func() {
-		for i, o := range outputs {
-			if o != nil {
-				_ = o.Destroy()
-				outputs[i] = nil
-			}
-		}
-	}()
+	defer destroyValues(outputs)
 
-	// Extract audio from the first output tensor.
-	audioOutputTensor, ok := outputs[0].(*ort.Tensor[float32])
+	// Read the audio output by name; it must be float32.
+	audioOut := outputs[indexOfName(e.outputNames, audioOutputName)]
+	audioOutputTensor, ok := audioOut.(*ort.Tensor[float32])
 	if !ok {
-		return nil, &InferenceError{Msg: "unexpected output tensor type for audio", Err: nil}
+		return nil, &OutputDtypeError{Output: audioOutputName, Dtype: valueDtype(audioOut)}
 	}
 	rawAudio := audioOutputTensor.GetData()
 	// Copy data before the deferred Destroy runs.
@@ -479,8 +490,8 @@ func (e *OnnxEngine) Synthesize(ctx context.Context, req *SynthesisRequest) (*Sy
 	// truncated back to the original phoneme length for timing alignment.
 	var paddedDurations []float32
 	var durations []float32
-	if e.capabilities.HasDurationOutput && len(outputs) > 1 && outputs[1] != nil {
-		durTensor, ok := outputs[1].(*ort.Tensor[float32])
+	if durIdx := indexOfName(e.outputNames, durationOutputName); durIdx >= 0 && !isNilValue(outputs[durIdx]) {
+		durTensor, ok := outputs[durIdx].(*ort.Tensor[float32])
 		if ok {
 			rawDur := durTensor.GetData()
 			paddedDurations = make([]float32, len(rawDur))

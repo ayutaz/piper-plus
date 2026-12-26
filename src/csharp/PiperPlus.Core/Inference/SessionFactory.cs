@@ -376,10 +376,16 @@ public static class SessionFactory
     /// </summary>
     /// <remarks>
     /// <para>
-    /// The method inspects <see cref="InferenceSession.InputMetadata"/> to
-    /// dynamically build the minimal set of required input tensors, so it
-    /// works for single-speaker, multi-speaker, multilingual, and prosody
-    /// models alike.
+    /// The method feeds exactly the inputs <see cref="InferenceSession.InputMetadata"/>
+    /// declares, built by the same code as <see cref="PiperSession"/>
+    /// (<c>docs/spec/onnx-io-signature.toml</c> <c>[runtime_feed]</c>), so it
+    /// works for single-speaker, multi-speaker, multilingual, prosody,
+    /// zero-shot and voice-cloning (<c>speaker_embedding_mask</c>) models alike.
+    /// The zero <c>speaker_embedding</c> takes the graph's static width; with
+    /// no config at hand a dynamic width cannot be resolved and the warmup
+    /// fails (logged, <c>piper-plus: speaker_embedding: dim-unknown</c>).
+    /// <see cref="PiperModel.Warmup(int, ILogger?)"/> uses the width resolved
+    /// from the graph and config.json when the model was loaded.
     /// </para>
     /// <para>
     /// ダミー入力は本番と同程度の長さ (100 トークン) を使用する。ORT は形状変更時に
@@ -410,17 +416,28 @@ public static class SessionFactory
 
     /// <summary>
     /// The body of <see cref="Warmup(InferenceSession, int, ILogger?)"/> and
-    /// <see cref="PiperModel.Warmup"/>: <paramref name="speakerEmbeddingDim"/>
+    /// <see cref="PiperModel.Warmup(int, ILogger?)"/>: <paramref name="speakerEmbeddingDim"/>
     /// gives the width of the zero <c>speaker_embedding</c> (<c>null</c> when
     /// the model has no such input) and is called inside the try, so a width
     /// that cannot be resolved fails the warmup without throwing.
     /// </summary>
+    /// <param name="session">A configured <see cref="InferenceSession"/>.</param>
+    /// <param name="speakerEmbeddingDim">Gives the resolved <c>speaker_embedding</c> width.</param>
+    /// <param name="runs">Number of warmup inferences to execute.</param>
+    /// <param name="logger">Optional logger for diagnostic messages.</param>
+    /// <param name="feedObserver">
+    /// Called with the input names and tensors before each run, or <c>null</c>
+    /// (tests check them against <c>tests/fixtures/onnx_io_kinds/cases.json</c>).
+    /// </param>
     internal static void WarmupCore(
         InferenceSession session,
         Func<int?> speakerEmbeddingDim,
         int runs,
-        ILogger? logger)
+        ILogger? logger,
+        Action<IReadOnlyList<string>, IReadOnlyList<OrtValue>>? feedObserver = null)
     {
+        ArgumentNullException.ThrowIfNull(session);
+        ArgumentNullException.ThrowIfNull(speakerEmbeddingDim);
         logger ??= NullLogger.Instance;
 
         // PIPER_PLUS_DISABLE_WARMUP: 環境変数で warmup をスキップ
@@ -453,83 +470,42 @@ public static class SessionFactory
             }
 
             phonemeIds[WarmupPhonemeLength - 1] = 2; // EOS
-            int phonemeLength = phonemeIds.Length;
 
-            // ---- Build required inputs ----
-            using var inputTensor = OrtValue.CreateTensorValueFromMemory(
-                phonemeIds, [1, phonemeLength]);
+            // ---- Build the feed the graph declares ----
+            // The same builder PiperSession uses (docs/spec/onnx-io-signature.toml
+            // [runtime_feed]): sid / lid = 0 when declared, zero prosody, a
+            // zero speaker_embedding of the resolved width, and mask 0 when declared.
+            using OnnxFeed feed = OnnxFeed.Build(
+                session.InputMetadata,
+                phonemeIds,
+                [0.4f, 1.0f, 0.5f],
+                speakerId: 0,
+                languageId: 0,
+                prosodyFlat: null,
+                speakerEmbedding: null,
+                speakerEmbeddingDim: resolvedEmbDim);
 
-            long[] lengths = [phonemeLength];
-            using var inputLengths = OrtValue.CreateTensorValueFromMemory(
-                lengths, [1]);
+            // A graph without "output" fails the warmup here with
+            // "piper-plus: output: missing" in the warning; the load goes on
+            // and the first synthesis raises it.
+            string[] outputNames = OnnxFeed.OutputNames(session.OutputMetadata);
 
-            float[] scales = [0.4f, 1.0f, 0.5f];
-            using var scalesTensor = OrtValue.CreateTensorValueFromMemory(
-                scales, [3]);
-
-            var inputNames = new List<string>(6) { "input", "input_lengths", "scales" };
-            var inputValues = new List<OrtValue>(6) { inputTensor, inputLengths, scalesTensor };
-
-            // ---- Dynamically add optional inputs based on model metadata ----
-            IReadOnlyDictionary<string, NodeMetadata> metadata = session.InputMetadata;
-
-            OrtValue? sidTensor = null;
-            if (metadata.ContainsKey("sid"))
+            if (logger.IsEnabled(LogLevel.Debug))
             {
-                long[] sid = [0];
-                sidTensor = OrtValue.CreateTensorValueFromMemory(sid, [1]);
-                inputNames.Add("sid");
-                inputValues.Add(sidTensor);
+                logger.LogDebug("ONNX feed (warmup): {Feed}", feed.Describe());
             }
 
-            OrtValue? lidTensor = null;
-            if (metadata.ContainsKey("lid"))
+            for (int i = 0; i < runs; i++)
             {
-                long[] lid = [0];
-                lidTensor = OrtValue.CreateTensorValueFromMemory(lid, [1]);
-                inputNames.Add("lid");
-                inputValues.Add(lidTensor);
-            }
+                feedObserver?.Invoke(feed.Names, feed.Values);
+                using var runOptions = new RunOptions();
+                using IDisposableReadOnlyCollection<OrtValue> results = session.Run(
+                    runOptions, feed.Names, feed.Values, outputNames);
 
-            OrtValue? prosodyTensor = null;
-            if (metadata.ContainsKey("prosody_features"))
-            {
-                long[] prosody = new long[phonemeLength * 3]; // zero-filled
-                prosodyTensor = OrtValue.CreateTensorValueFromMemory(
-                    prosody, [1, phonemeLength, 3]);
-                inputNames.Add("prosody_features");
-                inputValues.Add(prosodyTensor);
-            }
-
-            // speaker_embedding: float32 [1, embDim] = zeros (no cloning during warmup)
-            OrtValue? speakerEmbTensor = null;
-            if (resolvedEmbDim is int embDim)
-            {
-                float[] zeroEmb = new float[embDim];
-                speakerEmbTensor = OrtValue.CreateTensorValueFromMemory(zeroEmb, [1, embDim]);
-                inputNames.Add("speaker_embedding");
-                inputValues.Add(speakerEmbTensor);
-            }
-
-            string[] outputNames = session.OutputMetadata.ContainsKey("durations")
-                ? ["output", "durations"]
-                : ["output"];
-
-            try
-            {
-                for (int i = 0; i < runs; i++)
-                {
-                    using var runOptions = new RunOptions();
-                    using IDisposableReadOnlyCollection<OrtValue> results = session.Run(
-                        runOptions, inputNames, inputValues, outputNames);
-                }
-            }
-            finally
-            {
-                sidTensor?.Dispose();
-                lidTensor?.Dispose();
-                prosodyTensor?.Dispose();
-                speakerEmbTensor?.Dispose();
+                // Check the audio output as synthesis does: a non-float32
+                // output fails the warmup with "piper-plus: output:
+                // wrong-dtype" in the warning instead of passing silently.
+                _ = OnnxFeed.ReadAudio(results[0]);
             }
 
             sw.Stop();

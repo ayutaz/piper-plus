@@ -11,6 +11,10 @@ export class Tensor {
   }
 }
 
+// onnxruntime-node exports onnxruntime-common's env; the CLI sets
+// env.logLevel before its first session.
+export const env = { logLevel: "warning" };
+
 export const InferenceSession = {
   async create() {
     const samples = Float32Array.from(JSON.parse(process.env.PIPER_PLUS_STUB_AUDIO ?? "[]"));

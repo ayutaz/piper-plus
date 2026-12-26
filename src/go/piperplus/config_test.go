@@ -148,15 +148,23 @@ func TestLoadConfig_InvalidZeroLanguages(t *testing.T) {
 	}
 }
 
-func TestLoadConfig_InvalidMultilingualNoLangMap(t *testing.T) {
-	_, err := LoadConfig(filepath.Join("testdata", "invalid_multilingual_no_lang_map.json"))
-	if err == nil {
-		t.Fatal("LoadConfig should return an error for multilingual model with empty language_id_map")
+// num_languages > 1 without a language_id_map loads: the model takes the
+// numeric language IDs 0..num_languages-1 (CheckLanguageID,
+// tests/fixtures/onnx_io_kinds/jsonl_language_id_cases.json). The testdata
+// file keeps its old name.
+func TestLoadConfig_MultilingualNoLangMapLoads(t *testing.T) {
+	cfg, err := LoadConfig(filepath.Join("testdata", "invalid_multilingual_no_lang_map.json"))
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
 	}
-
-	var cfgErr *ConfigError
-	if !errors.As(err, &cfgErr) {
-		t.Errorf("error type = %T, want *ConfigError", err)
+	if cfg.NumLanguages != 6 || len(cfg.LanguageIDMap) != 0 {
+		t.Errorf("num_languages %d, language_id_map %v; want 6 and none", cfg.NumLanguages, cfg.LanguageIDMap)
+	}
+	if send, err := cfg.CheckLanguageID(5); !send || err != nil {
+		t.Errorf("CheckLanguageID(5) = %v, %v; want sent", send, err)
+	}
+	if _, err := cfg.CheckLanguageID(6); err == nil {
+		t.Error("CheckLanguageID(6) did not fail")
 	}
 }
 

@@ -97,8 +97,11 @@ func TestCLILogger_QuietDropsWarnings(t *testing.T) {
 	}
 }
 
-// TestRootCmd_QuietStillPrintsErrors: --quiet hides warnings, not errors; an
-// error is still written to stderr and the command fails.
+// TestRootCmd_QuietStillPrintsErrors: --quiet hides warnings, not errors; the
+// command fails and main prints the error as one "piper-plus: " line
+// (formatCLIError; cobra's own printing is off). The child-process tests
+// (cli_process_integration_test.go, language_integration_test.go) check the
+// printed line.
 func TestRootCmd_QuietStillPrintsErrors(t *testing.T) {
 	var stderr bytes.Buffer
 	rootCmd.SetArgs([]string{"--quiet", "--phoneme-silence", "a:0.1", "--output-timing", "timing.json"})
@@ -111,11 +114,13 @@ func TestRootCmd_QuietStillPrintsErrors(t *testing.T) {
 		quiet = false
 	})
 
-	if err := rootCmd.Execute(); err == nil {
+	err := rootCmd.Execute()
+	if err == nil {
 		t.Fatal("no error")
 	}
-	if !strings.Contains(stderr.String(), "Error:") || !strings.Contains(stderr.String(), "--phoneme-silence") {
-		t.Errorf("--quiet hid the error; stderr:\n%s", stderr.String())
+	line := formatCLIError(err)
+	if !strings.HasPrefix(line, "piper-plus: ") || !strings.Contains(line, "--phoneme-silence") {
+		t.Errorf("--quiet error line = %q, want a piper-plus: line naming --phoneme-silence", line)
 	}
 }
 
@@ -189,5 +194,61 @@ func TestCheckLanguageFlag_CombinedCodes(t *testing.T) {
 		if !strings.Contains(err.Error(), `"`+code+`"`) {
 			t.Errorf("%q: error %q does not name the code", code, err)
 		}
+	}
+}
+
+// fakeLanguageIDRequester is a jsonlRequester over a config: it checks the
+// language_id with VoiceConfig.CheckLanguageID as Voice.ResolveInputLanguageID
+// does, without the warning.
+type fakeLanguageIDRequester struct{ cfg *piperplus.VoiceConfig }
+
+func (f fakeLanguageIDRequester) Config() *piperplus.VoiceConfig { return f.cfg }
+
+func (f fakeLanguageIDRequester) ResolveInputLanguageID(id int64) (int64, error) {
+	send, err := f.cfg.CheckLanguageID(id)
+	if err != nil || !send {
+		return 0, err
+	}
+	return id, nil
+}
+
+// TestBuildJSONLRequest_LanguageID: a phoneme_ids JSONL entry's language_id
+// goes through the language rules (docs/spec/cli-flag-contract.toml
+// [language_resolution]) before it reaches SynthesizeFromIDs.
+func TestBuildJSONLRequest_LanguageID(t *testing.T) {
+	two := &piperplus.VoiceConfig{NumLanguages: 2, LanguageIDMap: map[string]int64{"ja": 0, "en": 1}}
+	noMap := &piperplus.VoiceConfig{NumLanguages: 1}
+	noMapTwo := &piperplus.VoiceConfig{NumLanguages: 2}
+	id := func(v int64) *int64 { return &v }
+	for _, tc := range []struct {
+		name    string
+		cfg     *piperplus.VoiceConfig
+		lid     *int64
+		want    int64
+		wantErr string
+	}{
+		{"map/1", two, id(1), 1, ""},
+		{"map/absent", two, nil, 0, ""},
+		{"map/4", two, id(4), 0, "piper-plus: language_id: out-of-range"},
+		{"no-map/1", noMap, id(1), 0, ""},
+		{"no-map-two/1", noMapTwo, id(1), 1, ""},
+		{"no-map-two/5", noMapTwo, id(5), 0, "piper-plus: language_id: out-of-range"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := &jsonlInput{PhonemeIDs: []int64{1, 4, 2}, LanguageID: tc.lid}
+			req, err := buildJSONLRequest(fakeLanguageIDRequester{tc.cfg}, in)
+			if tc.wantErr != "" {
+				if err == nil || !strings.HasPrefix(err.Error(), tc.wantErr) {
+					t.Fatalf("error = %v, want %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if req.LanguageID != tc.want {
+				t.Errorf("LanguageID = %d, want %d", req.LanguageID, tc.want)
+			}
+		})
 	}
 }

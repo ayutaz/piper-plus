@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import app
 import gradio as gr
@@ -96,6 +97,10 @@ class _FakeSession:
 
     def get_inputs(self):
         return []
+
+    def get_outputs(self):
+        # app.py reads the audio by name ("output", [runtime_feed]).
+        return [SimpleNamespace(name="output")]
 
     def run(self, _outputs, feed):
         self.feed = feed

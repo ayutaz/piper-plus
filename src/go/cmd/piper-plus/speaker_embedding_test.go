@@ -12,9 +12,10 @@ import (
 
 // Issue #1422: on a zero-shot model (speaker_embedding input, no
 // speaker_embedding_mask) a --speaker-embedding file is padded with zeros or
-// truncated to the model's width (192 for the public models) with a warning,
-// as the Rust / C# / C++ CLIs do. Other models get the values as read, and
-// the engine rejects a count other than their width as wrong-dim (#1082).
+// truncated to the width resolved at load (the graph's static width, else
+// config.json's speaker_embedding_dim) with a warning, as the Rust / C# / C++
+// CLIs do. Other models get the values as read, and the engine rejects a
+// count other than their width as wrong-dim (#1082).
 func TestFitSpeakerEmbeddingForModel(t *testing.T) {
 	seq := func(n int) []float32 {
 		out := make([]float32, n)
@@ -28,7 +29,7 @@ func TestFitSpeakerEmbeddingForModel(t *testing.T) {
 		name     string
 		in       []float32
 		zeroShot bool
-		dim      int
+		dim      int // Voice.SpeakerEmbeddingDim: the width resolved at load
 		wantLen  int
 		wantWarn bool
 	}{
@@ -77,8 +78,9 @@ func TestFitSpeakerEmbeddingForModel(t *testing.T) {
 
 // An empty --speaker-embedding file (no values) is rejected by the CLI, even
 // for a zero-shot model: padding it would synthesize an all-zero speaker and
-// hide the broken file. The file is read before the model is loaded, so the
-// check needs no ONNX Runtime.
+// hide the broken file. It is "piper-plus: speaker_embedding: unreadable"
+// (docs/spec/onnx-io-signature.toml [runtime_feed]). The file is read before
+// the model is loaded, so the check needs no ONNX Runtime.
 func TestCLI_EmptySpeakerEmbeddingFileIsRejected(t *testing.T) {
 	dir := t.TempDir()
 	empty := filepath.Join(dir, "empty.bin")
@@ -100,8 +102,8 @@ func TestCLI_EmptySpeakerEmbeddingFileIsRejected(t *testing.T) {
 		"--output-file", filepath.Join(dir, "out.wav"),
 	})
 	err := rootCmd.Execute()
-	if err == nil || !strings.Contains(err.Error(), "speaker embedding file is empty") {
-		t.Fatalf("error = %v, want the empty-file error", err)
+	if err == nil || !strings.HasPrefix(formatCLIError(err), "piper-plus: speaker_embedding: unreadable") {
+		t.Fatalf("error = %v, want piper-plus: speaker_embedding: unreadable", err)
 	}
 	if _, statErr := os.Stat(filepath.Join(dir, "out.wav")); statErr == nil {
 		t.Fatal("an output file was written for an empty speaker embedding")

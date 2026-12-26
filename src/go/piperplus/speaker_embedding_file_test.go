@@ -215,10 +215,14 @@ func TestFitSpeakerEmbedding(t *testing.T) {
 // CLI fits a --speaker-embedding file to a zero-shot model's width.
 func TestSpeakerEmbeddingOfAnotherWidthIsWrongDim(t *testing.T) {
 	// A non-nil session that is never run: the check comes before inference.
+	// The graph has a float32 "output", so the audio output check (which
+	// comes first) passes.
 	e := &OnnxEngine{
 		session:             &ort.DynamicAdvancedSession{},
 		capabilities:        ModelCapabilities{HasSpeakerEmbedding: true},
 		speakerEmbeddingDim: 192,
+		hasAudioOutput:      true,
+		audioDtype:          ort.TensorElementDataTypeFloat,
 	}
 	for _, n := range []int{4, 191, 193, 256} {
 		req := &SynthesisRequest{
@@ -259,6 +263,53 @@ func TestIsZeroShotInputs(t *testing.T) {
 				t.Fatalf("Voice.IsZeroShot() = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// A file that does not exist is "piper-plus: speaker_embedding:
+// file-not-found"; one that cannot be read or parsed is "...: unreadable"
+// (*SpeakerEmbeddingFileError), as the CLI's --speaker-embedding reports.
+func TestLoadSpeakerEmbeddingFile_ErrorCodes(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name string, data []byte) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	// npy builds a v<major> .npy file with the given header dict and payload.
+	npy := func(major byte, header string, payload []byte) []byte {
+		b := append([]byte("\x93NUMPY"), major, 0, byte(len(header)), byte(len(header)>>8))
+		return append(append(b, header...), payload...)
+	}
+	four := make([]byte, 16)
+	fixtures := findSpeakerEmbeddingFixtureDir(t)
+	for _, tc := range []struct {
+		name, path, code string
+	}{
+		{"missing", filepath.Join(dir, "missing.npy"), SpeakerEmbeddingFileNotFound},
+		{"directory", dir, SpeakerEmbeddingFileUnreadable},
+		{"empty", write("empty.bin", nil), SpeakerEmbeddingFileUnreadable},
+		{"raw not a multiple of 4", write("five.bin", []byte{1, 2, 3, 4, 5}), SpeakerEmbeddingFileUnreadable},
+		{"npy dtype", filepath.Join(fixtures, "i4.npy"), SpeakerEmbeddingFileUnreadable},
+		{"npy truncated", filepath.Join(fixtures, "f4_short.npy"), SpeakerEmbeddingFileUnreadable},
+		{"npy bad header", write("bad.npy", append([]byte("\x93NUMPY\x01\x00\x04\x00"), []byte("{}  ")...)), SpeakerEmbeddingFileUnreadable},
+		// Zero values (shape (0,)) is unreadable, as an empty raw file is.
+		{"npy shape (0,)", write("zero.npy", npy(1, "{'descr': '<f4', 'fortran_order': False, 'shape': (0,), }\n", nil)), SpeakerEmbeddingFileUnreadable},
+		{"npy version 9", write("v9.npy", npy(9, "{'descr': '<f4', 'fortran_order': False, 'shape': (4,), }\n", four)), SpeakerEmbeddingFileUnreadable},
+		{"npy fortran_order 2-D", write("f.npy", npy(1, "{'descr': '<f4', 'fortran_order': True, 'shape': (2, 2), }\n", four)), SpeakerEmbeddingFileUnreadable},
+		{"npy magic only", write("magic.npy", []byte("\x93NUMPY")), SpeakerEmbeddingFileUnreadable},
+	} {
+		_, err := LoadSpeakerEmbeddingFile(tc.path)
+		var ferr *SpeakerEmbeddingFileError
+		if !errors.As(err, &ferr) || ferr.Code != tc.code {
+			t.Errorf("%s: err = %v, want *SpeakerEmbeddingFileError with code %s", tc.name, err, tc.code)
+			continue
+		}
+		if prefix := "piper-plus: speaker_embedding: " + tc.code; !strings.HasPrefix(err.Error(), prefix) {
+			t.Errorf("%s: error %q does not start with %q", tc.name, err, prefix)
+		}
 	}
 }
 
