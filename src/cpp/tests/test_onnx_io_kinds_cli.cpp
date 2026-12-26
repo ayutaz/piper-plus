@@ -87,8 +87,23 @@ struct CliResult {
     std::string err;  // stderr
 };
 
+// On Windows popen() runs the command through cmd.exe and quote() only wraps
+// an argument in double quotes, so an argument that holds a double quote is
+// split there (`time="100ms"` reached the CLI as `time=100ms`, an SSML that no
+// longer parses). Such an argument goes on stdin instead; runCli refuses it on
+// every platform, so a macOS / Linux run catches it before Windows does.
+bool unquotableOnWindows(const std::string& arg) { return arg.find('"') != std::string::npos; }
+
 CliResult runCli(const std::vector<std::string>& args, const fs::path& stdinPath,
                  const fs::path& stderrPath) {
+    for (const auto& arg : args) {
+        if (unquotableOnWindows(arg)) {
+            ADD_FAILURE() << "argument with a double quote cannot reach the CLI intact through "
+                             "cmd.exe on Windows; pass it on stdin: "
+                          << arg;
+            return CliResult{};
+        }
+    }
     std::string command = quote(PIPER_PLUS_CLI_PATH);
     for (const auto& arg : args) {
         command += " " + quote(arg);
@@ -275,11 +290,26 @@ class OnnxIoKindsCli : public ::testing::Test {
     // an inline phoneme block of the fixture's 1-character phoneme_id_map keys.
     CliResult text(const json& c, const std::string& stem, const std::vector<std::string>& args,
                    const std::string& input_text = "[[ a b c d e f g ]]", bool debug = true) {
-        const fs::path input = dir_ / (stem + ".empty");
-        std::ofstream(input, std::ios::binary) << "";
+        return textRun(c, stem, args, input_text, debug, false);
+    }
+
+    // The same text on stdin (one line) instead of `--text`, for an input
+    // with a double quote, such as SSML attributes (see unquotableOnWindows).
+    CliResult stdinText(const json& c, const std::string& stem,
+                        const std::vector<std::string>& args, const std::string& input_text,
+                        bool debug = true) {
+        return textRun(c, stem, args, input_text, debug, true);
+    }
+
+    CliResult textRun(const json& c, const std::string& stem, const std::vector<std::string>& args,
+                      const std::string& input_text, bool debug, bool onStdin) {
+        const fs::path input = dir_ / (stem + (onStdin ? ".txt" : ".empty"));
+        std::ofstream(input, std::ios::binary) << (onStdin ? input_text + "\n" : "");
         std::vector<std::string> all = modelArgs(c);
-        all.push_back("--text");
-        all.push_back(input_text);
+        if (!onStdin) {
+            all.push_back("--text");
+            all.push_back(input_text);
+        }
         if (c.contains("language_id") && !c.at("language_id").is_null()) {
             all.push_back("--language");
             all.push_back(std::to_string(c.at("language_id").get<int>()));
@@ -914,7 +944,9 @@ TEST_F(OnnxIoKindsCli, SsmlOutputTimingWithoutUsableDurations) {
         std::vector<std::string> args = {"--output_file", wav.string(), "--output-timing",
                                          timing.string()};
         if (row.quiet) args.push_back("--quiet");
-        const auto r = text(*row.c, std::string("ssml-") + row.stem, args, row.ssml, !row.quiet);
+        // On stdin: the attribute quotes do not survive cmd.exe as an argument.
+        const auto r =
+            stdinText(*row.c, std::string("ssml-") + row.stem, args, row.ssml, !row.quiet);
         EXPECT_EQ(r.status, 0) << r.err;
         EXPECT_TRUE(fs::exists(wav)) << r.err;
         const auto found = durationLines(r.err);
@@ -926,7 +958,9 @@ TEST_F(OnnxIoKindsCli, SsmlOutputTimingWithoutUsableDurations) {
             EXPECT_GT(fs::file_size(timing), 0u);
             continue;
         }
-        ASSERT_EQ(found.size(), 1u) << r.err;
+        // EXPECT + continue, not ASSERT: an ASSERT here left the later rows unrun.
+        EXPECT_EQ(found.size(), 1u) << r.err;
+        if (found.size() != 1u) continue;
         EXPECT_EQ(found.front().compare(0, row.want.size(), row.want), 0) << found.front();
         EXPECT_TRUE(endsWith(found.front(), "; no timing written to " + timing.string()))
             << found.front();
