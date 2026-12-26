@@ -15,6 +15,14 @@ regression for Japanese audio.
      なので、下の inventory check で symbol の存在を検証する
   5. その他の runtime source に 4 つの variant symbol が string literal として
      出現する (G2P-only と inference-only で別パスを許容)
+  6. [[consumers]] が runtime_registry module の全ランタイムを 1 行ずつ
+     持ち、covered の行のテストが golden を読んで本番の入口を呼ぶ
+     (contract_consumers module)。canonical と [rule_sources] の各ファイルは
+     パス接頭辞で registry のランタイムに対応づけ、covered / gap の
+     ランタイムに規則のファイル (または [implementation_via]) があること、
+     規則か inventory のファイルを持つランタイムが n/a でないことを確かめる
+     (contract_impl_sources module)。以前の REQUIRED_RULE_SOURCES
+     (手書きの 7 ランタイム) はこれに置き換えた
 
 完全 byte-for-byte byte 比較は要求しない (HashSet vs tuple の表現差を許容)。
 変更が必要な場合は contract toml と canonical Python 実装の両方を更新し、
@@ -37,23 +45,20 @@ import sys
 import tomllib
 from pathlib import Path
 
+from contract_impl_sources import (
+    Source,
+    check_implementation_coverage,
+    consumer_errors,
+)
 from platform_utils import force_utf8_output
 
 
 force_utf8_output()
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-CONTRACT = REPO_ROOT / "docs/spec/japanese-n-variant-contract.toml"
+CONTRACT_REL = "docs/spec/japanese-n-variant-contract.toml"
+CONTRACT = REPO_ROOT / CONTRACT_REL
 EXPECTED_VARIANTS = ("N_m", "N_n", "N_ng", "N_uvular")
-REQUIRED_RULE_SOURCES = (
-    "python_runtime",
-    "rust",
-    "rust_core",
-    "csharp",
-    "go",
-    "cpp",
-    "wasm",
-)
 EXPLICIT_TRIGGER_VARIANTS = ("N_m", "N_n", "N_ng")
 EXPECTED_DEFAULT_BRANCHES = ("end", "other")
 
@@ -67,7 +72,9 @@ def validate_contract_schema(contract: dict) -> list[str]:
     """Reject missing rule declarations before any gate lookup can default."""
     errors: list[str] = []
     variants_section = contract.get("variants")
-    variants = variants_section.get("all") if isinstance(variants_section, dict) else None
+    variants = (
+        variants_section.get("all") if isinstance(variants_section, dict) else None
+    )
     if variants != list(EXPECTED_VARIANTS):
         errors.append(
             "[variants].all must list exactly "
@@ -85,14 +92,10 @@ def validate_contract_schema(contract: dict) -> list[str]:
                 continue
             trigger_phonemes = rule.get("trigger_phonemes")
             if not isinstance(trigger_phonemes, list):
-                errors.append(
-                    f"[rules.{variant}].trigger_phonemes must be a list"
-                )
+                errors.append(f"[rules.{variant}].trigger_phonemes must be a list")
                 continue
             if variant in EXPLICIT_TRIGGER_VARIANTS and not trigger_phonemes:
-                errors.append(
-                    f"[rules.{variant}].trigger_phonemes must be non-empty"
-                )
+                errors.append(f"[rules.{variant}].trigger_phonemes must be non-empty")
             if len(set(trigger_phonemes)) != len(trigger_phonemes):
                 errors.append(
                     f"[rules.{variant}].trigger_phonemes must contain distinct values"
@@ -112,16 +115,16 @@ def validate_contract_schema(contract: dict) -> list[str]:
                         f"{list(EXPECTED_DEFAULT_BRANCHES)}"
                     )
 
+    # Which runtimes need a rule source comes from the [[consumers]] rows and
+    # runtime_registry module (check_consumer_coverage), not from a list
+    # of runtime keys here.
     rule_sources = contract.get("rule_sources")
-    if not isinstance(rule_sources, dict):
+    if not isinstance(rule_sources, dict) or not rule_sources:
         errors.append("[rule_sources] declarations are missing")
     else:
-        for runtime_label in REQUIRED_RULE_SOURCES:
-            path = rule_sources.get(runtime_label)
+        for name, path in rule_sources.items():
             if not isinstance(path, str) or not path.strip():
-                errors.append(
-                    f"[rule_sources].{runtime_label} must be a non-empty path"
-                )
+                errors.append(f"[rule_sources].{name} must be a non-empty path")
     return errors
 
 
@@ -301,7 +304,9 @@ def extract_runtime_trigger_phonemes(source: str) -> dict[str, list[str]]:
         r".*?result\.Add\([\"'](?P<variant>N_[a-z]+)[\"']\)",
         re.DOTALL,
     )
-    for match in list(rust_rules.finditer(source)) + list(csharp_rules.finditer(source)):
+    for match in list(rust_rules.finditer(source)) + list(
+        csharp_rules.finditer(source)
+    ):
         const = match.group("const")
         const_name = const if const.isupper() else f"{const}Phonemes"
         declaration = re.search(
@@ -318,22 +323,20 @@ def extract_runtime_trigger_phonemes(source: str) -> dict[str, list[str]]:
     return {variant: sorted(set(values)) for variant, values in triggers.items()}
 
 
+# Keyed by the syntax of the rule source (syntax_of), not by runtime: a rule
+# source in a language with no entry here has no fallback to match and fails.
 _DEFAULT_BRANCH_PATTERNS: dict[str, dict[str, str]] = {
     "python_canonical": {
         "end": r"if\s+next_phoneme\s+is\s+None\s*:\s*"
         r"(?:#[^\n]*\n\s*)?result\[i\]\s*=\s*[\"']N_uvular[\"']",
         "other": r"else\s*:\s*result\[i\]\s*=\s*[\"']N_uvular[\"']",
     },
-    "python_runtime": {
+    "python": {
         "end": r"if\s+next_phoneme\s+is\s+None\s*:\s*"
         r"result\.append\(\s*[\"']N_uvular[\"']\s*\)",
         "other": r"else\s*:\s*result\.append\(\s*[\"']N_uvular[\"']\s*\)",
     },
     "rust": {
-        "end": r"None\s*=>\s*[\"']N_uvular[\"']",
-        "other": r"Some\(_\)\s*=>\s*[\"']N_uvular[\"']",
-    },
-    "rust_core": {
         "end": r"None\s*=>\s*[\"']N_uvular[\"']",
         "other": r"Some\(_\)\s*=>\s*[\"']N_uvular[\"']",
     },
@@ -352,7 +355,7 @@ _DEFAULT_BRANCH_PATTERNS: dict[str, dict[str, str]] = {
         r"tokens\[i\]\s*=\s*[\"']N_uvular[\"']",
         "other": r"else\s*\{\s*tokens\[i\]\s*=\s*[\"']N_uvular[\"']",
     },
-    "wasm": {
+    "js": {
         "end": r"if\s*\(nextPhoneme\s*===\s*null\)\s*\{\s*"
         r"result\.push\(\s*[\"']N_uvular[\"']\s*\)",
         "other": r"else\s*\{\s*result\.push\(\s*[\"']N_uvular[\"']\s*\)",
@@ -360,9 +363,26 @@ _DEFAULT_BRANCH_PATTERNS: dict[str, dict[str, str]] = {
 }
 
 
-def extract_runtime_default_branches(source: str, runtime_label: str) -> set[str]:
+_SYNTAX_BY_SUFFIX = {
+    ".py": "python",
+    ".rs": "rust",
+    ".cs": "csharp",
+    ".go": "go",
+    ".cpp": "cpp",
+    ".js": "js",
+}
+
+
+def syntax_of(rel_path: str, *, canonical: bool = False) -> str:
+    """The _DEFAULT_BRANCH_PATTERNS key of a rule source."""
+    if canonical:
+        return "python_canonical"
+    return _SYNTAX_BY_SUFFIX.get(Path(rel_path).suffix, Path(rel_path).suffix)
+
+
+def extract_runtime_default_branches(source: str, syntax: str) -> set[str]:
     """Return named N_uvular fallback associations in a rule consumer."""
-    patterns = _DEFAULT_BRANCH_PATTERNS.get(runtime_label)
+    patterns = _DEFAULT_BRANCH_PATTERNS.get(syntax)
     if patterns is None:
         return set()
     return {
@@ -370,6 +390,37 @@ def extract_runtime_default_branches(source: str, runtime_label: str) -> set[str
         for branch, pattern in patterns.items()
         if re.search(pattern, source, re.DOTALL)
     }
+
+
+def check_consumer_coverage(root: Path, contract: dict) -> list[str]:
+    """Return the errors of the [[consumers]] rows and the rule files.
+
+    The canonical source and [rule_sources] implement the classification; a
+    covered or gap runtime needs one of them (or [implementation_via]).
+    [runtime_sources] files only carry the N_* inventory, so they keep their
+    runtime from being n/a but do not stand in for the rule.
+    """
+    errors, runtimes = consumer_errors(root, CONTRACT_REL, contract)
+    if not runtimes:
+        return errors
+    canonical = contract.get("meta", {}).get("canonical_source")
+    sources: list[Source] = []
+    if isinstance(canonical, str):
+        sources.append(Source("canonical_source", canonical))
+    sources += [
+        Source(name, path)
+        for name, path in contract.get("rule_sources", {}).items()
+        if isinstance(path, str) and path.strip()
+    ]
+    sources += [
+        Source(name, path, implements=False)
+        for name, path in contract.get("runtime_sources", {}).items()
+        if isinstance(path, str) and path != canonical
+    ]
+    errors += check_implementation_coverage(
+        CONTRACT_REL, contract, sources, runtimes, section="rule_sources"
+    )
+    return errors
 
 
 def main() -> int:
@@ -389,7 +440,8 @@ def main() -> int:
     runtime_sources = contract["runtime_sources"]
     canonical_path = REPO_ROOT / contract["meta"]["canonical_source"]
 
-    errors: list[str] = []
+    consumer_problems = check_consumer_coverage(REPO_ROOT, contract)
+    errors: list[str] = [f"  {e}" for e in consumer_problems]
 
     if not canonical_path.exists():
         print(f"error: canonical source not found: {canonical_path}", file=sys.stderr)
@@ -442,9 +494,14 @@ def main() -> int:
     # only the N_uvular literal is insufficient because it may remain in the
     # other branch after one fallback is changed.
     default_rule_branches = set(rules["N_uvular"]["default_branches"])
-    default_sources = [("python_canonical", contract["meta"]["canonical_source"])]
-    default_sources.extend(contract.get("rule_sources", {}).items())
-    for runtime_label, rel_path in default_sources:
+    default_sources = [
+        ("python_canonical", contract["meta"]["canonical_source"], "python_canonical")
+    ]
+    default_sources.extend(
+        (name, path, syntax_of(path))
+        for name, path in contract.get("rule_sources", {}).items()
+    )
+    for runtime_label, rel_path, syntax in default_sources:
         src_path = REPO_ROOT / rel_path
         if not src_path.exists():
             errors.append(
@@ -452,7 +509,7 @@ def main() -> int:
             )
             continue
         source = src_path.read_text(encoding="utf-8", errors="replace")
-        actual = extract_runtime_default_branches(source, runtime_label)
+        actual = extract_runtime_default_branches(source, syntax)
         if actual != default_rule_branches:
             errors.append(
                 f"  default branch mismatch for {runtime_label}:\n"
@@ -489,7 +546,8 @@ def main() -> int:
     print(
         f"OK Japanese N-variant contract: {len(variants)} variants × "
         f"{len(runtime_sources)} inventory sources; "
-        f"{len(contract.get('rule_sources', {}))} rule consumers"
+        f"{len(contract.get('rule_sources', {}))} rule consumers; "
+        f"{len(contract.get('consumers', []))} [[consumers]] rows"
     )
     return 0
 

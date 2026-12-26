@@ -379,6 +379,13 @@ jobs:
       # it calls text_to_ids_and_prosody, which is gated behind onnx.
       run: cargo test -p piper-plus --features onnx --test test_text_prosody_parity --no-fail-fast 2>&1 | tee -a "$RUNNER_TEMP/rust-test.log"
 
+    - name: Run streaming API tests (onnx feature)
+      # The onnx-gated test at the bottom of test_streaming_api.rs runs
+      # PiperVoice::synthesize_stream, the entry the Rust core row of
+      # docs/spec/streaming-api-contract.toml [[consumers]] names; the
+      # default-feature steps above compile it out.
+      run: cargo test -p piper-plus --features onnx --test test_streaming_api --no-fail-fast 2>&1 | tee -a "$RUNNER_TEMP/rust-test.log"
+
     - name: Run training-layout ID golden tests (onnx feature)
       # test_encode_training_layout.rs compares the IDs of the text path
       # (tokens_to_ids_and_prosody, gated behind onnx) with

@@ -88,7 +88,8 @@ def _resolve_grad_clip(gradient_clip_val: float | None) -> float | None:
 
     VITS は ``automatic_optimization=False`` で動作するため、Lightning Trainer
     の自動 ``gradient_clip_val`` は使えない (MisconfigurationException)。代わりに
-    ``training_step`` 内で ``torch.nn.utils.clip_grad_norm_`` を直接呼び出す
+    ``VitsModel.on_before_optimizer_step`` (``opt.step()`` の中、16-mixed では
+    GradScaler の unscale の後) で ``torch.nn.utils.clip_grad_norm_`` を呼ぶ
     実装になっており、その値は ``VitsModel.__init__(grad_clip=...)`` 経由で渡る。
 
     None / 0 以下は clipping 無効化として ``None`` を返す。
@@ -144,8 +145,8 @@ def _build_trainer(args, loggers, num_gpus, num_speakers):
 
     # NOTE: VITS は automatic_optimization=False (manual optimization) のため
     # Trainer(gradient_clip_val=...) は使えない (Lightning が MisconfigurationException を投げる)。
-    # 代わりに VitsModel.training_step 内で torch.nn.utils.clip_grad_norm_ を呼び出す
-    # (lightning.py:589-604)。値は VitsModel(grad_clip=...) で渡される。
+    # 代わりに VitsModel.on_before_optimizer_step で torch.nn.utils.clip_grad_norm_ を
+    # 呼ぶ (16-mixed では unscale 後の勾配を clip)。値は VitsModel(grad_clip=...) で渡される。
 
     # --limit-train-batches: テスト用に学習バッチ数を制限
     if getattr(args, "limit_train_batches", None) is not None:

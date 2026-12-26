@@ -3,9 +3,10 @@
 
 ``.github/workflows/rerun-runner-cancels.yml`` re-runs, once, the failed jobs
 of a run whose every failed job was cancelled before a runner was assigned.
-A re-run started with ``GITHUB_TOKEN`` fires no ``workflow_run`` event, so
-neither the required gate nor the dev failure notifier would ever see its
-result. That job used to wait for the re-run (up to 180 minutes of
+A re-run started with ``GITHUB_TOKEN`` is not relied on to fire a
+``workflow_run`` event (GitHub documents none; one did reach the dev failure
+notifier for run 51855416778), so the required gate and the dev failure
+notifier might never see its result. That job used to wait for the re-run (up to 180 minutes of
 ``sleep 60`` on a runner); it now only posts the re-run and leaves a marker,
 and ``.github/workflows/rerun-runner-cancels-followup.yml`` runs this script
 every few minutes on a schedule to finish the job.

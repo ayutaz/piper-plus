@@ -243,12 +243,13 @@ class TestComputeMetrics:
         assert ratio < 0.05, f"Expected near-zero silence ratio, got {ratio}"
 
     def test_silence_ratio_empty(self):
-        """Empty audio should return 0.0 silence ratio."""
+        """Empty audio has no silence ratio (None), not a 0.0 that reads as speech."""
         from compute_metrics import _compute_silence_ratio  # noqa: PLC0415
 
         audio = np.array([], dtype=np.float32)
-        ratio = _compute_silence_ratio(audio)
-        assert ratio == 0.0
+        assert _compute_silence_ratio(audio) is None
+        # shorter than one 10 ms frame: no frame to judge either
+        assert _compute_silence_ratio(np.ones(10, dtype=np.float32)) is None
 
     def test_scan_samples_dir(self):
         """_scan_samples_dir should find WAV files in model/lang/ structure."""
@@ -589,3 +590,228 @@ class TestGenerateSamplesHelpers:
             _create_wav(wav_path, sample_rate=22050, duration_sec=1.5)
             duration = _read_wav_duration(str(wav_path))
             assert abs(duration - 1.5) < 0.01
+
+    def test_rtf_is_none_when_audio_has_no_duration(self):
+        """A zero-length clip has no RTF; 0.0 would read as infinitely fast."""
+        from generate_samples import _rtf  # noqa: PLC0415
+
+        assert _rtf(0.5, 0.0) is None
+        assert _rtf(0.5, 2.0) == pytest.approx(0.25)
+
+    def test_rtf_summary_skips_missing_values(self):
+        from generate_samples import _summarize_rtf  # noqa: PLC0415
+
+        summary = _summarize_rtf(
+            [
+                {"model": "m", "language": "ja", "rtf": 0.2},
+                {"model": "m", "language": "ja", "rtf": None},
+                {"model": "m", "language": "ja", "rtf": 0.4},
+                {"model": "m", "language": "en", "rtf": None},
+            ]
+        )
+        assert summary[("m", "ja")] == {
+            "n": 2,
+            "missing": 1,
+            "mean": pytest.approx(0.3),
+        }
+        assert summary[("m", "en")] == {"n": 0, "missing": 1, "mean": None}
+
+
+# ===========================================================================
+# TestMissingMeasurements (#1441)
+# ===========================================================================
+
+
+def _run_compute_metrics(monkeypatch, samples_dir: Path, output: Path, *extra: str):
+    import compute_metrics  # noqa: PLC0415
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "compute_metrics.py",
+            "--samples-dir",
+            str(samples_dir),
+            "--output",
+            str(output),
+            *extra,
+        ],
+    )
+    compute_metrics.main()
+    return json.loads(output.read_text(encoding="utf-8"))
+
+
+class TestMissingMeasurements:
+    """Missing RTF / UTMOS values stay missing instead of entering the mean."""
+
+    def _make_samples(self, root: Path, n: int = 4) -> Path:
+        samples_dir = root / "samples"
+        lang_dir = samples_dir / "model-a" / "ja"
+        lang_dir.mkdir(parents=True)
+        for i in range(n):
+            _create_wav(lang_dir / f"{i:03d}.wav")
+        return samples_dir
+
+    def test_missing_rtf_is_excluded_from_aggregate_and_counted(
+        self, monkeypatch, tmp_path
+    ):
+        samples_dir = self._make_samples(tmp_path)
+        (samples_dir / "generation_results.json").write_text(
+            json.dumps(
+                {
+                    "results": [
+                        {
+                            "model": "model-a",
+                            "language": "ja",
+                            "text_id": "000",
+                            "rtf": 0.2,
+                        },
+                        {
+                            "model": "model-a",
+                            "language": "ja",
+                            "text_id": "001",
+                            "rtf": 0.4,
+                        },
+                        # no rtf key at all
+                        {"model": "model-a", "language": "ja", "text_id": "002"},
+                        # legacy sentinel written by older tools
+                        {
+                            "model": "model-a",
+                            "language": "ja",
+                            "text_id": "003",
+                            "rtf": -1.0,
+                        },
+                    ]
+                }
+            )
+        )
+        report = _run_compute_metrics(monkeypatch, samples_dir, tmp_path / "m.json")
+
+        agg = report["aggregate_metrics"][0]
+        assert agg["rtf_mean"] == pytest.approx(0.3)
+        assert agg["rtf_std"] == pytest.approx(0.1)
+        assert agg["rtf_min"] == pytest.approx(0.2)
+        assert agg["rtf_n"] == 2
+        assert agg["rtf_missing"] == 2
+        per_sample = {m["text_id"]: m for m in report["per_sample_metrics"]}
+        assert per_sample["002"]["rtf"] is None
+        assert per_sample["003"]["rtf"] is None
+        assert per_sample["000"]["rtf"] == pytest.approx(0.2)
+
+    def test_samples_absent_from_generation_results_count_as_missing_rtf(
+        self, monkeypatch, tmp_path
+    ):
+        samples_dir = self._make_samples(tmp_path, n=2)
+        (samples_dir / "generation_results.json").write_text(
+            json.dumps(
+                {
+                    "results": [
+                        {
+                            "model": "model-a",
+                            "language": "ja",
+                            "text_id": "000",
+                            "rtf": 0.2,
+                        }
+                    ]
+                }
+            )
+        )
+        report = _run_compute_metrics(monkeypatch, samples_dir, tmp_path / "m.json")
+        agg = report["aggregate_metrics"][0]
+        assert agg["rtf_n"] == 1
+        assert agg["rtf_missing"] == 1
+
+    def test_all_rtf_missing_reports_no_mean(self, monkeypatch, tmp_path):
+        samples_dir = self._make_samples(tmp_path, n=1)
+        (samples_dir / "generation_results.json").write_text(
+            json.dumps(
+                {
+                    "results": [
+                        {
+                            "model": "model-a",
+                            "language": "ja",
+                            "text_id": "000",
+                            "rtf": None,
+                        }
+                    ]
+                }
+            )
+        )
+        report = _run_compute_metrics(monkeypatch, samples_dir, tmp_path / "m.json")
+        agg = report["aggregate_metrics"][0]
+        assert "rtf_mean" not in agg
+        assert agg["rtf_n"] == 0
+        assert agg["rtf_missing"] == 1
+
+    def test_no_generation_results_reports_no_rtf_fields(self, monkeypatch, tmp_path):
+        samples_dir = self._make_samples(tmp_path, n=1)
+        report = _run_compute_metrics(monkeypatch, samples_dir, tmp_path / "m.json")
+        agg = report["aggregate_metrics"][0]
+        assert not any(key.startswith("rtf") for key in agg)
+        assert "rtf" not in report["per_sample_metrics"][0]
+
+    def test_failed_utmos_is_null_and_counted(self, monkeypatch, tmp_path):
+        import compute_metrics  # noqa: PLC0415
+
+        samples_dir = self._make_samples(tmp_path, n=2)
+        wavs = sorted((samples_dir / "model-a" / "ja").glob("*.wav"))
+        monkeypatch.setattr(
+            compute_metrics,
+            "_compute_utmos_scores",
+            lambda _paths: {str(wavs[0]): 3.5, str(wavs[1]): None},
+        )
+        report = _run_compute_metrics(
+            monkeypatch, samples_dir, tmp_path / "m.json", "--utmos"
+        )
+        per_sample = {m["text_id"]: m for m in report["per_sample_metrics"]}
+        assert per_sample["000"]["utmos"] == pytest.approx(3.5)
+        assert per_sample["001"]["utmos"] is None
+        agg = report["aggregate_metrics"][0]
+        assert agg["utmos_mean"] == pytest.approx(3.5)
+        assert agg["utmos_n"] == 1
+        assert agg["utmos_missing"] == 1
+
+    def test_utmos_failure_is_recorded_as_none(self, monkeypatch, tmp_path):
+        torch = pytest.importorskip("torch", reason="UTMOS scoring requires torch")
+        pytest.importorskip(
+            "soundfile", reason="UTMOS audio loading requires soundfile"
+        )
+        import compute_metrics  # noqa: PLC0415
+
+        class FailingPredictor:
+            def to(self, _device):
+                return self
+
+            def eval(self):
+                return self
+
+            def __call__(self, waveform, *, sr):
+                raise RuntimeError("boom")
+
+        monkeypatch.setattr(torch.hub, "load", lambda *a, **k: FailingPredictor())
+        wav_path = tmp_path / "x.wav"
+        _create_wav(wav_path)
+        assert compute_metrics._compute_utmos_scores([wav_path]) == {
+            str(wav_path): None
+        }
+
+    def test_zero_length_wav_is_missing_not_a_crash(self, monkeypatch, tmp_path):
+        """generate_samples can write an empty clip; its levels are unmeasured."""
+        samples_dir = self._make_samples(tmp_path, n=1)
+        empty = samples_dir / "model-a" / "ja" / "001.wav"
+        with wave.open(str(empty), "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(22050)
+            wf.writeframes(b"")
+        report = _run_compute_metrics(monkeypatch, samples_dir, tmp_path / "m.json")
+        per_sample = {m["text_id"]: m for m in report["per_sample_metrics"]}
+        assert per_sample["001"]["rms_db"] is None
+        assert per_sample["001"]["peak_db"] is None
+        assert per_sample["001"]["silence_ratio"] is None
+        agg = report["aggregate_metrics"][0]
+        assert agg["n_samples"] == 2
+        assert agg["rms_db_missing"] == 1
+        assert agg["peak_db_missing"] == 1
+        assert agg["silence_ratio_missing"] == 1
+        assert agg["rms_db_mean"] == pytest.approx(per_sample["000"]["rms_db"])

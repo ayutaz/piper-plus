@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/public-base-runtime.yml'
       - 'scripts/fetch_nltk_data.py'
+      - '.github/actions/nltk-data/**'
       - 'scripts/public_base_runtime.py'
       - 'scripts/check_arm64_runtime.py'
       - 'scripts/install_onnxruntime_nuget.sh'
@@ -15,8 +16,46 @@ on:
       - 'tests/scripts/test_finetune_notebook_runtime.py'
       - 'tests/scripts/test_finetune_notebook_preprocess.py'
       - 'notebooks/finetune.ipynb'
+      # The base's ONNX signature check in `prepare` (Issue #1442).
+      - 'scripts/check_onnx_inputs.py'
+      - 'docs/spec/onnx-io-signature.toml'
+      # What each runtime builds and runs (Issue #1442; only Go and C++ were
+      # listed, so a change to the other four never ran their inference).
+      # Python: src/python_run, installed by `pip install -e` (setup.py
+      # reads VERSION). Rust: the crates piper-plus-cli builds. Go: the CLI
+      # and its go.work modules. C#: PiperPlus.Cli and what its csproj
+      # embeds (src/rust/piper-plus-g2p/data). C++: CMake and src/cpp (the
+      # job builds the `piper` target; cmake/Install.cmake's install(FILES)
+      # does not run). WASM: openjtalk-web/src and the local @piper-plus/g2p.
+      # tests/scripts/test_public_base_runtime_triggers.py derives these.
+      - 'src/python_run/**'
+      - 'VERSION'
+      - 'src/rust/Cargo.toml'
+      - 'src/rust/Cargo.lock'
+      - 'src/rust/piper-cli/**'
+      - 'src/rust/piper-core/**'
+      - 'src/rust/piper-plus-g2p/**'
       - 'src/go/**'
+      - 'src/csharp/**'
+      - 'global.json'
       - 'src/cpp/**'
+      - 'CMakeLists.txt'
+      - 'cmake/**'
+      - 'src/wasm/openjtalk-web/src/**'
+      - 'src/wasm/openjtalk-web/package.json'
+      - 'src/wasm/g2p/src/**'
+      - 'src/wasm/g2p/data/**'
+      - 'src/wasm/g2p/package.json'
+      # Tests, benchmarks and docs of the runtimes are not what the CLIs run.
+      - '!src/python_run/tests/**'
+      - '!src/rust/*/tests/**'
+      - '!src/rust/*/benches/**'
+      - '!src/go/**/*_test.go'
+      - '!src/go/**/testdata/**'
+      - '!src/csharp/*.Tests/**'
+      - '!src/csharp/PiperPlus.Bench/**'
+      - '!src/cpp/tests/**'
+      - '!src/**/*.md'
       # Builds the rust / go / csharp / cpp CLIs.
       - '.github/actions/build-cli/**'
       # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
@@ -31,6 +70,7 @@ on:
     paths:
       - '.github/workflows/public-base-runtime.yml'
       - 'scripts/fetch_nltk_data.py'
+      - '.github/actions/nltk-data/**'
       - 'scripts/public_base_runtime.py'
       - 'scripts/check_arm64_runtime.py'
       - 'scripts/install_onnxruntime_nuget.sh'
@@ -40,8 +80,46 @@ on:
       - 'tests/scripts/test_finetune_notebook_runtime.py'
       - 'tests/scripts/test_finetune_notebook_preprocess.py'
       - 'notebooks/finetune.ipynb'
+      # The base's ONNX signature check in `prepare` (Issue #1442).
+      - 'scripts/check_onnx_inputs.py'
+      - 'docs/spec/onnx-io-signature.toml'
+      # What each runtime builds and runs (Issue #1442; only Go and C++ were
+      # listed, so a change to the other four never ran their inference).
+      # Python: src/python_run, installed by `pip install -e` (setup.py
+      # reads VERSION). Rust: the crates piper-plus-cli builds. Go: the CLI
+      # and its go.work modules. C#: PiperPlus.Cli and what its csproj
+      # embeds (src/rust/piper-plus-g2p/data). C++: CMake and src/cpp (the
+      # job builds the `piper` target; cmake/Install.cmake's install(FILES)
+      # does not run). WASM: openjtalk-web/src and the local @piper-plus/g2p.
+      # tests/scripts/test_public_base_runtime_triggers.py derives these.
+      - 'src/python_run/**'
+      - 'VERSION'
+      - 'src/rust/Cargo.toml'
+      - 'src/rust/Cargo.lock'
+      - 'src/rust/piper-cli/**'
+      - 'src/rust/piper-core/**'
+      - 'src/rust/piper-plus-g2p/**'
       - 'src/go/**'
+      - 'src/csharp/**'
+      - 'global.json'
       - 'src/cpp/**'
+      - 'CMakeLists.txt'
+      - 'cmake/**'
+      - 'src/wasm/openjtalk-web/src/**'
+      - 'src/wasm/openjtalk-web/package.json'
+      - 'src/wasm/g2p/src/**'
+      - 'src/wasm/g2p/data/**'
+      - 'src/wasm/g2p/package.json'
+      # Tests, benchmarks and docs of the runtimes are not what the CLIs run.
+      - '!src/python_run/tests/**'
+      - '!src/rust/*/tests/**'
+      - '!src/rust/*/benches/**'
+      - '!src/go/**/*_test.go'
+      - '!src/go/**/testdata/**'
+      - '!src/csharp/*.Tests/**'
+      - '!src/csharp/PiperPlus.Bench/**'
+      - '!src/cpp/tests/**'
+      - '!src/**/*.md'
       # Builds the rust / go / csharp / cpp CLIs.
       - '.github/actions/build-cli/**'
       # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
@@ -84,6 +162,11 @@ jobs:
           # runtime (dorny flattens the nested list).
           filters: |
             python:
+              - 'src/python_run/**'
+              - 'VERSION'
+              # Checked in `prepare` (the base's ONNX signature).
+              - 'scripts/check_onnx_inputs.py'
+              - 'docs/spec/onnx-io-signature.toml'
               - &shared
                 - '.github/workflows/public-base-runtime.yml'
                 - 'scripts/public_base_runtime.py'
@@ -95,7 +178,13 @@ jobs:
                 - 'tests/scripts/test_finetune_notebook_preprocess.py'
                 - 'notebooks/finetune.ipynb'
                 - 'scripts/fetch_nltk_data.py'
+                - '.github/actions/nltk-data/**'
             rust:
+              - 'src/rust/Cargo.toml'
+              - 'src/rust/Cargo.lock'
+              - 'src/rust/piper-cli/**'
+              - 'src/rust/piper-core/**'
+              - 'src/rust/piper-plus-g2p/**'
               - *shared
               # build-cli and what it calls (#1113).
               - &build-cli
@@ -111,13 +200,27 @@ jobs:
             csharp:
               - *shared
               - *build-cli
+              - 'src/csharp/**'
+              - 'global.json'
+              # Embedded by PiperPlus.Cli.csproj.
+              - 'src/rust/piper-plus-g2p/data/cmudict_data.json'
+              - 'src/rust/piper-plus-g2p/data/pinyin_phrases.json'
+              - 'src/rust/piper-plus-g2p/data/pinyin_single.json'
             cpp:
               - *shared
               - *build-cli
               - 'src/cpp/**'
+              - 'CMakeLists.txt'
+              - 'cmake/**'
+              - 'VERSION'
             wasm:
               - *shared
               - 'src/wasm/openjtalk-web/scripts/public-base-runtime.mjs'
+              - 'src/wasm/openjtalk-web/src/**'
+              - 'src/wasm/openjtalk-web/package.json'
+              - 'src/wasm/g2p/src/**'
+              - 'src/wasm/g2p/data/**'
+              - 'src/wasm/g2p/package.json'
       - uses: astral-sh/setup-uv@v8.3.2
         with:
           python-version: '3.13'
@@ -134,13 +237,20 @@ jobs:
           uv venv /tmp/base-env
           uv pip install --python /tmp/base-env/bin/python torch torchaudio --index-url https://download.pytorch.org/whl/cpu
           uv pip install --python /tmp/base-env/bin/python -e "src/python_run[cpu]" soundfile soxr
+      # Pinned nltk_data commit with sha256 checks (#1076); exports NLTK_DATA.
+      - name: Fetch pinned NLTK data
+        uses: ./.github/actions/nltk-data
       - name: Prepare pinned public inputs without HF credentials
         run: |
-          # Pinned nltk_data commit with sha256 checks (#1076).
-          /tmp/base-env/bin/python scripts/fetch_nltk_data.py --dest "$RUNNER_TEMP/nltk_data"
-          export NLTK_DATA="$RUNNER_TEMP/nltk_data"
-          echo "NLTK_DATA=$NLTK_DATA" >> "$GITHUB_ENV"
           /tmp/base-env/bin/python scripts/public_base_runtime.py prepare --workspace /tmp/public-base-inputs
+      # dtype, rank, dynamic axes and opset of the pinned public base against
+      # docs/spec/onnx-io-signature.toml (Issue #1442), before six runtimes
+      # spend time on it. onnx is the version uv.lock pins.
+      - name: Check the public base ONNX signature
+        run: |
+          uv pip install --python /tmp/base-env/bin/python onnx==1.23.2
+          /tmp/base-env/bin/python scripts/check_onnx_inputs.py \
+            --variant zero-shot-multilingual-prosody /tmp/public-base-inputs/base.onnx
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: public-base-inputs

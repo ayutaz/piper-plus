@@ -10,10 +10,20 @@ Two source files are checked:
   - src/python_run/piper_plus/voice.py (runtime — Strategy A/B/C)
   - src/python/piper_train/infer_onnx.py (training — Strategy A/B)
 
-It also checks that the other Python synthesis paths (docker server, WebUI,
-PiperPlus API engine and Strategy C, Wyoming) call the shared short-text
-steps (PYTHON_SHORT_TEXT_CALLERS, issue #1078), and that the Rust synthesis
-path pads the audio for Strategy C (issue #694).
+The synthesis paths that must run the short-text steps are the contract's
+[[strategy_callers]] rows (issue #1078, #694), each tied to a runtime of
+scripts/runtime_registry.py. A row names a source file, the calls it must
+make (found in code with comments, strings and the Rust test module removed;
+a definition of the same name is not a call), the calls it must not make,
+and references that are not calls (Wyoming hands self.tts.synthesize to an
+executor). The gate used to keep these paths itself
+(PYTHON_SHORT_TEXT_CALLERS) and checked no runtime outside them.
+
+The runtimes come from the registry: every runtime has a [[consumers]] row
+(contract_consumers.check_consumers), and a runtime whose row is a gap -- its
+consumer test does not reach the synthesis entry point -- must have at least
+one [[strategy_callers]] row, so the source still shows that its entry point
+runs the steps. An n/a runtime has none.
 
 Usage:
     python scripts/check_short_text_contract.py            # CI mode
@@ -28,58 +38,123 @@ import sys
 import tomllib
 from pathlib import Path
 
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CONTRACT_PATH = REPO_ROOT / "docs/spec/short-text-contract.toml"
 VOICE_PATH = REPO_ROOT / "src/python_run/piper_plus/voice.py"
 INFER_ONNX_PATH = REPO_ROOT / "src/python/piper_train/infer_onnx.py"
 TIMING_PATH = REPO_ROOT / "src/python_run/piper_plus/timing.py"
 
+CONTRACT_REL = "docs/spec/short-text-contract.toml"
+
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
-from gate_source import strip_comments_and_docstrings  # noqa: E402
+from contract_consumers import Runtime, check_consumers, read_registry  # noqa: E402
+from contract_runtime_labels import consumer_statuses  # noqa: E402
+from gate_source import (  # noqa: E402
+    strip_comments_and_docstrings,
+    strip_comments_and_strings,
+)
 
-# Python synthesis paths that must call the shared short-text steps
-# (issue #1078): (path, [(regex that finds the call, what it does)]). A call
-# regex never matches the ``def`` of the same name.
-def _call(name: str) -> str:
-    return rf"(?<!def )\b{re.escape(name)}\("
+
+# A definition of the called name: ``def f(``, ``fn f(``, ``func f(``,
+# ``func (r *T) f(``, ``function f(``.
+_DEFINITION_BEFORE = re.compile(
+    r"(?:\b(?:def|fn|function)|\bfunc(?:\s*\([^)]*\))?)\s+$"
+)
+_RUST_TEST_MODULE = re.compile(r"#\[cfg\(test\)\]")
 
 
-PYTHON_SHORT_TEXT_CALLERS: list[tuple[str, list[tuple[str, str]]]] = [
-    (
-        "docker/python-inference/inference.py",
-        [
-            (_call("prepare_short_text_input"), "Strategy A/B"),
-            (_call("trim_short_text_output"), "Strategy A trim / EOS trim"),
-        ],
-    ),
-    (
-        "docker/webui/app.py",
-        [
-            (_call("prepare_short_text_input"), "Strategy A/B"),
-            (_call("trim_short_text_output"), "Strategy A trim / EOS trim"),
-        ],
-    ),
-    (
-        "src/python_run/piper_plus/api/engine.py",
-        [
-            (_call("_pad_phoneme_ids"), "Strategy A"),
-            (_call("_short_text_noise_scales"), "Strategy B"),
-            (_call("_trim_padding_by_durations"), "Strategy A trim"),
-            (_call("_rms_trim_range"), "Strategy A RMS trim (#1084)"),
-            (_call("_trim_eos_region"), "EOS trim"),
-        ],
-    ),
-    (
-        "src/python_run/piper_plus/api/api.py",
-        [(_call("is_short_text"), "Strategy C")],
-    ),
-    (
-        # Wyoming has no synthesis of its own: it hands the text to
-        # PiperPlus.synthesize, which runs the steps above.
-        "src/python/piper_wyoming/__main__.py",
-        [(r"\bself\.tts\.synthesize\b", "synthesis through PiperPlus")],
-    ),
-]
+def _code(path: Path) -> str:
+    """Code of ``path``: no comments, strings or Rust test module."""
+    code = strip_comments_and_strings(
+        path.read_text(encoding="utf-8", errors="replace"), path.suffix
+    )
+    if path.suffix == ".rs":
+        m = _RUST_TEST_MODULE.search(code)
+        if m:
+            code = code[: m.start()]
+    return code
+
+
+def calls(code: str, name: str) -> bool:
+    """True when ``code`` calls ``name`` (``Owner.name`` allowed), not defines it."""
+    pattern = re.compile(
+        rf"(?<![\w$.]){re.escape(name)}\s*(?:!|::<[^()]*>|<[^()]*>)?\s*\("
+    )
+    for m in pattern.finditer(code):
+        line_start = code.rfind("\n", 0, m.start()) + 1
+        if not _DEFINITION_BEFORE.search(code[line_start : m.start()]):
+            return True
+    return False
+
+
+def references(code: str, name: str) -> bool:
+    return re.search(rf"(?<![\w$.]){re.escape(name)}\b", code) is not None
+
+
+def caller_errors(
+    root: Path, contract: dict, runtimes: list[Runtime], *, require_rows: bool = True
+) -> list[str]:
+    """[[strategy_callers]]: each row's source runs its steps; gap runtimes have rows."""
+    rows = contract.get("strategy_callers")
+    if not isinstance(rows, list) or not rows:
+        return [
+            f"{CONTRACT_REL}: no [[strategy_callers]] rows -- name the source of each "
+            "synthesis path and the short-text steps it calls"
+        ]
+    known = {r.label for r in runtimes}
+    errors: list[str] = []
+    with_rows: set[str] = set()
+    for i, row in enumerate(rows):
+        label = row.get("runtime")
+        source = str(row.get("source", "")).strip()
+        where = f"{CONTRACT_REL}: [[strategy_callers]][{i}] ({label}, {source})"
+        if label not in known:
+            errors.append(
+                f"{where}: {label!r} is not a runtime of scripts/runtime_registry.py"
+            )
+        else:
+            with_rows.add(label)
+        need = {**(row.get("calls") or {}), **(row.get("references") or {})}
+        if not need:
+            errors.append(f"{where}: names no calls")
+        path = root / source
+        if not source or not path.is_file():
+            errors.append(f"{where}: source not found")
+            continue
+        code = _code(path)
+        for name, step in (row.get("calls") or {}).items():
+            if not calls(code, name):
+                errors.append(
+                    f"{where}: no call of {name}() in code ({step}); the short-text "
+                    "steps are not applied on this path (issue #1078)"
+                )
+        for name, step in (row.get("references") or {}).items():
+            if not references(code, name):
+                errors.append(f"{where}: {name} is not used in code ({step})")
+        for name, why in (row.get("forbidden_calls") or {}).items():
+            if calls(code, name):
+                errors.append(f"{where}: calls {name}(): {why}")
+    if require_rows:
+        statuses = consumer_statuses(contract)
+        for runtime in runtimes:
+            status = statuses.get(runtime.label)
+            if status == "gap" and runtime.label not in with_rows:
+                errors.append(
+                    f"{CONTRACT_REL}: {runtime.label!r} is a gap in [[consumers]] (its "
+                    "test does not reach the synthesis entry point) and has no "
+                    "[[strategy_callers]] row showing that the entry point runs the steps"
+                )
+            elif status == "n/a" and runtime.label in with_rows:
+                errors.append(
+                    f"{CONTRACT_REL}: {runtime.label!r} is n/a in [[consumers]] but has "
+                    "[[strategy_callers]] rows"
+                )
+    return errors
+
+
+def consumer_errors(root: Path, contract: dict, runtimes: list[Runtime]) -> list[str]:
+    return check_consumers(root, CONTRACT_REL, contract, runtimes=runtimes)
 
 
 # The default hop of every runtime: (path, regex whose group 1 is the value).
@@ -227,92 +302,145 @@ def _coerce(literal: str | None) -> int | float | None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--verbose", action="store_true", help="Print all checked values")
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        "--verbose", action="store_true", help="Print all checked values"
+    )
     args = parser.parse_args()
 
     contract = tomllib.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
 
     expectations: list[tuple[str, str, str, object]] = [
         # (label, source path, constant name, expected value)
-        ("voice.py MIN_PHONEME_IDS", VOICE_PATH, "MIN_PHONEME_IDS", contract["padding"]["min_phoneme_ids"]),
-        ("voice.py MIN_BODY_FOR_STRATEGY_A", VOICE_PATH, "MIN_BODY_FOR_STRATEGY_A", contract["padding"]["min_body_for_strategy_a"]),
-        ("voice.py SHORT_TEXT_CHARS", VOICE_PATH, "SHORT_TEXT_CHARS", contract["ssml_injection"]["short_text_chars"]),
-        ("voice.py SILENCE_PAD_MS", VOICE_PATH, "SILENCE_PAD_MS", contract["ssml_injection"]["silence_pad_ms"]),
-        ("voice.py TRIM_THRESHOLD_RMS", VOICE_PATH, "TRIM_THRESHOLD_RMS", contract["trim"]["threshold_rms"]),
-        ("voice.py NOISE_SCALE_MIN_RATIO", VOICE_PATH, "NOISE_SCALE_MIN_RATIO", contract["scales"]["noise_scale_min_ratio"]),
-        ("voice.py NOISE_W_MIN_RATIO", VOICE_PATH, "NOISE_W_MIN_RATIO", contract["scales"]["noise_w_min_ratio"]),
-        ("infer_onnx.py MIN_PHONEME_IDS", INFER_ONNX_PATH, "MIN_PHONEME_IDS", contract["padding"]["min_phoneme_ids"]),
-        ("infer_onnx.py MIN_BODY_FOR_STRATEGY_A", INFER_ONNX_PATH, "MIN_BODY_FOR_STRATEGY_A", contract["padding"]["min_body_for_strategy_a"]),
-        ("infer_onnx.py TRIM_THRESHOLD_RMS", INFER_ONNX_PATH, "TRIM_THRESHOLD_RMS", contract["trim"]["threshold_rms"]),
-        ("infer_onnx.py NOISE_SCALE_MIN_RATIO", INFER_ONNX_PATH, "NOISE_SCALE_MIN_RATIO", contract["scales"]["noise_scale_min_ratio"]),
-        ("infer_onnx.py NOISE_W_MIN_RATIO", INFER_ONNX_PATH, "NOISE_W_MIN_RATIO", contract["scales"]["noise_w_min_ratio"]),
+        (
+            "voice.py MIN_PHONEME_IDS",
+            VOICE_PATH,
+            "MIN_PHONEME_IDS",
+            contract["padding"]["min_phoneme_ids"],
+        ),
+        (
+            "voice.py MIN_BODY_FOR_STRATEGY_A",
+            VOICE_PATH,
+            "MIN_BODY_FOR_STRATEGY_A",
+            contract["padding"]["min_body_for_strategy_a"],
+        ),
+        (
+            "voice.py SHORT_TEXT_CHARS",
+            VOICE_PATH,
+            "SHORT_TEXT_CHARS",
+            contract["ssml_injection"]["short_text_chars"],
+        ),
+        (
+            "voice.py SILENCE_PAD_MS",
+            VOICE_PATH,
+            "SILENCE_PAD_MS",
+            contract["ssml_injection"]["silence_pad_ms"],
+        ),
+        (
+            "voice.py TRIM_THRESHOLD_RMS",
+            VOICE_PATH,
+            "TRIM_THRESHOLD_RMS",
+            contract["trim"]["threshold_rms"],
+        ),
+        (
+            "voice.py NOISE_SCALE_MIN_RATIO",
+            VOICE_PATH,
+            "NOISE_SCALE_MIN_RATIO",
+            contract["scales"]["noise_scale_min_ratio"],
+        ),
+        (
+            "voice.py NOISE_W_MIN_RATIO",
+            VOICE_PATH,
+            "NOISE_W_MIN_RATIO",
+            contract["scales"]["noise_w_min_ratio"],
+        ),
+        (
+            "infer_onnx.py MIN_PHONEME_IDS",
+            INFER_ONNX_PATH,
+            "MIN_PHONEME_IDS",
+            contract["padding"]["min_phoneme_ids"],
+        ),
+        (
+            "infer_onnx.py MIN_BODY_FOR_STRATEGY_A",
+            INFER_ONNX_PATH,
+            "MIN_BODY_FOR_STRATEGY_A",
+            contract["padding"]["min_body_for_strategy_a"],
+        ),
+        (
+            "infer_onnx.py TRIM_THRESHOLD_RMS",
+            INFER_ONNX_PATH,
+            "TRIM_THRESHOLD_RMS",
+            contract["trim"]["threshold_rms"],
+        ),
+        (
+            "infer_onnx.py NOISE_SCALE_MIN_RATIO",
+            INFER_ONNX_PATH,
+            "NOISE_SCALE_MIN_RATIO",
+            contract["scales"]["noise_scale_min_ratio"],
+        ),
+        (
+            "infer_onnx.py NOISE_W_MIN_RATIO",
+            INFER_ONNX_PATH,
+            "NOISE_W_MIN_RATIO",
+            contract["scales"]["noise_w_min_ratio"],
+        ),
         # [trim] min_samples / eos_max_frames / default_hop_size (#1084).
-        ("voice.py TRIM_MIN_SAMPLES", VOICE_PATH, "TRIM_MIN_SAMPLES", contract["trim"]["min_samples"]),
-        ("infer_onnx.py TRIM_MIN_SAMPLES", INFER_ONNX_PATH, "TRIM_MIN_SAMPLES", contract["trim"]["min_samples"]),
-        ("voice.py TRIM_EOS_MAX_FRAMES", VOICE_PATH, "TRIM_EOS_MAX_FRAMES", contract["trim"]["eos_max_frames"]),
-        ("infer_onnx.py TRIM_EOS_MAX_FRAMES", INFER_ONNX_PATH, "TRIM_EOS_MAX_FRAMES", contract["trim"]["eos_max_frames"]),
-        ("infer_onnx.py DEFAULT_HOP_SIZE", INFER_ONNX_PATH, "DEFAULT_HOP_SIZE", contract["trim"]["default_hop_size"]),
-        ("timing.py DEFAULT_HOP_LENGTH", TIMING_PATH, "DEFAULT_HOP_LENGTH", contract["trim"]["default_hop_size"]),
+        (
+            "voice.py TRIM_MIN_SAMPLES",
+            VOICE_PATH,
+            "TRIM_MIN_SAMPLES",
+            contract["trim"]["min_samples"],
+        ),
+        (
+            "infer_onnx.py TRIM_MIN_SAMPLES",
+            INFER_ONNX_PATH,
+            "TRIM_MIN_SAMPLES",
+            contract["trim"]["min_samples"],
+        ),
+        (
+            "voice.py TRIM_EOS_MAX_FRAMES",
+            VOICE_PATH,
+            "TRIM_EOS_MAX_FRAMES",
+            contract["trim"]["eos_max_frames"],
+        ),
+        (
+            "infer_onnx.py TRIM_EOS_MAX_FRAMES",
+            INFER_ONNX_PATH,
+            "TRIM_EOS_MAX_FRAMES",
+            contract["trim"]["eos_max_frames"],
+        ),
+        (
+            "infer_onnx.py DEFAULT_HOP_SIZE",
+            INFER_ONNX_PATH,
+            "DEFAULT_HOP_SIZE",
+            contract["trim"]["default_hop_size"],
+        ),
+        (
+            "timing.py DEFAULT_HOP_LENGTH",
+            TIMING_PATH,
+            "DEFAULT_HOP_LENGTH",
+            contract["trim"]["default_hop_size"],
+        ),
     ]
 
     errors: list[str] = []
 
-    # Strategy C must be applied to the AUDIO, not by handing SSML text to a
-    # phonemizer.
-    #
-    # `[ssml_injection].silence_pad_ms` is defined as silence "prepended and
-    # appended to short text audio". The Rust synthesis path instead called
-    # `wrap_short_text_ssml(text)` and passed the resulting string to
-    # `phonemize_with_prosody`, which does not parse SSML -- so `<speak>`,
-    # `<break` and `time=` were phonemised and SPOKEN (issue #694, visible in
-    # `--timing json` as `s p ˈ i ː k` / `b ɹ ˈ e ɪ k` / `t ˈ a ɪ m`). The
-    # text wrapper stays available for pipelines that do parse SSML, which is
-    # why its mere existence cannot be the check; what matters is that the
-    # synthesis path does not use it.
-    rust_voice = REPO_ROOT / "src/rust/piper-core/src/voice.rs"
-    if not rust_voice.is_file():
-        errors.append(f"  rust voice.rs not found at {rust_voice}")
+    # The synthesis paths of [[strategy_callers]] (issue #1078) -- including
+    # the Rust voice.rs row whose forbidden call is the #694 regression
+    # (wrap_short_text_ssml made the SSML markup audible) -- and the consumer
+    # rows of every registry runtime.
+    runtimes, registry_errors = read_registry(REPO_ROOT)
+    if registry_errors:
+        errors += [f"  {e}" for e in registry_errors]
     else:
-        source = rust_voice.read_text(encoding="utf-8", errors="replace")
-        code = re.sub(r"//[^\n]*", "", source)
-        if "wrap_short_text_ssml(" in code:
-            errors.append(
-                "  rust voice.rs: synthesis path calls wrap_short_text_ssml(); "
-                "Strategy C must pad the AUDIO (pad_silence_for_short_text) -- "
-                "passing the SSML string to the phonemizer makes the markup "
-                "audible (issue #694)"
+        errors += [f"  {e}" for e in caller_errors(REPO_ROOT, contract, runtimes)]
+        errors += [f"  {e}" for e in consumer_errors(REPO_ROOT, contract, runtimes)]
+        if args.verbose and not errors:
+            print(
+                f"  OK {len(contract.get('strategy_callers', []))} [[strategy_callers]] rows"
             )
-        if "pad_silence_for_short_text(" not in code:
-            errors.append(
-                "  rust voice.rs: synthesis path does not call "
-                "pad_silence_for_short_text(); short-text silence padding is "
-                "not being applied at all"
-            )
-
-    # The Python synthesis paths other than PiperVoice must run the same
-    # short-text steps (issue #1078): the docker server, the WebUI, the
-    # PiperPlus API engine and its Strategy C, and Wyoming, which synthesizes
-    # through PiperPlus. Like the Rust check above, this looks for the CALL
-    # (not a definition) in the code with comments and docstrings removed, so
-    # deleting the call or leaving it in a comment fails the gate.
-    for rel_path, calls in PYTHON_SHORT_TEXT_CALLERS:
-        path = REPO_ROOT / rel_path
-        if not path.is_file():
-            errors.append(f"  {rel_path}: not found")
-            continue
-        code = strip_comments_and_docstrings(
-            path.read_text(encoding="utf-8", errors="replace"), ".py"
-        )
-        for pattern, step in calls:
-            if re.search(pattern, code) is None:
-                errors.append(
-                    f"  {rel_path}: no match for /{pattern}/ ({step}); the "
-                    "short-text steps of PiperVoice are not applied on this "
-                    "path (issue #1078)"
-                )
-            elif args.verbose:
-                print(f"  OK {rel_path}: {step}")
 
     errors.extend(check_default_hop(contract["trim"]["default_hop_size"]))
 

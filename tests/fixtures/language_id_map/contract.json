@@ -145,6 +145,24 @@
       "note": "Data-driven: languageIdMap parsed from config JSON (see piper.cpp:318)."
     },
     {
+      "runtime": "csharp_cli",
+      "path": "src/csharp/PiperPlus.Cli/Program.cs",
+      "kind": "none",
+      "note": "Data-driven: ResolveLanguageId looks the --language code up in the config's LanguageIdMap."
+    },
+    {
+      "runtime": "docker_python_inference",
+      "path": "docker/python-inference/inference.py",
+      "kind": "none",
+      "note": "Data-driven: PiperInferenceEngine._build_inputs looks lid up in the config's language_id_map."
+    },
+    {
+      "runtime": "docker_webui",
+      "path": "docker/webui/app.py",
+      "kind": "none",
+      "note": "Data-driven: _build_session_inputs looks lid up in the config's language_id_map."
+    },
+    {
       "runtime": "cpp_g2p",
       "path": "src/cpp/piper_plus_c_api.cpp",
       "kind": "cpp_map_literal",

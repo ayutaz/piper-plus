@@ -33,6 +33,8 @@ on:
       - 'tests/fixtures/mb_istft_speaker_embedding/**'
       - '.github/workflows/integration-tests-issue-426.yml'
       - 'scripts/check_onnx_inputs.py'
+      # The signature the fixture must have (check_onnx_inputs.py --variant).
+      - 'docs/spec/onnx-io-signature.toml'
       - 'src/python/piper_train/vits/models.py'
   workflow_dispatch:
 
@@ -86,12 +88,15 @@ jobs:
       # that adds/removes/renames a graph input is caught at PR time (Issue
       # #426 root cause was an export-side input that the runtime didn't
       # feed). --strict enforces an exact match; --expected lists every
-      # input that runtimes know how to feed today.
+      # input that runtimes know how to feed today. --variant also pins the
+      # dtype, rank, dynamic axes and opset of every input and output
+      # (docs/spec/onnx-io-signature.toml, Issue #1442).
       - name: Validate fixture input contract (check_onnx_inputs.py --strict)
         run: |
           uv run python scripts/check_onnx_inputs.py \
             --strict \
             --expected input,input_lengths,scales,sid,speaker_embedding,speaker_embedding_mask \
+            --variant fixture-426-sid-mask \
             "${FIXTURE_DIR}/model.onnx"
 
       - name: Upload fixture

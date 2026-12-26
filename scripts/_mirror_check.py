@@ -53,6 +53,27 @@ acceptance, unknown top-level field acceptance).
     # allow_missing_default = false           # optional, defaults false
     # notes = "..."                           # informational only
     # incident_refs = ["Issue #384"]          # informational only
+
+# Consumers (``require_consumers=True``)
+
+A mirror contract also states which runtime test reads which copy. A
+wrapper that passes ``require_consumers=True`` holds the TOML's
+``[[consumers]]`` rows to ``scripts/contract_consumers.check_consumers``
+(one row per runtime of ``scripts/runtime_registry.py``; a ``covered`` row's
+test reads its fixture and calls the runtime's production entry point in
+code), and a row's ``fixture`` (or ``[consumer_defaults] fixture``) must be
+the canonical or a mirror the TOML declares. Row schema:
+``docs/spec/_template-contract.toml``.
+
+    [consumer_defaults]
+    fixture = "tests/fixtures/g2p/example_cases.json"   # a group canonical
+
+    [[consumers]]
+    runtime = "Go G2P"
+    status = "covered"
+    test = "src/go/phonemize/example_test.go"
+    fixture = "src/go/phonemize/testdata/example_cases.json"   # its copy
+    entry_points = ["PhonemizeWithProsody"]
 """
 
 from __future__ import annotations
@@ -70,6 +91,13 @@ from pathlib import Path
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+_SCRIPTS = str(Path(__file__).resolve().parent)
+if _SCRIPTS not in sys.path:
+    # contract_consumers / gate_source are imported as top-level modules,
+    # also when a test imports this file as ``scripts._mirror_check``.
+    sys.path.insert(0, _SCRIPTS)
+from contract_consumers import check_consumers  # noqa: E402
+
 
 SchemaValidator = Callable[[Path], None]
 
@@ -366,13 +394,73 @@ def load_groups(toml_path: Path) -> list[MirrorGroup]:
     return out
 
 
+def _declared_paths(spec: dict) -> set[str]:
+    declared: set[str] = set()
+    for group in spec.get("groups", []) or []:
+        if not isinstance(group, dict):
+            continue
+        canonical = group.get("canonical")
+        if isinstance(canonical, str):
+            declared.add(canonical)
+        declared.update(m for m in group.get("mirrors", []) or [] if isinstance(m, str))
+    return declared
+
+
+def check_mirror_consumers(
+    root: Path,
+    toml_rel: str,
+    *,
+    spec: dict | None = None,
+) -> list[str]:
+    """Return one message per problem with the TOML's ``[[consumers]]`` rows.
+
+    ``check_consumers`` checks the rows against the runtime registry under
+    ``root``. On top of it, every fixture a row names (its own ``fixture`` or
+    ``[consumer_defaults] fixture``) must be the canonical or a mirror of a
+    group, so a row cannot point a runtime at a copy the byte check never
+    compares.
+    """
+    if spec is None:
+        try:
+            spec = tomllib.loads((root / toml_rel).read_text(encoding="utf-8"))
+        except (OSError, tomllib.TOMLDecodeError) as e:
+            return [f"{toml_rel}: {e}"]
+    errors = check_consumers(root, toml_rel, spec)
+    declared = _declared_paths(spec)
+    default = (spec.get("consumer_defaults") or {}).get("fixture")
+    if default is not None and default not in declared:
+        errors.append(
+            f"{toml_rel}: [consumer_defaults] fixture {default!r} is not the canonical "
+            "or a mirror of any [[groups]] entry"
+        )
+    rows = spec.get("consumers")
+    if isinstance(rows, list):
+        for i, row in enumerate(rows):
+            if not isinstance(row, dict) or "fixture" not in row:
+                continue
+            if row["fixture"] not in declared:
+                errors.append(
+                    f"{toml_rel}: [[consumers]][{i}] fixture {row['fixture']!r} is "
+                    "not the canonical or a mirror of any [[groups]] entry"
+                )
+    return errors
+
+
 def run_from_toml(
     toml_path: str | Path,
     *,
     argv: list[str] | None = None,
     schema_validators: Mapping[str, SchemaValidator] | None = None,
+    require_consumers: bool = False,
+    root: Path | None = None,
 ) -> int:
-    """End-to-end entry: load TOML, parse argv, run check."""
+    """End-to-end entry: load TOML, parse argv, run check.
+
+    With ``require_consumers`` the check and ``--diff`` modes also run
+    :func:`check_mirror_consumers` against ``root`` (default: the
+    repository). ``--fix`` and ``--schema-only`` do not: they act on the
+    mirror files only.
+    """
     parser = argparse.ArgumentParser(
         description="Canonical → mirror byte-equal sync gate (TOML-driven)",
     )
@@ -407,7 +495,7 @@ def run_from_toml(
         print(f"ERROR: {e}", file=sys.stderr)
         return 1
 
-    return run_check(
+    result = run_check(
         groups,
         fix=args.fix,
         diff=args.diff,
@@ -415,6 +503,20 @@ def run_from_toml(
         allow_missing=args.allow_missing,
         schema_validators=schema_validators,
     )
+    if not require_consumers or args.fix or args.schema_only:
+        return result
+    base = REPO_ROOT if root is None else root
+    try:
+        toml_rel = toml_p.resolve().relative_to(base.resolve()).as_posix()
+    except ValueError:
+        toml_rel = toml_p.as_posix()
+    consumer_errors = check_mirror_consumers(base, toml_rel)
+    for error in consumer_errors:
+        print(f"CONSUMER ERROR: {error}", file=sys.stderr)
+    if consumer_errors:
+        return 1
+    print(f"OK consumers: {toml_rel}")
+    return result
 
 
 def _tracked_repo_files() -> set[Path]:

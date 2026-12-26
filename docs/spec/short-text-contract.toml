@@ -50,8 +50,11 @@
 #                         (engine.py calls the voice.py helpers; Wyoming
 #                         (src/python/piper_wyoming) synthesizes through
 #                         PiperPlus.synthesize)
-#   scripts/check_short_text_contract.py fails when one of these Python paths
-#   stops calling its steps (PYTHON_SHORT_TEXT_CALLERS).
+#   scripts/check_short_text_contract.py fails when one of these paths stops
+#   calling its steps: [[strategy_callers]] at the end of this file names
+#   them, each tied to a runtime of scripts/runtime_registry.py, and every
+#   runtime whose consumer test does not reach its synthesis entry point
+#   (a gap row in [[consumers]]) must have one.
 #
 # Exceptions:
 #   - The docker server and the WebUI apply Strategy A and its post-trim (and
@@ -397,3 +400,211 @@ noise_w_min_ratio = 0.4
 # Strategy B (scales)    ✓              ✓              ✓
 # Strategy C (SSML)      N/A            N/A            ✓
 # config.json override   -              -              -
+
+# ---------------------------------------------------------------------------
+# Known differences
+# ---------------------------------------------------------------------------
+# The "-" and N/A cells of [implementation_status] above that are not a
+# design decision.
+
+[[known_differences]]
+runtime = ["Python runtime", "C# Core", "C# CLI", "Rust core", "Go runtime", "WASM npm (TTS)", "C API", "Docker python-inference", "Docker webui"]
+what = "config.json \"short_text\" overrides ([config_json]) are read by no runtime; every runtime uses the contract defaults"
+reason = "the section is specified (enabled = false, per-model thresholds) but no loader reads it, so a model cannot turn the mitigation off or change its thresholds."
+
+[[known_differences]]
+runtime = ["WASM npm (TTS)", "C API", "C# Core", "Docker python-inference", "Docker webui"]
+what = "Strategy C (silence padding of short plain text) is not applied: WASM and the C API have no Strategy C, C# has it only in the CLI (PiperSession.Synthesize does not pad), and the docker server / WebUI use the piper_train path without it"
+reason = "Strategy C was added to Python, Rust, Go and the C# CLI only; WASM (synthesize / synthesizeSsml) and C++ (CLI --ssml) parse SSML but never pad short text, and test-short-text-contract.js keeps it as it.todo."
+
+# ---------------------------------------------------------------------------
+# Strategy callers: the synthesis paths that must run the short-text steps
+# ---------------------------------------------------------------------------
+# runtime          label from scripts/runtime_registry.py
+# source           the file of the synthesis entry point
+# calls            name -> step: each must be CALLED in code (comments,
+#                  strings and the Rust test module removed; a definition of
+#                  the same name does not count). "Owner.Name" matches the
+#                  qualified call.
+# references       name -> step: used in code, not necessarily called
+# forbidden_calls  name -> why: must not be called
+# Every runtime whose [[consumers]] row is a gap has at least one row; an n/a
+# runtime has none.
+
+[[strategy_callers]]
+runtime = "Python runtime"
+source = "src/python_run/piper_plus/voice.py"
+calls = { is_short_text = "Strategy C", _short_text_noise_scales = "Strategy B", _pad_phoneme_ids = "Strategy A", _trim_padding_by_durations = "Strategy A trim", _trim_eos_region = "EOS trim" }
+
+[[strategy_callers]]
+runtime = "Python runtime"
+source = "src/python_run/piper_plus/api/engine.py"
+calls = { _pad_phoneme_ids = "Strategy A", _short_text_noise_scales = "Strategy B", _trim_padding_by_durations = "Strategy A trim", _rms_trim_range = "Strategy A RMS trim (#1084)", _trim_eos_region = "EOS trim" }
+
+[[strategy_callers]]
+runtime = "Python runtime"
+source = "src/python_run/piper_plus/api/api.py"
+calls = { is_short_text = "Strategy C" }
+
+[[strategy_callers]]
+# Wyoming (src/python/piper_wyoming) is not a registry runtime: it has no
+# synthesis of its own and hands the text to PiperPlus.synthesize of the
+# Python runtime, through an executor (a reference, not a call).
+runtime = "Python runtime"
+source = "src/python/piper_wyoming/__main__.py"
+references = { "self.tts.synthesize" = "synthesis through PiperPlus" }
+
+[[strategy_callers]]
+runtime = "Docker python-inference"
+source = "docker/python-inference/inference.py"
+calls = { prepare_short_text_input = "Strategy A/B", trim_short_text_output = "Strategy A trim / EOS trim" }
+
+[[strategy_callers]]
+runtime = "Docker webui"
+source = "docker/webui/app.py"
+calls = { prepare_short_text_input = "Strategy A/B", trim_short_text_output = "Strategy A trim / EOS trim" }
+
+[[strategy_callers]]
+runtime = "Rust core"
+source = "src/rust/piper-core/src/voice.rs"
+calls = { pad_silence_for_short_text = "Strategy C (pads the audio)" }
+forbidden_calls = { wrap_short_text_ssml = "Strategy C must pad the AUDIO; handing the SSML string to the phonemizer makes the markup audible (issue #694)" }
+
+[[strategy_callers]]
+runtime = "Rust core"
+source = "src/rust/piper-core/src/engine.rs"
+calls = { pad_short_phonemes = "Strategy A", adjust_scales_for_short_text = "Strategy B", trim_padding_by_durations = "Strategy A trim", trim_silence = "Strategy A trim (RMS)" }
+
+[[strategy_callers]]
+runtime = "Go runtime"
+source = "src/go/piperplus/engine.go"
+calls = { padPhonemeIDs = "Strategy A", adjustScalesForShortText = "Strategy B", trimPaddingByDurations = "Strategy A trim", trimSilence = "Strategy A trim (RMS)" }
+
+[[strategy_callers]]
+runtime = "Go runtime"
+source = "src/go/piperplus/synthesize.go"
+calls = { wrapShortTextWithBreaks = "Strategy C" }
+
+[[strategy_callers]]
+# Since #1084 the post-trims (TrimPaddingByDurations / TrimSilence /
+# TrimEosRegion) run inside ShortTextProcessor.ApplyPostTrim (float) and
+# NormalizeAndTrim (int16), which the synthesis paths call.
+runtime = "C# Core"
+source = "src/csharp/PiperPlus.Core/Inference/PiperSession.cs"
+calls = { "ShortTextProcessor.PadPhonemeIds" = "Strategy A", "ShortTextProcessor.AdjustScales" = "Strategy B", "ShortTextProcessor.ApplyPostTrim" = "Strategy A trim / RMS trim / EOS trim (float)", "ShortTextProcessor.NormalizeAndTrim" = "Strategy A trim / RMS trim / EOS trim (int16)" }
+
+[[strategy_callers]]
+runtime = "C# CLI"
+source = "src/csharp/PiperPlus.Cli/Program.cs"
+calls = { "TextStreaming.IsShortText" = "Strategy C (detection)", "ShortTextProcessor.PadSilenceForShortText" = "Strategy C (pads the audio)" }
+
+[[strategy_callers]]
+# Since #1084 the post-trims (trimPaddingByDurations / trimSilence /
+# trimEosRegion) run inside applyPostTrim of short-text.js.
+runtime = "WASM npm (TTS)"
+source = "src/wasm/openjtalk-web/src/index.js"
+calls = { adjustScalesForShortInput = "Strategy B", padPhonemeIds = "Strategy A", applyPostTrim = "Strategy A trim / RMS trim / EOS trim" }
+
+[[strategy_callers]]
+# Since #1084 the post-trims (trimPaddingByDurations / trimSilenceInt16)
+# run inside appendUnitAsInt16 / appendUnitAsNormalisedFloat of
+# trim_helpers.hpp, which textToAudio and the float path call.
+runtime = "C API"
+source = "src/cpp/piper.cpp"
+calls = { padPhonemeIds = "Strategy A", applyShortTextScales = "Strategy B", appendUnitAsInt16 = "Strategy A trim / RMS trim (int16)", appendUnitAsNormalisedFloat = "Strategy A trim / RMS trim (float)" }
+
+# ---------------------------------------------------------------------------
+# Consumers: the tests that hold each runtime to the shared fixture
+# ---------------------------------------------------------------------------
+# A covered row's test reads the fixture (a path literal in code) and calls
+# the runtime's synthesis entry point. Every test that reads it today calls
+# the short-text helpers directly (pad / scales / is-short), so the
+# synthesis runtimes are gaps; [[strategy_callers]] shows in source that
+# their entry points run the steps. Row schema: docs/spec/_template-contract.toml.
+
+[consumer_defaults]
+fixture = "tests/fixtures/short_text/contract.json"
+
+[[consumers]]
+runtime = "Python runtime"
+status = "gap"
+test = "src/python_run/tests/test_short_text_mitigation.py"
+entry_points = ["synthesize"]
+reason = "the test reads the fixture but calls only is_short_text (is_short_cases); the tests that go through PiperVoice.synthesize / PiperPlus.synthesize (test_piper_plus_api.py) write their values inline and do not read the fixture."
+
+[[consumers]]
+runtime = "C# Core"
+status = "gap"
+test = "src/csharp/PiperPlus.Core.Tests/ShortTextContractTests.cs"
+entry_points = ["Synthesize"]
+fixture = "TestData/short_text_contract.json"
+note = "PiperPlus.Core.Tests.csproj links tests/fixtures/short_text/contract.json as TestData/short_text_contract.json; the test opens that name."
+reason = "the test reads the fixture but calls only ShortTextProcessor (PadPhonemeIds / AdjustScales / IsShortPlainText) and constants, not PiperSession.Synthesize."
+
+[[consumers]]
+runtime = "C# CLI"
+status = "gap"
+reason = "the CLI owns Strategy C (Program.cs, TextStreaming) and no test reads the fixture through it; TextStreamingTests stubs encode and inference."
+
+[[consumers]]
+runtime = "Rust core"
+status = "gap"
+test = "src/rust/piper-core/tests/test_short_text_contract.rs"
+entry_points = ["synthesize_with_params"]
+reason = "the test reads the fixture but calls only is_short_text / wrap_short_text_ssml, the pub constants and source-text checks, not PiperVoice::synthesize_with_params."
+
+[[consumers]]
+runtime = "Rust CLI"
+status = "n/a"
+reason = "piper-cli synthesizes through Rust core (PiperVoice::synthesize_with_params / synthesize_sentences, OnnxEngine::synthesize), which applies Strategies A/B/C; it has no short-text step of its own (it only shifts --output-timing by the Strategy C padding, a phoneme-timing matter)."
+
+[[consumers]]
+runtime = "Go runtime"
+status = "gap"
+test = "src/go/piperplus/short_text_contract_test.go"
+entry_points = ["Synthesize"]
+reason = "the test reads the fixture but calls only the unexported helpers (adjustScalesForShortText / padPhonemeIDs / padProsodyFeatures / wrapShortTextWithBreaks), not Voice.Synthesize."
+
+[[consumers]]
+runtime = "Go CLI"
+status = "n/a"
+reason = "cmd/piper-plus synthesizes with Voice.Synthesize / SynthesizeFromIDs of the Go runtime, which applies Strategies A/B/C; it has no short-text code of its own (grep finds only cobra's Short)."
+
+[[consumers]]
+runtime = "WASM npm (TTS)"
+status = "covered"
+test = "src/wasm/openjtalk-web/test/js/test-short-text-contract.js"
+entry_points = ["synthesize"]
+note = "Since #1421 the stream_cases block calls PiperPlus.synthesize and synthesizeStreaming with a fake session; the older cases still call padPhonemeIds / adjustScalesForShortInput directly."
+
+[[consumers]]
+runtime = "C API"
+status = "gap"
+test = "src/cpp/tests/test_short_text_contract.cpp"
+entry_points = ["piper_plus_synthesize", "textToAudio"]
+reason = "the test reads the fixture but calls only piper::padPhonemeIds / applyShortTextScales and constants, not textToAudio or piper_plus_synthesize."
+
+[[consumers]]
+runtime = "Docker python-inference"
+status = "gap"
+reason = "no test reads the fixture; test_openai_api.py calls engine.synthesize with inline values."
+
+[[consumers]]
+runtime = "Docker webui"
+status = "gap"
+reason = "no test reads the fixture; test_app.py execs synthesize() with prepare_short_text_input / trim_short_text_output stubbed, which checks the wiring but not the values."
+
+[[consumers]]
+runtime = "iOS SPM"
+status = "n/a"
+reason = "Sources/PiperPlus/PiperPlus.swift only re-exports the C API (@_exported import PiperPlusBinary); the short-text steps are in the C API row."
+
+[[consumers]]
+runtime = ["Python G2P", "Rust G2P", "Go G2P", "WASM npm (G2P)", "Swift G2P", "Kotlin Android"]
+status = "n/a"
+reason = "G2P-only packages: no synthesis, so no phoneme ids to pad and no audio to trim."
+
+[[consumers]]
+runtime = "Rust WASM"
+status = "n/a"
+reason = "src/rust/piper-wasm is the WASM phonemizer; it has no synthesis. Short-text in the browser is the npm package (WASM npm (TTS))."

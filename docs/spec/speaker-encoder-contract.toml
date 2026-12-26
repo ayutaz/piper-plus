@@ -1,0 +1,177 @@
+# Speaker Encoder Contract (legacy ECAPA-TDNN / 256-dim mel front end)
+#
+# The machine-readable part of docs/reference/speaker-encoder-contract.md.
+# The Markdown explains the rule (mel parameters, the two layers, the
+# activation procedure, the separate CAM++ / zs-v1 front end); this file
+# says which test holds each runtime to it. Gate:
+# scripts/check_speaker_encoder_contract.py (it also runs the shared row
+# checks of scripts/contract_consumers.py on both consumer arrays).
+#
+# Two layers share one fixture, test/fixtures/speaker_encoder_golden.json:
+#
+#   [[consumers]]      layer 2, the E2E cosine gate: the runtime's voice
+#                      cloning entry (the function --reference-audio calls)
+#                      turns the reference WAV into the fixture's embedding.
+#   [[mel_consumers]]  layer 1, mel parity: the production mel front end
+#                      that entry runs gives the fixture's mel values.
+#
+# A test of a layer names every key of [layers.<array>].required_keys in
+# code (not in a comment or a docstring). Until the fixture has an
+# e2e_cosine_gate block (the encoder ONNX is not published yet), every
+# layer-2 test skips at run time; the gate checks that it is wired to the
+# entry, not that it ran.
+
+[meta]
+spec_version = 1
+issue = "#1060 — the speaker-encoder gate accepted a test that read one fixture key and kept its runtime list by hand"
+forward_compat_policy = "strict"
+
+[fixture]
+path = "test/fixtures/speaker_encoder_golden.json"
+# The contract's prose lists four deterministic cases (sine 440 Hz, sine
+# 1000 Hz, multitone, resample 48k -> 16k).
+test_cases = 4
+
+[layers.consumers]
+what = "E2E cosine gate"
+required_keys = ["e2e_cosine_gate"]
+
+[layers.mel_consumers]
+what = "mel parity"
+required_keys = ["hann_window", "mel_filterbank", "test_cases"]
+
+# A runtime's test that reads a key by other means. The gate fails when the
+# test names the key after all (remove the exception then).
+[[layers.mel_consumers.exceptions]]
+runtime = "C API"
+keys = ["test_cases"]
+reason = "src/cpp/tests/test_speaker_encoder_golden.cpp has no JSON parser: it finds the sine_440hz_1s case by its id in the raw fixture text (find_case) instead of indexing test_cases, and compares that one case only."
+
+# The Python reference: the generator of the fixture and the tests that
+# check it. Not a shipped runtime (piper_train), so not a consumer row; the
+# gate holds each test to the layer's required keys all the same.
+[reference]
+generator = "test/generate_speaker_encoder_golden.py"
+mel_consumers = "src/python/tests/test_speaker_encoder_golden.py"
+consumers = "test/test_speaker_encoder_e2e.py"
+
+[consumer_defaults]
+fixture = "test/fixtures/speaker_encoder_golden.json"
+
+# ---------------------------------------------------------------------------
+# Layer 2: the voice cloning entry (constructor + encode of a WAV file)
+# ---------------------------------------------------------------------------
+
+[[consumers]]
+runtime = "Rust core"
+status = "covered"
+test = "src/rust/piper-core/tests/test_speaker_encoder_e2e.rs"
+entry_points = ["SpeakerEncoder::new", "encode_file"]
+note = "piper-cli --reference-audio calls the same two (src/rust/piper-cli/src/main.rs)."
+
+[[consumers]]
+runtime = "Go runtime"
+status = "covered"
+test = "src/go/piperplus/speaker_encoder_e2e_test.go"
+entry_points = ["NewSpeakerEncoder", "EncodeFile"]
+
+[[consumers]]
+runtime = "C# Core"
+status = "covered"
+test = "src/csharp/PiperPlus.Core.Tests/SpeakerEncoderE2ETests.cs"
+entry_points = ["SpeakerEncoder", "EncodeFile"]
+
+[[consumers]]
+runtime = "WASM npm (TTS)"
+status = "gap"
+test = "src/wasm/openjtalk-web/test/js/test-speaker-encoder-e2e.js"
+entry_points = ["SpeakerEncoder.initialize", "encode"]
+reason = "the test calls the component only: it runs computeMelSpectrogram and an onnxruntime session itself, so SpeakerEncoder.initialize / encode (the entry synthesizeFromReferenceAudio uses) is never compared with the fixture's embedding."
+
+[[consumers]]
+runtime = "C API"
+status = "gap"
+test = "src/cpp/tests/test_speaker_encoder_e2e.cpp"
+entry_points = ["piper_plus_speaker_encoder_create", "piper_plus_speaker_encoder_encode"]
+reason = "the C++ runtime has no speaker encoder. piper_plus_speaker_encoder_encode is a stub that returns -1 (src/cpp/piper_plus_c_api.cpp) and the CLI rejects --reference-audio (src/cpp/main.cpp); the test runs an inline mel port and Ort::Session directly."
+
+[[consumers]]
+runtime = ["Rust CLI", "Go CLI", "C# CLI"]
+status = "n/a"
+reason = "Each CLI's --reference-audio calls its core's entry and nothing else: SpeakerEncoder::new + encode_file (src/rust/piper-cli/src/main.rs), piperplus.NewSpeakerEncoder + EncodeFile (src/go/cmd/piper-plus/main.go), new SpeakerEncoder + EncodeFile (src/csharp/PiperPlus.Cli/Program.cs). The core rows cover the encoder."
+
+[[consumers]]
+runtime = ["Python runtime", "Docker python-inference", "Docker webui"]
+status = "n/a"
+reason = "No speaker encoder: they take a precomputed speaker_embedding (CLI --speaker_embedding / JSONL, HTTP body) and never read reference audio. Embeddings from audio come from the training package (piper_train.speaker_encoder, the [reference] tests)."
+
+[[consumers]]
+runtime = "iOS SPM"
+status = "n/a"
+reason = "Sources/PiperPlus/PiperPlus.swift exposes no speaker encoder; the C API under it has only the stub (C API row)."
+
+[[consumers]]
+runtime = "Rust WASM"
+status = "n/a"
+reason = "piper-wasm has no speaker encoder; the npm package's encoder is src/wasm/openjtalk-web/src/speaker-encoder.js (WASM npm (TTS) row)."
+
+[[consumers]]
+runtime = ["Python G2P", "Rust G2P", "Go G2P", "WASM npm (G2P)", "Swift G2P", "Kotlin Android"]
+status = "n/a"
+reason = "G2P-only packages: they turn text into phonemes and handle no audio."
+
+# ---------------------------------------------------------------------------
+# Layer 1: the production mel front end. The fixture needs no model, so the
+# tests cannot run the encoder; entry_points are the front-end functions the
+# encoder's encode calls (Go Encode -> resampleLinear / computeMelSpectrogram,
+# C# Encode -> ResampleLinear / ComputeMelSpectrogram, npm encode ->
+# resampleLinear (exported as resampleLinearForTesting) /
+# computeMelSpectrogram), not a copy of them in the test.
+# ---------------------------------------------------------------------------
+
+[[mel_consumers]]
+runtime = "Go runtime"
+status = "covered"
+test = "src/go/piperplus/speaker_encoder_test.go"
+entry_points = ["computeMelSpectrogram", "resampleLinear", "createMelFilterbank"]
+
+[[mel_consumers]]
+runtime = "C# Core"
+status = "covered"
+test = "src/csharp/PiperPlus.Core.Tests/SpeakerEncoderTests.cs"
+entry_points = ["ComputeMelSpectrogram", "ResampleLinear", "HannWindow", "CreateMelFilterbank"]
+
+[[mel_consumers]]
+runtime = "WASM npm (TTS)"
+status = "covered"
+test = "src/wasm/openjtalk-web/test/js/test-speaker-encoder-golden.js"
+entry_points = ["computeMelSpectrogram", "resampleLinearForTesting", "hannWindow", "createMelFilterbank"]
+
+# No entry_points: the test defines functions with the production names, so
+# a name check would pass on the copy.
+[[mel_consumers]]
+runtime = "Rust core"
+status = "gap"
+test = "src/rust/piper-core/tests/test_speaker_encoder_golden.rs"
+reason = "the test checks a copy: it re-implements hann_window / create_mel_filterbank / compute_mel_spectrogram / resample_linear inline, and the private functions in src/rust/piper-core/src/speaker_encoder.rs that SpeakerEncoder::encode runs are never compared with the fixture."
+
+[[mel_consumers]]
+runtime = "C API"
+status = "gap"
+test = "src/cpp/tests/test_speaker_encoder_golden.cpp"
+reason = "the C++ runtime has no mel front end to check (the speaker encoder is a stub, see the C API row of [[consumers]]); the test checks an inline port."
+
+[[mel_consumers]]
+runtime = ["Rust CLI", "Go CLI", "C# CLI"]
+status = "n/a"
+reason = "The CLIs reach the mel front end only through their core's encoder (see [[consumers]]); the core rows cover it."
+
+[[mel_consumers]]
+runtime = ["Python runtime", "Docker python-inference", "Docker webui", "iOS SPM", "Rust WASM"]
+status = "n/a"
+reason = "No mel front end: no speaker encoder (see the [[consumers]] rows of the same runtimes)."
+
+[[mel_consumers]]
+runtime = ["Python G2P", "Rust G2P", "Go G2P", "WASM npm (G2P)", "Swift G2P", "Kotlin Android"]
+status = "n/a"
+reason = "G2P-only packages: they turn text into phonemes and handle no audio."
