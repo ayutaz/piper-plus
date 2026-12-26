@@ -1,5 +1,6 @@
 """Inference configuration for piper-plus."""
 
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -156,7 +157,8 @@ def load_speaker_embedding_file(path):
     runtime reads it: the dtype is float32 or float64 (else ``ValueError``
     naming ``dtype``); ``fortran_order`` is read only with at most one
     dimension above 1 (else ``fortran_order``); a file with fewer data bytes
-    than its shape is ``truncated``. Every error is a ``ValueError`` whose
+    than its shape is ``truncated``; one with no values (shape ``(0,)``) is
+    refused too. Every error is a ``ValueError`` whose
     message starts with ``piper-plus: speaker_embedding: file-not-found``
     (no such file) or ``piper-plus: speaker_embedding: unreadable`` (it
     cannot be opened, is not .npy, or is one of the cases above, named in
@@ -195,6 +197,13 @@ def load_speaker_embedding_file(path):
             f"{_SPEAKER_EMBEDDING_ERROR}unreadable ({path}: fortran_order "
             "with more than one dimension above 1 is not read; save the array "
             "in C order)"
+        )
+    if math.prod(shape) == 0:
+        # No values (shape (0,), or any zero axis): nothing to feed, whatever
+        # the model's width is.
+        raise ValueError(
+            f"{_SPEAKER_EMBEDDING_ERROR}unreadable ({path}: no values, "
+            f"shape {tuple(shape)})"
         )
     try:
         array = np.load(path)

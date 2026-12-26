@@ -37,7 +37,10 @@ const CONTRACT_ERROR_PREFIX: &str = "piper-plus: ";
 /// the `invalid argument: ` / `inference failed: ` of the Rust `Display`,
 /// so the Python message starts with the code as in every other runtime:
 /// `InvalidArgument` -> `ValueError(reason)`, `Inference` ->
-/// `RuntimeError(reason)`.
+/// `RuntimeError(reason)`, `ModelLoad` (the load-time `speaker_embedding`
+/// width errors `dim-unknown` / `config-dim-mismatch` /
+/// `invalid-config-dim`, ValueError in the Python runtime too) ->
+/// `ValueError(reason)`.
 fn py_error_parts(err: &piper_core::PiperError) -> (PyErrKind, String) {
     use piper_core::PiperError as E;
     match err {
@@ -46,6 +49,9 @@ fn py_error_parts(err: &piper_core::PiperError) -> (PyErrKind, String) {
         }
         E::Inference(message) if message.starts_with(CONTRACT_ERROR_PREFIX) => {
             (PyErrKind::Runtime, message.clone())
+        }
+        E::ModelLoad(message) if message.starts_with(CONTRACT_ERROR_PREFIX) => {
+            (PyErrKind::Value, message.clone())
         }
         E::ConfigNotFound { .. }
         | E::InvalidConfig { .. }
@@ -273,7 +279,7 @@ impl PiperVoice {
     /// Args:
     ///     text: Input text to synthesize.
     ///     speaker_id: Speaker index for multi-speaker models (default: None).
-    ///     speaker_embedding: 192-dimensional speaker embedding for zero-shot TTS (default: None).
+    ///     speaker_embedding: Speaker embedding for zero-shot TTS, as wide as the model's speaker_embedding input (default: None).
     ///         When provided and the model supports it, takes priority over speaker_id.
     ///     language: Language code override (e.g. ``"ja"``, ``"en"``).
     ///         If omitted, the phonemizer auto-detects the language.
@@ -347,7 +353,7 @@ impl PiperVoice {
     /// Args:
     ///     texts: List of input texts to synthesize.
     ///     speaker_id: Speaker index for multi-speaker models (default: None).
-    ///     speaker_embedding: 192-dimensional speaker embedding for zero-shot TTS (default: None).
+    ///     speaker_embedding: Speaker embedding for zero-shot TTS, as wide as the model's speaker_embedding input (default: None).
     ///         When provided and the model supports it, takes priority over speaker_id.
     ///     language: Language code override (e.g. ``"ja"``, ``"en"``).
     ///         If omitted, the phonemizer auto-detects each text's language.
@@ -417,7 +423,7 @@ impl PiperVoice {
     ///     text: Input text to synthesize.
     ///     output_path: Path for the output WAV file.
     ///     speaker_id: Speaker index for multi-speaker models (default: None).
-    ///     speaker_embedding: 192-dimensional speaker embedding for zero-shot TTS (default: None).
+    ///     speaker_embedding: Speaker embedding for zero-shot TTS, as wide as the model's speaker_embedding input (default: None).
     ///     noise_scale: Noise scale for VITS stochastic synthesis (default: 0.4).
     ///     noise_w: Noise weight for duration predictor (default: 0.5).
     ///
@@ -901,6 +907,14 @@ mod tests {
                 (PyErrKind::Runtime, message.to_string())
             );
         }
+        // The load-time width errors: ValueError, as the Python runtime.
+        let dim_unknown = "piper-plus: speaker_embedding: dim-unknown (the model's \
+                           speaker_embedding input has a dynamic width; set \
+                           speaker_embedding_dim in config.json)";
+        assert_eq!(
+            py_error_parts(&piper_core::PiperError::ModelLoad(dim_unknown.to_string())),
+            (PyErrKind::Value, dim_unknown.to_string())
+        );
         // Without the prefix: the Rust Display, as before.
         assert_eq!(
             py_error_parts(&piper_core::PiperError::InvalidArgument {

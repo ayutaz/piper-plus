@@ -1072,6 +1072,7 @@ mod tests {
             num_languages: 1,
             language_id_map: HashMap::new(),
             speaker_id_map: HashMap::new(),
+            ..Default::default()
         };
         match expect_err(PiperVoice::create_phonemizer(&config, None)) {
             PiperError::UnsupportedLanguage { code } => {
@@ -1098,6 +1099,7 @@ mod tests {
             num_languages: 2,
             language_id_map: HashMap::new(),
             speaker_id_map: HashMap::new(),
+            ..Default::default()
         };
         let phonemizer = PiperVoice::create_phonemizer(&config, None)
             .unwrap_or_else(|e| panic!("bilingual config without language_id_map: {e}"));
@@ -1120,6 +1122,7 @@ mod tests {
                 .into_iter()
                 .collect(),
             speaker_id_map: HashMap::new(),
+            ..Default::default()
         };
         let result = PiperVoice::create_phonemizer(&config, None);
         assert!(result.is_ok(), "expected Ok, got: {:?}", result.err());
@@ -1149,6 +1152,7 @@ mod tests {
             .into_iter()
             .collect(),
             speaker_id_map: HashMap::new(),
+            ..Default::default()
         };
         let result = PiperVoice::create_phonemizer(&config, None);
         assert!(result.is_ok(), "expected Ok, got: {:?}", result.err());
@@ -1171,6 +1175,7 @@ mod tests {
                 .into_iter()
                 .collect(),
             speaker_id_map: HashMap::new(),
+            ..Default::default()
         };
         let phonemizer = PiperVoice::create_phonemizer(&config, None).unwrap();
         let (spanish, _) = piper_plus_g2p::Phonemizer::phonemize_with_prosody(
@@ -1206,6 +1211,7 @@ mod tests {
             num_languages: 6,
             language_id_map: HashMap::new(),
             speaker_id_map: HashMap::new(),
+            ..Default::default()
         };
         let phonemizer = PiperVoice::create_phonemizer(&config, None)
             .unwrap_or_else(|e| panic!("multilingual config without language_id_map: {e}"));
@@ -1228,6 +1234,7 @@ mod tests {
                 .into_iter()
                 .collect(),
             speaker_id_map: HashMap::new(),
+            ..Default::default()
         };
         let result = PiperVoice::create_phonemizer(&config, None);
         assert!(result.is_ok(), "expected Ok, got: {:?}", result.err());
@@ -1251,6 +1258,7 @@ mod tests {
                 .into_iter()
                 .collect(),
             speaker_id_map: HashMap::new(),
+            ..Default::default()
         };
         let phonemizer = PiperVoice::create_phonemizer(&config, None).unwrap();
         // English text should be detected as "en"
@@ -1270,6 +1278,7 @@ mod tests {
             num_languages: 1,
             language_id_map: HashMap::new(),
             speaker_id_map: HashMap::new(),
+            ..Default::default()
         };
         match expect_err(PiperVoice::create_phonemizer(&config, None)) {
             PiperError::UnsupportedLanguage { code } => {
@@ -1296,6 +1305,7 @@ mod tests {
             num_languages: 1,
             language_id_map: HashMap::new(),
             speaker_id_map: HashMap::new(),
+            ..Default::default()
         };
         // Single language: needs_lid() should return false
         assert!(!config.needs_lid());
@@ -1322,6 +1332,7 @@ mod tests {
             .into_iter()
             .collect(),
             speaker_id_map: HashMap::new(),
+            ..Default::default()
         };
         assert!(config.needs_lid());
         assert_eq!(config.language_id_map.get("ja"), Some(&0));
@@ -1344,6 +1355,7 @@ mod tests {
                 .into_iter()
                 .collect(),
             speaker_id_map: HashMap::new(),
+            ..Default::default()
         };
         assert!(config.needs_lid());
         assert_eq!(config.language_id_map.get("ja"), Some(&0));

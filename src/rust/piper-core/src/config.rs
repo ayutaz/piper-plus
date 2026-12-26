@@ -1,10 +1,13 @@
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use std::collections::HashMap;
 use std::path::Path;
 
 use crate::error::PiperError;
 
 pub type PhonemeIdMap = HashMap<String, Vec<i64>>;
+
+/// Prefix of the `speaker_embedding` width errors.
+pub const SPEAKER_EMBEDDING_ERROR_PREFIX: &str = "piper-plus: speaker_embedding: ";
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct VoiceConfig {
@@ -31,6 +34,146 @@ pub struct VoiceConfig {
 
     #[serde(default)]
     pub speaker_id_map: HashMap<String, i64>,
+
+    /// config.json の任意キー `speaker_embedding_dim` (top-level、無いか
+    /// `null` なら `None`)。JSON の整数でない値 (小数・文字列・真偽値など) も
+    /// ここでは読み込みを止めずに [`ConfigDim::NotInteger`] として持ち、モデルの
+    /// 読み込み時に [`resolve_speaker_embedding_dim`] が `invalid-config-dim`
+    /// にする (モデルに `speaker_embedding` 入力が無ければ幅は使わないため)。
+    #[serde(default, deserialize_with = "deserialize_config_dim")]
+    pub speaker_embedding_dim: Option<ConfigDim>,
+}
+
+/// config.json の `speaker_embedding_dim` の値 (読んだまま)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigDim {
+    /// JSON の整数 (0 以下も含む。検査は [`resolve_speaker_embedding_dim`])。
+    Integer(i64),
+    /// JSON の整数でない値 (`192.5` / `"192"` / `true` など)。JSON の表記を持つ。
+    NotInteger(String),
+}
+
+impl From<i64> for ConfigDim {
+    fn from(value: i64) -> Self {
+        Self::Integer(value)
+    }
+}
+
+impl std::fmt::Display for ConfigDim {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Integer(value) => write!(f, "{value}"),
+            Self::NotInteger(json) => f.write_str(json),
+        }
+    }
+}
+
+/// `speaker_embedding_dim` は型を問わず受け取る (`null` = キーが無いのと同じ)。
+/// 型の検査を serde の型エラーにせず、契約のコード `invalid-config-dim` で
+/// 止めるため。
+fn deserialize_config_dim<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ConfigDim>, D::Error> {
+    Ok(match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::Null => None,
+        serde_json::Value::Number(n) => Some(
+            n.as_i64()
+                .map_or_else(|| ConfigDim::NotInteger(n.to_string()), ConfigDim::Integer),
+        ),
+        other => Some(ConfigDim::NotInteger(other.to_string())),
+    })
+}
+
+impl Default for VoiceConfig {
+    /// serde の既定値と同じ (`num_speakers` / `num_languages` = 1)。
+    fn default() -> Self {
+        Self {
+            audio: AudioConfig::default(),
+            num_speakers: default_num_speakers(),
+            num_symbols: 0,
+            phoneme_type: PhonemeType::default(),
+            phoneme_id_map: PhonemeIdMap::new(),
+            num_languages: default_num_languages(),
+            language_id_map: HashMap::new(),
+            speaker_id_map: HashMap::new(),
+            speaker_embedding_dim: None,
+        }
+    }
+}
+
+/// モデルの `speaker_embedding` 入力の 2 番目の軸。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpeakerEmbeddingAxis {
+    /// モデルに `speaker_embedding` 入力が無い。
+    Absent,
+    /// 静的な幅。
+    Static(usize),
+    /// 動的 (symbolic / -1 / 0 / 不明)。
+    Dynamic,
+}
+
+impl SpeakerEmbeddingAxis {
+    /// ONNX の入力形状の 2 番目の値 (`None` = 軸が無い) から作る。
+    /// 正の値だけを静的な幅とみなし、-1 / 0 / 欠落は動的とする。
+    pub fn from_declared_dim(dim: Option<i64>) -> Self {
+        match dim {
+            Some(d) if d > 0 => Self::Static(d as usize),
+            _ => Self::Dynamic,
+        }
+    }
+}
+
+fn speaker_embedding_error(code: &str, detail: String) -> PiperError {
+    PiperError::ModelLoad(format!("{SPEAKER_EMBEDDING_ERROR_PREFIX}{code} ({detail})"))
+}
+
+/// `speaker_embedding` 入力の幅をモデルの読み込み時に決める。
+///
+/// - 入力が無い (`Absent`): 幅は不要 → `Ok(None)` (config の値は見ない)。
+/// - config の `speaker_embedding_dim` が JSON の整数でない、または 0 以下
+///   → `invalid-config-dim`。
+/// - 静的な軸: その値。config があって違えば `config-dim-mismatch`。
+/// - 動的な軸: config の値。config も無ければ `dim-unknown`
+///   (192 / 256 を黙って使わない)。
+pub fn resolve_speaker_embedding_dim(
+    axis: SpeakerEmbeddingAxis,
+    config_dim: Option<&ConfigDim>,
+) -> Result<Option<usize>, PiperError> {
+    if axis == SpeakerEmbeddingAxis::Absent {
+        return Ok(None);
+    }
+    let config_dim = match config_dim {
+        Some(ConfigDim::Integer(d)) if *d > 0 => Some(*d as usize),
+        Some(invalid) => {
+            return Err(speaker_embedding_error(
+                "invalid-config-dim",
+                format!(
+                    "config.json speaker_embedding_dim is {invalid}, must be a positive integer"
+                ),
+            ));
+        }
+        None => None,
+    };
+    match (axis, config_dim) {
+        (SpeakerEmbeddingAxis::Static(graph), Some(config)) if graph != config => {
+            Err(speaker_embedding_error(
+                "config-dim-mismatch",
+                format!(
+                    "the model's speaker_embedding input is {graph} wide but config.json \
+                     speaker_embedding_dim is {config}"
+                ),
+            ))
+        }
+        (SpeakerEmbeddingAxis::Static(graph), _) => Ok(Some(graph)),
+        (SpeakerEmbeddingAxis::Dynamic, Some(config)) => Ok(Some(config)),
+        (SpeakerEmbeddingAxis::Dynamic, None) => Err(speaker_embedding_error(
+            "dim-unknown",
+            "the model's speaker_embedding input has a dynamic width; set \
+             speaker_embedding_dim in config.json"
+                .to_string(),
+        )),
+        (SpeakerEmbeddingAxis::Absent, _) => Ok(None),
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

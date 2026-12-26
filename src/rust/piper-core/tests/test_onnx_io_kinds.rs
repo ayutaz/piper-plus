@@ -62,6 +62,9 @@ enum Expect {
     Audio,
     /// The error prefix (`errors.<code>` in cases.json).
     Error(String),
+    /// `"expect": "load-error"`: loading the voice fails with this prefix
+    /// (no synthesis runs). Kept out of [`load_cases`].
+    LoadError(String),
 }
 
 #[derive(Debug)]
@@ -112,13 +115,38 @@ fn fixture_copy(root: &Path, rel: &str) -> PathBuf {
     let dir = DIR.get_or_init(|| tempfile::tempdir().expect("temp dir"));
     let src = root.join(rel);
     let dst = dir.path().join(src.file_name().expect("file name"));
+    // Tests run in parallel: copy under a lock, so no test reads a file
+    // another one is still writing.
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if !dst.exists() {
         std::fs::copy(&src, &dst).unwrap_or_else(|e| panic!("copy {}: {e}", src.display()));
     }
     dst
 }
 
+/// The cases that load (`expect` audio / error).
 fn load_cases() -> (Vec<i64>, Vec<Case>) {
+    let (ids, cases) = all_cases();
+    let cases = cases
+        .into_iter()
+        .filter(|c| !matches!(c.expect, Expect::LoadError(_)))
+        .collect();
+    (ids, cases)
+}
+
+/// The `expect: load-error` cases.
+fn load_error_cases() -> Vec<Case> {
+    let (_, cases) = all_cases();
+    let cases: Vec<Case> = cases
+        .into_iter()
+        .filter(|c| matches!(c.expect, Expect::LoadError(_)))
+        .collect();
+    assert!(!cases.is_empty(), "cases.json has load-error cases");
+    cases
+}
+
+fn all_cases() -> (Vec<i64>, Vec<Case>) {
     let root = repo_root();
     let doc = fixture_doc();
     assert_eq!(doc["schema_version"], 2, "cases.json schema_version");
@@ -143,14 +171,17 @@ fn load_cases() -> (Vec<i64>, Vec<Case>) {
             language: c["language"].as_str().map(str::to_string),
             expect: match c["expect"].as_str().expect("expect") {
                 "audio" => Expect::Audio,
-                "error" => {
+                kind @ ("error" | "load-error") => {
                     let code = c["error"].as_str().expect("error code");
-                    Expect::Error(
-                        doc["errors"][code]
-                            .as_str()
-                            .unwrap_or_else(|| panic!("errors.{code} in cases.json"))
-                            .to_string(),
-                    )
+                    let prefix = doc["errors"][code]
+                        .as_str()
+                        .unwrap_or_else(|| panic!("errors.{code} in cases.json"))
+                        .to_string();
+                    if kind == "error" {
+                        Expect::Error(prefix)
+                    } else {
+                        Expect::LoadError(prefix)
+                    }
                 }
                 other => panic!("unknown expect {other:?}"),
             },
@@ -158,7 +189,7 @@ fn load_cases() -> (Vec<i64>, Vec<Case>) {
             declares_durations: c["outputs"].get("durations").is_some(),
         })
         .collect::<Vec<_>>();
-    assert_eq!(cases.len(), 12, "cases.json has 12 cases");
+    assert_eq!(cases.len(), 13, "cases.json has 13 cases");
     (phoneme_ids, cases)
 }
 
@@ -265,6 +296,7 @@ type Outcome = Result<(Vec<i16>, Option<Vec<f32>>), PiperError>;
 fn check_outcome(entry: &str, case: &Case, result: Outcome, check_durations: bool) {
     match &case.expect {
         Expect::Error(prefix) => assert_error_prefix(entry, case, prefix, result),
+        Expect::LoadError(_) => panic!("{entry} [{}]: a load-error case ran", case.name),
         Expect::Audio => {
             let (audio, durations) =
                 result.unwrap_or_else(|e| panic!("{entry} [{}]: {e}", case.name));
@@ -521,6 +553,7 @@ fn engine_and_voice_warmup_every_case() {
             Expect::Error(prefix) => {
                 assert_error_prefix("OnnxEngine::warmup", case, prefix, result)
             }
+            Expect::LoadError(_) => unreachable!("filtered out by load_cases"),
             Expect::Audio => {
                 result.unwrap_or_else(|e| panic!("OnnxEngine::warmup {}: {e}", case.name))
             }
@@ -538,6 +571,7 @@ fn engine_and_voice_warmup_every_case() {
             Expect::Error(prefix) => {
                 assert_error_prefix("PiperVoice::warmup", case, prefix, result)
             }
+            Expect::LoadError(_) => unreachable!("filtered out by load_cases"),
             Expect::Audio => {
                 result.unwrap_or_else(|e| panic!("PiperVoice::warmup {}: {e}", case.name))
             }
@@ -654,6 +688,7 @@ fn wasm_feeds_expected_values_every_case() {
             // WasmVoice does not read durations.
             match &case.expect {
                 Expect::Error(prefix) => assert_error_prefix(&entry, case, prefix, result),
+                Expect::LoadError(_) => unreachable!("filtered out by load_cases"),
                 Expect::Audio => {
                     let r = result.unwrap_or_else(|e| panic!("{entry} [{}]: {e}", case.name));
                     assert!(!r.audio_samples.is_empty(), "{entry} [{}]", case.name);
@@ -710,4 +745,230 @@ fn embedding_for_a_graph_without_the_input_is_not_fed() {
         ran += 1;
     }
     assert!(ran >= 3, "expected kinds without speaker_embedding");
+}
+
+/// `expect: load-error` (`symbolic-embedding-width-no-config-dim`): a
+/// symbolic `speaker_embedding` width and no config.json
+/// `speaker_embedding_dim` fails the load of every public loader with the
+/// case's error (`piper-plus: speaker_embedding: dim-unknown`), instead of
+/// assuming 192. The config itself reads.
+#[test]
+fn load_error_cases_fail_every_loader() {
+    for case in load_error_cases() {
+        let Expect::LoadError(prefix) = &case.expect else {
+            unreachable!()
+        };
+        let config = VoiceConfig::load(&case.config)
+            .unwrap_or_else(|e| panic!("VoiceConfig::load {}: {e}", case.name));
+        let model = std::fs::read(&case.model).expect("model bytes");
+        let config_json = std::fs::read_to_string(&case.config).expect("config");
+        for (entry, err) in [
+            (
+                "OnnxEngine::load",
+                OnnxEngine::load(&case.model, &config, "cpu").err(),
+            ),
+            (
+                "PiperVoice::load",
+                PiperVoice::load(&case.model, Some(&case.config), "cpu").err(),
+            ),
+            (
+                "WasmVoice::load_from_bytes",
+                WasmVoice::load_from_bytes(&model, &config_json).err(),
+            ),
+        ] {
+            match err {
+                Some(PiperError::ModelLoad(message)) => assert!(
+                    message.starts_with(prefix.as_str()),
+                    "{entry} [{}]: {message:?} must start with {prefix:?}",
+                    case.name
+                ),
+                other => panic!(
+                    "{entry} [{}]: expected ModelLoad({prefix:?}...), got {other:?}",
+                    case.name
+                ),
+            }
+        }
+    }
+}
+
+/// A copy of `case`'s model in its own directory (the engine writes its
+/// `.opt.onnx` cache next to the model) and its config.json with the
+/// top-level `speaker_embedding_dim` set to `dim` (`None` removes the key).
+fn with_config_dim(case: &Case, dim: Option<Value>) -> (tempfile::TempDir, PathBuf, String) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let model = dir.path().join("model.onnx");
+    std::fs::copy(&case.model, &model).expect("copy model");
+    let mut config: Value =
+        serde_json::from_str(&std::fs::read_to_string(&case.config).expect("config"))
+            .expect("config json");
+    match dim {
+        Some(dim) => config["speaker_embedding_dim"] = dim,
+        None => {
+            config
+                .as_object_mut()
+                .unwrap()
+                .remove("speaker_embedding_dim");
+        }
+    }
+    let config = serde_json::to_string(&config).unwrap();
+    std::fs::write(dir.path().join("model.onnx.json"), &config).expect("write config");
+    (dir, model, config)
+}
+
+/// Load `model` with `config` through `OnnxEngine::load`, `PiperVoice::load`
+/// and `WasmVoice::load_from_bytes`: the resolved width of each, or the
+/// error message.
+fn load_width_everywhere(model: &Path, config: &str) -> Vec<(&'static str, Result<usize, String>)> {
+    let config_path = model.with_extension("onnx.json");
+    let message = |e: PiperError| match e {
+        PiperError::ModelLoad(m) => m,
+        other => format!("not ModelLoad: {other:?}"),
+    };
+    let voice_config = VoiceConfig::load(&config_path).expect("config reads");
+    vec![
+        (
+            "OnnxEngine::load",
+            OnnxEngine::load(model, &voice_config, "cpu")
+                .map(|e| e.capabilities().speaker_embedding_dim)
+                .map_err(message),
+        ),
+        (
+            "PiperVoice::load",
+            PiperVoice::load(model, Some(&config_path), "cpu")
+                .map(|v| v.engine().capabilities().speaker_embedding_dim)
+                .map_err(message),
+        ),
+        (
+            "WasmVoice::load_from_bytes",
+            WasmVoice::load_from_bytes(&std::fs::read(model).unwrap(), config)
+                .map(|v| v.capabilities().speaker_embedding_dim)
+                .map_err(message),
+        ),
+    ]
+}
+
+/// The load-time width rule (Issue #1082, `resolve_speaker_embedding_dim`)
+/// on every loader: a static graph width is checked against config.json
+/// `speaker_embedding_dim` (`config-dim-mismatch`); a symbolic one takes the
+/// config value, whatever it is (no 192); a config value that is not a
+/// positive JSON integer is `invalid-config-dim`; a graph without
+/// `speaker_embedding` ignores the key.
+#[test]
+fn speaker_embedding_dim_is_resolved_at_load_on_every_loader() {
+    use serde_json::json;
+    let (_, cases) = load_cases();
+    let symbolic = cases
+        .iter()
+        .find(|c| c.name == "symbolic-embedding-width")
+        .expect("symbolic-embedding-width");
+    let fixed = cases
+        .iter()
+        .find(|c| {
+            c.width.is_some()
+                && c.raw["speaker_embedding_dim"].is_u64()
+                && c.expect == Expect::Audio
+        })
+        .expect("a case with a fixed width");
+    let fixed_width = fixed.width.unwrap();
+    let absent = cases
+        .iter()
+        .find(|c| c.width.is_none() && c.expect == Expect::Audio)
+        .expect("a case without speaker_embedding");
+
+    let expect_ok = |case: &Case, dim: Option<Value>, want: usize| {
+        let (_dir, model, config) = with_config_dim(case, dim.clone());
+        for (entry, got) in load_width_everywhere(&model, &config) {
+            assert_eq!(got, Ok(want), "{entry} [{}] config dim {dim:?}", case.name);
+        }
+    };
+    let expect_err = |case: &Case, dim: Option<Value>, code: &str| {
+        let (_dir, model, config) = with_config_dim(case, dim.clone());
+        let prefix = format!("piper-plus: speaker_embedding: {code} (");
+        for (entry, got) in load_width_everywhere(&model, &config) {
+            match got {
+                Err(m) if m.starts_with(&prefix) => {}
+                other => panic!(
+                    "{entry} [{}] config dim {dim:?}: expected {prefix:?}, got {other:?}",
+                    case.name
+                ),
+            }
+        }
+    };
+
+    // Fixed width: the graph's, checked against the config.
+    expect_ok(fixed, None, fixed_width);
+    expect_ok(fixed, Some(json!(fixed_width)), fixed_width);
+    expect_err(fixed, Some(json!(fixed_width + 1)), "config-dim-mismatch");
+    // Symbolic width: the config value (also one other than 192).
+    expect_ok(symbolic, Some(json!(192)), 192);
+    expect_ok(symbolic, Some(json!(100)), 100);
+    expect_err(symbolic, None, "dim-unknown");
+    // `null` is the same as no key.
+    expect_err(symbolic, Some(Value::Null), "dim-unknown");
+    // Not a positive JSON integer: invalid-config-dim, not a parser error.
+    for bad in [
+        json!(0),
+        json!(-1),
+        json!(192.5),
+        json!("192"),
+        json!(true),
+        json!([192]),
+    ] {
+        expect_err(symbolic, Some(bad.clone()), "invalid-config-dim");
+        expect_err(fixed, Some(bad), "invalid-config-dim");
+    }
+    // No speaker_embedding input: no width, the key is ignored.
+    for any in [None, Some(json!(192)), Some(json!("192")), Some(json!(0))] {
+        expect_ok(absent, any, 0);
+    }
+}
+
+/// With a symbolic width the resolved config value is the width of the zero
+/// fallback and of the `wrong-dim` check on `OnnxEngine::synthesize` and
+/// `WasmVoice`: a config of 100 refuses a 192-value embedding before the
+/// session runs (no 192 is assumed).
+#[test]
+fn symbolic_width_follows_the_config_value_on_synthesis() {
+    use serde_json::json;
+    let (ids, cases) = load_cases();
+    let symbolic = cases
+        .iter()
+        .find(|c| c.name == "symbolic-embedding-width")
+        .expect("symbolic-embedding-width");
+    let (_dir, model, config) = with_config_dim(symbolic, Some(json!(100)));
+    let voice_config = VoiceConfig::load(&model.with_extension("onnx.json")).unwrap();
+    let mut engine = OnnxEngine::load(&model, &voice_config, "cpu").unwrap();
+    let result = engine.synthesize(&SynthesisRequest {
+        phoneme_ids: ids.clone(),
+        language_id: symbolic.language_id,
+        speaker_embedding: Some(vec![0.1; 192]),
+        ..SynthesisRequest::default()
+    });
+    assert_error_prefix(
+        "OnnxEngine::synthesize",
+        symbolic,
+        SPEAKER_EMBEDDING_WRONG_DIM_PREFIX,
+        result,
+    );
+    assert!(
+        engine.last_conditioning_feed().is_none(),
+        "the session must not run"
+    );
+
+    let mut wasm = WasmVoice::load_from_bytes(&std::fs::read(&model).unwrap(), &config).unwrap();
+    let result = wasm.synthesize_ids_with_embedding(
+        &ids,
+        None,
+        symbolic.language_id,
+        Some(&[0.1; 192]),
+        0.667,
+        1.0,
+        0.8,
+    );
+    assert_error_prefix(
+        "WasmVoice::synthesize_ids_with_embedding",
+        symbolic,
+        SPEAKER_EMBEDDING_WRONG_DIM_PREFIX,
+        result,
+    );
 }

@@ -38,9 +38,14 @@ def _make_config(num_speakers: int = 1) -> PiperConfig:
 
 
 def _make_input_descriptor(name: str) -> MagicMock:
-    """Create a mock ONNX input descriptor with the given name."""
+    """Create a mock ONNX input descriptor with the given name.
+
+    ``speaker_embedding`` declares a static 192 axis, as the zero-shot
+    export does; the voice resolves its width from it when built (#1082).
+    """
     inp = MagicMock()
     inp.name = name
+    inp.shape = [1, 192] if name == "speaker_embedding" else [1]
     return inp
 
 

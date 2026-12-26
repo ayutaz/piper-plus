@@ -157,12 +157,15 @@ def _write_timing(timing: Any, path: str, timing_format: str) -> None:
     _LOGGER.info("Wrote phoneme timing to %s", path)
 
 
-def _durations_unavailable_warning(voice: Any) -> str:
-    """The one stderr line of ``--output-timing`` when no timing can be made.
+def _durations_unavailable_warning(voice: Any, timing_path: str) -> str:
+    """The stderr line of ``--output-timing`` for a timing file not written.
 
-    ``piper-plus: durations: wrong-dtype`` for a durations output that is not
-    float32, ``missing`` for a graph without one, ``unaligned`` when the
-    durations did not match the phoneme tokens.
+    ``piper-plus: durations: <code> (<reason>); no timing written to <path>``
+    (``docs/spec/onnx-io-signature.toml`` ``[runtime_feed]``), one per timing
+    file: ``wrong-dtype`` for a durations output that is not float32,
+    ``missing`` for a graph without one, ``unavailable`` when the durations
+    are float32 but none line up with this synthesis (SSML, or a length
+    that does not match the phonemes).
     """
     declared = {o.name: getattr(o, "type", None) for o in voice.session.get_outputs()}
     if "durations" not in declared:
@@ -173,8 +176,18 @@ def _durations_unavailable_warning(voice: Any) -> str:
             "expected float32)"
         )
     else:
-        reason = "unaligned (the durations did not match the phoneme tokens)"
-    return f"{_DURATIONS_WARNING_PREFIX}{reason}; no phoneme timing written"
+        reason = "unavailable (no durations line up with this synthesis)"
+    where = "stdout" if timing_path == "-" else timing_path
+    return f"{_DURATIONS_WARNING_PREFIX}{reason}; no timing written to {where}"
+
+
+class _DropDurationsWarnings(logging.Filter):
+    """Drops the library's per-synthesis ``piper-plus: durations:`` warning:
+    with ``--output-timing`` the CLI's own line (one per timing file not
+    written) replaces it."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return not record.getMessage().startswith(_DURATIONS_WARNING_PREFIX)
 
 
 def _wav_bytes(sample_rate: int, write_frames) -> bytes:
@@ -500,9 +513,8 @@ def _main() -> None:
         metavar="FILE",
         help=(
             "Path to speaker embedding file (.npy, float32) for zero-shot TTS. "
-            "Its length must be the model's speaker_embedding width: 192 for a "
-            "zero-shot model, the model's own width (e.g. 256) for a model "
-            "with speaker_embedding_mask"
+            "Its length must be the model's speaker_embedding width: the "
+            "width the graph declares, else the config's speaker_embedding_dim"
         ),
     )
     parser.add_argument(
@@ -587,9 +599,11 @@ def _main() -> None:
         metavar="FILE",
         help=(
             "Write phoneme timing to FILE ('-' for stdout) from the model's "
-            "durations output; a model without usable (float32) durations "
-            "gets the audio, no timing file and a 'piper-plus: durations:' "
-            "warning. With --output-dir each input line gets "
+            "durations output. When the durations cannot be used (not "
+            "float32, no durations output, or none that line up, e.g. SSML) "
+            "the audio is still written, the timing file is not, and stderr "
+            "gets one 'piper-plus: durations: <code> (...); no timing written "
+            "to FILE' line per timing file. With --output-dir each input line gets "
             "FILE_001, FILE_002, ... (the suffix goes before the extension). "
             "Not available with --output-raw, --streaming or --json-input"
         ),
@@ -876,7 +890,11 @@ def _main() -> None:
             _LOGGER.debug("Custom dict: %r -> %r", text, rewritten)
         return rewritten
 
-    timing_warned: list[bool] = []
+    if args.output_timing:
+        # The durations warning of the synthesis (logged by piper_plus.voice)
+        # is replaced by the CLI's line, so stderr has exactly one
+        # ``piper-plus: durations:`` line per timing file not written.
+        logging.getLogger("piper_plus.voice").addFilter(_DropDurationsWarnings())
 
     def render(text: str, timing_path: str | None) -> bytes:
         """The WAV of *text*, made in memory; its timing goes to *timing_path*.
@@ -896,12 +914,11 @@ def _main() -> None:
 
         wav_data = _wav_bytes(voice.config.sample_rate, write_frames)
         if timing_path is not None and timing_holder[0] is None:
-            # The durations are not usable (none, not float32, not aligned):
-            # the audio is written, no timing file, one warning line, exit 0
-            # (docs/spec/onnx-io-signature.toml [runtime_feed]).
-            if not timing_warned:
-                print(_durations_unavailable_warning(voice), file=sys.stderr)
-                timing_warned.append(True)
+            # The durations are not usable (none, not float32, none that line
+            # up): the audio is written, no timing file (an existing one is
+            # left as it was), one line for this timing file, exit 0 — also
+            # with --debug (docs/spec/onnx-io-signature.toml [runtime_feed]).
+            print(_durations_unavailable_warning(voice, timing_path), file=sys.stderr)
         elif timing_path is not None:
             try:
                 _write_timing(timing_holder[0], timing_path, args.timing_format)

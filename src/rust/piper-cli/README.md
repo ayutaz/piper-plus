@@ -81,16 +81,23 @@ piper-plus-cli --model models/zs-v1/base.onnx \
 ```
 
 `--reference-audio` additionally requires `--speaker-encoder-model` and lets
-the CLI compute the embedding. The model's ONNX metadata determines the
-required dimension; legacy models may use a different encoder. A zero-shot
-model (a `speaker_embedding` input without `speaker_embedding_mask`) gets a
-`--speaker-embedding` file padded or truncated to 192 values with a warning.
-Any other embedding whose size is not the model's width (192 when the width
-is symbolic) stops the CLI before inference with
+the CLI compute the embedding. The embedding width is decided when the model
+loads: the width of the model's `speaker_embedding` input, or, when that axis
+is dynamic, the top-level `speaker_embedding_dim` of config.json (no width is
+assumed). A dynamic axis without `speaker_embedding_dim` stops the CLI with
+`piper-plus: speaker_embedding: dim-unknown`; a config value that differs
+from a fixed model width with `piper-plus: speaker_embedding:
+config-dim-mismatch`; a value that is not a positive integer with
+`piper-plus: speaker_embedding: invalid-config-dim`. Legacy models may use a
+different encoder. A zero-shot model (a `speaker_embedding` input without
+`speaker_embedding_mask`) gets a `--speaker-embedding` file padded or
+truncated to that width with a warning. Any other embedding whose size is
+not that width stops the CLI before inference with
 `piper-plus: speaker_embedding: wrong-dim`. A `--speaker-embedding` file that
 does not exist stops it with `piper-plus: speaker_embedding: file-not-found`;
 one that cannot be read (a directory, a broken `.npy`, raw float32 data whose
-length is not a multiple of 4) with `piper-plus: speaker_embedding: unreadable`.
+length is not a multiple of 4, a file with no values) with
+`piper-plus: speaker_embedding: unreadable`.
 
 With a 192-dimensional encoder such as `campplus.onnx`, the CLI computes the
 embedding with the zs-v1 recipe (Kaiser resampling, Kaldi fbank, L2
@@ -141,10 +148,13 @@ float32 or `piper-plus: output: missing` for one without an output named
 existing one. A `durations` output that is not float32 only logs
 `piper-plus: durations: wrong-dtype`: the audio is written without phoneme
 timing. With `--output-timing FILE` (or the deprecated `--timing`) and no
-usable durations (not float32, or a model without a `durations` output), the
-audio is still written, no timing file is created, the exit status is 0 and
-stderr has one line such as
-`piper-plus: durations: missing (...); no timing written to FILE`.
+usable durations, the audio is still written, no timing file is created (an
+existing one is left as it is), the exit status is 0 and stderr has one line,
+also with `--quiet`: `piper-plus: durations: <code> (...); no timing written
+to FILE` (`... to stderr` for `--timing`). The code is `wrong-dtype` (the
+`durations` output is not float32), `missing` (the model has no `durations`
+output) or `unavailable` (float32 durations, but this synthesis has no
+aligned durations, as with SSML).
 
 Choose IDs from the model configuration. Use `--batch FILE` for one utterance per line.
 `--output-timing FILE` with `--timing-format json|tsv|srt` writes the phoneme timing of a `--text`

@@ -18,6 +18,11 @@ from pathlib import Path
 import numpy as np
 import onnxruntime as ort
 
+from ..config import (
+    SPEAKER_EMBEDDING_DIM_KEY,
+    resolve_speaker_embedding_dim,
+    session_speaker_embedding_dim,
+)
 from ..util import audio_float_to_int16 as _voice_audio_float_to_int16
 
 # PiperVoice's session, warmup and short-text steps, so this engine (and the
@@ -224,6 +229,23 @@ WARMUP_PHONEME_LENGTH = 100
 DEFAULT_WARMUP_RUNS = 2
 
 
+def speaker_embedding_dim(
+    session: ort.InferenceSession, config: dict | None
+) -> int | None:
+    """Width of *session*'s ``speaker_embedding`` input for *config*.
+
+    The graph's static width, checked against the config's optional
+    ``speaker_embedding_dim``; for a dynamic width the config value
+    (:func:`piper_plus.config.resolve_speaker_embedding_dim`). ``None`` when
+    the model has no such input. Raises ``ValueError`` with
+    ``piper-plus: speaker_embedding: <code>`` when it cannot be resolved.
+    """
+    return resolve_speaker_embedding_dim(
+        session_speaker_embedding_dim(session),
+        (config or {}).get(SPEAKER_EMBEDDING_DIM_KEY),
+    )
+
+
 def warmup_session(
     session: ort.InferenceSession,
     config: dict | None = None,
@@ -234,9 +256,16 @@ def warmup_session(
 
     The warmup of ``PiperVoice`` (``[warmup]`` of
     ``docs/spec/ort-session-contract.toml``). Set
-    ``PIPER_PLUS_DISABLE_WARMUP=1`` to skip.
+    ``PIPER_PLUS_DISABLE_WARMUP=1`` to skip. A ``speaker_embedding`` input
+    gets the width :func:`speaker_embedding_dim` resolves from *config*
+    (an unresolvable width raises before the warmup).
     """
-    _warmup_session(session, runs=runs, phoneme_length=WARMUP_PHONEME_LENGTH)
+    _warmup_session(
+        session,
+        runs=runs,
+        phoneme_length=WARMUP_PHONEME_LENGTH,
+        speaker_embedding_dim=speaker_embedding_dim(session, config),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -343,7 +372,8 @@ def _synthesize_short_text_aware(
 
     # [runtime_feed] of docs/spec/onnx-io-signature.toml: sid / lid whenever
     # the graph declares them (the id or 0), the embedding or zeros of the
-    # graph width, and the mask only when declared.
+    # width resolved from the graph and the config, and the mask only when
+    # declared.
     fill_declared_inputs(
         session,
         feed,
@@ -351,6 +381,11 @@ def _synthesize_short_text_aware(
         language_id=language_id,
         speaker_embedding=speaker_embedding,
         input_names=input_names,
+        speaker_embedding_dim=(
+            speaker_embedding_dim(session, config)
+            if "speaker_embedding" in input_names
+            else None
+        ),
     )
 
     output_names = [o.name for o in session.get_outputs()]
@@ -427,15 +462,18 @@ def synthesize(
             *phoneme_ids* length.
         speaker_embedding: Speaker embedding for a zero-shot model (with
             ``speaker_embedding_mask`` = 1 when the graph declares the mask);
-            *None* feeds zeros of the graph width (mask 0 when declared).
+            *None* feeds zeros of the width (mask 0 when declared): the
+            graph's static width, else ``config["speaker_embedding_dim"]``
+            (:func:`speaker_embedding_dim`).
 
     Raises:
         ValueError: ``piper-plus: output: wrong-dtype`` when the model's
             audio output is not float32, ``piper-plus: output: missing``
             when the model has no output named ``output`` and
             ``piper-plus: speaker_embedding: wrong-dim`` when
-            *speaker_embedding* is not the graph's width (192 when
-            symbolic).
+            *speaker_embedding* is not that width; ``dim-unknown`` /
+            ``config-dim-mismatch`` / ``invalid-config-dim`` when the width
+            cannot be resolved from the graph and *config*.
 
     Returns:
         1-D ``int16`` numpy array of PCM audio samples, peak-normalized as

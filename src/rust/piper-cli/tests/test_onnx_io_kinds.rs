@@ -19,10 +19,13 @@
 //!
 //! `--speaker-embedding FILE` (`docs/spec/inference-input-contract.toml`
 //! `[speaker_embedding.file]`): a zero-shot graph (speaker_embedding without
-//! speaker_embedding_mask) takes the values padded / truncated to 192; any
-//! other graph gets the file as it is and a width it does not take is
+//! speaker_embedding_mask) takes the values padded / truncated to the width
+//! resolved at load (the graph's, else config.json `speaker_embedding_dim`);
+//! any other graph gets the file as it is and a width it does not take is
 //! `piper-plus: speaker_embedding: wrong-dim`, as is a JSONL
-//! `speaker_embedding` of the wrong width.
+//! `speaker_embedding` of the wrong width. A symbolic width without
+//! `speaker_embedding_dim` (`expect: load-error`) fails the load with
+//! `piper-plus: speaker_embedding: dim-unknown`.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -69,6 +72,10 @@ fn fixture_copy(root: &Path, rel: &str) -> PathBuf {
     let dir = DIR.get_or_init(|| tempfile::tempdir().expect("temp dir"));
     let src = root.join(rel);
     let dst = dir.path().join(src.file_name().expect("file name"));
+    // Tests run in parallel: copy under a lock, so no test reads a file
+    // another one is still writing.
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if !dst.exists() {
         std::fs::copy(&src, &dst).unwrap_or_else(|e| panic!("copy {}: {e}", src.display()));
     }
@@ -106,7 +113,38 @@ impl Case {
     }
 }
 
+/// The cases that load (`expect` audio / error); the `load-error` ones are
+/// in [`load_error_cases`].
 fn load_cases() -> (Vec<i64>, Vec<Case>) {
+    let (ids, cases) = all_cases();
+    let cases = cases
+        .into_iter()
+        .filter(|c| c.raw["expect"] != "load-error")
+        .collect();
+    (ids, cases)
+}
+
+/// The `expect: load-error` cases and their error prefix.
+fn load_error_cases() -> Vec<(Case, String)> {
+    let doc = fixture_doc();
+    let (_, cases) = all_cases();
+    let cases: Vec<(Case, String)> = cases
+        .into_iter()
+        .filter(|c| c.raw["expect"] == "load-error")
+        .map(|c| {
+            let code = c.raw["error"].as_str().expect("error code");
+            let prefix = doc["errors"][code]
+                .as_str()
+                .expect("errors.<code>")
+                .to_string();
+            (c, prefix)
+        })
+        .collect();
+    assert!(!cases.is_empty(), "cases.json has load-error cases");
+    cases
+}
+
+fn all_cases() -> (Vec<i64>, Vec<Case>) {
     let root = repo_root();
     let doc = fixture_doc();
     let ids = doc["phoneme_ids"]
@@ -144,7 +182,7 @@ fn load_cases() -> (Vec<i64>, Vec<Case>) {
             }),
         })
         .collect();
-    assert_eq!(cases.len(), 12, "cases.json has 12 cases");
+    assert_eq!(cases.len(), 13, "cases.json has 13 cases");
     (ids, cases)
 }
 
@@ -603,18 +641,33 @@ fn speaker_embedding_file_every_embedding_case() {
     assert!(ran >= 8, "expected the embedding cases");
 }
 
-/// A zero-shot graph (no mask) takes the file padded / truncated to 192.
+/// A zero-shot graph (no mask) takes the file padded / truncated to the
+/// width resolved at load: the graph's static width, or config.json
+/// `speaker_embedding_dim` when the axis is symbolic.
 #[test]
-fn speaker_embedding_file_is_fitted_to_192_for_a_zero_shot_graph() {
+fn speaker_embedding_file_is_fitted_to_the_resolved_width_for_a_zero_shot_graph() {
     let (ids, cases) = load_cases();
     let tmp = tempfile::tempdir().unwrap();
-    let case = cases
+    let zero_shot: Vec<&Case> = cases
         .iter()
-        .find(|c| c.width == Some(192) && !c.declares_mask && c.error.is_none())
-        .expect("a zero-shot kind");
-    for len in [100, 256] {
-        let emb = write_raw_embedding(tmp.path(), &format!("zs-{len}.bin"), &vec![0.05; len]);
-        let out = tmp.path().join(format!("zs-{len}.wav"));
+        .filter(|c| c.width.is_some() && !c.declares_mask && c.error.is_none())
+        .collect();
+    assert!(
+        zero_shot
+            .iter()
+            .any(|c| c.name == "symbolic-embedding-width"),
+        "the symbolic case is a zero-shot graph"
+    );
+    for case in zero_shot {
+        let width = case.width.unwrap();
+        fit_one_case(&ids, case, tmp.path(), width);
+    }
+}
+
+fn fit_one_case(ids: &[i64], case: &Case, tmp: &Path, width: usize) {
+    for len in [width / 2, width + 64] {
+        let emb = write_raw_embedding(tmp, &format!("{}-{len}.bin", case.name), &vec![0.05; len]);
+        let out = tmp.join(format!("{}-{len}.wav", case.name));
         let output = run(
             case,
             &[
@@ -624,7 +677,7 @@ fn speaker_embedding_file_is_fitted_to_192_for_a_zero_shot_graph() {
                 "--speaker-embedding",
                 emb.to_str().unwrap(),
             ],
-            Some(jsonl_line(&ids, case.language_id, &[])),
+            Some(jsonl_line(ids, case.language_id, &[])),
         );
         check_run(
             &format!("{len}-value file"),
@@ -638,7 +691,11 @@ fn speaker_embedding_file_is_fitted_to_192_for_a_zero_shot_graph() {
             .as_array()
             .unwrap()
             .len();
-        assert_eq!(fed, 192, "[{}] {len}-value file fitted to 192", case.name);
+        assert_eq!(
+            fed, width,
+            "[{}] {len}-value file fitted to {width}",
+            case.name
+        );
     }
 }
 
@@ -804,7 +861,8 @@ fn jsonl_id_types_are_checked() {
 /// file that cannot be read is one stderr line, before the model runs, with
 /// no output file: `piper-plus: speaker_embedding: file-not-found` for a
 /// missing file, `...: unreadable` for a truncated `.npy`, an unsupported
-/// dtype, raw data that is not a multiple of 4 bytes, or a directory.
+/// dtype, raw data that is not a multiple of 4 bytes, a directory, or a file
+/// with no values (0-byte raw data, a shape (0,) `.npy`).
 #[test]
 fn speaker_embedding_file_errors_are_one_line() {
     let (ids, cases) = load_cases();
@@ -813,8 +871,8 @@ fn speaker_embedding_file_errors_are_one_line() {
         .iter()
         .find(|c| c.width == Some(192) && c.error.is_none())
         .expect("an embedding case");
-    let npy = |descr: &str, data_len: usize| -> Vec<u8> {
-        let header = format!("{{'descr': '{descr}', 'fortran_order': False, 'shape': (192,), }}");
+    let npy = |descr: &str, shape: &str, data_len: usize| -> Vec<u8> {
+        let header = format!("{{'descr': '{descr}', 'fortran_order': False, 'shape': {shape}, }}");
         let pad = 63 - (10 + header.len()) % 64;
         let header = format!("{header}{}\n", " ".repeat(pad));
         let mut bytes = b"\x93NUMPY\x01\x00".to_vec();
@@ -826,13 +884,18 @@ fn speaker_embedding_file_errors_are_one_line() {
     let missing = tmp.path().join("missing.npy");
     // 192 float32 values need 768 bytes.
     let truncated = tmp.path().join("truncated.npy");
-    std::fs::write(&truncated, npy("<f4", 16)).unwrap();
+    std::fs::write(&truncated, npy("<f4", "(192,)", 16)).unwrap();
     let int_npy = tmp.path().join("int.npy");
-    std::fs::write(&int_npy, npy("<i4", 768)).unwrap();
+    std::fs::write(&int_npy, npy("<i4", "(192,)", 768)).unwrap();
     let odd_raw = tmp.path().join("odd.bin");
     std::fs::write(&odd_raw, [0u8; 767]).unwrap();
     let directory = tmp.path().join("a-directory");
     std::fs::create_dir(&directory).unwrap();
+    // Files with no values: 0-byte raw data and a shape (0,) `.npy`.
+    let empty_raw = tmp.path().join("empty.bin");
+    std::fs::write(&empty_raw, b"").unwrap();
+    let empty_npy = tmp.path().join("empty.npy");
+    std::fs::write(&empty_npy, npy("<f4", "(0,)", 0)).unwrap();
     const NOT_FOUND: &str = "piper-plus: speaker_embedding: file-not-found";
     const UNREADABLE: &str = "piper-plus: speaker_embedding: unreadable";
     for (file, prefix) in [
@@ -841,6 +904,8 @@ fn speaker_embedding_file_errors_are_one_line() {
         (&int_npy, UNREADABLE),
         (&odd_raw, UNREADABLE),
         (&directory, UNREADABLE),
+        (&empty_raw, UNREADABLE),
+        (&empty_npy, UNREADABLE),
     ] {
         let out = tmp.path().join("emb-error.wav");
         let output = run(
@@ -867,101 +932,222 @@ fn speaker_embedding_file_errors_are_one_line() {
     }
 }
 
-/// `--output-timing` (and the deprecated `--timing`) on every audio case.
-/// With float32 durations the timing is written. Without usable durations
-/// (`int64-durations`: wrong-dtype; a graph without a durations output:
-/// missing) the audio is still written, no timing file is created, exit is
-/// 0, and stderr has exactly one `piper-plus: durations: <code> (...); no
-/// timing written to <path>` line (the engine's own durations warning is not
-/// a second one).
+/// `--output-timing` (and the deprecated `--timing`) on every audio case,
+/// with and without `--quiet`, on plain text and on SSML. With float32
+/// durations the plain-text timing is written. Without usable durations the
+/// audio is still written, no timing file is created (an existing one keeps
+/// its content), exit is 0, and stderr has exactly one `piper-plus:
+/// durations: <code> (...); no timing written to <path>` line, also with
+/// `--quiet` (the engine's own durations warning is not a second one). The
+/// code: `wrong-dtype` (int64-durations), `missing` (a graph without a
+/// durations output), `unavailable` (float32 durations, but the SSML
+/// synthesis joins segments and has no aligned durations).
 #[test]
 fn output_timing_without_usable_durations_warns_once_and_writes_the_audio() {
     let (_, cases) = load_cases();
     let tmp = tempfile::tempdir().unwrap();
-    let mut unavailable = 0;
+    let mut seen = std::collections::BTreeSet::new();
+    const SSML: &str = "<speak>hello <break time=\"200ms\"/> world</speak>";
     for case in cases.iter().filter(|c| c.error.is_none()) {
         let declares_durations = case.raw["outputs"].get("durations").is_some();
-        let code = if case.raw["durations"] == "absent" {
+        let graph_code = if case.raw["durations"] == "absent" {
             Some("wrong-dtype")
         } else if !declares_durations {
             Some("missing")
         } else {
             None
         };
-        let out = tmp.path().join(format!("{}-timed.wav", case.name));
-        let timing = tmp.path().join(format!("{}-timing.json", case.name));
-        let mut base = vec![
-            "--text".to_string(),
-            "hello world".to_string(),
-            "--output-file".to_string(),
-            out.display().to_string(),
-            "--no-warmup".to_string(),
-        ];
-        if let Some(language) = &case.language {
-            base.extend(["--language".to_string(), language.clone()]);
-        }
-        for alias in [false, true] {
-            let _ = std::fs::remove_file(&out);
-            let mut extra = base.clone();
-            if alias {
-                extra.extend(["--timing".to_string(), "json".to_string()]);
-            } else {
-                extra.extend(["--output-timing".to_string(), timing.display().to_string()]);
-            }
-            let extra: Vec<&str> = extra.iter().map(String::as_str).collect();
-            let output = run(case, &extra, None);
-            let label = if alias { "--timing" } else { "--output-timing" };
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            assert!(
-                output.status.success(),
-                "{label} [{}]: exit must be 0: {stderr}",
-                case.name
-            );
-            let wav = std::fs::read(&out).expect("the audio is written");
-            assert!(wav.len() > 44, "{label} [{}]: empty WAV", case.name);
-            let lines: Vec<&str> = stderr
-                .lines()
-                .filter(|l| l.contains("piper-plus: durations:"))
-                .collect();
-            match code {
-                Some(code) => {
-                    let target = if alias {
-                        "stderr".to_string()
+        for ssml in [false, true] {
+            let code = graph_code.or(ssml.then_some("unavailable"));
+            for quiet in [false, true] {
+                for alias in [false, true] {
+                    let tag = format!(
+                        "{}-{}-{}-{}",
+                        case.name,
+                        if ssml { "ssml" } else { "text" },
+                        if quiet { "quiet" } else { "loud" },
+                        if alias { "alias" } else { "file" }
+                    );
+                    let out = tmp.path().join(format!("{tag}.wav"));
+                    let timing = tmp.path().join(format!("{tag}-timing.json"));
+                    let mut extra = vec![
+                        "--text".to_string(),
+                        if ssml { SSML } else { "hello world" }.to_string(),
+                        "--output-file".to_string(),
+                        out.display().to_string(),
+                        "--no-warmup".to_string(),
+                    ];
+                    if let Some(language) = &case.language {
+                        extra.extend(["--language".to_string(), language.clone()]);
+                    }
+                    if quiet {
+                        extra.push("--quiet".to_string());
+                    }
+                    if alias {
+                        extra.extend(["--timing".to_string(), "json".to_string()]);
                     } else {
-                        timing.display().to_string()
-                    };
-                    assert_eq!(
-                        lines.len(),
-                        1,
-                        "{label} [{}]: one durations line: {stderr}",
+                        extra.extend(["--output-timing".to_string(), timing.display().to_string()]);
+                    }
+                    // An existing timing file must keep its content when no
+                    // timing is written.
+                    let old = b"previous timing";
+                    if code.is_some() && !alias {
+                        std::fs::write(&timing, old).unwrap();
+                    }
+                    let extra: Vec<&str> = extra.iter().map(String::as_str).collect();
+                    let output = run(case, &extra, None);
+                    let label = format!(
+                        "{}{}{}",
+                        if alias { "--timing" } else { "--output-timing" },
+                        if quiet { " --quiet" } else { "" },
+                        if ssml { " (SSML)" } else { "" }
+                    );
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    assert!(
+                        output.status.success(),
+                        "{label} [{}]: exit must be 0: {stderr}",
                         case.name
                     );
-                    assert!(
-                        lines[0].starts_with(&format!("piper-plus: durations: {code}"))
-                            && lines[0].ends_with(&format!("; no timing written to {target}")),
-                        "{label} [{}]: {:?}",
-                        case.name,
-                        lines[0]
-                    );
-                    if !alias {
-                        assert!(!timing.exists(), "[{}] no timing file", case.name);
-                    }
-                }
-                None => {
-                    assert!(lines.is_empty(), "{label} [{}]: {stderr}", case.name);
-                    if !alias {
-                        let text = std::fs::read_to_string(&timing).expect("timing written");
-                        assert!(text.contains("phonemes"), "[{}] {text}", case.name);
+                    let wav = std::fs::read(&out).expect("the audio is written");
+                    assert!(wav.len() > 44, "{label} [{}]: empty WAV", case.name);
+                    let lines: Vec<&str> = stderr
+                        .lines()
+                        .filter(|l| l.contains("piper-plus: durations:"))
+                        .collect();
+                    match code {
+                        Some(code) => {
+                            let target = if alias {
+                                "stderr".to_string()
+                            } else {
+                                timing.display().to_string()
+                            };
+                            assert_eq!(
+                                lines.len(),
+                                1,
+                                "{label} [{}]: one durations line: {stderr}",
+                                case.name
+                            );
+                            assert!(
+                                lines[0].starts_with(&format!("piper-plus: durations: {code} ("))
+                                    && lines[0]
+                                        .ends_with(&format!("; no timing written to {target}")),
+                                "{label} [{}]: {:?}",
+                                case.name,
+                                lines[0]
+                            );
+                            if !alias {
+                                assert_eq!(
+                                    std::fs::read(&timing).unwrap(),
+                                    old,
+                                    "{label} [{}]: the existing timing file is unchanged",
+                                    case.name
+                                );
+                            }
+                            seen.insert(code);
+                        }
+                        None => {
+                            assert!(lines.is_empty(), "{label} [{}]: {stderr}", case.name);
+                            if !alias {
+                                let text =
+                                    std::fs::read_to_string(&timing).expect("timing written");
+                                assert!(text.contains("phonemes"), "[{}] {text}", case.name);
+                            }
+                        }
                     }
                 }
             }
         }
-        if code.is_some() {
-            unavailable += 1;
+    }
+    assert_eq!(
+        seen.into_iter().collect::<Vec<_>>(),
+        ["missing", "unavailable", "wrong-dtype"],
+        "every durations code is exercised"
+    );
+}
+
+/// `expect: load-error` (`symbolic-embedding-width-no-config-dim`): a
+/// symbolic `speaker_embedding` width and no config.json
+/// `speaker_embedding_dim` fails the load on every CLI path with one
+/// `piper-plus: speaker_embedding: dim-unknown` line and exit 1, before
+/// any synthesis and without an output file (no 192 is assumed).
+#[test]
+fn load_error_cases_fail_on_every_cli_path() {
+    let (ids, _) = load_cases();
+    let tmp = tempfile::tempdir().unwrap();
+    for (case, prefix) in load_error_cases() {
+        let emb = write_raw_embedding(tmp.path(), "load-error.bin", &vec![0.05; 192]);
+        let batch = tmp.path().join("load-error-batch.jsonl");
+        std::fs::write(&batch, "{\"text\": \"hello\"}\n").unwrap();
+        let out = tmp.path().join("load-error.wav");
+        let out_s = out.display().to_string();
+        let emb_s = emb.display().to_string();
+        let batch_s = batch.display().to_string();
+        let out_dir = tmp.path().join("load-error-out");
+        let out_dir_s = out_dir.display().to_string();
+        let jsonl = jsonl_line(&ids, case.language_id, &[]);
+        let paths: Vec<(&str, Vec<&str>, Option<String>)> = vec![
+            ("jsonl", vec!["--output-file", &out_s], Some(jsonl.clone())),
+            (
+                "jsonl --no-warmup",
+                vec!["--output-file", &out_s, "--no-warmup"],
+                Some(jsonl.clone()),
+            ),
+            (
+                "jsonl --speaker-embedding",
+                vec!["--output-file", &out_s, "--speaker-embedding", &emb_s],
+                Some(jsonl.clone()),
+            ),
+            (
+                "--text",
+                vec![
+                    "--text",
+                    "hello world",
+                    "--output-file",
+                    &out_s,
+                    "--language",
+                    "en",
+                ],
+                None,
+            ),
+            (
+                "--text --quiet",
+                vec!["--text", "hello world", "--output-file", &out_s, "--quiet"],
+                None,
+            ),
+            ("--streaming", vec!["--streaming"], Some(jsonl.clone())),
+            (
+                "--batch",
+                vec!["--batch", &batch_s, "--output-dir", &out_dir_s],
+                None,
+            ),
+        ];
+        for (label, extra, stdin) in paths {
+            let output = run(&case, &extra, stdin);
+            assert_error_line(label, &case.name, &output, &prefix);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(
+                output.status.code(),
+                Some(1),
+                "{label} [{}]: exit 1: {stderr}",
+                case.name
+            );
+            assert_eq!(
+                stderr
+                    .lines()
+                    .filter(|l| l.contains("piper-plus: speaker_embedding:"))
+                    .count(),
+                1,
+                "{label} [{}]: one error line: {stderr}",
+                case.name
+            );
+            assert!(logged_feeds(&stderr).is_empty(), "{label}: nothing runs");
+            assert!(!out.exists(), "{label} [{}]: no output file", case.name);
+            assert!(
+                std::fs::read_dir(&out_dir).map_or(true, |mut d| d.next().is_none()),
+                "{label} [{}]: no batch output",
+                case.name
+            );
+            assert!(output.stdout.is_empty(), "{label} [{}]: no PCM", case.name);
         }
     }
-    assert!(
-        unavailable >= 2,
-        "expected int64-durations and a graph without durations"
-    );
 }

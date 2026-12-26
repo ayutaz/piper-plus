@@ -1445,7 +1445,7 @@ fn embedding_for_model(
     match input? {
         SpeakerEmbeddingInput::File(values) => Some(fit_speaker_embedding_for_model(
             values.clone(),
-            capabilities.is_zero_shot(),
+            capabilities,
         )),
         SpeakerEmbeddingInput::Encoded(values) => Some(values.clone()),
     }
@@ -1455,33 +1455,53 @@ fn embedding_for_model(
 /// (`docs/spec/inference-input-contract.toml` `[speaker_embedding.file]`).
 ///
 /// A zero-shot model (`speaker_embedding` input without
-/// `speaker_embedding_mask`) takes 192 values, so a shorter file is padded
-/// with zeros and a longer one truncated, with a warning, as the Go / C# /
-/// C++ CLIs do. Any other model (the v1.12 voice-cloning exports and the
-/// Issue #426 fixture declare the mask; the 256-wide ones take 256) gets the
-/// values unchanged, and a width the graph does not take fails in ORT.
-fn fit_speaker_embedding_for_model(embedding: Vec<f32>, zero_shot: bool) -> Vec<f32> {
-    const DIM: usize = piper_plus::engine::ZERO_SHOT_SPEAKER_EMBEDDING_DIM;
-    if !zero_shot || embedding.len() == DIM {
+/// `speaker_embedding_mask`) takes the width resolved at load
+/// (`ModelCapabilities::speaker_embedding_dim`: the graph's static width,
+/// else config.json `speaker_embedding_dim`), so a shorter file is padded
+/// with zeros and a longer one truncated to it, with a warning, as the Go /
+/// C# / C++ CLIs do. Any other model (the v1.12 voice-cloning exports and the
+/// Issue #426 fixture declare the mask) gets the values unchanged, and a
+/// width that is not the resolved one fails with
+/// `piper-plus: speaker_embedding: wrong-dim` before the session runs.
+fn fit_speaker_embedding_for_model(
+    embedding: Vec<f32>,
+    capabilities: &piper_plus::engine::ModelCapabilities,
+) -> Vec<f32> {
+    let dim = capabilities.speaker_embedding_dim;
+    if !capabilities.is_zero_shot() || dim == 0 || embedding.len() == dim {
         return embedding;
     }
     tracing::warn!(
         "Speaker embedding has {} values, expected {}; padding/truncating",
         embedding.len(),
-        DIM
+        dim
     );
-    let mut fitted = vec![0.0f32; DIM];
-    let copy_len = embedding.len().min(DIM);
+    let mut fitted = vec![0.0f32; dim];
+    let copy_len = embedding.len().min(dim);
     fitted[..copy_len].copy_from_slice(&embedding[..copy_len]);
     fitted
 }
 
-/// The values in a `--speaker-embedding` file, before the 192 adjustment.
+/// The values in a `--speaker-embedding` file, before they are fitted to the
+/// model ([`fit_speaker_embedding_for_model`]).
 fn read_speaker_embedding_values(path: &std::path::Path) -> Result<Vec<f32>> {
     // `docs/spec/inference-input-contract.toml` `[speaker_embedding.file]`:
     // a missing file is `file-not-found`; a file that cannot be read or
     // parsed (a directory, a broken `.npy`, raw data that is not a whole
-    // number of float32 values) is `unreadable`. One line each.
+    // number of float32 values, a file with no values) is `unreadable`.
+    // One line each.
+    let values = read_speaker_embedding_file(path)?;
+    if values.is_empty() {
+        anyhow::bail!(
+            "piper-plus: speaker_embedding: unreadable ({}: the file has no values)",
+            path.display()
+        );
+    }
+    Ok(values)
+}
+
+/// The float32 values of a raw or `.npy` file, possibly none.
+fn read_speaker_embedding_file(path: &std::path::Path) -> Result<Vec<f32>> {
     let bytes = std::fs::read(path).map_err(|e| {
         let code = if e.kind() == std::io::ErrorKind::NotFound {
             "file-not-found"
@@ -1887,7 +1907,7 @@ mod tests {
     }
 
     /// `tests/fixtures/speaker_embedding/cases.json` (Issue #1422): every
-    /// `.npy` case gives its `values` (before the 192 adjustment) or fails
+    /// `.npy` case gives its `values` (before they are fitted to the model) or fails
     /// with a message containing its `error`.
     #[test]
     fn speaker_embedding_npy_matches_shared_fixture() {
@@ -1986,6 +2006,23 @@ mod tests {
             npy.starts_with("piper-plus: speaker_embedding: unreadable"),
             "{npy}"
         );
+        // A file with no values: 0-byte raw data and a shape (0,) `.npy`.
+        let empty_raw = dir.path().join("empty.bin");
+        std::fs::write(&empty_raw, b"").unwrap();
+        let header = "{'descr': '<f4', 'fortran_order': False, 'shape': (0,), }";
+        let mut bytes = b"\x93NUMPY\x01\x00".to_vec();
+        bytes.extend_from_slice(&(header.len() as u16).to_le_bytes());
+        bytes.extend_from_slice(header.as_bytes());
+        let empty_npy = dir.path().join("empty.npy");
+        std::fs::write(&empty_npy, bytes).unwrap();
+        for file in [&empty_raw, &empty_npy] {
+            let line = code(file);
+            assert!(
+                line.starts_with("piper-plus: speaker_embedding: unreadable (")
+                    && line.contains("no values"),
+                "{line}"
+            );
+        }
     }
 
     #[test]
@@ -1994,7 +2031,7 @@ mod tests {
         let (_file, path) = write_raw_floats(&values);
         let emb = fit_speaker_embedding_for_model(
             read_speaker_embedding_values(&path).expect("read_speaker_embedding_values"),
-            true,
+            &caps(false, 192),
         );
         assert_eq!(emb.len(), 192);
         for (i, &v) in emb.iter().enumerate() {
@@ -2010,12 +2047,12 @@ mod tests {
 
     #[test]
     fn test_load_speaker_embedding_wrong_size_pads() {
-        // Write only 100 floats — a zero-shot model pads them to 192
+        // Write only 100 floats — a zero-shot model of width 192 pads them
         let values: Vec<f32> = (0..100).map(|i| i as f32).collect();
         let (_file, path) = write_raw_floats(&values);
         let emb = fit_speaker_embedding_for_model(
             read_speaker_embedding_values(&path).expect("read_speaker_embedding_values"),
-            true,
+            &caps(false, 192),
         );
         assert_eq!(emb.len(), 192, "result must be padded to 192");
         // First 100 values should match the input
@@ -2034,11 +2071,43 @@ mod tests {
         }
     }
 
+    /// Capabilities of an embedding graph (`mask`: declares
+    /// `speaker_embedding_mask`) whose width resolved to `width`.
+    fn caps(mask: bool, width: usize) -> piper_plus::engine::ModelCapabilities {
+        piper_plus::engine::ModelCapabilities {
+            has_sid: false,
+            has_spk_emb: true,
+            has_lid: true,
+            has_prosody: true,
+            has_duration_output: true,
+            has_speaker_embedding: true,
+            has_speaker_embedding_mask: mask,
+            speaker_embedding_dim: width,
+        }
+    }
+
     #[test]
-    fn speaker_embedding_file_is_truncated_to_192_for_zero_shot() {
+    fn speaker_embedding_file_is_truncated_to_the_resolved_width_for_zero_shot() {
         let values: Vec<f32> = (0..256).map(|i| i as f32).collect();
-        let emb = fit_speaker_embedding_for_model(values.clone(), true);
+        let emb = fit_speaker_embedding_for_model(values.clone(), &caps(false, 192));
         assert_eq!(emb, values[..192]);
+    }
+
+    /// The width is the one resolved at load (graph, else config.json
+    /// `speaker_embedding_dim`), not a fixed 192.
+    #[test]
+    fn speaker_embedding_file_is_fitted_to_a_width_other_than_192() {
+        let values: Vec<f32> = (0..192).map(|i| i as f32).collect();
+        assert_eq!(
+            fit_speaker_embedding_for_model(values.clone(), &caps(false, 100)),
+            values[..100]
+        );
+        let mut padded = values.clone();
+        padded.resize(256, 0.0);
+        assert_eq!(
+            fit_speaker_embedding_for_model(values, &caps(false, 256)),
+            padded
+        );
     }
 
     #[test]
@@ -2046,7 +2115,7 @@ mod tests {
         for len in [100, 192, 256] {
             let values: Vec<f32> = (0..len).map(|i| i as f32).collect();
             assert_eq!(
-                fit_speaker_embedding_for_model(values.clone(), false),
+                fit_speaker_embedding_for_model(values.clone(), &caps(true, 192)),
                 values
             );
         }

@@ -139,7 +139,10 @@ class PiperPlus:
         self._has_lid = "lid" in input_names
 
         # PiperVoice over the same session gives the G2P and the ID layout
-        # (issue #1078); inference stays with piper_plus.api.engine.
+        # (issue #1078); inference stays with piper_plus.api.engine. Building
+        # it resolves the speaker_embedding width from the graph and the
+        # config, so an unresolvable width fails the load here
+        # (``piper-plus: speaker_embedding: dim-unknown`` and the others).
         self._voice = PiperVoice(
             session=self._session,
             config=PiperConfig.from_dict(
@@ -213,7 +216,7 @@ class PiperPlus:
             speaker_id: Speaker ID for multi-speaker models (default 0).
             language: Override language code.  When *None*, the language
                 is auto-detected from the text for multilingual models.
-            speaker_embedding: Speaker embedding (e.g. 192-dim float32) for
+            speaker_embedding: Speaker embedding (the model's width) for
                 a zero-shot model, fed with ``speaker_embedding_mask`` = 1
                 when the graph declares the mask.
                 *None* (default) keeps the speaker_id conditioning. A model

@@ -24,7 +24,7 @@ use ort::session::builder::GraphOptimizationLevel;
 use ort::value::Tensor;
 
 use crate::audio::audio_float_to_int16;
-use crate::config::VoiceConfig;
+use crate::config::{SpeakerEmbeddingAxis, VoiceConfig};
 use crate::error::PiperError;
 
 /// VITS 小モデルの intra-op スレッド上限。
@@ -89,12 +89,6 @@ pub const CACHE_SENTINEL_EXTENSION: &str = "opt.onnx.ok";
 /// センチネルファイルの中身 (cache.sentinel_content)。
 pub const CACHE_SENTINEL_CONTENT: &str = "ok";
 
-/// Width of the zero `speaker_embedding` fed when the graph's embedding axis
-/// is symbolic (`docs/spec/onnx-io-signature.toml` `[runtime_feed]`
-/// `speaker_embedding`). Every current zero-shot export takes 192 values
-/// (CAM++). A graph that declares a fixed width gets that width instead.
-pub const ZERO_SHOT_SPEAKER_EMBEDDING_DIM: usize = 192;
-
 /// Prefix of the error raised when the audio output is not float32
 /// (`docs/spec/onnx-io-signature.toml` `[runtime_feed]` `audio_dtype_error`).
 /// The bytes are never reinterpreted as float32.
@@ -117,34 +111,66 @@ pub const DURATIONS_DTYPE_WARNING_PREFIX: &str = "piper-plus: durations: wrong-d
 pub const DURATIONS_WARNING_TARGET: &str = "piper_plus::durations";
 
 /// Prefix of the error raised before the session runs when the caller's
-/// speaker embedding is not as wide as the graph takes (the declared width,
-/// 192 when symbolic): `[runtime_feed]` `speaker_embedding_width_error` /
+/// speaker embedding is not as wide as the width resolved at load
+/// ([`crate::config::resolve_speaker_embedding_dim`]): `[runtime_feed]`
+/// `speaker_embedding_width_error` /
 /// `docs/spec/inference-input-contract.toml` `[speaker_embedding.error_codes]`.
 pub const SPEAKER_EMBEDDING_WRONG_DIM_PREFIX: &str = "piper-plus: speaker_embedding: wrong-dim";
 
-/// The width of the zero `speaker_embedding` for a graph whose embedding
-/// input declares `dim` on axis 1: the declared width, or
-/// [`ZERO_SHOT_SPEAKER_EMBEDDING_DIM`] when the axis is symbolic (ORT gives
-/// a negative value) or absent.
-pub(crate) fn speaker_embedding_width(dim: Option<i64>) -> usize {
-    match dim {
-        Some(d) if d > 0 => d as usize,
-        _ => ZERO_SHOT_SPEAKER_EMBEDDING_DIM,
-    }
-}
-
-/// The declared axis-1 width of the session's `speaker_embedding` input
-/// (see [`speaker_embedding_width`]).
-pub(crate) fn declared_speaker_embedding_width(session: &Session) -> usize {
-    let dim = session
+/// The second axis of the session's `speaker_embedding` input.
+pub(crate) fn speaker_embedding_axis(session: &Session) -> SpeakerEmbeddingAxis {
+    session
         .inputs()
         .iter()
         .find(|i| i.name() == "speaker_embedding")
-        .and_then(|i| match i.dtype() {
-            ort::value::ValueType::Tensor { shape, .. } => shape.get(1).copied(),
-            _ => None,
-        });
-    speaker_embedding_width(dim)
+        .map_or(SpeakerEmbeddingAxis::Absent, |input| {
+            SpeakerEmbeddingAxis::from_declared_dim(match input.dtype() {
+                ort::value::ValueType::Tensor { shape, .. } => shape.get(1).copied(),
+                _ => None,
+            })
+        })
+}
+
+/// The width of the session's `speaker_embedding` input, resolved at load
+/// ([`crate::config::resolve_speaker_embedding_dim`]): the graph's static
+/// width (checked against config.json `speaker_embedding_dim`), or the config
+/// value when the axis is dynamic; `0` when the graph has no
+/// `speaker_embedding` input. A dynamic axis without the config value fails
+/// with `piper-plus: speaker_embedding: dim-unknown` (no 192 / 256 is assumed).
+pub(crate) fn resolve_session_speaker_embedding_dim(
+    session: &Session,
+    config: &VoiceConfig,
+) -> Result<usize, PiperError> {
+    Ok(crate::config::resolve_speaker_embedding_dim(
+        speaker_embedding_axis(session),
+        config.speaker_embedding_dim.as_ref(),
+    )?
+    .unwrap_or(0))
+}
+
+/// Check a caller's `speaker_embedding` against the resolved width, or
+/// build the zero embedding (mask = 0) when the caller gave none. `dim` is
+/// the width resolved at load (`0` = not resolved).
+pub(crate) fn speaker_embedding_values(
+    supplied: Option<&[f32]>,
+    dim: usize,
+) -> Result<Vec<f32>, PiperError> {
+    if dim == 0 {
+        return Err(PiperError::Inference(format!(
+            "{}dim-unknown (the speaker_embedding width was not resolved at load)",
+            crate::config::SPEAKER_EMBEDDING_ERROR_PREFIX
+        )));
+    }
+    match supplied {
+        Some(emb) if emb.len() != dim => Err(PiperError::InvalidArgument {
+            reason: format!(
+                "{SPEAKER_EMBEDDING_WRONG_DIM_PREFIX} (got {} values, the model takes {dim})",
+                emb.len()
+            ),
+        }),
+        Some(emb) => Ok(emb.to_vec()),
+        None => Ok(vec![0.0_f32; dim]),
+    }
 }
 
 /// The conditioning inputs a graph declares (`sid`, `lid`,
@@ -155,7 +181,8 @@ pub(crate) struct ConditioningInputs {
     pub has_lid: bool,
     pub has_speaker_embedding: bool,
     pub has_speaker_embedding_mask: bool,
-    /// The declared width, 192 when symbolic.
+    /// The width resolved at load (`ModelCapabilities::speaker_embedding_dim`):
+    /// the graph's static width, else config.json `speaker_embedding_dim`.
     pub speaker_embedding_width: usize,
 }
 
@@ -194,7 +221,9 @@ impl ConditioningFeed {
     /// - `sid` whenever declared (also with an embedding): `speaker_id`, else 0
     /// - `lid` whenever declared: `language_id`, else 0
     /// - `speaker_embedding` when declared: `embedding`, else zeros of the
-    ///   graph width (192 when symbolic). An embedding of another size is a
+    ///   width resolved at load ([`speaker_embedding_values`]: the graph's
+    ///   static width, else config.json `speaker_embedding_dim`; no 192 is
+    ///   assumed for a symbolic axis). An embedding of another size is a
     ///   `PiperError::InvalidArgument` starting with
     ///   [`SPEAKER_EMBEDDING_WRONG_DIM_PREFIX`], before the session runs.
     /// - `speaker_embedding_mask` only when declared: 1 with an embedding,
@@ -214,22 +243,10 @@ impl ConditioningFeed {
         };
         let sid = inputs.has_sid.then(|| scalar(speaker_id.unwrap_or(0)));
         let lid = inputs.has_lid.then(|| scalar(language_id.unwrap_or(0)));
-        let width = inputs.speaker_embedding_width;
         let speaker_embedding = if inputs.has_speaker_embedding {
-            let values = match embedding {
-                Some(emb) if emb.len() != width => {
-                    return Err(PiperError::InvalidArgument {
-                        reason: format!(
-                            "{SPEAKER_EMBEDDING_WRONG_DIM_PREFIX} (got {} values, the model takes {width})",
-                            emb.len()
-                        ),
-                    });
-                }
-                Some(emb) => emb.to_vec(),
-                None => vec![0.0_f32; width],
-            };
+            let values = speaker_embedding_values(embedding, inputs.speaker_embedding_width)?;
             Some(FeedTensor {
-                shape: vec![1, width],
+                shape: vec![1, values.len()],
                 values,
             })
         } else {
@@ -524,13 +541,15 @@ pub struct ModelCapabilities {
     /// must be checked separately from `has_speaker_embedding`.
     pub has_speaker_embedding_mask: bool,
 
-    /// Embedding dimension declared by the ONNX `speaker_embedding`
-    /// input. Used by the Issue #426 zero-embedding fallback when the
-    /// caller does not supply an explicit embedding.
-    ///
-    /// Falls back to [`ZERO_SHOT_SPEAKER_EMBEDDING_DIM`] (192) when:
-    /// - the model does NOT declare speaker_embedding, or
-    /// - the dim is a dynamic axis (negative / unset in the shape).
+    /// Width of the `speaker_embedding` input, resolved when the model is
+    /// loaded ([`crate::config::resolve_speaker_embedding_dim`], Issue #1082):
+    /// the graph's static width (checked against config.json
+    /// `speaker_embedding_dim`), or the config value when the axis is
+    /// dynamic. A dynamic axis without the config value fails the load
+    /// (`dim-unknown`); no 192 / 256 is assumed. `0` when the model has no
+    /// `speaker_embedding` input (`has_speaker_embedding` is false).
+    /// Used for the Issue #426 zero embedding, the warmup and the length
+    /// check of a caller's embedding (`wrong-dim`).
     pub speaker_embedding_dim: usize,
 }
 
@@ -1130,10 +1149,10 @@ impl OnnxEngine {
         let has_input = |name: &str| input_names.iter().any(|n| n == name);
         let has_output = |name: &str| output_names.iter().any(|n| n == name);
 
-        // Read the declared speaker_embedding width so the Issue #426 zero
-        // fallback matches the graph exactly; 192 when the axis is symbolic
-        // (`docs/spec/onnx-io-signature.toml` [runtime_feed]).
-        let speaker_embedding_dim = declared_speaker_embedding_width(&session);
+        // Resolve the speaker_embedding width now, so a bad config or a
+        // dynamic axis without `speaker_embedding_dim` fails the load
+        // instead of the first synthesis (Issue #1082; no 192 / 256 guess).
+        let speaker_embedding_dim = resolve_session_speaker_embedding_dim(&session, config)?;
 
         let capabilities = ModelCapabilities {
             has_sid: has_input("sid"),
@@ -1227,7 +1246,8 @@ impl OnnxEngine {
     /// 2. `input_lengths`: int64 \[1\]
     /// 3. `scales`: float32 \[3\] = \[noise_scale, length_scale, noise_w\]
     /// 4. `speaker_embedding` (宣言時): float32 \[1, embedding_dim\] -- 呼び出し側の
-    ///    埋め込み、無ければグラフ宣言の幅の 0 (symbolic なら 192)
+    ///    埋め込み、無ければ読み込み時に決めた幅の 0 (グラフの静的な幅、
+    ///    symbolic なら config.json の `speaker_embedding_dim`)
     /// 5. `speaker_embedding_mask` (宣言時のみ): int64 \[1, 1\] -- 埋め込みありで 1、0 埋めで 0
     /// 6. `sid` (宣言時は常に、埋め込みを渡すときも): int64 \[1\] -- speaker id、無ければ 0
     /// 7. `lid` (宣言時は常に): int64 \[1\] -- language id、無ければ 0
@@ -1243,7 +1263,7 @@ impl OnnxEngine {
     ///   なければ [`DURATIONS_DTYPE_WARNING_PREFIX`] の警告を出し、無いもの
     ///   として扱う (timing なし、durations による trim なし)
     ///
-    /// 呼び出し側の埋め込みの幅がグラフの幅 (symbolic なら 192) と違えば、
+    /// 呼び出し側の埋め込みの幅が読み込み時に決めた幅と違えば、
     /// 推論前に [`SPEAKER_EMBEDDING_WRONG_DIM_PREFIX`] で始まる
     /// `PiperError::InvalidArgument` を返す。
     ///
@@ -1333,8 +1353,8 @@ impl OnnxEngine {
         // 4-7. sid / lid / speaker_embedding / speaker_embedding_mask
         //      (`docs/spec/onnx-io-signature.toml` [runtime_feed]): each only
         //      when the graph declares it. sid / lid whenever declared (id or
-        //      0); the caller's embedding or zeros of the graph width (192 when
-        //      symbolic); the mask 1 with an embedding, 0 for the zero fallback
+        //      0); the caller's embedding or zeros of the width resolved at
+        //      load; the mask 1 with an embedding, 0 for the zero fallback
         //      (`src/python/piper_train/vits/models.py`: mask 0 falls back to
         //      emb_g(sid)). An embedding of another width is refused here,
         //      before the session runs (`piper-plus: speaker_embedding: wrong-dim`).
@@ -1525,18 +1545,64 @@ mod tests {
     // -----------------------------------------------------------------------
 
     #[test]
-    fn speaker_embedding_width_uses_the_declared_width() {
-        assert_eq!(speaker_embedding_width(Some(192)), 192);
-        assert_eq!(speaker_embedding_width(Some(256)), 256);
+    fn speaker_embedding_axis_from_declared_dim() {
+        assert_eq!(
+            SpeakerEmbeddingAxis::from_declared_dim(Some(192)),
+            SpeakerEmbeddingAxis::Static(192)
+        );
+        assert_eq!(
+            SpeakerEmbeddingAxis::from_declared_dim(Some(256)),
+            SpeakerEmbeddingAxis::Static(256)
+        );
+        // ORT reports a symbolic axis as -1; 0 / no axis are dynamic too.
+        for dim in [Some(-1), Some(0), None] {
+            assert_eq!(
+                SpeakerEmbeddingAxis::from_declared_dim(dim),
+                SpeakerEmbeddingAxis::Dynamic
+            );
+        }
     }
 
     #[test]
-    fn speaker_embedding_width_is_192_when_symbolic() {
-        // ORT reports a symbolic axis as -1.
-        assert_eq!(speaker_embedding_width(Some(-1)), 192);
-        assert_eq!(speaker_embedding_width(Some(0)), 192);
-        assert_eq!(speaker_embedding_width(None), 192);
-        assert_eq!(ZERO_SHOT_SPEAKER_EMBEDDING_DIM, 192);
+    fn speaker_embedding_values_use_the_resolved_width() {
+        assert_eq!(speaker_embedding_values(None, 100).unwrap(), vec![0.0; 100]);
+        assert_eq!(
+            speaker_embedding_values(Some(&[0.5; 100]), 100).unwrap(),
+            vec![0.5; 100]
+        );
+        match speaker_embedding_values(Some(&[0.5; 192]), 100) {
+            Err(PiperError::InvalidArgument { reason }) => {
+                assert!(
+                    reason.starts_with(SPEAKER_EMBEDDING_WRONG_DIM_PREFIX),
+                    "{reason}"
+                );
+                assert!(reason.contains("got 192 values"), "{reason}");
+            }
+            other => panic!("expected wrong-dim, got {other:?}"),
+        }
+        // 0 = not resolved: never fall back to 192.
+        match speaker_embedding_values(None, 0) {
+            Err(PiperError::Inference(message)) => assert!(
+                message.starts_with("piper-plus: speaker_embedding: dim-unknown"),
+                "{message}"
+            ),
+            other => panic!("expected dim-unknown, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn conditioning_feed_uses_the_resolved_width() {
+        let inputs = ConditioningInputs {
+            has_sid: false,
+            has_lid: false,
+            has_speaker_embedding: true,
+            has_speaker_embedding_mask: false,
+            speaker_embedding_width: 100,
+        };
+        let feed = ConditioningFeed::build(&inputs, None, None, None).unwrap();
+        let emb = feed.speaker_embedding.expect("speaker_embedding fed");
+        assert_eq!(emb.shape, vec![1, 100]);
+        assert_eq!(emb.values, vec![0.0; 100]);
     }
 
     #[test]
@@ -1719,7 +1785,7 @@ mod tests {
             has_duration_output: false,
             has_speaker_embedding: false,
             has_speaker_embedding_mask: false,
-            speaker_embedding_dim: 256,
+            speaker_embedding_dim: 0,
         };
         let debug = format!("{:?}", caps);
         assert!(debug.contains("has_sid: true"));
@@ -1871,7 +1937,7 @@ mod tests {
             has_duration_output: false,
             has_speaker_embedding: false,
             has_speaker_embedding_mask: false,
-            speaker_embedding_dim: 256,
+            speaker_embedding_dim: 0,
         };
         assert!(!caps.has_sid);
         assert!(!caps.has_spk_emb);

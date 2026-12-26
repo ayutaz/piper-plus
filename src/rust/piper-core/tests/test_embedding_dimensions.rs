@@ -34,6 +34,7 @@ fn fixture_config() -> VoiceConfig {
         num_languages: 1,
         language_id_map: Default::default(),
         speaker_id_map: Default::default(),
+        ..Default::default()
     }
 }
 

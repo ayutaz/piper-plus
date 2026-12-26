@@ -23,6 +23,7 @@ import io
 import json
 import logging
 import struct
+import sys
 import wave
 from pathlib import Path
 from typing import Any
@@ -40,11 +41,7 @@ from .phonemize.ssml import SSMLInputError, SSMLParser
 from .scales import check_scale_args
 from .text_sanitize import strip_control_chars
 from .timing import timing_to_json, timing_to_tsv
-from .voice import (
-    DEFAULT_SPEAKER_EMBEDDING_DIM,
-    SPEAKER_EMBEDDING_WRONG_DIM_ERROR,
-    graph_speaker_embedding_dim,
-)
+from .voice import SPEAKER_EMBEDDING_WRONG_DIM_ERROR
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -174,32 +171,22 @@ class _InvalidEmbedding(Exception):
         self.message = message
 
 
-# Width checked when the loaded model does not declare a fixed one (no
-# ``speaker_embedding`` input, or a symbolic axis): CAM++ 192.
-_EXPECTED_EMBEDDING_DIM = DEFAULT_SPEAKER_EMBEDDING_DIM
+def _voice_embedding_dim(voice: Any) -> int | None:
+    """The width ``PiperVoice`` resolved for its ``speaker_embedding`` input
+    when it loaded (the graph's width, else config.json's
+    ``speaker_embedding_dim``); ``None`` when the model has no such input."""
+    dim = getattr(voice, "speaker_embedding_dim", None)
+    return dim if isinstance(dim, int) and not isinstance(dim, bool) else None
 
 
-def _voice_embedding_dim(voice: Any) -> int:
-    """The ``speaker_embedding`` width of the loaded model's graph.
-
-    A v1.12 voice-cloning export declares 256, the zero-shot exports 192
-    (``docs/spec/onnx-io-signature.toml``); a model without the input, or
-    with a symbolic width, is checked against 192.
-    """
-    try:
-        dim = graph_speaker_embedding_dim(voice.session)
-    except Exception:  # noqa: BLE001 — a voice without a real session
-        dim = None
-    return dim or _EXPECTED_EMBEDDING_DIM
-
-
-def _parse_speaker_embedding(
-    value: Any, expected_dim: int = _EXPECTED_EMBEDDING_DIM
-) -> np.ndarray:
+def _parse_speaker_embedding(value: Any, expected_dim: int | None) -> np.ndarray:
     """Parse a speaker_embedding payload (list[float] or base64 str) to ndarray.
 
-    Raises ``_InvalidEmbedding`` when the dimension is not *expected_dim*
-    (the loaded model's graph width) or the value is malformed.
+    Raises ``_InvalidEmbedding`` when the value is malformed or, when
+    *expected_dim* (the loaded voice's resolved width) is given, when it
+    does not hold that many values. ``None`` (a model without a
+    ``speaker_embedding`` input) skips the size check: the embedding is
+    ignored by the synthesis, as before.
     """
     if isinstance(value, str):
         try:
@@ -226,7 +213,7 @@ def _parse_speaker_embedding(
             "speaker_embedding must be a list[float] or base64-encoded string"
         )
 
-    if emb.ndim != 1 or emb.shape[-1] != expected_dim:
+    if expected_dim is not None and (emb.ndim != 1 or emb.shape[-1] != expected_dim):
         # inference-input-contract.toml [speaker_embedding.error_codes].
         raise _InvalidEmbedding(
             f"{SPEAKER_EMBEDDING_WRONG_DIM_ERROR}: speaker_embedding must "
@@ -237,7 +224,7 @@ def _parse_speaker_embedding(
 
 async def _parse_json_body(
     request: Request,
-    embedding_dim: int = _EXPECTED_EMBEDDING_DIM,
+    embedding_dim: int | None = None,
 ) -> tuple[str | None, np.ndarray | None, int | None]:
     """Parse a JSON POST body for ``text``, ``speaker_embedding``, ``speaker_id``.
 
@@ -305,7 +292,8 @@ def _error_response(status_code: int, message: str) -> JSONResponse:
 
 def create_app(voice: Any, synthesize_args: dict[str, Any]) -> FastAPI:
     """Build a FastAPI app wired to the loaded voice."""
-    # speaker_embedding payloads are checked against the model's graph width.
+    # speaker_embedding payloads are checked against the width the voice
+    # resolved when it loaded (no check for a model without the input).
     embedding_dim = _voice_embedding_dim(voice)
     app = FastAPI(
         title="Piper TTS HTTP Server",
@@ -613,7 +601,16 @@ def main() -> None:
     # Usage notice for models with terms (docs/reference/model-resolution.md §9)
     print_model_notice(model_arg, args.model)
 
-    voice = PiperVoice.load(args.model, config_path=args.config, use_cuda=args.cuda)
+    try:
+        voice = PiperVoice.load(args.model, config_path=args.config, use_cuda=args.cuda)
+    except ValueError as exc:
+        # A load error such as ``piper-plus: speaker_embedding: dim-unknown``
+        # is one stderr line and exit 1, as in ``python -m piper_plus``.
+        message = str(exc)
+        if not message.startswith("piper-plus: "):
+            raise
+        print(message.splitlines()[0], file=sys.stderr)
+        sys.exit(1)
     synthesize_args: dict[str, Any] = {
         "speaker_id": args.speaker,
         "length_scale": args.length_scale,

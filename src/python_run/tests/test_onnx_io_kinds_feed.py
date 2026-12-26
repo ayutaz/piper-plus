@@ -3,7 +3,9 @@
 ``docs/spec/onnx-io-signature.toml`` ``[runtime_feed]``: feed exactly the
 inputs the graph declares (``sid`` / ``lid`` whenever declared, with the
 caller's id or 0, whatever the config says; ``speaker_embedding`` with the
-caller's embedding or zeros of the graph width, 192 when symbolic;
+caller's embedding or zeros of the width resolved when the voice loads: the
+graph's static width, else config.json's ``speaker_embedding_dim``, else the
+load fails with ``piper-plus: speaker_embedding: dim-unknown``;
 ``speaker_embedding_mask`` only when declared, 1 / 0), read the outputs by
 name (``piper-plus: output: missing`` without an ``output`` output,
 ``piper-plus: output: wrong-dtype`` for a non-float32 audio output), treat a
@@ -65,11 +67,21 @@ WARNINGS: dict[str, str] = FIXTURE.get("warnings", {})
 WRONG_DIM = ERRORS.get(
     "speaker-embedding-wrong-dim", "piper-plus: speaker_embedding: wrong-dim"
 )
-CASE_NAMES = sorted(CASES)
+# Cases that load and synthesize (audio, or a synthesis error); the
+# ``load-error`` cases fail when the voice loads and have their own tests.
+CASE_NAMES = sorted(n for n, c in CASES.items() if c["expect"] in ("audio", "error"))
+LOAD_ERROR_CASE_NAMES = sorted(
+    n for n, c in CASES.items() if c["expect"] == "load-error"
+)
+DIM_UNKNOWN = ERRORS.get(
+    "speaker-embedding-dim-unknown", "piper-plus: speaker_embedding: dim-unknown"
+)
 AUDIO_CASE_NAMES = sorted(n for n, c in CASES.items() if c["expect"] == "audio")
 ERROR_CASE_NAMES = sorted(n for n, c in CASES.items() if c["expect"] == "error")
 EMBEDDING_CASES = sorted(
-    name for name, case in CASES.items() if case.get("speaker_embedding_width")
+    name
+    for name, case in CASES.items()
+    if case.get("speaker_embedding_width") and case["expect"] != "load-error"
 )
 WARNING_CASE_NAMES = sorted(n for n, c in CASES.items() if c.get("warning"))
 # hop_size of the fixture configs: real audio of PHONEME_IDS is thousands
@@ -347,7 +359,10 @@ def test_voice_inline_warmup(name, monkeypatch, caplog):
     caplog.set_level(logging.INFO)
     model, config = _fixture_paths(name)
     session = voice_module._load_session_inline(model, use_cuda=False)
-    voice_module._warmup_session(session)
+    # The width PiperVoice.load resolves (graph, else config) and hands on.
+    voice_module._warmup_session(
+        session, speaker_embedding_dim=CASES[name].get("speaker_embedding_width")
+    )
     _assert_warmup_ran(caplog, CASES[name])
     assert WARNINGS["durations-dtype"] not in caplog.text, caplog.text
     voice = voice_module.PiperVoice(
@@ -611,12 +626,14 @@ def test_feed_http(name, scenario, feed_spy):
 
 
 WARMUP_FEED_CASES = sorted(
-    n for n, c in CASES.items() if c.get("error") != "output-missing"
+    n for n in CASE_NAMES if CASES[n].get("error") != "output-missing"
 )
 
 
 @pytest.mark.parametrize("name", WARMUP_FEED_CASES)
-@pytest.mark.parametrize("entry", ["voice-load", "inline", "piper-plus"])
+@pytest.mark.parametrize(
+    "entry", ["voice-load", "voice-load-standalone", "inline", "piper-plus"]
+)
 def test_feed_warmup(name, entry, feed_spy, monkeypatch):
     """The warmup feeds sid / lid 0, the zero embedding of the graph width
     and mask 0 (when declared): ``expected_feed`` ``default`` with lid 0
@@ -627,9 +644,14 @@ def test_feed_warmup(name, entry, feed_spy, monkeypatch):
     model, _ = _fixture_paths(name)
     if entry == "voice-load":
         _load_voice(name)
+    elif entry == "voice-load-standalone":
+        # No piper_train: PiperVoice.load uses the inline session + warmup.
+        monkeypatch.setattr(voice_module, "_HAS_SHARED_ORT_UTILS", False)
+        _load_voice(name)
     elif entry == "inline":
         voice_module._warmup_session(
-            voice_module._load_session_inline(model, use_cuda=False)
+            voice_module._load_session_inline(model, use_cuda=False),
+            speaker_embedding_dim=CASES[name].get("speaker_embedding_width"),
         )
     else:
         _load_piper_plus(name)
@@ -855,13 +877,15 @@ def _assert_timing_skipped(model, config, tmp_path, warning_prefix: str) -> None
         )
         assert proc.returncode == 0, proc.stderr
         assert "Traceback" not in proc.stderr, proc.stderr
-        lines = [
-            line
-            for line in proc.stderr.splitlines()
-            if line.startswith(DURATIONS_UNAVAILABLE_PREFIX)
-        ]
+        # Exactly one line mentions the durations (no logging line besides
+        # the CLI's own), in the shared form, naming the timing file.
+        lines = _durations_lines(proc.stderr)
         assert len(lines) == 1, proc.stderr
         assert lines[0].startswith(warning_prefix), proc.stderr
+        match = DURATIONS_LINE.match(lines[0])
+        assert match, lines[0]
+        want = timing if mode == "output-file" else tmp_path / f"{mode}_001.json"
+        assert match.group("path") == str(want), lines[0]
         wavs = [wav] if mode == "output-file" else sorted(out_dir.glob("*.wav"))
         assert len(wavs) == 1, (mode, wavs)
         with wave.open(str(wavs[0]), "rb") as wf:
@@ -1059,6 +1083,11 @@ def test_cli_bad_speaker_embedding_file_is_one_line(tmp_path):
     truncated.write_bytes(truncated.read_bytes()[:-16])
     a_directory = tmp_path / "dir.npy"
     a_directory.mkdir()
+    # No values: shape (0,) and a 2-D shape with a zero axis.
+    empty = tmp_path / "empty.npy"
+    np.save(empty, np.zeros(0, dtype=np.float32))
+    empty_2d = tmp_path / "empty_2d.npy"
+    np.save(empty_2d, np.zeros((0, 192), dtype=np.float32))
     out = tmp_path / "out.wav"
     for path, code in (
         (tmp_path / "missing.npy", "file-not-found"),
@@ -1066,6 +1095,8 @@ def test_cli_bad_speaker_embedding_file_is_one_line(tmp_path):
         (not_npy, "unreadable"),
         (truncated, "unreadable"),
         (a_directory, "unreadable"),
+        (empty, "unreadable"),
+        (empty_2d, "unreadable"),
     ):
         for extra in ([], ["--streaming"]):
             argv = [
@@ -1179,3 +1210,504 @@ def test_config_without_speaker_or_language_keys_loads(
         _assert_all_feeds(feed_spy, want, "default", lid=0)
     else:
         _assert_all_feeds(feed_spy, want, "default")
+
+
+# ---------------------------------------------------------------------------
+# The speaker_embedding width is resolved when the voice loads (#1418 rule:
+# docs/spec/inference-input-contract.toml [speaker_embedding.resolution])
+# ---------------------------------------------------------------------------
+
+SPEAKER_EMBEDDING_PREFIX = "piper-plus: speaker_embedding: "
+# A graph whose embedding axis is symbolic (the width comes from the
+# config), one with a static 192, and one without the input.
+DYNAMIC_WIDTH_CASE = "symbolic-embedding-width"
+STATIC_WIDTH_CASE = "zero-shot-multilingual-prosody"
+NO_EMBEDDING_CASE = "multilingual-prosody"
+
+
+def _config_with(name: str, tmp_path: Path, **changes) -> Path:
+    """A copy of the case's config with top-level keys set (``None`` drops
+    the key), written to *tmp_path*."""
+    _, fixture_config = _fixture_paths(name)
+    config = json.loads(fixture_config.read_text(encoding="utf-8"))
+    for key, value in changes.items():
+        if value is None:
+            config.pop(key, None)
+        else:
+            config[key] = value
+    path = tmp_path / f"{name}-edited.onnx.json"
+    path.write_text(json.dumps(config), encoding="utf-8")
+    return path
+
+
+def _assert_load_fails(model: Path, config: Path, prefix: str) -> None:
+    """``PiperVoice.load`` and ``PiperPlus`` both fail with *prefix*."""
+    from piper_plus.api import PiperPlus
+    from piper_plus.voice import PiperVoice
+
+    pattern = "^" + re.escape(prefix)
+    with pytest.raises(ValueError, match=pattern):
+        PiperVoice.load(model, config_path=config)
+    with pytest.raises(ValueError, match=pattern):
+        PiperPlus(str(model), config=str(config), device="cpu", download=False)
+
+
+def _assert_cli_load_fails(model: Path, config: Path, prefix: str, tmp_path) -> None:
+    """The CLI (file, ``--json-input``, ``--streaming``, ``--output-timing``)
+    stops with one *prefix* line, exit 1, no output."""
+    out = tmp_path / "load-error.wav"
+    timing = tmp_path / "load-error.json"
+    base = ["--model", str(model), "--config", str(config)]
+    line = json.dumps({"phoneme_ids": PHONEME_IDS}) + "\n"
+    for argv, stdin in (
+        ([*base, "--output_file", str(out), "abcd"], ""),
+        ([*base, "--json-input", "--output_file", str(out)], line),
+        ([*base, "--streaming", "abcd"], ""),
+        ([*base, "--streaming", "--json-input"], line),
+        (
+            [*base, "--output_file", str(out), "--output-timing", str(timing), "abcd"],
+            "",
+        ),
+    ):
+        proc = _cli_subprocess(argv, stdin)
+        _assert_one_error_line(proc, prefix)
+        assert proc.stdout == "", argv
+        assert not out.exists(), argv
+        assert not timing.exists(), argv
+
+
+@pytest.mark.parametrize("name", LOAD_ERROR_CASE_NAMES)
+def test_load_error_public_api(name, feed_spy):
+    """A symbolic embedding width with no ``speaker_embedding_dim`` in the
+    config fails the load (no 192 is assumed) before any inference."""
+    case = CASES[name]
+    model, config = _fixture_paths(name)
+    _assert_load_fails(model, config, ERRORS[case["error"]])
+    assert feed_spy == [], "the session ran for a voice that failed to load"
+
+
+@pytest.mark.parametrize("name", LOAD_ERROR_CASE_NAMES)
+def test_load_error_with_warmup(name, monkeypatch, feed_spy):
+    """The load fails before the warmup runs (shared and inline warmup)."""
+    import piper_plus.voice as voice_module
+
+    monkeypatch.delenv("PIPER_PLUS_DISABLE_WARMUP", raising=False)
+    model, config = _fixture_paths(name)
+    prefix = ERRORS[CASES[name]["error"]]
+    _assert_load_fails(model, config, prefix)
+    monkeypatch.setattr(voice_module, "_HAS_SHARED_ORT_UTILS", False)
+    _assert_load_fails(model, config, prefix)
+    assert feed_spy == []
+
+
+@pytest.mark.parametrize("name", LOAD_ERROR_CASE_NAMES)
+def test_load_error_cli(name, tmp_path):
+    model, config = _fixture_paths(name)
+    _assert_cli_load_fails(model, config, ERRORS[CASES[name]["error"]], tmp_path)
+
+
+@pytest.mark.parametrize("name", LOAD_ERROR_CASE_NAMES)
+def test_load_error_http_server(name):
+    """``python -m piper_plus.http_server`` stops with the same one line and
+    exit 1 (no server is started)."""
+    pytest.importorskip("fastapi")
+    pytest.importorskip("uvicorn")
+    model, config = _fixture_paths(name)
+    env = dict(os.environ, PIPER_PLUS_DISABLE_CACHE="1", PIPER_PLUS_DISABLE_WARMUP="1")
+    proc = subprocess.run(  # noqa: S603 — sys.executable / args are trusted
+        [
+            sys.executable,
+            "-m",
+            "piper_plus.http_server",
+            "--model",
+            str(model),
+            "--config",
+            str(config),
+            "--port",
+            "0",
+        ],
+        capture_output=True,
+        text=True,
+        # A load that wrongly succeeds starts the server: fail fast.
+        timeout=60,
+        check=False,
+        env=env,
+    )
+    _assert_one_error_line(proc, ERRORS[CASES[name]["error"]])
+
+
+def test_engine_on_dynamic_width_without_config_dim(feed_spy):
+    """``piper_plus.api.engine`` resolves the width from the config it is
+    given: none for a symbolic axis is dim-unknown before the run."""
+    from piper_plus.api.engine import synthesize, warmup_session
+
+    name = LOAD_ERROR_CASE_NAMES[0]
+    model, config = _fixture_paths(name)
+    import onnxruntime
+
+    session = onnxruntime.InferenceSession(str(model))
+    config_dict = json.loads(config.read_text(encoding="utf-8"))
+    with pytest.raises(ValueError, match="^" + re.escape(DIM_UNKNOWN)):
+        synthesize(session, list(PHONEME_IDS), config=config_dict)
+    with pytest.raises(ValueError, match="^" + re.escape(DIM_UNKNOWN)):
+        warmup_session(session, config_dict)
+    assert feed_spy == []
+
+
+def test_dynamic_width_takes_the_config_dim(tmp_path, monkeypatch, feed_spy, caplog):
+    """A symbolic axis takes config.json's ``speaker_embedding_dim``: the
+    zero fallback, the warmup (shared, inline and PiperPlus) and the
+    wrong-dim check all use it (here 256, not the 192 the graph computes
+    with, so no 192 can be hiding behind it)."""
+    import piper_plus.voice as voice_module
+    from piper_plus.api.engine import synthesize
+
+    model, _ = _fixture_paths(DYNAMIC_WIDTH_CASE)
+    config = _config_with(DYNAMIC_WIDTH_CASE, tmp_path, speaker_embedding_dim=256)
+    monkeypatch.delenv("PIPER_PLUS_DISABLE_WARMUP", raising=False)
+
+    def warmup_widths() -> set:
+        widths = {fed["speaker_embedding"].shape for fed in feed_spy}
+        feed_spy.clear()
+        return widths
+
+    voice = voice_module.PiperVoice.load(model, config_path=config)
+    assert voice.speaker_embedding_dim == 256
+    assert warmup_widths() == {(1, 256)}
+    monkeypatch.setattr(voice_module, "_HAS_SHARED_ORT_UTILS", False)
+    assert voice_module.PiperVoice.load(model, config_path=config).speaker_embedding_dim == 256
+    assert warmup_widths() == {(1, 256)}
+    from piper_plus.api import PiperPlus
+
+    tts = PiperPlus(str(model), config=str(config), device="cpu", download=False)
+    assert warmup_widths() == {(1, 256)}
+    monkeypatch.setenv("PIPER_PLUS_DISABLE_WARMUP", "1")
+
+    # wrong-dim against 256: a 192 embedding is refused before the run.
+    emb192 = np.full(192, 0.1, dtype=np.float32)
+    pattern = "^" + re.escape(WRONG_DIM)
+    for call in (
+        lambda: voice.synthesize_ids_to_raw(list(PHONEME_IDS), speaker_embedding=emb192),
+        lambda: tts.synthesize_ids(list(PHONEME_IDS), speaker_embedding=emb192),
+        lambda: synthesize(
+            tts._session, list(PHONEME_IDS), config=tts.config, speaker_embedding=emb192
+        ),
+    ):
+        with pytest.raises(ValueError, match=pattern) as excinfo:
+            call()
+        assert "256" in str(excinfo.value)
+    assert feed_spy == []
+
+    # The zero fallback is 256 wide (the graph then fails inside ORT).
+    for call in (
+        lambda: voice.synthesize_ids_to_raw(list(PHONEME_IDS)),
+        lambda: tts.synthesize_ids(list(PHONEME_IDS)),
+    ):
+        with pytest.raises(Exception):  # noqa: B017 — ORT's own error
+            call()
+        assert {fed["speaker_embedding"].shape for fed in feed_spy} == {(1, 256)}
+        feed_spy.clear()
+
+
+@pytest.mark.parametrize("case_name", [STATIC_WIDTH_CASE, DYNAMIC_WIDTH_CASE])
+@pytest.mark.parametrize(
+    "value", [0, -1, 1.5, 192.0, "192", True, False, [192], {"dim": 192}]
+)
+def test_invalid_config_dim_fails_the_load(case_name, value, tmp_path, feed_spy):
+    """``speaker_embedding_dim`` that is not a positive JSON integer is
+    ``invalid-config-dim`` when the model declares the input (not a parser
+    type error, not ignored)."""
+    model, _ = _fixture_paths(case_name)
+    config = _config_with(case_name, tmp_path, speaker_embedding_dim=value)
+    _assert_load_fails(model, config, f"{SPEAKER_EMBEDDING_PREFIX}invalid-config-dim")
+    assert feed_spy == []
+
+
+def test_invalid_config_dim_cli(tmp_path):
+    model, _ = _fixture_paths(STATIC_WIDTH_CASE)
+    config = _config_with(STATIC_WIDTH_CASE, tmp_path, speaker_embedding_dim="192")
+    _assert_cli_load_fails(
+        model, config, f"{SPEAKER_EMBEDDING_PREFIX}invalid-config-dim", tmp_path
+    )
+
+
+def test_config_dim_mismatch_fails_the_load(tmp_path, feed_spy):
+    """A static graph width wins; a config value that disagrees is
+    ``config-dim-mismatch`` (one that agrees loads)."""
+    from piper_plus.voice import PiperVoice
+
+    model, _ = _fixture_paths(STATIC_WIDTH_CASE)
+    bad = _config_with(STATIC_WIDTH_CASE, tmp_path, speaker_embedding_dim=256)
+    prefix = f"{SPEAKER_EMBEDDING_PREFIX}config-dim-mismatch"
+    _assert_load_fails(model, bad, prefix)
+    _assert_cli_load_fails(model, bad, prefix, tmp_path)
+    assert feed_spy == []
+    good = _config_with(STATIC_WIDTH_CASE, tmp_path, speaker_embedding_dim=192)
+    assert PiperVoice.load(model, config_path=good).speaker_embedding_dim == 192
+
+
+@pytest.mark.parametrize("value", [0, "192", 256, True])
+def test_config_dim_ignored_without_the_input(value, tmp_path):
+    """A model without a ``speaker_embedding`` input needs no width: the
+    config key is ignored, whatever it holds."""
+    from piper_plus.api import PiperPlus
+    from piper_plus.voice import PiperVoice
+
+    model, _ = _fixture_paths(NO_EMBEDDING_CASE)
+    config = _config_with(NO_EMBEDDING_CASE, tmp_path, speaker_embedding_dim=value)
+    voice = PiperVoice.load(model, config_path=config)
+    assert voice.speaker_embedding_dim is None
+    assert len(voice.synthesize_ids_to_raw(list(PHONEME_IDS))) > 0
+    tts = PiperPlus(str(model), config=str(config), device="cpu", download=False)
+    assert len(tts.synthesize_ids(list(PHONEME_IDS)).audio) > 0
+
+
+def test_http_without_embedding_input_ignores_the_embedding():
+    """The HTTP server checks the width the voice resolved: a model without
+    a ``speaker_embedding`` input does not check (the embedding is ignored,
+    as before), whatever its size."""
+    pytest.importorskip("fastapi")
+    pytest.importorskip("httpx")
+    from fastapi.testclient import TestClient
+
+    from piper_plus.http_server import create_app
+
+    voice = _load_voice(NO_EMBEDDING_CASE)
+    _fake_phonemize(voice)
+    client = TestClient(create_app(voice, synthesize_args={}))
+    for size in (7, 192, 256):
+        resp = client.post("/", json={"text": "abcd", "speaker_embedding": [0.1] * size})
+        assert resp.status_code == 200, (size, resp.text)
+
+
+def test_http_checks_the_config_width(tmp_path):
+    """A symbolic axis is checked against the config's width (256 here)."""
+    pytest.importorskip("fastapi")
+    pytest.importorskip("httpx")
+    from fastapi.testclient import TestClient
+
+    from piper_plus.http_server import create_app
+    from piper_plus.voice import PiperVoice
+
+    model, _ = _fixture_paths(DYNAMIC_WIDTH_CASE)
+    config = _config_with(DYNAMIC_WIDTH_CASE, tmp_path, speaker_embedding_dim=256)
+    voice = PiperVoice.load(model, config_path=config)
+    _fake_phonemize(voice)
+    client = TestClient(create_app(voice, synthesize_args={}))
+    for path in ("/", "/api/phoneme-timing"):
+        resp = client.post(path, json={"text": "abcd", "speaker_embedding": [0.1] * 192})
+        assert resp.status_code == 400, resp.text
+        error = resp.json()["error"]
+        assert error.startswith(WRONG_DIM), error
+        assert "256" in error, error
+
+
+# ---------------------------------------------------------------------------
+# --output-timing when the durations cannot be used: one line per timing file
+# ---------------------------------------------------------------------------
+
+DURATIONS_LINE = re.compile(
+    r"^piper-plus: durations: (wrong-dtype|missing|unavailable) \(.+\); "
+    r"no timing written to (?P<path>.+)$"
+)
+
+
+def _durations_lines(stderr: str) -> list[str]:
+    """Every stderr line that mentions ``piper-plus: durations:`` (also inside
+    a logging line, which must not appear next to the CLI's own line)."""
+    return [line for line in stderr.splitlines() if "piper-plus: durations:" in line]
+
+
+DURATIONS_FLOAT32_CASE = "multilingual-prosody"
+
+
+@pytest.mark.parametrize(
+    ("name", "code"),
+    [
+        ("int64-durations", "wrong-dtype"),
+        ("legacy-upstream-multispeaker", "missing"),
+    ],
+)
+def test_output_timing_line_per_timing_file(name, code, tmp_path):
+    """``--output-dir`` with N lines and ``--output-timing``: N lines, each
+    naming the timing file it did not write; no logging line besides."""
+    model, config = _fixture_paths(name)
+    out_dir = tmp_path / "out"
+    timing = tmp_path / "timing.json"
+    proc = _cli_subprocess(
+        [
+            "--model",
+            str(model),
+            "--config",
+            str(config),
+            "--output-dir",
+            str(out_dir),
+            "--output-timing",
+            str(timing),
+        ],
+        "abcd\nabce\nabcf\n",
+    )
+    assert proc.returncode == 0, proc.stderr
+    lines = _durations_lines(proc.stderr)
+    assert len(lines) == 3, proc.stderr
+    paths = []
+    for line in lines:
+        match = DURATIONS_LINE.match(line)
+        assert match, line
+        assert match.group(1) == code, line
+        paths.append(match.group("path"))
+    assert paths == [
+        str(tmp_path / f"timing_{n:03d}.json") for n in (1, 2, 3)
+    ], proc.stderr
+    assert len(list(out_dir.glob("*.wav"))) == 3
+    assert not list(tmp_path.glob("timing*.json"))
+
+
+@pytest.mark.parametrize(
+    ("name", "code"),
+    [
+        ("int64-durations", "wrong-dtype"),
+        ("legacy-upstream-multispeaker", "missing"),
+    ],
+)
+def test_output_timing_keeps_an_existing_timing_file(name, code, tmp_path):
+    """An existing timing file is left as it was; the line names it."""
+    model, config = _fixture_paths(name)
+    wav = tmp_path / "out.wav"
+    timing = tmp_path / "timing.json"
+    timing.write_text("previous timing", encoding="utf-8")
+    proc = _cli_subprocess(
+        [
+            "--model",
+            str(model),
+            "--config",
+            str(config),
+            "--output_file",
+            str(wav),
+            "--output-timing",
+            str(timing),
+            "abcd",
+        ]
+    )
+    assert proc.returncode == 0, proc.stderr
+    lines = _durations_lines(proc.stderr)
+    assert len(lines) == 1, proc.stderr
+    assert lines[0] == lines[0].strip()
+    match = DURATIONS_LINE.match(lines[0])
+    assert match and match.group(1) == code, lines
+    assert match.group("path") == str(timing)
+    assert timing.read_text(encoding="utf-8") == "previous timing"
+    with wave.open(str(wav), "rb") as wf:
+        assert wf.getnframes() > 0
+
+
+def test_output_timing_ssml_is_unavailable(tmp_path):
+    """SSML is rendered by the SSML rules (the markup is not read as text);
+    its durations do not line up with one phoneme sequence, so with
+    ``--output-timing`` the audio is written, no timing, one ``unavailable``
+    line, exit 0."""
+    model, config = _fixture_paths(DURATIONS_FLOAT32_CASE)
+    wav = tmp_path / "out.wav"
+    timing = tmp_path / "timing.json"
+    proc = _cli_subprocess(
+        [
+            "--model",
+            str(model),
+            "--config",
+            str(config),
+            "--output_file",
+            str(wav),
+            "--output-timing",
+            str(timing),
+        ],
+        '<speak>abcd <break time="200ms"/> abcd</speak>\n',
+    )
+    assert proc.returncode == 0, proc.stderr
+    lines = _durations_lines(proc.stderr)
+    assert len(lines) == 1, proc.stderr
+    match = DURATIONS_LINE.match(lines[0])
+    assert match and match.group(1) == "unavailable", lines
+    assert match.group("path") == str(timing)
+    assert not timing.exists()
+    with wave.open(str(wav), "rb") as wf:
+        # At least the 200 ms break.
+        assert wf.getnframes() >= wf.getframerate() // 5
+
+
+def test_synthesize_with_timing_renders_ssml(monkeypatch):
+    """``PiperVoice.synthesize_with_timing`` renders SSML as ``synthesize``
+    does (``_synthesize_ssml_segments``) and returns no timing."""
+    voice = _load_voice(DURATIONS_FLOAT32_CASE)
+    calls: list[str] = []
+    real = voice._synthesize_ssml_segments
+
+    def spy(text, **kwargs):
+        calls.append(text)
+        return real(text, **kwargs)
+
+    monkeypatch.setattr(voice, "_synthesize_ssml_segments", spy)
+    with io.BytesIO() as buf:
+        with wave.open(buf, "wb") as wav_file:
+            audio, timing = voice.synthesize_with_timing(
+                '<speak>abcd <break time="200ms"/></speak>', wav_file
+            )
+        assert len(buf.getvalue()) > 44
+    assert calls == ['<speak>abcd <break time="200ms"/></speak>']
+    assert timing is None
+    with wave.open(io.BytesIO(audio), "rb") as wf:
+        assert wf.getnframes() >= wf.getframerate() // 5
+
+
+def test_output_timing_float32_durations_still_written(tmp_path):
+    """A plain-text synthesis with float32 durations writes the timing and
+    prints no durations line."""
+    model, config = _fixture_paths(DURATIONS_FLOAT32_CASE)
+    timing = tmp_path / "timing.json"
+    proc = _cli_subprocess(
+        [
+            "--model",
+            str(model),
+            "--config",
+            str(config),
+            "--output_file",
+            str(tmp_path / "out.wav"),
+            "--output-timing",
+            str(timing),
+            "abcd",
+        ]
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert _durations_lines(proc.stderr) == [], proc.stderr
+    assert json.loads(timing.read_text(encoding="utf-8"))["phonemes"]
+
+
+@pytest.mark.parametrize("name", [STATIC_WIDTH_CASE, NO_EMBEDDING_CASE])
+def test_cli_empty_speaker_embedding_file_is_unreadable(name, tmp_path):
+    """A .npy with no values is ``unreadable`` when the file is read, before
+    the model's width matters (also for a model without the input)."""
+    from piper_plus.inference_config import load_speaker_embedding_file
+
+    empty = tmp_path / "empty.npy"
+    np.save(empty, np.zeros(0, dtype=np.float32))
+    with pytest.raises(
+        ValueError, match="^" + re.escape(f"{SPEAKER_EMBEDDING_PREFIX}unreadable")
+    ):
+        load_speaker_embedding_file(empty)
+    model, config = _fixture_paths(name)
+    out = tmp_path / "out.wav"
+    proc = _cli_subprocess(
+        [
+            "--model",
+            str(model),
+            "--config",
+            str(config),
+            "--speaker-embedding",
+            str(empty),
+            "--output_file",
+            str(out),
+            "abcd",
+        ]
+    )
+    line = _assert_one_error_line(proc, f"{SPEAKER_EMBEDDING_PREFIX}unreadable")
+    assert str(empty) in line
+    assert not out.exists()

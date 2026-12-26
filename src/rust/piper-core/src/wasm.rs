@@ -53,9 +53,13 @@ pub struct WasmModelCapabilities {
     pub has_speaker_embedding: bool,
     /// The graph declares a `speaker_embedding_mask` (int64) input.
     pub has_speaker_embedding_mask: bool,
-    /// Width of the zero `speaker_embedding` fed when the caller gives none:
-    /// the width the graph declares, or 192 when the axis is symbolic
-    /// (`docs/spec/onnx-io-signature.toml` `[runtime_feed]`).
+    /// Width of the `speaker_embedding` input, resolved at load
+    /// ([`crate::config::resolve_speaker_embedding_dim`], the same rule as
+    /// `OnnxEngine`): the graph's static width (checked against config.json
+    /// `speaker_embedding_dim`), or the config value when the axis is
+    /// dynamic; no 192 is assumed. `0` when the graph has no
+    /// `speaker_embedding` input. The zero embedding and the `wrong-dim`
+    /// check use it.
     pub speaker_embedding_dim: usize,
 }
 
@@ -98,6 +102,12 @@ impl WasmVoice {
         let has_input = |name: &str| input_names.iter().any(|n| n == name);
         let has_output = |name: &str| output_names.iter().any(|n| n == name);
 
+        // Same load-time width rule as OnnxEngine (Issue #1082): a dynamic
+        // axis without config.json `speaker_embedding_dim` fails here with
+        // `piper-plus: speaker_embedding: dim-unknown`.
+        let speaker_embedding_dim =
+            crate::engine::resolve_session_speaker_embedding_dim(&session, &config)?;
+
         let capabilities = WasmModelCapabilities {
             has_sid: has_input("sid"),
             has_lid: has_input("lid"),
@@ -105,7 +115,7 @@ impl WasmVoice {
             has_duration_output: has_output("durations"),
             has_speaker_embedding: has_input("speaker_embedding"),
             has_speaker_embedding_mask: has_input("speaker_embedding_mask"),
-            speaker_embedding_dim: crate::engine::declared_speaker_embedding_width(&session),
+            speaker_embedding_dim,
         };
 
         tracing::info!(
@@ -170,7 +180,8 @@ impl WasmVoice {
     /// - `sid` whenever declared (also with an embedding): `speaker_id`, else 0
     /// - `lid` whenever declared: `language_id`, else 0
     /// - `speaker_embedding` when declared: `speaker_embedding`, else zeros of
-    ///   the declared width (192 when symbolic). An embedding of another
+    ///   the width resolved at load (`WasmModelCapabilities::speaker_embedding_dim`).
+    ///   An embedding of another
     ///   width is a `PiperError::InvalidArgument` starting with
     ///   [`crate::engine::SPEAKER_EMBEDDING_WRONG_DIM_PREFIX`], before the
     ///   session runs.

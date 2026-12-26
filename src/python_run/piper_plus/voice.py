@@ -7,7 +7,7 @@ import platform
 import sys
 import wave
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +21,12 @@ except ImportError as exc:
         'Select an ONNX Runtime provider: install "piper-plus[cpu]" or "piper-plus[gpu]" in a clean environment.'
     ) from exc
 
-from .config import PhonemeType, PiperConfig
+from .config import (
+    PhonemeType,
+    PiperConfig,
+    resolve_speaker_embedding_dim,
+    session_speaker_embedding_dim,
+)
 from .const import BOS, DEFAULT_SENTENCE_SILENCE, EOS, PAD
 from .inline_phonemes import (
     assemble_inline_phonemes,
@@ -199,14 +204,21 @@ def is_short_text(text: str) -> bool:
     return non_space <= SHORT_TEXT_CHARS
 
 
-# Optional: use shared ORT utilities when piper_train is available
+# Optional: use shared ORT utilities when piper_train is available. The
+# shared warmup must take the width resolved when the voice loads
+# (``speaker_embedding_dim``); an older piper_train without it is not used
+# (the inline session and warmup below follow the same rules).
 try:
+    import inspect as _inspect
+
     from piper_train.ort_utils import (
         create_session_with_cache as _shared_create_session_with_cache,
         warmup_onnx_session as _shared_warmup,
     )
 
-    _HAS_SHARED_ORT_UTILS = True
+    _HAS_SHARED_ORT_UTILS = (
+        "speaker_embedding_dim" in _inspect.signature(_shared_warmup).parameters
+    )
 except ImportError:
     _HAS_SHARED_ORT_UTILS = False
 
@@ -214,11 +226,6 @@ except ImportError:
 # to guarantee consistency across the codebase.
 MULTI_CHAR_TO_PUA = {k: chr(v) for k, v in FIXED_PUA_MAPPING.items()}
 
-
-# Speaker embedding width when the graph's axis is symbolic: CAM++ 192
-# (PR #222 / DR-008). A model with a fixed width (e.g. the 256-dim v1.12
-# ECAPA-TDNN exports) is read from the graph.
-DEFAULT_SPEAKER_EMBEDDING_DIM = 192
 
 # docs/spec/onnx-io-signature.toml [runtime_feed] audio_dtype_error,
 # audio_missing_error, durations_dtype_warning and
@@ -238,27 +245,6 @@ def _graph_input_names(session: Any) -> set[str]:
     return {inp.name for inp in session.get_inputs()}
 
 
-def graph_speaker_embedding_dim(session: Any) -> int | None:
-    """Width of the graph's ``speaker_embedding`` input.
-
-    ``None`` when the graph does not declare the input; 192 when it declares
-    it with a symbolic width (``[runtime_feed]`` of
-    ``docs/spec/onnx-io-signature.toml``).
-    """
-    try:
-        inputs = list(session.get_inputs())
-    except TypeError:
-        return None
-    for inp in inputs:
-        if getattr(inp, "name", None) == "speaker_embedding":
-            shape = getattr(inp, "shape", None)
-            if isinstance(shape, (list, tuple)) and len(shape) >= 2:
-                if isinstance(shape[1], int) and shape[1] > 0:
-                    return shape[1]
-            return DEFAULT_SPEAKER_EMBEDDING_DIM
-    return None
-
-
 def fill_declared_inputs(
     session: Any,
     feed: dict[str, np.ndarray],
@@ -267,6 +253,7 @@ def fill_declared_inputs(
     language_id: int | None = None,
     speaker_embedding: np.ndarray | None = None,
     input_names: set[str] | None = None,
+    speaker_embedding_dim: int | None = None,
 ) -> None:
     """Add ``sid`` / ``lid`` / ``speaker_embedding`` / mask as the graph declares.
 
@@ -276,13 +263,17 @@ def fill_declared_inputs(
       Not gated on the config's ``num_speakers``.
     - ``lid`` whenever declared: *language_id*, else 0.
     - ``speaker_embedding`` when declared: *speaker_embedding*, else zeros of
-      the graph width (192 when symbolic).
+      the width. The width is *speaker_embedding_dim*, resolved when the
+      voice loaded (graph axis, else config.json's ``speaker_embedding_dim``:
+      :func:`piper_plus.config.resolve_speaker_embedding_dim`); without it,
+      the graph's static width (a dynamic axis then raises ``piper-plus:
+      speaker_embedding: dim-unknown``).
     - ``speaker_embedding_mask`` only when declared: 1 with a caller
       embedding, 0 for the zero fallback. Current zero-shot exports do not
       declare it and never get it.
 
-    A caller embedding whose size is not the graph width (192 when
-    symbolic) raises ``ValueError`` starting with ``piper-plus:
+    A caller embedding whose size is not that width raises ``ValueError``
+    starting with ``piper-plus:
     speaker_embedding: wrong-dim`` before the session runs; a graph without
     ``speaker_embedding`` ignores the embedding.
     """
@@ -296,7 +287,11 @@ def fill_declared_inputs(
             [language_id if language_id is not None else 0], dtype=np.int64
         )
     if "speaker_embedding" in names:
-        dim = graph_speaker_embedding_dim(session) or DEFAULT_SPEAKER_EMBEDDING_DIM
+        dim = speaker_embedding_dim
+        if dim is None:
+            dim = resolve_speaker_embedding_dim(
+                session_speaker_embedding_dim(session), None
+            )
         if speaker_embedding is not None:
             feed["speaker_embedding"] = check_speaker_embedding_width(
                 speaker_embedding, dim
@@ -312,7 +307,8 @@ def fill_declared_inputs(
 def check_speaker_embedding_width(speaker_embedding: Any, width: int) -> np.ndarray:
     """*speaker_embedding* as flat float32, refused unless it has *width* values.
 
-    *width* is the graph's ``speaker_embedding`` width (192 when symbolic).
+    *width* is the model's ``speaker_embedding`` width, resolved when the
+    voice loaded.
     Raises ``ValueError`` starting with ``piper-plus: speaker_embedding:
     wrong-dim`` (``docs/spec/inference-input-contract.toml``
     ``[speaker_embedding.error_codes]``) instead of leaving the mismatch to
@@ -392,10 +388,16 @@ def _warmup_session(
     session: onnxruntime.InferenceSession,
     runs: int = 2,
     phoneme_length: int = 100,
+    *,
+    speaker_embedding_dim: int | None = None,
 ) -> None:
     """Inline warmup for python_run (cannot import piper_train.ort_utils).
 
     Keep in sync with piper_train.ort_utils.warmup_onnx_session().
+    *speaker_embedding_dim* is the width resolved when the voice loaded
+    (:func:`piper_plus.config.resolve_speaker_embedding_dim`); without it
+    the graph's static width is used, and a dynamic width fails the
+    (non-fatal) warmup with ``dim-unknown``.
     """
     if os.environ.get("PIPER_PLUS_DISABLE_WARMUP", "").lower() in ("1", "true", "yes"):
         return
@@ -418,9 +420,14 @@ def _warmup_session(
             inputs["prosody_features"] = np.zeros(
                 (1, phoneme_length, 3), dtype=np.int64
             )
-        # sid / lid = 0, a zero embedding of the graph width and mask = 0
+        # sid / lid = 0, a zero embedding of the resolved width and mask = 0
         # only when declared ([runtime_feed] of onnx-io-signature.toml).
-        fill_declared_inputs(session, inputs, input_names=input_names)
+        fill_declared_inputs(
+            session,
+            inputs,
+            input_names=input_names,
+            speaker_embedding_dim=speaker_embedding_dim,
+        )
 
         output_names = [o.name for o in session.get_outputs()]
         # A graph without an "output" output, or a non-float32 audio output,
@@ -1084,6 +1091,22 @@ def _trim_silence(
 class PiperVoice:
     session: onnxruntime.InferenceSession
     config: PiperConfig
+    speaker_embedding_dim: int | None = field(default=None, init=False)
+    """Width of the model's ``speaker_embedding`` input, resolved from the
+    graph and the config's ``speaker_embedding_dim`` when the voice is built
+    (``None`` when the model has no such input)."""
+
+    def __post_init__(self) -> None:
+        # Resolved once, when the voice is built: a dynamic width without a
+        # config value, a config value that disagrees with the graph, or one
+        # that is not a positive integer fails here (``piper-plus:
+        # speaker_embedding: dim-unknown`` / ``config-dim-mismatch`` /
+        # ``invalid-config-dim``) rather than at the first synthesis.
+        if self.session is not None:
+            self.speaker_embedding_dim = resolve_speaker_embedding_dim(
+                session_speaker_embedding_dim(self.session),
+                self.config.speaker_embedding_dim,
+            )
 
     @staticmethod
     def load(
@@ -1101,22 +1124,26 @@ class PiperVoice:
 
         with open(config_path, encoding="utf-8") as config_file:
             config_dict = json.load(config_file)
+        config = PiperConfig.from_dict(config_dict)
 
-        if _HAS_SHARED_ORT_UTILS and not use_cuda:
+        shared = _HAS_SHARED_ORT_UTILS and not use_cuda
+        if shared:
             # CPU: use shared ORT utilities (avoids code duplication)
             session = _shared_create_session_with_cache(model_path, device="cpu")
-            _shared_warmup(session)
         else:
             # CUDA or standalone: use inline implementation
             # (preserves cudnn_conv_algo_search=HEURISTIC for CUDA EP)
             # Keep in sync with piper_train.ort_utils
             session = _load_session_inline(model_path, use_cuda=use_cuda)
-            _warmup_session(session)
 
-        return PiperVoice(
-            config=PiperConfig.from_dict(config_dict),
-            session=session,
-        )
+        # Building the voice resolves the speaker_embedding width (and fails
+        # the load when it cannot); the warmup then feeds that width.
+        voice = PiperVoice(config=config, session=session)
+        if shared:
+            _shared_warmup(session, speaker_embedding_dim=voice.speaker_embedding_dim)
+        else:
+            _warmup_session(session, speaker_embedding_dim=voice.speaker_embedding_dim)
+        return voice
 
     def _split_sentences(self, text: str) -> list[str]:
         """Split ``text`` into sentences using the same rules as :meth:`phonemize`.
@@ -1791,8 +1818,10 @@ class PiperVoice:
         speaker_id, length_scale, noise_scale, noise_w, volume, language_id
             See :meth:`synthesize_with_timing` for parameter descriptions.
         speaker_embedding : np.ndarray or None, optional
-            Speaker embedding for zero-shot models: float32 of the width the
-            graph declares (192 for the zero-shot exports, 256 for v1.12).
+            Speaker embedding for zero-shot models: ``speaker_embedding_dim``
+            float32 values (the graph's width, else config.json's
+            ``speaker_embedding_dim``); another size raises
+            ``piper-plus: speaker_embedding: wrong-dim``.
         prosody_features : sequence of ``[a1, a2, a3]`` or None, optional
             Per-phoneme A1/A2/A3 values, one row per entry of ``phoneme_ids``
             (``docs/spec/inference-input-contract.toml`` ``[prosody_features]``).
@@ -1896,7 +1925,7 @@ class PiperVoice:
         # docs/spec/onnx-io-signature.toml): sid whenever declared (the
         # speaker id or 0, also with an embedding and whatever the config's
         # num_speakers says), lid whenever declared (the language id or 0),
-        # the caller's speaker_embedding or zeros of the graph width, and
+        # the caller's speaker_embedding or zeros of the resolved width, and
         # speaker_embedding_mask (1 / 0) only when declared. Zeros with
         # mask=0 make the torch.where branch in models.py:VitsModel.infer
         # fall back to the trained speaker_id / lid conditioning.
@@ -1906,6 +1935,14 @@ class PiperVoice:
                 "feeding zero vector with mask=0 (model will fall back "
                 "to speaker_id / lid conditioning)."
             )
+        # The width resolved when the voice was built (a session swapped in
+        # afterwards is resolved here, from its graph and the config).
+        emb_dim = self.speaker_embedding_dim
+        if emb_dim is None and "speaker_embedding" in input_names:
+            emb_dim = resolve_speaker_embedding_dim(
+                session_speaker_embedding_dim(self.session),
+                self.config.speaker_embedding_dim,
+            )
         fill_declared_inputs(
             self.session,
             args,
@@ -1913,6 +1950,7 @@ class PiperVoice:
             language_id=language_id,
             speaker_embedding=speaker_embedding,
             input_names=input_names,
+            speaker_embedding_dim=emb_dim,
         )
 
         # Synthesize through Onnx; outputs are read by name and the audio
@@ -2070,7 +2108,10 @@ class PiperVoice:
             - ``wav_bytes`` : Complete WAV file content (RIFF header + PCM).
             - ``timing_result`` : :class:`piper_plus.timing.TimingResult` with
                 per-phoneme entries, or ``None`` if the model does not output
-                a ``durations`` tensor (check ``self.has_duration_output``).
+                a float32 ``durations`` tensor (check
+                ``self.has_duration_output``) or no durations line up with
+                the synthesis (SSML input, rendered as :meth:`synthesize`
+                renders it).
 
         Notes
         -----
@@ -2097,6 +2138,34 @@ class PiperVoice:
             wav_file.setframerate(self.config.sample_rate)
             wav_file.setsampwidth(2)
             wav_file.setnchannels(1)
+        text = strip_control_chars(text)
+        if SSMLParser.is_ssml(text):
+            # SSML is rendered by its own rules, as synthesize() renders it
+            # (docs/spec/ssml-contract.toml [synthesis]): the markup is not
+            # read as text. Its segments and breaks are not one phoneme
+            # sequence the durations line up with, so there is no timing.
+            pcm = b"".join(
+                self._synthesize_ssml_segments(
+                    text,
+                    speaker_id=speaker_id,
+                    length_scale=length_scale,
+                    noise_scale=noise_scale,
+                    noise_w=noise_w,
+                    sentence_silence=sentence_silence,
+                    volume=volume,
+                    language_id=language_id,
+                    speaker_embedding=speaker_embedding,
+                )
+            )
+            if wav_file is not None:
+                wav_file.writeframes(pcm)
+            ssml_buf = io.BytesIO()
+            with wave.open(ssml_buf, "wb") as wf:
+                wf.setframerate(self.config.sample_rate)
+                wf.setsampwidth(2)
+                wf.setnchannels(1)
+                wf.writeframes(pcm)
+            return ssml_buf.getvalue(), None
         wav_buf = io.BytesIO()
         with wave.open(wav_buf, "wb") as wf:
             wf.setframerate(self.config.sample_rate)
