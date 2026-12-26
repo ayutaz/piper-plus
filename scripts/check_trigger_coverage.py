@@ -87,6 +87,16 @@ MIRROR_DECLARATION_RE = re.compile(r"^docs/spec/[\w-]+-mirrors\.toml$")
 # (trigger, referenced path) pairs that are deliberately NOT wired up.
 # Key: workflow filename or "precommit:<hook-id>". Value: {path: reason}.
 ALLOWLIST: dict[str, dict[str, str]] = {
+    "public-base-runtime.yml": {
+        "docker/python-inference/inference.py": (
+            "named in check_onnx_inputs.py's docstring (Issue #385 history); "
+            "the prepare job checks the downloaded public base, not this file"
+        ),
+        "src/python/piper_train/vits/models.py": (
+            "named in check_onnx_inputs.py's docstring (the emb_g fallback); "
+            "the prepare job checks the downloaded public base, not this file"
+        ),
+    },
     "deploy-huggingface.yml": {
         "scripts/check_ruff_version_sync.py": (
             "same docstring cross-reference as in test-hf-space.yml: "
@@ -182,9 +192,6 @@ ALLOWLIST: dict[str, dict[str, str]] = {
             "named in the docstring as the CI step this hook mirrors; the gate "
             "reads the version manifests, not the workflow"
         ),
-    },
-    "precommit:speaker-encoder-contract": {
-        "docs/reference/speaker-encoder-contract.md": "documentation link only",
     },
 }
 
@@ -561,9 +568,31 @@ def _contract_toml_inputs(paths: set[str], tracked: set[str]) -> set[str]:
 
 
 def _mirror_group_inputs(paths: set[str], tracked: set[str]) -> set[str]:
-    """Expand canonical/mirror paths declared by tracked mirror TOMLs."""
-    mirrors = {path for path in paths if MIRROR_DECLARATION_RE.match(path)}
-    return _contract_toml_inputs(mirrors, tracked)
+    """Expand canonical/mirror paths declared by tracked mirror TOMLs.
+
+    Only ``[[groups]]`` ``canonical`` / ``mirrors`` count. The
+    ``[[consumers]]`` rows of a mirror TOML name each runtime's consumer test;
+    ``check_contract_consumers.py`` checks those on every commit and pull
+    request, and counting them here would ask every paths filter that names
+    the TOML to list every runtime's test as well.
+    """
+    expanded: set[str] = set()
+    for rel in paths:
+        if not MIRROR_DECLARATION_RE.match(rel):
+            continue
+        try:
+            document = tomllib.loads((REPO_ROOT / rel).read_text(encoding="utf-8"))
+        except (OSError, tomllib.TOMLDecodeError):
+            continue
+        for group in document.get("groups", []) or []:
+            if not isinstance(group, dict):
+                continue
+            expanded.update(
+                value
+                for value in _toml_strings([group.get("canonical"), group.get("mirrors")])
+                if value in tracked
+            )
+    return expanded
 
 
 def mirror_declared_files(toml_rel: str, tracked: set[str]) -> set[str]:

@@ -13,6 +13,15 @@ agree on. This script verifies:
     3. C# / model-driven C++ entries (kind = "none") still point at existing
         files but are intentionally NOT compared (they are data-driven from
         config JSON).
+    4. `[[consumers]]` has one row per runtime of the `runtime_registry` module
+        and a covered row's test calls the runtime's production entry
+        (the `contract_consumers` module); `[exceptions.cpp_g2p]` has a
+        reason. Each `[[runtime_sources.entries]]` path is tied to the
+        registry runtime whose prefix holds it: a covered / gap runtime has an
+        entry (or `[implementation_via]`), and a runtime whose literal map is
+        compared here (kind != "none") is not n/a
+        (the `contract_impl_sources` module). The entries' `runtime` keys are
+        names only; the runtime comes from the path.
 
 Drift here is catastrophic — see `docs/spec/language-id-map-contract.toml` for
 the rationale. A change to LANGUAGE_ID_MAP requires editing every runtime
@@ -32,13 +41,48 @@ import sys
 import tomllib
 from pathlib import Path
 
+from contract_impl_sources import (
+    Source,
+    check_implementation_coverage,
+    consumer_errors,
+)
 from platform_utils import force_utf8_output
 
 
 force_utf8_output()
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-CONTRACT_PATH = REPO_ROOT / "docs/spec/language-id-map-contract.toml"
+CONTRACT_REL = "docs/spec/language-id-map-contract.toml"
+CONTRACT_PATH = REPO_ROOT / CONTRACT_REL
+
+
+def load_contract() -> dict:
+    return tomllib.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
+
+
+def check_consumer_coverage(root: Path, contract: dict) -> list[str]:
+    """Return the errors of the [[consumers]] rows and the source entries."""
+    errors, runtimes = consumer_errors(root, CONTRACT_REL, contract)
+    if not runtimes:
+        return errors
+    sources = [
+        Source(
+            f"{entry.get('runtime', '?')}:{entry.get('symbol') or entry.get('field') or entry.get('kind')}",
+            entry["path"],
+            verified=entry.get("kind") != "none",
+        )
+        for entry in contract.get("runtime_sources", {}).get("entries", [])
+        if isinstance(entry, dict) and isinstance(entry.get("path"), str)
+    ]
+    errors += check_implementation_coverage(
+        CONTRACT_REL,
+        contract,
+        sources,
+        runtimes,
+        section="runtime_sources.entries",
+        canonical=contract.get("meta", {}).get("canonical_source"),
+    )
+    return errors
 
 
 # ---------------------------------------------------------------------------
@@ -130,9 +174,7 @@ def _extract_cpp_map_literal(path: Path, name: str) -> dict[str, int] | None:
     )
     if not match:
         return None
-    pairs = re.findall(
-        r'\{\s*"([^"\\]+)"\s*,\s*(-?\d+)\s*\}', match.group("body")
-    )
+    pairs = re.findall(r'\{\s*"([^"\\]+)"\s*,\s*(-?\d+)\s*\}', match.group("body"))
     if not pairs:
         return None
     return {key: int(value) for key, value in pairs}
@@ -180,7 +222,7 @@ def _without_rust_cfg_test_modules(text: str) -> str:
                 continue
             if text.startswith('r#"', index) or text.startswith('r"', index):
                 hashes = 1 if text.startswith('r#"', index) else 0
-                raw_end = '"' + ('#' * hashes)
+                raw_end = '"' + ("#" * hashes)
                 index += 3 if hashes else 2
                 continue
             char = text[index]
@@ -225,7 +267,7 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    contract = tomllib.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
+    contract = load_contract()
     canonical_7 = dict(contract["canonical"]["language_id_map"])
     canonical_7_list = list(contract["canonical"]["all_languages"])
     canonical_6 = dict(contract["canonical"]["trained_language_id_map"])
@@ -248,7 +290,8 @@ def main() -> int:
                 exception["language_id_map"]
             )
 
-    errors: list[str] = []
+    consumer_problems = check_consumer_coverage(REPO_ROOT, contract)
+    errors: list[str] = [f"  {e}" for e in consumer_problems]
 
     # ---- 1. Invariants on the canonical map itself --------------------------
     invariants = contract["invariants"]

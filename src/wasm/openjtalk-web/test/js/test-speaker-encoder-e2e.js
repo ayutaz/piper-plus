@@ -2,7 +2,7 @@
  * Layer-2 E2E cosine gate for the speaker encoder (JS / Node).
  *
  * Mirrors test/test_speaker_encoder_e2e.py and the corresponding
- * Rust/Go/C# tests. See docs/spec/speaker-encoder-contract.md.
+ * Rust/Go/C# tests. See docs/reference/speaker-encoder-contract.md.
  *
  * Opt-in: skips by default unless both
  *   1. The fixture has an e2e_cosine_gate block, AND

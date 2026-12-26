@@ -6,6 +6,7 @@ buffer registration, and batch processing of piper_train.vits.mb_istft.PQMF.
 
 import pytest
 
+
 torch = pytest.importorskip("torch", reason="torch required")
 
 
@@ -19,38 +20,18 @@ def _roundtrip_snr_db(pqmf, x: "torch.Tensor") -> float:
     return float(snr)
 
 
-def _legacy_buggy_coefficients(subbands=4, taps=62, cutoff_ratio=0.15, beta=9.0):
-    """Reproduce the pre-2026-08 (buggy) PQMF coefficients.
+def _legacy_buggy_coefficients():
+    """Pre-2026-08 (buggy) PQMF coefficients, from the library.
 
-    Kept as a test fixture ONLY: every MB-iSTFT checkpoint shipped before the
-    v9 fix was trained against this bank and restores these values via
-    state_dict. The bugs (missing ``(-1)^k·π/4`` phase, modulation centred at
-    ``subbands/2``, grouped-eye updown skew) are documented in
-    docs/design/zero-shot-noise-root-cause-pqmf.md on the
-    feat/zero-shot-v8-dataset-scaling research branch. Do NOT use for new banks.
+    Every MB-iSTFT checkpoint shipped before the v9 fix was trained against
+    this bank and restores these values via state_dict. The generator lives in
+    ``piper_train.vits.mb_istft.legacy_pqmf_coefficients`` so that
+    ``piper_train.tools.detect_pqmf_variant`` can use the same reference
+    (issue #1444). Do NOT use for new banks.
     """
-    import numpy as np
+    from piper_train.vits.mb_istft import legacy_pqmf_coefficients
 
-    filter_length = taps + 1
-    omega_c = np.pi * cutoff_ratio
-    t = np.arange(-(taps // 2), taps // 2 + 1, dtype=np.float64)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        sinc = np.where(t == 0, omega_c / np.pi, np.sin(omega_c * t) / (np.pi * t))
-    prototype = sinc * np.kaiser(filter_length, beta)
-    analysis = np.zeros((subbands, 1, filter_length))
-    for k in range(subbands):
-        for n in range(filter_length):
-            analysis[k, 0, n] = (
-                2.0 * prototype[n]
-                * np.cos((2 * k + 1) * np.pi / (2 * subbands) * (n - subbands / 2))
-            )
-    synthesis = analysis[:, :, ::-1].copy()
-    updown = np.eye(subbands, dtype=np.float32).reshape(subbands, 1, subbands)
-    return (
-        torch.from_numpy(analysis).float(),
-        torch.from_numpy(synthesis).float(),
-        torch.from_numpy(updown),
-    )
+    return legacy_pqmf_coefficients()
 
 
 @pytest.mark.unit
@@ -79,7 +60,9 @@ def test_pqmf_reconstruction_matches_canonical():
     for freq in (2756.25, 5512.5, 8268.75):  # PQMF band edges @ 22.05 kHz
         tone = torch.sin(2 * math.pi * freq * t).reshape(1, 1, -1)
         snr = _roundtrip_snr_db(pqmf, tone)
-        assert snr >= 50, f"band-edge tone {freq:.0f} Hz round-trip {snr:.1f} dB < 50 dB"
+        assert snr >= 50, (
+            f"band-edge tone {freq:.0f} Hz round-trip {snr:.1f} dB < 50 dB"
+        )
 
 
 @pytest.mark.unit

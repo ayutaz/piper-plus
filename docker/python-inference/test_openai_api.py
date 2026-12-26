@@ -981,6 +981,32 @@ class TestStreamInferenceCount:
         # The first chunk comes out after exactly one inference.
         assert runs_at_chunk == list(range(1, expected + 1)), case["input"]
 
+    def test_close_after_first_chunk_runs_no_more_inference(self, short_text_engine):
+        """Closing the stream after one chunk infers none of the sentences left.
+
+        The [[iterator_cancel.runtimes]] entry of streaming-api-contract.toml
+        (Issue #1416): the caller stops a stream by closing the generator, and
+        the sentences after the one already out are never synthesized.
+        """
+        engine, session = short_text_engine([_BOS, 5, 6, 7, _EOS])
+        runs: list[int] = []
+        real_run = session.run
+
+        def _counting_run(*args, **kwargs):
+            runs.append(1)
+            return real_run(*args, **kwargs)
+
+        session.run = _counting_run
+
+        stream = engine.synthesize_stream_pcm("One. Two. Three.")
+        next(stream)
+        stream.close()
+
+        assert len(runs) == 1
+        with pytest.raises(StopIteration):
+            next(stream)
+        assert len(runs) == 1
+
 
 # ---- Auth (Bearer token) ----
 #

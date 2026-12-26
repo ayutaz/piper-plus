@@ -78,6 +78,7 @@ on:
       - 'docker/wyoming/**'
       - '.github/workflows/python-tests.yml'
       - 'scripts/fetch_nltk_data.py'
+      - '.github/actions/nltk-data/**'
       - 'scripts/check_python_run_test_coverage.py'
       - 'scripts/check_python_test_selection.py'
       - 'scripts/pytest_workflow.py'
@@ -101,7 +102,16 @@ on:
       - 'docs/spec/swedish-lid-mirrors.toml'
       # Files the tests open (scripts/check_helper_fixture_triggers.py, #1113).
       - 'scripts/check_checkpoint_compat.py'
+      # [pqmf_variant] is read by src/python/tests/test_detect_pqmf_variant.py (#1444).
+      - 'docs/spec/checkpoint-compat-contract.toml'
       - 'scripts/check_onnx_inputs.py'
+      # The ONNX I/O signature tests (test_onnx_io_signature.py, Issue #1442).
+      - 'docs/spec/onnx-io-signature.toml'
+      - 'docs/spec/onnx-export-contract.toml'
+      - 'docs/spec/model-sha256-manifest.toml'
+      - 'test/models/multilingual-test-medium.onnx'
+      - 'test/models/zero-shot-test.onnx'
+      - 'tests/fixtures/mb_istft_speaker_embedding/build_fixture.py'
       - 'scripts/prepare_single_speaker_finetune.py'
       - 'tests/fixtures/audio-corpus/parity/deterministic_phoneme_ids.jsonl'
       - 'tests/fixtures/g2p/encode_training_layout.json'
@@ -180,6 +190,7 @@ on:
       - 'docker/wyoming/**'
       - '.github/workflows/python-tests.yml'
       - 'scripts/fetch_nltk_data.py'
+      - '.github/actions/nltk-data/**'
       - 'scripts/check_python_run_test_coverage.py'
       - 'scripts/check_python_test_selection.py'
       - 'scripts/pytest_workflow.py'
@@ -203,7 +214,16 @@ on:
       - 'docs/spec/swedish-lid-mirrors.toml'
       # Files the tests open (scripts/check_helper_fixture_triggers.py, #1113).
       - 'scripts/check_checkpoint_compat.py'
+      # [pqmf_variant] is read by src/python/tests/test_detect_pqmf_variant.py (#1444).
+      - 'docs/spec/checkpoint-compat-contract.toml'
       - 'scripts/check_onnx_inputs.py'
+      # The ONNX I/O signature tests (test_onnx_io_signature.py, Issue #1442).
+      - 'docs/spec/onnx-io-signature.toml'
+      - 'docs/spec/onnx-export-contract.toml'
+      - 'docs/spec/model-sha256-manifest.toml'
+      - 'test/models/multilingual-test-medium.onnx'
+      - 'test/models/zero-shot-test.onnx'
+      - 'tests/fixtures/mb_istft_speaker_embedding/build_fixture.py'
       - 'scripts/prepare_single_speaker_finetune.py'
       - 'tests/fixtures/audio-corpus/parity/deterministic_phoneme_ids.jsonl'
       - 'tests/fixtures/g2p/encode_training_layout.json'
@@ -266,6 +286,7 @@ jobs:
               - 'src/python_run/requirements*.txt'
               - 'scripts/read_pyopenjtalk_locked_version.py'
               - 'scripts/fetch_nltk_data.py'
+              - '.github/actions/nltk-data/**'
               - 'src/python/piper_train/vits/monotonic_align/**'
               - 'src/python/piper_train/model_manager.py'
               - 'src/python/piper_train/ort_utils.py'
@@ -290,6 +311,7 @@ jobs:
               - 'src/python_run/requirements*.txt'
               - 'scripts/read_pyopenjtalk_locked_version.py'
               - 'scripts/fetch_nltk_data.py'
+              - '.github/actions/nltk-data/**'
               - 'scripts/check_test_skips.py'
               - 'scripts/pytest_plugins/**'
               # g2pk2 loads eunjeon on Windows (the ko extra).
@@ -516,12 +538,10 @@ jobs:
 
     # Pinned nltk_data commit with sha256 checks (#1076): nltk.download took
     # whatever the gh-pages branch held that day, and the English phonemes
-    # with it. The runtime package steps below read the same NLTK_DATA.
+    # with it. The runtime package steps below read the same NLTK_DATA. The
+    # composite restores dev's cached copy before it reaches the network.
     - name: Fetch pinned NLTK data (for the English G2P)
-      shell: bash
-      run: |
-        python scripts/fetch_nltk_data.py --dest "$RUNNER_TEMP/nltk_data"
-        echo "NLTK_DATA=$RUNNER_TEMP/nltk_data" >> "$GITHUB_ENV"
+      uses: ./.github/actions/nltk-data
 
     - name: Run unit tests (Windows)
       if: runner.os == 'Windows'

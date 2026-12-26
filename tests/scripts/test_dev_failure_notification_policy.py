@@ -592,12 +592,40 @@ def test_body_file_is_closed_before_gh_reads_it(tmp_path):
 class _FakeGitHub:
     """gh stand-in: open Issues, the dev runs list and the calls made."""
 
-    def __init__(self, issues=(), runs=None, runs_fail=False):
+    def __init__(self, issues=(), runs=None, runs_fail=False, files=None, fail_files=()):
         self.issues = [dict(issue) for issue in issues]
         self.runs = runs
         self.runs_fail = runs_fail
+        # Workflow file -> name, as _write_inventory writes them. A run is
+        # listed under a file by its ``path`` when it has one, else by name.
+        self.files = dict(files or {})
+        self.fail_files = set(fail_files)
         self.calls = []
         self.after_edit = None
+
+    def _workflow_runs(self, endpoint):
+        from urllib.parse import unquote, urlsplit
+
+        parts = urlsplit(endpoint)
+        workflow = unquote(parts.path.split("/actions/workflows/")[1].split("/")[0])
+        name = self.files.get(workflow, workflow)
+        listed = [
+            run
+            for run in sorted(self.runs or [], key=lambda run: run["id"], reverse=True)
+            if run.get("path", f".github/workflows/{workflow}") == f".github/workflows/{workflow}"
+            and (run.get("path") or run.get("name") == name)
+        ]
+        return self._page(endpoint, listed)
+
+    @staticmethod
+    def _page(endpoint, runs):
+        from urllib.parse import parse_qs, urlsplit
+
+        query = parse_qs(urlsplit(endpoint).query)
+        per_page = int(query.get("per_page", ["30"])[0])
+        page = int(query.get("page", ["1"])[0])
+        newest_first = sorted(runs, key=lambda run: run["id"], reverse=True)
+        return newest_first[(page - 1) * per_page : page * per_page]
 
     def _by_number(self, number):
         return next(issue for issue in self.issues if issue["number"] == number)
@@ -611,9 +639,14 @@ class _FakeGitHub:
             return subprocess.CompletedProcess(args, 0, stdout, "")
 
         if args[0] == "api":
-            if self.runs_fail:
+            endpoint = args[-1]
+            if self.runs_fail or any(
+                f"/actions/workflows/{name}/" in endpoint for name in self.fail_files
+            ):
                 return subprocess.CompletedProcess(args, 1, "", "HTTP 502")
-            return ok(json.dumps({"workflow_runs": list(self.runs or [])}))
+            if "/actions/workflows/" in endpoint:
+                return ok(json.dumps({"workflow_runs": self._workflow_runs(endpoint)}))
+            return ok(json.dumps({"workflow_runs": self._page(endpoint, self.runs or [])}))
         if args[:2] == ["issue", "list"]:
             return ok(json.dumps(self.issues))
         if args[:2] == ["issue", "view"]:
@@ -635,10 +668,13 @@ class _FakeGitHub:
 
 
 def _write_inventory(tmp_path, *names):
+    files = {}
     for index, name in enumerate(names):
         (tmp_path / f"w{index}.yml").write_text(
             f"name: {name}\non:\n  push:\n    branches: [dev]\n", encoding="utf-8"
         )
+        files[f"w{index}.yml"] = name
+    return files
 
 
 def _row(run_id, *, attempt=1, failures=1, failed_at="2026-12-20T10:00:00Z"):
@@ -674,6 +710,10 @@ def _dev_run(run_id, name, conclusion, *, event="push", attempt=1):
 def _report(tmp_path, gh, run=None, **kwargs):
     policy = _load()
     reporter = _load_reporter()
+    if isinstance(gh, _FakeGitHub) and not gh.files:
+        gh.files = {
+            target.workflow: target.name for target in policy.derive_inventory(tmp_path)
+        }
     return reporter.report_failure(
         run or _push_run(id=500, run_attempt=2, updated_at="2026-12-22T01:02:03Z"),
         tmp_path,
@@ -819,13 +859,163 @@ def test_runs_api_failure_skips_pruning(tmp_path):
     assert set(_state_of(gh, 7)) == {"Dev Build", "Go CI"}
 
 
-def test_runs_window_reads_at_most_two_pages_of_dev_runs(tmp_path):
-    _write_inventory(tmp_path, "Dev Build")
-    gh = _FakeGitHub(runs=[_dev_run(i, "Other", "success") for i in range(100)])
+def _api_calls(gh):
+    return [call[-1] for call in gh.calls if call[0] == "api"]
+
+
+def test_each_row_is_looked_up_by_its_own_workflow(tmp_path):
+    """One read of /actions/workflows/{file}/runs per row and for the reported
+    workflow: completed dev runs, newest first. No repository-wide window."""
+    reporter = _load_reporter()
+    _write_inventory(tmp_path, "Dev Build", "Go CI", "CI")
+    gh = _FakeGitHub(
+        issues=[_tracking_issue({"Go CI": _row(400), "CI": _row(410)})], runs=[]
+    )
     _report(tmp_path, gh)
-    api = [call for call in gh.calls if call[0] == "api"]
-    assert len(api) == 2
-    assert all("branch=dev&status=completed&per_page=100" in call[1] for call in api)
+    api = _api_calls(gh)
+    assert sorted(call.split("/actions/workflows/")[1].split("/")[0] for call in api) == [
+        "w0.yml",
+        "w1.yml",
+        "w2.yml",
+    ]
+    for call in api:
+        assert call.startswith("repos/ayutaz/piper-plus/actions/workflows/")
+        assert "branch=dev" in call
+        assert "status=completed" in call
+        assert f"per_page={reporter.WORKFLOW_RUNS_PER_PAGE}" in call
+
+
+def test_success_older_than_the_newest_two_hundred_dev_runs_drops_the_row(tmp_path):
+    """#1397: 200 completed dev runs are 20-40 minutes of dev. A workflow that
+    passed hours ago was outside that window and its row never left the table
+    (9 of the 12 rows). Reading the workflow's own runs finds that success."""
+    _write_inventory(tmp_path, "Dev Build", "Go CI")
+    noise = [_dev_run(1000 + i, "Other", "success") for i in range(200)]
+    gh = _FakeGitHub(
+        issues=[_tracking_issue({"Go CI": _row(400)})],
+        runs=[*noise, _dev_run(450, "Go CI", "success")],
+    )
+    _report(tmp_path, gh)
+    assert set(_state_of(gh, 7)) == {"Dev Build"}
+
+
+def test_cancelled_runs_filling_the_first_page_do_not_hide_the_success(tmp_path):
+    reporter = _load_reporter()
+    _write_inventory(tmp_path, "Dev Build", "Go CI")
+    per_page = reporter.WORKFLOW_RUNS_PER_PAGE
+    cancelled = [_dev_run(600 + i, "Go CI", "cancelled") for i in range(per_page)]
+    gh = _FakeGitHub(
+        issues=[_tracking_issue({"Go CI": _row(400)})],
+        runs=[*cancelled, _dev_run(450, "Go CI", "success")],
+    )
+    _report(tmp_path, gh)
+    assert set(_state_of(gh, 7)) == {"Dev Build"}
+    go_calls = [call for call in _api_calls(gh) if "/w1.yml/" in call]
+    assert len(go_calls) == 2
+
+
+def test_lookup_reads_a_bounded_number_of_pages(tmp_path):
+    reporter = _load_reporter()
+    _write_inventory(tmp_path, "Dev Build", "Go CI")
+    pages = reporter.WORKFLOW_RUN_PAGES * reporter.WORKFLOW_RUNS_PER_PAGE
+    assert pages >= 300
+    cancelled = [_dev_run(600 + i, "Go CI", "cancelled") for i in range(pages)]
+    gh = _FakeGitHub(
+        issues=[_tracking_issue({"Go CI": _row(400)})],
+        runs=[*cancelled, _dev_run(450, "Go CI", "success")],
+    )
+    _report(tmp_path, gh)
+    go_calls = [call for call in _api_calls(gh) if "/w1.yml/" in call]
+    assert len(go_calls) == reporter.WORKFLOW_RUN_PAGES
+    # Nothing found within the pages read: the row stays.
+    assert _state_of(gh, 7)["Go CI"] == _row(400)
+
+
+def test_dispatch_and_pull_request_runs_on_dev_do_not_count(tmp_path):
+    _write_inventory(tmp_path, "Dev Build", "Go CI")
+    gh = _FakeGitHub(
+        issues=[_tracking_issue({"Go CI": _row(400)})],
+        runs=[
+            _dev_run(470, "Go CI", "success", event="workflow_dispatch"),
+            _dev_run(460, "Go CI", "success", event="pull_request"),
+        ],
+    )
+    _report(tmp_path, gh)
+    assert _state_of(gh, 7)["Go CI"] == _row(400)
+
+
+def test_schedule_success_drops_the_row(tmp_path):
+    _write_inventory(tmp_path, "Dev Build", "Go CI")
+    gh = _FakeGitHub(
+        issues=[_tracking_issue({"Go CI": _row(400)})],
+        runs=[_dev_run(470, "Go CI", "success", event="schedule")],
+    )
+    _report(tmp_path, gh)
+    assert set(_state_of(gh, 7)) == {"Dev Build"}
+
+
+def test_a_failed_lookup_keeps_only_that_workflows_row(tmp_path):
+    """An API error must not hide a failure: that row stays as it is, while
+    the rows whose lookup worked are still refreshed."""
+    _write_inventory(tmp_path, "Dev Build", "Go CI", "CI")
+    gh = _FakeGitHub(
+        issues=[_tracking_issue({"Go CI": _row(400), "CI": _row(410)})],
+        runs=[_dev_run(450, "Go CI", "success"), _dev_run(460, "CI", "success")],
+        fail_files={"w1.yml"},
+    )
+    assert _report(tmp_path, gh) == "edit"
+    assert set(_state_of(gh, 7)) == {"Dev Build", "Go CI"}
+
+
+def test_invalid_json_from_a_lookup_keeps_the_row(tmp_path):
+    import subprocess
+
+    _write_inventory(tmp_path, "Dev Build", "Go CI")
+    gh = _FakeGitHub(issues=[_tracking_issue({"Go CI": _row(400)})], runs=[])
+
+    def broken(args):
+        if args[0] == "api":
+            gh.calls.append(args)
+            return subprocess.CompletedProcess(args, 0, "not json", "")
+        return gh(args)
+
+    _report(tmp_path, broken)
+    assert _state_of(gh, 7)["Go CI"] == _row(400)
+
+
+def test_runs_of_a_renamed_workflow_still_count(tmp_path):
+    """The lookup is by workflow file, so a success recorded under the
+    workflow's previous name (before a rename) is still its result."""
+    _write_inventory(tmp_path, "Dev Build", "Go CI")
+    old_name = {**_dev_run(450, "Go tests", "success"), "path": ".github/workflows/w1.yml"}
+    gh = _FakeGitHub(issues=[_tracking_issue({"Go CI": _row(400)})], runs=[old_name])
+    _report(tmp_path, gh)
+    assert set(_state_of(gh, 7)) == {"Dev Build"}
+
+
+def test_a_row_added_by_a_concurrent_report_is_looked_up_on_the_retry(tmp_path):
+    policy = _load()
+    _write_inventory(tmp_path, "Dev Build", "Go CI", "CI")
+    gh = _FakeGitHub(
+        issues=[_tracking_issue({})],
+        runs=[_dev_run(450, "Go CI", "success")],
+    )
+    overwritten = []
+
+    def race(fake):
+        if not overwritten:
+            overwritten.append(True)
+            fake._by_number(7)["body"] = policy.issue_body(
+                {"Go CI": _row(400), "CI": _row(410)}
+            )
+
+    gh.after_edit = race
+    assert _report(tmp_path, gh) == "edit"
+    # Go CI passed after its stored failure; CI has no newer run.
+    assert set(_state_of(gh, 7)) == {"Dev Build", "CI"}
+    files = [call.split("/actions/workflows/")[1].split("/")[0] for call in _api_calls(gh)]
+    # Each workflow is read once across the retries.
+    assert sorted(files) == ["w0.yml", "w1.yml", "w2.yml"]
 
 
 def test_row_of_a_workflow_no_longer_in_the_inventory_is_dropped(tmp_path):
@@ -918,14 +1108,18 @@ def test_a_cancelled_newest_run_alone_keeps_the_row(tmp_path):
     assert _state_of(gh, 7)["Go CI"] == _row(400)
 
 
-def test_latest_dev_runs_skips_cancelled_and_skipped_runs():
+def test_newest_dev_result_skips_cancelled_skipped_and_untracked_runs():
     policy = _load()
     runs = [
         _dev_run(450, "Go CI", "failure"),
         _dev_run(460, "Go CI", "cancelled"),
         _dev_run(470, "Go CI", "skipped"),
+        _dev_run(480, "Go CI", "success", event="workflow_dispatch"),
+        {**_dev_run(490, "Go CI", "success"), "head_branch": "feature"},
+        {**_dev_run(500, "Go CI", "success"), "status": "in_progress"},
     ]
-    assert policy.latest_dev_runs(runs, {"Go CI"})["Go CI"]["id"] == 450
+    assert policy.newest_dev_result(runs)["id"] == 450
+    assert policy.newest_dev_result(runs[1:3]) is None
 
 
 def test_a_row_with_no_runner_says_so_and_survives_a_round_trip():
@@ -966,3 +1160,128 @@ def test_dispatched_run_whose_jobs_never_got_a_runner_is_marked(tmp_path):
     ) == "create"
     assert "no runner was assigned" in bodies[0]
     assert policy.parse_state(bodies[0])["Dev Build"]["no_runner"] is True
+
+
+def test_a_first_attempt_row_with_no_runner_does_not_claim_a_rerun():
+    """A first attempt that was not re-run automatically (a schedule, or a
+    workflow the rerun workflow does not follow) says no runner was assigned
+    without mentioning a re-run."""
+    policy = _load()
+    body = policy.issue_body({"Cache Warm": {**_row(400, attempt=1), "no_runner": True}})
+    cell = next(line for line in body.splitlines() if line.startswith("| Cache Warm |"))
+    attempt = cell.split("|")[3]
+    assert "no runner was assigned to this attempt" in attempt
+    assert "re-run" not in attempt
+
+
+def _main_with_event(tmp_path, monkeypatch, run, *, owned=False, check=None):
+    reporter = _load_reporter()
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({"workflow_run": run}), encoding="utf-8")
+    seen = {}
+    checked = []
+
+    def fake_report(run, workflows_dir, **kwargs):
+        seen.update(kwargs)
+        return "edit"
+
+    def default_check(repository, run):
+        checked.append(run["id"])
+        return True
+
+    monkeypatch.setattr(reporter, "report_failure", fake_report)
+    monkeypatch.setattr(reporter, "rerun_owns_run", lambda *a, **k: owned)
+    monkeypatch.setattr(
+        reporter, "_latest_attempt_runner_only", check or default_check
+    )
+    assert reporter.main(
+        ["--event", str(event), "--workflows", str(tmp_path), "--run-url", "https://x/1"]
+    ) == 0
+    return seen, checked
+
+
+def test_workflow_run_of_a_rerun_attempt_with_no_runner_is_marked(tmp_path, monkeypatch):
+    """#1397: the Swift G2P CI row (run 51855416778, attempt 2) came through the
+    workflow_run event of the automatic re-run, not the dispatch hand-back,
+    so it lacked the mark although no job of either attempt got a runner."""
+    seen, checked = _main_with_event(
+        tmp_path, monkeypatch, _push_run(id=88, run_attempt=2)
+    )
+    assert checked == [88]
+    assert seen["no_runner"] is True
+
+
+def test_workflow_run_of_a_first_attempt_with_no_runner_is_marked(tmp_path, monkeypatch):
+    seen, _ = _main_with_event(
+        tmp_path, monkeypatch, _push_run(id=88, event="schedule")
+    )
+    assert seen["no_runner"] is True
+
+
+def test_a_run_left_to_the_rerun_workflow_is_not_checked(tmp_path, monkeypatch):
+    seen, checked = _main_with_event(tmp_path, monkeypatch, _push_run(id=88), owned=True)
+    assert checked == []
+    assert seen["no_runner"] is False
+
+
+def test_a_runner_check_error_leaves_the_row_unmarked(tmp_path, monkeypatch):
+    def broken(repository, run):
+        raise RuntimeError("HTTP 502")
+
+    seen, _ = _main_with_event(
+        tmp_path, monkeypatch, _push_run(id=88, run_attempt=2), check=broken
+    )
+    assert seen["no_runner"] is False
+
+
+def test_a_job_that_ran_and_failed_leaves_the_row_unmarked(tmp_path, monkeypatch):
+    seen, _ = _main_with_event(
+        tmp_path,
+        monkeypatch,
+        _push_run(id=88, run_attempt=2),
+        check=lambda repository, run: False,
+    )
+    assert seen["no_runner"] is False
+
+
+def test_no_lookup_runs_between_the_last_read_and_the_write(tmp_path):
+    """Reports of different workflows run at the same time. The lookups take
+    seconds, so they go before the body read the write is based on: a
+    report that read early and wrote late would erase a row another report
+    wrote in between, and the read-back cannot catch that order."""
+    _write_inventory(tmp_path, "Dev Build", "Go CI", "CI")
+    gh = _FakeGitHub(
+        issues=[_tracking_issue({"Go CI": _row(400), "CI": _row(410)})], runs=[]
+    )
+    _report(tmp_path, gh)
+    kinds = [call[0] if call[0] == "api" else tuple(call[:2]) for call in gh.calls]
+    edit = kinds.index(("issue", "edit"))
+    last_read = max(i for i, kind in enumerate(kinds[:edit]) if kind == ("issue", "list"))
+    assert "api" not in kinds[last_read:edit]
+
+
+def test_a_row_that_appears_while_looking_up_is_looked_up_before_the_write(tmp_path):
+    policy = _load()
+    files = _write_inventory(tmp_path, "Dev Build", "Go CI", "CI")
+    gh = _FakeGitHub(
+        issues=[_tracking_issue({"Go CI": _row(400)})],
+        runs=[_dev_run(450, "Go CI", "success"), _dev_run(405, "CI", "success")],
+        files=files,
+    )
+    real = gh.__call__
+    added = []
+
+    def runner(args):
+        # Another report adds the CI row while this one reads Go CI's runs.
+        if args[0] == "api" and "/w1.yml/" in args[-1] and not added:
+            added.append(True)
+            gh._by_number(7)["body"] = policy.issue_body(
+                {"Go CI": _row(400), "CI": _row(410)}
+            )
+        return real(args)
+
+    _report(tmp_path, runner)
+    # The CI row is kept (its success is older than the stored failure), not
+    # erased by a write based on the body read before it appeared.
+    assert set(_state_of(gh, 7)) == {"Dev Build", "CI"}
+    assert sum("/w2.yml/" in call[-1] for call in gh.calls if call[0] == "api") == 1

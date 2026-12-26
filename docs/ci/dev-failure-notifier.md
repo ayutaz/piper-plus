@@ -25,13 +25,31 @@ required gate (`ci-required` / `required-gate/all-workflows`) の判定には
   (`<!-- dev-failure-state: {...} -->`) に JSON で持ち、次の報告はそこから表を読み直す。
 - 報告のたびに、表を次のように更新する。
   - 今回の run の行を足す (同じ workflow の行があれば置き換え、回数を 1 増やす)。
-  - Actions API で `dev` の完了済み run を新しい順に最大 200 件 (100 件 × 2 ページ)
-    読み、`push` / `schedule` のものだけを workflow 名ごとに一番新しい 1 件に絞る。
-    その run が表の失敗より新しく `success` なら、その workflow の行を消す (直った)。
-    `failure` ならその run で行を置き換える。200 件に入らなかった workflow の行は
-    そのまま残す。今回報告する run の行は常に残す。
+  - 表にある workflow と今回の workflow を 1 つずつ、Actions API の
+    `GET /repos/{repo}/actions/workflows/{file}/runs?branch=dev&status=completed`
+    で新しい順に読み (30 件 × 最大 10 ページ、数える run が見つかったページで止める)、
+    `push` / `schedule` の run のうち `cancelled` / `skipped` 以外で一番新しい 1 件を
+    その workflow の結果とする。その run が表の失敗より新しく `success` なら、その
+    workflow の行を消す (直った)。`failure` ならその run で行を置き換える。今回報告
+    する run の行は常に残す。workflow ファイルで引くので、改名前の名前で記録された
+    run もその workflow の結果として数える。
+    以前は repository 全体の完了済み run を新しい順に 200 件だけ読んでいた。200 件は
+    `dev` の 20〜40 分ぶんで、数時間前に直った workflow の `success` が範囲に入らず、
+    行が表に残り続けた (#1397 の 12 行のうち 9 行)。
   - 対象一覧 (下記) から外れた workflow の行は消す。
-  - run の一覧が読めなかったときは、行を消さずに今回の行だけ足す (報告は止めない)。
+  - ある workflow の run が読めなかったとき (API や JSON のエラー)、または 10 ページ
+    以内に数える run が無かったときは、その workflow の行を消さずに残す (失敗を
+    隠さない側)。報告は止めない。
+  - run の一覧の呼び出しは、1 回の報告で「表の行の数 + 1」回ほど (たいてい各 1 ページ)。
+    このほかに Issue の読み書きと、下記の印の判定 (ジョブと annotation) がある。
+    同じ workflow は、書き込みの再試行でも読み直さない。
+  - 一覧を引くのに数秒かかるので、引き終えてから本文を読み直し、その本文をもとに
+    書く (読み直しで新しく現れた行があれば、それも引いてから)。別の workflow の
+    報告は並行して走るため、早く読んで遅く書くと、その間に別の報告が書いた行を
+    消してしまい、書いた後の読み直しでも見つけられない。
+  - 今回報告する run の行は、その workflow のより新しい `success` が見えていても
+    残す (書いた後の読み直しが、自分の行があることで書き込みを確かめるため)。
+    次の報告でその行は消える。
 - 次の run は対象外で、何も書かない。
   - `pull_request` / `workflow_dispatch` など `push` / `schedule` 以外の event。
   - `dev` 以外の branch、fork や別 repository からの run。
@@ -50,8 +68,9 @@ required gate (`ci-required` / `required-gate/all-workflows`) の判定には
 `rerun-runner-cancels.yml` が失敗ジョブを 1 回だけ再実行し、5 分ごとの
 `rerun-runner-cancels-followup.yml` が再実行の完了 (または 180 分の経過) を
 見つけてから、この workflow を `workflow_dispatch` (入力 `run_id` / `workflow`)
-で起動します。再実行のあいだ runner を持ち続けないためです。`GITHUB_TOKEN` で起こした再実行の完了では `workflow_run` が届かない
-ため、この引き渡しで結果を受け取ります。dispatch のとき reporter は API から
+で起動します。再実行のあいだ runner を持ち続けないためです。`GITHUB_TOKEN` で起こした再実行の完了で `workflow_run` が届くことを前提に
+しないため、この引き渡しで結果を受け取ります (届くこともあり、run 51855416778 の
+attempt 2 では届いた。そのときは同じ run を 2 回報告し、表は 1 行のまま)。dispatch のとき reporter は API から
 run の今の状態を読み、workflow 名が入力と一致することを確かめ、`workflow_run`
 のときと同じ条件で判定します。2 回目の attempt の失敗、待ち時間内に終わらな
 かった再実行 (attempt の欄に「did not finish」と書く)、判定に失敗して再実行
@@ -65,6 +84,16 @@ commit を含めて確かめ、失敗なら自分で報告するので、古い 
 
 判定の API がエラーのときは、ここで直接報告します (fail-closed)。dispatch は
 `dev` の ref からのみ受け付けます。
+
+### ランナー未割り当ての印 (`no_runner`)
+
+表に載せる run の最新の attempt で、失敗したジョブがすべてランナー未割り当ての
+cancel だったときは、attempt の欄に「no runner was assigned to this attempt」と
+書き、state に `"no_runner": true` を持ちます (#1397)。判定は `classify_runner_cancels.latest_attempt_runner_only` で、
+`workflow_run` の経路 (再実行の attempt の event を含む) と `workflow_dispatch` の
+引き渡しの両方で行います。再実行に委ねた run (表に載せない) は判定しません。
+API のエラーや、ジョブが 1 ページ (100 件) に収まらないときは印を付けません
+(印は失敗の説明であって、失敗を隠さない)。
 
 ## 対象 workflow の決め方
 

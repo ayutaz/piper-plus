@@ -167,6 +167,9 @@ go = "deferred"
 cpp = "deferred"
 wasm = "not_applicable"
 npm_cli = "deferred"
+# Why each runtime above lacks the cache (scripts/check_contract_consumers.py
+# requires one reason per entry).
+reasons = { go = "#1081: onnxruntime_go has SetOptimizedModelFilePath, but the [cache.concurrency] publish (temp, rename, sentinel) is not ported; the session is created from the original model on every load", cpp = "loadModel() creates the session from the original model every time; the [cache.concurrency] publish is not ported", wasm = "a browser has no writable directory next to the model", npm_cli = "the Node CLI loads the original model every time; the [cache.concurrency] publish is not ported" }
 
 [env_vars]
 # Environment variables for runtime control

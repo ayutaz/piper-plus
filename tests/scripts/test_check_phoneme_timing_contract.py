@@ -184,3 +184,135 @@ def test_modulo_or_division_by_1000_is_not_the_conversion(tmp_path, monkeypatch)
     path.write_text(text, encoding="utf-8")
 
     assert any("1000" in failure for failure in gate._runtime_ok("python", path))
+
+
+# --- runtimes come from the registry and the contract, not from the gate -----
+#
+# The gate used to name the segmented runtimes itself
+# (REQUIRED_SEGMENTED_RUNTIMES); [implementations.<rt>] had no tie to
+# scripts/runtime_registry.py, and no runtime had a consumer row.
+
+sys.path.insert(0, str(ROOT / "scripts"))
+from contract_consumers import (  # noqa: E402
+    Runtime,
+    check_known_differences,
+    read_registry,
+)
+
+
+CONTRACT_REL = "docs/spec/phoneme-timing-contract.toml"
+
+
+def _registry():
+    runtimes, errors = read_registry(ROOT)
+    assert errors == []
+    return runtimes
+
+
+def test_the_gate_keeps_no_runtime_list_of_its_own():
+    gate = _load()
+    assert not hasattr(gate, "REQUIRED_SEGMENTED_RUNTIMES")
+
+
+def test_segmented_runtimes_come_from_the_implementations_table():
+    """A runtime flagged phoneme_silence_timing = "reject" needs evidence."""
+    gate = _load()
+    contract = copy.deepcopy(_contract(gate))
+    contract["implementations"]["cpp"]["phoneme_silence_timing"] = "reject"
+
+    failures = gate._segmented_runtime_failures(contract)
+    assert any("cpp segmented evidence is missing" in failure for failure in failures)
+
+
+def test_evidence_for_an_unflagged_runtime_fails():
+    gate = _load()
+    contract = copy.deepcopy(_contract(gate))
+    del contract["implementations"]["go"]["phoneme_silence_timing"]
+
+    failures = gate._segmented_runtime_failures(contract)
+    assert any("go" in failure and "phoneme_silence_timing" in failure for failure in failures)
+
+
+def test_zero_segmented_runtimes_fail():
+    gate = _load()
+    contract = copy.deepcopy(_contract(gate))
+    for table in contract["implementations"].values():
+        table.pop("phoneme_silence_timing", None)
+    contract["concatenation"]["segmented_runtime_evidence"] = {}
+
+    assert gate._segmented_runtime_failures(contract) != []
+
+
+def test_the_real_contract_accounts_for_every_registry_runtime():
+    gate = _load()
+    assert gate.runtime_errors(ROOT, _contract(gate), _registry()) == []
+
+
+def test_a_registry_runtime_missing_from_the_contract_fails():
+    gate = _load()
+    runtimes = [*_registry(), Runtime("New runtime", "src/new/")]
+    errors = gate.runtime_errors(ROOT, _contract(gate), runtimes)
+    assert any("New runtime" in error for error in errors)
+
+
+def test_a_missing_consumer_row_fails():
+    gate = _load()
+    contract = copy.deepcopy(_contract(gate))
+    contract["consumers"] = [
+        row for row in contract["consumers"] if row["runtime"] != "Go runtime"
+    ]
+    errors = gate.runtime_errors(ROOT, contract, _registry())
+    assert any("Go runtime" in error for error in errors)
+
+
+def test_zero_consumer_rows_fail():
+    gate = _load()
+    contract = copy.deepcopy(_contract(gate))
+    contract["consumers"] = []
+    errors = gate.runtime_errors(ROOT, contract, _registry())
+    assert any("[[consumers]]" in error for error in errors)
+
+
+def test_a_covered_test_that_does_not_call_the_entry_point_fails():
+    gate = _load()
+    contract = copy.deepcopy(_contract(gate))
+    for row in contract["consumers"]:
+        if row["runtime"] == "Python runtime":
+            row["entry_points"] = [*row["entry_points"], "synthesize_with_timing"]
+    errors = gate.runtime_errors(ROOT, contract, _registry())
+    assert any("synthesize_with_timing" in error for error in errors)
+
+
+def test_an_implementation_without_runtime_labels_fails():
+    gate = _load()
+    contract = copy.deepcopy(_contract(gate))
+    del contract["runtime_labels"]["go"]
+    errors = gate.runtime_errors(ROOT, contract, _registry())
+    assert any("'go'" in error for error in errors)
+
+
+def test_a_covered_runtime_dropped_from_implementations_fails():
+    """Dropping Go from [implementations] and [runtime_labels] still fails:
+    its consumer test proves it implements the timing output."""
+    gate = _load()
+    contract = copy.deepcopy(_contract(gate))
+    del contract["implementations"]["go"]
+    del contract["runtime_labels"]["go"]
+    contract["meta"]["applies_to"].remove("go")
+    errors = gate.runtime_errors(ROOT, contract, _registry())
+    assert any("Go runtime" in error and "covered" in error for error in errors)
+
+
+def test_every_exemption_has_a_reason():
+    """[concatenation.exemptions] used to carry no reason at all (#1093)."""
+    gate = _load()
+    errors = check_known_differences(CONTRACT_REL, _contract(gate))
+    assert [e for e in errors if "exemptions" in e] == []
+
+
+def test_an_exemption_without_a_reason_fails():
+    gate = _load()
+    contract = copy.deepcopy(_contract(gate))
+    del contract["concatenation"]["exemptions"]["reasons"]["single_unit_direct"]
+    errors = check_known_differences(CONTRACT_REL, contract)
+    assert any("single_unit_direct" in e for e in errors)

@@ -109,19 +109,9 @@ model_catalog = ["python_runtime", "python_train", "rust", "go", "csharp", "cpp"
 #   dialect code counts as one language.
 # - numeric_id_over_http: an HTTP server's numeric language id outside the
 #   model's map is a 400, like an unknown code.
-# Known difference: the Wyoming server (src/python/piper_wyoming) reads a
-# language that Home Assistant sends per request and that the model lacks
-# (e.g. `en-US`) with its default language instead of failing, because the
-# Wyoming protocol has no error reply for a synthesize event and the user
-# would get no audio. The rules apply to its startup --language only.
-# Known difference (gap): the npm package piper-plus (src/wasm/openjtalk-web)
-# initializes a model without a language_id_map and reads the languages its
-# JS G2P covers (en/zh/ko/es/fr/pt/pt-PT/sv), but stops Japanese text or
-# `language: "ja"` with an error naming the reason instead of warning and
-# going on (no_map). Japanese is read by the Rust WASM G2P (multilingual
-# build, about 30 MB with the dictionary), which the package loads only for a
-# model whose language_id_map holds ja or zh; loading it for every map-less
-# model would cost that download for single-language models of any language.
+# Known differences: the [[language_resolution.known_differences]] rows
+# below (the Wyoming server's per-request language, and the npm package's
+# map-less Japanese). Each row has an `id` the gate pins and a reason.
 # `tests` names the test per CLI that pins these rules through the CLI's
 # own resolution code; scripts/check_cli_flag_parity.py fails when a
 # `common` runtime has none, the file is gone, or a rule value changes.
@@ -132,7 +122,17 @@ quiet = "no-warning"
 empty_code = "unspecified"
 combined_codes = "error-if-any-unknown"
 numeric_id_over_http = "400"
-known_differences = ["wyoming-per-request-language", "npm-map-less-japanese"]
+
+[[language_resolution.known_differences]]
+id = "wyoming-per-request-language"
+what = "The Wyoming server (src/python/piper_wyoming) reads a language that Home Assistant sends per request and that the model lacks (e.g. `en-US`) with its default language instead of failing. The rules apply to its startup --language only."
+reason = "The Wyoming protocol has no error reply for a synthesize event, so failing would leave the user with no audio."
+
+[[language_resolution.known_differences]]
+id = "npm-map-less-japanese"
+runtime = "WASM npm (TTS)"
+what = "The npm package piper-plus (src/wasm/openjtalk-web) initializes a model without a language_id_map and reads the languages its JS G2P covers (en/zh/ko/es/fr/pt/pt-PT/sv), but stops Japanese text or `language: \"ja\"` with an error naming the reason instead of warning and going on (no_map)."
+reason = "Japanese is read by the Rust WASM G2P (multilingual build, about 30 MB with the dictionary), which the package loads only for a model whose language_id_map holds ja or zh; loading it for every map-less model would cost that download for single-language models of any language."
 
 [language_resolution.tests]
 python_runtime = "src/python_run/tests/test_cli_language.py"

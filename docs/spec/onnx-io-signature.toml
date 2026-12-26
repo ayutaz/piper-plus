@@ -1,0 +1,321 @@
+# ONNX I/O signature contract (Issue #1442)
+# ==========================================
+# The graph inputs and outputs of every piper-plus TTS model kind: names,
+# dtype, rank, which axes are dynamic, and the default-domain opset. Every
+# runtime feeds and fetches these tensors by name (Python / Rust / Go / C# /
+# C++ / WASM), so a new required input, a changed dtype (int64 -> int32), a
+# changed rank, a dynamic axis that became fixed, or a different opset breaks
+# models in the field without any name changing.
+#
+# `scripts/check_onnx_inputs.py --signature` (auto-detects the kind from the
+# input and output names) or `--variant <name>` compares a model with this
+# file. Names alone are still checked by the script's default mode.
+#
+# Shape notation: an integer is a fixed axis that must have exactly that
+# size; a string is a dynamic axis, which the model must leave dynamic (a
+# symbolic `dim_param` or no size). The string itself is a label, not ABI:
+# torch / onnx shape inference rename some (e.g. `Unsqueezeoutput_dim_3`).
+#
+# Evidence for each kind:
+#   status = "verified": `verified_by` lists checks that run in tests or CI
+#     export:<config>   exported on the spot by export_onnx.py from a tiny
+#                       checkpoint (src/python/tests/test_onnx_io_signature.py,
+#                       FP16 on by default, so the FP16 graph is what is checked)
+#     artifact:<path>   an ONNX file in the repository
+#     fixture:<path>    a builder script that writes an ONNX file
+#     ci:<workflow>     the workflow runs `check_onnx_inputs.py --variant <kind>`
+#                       on a downloaded model
+#   status = "manual": `checked` names published files that were compared
+#     once by hand with `check_onnx_inputs.py --variant`; no CI job downloads
+#     them. A file in model-sha256-manifest.toml is named
+#     `manifest:<model>/<filename>` (its hash is not copied here); any other
+#     file as `<URL> sha256=<hash>`
+#   status = "unverified": `reason` says why there is no evidence
+# The tests fail when a kind claims evidence that does not run.
+#
+# Output order is checked (C++ looks for `durations` at output index 1,
+# docker/python-inference and infer_onnx.py read outputs by index). Input
+# order is not: every runtime feeds inputs by name.
+
+[meta]
+schema_version = 1
+forward_compat_policy = "strict"
+canonical_source = "src/python/piper_train/export_onnx.py"
+checker = "scripts/check_onnx_inputs.py"
+related_contracts = [
+    "docs/spec/onnx-export-contract.toml",
+    "docs/spec/inference-input-contract.toml",
+]
+tests = [
+    "src/python/tests/test_onnx_io_signature.py",
+    "src/python/tests/test_check_onnx_inputs.py",
+    "src/python/tests/test_export_onnx.py",
+]
+
+[graph]
+# Default-domain (ai.onnx) opset. Same value as
+# onnx-export-contract.toml [opset].main_tts_model and
+# export_onnx.py OPSET_VERSION (the tests compare all three).
+opset = 15
+
+# ============================================================================
+# Tensors. A kind below lists which of these its graph declares.
+# ============================================================================
+
+[tensors.input]
+dtype = "int64"
+shape = ["batch", "phonemes"]
+role = "phoneme IDs"
+
+[tensors.input_lengths]
+dtype = "int64"
+shape = ["batch"]
+role = "phoneme count per batch item"
+
+[tensors.scales]
+dtype = "float32"
+shape = [3]
+role = "[noise_scale, length_scale, noise_w]"
+
+[tensors.sid]
+dtype = "int64"
+shape = ["batch"]
+role = "speaker ID. Not exported since PR #222 (emb_g removed); legacy models only"
+
+[tensors.lid]
+dtype = "int64"
+shape = ["batch"]
+role = "language ID (multilingual models, num_languages > 1)"
+
+[tensors.prosody_features]
+dtype = "int64"
+shape = ["batch", "phonemes", 3]
+role = "OpenJTalk A1/A2/A3 per phoneme (prosody_dim > 0)"
+
+[tensors.speaker_embedding]
+dtype = "float32"
+shape = ["batch", 192]
+role = "CAM++ speaker embedding (zero-shot export; num_speakers > 1 with spk_proj)"
+
+[tensors.speaker_embedding_mask]
+dtype = "int64"
+shape = ["batch", 1]
+role = "1 = use speaker_embedding, 0 = fall back. v1.12 voice-cloning exports only; not exported since #579"
+
+[tensors.output]
+dtype = "float32"
+shape = ["batch", 1, "time"]
+role = "audio samples"
+
+[tensors.durations]
+dtype = "float32"
+shape = ["batch", "phonemes"]
+role = "frames per phoneme (phoneme timing). float32, not int64"
+
+# ============================================================================
+# Model kinds. `inputs` / `outputs` are the exact name sets of the graph.
+# `overrides` replaces a tensor's dtype or shape for that kind only.
+# ============================================================================
+
+[[variants]]
+name = "single-speaker"
+inputs = ["input", "input_lengths", "scales"]
+outputs = ["output", "durations"]
+source = "export_onnx.py: num_speakers=1, num_languages=1, prosody_dim=0"
+status = "verified"
+verified_by = ["export:single-speaker"]
+
+[[variants]]
+name = "single-speaker-prosody"
+inputs = ["input", "input_lengths", "scales", "prosody_features"]
+outputs = ["output", "durations"]
+source = "export_onnx.py: num_speakers=1, num_languages=1, prosody_dim=16 (MB-iSTFT FT models)"
+status = "verified"
+verified_by = ["export:single-speaker-prosody"]
+
+[[variants]]
+name = "multilingual"
+inputs = ["input", "input_lengths", "scales", "lid"]
+outputs = ["output", "durations"]
+source = "export_onnx.py: num_speakers=1, num_languages>1, prosody_dim=0"
+status = "verified"
+verified_by = ["export:multilingual"]
+
+[[variants]]
+name = "multilingual-prosody"
+inputs = ["input", "input_lengths", "scales", "lid", "prosody_features"]
+outputs = ["output", "durations"]
+source = "export_onnx.py: num_speakers=1, num_languages>1, prosody_dim=16 (6lang MB-iSTFT FT, e.g. tsukuyomi zs-v1)"
+status = "verified"
+verified_by = ["export:multilingual-prosody"]
+checked = ["manifest:tsukuyomi-zs-v1/releases/zs-v1/tsukuyomi.onnx (2026-12-26)"]
+
+[[variants]]
+name = "zero-shot"
+inputs = ["input", "input_lengths", "scales", "speaker_embedding"]
+outputs = ["output", "durations"]
+source = "export_onnx.py: num_speakers>1 with spk_proj, num_languages=1, prosody_dim=0"
+status = "verified"
+verified_by = ["export:zero-shot"]
+
+[[variants]]
+name = "zero-shot-prosody"
+inputs = ["input", "input_lengths", "scales", "speaker_embedding", "prosody_features"]
+outputs = ["output", "durations"]
+source = "export_onnx.py: num_speakers>1 with spk_proj, num_languages=1, prosody_dim=16"
+status = "verified"
+verified_by = ["export:zero-shot-prosody", "artifact:test/models/zero-shot-test.onnx"]
+
+[[variants]]
+name = "zero-shot-multilingual"
+inputs = ["input", "input_lengths", "scales", "speaker_embedding", "lid"]
+outputs = ["output", "durations"]
+source = "export_onnx.py: num_speakers>1 with spk_proj, num_languages>1, prosody_dim=0"
+status = "verified"
+verified_by = ["export:zero-shot-multilingual"]
+
+[[variants]]
+name = "zero-shot-multilingual-prosody"
+inputs = ["input", "input_lengths", "scales", "speaker_embedding", "lid", "prosody_features"]
+outputs = ["output", "durations"]
+source = "export_onnx.py: num_speakers>1 with spk_proj, num_languages>1, prosody_dim=16 (public zs-v1 base)"
+status = "verified"
+verified_by = [
+    "export:zero-shot-multilingual-prosody",
+    "ci:.github/workflows/public-base-runtime.yml",
+]
+checked = ["manifest:zero-shot-base-zs-v1/base.onnx"]
+
+[[variants]]
+name = "legacy-hifigan-multilingual-prosody"
+inputs = ["input", "input_lengths", "scales", "lid", "prosody_features"]
+outputs = ["output", "durations"]
+source = "HiFi-GAN era export (v1.11 6lang FT). The audio output has an extra axis: [batch, 1, 1, samples], and its axis 1 was declared dynamic"
+status = "verified"
+verified_by = ["artifact:test/models/multilingual-test-medium.onnx"]
+overrides = { output = { shape = ["batch", "legacy_axis1", 1, "time"] } }
+
+[[variants]]
+name = "fixture-426-sid-mask"
+inputs = ["input", "input_lengths", "scales", "sid", "speaker_embedding", "speaker_embedding_mask"]
+outputs = ["output", "durations"]
+source = "synthetic Issue #426 fixture (sid + speaker_embedding + mask, 192 wide) that the Python / Rust / C++ / C# integration tests load. Not a published model; the published v1.12 exports are 256 wide (below)"
+status = "verified"
+verified_by = ["fixture:tests/fixtures/mb_istft_speaker_embedding/build_fixture.py"]
+
+[[variants]]
+name = "v1.12-voice-cloning-multilingual-prosody"
+inputs = ["input", "input_lengths", "scales", "lid", "prosody_features", "speaker_embedding", "speaker_embedding_mask"]
+outputs = ["output", "durations"]
+source = "v1.12 / v1.13 export_onnx.py: speaker_embedding (ECAPA-TDNN, 256 wide) and mask always declared; single speaker, multilingual, prosody. The legacy tsukuyomi model that `--model tsukuyomi` downloads"
+status = "manual"
+checked = ["manifest:tsukuyomi-chan-6lang-fp16/tsukuyomi-chan-6lang-fp16.onnx (2026-12-26)"]
+overrides = { speaker_embedding = { shape = ["batch", 256] } }
+
+[[variants]]
+name = "v1.12-voice-cloning-multispeaker-multilingual-prosody"
+inputs = ["input", "input_lengths", "scales", "sid", "lid", "prosody_features", "speaker_embedding", "speaker_embedding_mask"]
+outputs = ["output", "durations"]
+source = "v1.12 / v1.13 export_onnx.py with num_speakers > 1 (sid declared too)"
+status = "unverified"
+reason = "read from the v1.12.0 exporter code; no published model of this kind was compared"
+overrides = { speaker_embedding = { shape = ["batch", 256] } }
+
+[[variants]]
+name = "legacy-upstream-single-speaker"
+inputs = ["input", "input_lengths", "scales"]
+outputs = ["output"]
+source = "upstream piper single-speaker export (rhasspy/piper-voices, most voices.json entries): no durations output, audio [batch, 1, 1, samples]"
+status = "manual"
+checked = [
+    "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_US/amy/low/en_US-amy-low.onnx sha256=a5a91abb7de0f104358a25aded480ddacf1ff0762886325886ec406a2e86aab3 (2026-12-26)",
+]
+overrides = { output = { shape = ["batch", "legacy_axis1", 1, "time"] } }
+
+[[variants]]
+name = "legacy-upstream-multispeaker"
+inputs = ["input", "input_lengths", "scales", "sid"]
+outputs = ["output"]
+source = "upstream piper multi-speaker export (rhasspy/piper-voices, voices.json entries with num_speakers > 1): sid of fixed size 1, no durations output, audio [batch, 1, 1, samples]"
+status = "manual"
+checked = [
+    "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_GB/semaine/medium/en_GB-semaine-medium.onnx sha256=d6dab6f3b92db43ea3f78c7f20dc8eadb47a1f15d8a1c9d451cf3ccd201a2f66 (2026-12-26)",
+]
+overrides = { sid = { shape = [1] }, output = { shape = ["batch", "legacy_axis1", 1, "time"] } }
+
+# ============================================================================
+# Not covered by this file
+# ============================================================================
+# - export_onnx_streaming.py (encoder / decoder split): none of the six
+#   runtimes loads it; only piper_train/infer_onnx_streaming.py does. Its
+#   encoder input is `speaker_embeddings` (plural) and it has no lid /
+#   prosody_features, so it is a different ABI, not one of the kinds above,
+#   and its signature is not pinned yet.
+# - v1.11 multi-speaker exports (sid + lid + prosody): no model was compared.
+# - The speaker encoder ONNX (CAM++ / ECAPA-TDNN): a separate model.
+# - Operators, opset of non-default domains, the IR version, default values
+#   of optional inputs and output length are not checked here.
+# - FP16: export_onnx.py converts weights only and keeps every graph input and
+#   output float32 (tools/convert_fp16.py), so the FP16 export has the same
+#   signature as FP32 (the export tests run with FP16 on). No quantised
+#   (int8) export exists.
+
+# ============================================================================
+# Where the runtimes disagree with this file or with each other
+# (recorded for follow-up; runtime code is not changed by Issue #1442)
+# ============================================================================
+
+[[runtime_gaps]]
+runtime = "docker/python-inference"
+where = "docker/python-inference/inference.py (session load)"
+issue = "rejects a model that declares speaker_embedding without speaker_embedding_mask, which is every current zero-shot export"
+
+[[runtime_gaps]]
+runtime = "python (api/engine.py)"
+where = "src/python_run/piper_plus/api/engine.py _fill_speaker_embedding_inputs"
+issue = "feeds speaker_embedding_mask without checking that the graph declares it (current zero-shot exports do not)"
+
+[[runtime_gaps]]
+runtime = "python (api/engine.py)"
+where = "src/python_run/piper_plus/api/engine.py (lid feed)"
+issue = "feeds lid only when language_id is not None, although every multilingual kind requires lid"
+
+[[runtime_gaps]]
+runtime = "wasm"
+where = "src/wasm/openjtalk-web/src/index.js _infer / warmup"
+issue = "feeds lid from config + language instead of the graph inputs (warmup passes no language); never feeds sid (legacy kinds)"
+
+[[runtime_gaps]]
+runtime = "rust (wasm.rs)"
+where = "src/rust/piper-core/src/wasm.rs"
+issue = "never feeds speaker_embedding, so the zero-shot kinds fail to run"
+
+[[runtime_gaps]]
+runtime = "go"
+where = "src/go/piperplus/engine.go (session input list)"
+issue = "never feeds speaker_embedding_mask (the v1.12 voice-cloning kinds and fixture-426-sid-mask fail); a missing embedding is zero [1, 192] regardless of the graph size"
+
+[[runtime_gaps]]
+runtime = "csharp"
+where = "src/csharp/PiperPlus.Core/Inference/PiperSession.cs, SessionFactory.cs warmup"
+issue = "drops sid when an embedding is given (fixture-426-sid-mask and v1.12-voice-cloning-multispeaker-* require both); warmup never feeds speaker_embedding_mask"
+
+[[runtime_gaps]]
+runtime = "go / cpp / python (infer_onnx.py)"
+where = "src/go/piperplus/engine.go, src/cpp/piper.cpp (zero-shot path and warmup), src/python/piper_train/infer_onnx.py"
+issue = "feed a 192-wide zero embedding without reading the graph; the v1.12 voice-cloning kinds declare 256"
+
+[[runtime_gaps]]
+runtime = "docker/python-inference"
+where = "docker/python-inference/inference.py (synthesize)"
+issue = "reads the audio as outputs[0] (by index, not by name)"
+
+[[runtime_gaps]]
+runtime = "cpp / wasm"
+where = "src/cpp/piper.cpp GetTensorData<float>, src/wasm/openjtalk-web/src/index.js new Float32Array"
+issue = "read the audio output as float32 without checking its dtype; an FP16 output would be misread silently (Rust / Go / C# raise an error)"
+
+[[runtime_gaps]]
+runtime = "python (infer_onnx.py)"
+where = "src/python/piper_train/infer_onnx.py"
+issue = "reads outputs by index (0 = audio, 1 = durations) instead of by name, and feeds speaker_embedding_mask=1 even for the zero fallback"

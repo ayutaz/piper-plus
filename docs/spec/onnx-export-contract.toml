@@ -95,7 +95,7 @@ verify = "max abs diff <= 1e-5 across all output tensors on warmup-style inputs"
 order = 5
 name = "FP16 conversion"
 description = """
-Optional weight-only FP16 conversion via onnxconverter_common.float16. Reduces
+Optional weight-only FP16 conversion via piper_train/tools/convert_fp16.py. Reduces
 on-disk model size by ~50%. Inference is still performed in mixed precision
 on the CPU EP; CoreML/TRT may upcast internally. Disabled with --no-fp16.
 """
@@ -103,7 +103,7 @@ fatal = false
 optional = true
 default = "enabled"
 cli_flag = "--no-fp16"
-caller = "onnxconverter_common.float16.convert_float_to_float16(model, keep_io_types=True)"
+caller = "piper_train.tools.convert_fp16.convert_fp16(model_path, output_path) — weights to FP16 with a Cast back to FP32 before each use; graph inputs / outputs stay float32"
 purpose = "model size reduction"
 
 # ============================================================================
@@ -151,19 +151,22 @@ minimum = 15
 [tensor_names.inputs]
 # input, input_lengths, and scales are the core inputs. sid, lid,
 # speaker_embedding, and prosody_features are graph-conditional.
+# The machine-readable dtype / rank / dynamic axes of each model kind are in
+# onnx-io-signature.toml (scripts/check_onnx_inputs.py --signature); the
+# dtypes written here must match it (src/python/tests/test_onnx_io_signature.py).
 # The names below are the canonical strings; loaders MUST not transform
 # (e.g. lowercase, snake-case) before binding.
 input          = "phoneme IDs (int64, shape=[1, T])"
 input_lengths  = "per-batch phoneme length (int64, shape=[1])"
 scales         = "[noise_scale, length_scale, noise_w] (float32, shape=[3])"
-sid            = "speaker ID (int64, shape=[1]) — when declared for multi-speaker models"
+sid            = "speaker ID (int64, shape=[1]) — legacy multi-speaker models only; export_onnx.py has not declared it since PR #222"
 lid            = "language ID (int64, shape=[1]) — when declared for multilingual models"
 prosody_features = "prosody A1/A2/A3 features (int64, shape=[1, T, 3]) — when present"
 speaker_embedding = "Speaker embedding (float32, shape=[1, emb_dim]); emb_dim=256 for legacy ECAPA-TDNN exports and emb_dim=192 for public v2 CAM++ Zero-Shot exports"
 
 [tensor_names.outputs]
 output         = "audio waveform (float32, shape=[1, 1, T_samples])"
-durations      = "per-phoneme frame counts (int64, shape=[1, T]) — phoneme timing path"
+durations      = "per-phoneme frame counts (float32, shape=[1, T]) — phoneme timing path"
 
 [tensor_names.exclusivity]
 # `sid` and `speaker_embedding` are mutually exclusive at *call time* (not

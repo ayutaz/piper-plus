@@ -61,8 +61,10 @@
 # piper::splitTextToSentences keeps its phonemeType and maxChunkSize
 # parameters so callers keep compiling, and ignores both.
 #
-# Known divergence: none. Every runtime returns exactly `expected` for every
-# split case below.
+# Known divergence: none in the split cases. Every runtime returns exactly
+# `expected` for every split case below. Other known differences are
+# [[known_differences]] rows near the end of this file, with their reason and
+# issue.
 
 # ---------------------------------------------------------------------------
 # Closing Punctuation Character Set (14 characters)
@@ -340,24 +342,158 @@ trimmed = "whitespace at both ends of a chunk"
 # ---------------------------------------------------------------------------
 # Consumers (Issue #831)
 # ---------------------------------------------------------------------------
-# Tests that check every split case below. scripts/check_text_splitter_contract.py
-# fails when one of them is missing, declares no test, or no longer reads
-# split_cases from tests/fixtures/text_splitter/contract.json, and when the list
-# leaves out one of the six runtimes (python, rust, go, csharp, cpp, wasm).
-# The read is judged on code: the fixture path must be a string literal, so a
-# comment, docstring or message that only names the file does not count
-# (Issue #1055).
+# One row per runtime of scripts/runtime_registry.py (schema:
+# docs/spec/_template-contract.toml). scripts/check_text_splitter_contract.py
+# and scripts/check_contract_consumers.py fail when a runtime has no row, a
+# covered row's test is missing, declares no test, does not read the fixture
+# or does not call the row's entry points in code, and the text-splitter gate
+# also when a covered or gap row's test no longer reads split_cases from the
+# fixture. The read is judged on code: the fixture path must be a string
+# literal, so a comment, docstring or message that only names the file does
+# not count (Issue #1055).
+#
+# entry_points are the production split entry points: the function the
+# runtime's streaming synthesis calls on the text, or the public split
+# function it exports.
 
-[consumers]
-split_case_tests = [
+[consumer_defaults]
+fixture = "tests/fixtures/text_splitter/contract.json"
+
+[[consumers]]
+runtime = "Python runtime"
+status = "covered"
+test = [
   "src/python_run/tests/test_piper_plus_api.py",
   "src/python_run/tests/test_text_splitter_contract.py",
-  "src/rust/piper-core/tests/test_text_splitter_contract.rs",
-  "src/go/piperplus/text_splitter_contract_test.go",
-  "src/csharp/PiperPlus.Core.Tests/TextSplitterContractTests.cs",
-  "src/cpp/tests/test_text_splitter_contract.cpp",
-  "src/wasm/openjtalk-web/test/js/test-streaming-pipeline.js",
+  "src/python_run/tests/test_voice_streaming.py",
 ]
+# PiperPlus.synthesize_stream and PiperVoice.synthesize_stream_raw (through
+# PiperVoice._split_sentences) both call piper_plus.text_splitter.split_sentences.
+entry_points = ["synthesize_stream", "synthesize_stream_raw", "split_sentences"]
+
+[[consumers]]
+runtime = "Rust core"
+status = "covered"
+test = [
+  "src/rust/piper-core/tests/test_text_splitter_contract.rs",
+  "src/rust/piper-core/tests/test_streaming_api.rs",
+]
+# PiperVoice::synthesize_stream and SentenceStream::from_text call
+# streaming::split_sentences. The deprecated text_splitter::split_sentences
+# is not on the streaming path (Issue #1079).
+entry_points = ["split_sentences", "SentenceStream::from_text"]
+
+[[consumers]]
+runtime = "C# Core"
+status = "covered"
+test = [
+  "src/csharp/PiperPlus.Core.Tests/TextSplitterContractTests.cs",
+  "src/csharp/PiperPlus.Core.Tests/SentenceStreamSynthesizerTests.cs",
+]
+# PiperSession.SynthesizeStream / SynthesizeStreamAsync split with it.
+entry_points = ["TextSplitter.SplitSentences"]
+
+[[consumers]]
+runtime = "Go runtime"
+status = "covered"
+test = "src/go/piperplus/text_splitter_contract_test.go"
+# Voice.SynthesizeStream splits with it (streaming.go).
+entry_points = ["SplitSentences"]
+note = "streaming_inference_count_test.go counts SynthesizeStream inferences per split case through a helper of this test file."
+
+[[consumers]]
+runtime = "WASM npm (TTS)"
+status = "covered"
+test = "src/wasm/openjtalk-web/test/js/test-streaming-pipeline.js"
+# PiperPlus.synthesizeStreaming -> StreamingTTSPipeline -> TextChunker.split;
+# TextChunker is exported from src/index.js.
+entry_points = ["TextChunker.split"]
+
+[[consumers]]
+runtime = "Docker python-inference"
+status = "covered"
+test = "docker/python-inference/test_openai_api.py"
+# synthesize_stream_pcm splits with inference._split_sentences (SSML check,
+# then the copied piper_plus.text_splitter.split_sentences).
+entry_points = ["_split_sentences"]
+
+[[consumers]]
+runtime = "C API"
+status = "gap"
+test = "src/cpp/tests/test_text_splitter_contract.cpp"
+entry_points = ["splitTextToSentences"]
+reason = "The test calls the header helper splitTextToSentencesIn with a fixed Multilingual / Ascii mode. The production entry (piper_plus_synthesize_streaming -> piper::splitTextToSentences) picks the mode from the model's PhonemeType, and the OpenJTalk mode, which does not split on ASCII . ! ?, is not run against split_cases."
+issue = 1079
+
+[[consumers]]
+runtime = "C# CLI"
+status = "gap"
+entry_points = ["TextStreaming.SplitForStreaming"]
+reason = "--text --streaming splits with TextStreaming.SplitForStreaming (TextSplitter.SplitSentences, but the untrimmed input when there is at most one sentence); no CLI test reads split_cases."
+issue = 1089
+
+[[consumers]]
+runtime = "Rust CLI"
+status = "n/a"
+reason = "--stream calls piper_plus::streaming::split_sentences unchanged (piper-cli main.rs); the Rust core row covers it."
+
+[[consumers]]
+runtime = "Go CLI"
+status = "n/a"
+reason = "The Go CLI does not split sentences: --streaming writes raw PCM of voice.Synthesize over the whole text (main.go). What --streaming means is Issue #1089."
+issue = 1089
+
+[[consumers]]
+runtime = "iOS SPM"
+status = "n/a"
+reason = "Sources/PiperPlus only re-exports the C API xcframework (PiperPlusBinary); the C API row covers its splitter."
+
+[[consumers]]
+runtime = "Docker webui"
+status = "n/a"
+reason = "The WebUI synthesizes the whole text with piper_train.infer_onnx and has no streaming or sentence splitting (docker/webui/app.py)."
+
+[[consumers]]
+runtime = [
+  "Python G2P",
+  "Rust G2P",
+  "Rust WASM",
+  "Go G2P",
+  "WASM npm (G2P)",
+  "Swift G2P",
+  "Kotlin Android",
+]
+status = "n/a"
+reason = "G2P-only packages: they phonemize the text they are given and have no sentence splitter (no split_sentences / TextSplitter / terminator set in their sources)."
+
+# ---------------------------------------------------------------------------
+# Known differences
+# ---------------------------------------------------------------------------
+# The fixture's `runtimes` table (built by
+# scripts/regenerate_text_splitter_fixture.py) has one entry per runtime with
+# a splitter, keyed by these names. A codepoint a runtime omits from the
+# canonical sets (RUNTIME_CLOSING_OMITS / RUNTIME_TERMINATOR_OMITS) must be a
+# [[known_differences]] row below with
+#   runtime = "<label>", set = "closing_punctuation" | "sentence_terminators",
+#   codepoint = "U+XXXX", what, reason, issue (or until),
+# and every row with a `set` must match an omission; the gate checks both
+# ways. Until Issue #1093, Rust and C# omitted U+FF0E with no issue and the
+# fixture pinned the difference as if it were the rule. No runtime omits a
+# codepoint now. Rows without `set` are other differences.
+
+[fixture_runtimes]
+python = "Python runtime"
+rust = "Rust core"
+csharp = "C# Core"
+cpp = "C API"
+go = "Go runtime"
+wasm = "WASM npm (TTS)"
+
+[[known_differences]]
+runtime = "C# CLI"
+what = "--text --streaming keeps the input untrimmed as the one sentence when TextSplitter.SplitSentences returns at most one (\"   \" gives one chunk, not none)"
+reason = "So a one-sentence --streaming run has the audio of the non-streaming path."
+issue = 1089
 
 # ---------------------------------------------------------------------------
 # Split cases (Issue #831)

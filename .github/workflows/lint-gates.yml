@@ -671,6 +671,17 @@ jobs:
         if: ${{ !cancelled() }}
         run: python scripts/check_input_sanitize_contract.py
 
+      # ---------------------------------------------------- contract-consumers
+      # Every contract's [[consumers]] rows account for every runtime of
+      # scripts/runtime_registry.py, and a covered test reads the fixture and
+      # calls the production entry point in code (#1399); every known
+      # difference, skip and exception has a reason (#1093). The gate's own
+      # tests run in scripts-tests.yml.
+      - name: "contract-consumers: every contract accounts for every runtime"
+        id: contract-consumers
+        if: ${{ !cancelled() }}
+        run: python scripts/check_contract_consumers.py
+
       # ---------------------------------------------------- feature-matrix-contract
       - name: "feature-matrix-contract: unit tests for the gate"
         id: feature-matrix-contract-tests

@@ -1,9 +1,10 @@
 # Follow the automatic re-runs of runner-unassigned cancels (Issue #1100)
 # =========================================================================
 # rerun-runner-cancels.yml re-runs the failed jobs of a run whose every
-# failed job never got a runner. A re-run started with GITHUB_TOKEN fires no
-# workflow_run event, so neither the required gate nor the dev failure
-# notifier sees its result; someone has to look once it finished. The rerun
+# failed job never got a runner. A re-run started with GITHUB_TOKEN is not
+# relied on to fire a workflow_run event (GitHub documents none; one did reach
+# the dev failure notifier for run 51855416778), so someone has to look once
+# it finished for the required gate and the dev failure notifier. The rerun
 # job used to do that itself, holding a runner in `sleep 60` for up to 180
 # minutes. Measured over three days up to 2026-12-25: at busy hours it always
 # held about 4 Linux runners (about 20% of the account's 20 concurrent jobs)

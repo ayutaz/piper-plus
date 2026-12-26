@@ -142,14 +142,16 @@ fixture against the generator and that `audio_utils` keeps `n_fft` 512 and
 
 ### Layer 1 — runtime status
 
-| Runtime | Status | Test path |
-|---|---|---|
-| Python (canonical) | ✅ 14 tests (3 mel cases recomputed exactly, `integration`, x86_64 only) | `test/generate_speaker_encoder_golden.py` (the reference impl), checked by `src/python/tests/test_speaker_encoder_golden.py` |
-| Rust | ✅ 16 tests | `src/rust/piper-core/tests/test_speaker_encoder_golden.rs` |
-| Go | ✅ ~26 tests | `src/go/piperplus/speaker_encoder_test.go` |
-| C# | ✅ ~23 facts | `src/csharp/PiperPlus.Core.Tests/SpeakerEncoderTests.cs` |
-| WASM/JS | ✅ 6 tests (`Math.fround` f32 narrowing + 2% L2 tol) | `src/wasm/openjtalk-web/test/js/test-speaker-encoder-golden.js` |
-| C/C++ | ✅ 5 tests (inline mel port, 2% L2 tol) | `src/cpp/tests/test_speaker_encoder_golden.cpp` |
+The rows live in `docs/spec/speaker-encoder-contract.toml` (`[[mel_consumers]]`,
+one per runtime of `scripts/runtime_registry.py`), and
+`scripts/check_speaker_encoder_contract.py` checks them. A covered test calls
+the production front-end functions the encoder runs (not a copy) and names
+`hann_window`, `mel_filterbank` and `test_cases` in code. Go, C# and WASM/npm
+are covered. Rust (the golden test re-implements the front end inline) and
+C/C++ (no speaker encoder; the test checks an inline port) are gaps. The
+Python reference (`test/generate_speaker_encoder_golden.py`, checked by
+`src/python/tests/test_speaker_encoder_golden.py`) is listed under
+`[reference]`.
 
 ## Layer 2 — E2E cosine gate
 
@@ -227,16 +229,17 @@ This mirrors the TTS model alias pattern (`hf_hub_download` in
 
 ### Layer 2 — runtime status
 
-| Runtime | Status | Test path |
-|---|---|---|
-| Python (canonical) | ✅ scaffold (skips when fixture lacks block) | `test/test_speaker_encoder_e2e.py` |
-| Rust | ✅ scaffold (skips when env var unset) | `src/rust/piper-core/tests/test_speaker_encoder_e2e.rs` |
-| Go | ✅ scaffold | `src/go/piperplus/speaker_encoder_e2e_test.go` |
-| C# | ✅ scaffold | `src/csharp/PiperPlus.Core.Tests/SpeakerEncoderE2ETests.cs` |
-| WASM/JS | ✅ scaffold (uses `onnxruntime-node` when active) | `src/wasm/openjtalk-web/test/js/test-speaker-encoder-e2e.js` |
-| C/C++ | ✅ scaffold (uses `Ort::Session` directly; the C API stub remains documented as EXPERIMENTAL) | `src/cpp/tests/test_speaker_encoder_e2e.cpp` |
+The rows live in `docs/spec/speaker-encoder-contract.toml` (`[[consumers]]`).
+A covered test calls the runtime's voice cloning entry (what
+`--reference-audio` calls: Rust `SpeakerEncoder::new` + `encode_file`, Go
+`NewSpeakerEncoder` + `EncodeFile`, C# `new SpeakerEncoder` + `EncodeFile`)
+and names `e2e_cosine_gate` in code. WASM/npm is a gap (the test runs
+`computeMelSpectrogram` and an onnxruntime session itself, not
+`SpeakerEncoder.initialize` / `encode`), and so is C/C++ (the C API speaker
+encoder is a stub; the test uses `Ort::Session` directly). The Python
+reference is `test/test_speaker_encoder_e2e.py`.
 
-All 6 runtimes share the same skip semantics:
+Every E2E test shares the same skip semantics:
 
 1. Skip when fixture lacks `e2e_cosine_gate` block.
 2. Skip when `PIPER_PLUS_SPEAKER_ENCODER_ONNX_PATH` is unset (and Python's

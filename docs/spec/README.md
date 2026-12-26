@@ -21,6 +21,7 @@ piper-plus の **ランタイム横断の仕様・整合契約** の目次。`.t
 | SSML | [`ssml-contract.toml`](ssml-contract.toml) | `<speak>` / `<break>` / `<prosody rate>` |
 | 推論入力 | [`inference-input-contract.toml`](inference-input-contract.toml) | scales / language_id 正規化 |
 | ONNX エクスポート | [`onnx-export-contract.toml`](onnx-export-contract.toml) | EMA / FP16 / emb_lang 統一 |
+| ONNX 入出力シグネチャ | [`onnx-io-signature.toml`](onnx-io-signature.toml) | モデル種別ごとの入出力の名前・dtype・rank・動的軸・opset (`check_onnx_inputs.py --signature`) |
 | CLI フラグ | [`cli-flag-contract.toml`](cli-flag-contract.toml) | CLI parity とランタイム別の未対応項目 |
 | 言語 ID マップ | [`language-id-map-contract.toml`](language-id-map-contract.toml) | ja=0 ~ sv=6 (拡張: ko=7) |
 | PT 方言 | [`pt-dialect-contract.toml`](pt-dialect-contract.toml) | BR / EU 切替 |
@@ -31,6 +32,7 @@ piper-plus の **ランタイム横断の仕様・整合契約** の目次。`.t
 | Checkpoint 互換 | [`checkpoint-compat-contract.toml`](checkpoint-compat-contract.toml) | 公開 checkpoint の key → shape snapshot (strict load 検査) |
 | ORT セッション | [`ort-session-contract.toml`](ort-session-contract.toml) | warmup / cache / threads |
 | ORT プロバイダ | [`ort-provider-contract.toml`](ort-provider-contract.toml) | EP 選択優先度 |
+| Speaker Encoder | [`speaker-encoder-contract.toml`](speaker-encoder-contract.toml) | legacy ECAPA-TDNN の mel front end と E2E cosine (2 層、共通 fixture `test/fixtures/speaker_encoder_golden.json`。説明は [`docs/reference/speaker-encoder-contract.md`](../reference/speaker-encoder-contract.md)) |
 | Swift G2P FFI | [`swift-g2p-contract.toml`](swift-g2p-contract.toml) | iOS / macOS FFI ABI |
 | 入力の制御文字 | [`input-sanitize-contract.toml`](input-sanitize-contract.toml) | 音素化の前に制御文字を消す規則 (全 G2P / TTS ランタイム、共通 fixture `tests/fixtures/g2p/input_sanitize_cases.json`) |
 
@@ -73,6 +75,16 @@ piper-plus の **ランタイム横断の仕様・整合契約** の目次。`.t
 | 機能 × ランタイム台帳 | [`feature-matrix.toml`](feature-matrix.toml) | 利用者から見える振る舞いごとに、全ランタイムのセル (implemented / n/a / gap)。env 変数・CLI フラグ・言語コードの在庫も照合 (下の「機能 × ランタイム台帳の書き方」) |
 | 実装逆引きマップ | `_implementation-map.auto.toml` (commit しない) | 各 toml が参照する実装パスの自動生成 dump。必要なときに `uv run python scripts/build_spec_implementation_map.py` (または `--stdout`) で手元に作る。spec を触る PR ごとに作り直して commit すると衝突するため `.gitignore` 済み。enforce しない |
 
+## 新しい契約の作り方
+
+新しい契約は [`_template-contract.toml`](_template-contract.toml) をコピーして作ります。どの契約にも共通の節は次の 3 つです。
+
+- `[meta]` — `spec_version` / `issue` / `forward_compat_policy`。
+- `[[consumers]]` — 規則を各ランタイムに守らせるテストの一覧。ランタイムの一覧は [`scripts/runtime_registry.py`](../../scripts/runtime_registry.py) の 1 か所だけにあり、その全ランタイムに 1 行ずつ (1 行で複数ランタイムをまとめてよい) `status = "covered"` / `"n/a"` / `"gap"` を書きます。`covered` はテストのパスと、そのテストがコードで呼ぶ本番の入口 (`entry_points`: 公開 API・CLI の処理・言語コード → phonemizer の分岐) が必須で、テストは共通 fixture (`[consumer_defaults] fixture`) をコード中のパスの文字列で開きます。`n/a` と `gap` は理由が必須です (`issue` は、同じ件を指す open の Issue があるときだけ書きます)。行が 0 件の契約、行の無いランタイム、入口をコメントや文字列でしか書かないテスト、同じ名前の関数を定義するだけで呼ばないテストは落ちます。
+- `[[known_differences]]` — 規則から外れているランタイム・値。`reason` が必須で、`issue` (同じ件を指す open の Issue) や `until` (TOML の日付) は書いたときだけ形を検査します。既存の契約の `[[skips]]` / `exceptions` / `exemptions` / `limitations` / `deferred` / `drift` / `known_divergences` / `divergent_cases` も `reason` が必須です。
+
+検査は [`scripts/check_contract_consumers.py`](../../scripts/check_contract_consumers.py) (共通ライブラリ [`scripts/contract_consumers.py`](../../scripts/contract_consumers.py)) が全 `docs/spec/*.toml` に対して行います。ランタイムを足すときは `scripts/runtime_registry.py` に 1 行足すと、`[[consumers]]` を持つ全契約がその行を求めて落ちます。
+
 ## 機能 × ランタイム台帳の書き方
 
 [`feature-matrix.toml`](feature-matrix.toml) は、利用者から見える振る舞い (CLI フラグ・env 変数・言語・契約のある機能) ごとに、すべてのランタイムの対応を 1 か所に書く台帳です。`scripts/check_feature_matrix.py` (pre-commit `feature-matrix-contract`、CI `lint-gates.yml`) が検査します。
@@ -95,6 +107,7 @@ piper-plus の **ランタイム横断の仕様・整合契約** の目次。`.t
 - `*-manifest.toml` — 公式アセットの hash
 - `*-baseline.toml` / `*-budget.toml` / `*-allowlist.toml` / `*-floors.toml` — 既存状態の上限・許可リスト・下限 (新規の悪化だけを検出)
 - `_*.auto.toml` — スクリプトが生成するファイル (手編集しない)
+- `_template-*.toml` — 新しい契約の雛形 (コピーして使う)
 
 ## CI Gate
 

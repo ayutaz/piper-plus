@@ -77,6 +77,7 @@ def main(argv: list[str] | None = None) -> int:
         "docs/spec/loanword-mirrors.toml",
         argv=argv if argv is not None else sys.argv[1:],
         schema_validators=_SCHEMA_VALIDATORS,
+        require_consumers=True,
     )
 
 

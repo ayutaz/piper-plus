@@ -499,6 +499,7 @@ LANGUAGE_RESOLUTION_RULES = {
     "empty_code": "unspecified",
     "combined_codes": "error-if-any-unknown",
     "numeric_id_over_http": "400",
+    # The ids of the [[language_resolution.known_differences]] rows.
     "known_differences": ["wyoming-per-request-language", "npm-map-less-japanese"],
 }
 
@@ -515,7 +516,12 @@ def _language_resolution_failures(contract: dict, root: Path = REPO_ROOT) -> lis
         return ["  FAIL [language_resolution] is missing"]
     failures: list[str] = []
     for key, value in LANGUAGE_RESOLUTION_RULES.items():
-        if section.get(key) != value:
+        got = section.get(key)
+        if key == "known_differences" and isinstance(got, list):
+            # [[language_resolution.known_differences]] rows, each with an id
+            # and a reason (the reason is checked by check_contract_consumers).
+            got = [row.get("id") if isinstance(row, dict) else row for row in got]
+        if got != value:
             failures.append(
                 f"  FAIL [language_resolution].{key} must be {value!r}, "
                 f"got {section.get(key)!r}"

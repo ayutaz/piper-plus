@@ -13,7 +13,7 @@ import (
 
 // E2E cosine gate for the speaker encoder. Mirrors
 // test/test_speaker_encoder_e2e.py and src/rust/piper-core/tests/test_speaker_encoder_e2e.rs.
-// See docs/spec/speaker-encoder-contract.md.
+// See docs/reference/speaker-encoder-contract.md.
 //
 // This test is opt-in: it skips by default unless both
 //   1. The fixture has an "e2e_cosine_gate" block, AND
