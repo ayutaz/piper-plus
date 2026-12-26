@@ -16,6 +16,18 @@
 # Chinese segments need no rewriting (ChinesePhonemizer maps ，。！？ to
 # , . ! ?) and Japanese segments are read by OpenJTalk as they are.
 #
+# A caller that hands a whole text to ONE Latin language's phonemizer instead
+# of the multilingual one applies the same rewrite first; the text is then a
+# single Latin segment. Python piper_train.infer_onnx (the infer_onnx CLI with
+# `--language en`, the Docker inference server and the Docker WebUI) builds
+# get_phonemizer("en") for one language and skipped it, so "Hello，world" was
+# read as "helloworld" there while the Python runtime, which always goes
+# through MultilingualPhonemizer, read "Hello,world". It now calls
+# piper_plus_g2p.multilingual.normalize_cjk_punctuation_for_language. The
+# other runtimes route a language hint through their multilingual phonemizer
+# (Rust phonemize_with_language, Go PhonemizeWithLanguage, C# / C++ segment
+# loops, the npm G2P's _prepareText), which already rewrites.
+#
 # Before #823 Python, Rust, Go, the JS G2P and C# classified these characters
 # as Japanese whenever "ja" was a configured language, so a Chinese sentence
 # lost its punctuation in a multilingual model; C++ already treated them as
@@ -71,6 +83,10 @@ fullwidth_ascii = ["U+FF01", "U+FF5E"]
 tests = [
     "src/python/g2p/tests/test_cjk_punctuation_contract.py",
     "src/python_run/tests/test_cjk_punctuation_contract.py",
+    # One Latin language through piper_train.infer_onnx and the Docker
+    # inference server's synthesize().
+    "src/python/tests/test_infer_onnx_cjk_punctuation.py",
+    "docker/python-inference/test_phoneme_encoding.py",
     "src/rust/piper-plus-g2p/tests/cjk_punctuation_contract.rs",
     "src/go/phonemize/cjk_punctuation_contract_test.go",
     "src/wasm/g2p/test/test-cjk-punctuation-contract.js",

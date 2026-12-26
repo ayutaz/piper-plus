@@ -13,6 +13,9 @@ on:
       - 'src/python_run/**'
       # Read by the language segmentation contract test (#1095).
       - 'tests/fixtures/g2p/language_segmentation_cases.json'
+      # --speaker-embedding .npy cases (Issue #1422).
+      - 'tests/fixtures/speaker_embedding/**'
+      - 'scripts/regenerate_speaker_embedding_fixture.py'
       - 'pyproject.toml'
       - 'uv.lock'
       - 'src/python/g2p/uv.lock'
@@ -117,6 +120,9 @@ on:
       - 'src/python_run/**'
       # Read by the language segmentation contract test (#1095).
       - 'tests/fixtures/g2p/language_segmentation_cases.json'
+      # --speaker-embedding .npy cases (Issue #1422).
+      - 'tests/fixtures/speaker_embedding/**'
+      - 'scripts/regenerate_speaker_embedding_fixture.py'
       - 'pyproject.toml'
       - 'uv.lock'
       - 'src/python/g2p/uv.lock'
@@ -211,6 +217,9 @@ on:
       - 'scripts/prepare_single_speaker_finetune.py'
       - 'tests/fixtures/audio-corpus/parity/deterministic_phoneme_ids.jsonl'
       - 'tests/fixtures/g2p/encode_training_layout.json'
+  # Runs the full matrix on any branch: gh workflow run <workflow> --ref <branch>
+  # (docs/ci/pr-vs-dev-matrix.md).
+  workflow_dispatch:
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/dev' }}
@@ -709,7 +718,7 @@ jobs:
     - name: Run runtime speaker embedding tests
       run: |
         cd src/python_run
-        pytest tests/test_speaker_embedding.py tests/test_zero_shot_e2e.py -v --tb=short --override-ini="addopts="
+        pytest tests/test_speaker_embedding.py tests/test_speaker_embedding_npy_fixture.py tests/test_zero_shot_e2e.py -v --tb=short --override-ini="addopts="
       env:
         PYTHONUTF8: '1'
 

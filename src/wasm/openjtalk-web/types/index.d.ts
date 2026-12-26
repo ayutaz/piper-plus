@@ -91,6 +91,13 @@ export interface PiperPlusOptions {
    * PIPER_PLUS_DISABLE_MODEL_NOTICE=1 also suppresses it.
    */
   showModelNotice?: boolean;
+  /**
+   * Run the ORT warmup inferences (docs/spec/ort-session-contract.toml) in
+   * the background after the model is loaded; the first synthesis waits for
+   * them. Default: true. In Node, PIPER_PLUS_DISABLE_WARMUP=1 (or true / yes)
+   * also skips them.
+   */
+  warmup?: boolean;
 }
 
 /** Options for PiperPlus.synthesize(). */

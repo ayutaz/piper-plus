@@ -11,6 +11,8 @@ on:
       - 'src/csharp/**'
       # Read by the language segmentation contract test (#1095).
       - 'tests/fixtures/g2p/language_segmentation_cases.json'
+      # --speaker-embedding .npy cases (Issue #1422).
+      - 'tests/fixtures/speaker_embedding/**'
       - 'src/python/g2p/piper_plus_g2p/data/zh_en_loanword.json'
       - 'tests/fixtures/g2p/zh_en_loanword_matrix.json'
       - 'tests/fixtures/phoneme_input/jsonl_prosody_cases.json'
@@ -87,6 +89,8 @@ on:
       - 'src/csharp/**'
       # Read by the language segmentation contract test (#1095).
       - 'tests/fixtures/g2p/language_segmentation_cases.json'
+      # --speaker-embedding .npy cases (Issue #1422).
+      - 'tests/fixtures/speaker_embedding/**'
       - 'src/python/g2p/piper_plus_g2p/data/zh_en_loanword.json'
       - 'tests/fixtures/g2p/zh_en_loanword_matrix.json'
       - 'tests/fixtures/phoneme_input/jsonl_prosody_cases.json'
@@ -157,6 +161,9 @@ on:
       - 'docs/spec/swedish-lid-mirrors.toml'
       # Files the tests open (scripts/check_helper_fixture_triggers.py, #1113).
       - 'tests/fixtures/dictionary/apply_cases.json'
+  # Runs the full matrix on any branch: gh workflow run <workflow> --ref <branch>
+  # (docs/ci/pr-vs-dev-matrix.md).
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
@@ -450,6 +457,73 @@ jobs:
           name: piper-plus-cli-${{ matrix.cross-rid }}
           path: publish/${{ matrix.cross-rid }}/
           retention-days: 7
+
+  # The tests under a culture whose decimal separator is a comma. The other
+  # jobs run under en-US / the invariant culture, where a parse or format
+  # that forgets CultureInfo.InvariantCulture still reads "0.8" as 0.8; under
+  # de-DE it reads 8 (#1236 fixed one in the SSML parser). LANG / LC_ALL set
+  # .NET's CurrentCulture on Linux and reach the CLI processes the tests
+  # start; PIPER_PLUS_EXPECT_CULTURE makes CultureEnvironmentTests fail if
+  # the runner fell back to the invariant culture. One Linux job on pull
+  # requests too: a culture bug is not OS-specific (docs/ci/pr-vs-dev-matrix.md).
+  culture-de-de:
+    name: build-and-test (ubuntu-24.04, de-DE)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6.1.0
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v5.4.0
+        with:
+          dotnet-version: 10.0.x
+
+      # Restore only: build-and-test (ubuntu-24.04) saves the entry on dev.
+      - name: Cache NuGet packages
+        uses: actions/cache/restore@v5.1.0
+        continue-on-error: true
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('src/csharp/**/packages.lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
+
+      - name: Restore dependencies
+        run: dotnet restore src/csharp/PiperPlus.sln --locked-mode
+
+      - name: Build
+        run: dotnet build src/csharp/PiperPlus.sln -c Release --no-restore
+
+      - uses: ./.github/actions/fetch-campplus
+
+      - name: Run C# tests (de-DE)
+        shell: bash
+        env:
+          LANG: de_DE.UTF-8
+          LC_ALL: de_DE.UTF-8
+          PIPER_PLUS_EXPECT_CULTURE: de-DE
+        run: |
+          dotnet test src/csharp/PiperPlus.sln -c Release --no-build \
+            --blame-hang-timeout 30s \
+            --logger "trx;LogFileName=test-results.xml"
+
+      - name: Fail on tests skipped without an allowlist entry
+        uses: ./.github/actions/check-test-skips
+        with:
+          runtime: csharp
+          files: >-
+            src/csharp/PiperPlus.Core.Tests/TestResults/test-results.xml
+            src/csharp/PiperPlus.Cli.Tests/TestResults/test-results.xml
+
+      - name: Upload test results
+        uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: test-results-ubuntu-24.04-de-DE
+          path: '**/TestResults/test-results.xml'
+          retention-days: 30
 
   build-and-test-windows-macos:
     name: build-and-test (${{ matrix.os }})

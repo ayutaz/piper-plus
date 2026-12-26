@@ -73,6 +73,13 @@ def _classify(repository: str, run_id: int) -> object:
     return classify_run(repository, run_id, token)[1]
 
 
+def _latest_attempt_runner_only(repository: str, run: dict) -> bool:
+    from classify_runner_cancels import latest_attempt_runner_only
+
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN", "")
+    return latest_attempt_runner_only(repository, run, token)
+
+
 def rerun_owns_run(
     run: dict,
     workflows_dir: Path,
@@ -120,6 +127,7 @@ def report_failure(
     dedicated_reported: bool = False,
     rerun_owned: bool = False,
     dispatched: bool = False,
+    no_runner: bool = False,
     runner: GhRunner = _gh,
     sleep: Callable[[float], None] = time.sleep,
 ) -> str:
@@ -150,7 +158,7 @@ def report_failure(
     ):
         return "skip: dedicated link-check reporter owns this failure"
     title = issue_title()
-    entry = run_entry(run, run_url, unfinished=unfinished)
+    entry = run_entry(run, run_url, unfinished=unfinished, no_runner=no_runner)
     inventory_names = frozenset(inventory)
     latest = fetch_latest_dev_runs(repository, inventory_names, runner=runner)
     for _ in range(MAX_WRITE_ATTEMPTS):
@@ -316,6 +324,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.repository, args.run_id, args.expect_workflow
             )
             rerun_owned = False
+            # The re-run failed again: say when no job of it got a runner
+            # either (#1397). Any doubt leaves the row unmarked.
+            try:
+                no_runner = run.get("conclusion") == "failure" and (
+                    _latest_attempt_runner_only(args.repository, run)
+                )
+            except Exception:  # noqa: BLE001 - a doubt only drops the mark
+                no_runner = False
         else:
             run = json.loads(args.event.read_text(encoding="utf-8")).get(
                 "workflow_run", {}
@@ -323,6 +339,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             rerun_owned = rerun_owns_run(
                 run, args.workflows, repository=args.repository
             )
+            no_runner = False
         failed_steps: list[str] | None = None
         dedicated_reported = False
         if run.get("name") == "Lint and gates" and run.get("event") == "schedule":
@@ -356,6 +373,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             dedicated_reported=dedicated_reported,
             rerun_owned=rerun_owned,
             dispatched=dispatched,
+            no_runner=no_runner,
         )
         print(action)
         return 0

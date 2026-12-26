@@ -125,7 +125,7 @@ func init() {
 
 	// Voice cloning flags
 	f.StringVar(&referenceAudio, "reference-audio", "", "reference audio file for voice cloning (WAV)")
-	f.StringVar(&speakerEmbedding, "speaker-embedding", "", "pre-computed speaker embedding file (raw binary float32)")
+	f.StringVar(&speakerEmbedding, "speaker-embedding", "", "pre-computed speaker embedding file (.npy, or raw float32 little-endian)")
 	f.StringVar(&speakerEncoderModel, "speaker-encoder-model", "", "speaker encoder ONNX model path")
 
 	rootCmd.AddCommand(serveCmd)
@@ -355,8 +355,8 @@ func runSynthesize(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			return fmt.Errorf("failed to load speaker embedding: %w", err)
 		}
-		resolvedSpeakerEmbedding = emb
 		logger.Info("loaded speaker embedding", "path", speakerEmbedding, "dims", len(emb))
+		resolvedSpeakerEmbedding = fitSpeakerEmbeddingForModel(emb, voice.IsZeroShot(), logger)
 	} else if referenceAudio != "" {
 		encoderPath := speakerEncoderModel
 		if encoderPath == "" {
@@ -844,4 +844,19 @@ func writeTimingFile(result *piperplus.SynthesisResult, voice *piperplus.Voice, 
 
 	logger.Info("timing written", "path", path, "format", timingFormat)
 	return nil
+}
+
+// fitSpeakerEmbeddingForModel returns a --speaker-embedding file's values as
+// the model takes them. A zero-shot model (speaker_embedding input, no
+// speaker_embedding_mask) takes piperplus.ZeroShotSpeakerEmbeddingDim values,
+// so a shorter embedding is padded with zeros and a longer one truncated,
+// with a warning, as the Rust / C# / C++ CLIs do (Issue #1422). Any other
+// model gets emb unchanged.
+func fitSpeakerEmbeddingForModel(emb []float32, zeroShot bool, logger *slog.Logger) []float32 {
+	const dim = piperplus.ZeroShotSpeakerEmbeddingDim
+	if !zeroShot || len(emb) == dim {
+		return emb
+	}
+	logger.Warn(fmt.Sprintf("Speaker embedding has %d values, expected %d; padding/truncating", len(emb), dim))
+	return piperplus.FitSpeakerEmbedding(emb, dim)
 }

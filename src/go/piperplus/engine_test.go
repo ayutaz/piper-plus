@@ -24,7 +24,7 @@ func testModelPath(t *testing.T) string {
 func TestDetectCapabilities(t *testing.T) {
 	modelPath := testModelPath(t)
 
-	caps, _, err := inspectModel(modelPath)
+	caps, _, _, err := inspectModel(modelPath)
 	if err != nil {
 		t.Fatalf("inspectModel failed: %v", err)
 	}
