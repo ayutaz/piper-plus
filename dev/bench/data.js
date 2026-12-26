@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798258947542,
+  "lastUpdate": 1798259859209,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -4476,6 +4476,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 215.1,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "a9fa2132fbe2d607a2acbba28c6657dbd467a85f",
+          "message": "fix(train): let the duration loss train prosody_proj (#1445) (#1464)\n\nBoth duration predictors detached their whole input, so the A1/A2/A3\nprojection concatenated onto the encoder output never received a\ngradient and stayed at its random initialisation.\n\n- SynthesizerTrn.forward detaches the encoder output before the\n  projection is concatenated and calls the DP with detach_input=False,\n  so only prosody_proj gains a gradient; enc_p, emb_lang and spk_proj\n  stay cut and g is still detached inside the DP.\n- detach_input defaults to True, so infer, ONNX export and other direct\n  callers keep the old cut. Forward values, infer output, state_dict\n  keys and ONNX I/O names are unchanged (bit-identical before/after).\n- With --freeze-dp (auto-enabled for multispeaker FT) the DP detaches\n  its whole input as before, keeping prosody_proj fixed. It stays in\n  the optimizer (requires_grad unchanged) so the optimizer layout and\n  existing fine-tune optimizer state are unchanged. VitsModel sets\n  model_g.freeze_dp in __init__ and configure_optimizers.\n\nTests: new test_dp_prosody_grad.py (SDP/DP, non-prosody language,\npadding, prosody_features=None, prosody_dim=0, bf16, freeze, infer,\nONNX I/O, VitsModel.training_step_g, resuming pre-fix optimizer state)\nand freeze-dp policy tests in test_freeze_dp.py.",
+          "timestamp": "2026-12-25T23:34:54-05:00",
+          "tree_id": "39a8d431de7751d4c82fdcacc5b05fce38f0f17b",
+          "url": "https://github.com/ayutaz/piper-plus/commit/a9fa2132fbe2d607a2acbba28c6657dbd467a85f"
+        },
+        "date": 1798259857288,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0728,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 18.5,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 18.8,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 400.7,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 215,
             "unit": "MB"
           },
           {
