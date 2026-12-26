@@ -77,6 +77,42 @@ public sealed class CliScaleRangeTests
         Assert.DoesNotContain("Model not found", stderr, StringComparison.Ordinal);
     }
 
+    // The child runs with the de-DE culture, where "." groups digits and ","
+    // is the decimal separator. The CLI reads its float flags with the
+    // invariant culture like every other runtime, so "2.5" is 2.5, not 25,
+    // and the error shows the value as written.
+    private static readonly Dictionary<string, string?> GermanCulture = new()
+    {
+        ["LANG"] = "de_DE.UTF-8",
+        ["LC_ALL"] = "de_DE.UTF-8",
+    };
+
+    [Theory]
+    [InlineData("--noise-scale=2.5")]
+    [InlineData("--length-scale=2.5")]
+    [InlineData("--noise-w=2.5")]
+    [Trait("Category", "CLI")]
+    public async Task Cli_ReadsFloatFlagsWithTheInvariantCulture(string flag)
+    {
+        (int exitCode, string _, string stderr) = await CliIntegrationTests.RunCliWithEnvAsync(
+            GermanCulture,
+            "--test-mode", "--config", ConfigPath, "--language", "es", "--text", "hola", flag);
+        Assert.True(exitCode == 0, $"exit {exitCode}: {stderr}");
+    }
+
+    [Fact]
+    [Trait("Category", "CLI")]
+    public async Task Cli_ReportsTheValueAsWrittenUnderAnotherCulture()
+    {
+        (int exitCode, string _, string stderr) = await CliIntegrationTests.RunCliWithEnvAsync(
+            GermanCulture,
+            "--model", "no-such-model-for-scale-test", "--text", "hola", "--noise-w=5.01");
+        Assert.True(exitCode == 1, $"exit {exitCode}: {stderr}");
+        Assert.Contains(
+            "piper-plus: scales: noise-w-out-of-range (noise_w=5.01, expected [0, 5])",
+            stderr, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("--noise-scale=-0.1", "noise-scale-out-of-range (noise_scale=-0.1")]
     [InlineData("--length-scale=0", "length-scale-out-of-range (length_scale=0")]

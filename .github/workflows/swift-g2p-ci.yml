@@ -75,6 +75,9 @@ on:
       - 'examples/swift-g2p/HelloG2P/**'
       # Files the tests open (scripts/check_helper_fixture_triggers.py, #1113).
       - 'src/python/g2p/piper_plus_g2p/data/zh_en_loanword.json'
+  # Runs the full matrix on any branch: gh workflow run <workflow> --ref <branch>
+  # (docs/ci/pr-vs-dev-matrix.md).
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
@@ -385,12 +388,13 @@ jobs:
           cat run.log
 
       # iOS simulator (#1107). The macOS `swift test` above does not run the
-      # wrapper on iOS. A push to dev builds the arm64 simulator slice, adds
-      # it to the same xcframework (the swapped Package.swift points at it)
-      # and runs the same tests on an iOS simulator. It stays in this job so
-      # it takes no extra macOS runner; pull requests skip it.
+      # wrapper on iOS. A push to dev and a dispatch build the arm64
+      # simulator slice, add it to the same xcframework (the swapped
+      # Package.swift points at it) and run the same tests on an iOS
+      # simulator. It stays in this job so it takes no extra macOS runner;
+      # pull requests skip it.
       - name: Build piper-plus-g2p staticlib (iOS simulator, arm64)
-        if: github.event_name == 'push' && matrix.release
+        if: github.event_name != 'pull_request' && matrix.release
         working-directory: src/rust
         env:
           CARGO_INCREMENTAL: "0"
@@ -407,7 +411,7 @@ jobs:
           lipo -info ../../build-mac/ios-simulator/libpiper_plus_g2p.a
 
       - name: Add the iOS simulator slice to the xcframework
-        if: github.event_name == 'push' && matrix.release
+        if: github.event_name != 'pull_request' && matrix.release
         run: |
           set -euo pipefail
           rm -rf build-mac/piper_plus_g2p.xcframework
@@ -420,7 +424,7 @@ jobs:
           find build-mac/piper_plus_g2p.xcframework -maxdepth 1
 
       - name: xcodebuild test (iOS Simulator)
-        if: github.event_name == 'push' && matrix.release
+        if: github.event_name != 'pull_request' && matrix.release
         run: |
           set -euo pipefail
           xcrun simctl list devices available | grep -E "iPhone 16 " || true

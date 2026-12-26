@@ -106,6 +106,10 @@ if(TARGET piper_common)
     # `piper.hpp` + exercises parsePhonemizeConfig() / isSingleCodepoint() from
     # piper.cpp, so it links the full library like test_speaker_embedding_inference.
     list(APPEND TEST_SOURCES test_phonemize_config.cpp)
+    # Issue #1066: phoneme tokens -> IDs against the training-side golden
+    # (tests/fixtures/g2p/encode_training_layout.json) with the functions the
+    # multilingual text path uses. No model or dictionary is needed.
+    list(APPEND TEST_SOURCES test_encode_training_layout.cpp)
     # Issue #1011: the phoneme type passed to parsePhonemeString() by the
     # [[ ]] notation (piper.cpp) and the raw phoneme input (main.cpp) is the
     # piper.hpp PhonemeType enum. Calls phonemizeText(), so it links the full
@@ -263,6 +267,17 @@ foreach(test_source ${TEST_SOURCES})
     # These tests call production headers under src/cpp directly rather than a
     # hand-written copy (issue #703), so they need src/cpp on the include path.
     if(${test_name} STREQUAL "test_speaker_embedding")
+        target_include_directories(${test_name} PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/..
+        )
+        # tests/fixtures/speaker_embedding (issue #1422).
+        target_compile_definitions(${test_name} PRIVATE
+            PIPER_PLUS_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+        )
+    endif()
+
+    # Issue #1089: --streaming selection helper of the CLI (cli_streaming.hpp).
+    if(${test_name} STREQUAL "test_cli_streaming")
         target_include_directories(${test_name} PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/..
         )
@@ -439,6 +454,7 @@ foreach(test_source ${TEST_SOURCES})
     # in-tree fixture model.
     if(${test_name} STREQUAL "test_speaker_embedding_inference" OR
         ${test_name} STREQUAL "test_phonemize_config" OR
+        ${test_name} STREQUAL "test_encode_training_layout" OR
         ${test_name} STREQUAL "test_phoneme_type_contract" OR
         ${test_name} STREQUAL "test_openjtalk_runtime_ids" OR
         ${test_name} STREQUAL "test_text_prosody_parity" OR
@@ -543,6 +559,14 @@ foreach(test_source ${TEST_SOURCES})
         # 経由で download するため target が存在しない (条件分岐で skip)。
         if(TARGET onnxruntime_external)
             add_dependencies(${test_name} onnxruntime_external)
+        endif()
+
+        # Reads tests/fixtures/g2p/encode_training_layout.json and the config
+        # it names from the repository root (Issue #1066).
+        if(${test_name} STREQUAL "test_encode_training_layout")
+            target_compile_definitions(${test_name} PRIVATE
+                PIPER_PLUS_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+            )
         endif()
 
         if(${test_name} STREQUAL "test_openjtalk_runtime_ids" OR
@@ -957,6 +981,18 @@ if(TARGET piper)
     )
     add_test(NAME test_default_model_env COMMAND test_default_model_env)
     set_tests_properties(test_default_model_env PROPERTIES TIMEOUT 120)
+
+    # Issue #1422: the --speaker-embedding "will be ignored" warning follows
+    # the model's speaker_embedding input (zero-shot model not warned).
+    add_executable(test_speaker_embedding_cli test_speaker_embedding_cli.cpp)
+    target_link_libraries(test_speaker_embedding_cli gtest_main)
+    add_dependencies(test_speaker_embedding_cli piper)
+    target_compile_definitions(test_speaker_embedding_cli PRIVATE
+        PIPER_PLUS_CLI_PATH="$<TARGET_FILE:piper>"
+        PIPER_PLUS_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    )
+    add_test(NAME test_speaker_embedding_cli COMMAND test_speaker_embedding_cli)
+    set_tests_properties(test_speaker_embedding_cli PROPERTIES TIMEOUT 180)
 endif()
 
 # Add test_ssml - self-contained SSML parser unit tests + contract fixture parity.
@@ -1496,6 +1532,79 @@ foreach(_shard RANGE 0 ${_c_api_integration_last_shard})
         TIMEOUT 300
     )
 endforeach()
+
+# ---- test_streaming_sentence_language (issue #1422, model required) ----
+# textToAudioStreaming (the CLI's --streaming) and the C API iterator take
+# each sentence's language from that sentence alone; the ids of each sentence
+# are those of tests/fixtures/g2p/text_prosody_cases.json. The ja cases use
+# the post9 dictionary the build extracts, so the test is built only with it.
+if(DEFINED OPENJTALK_DIC_DIR)
+    add_executable(test_streaming_sentence_language
+        test_streaming_sentence_language.cpp
+        ../piper_plus_c_api.cpp
+    )
+    target_link_libraries(test_streaming_sentence_language PRIVATE
+        piper_common
+        gtest
+        gtest_main
+    )
+    target_compile_definitions(test_streaming_sentence_language PRIVATE
+        PIPER_PLUS_BUILDING_DLL
+        _PIPER_VERSION=${piper_version}
+        PIPER_PLUS_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+        PIPER_PLUS_OPENJTALK_POST9_DIC_DIR="${OPENJTALK_DIC_DIR}"
+    )
+    target_include_directories(test_streaming_sentence_language PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/..
+        ${CMAKE_BINARY_DIR}/fi/include
+        ${CMAKE_BINARY_DIR}/si/include
+        ${ORT_INCLUDE_DIR}
+        ${CMAKE_BINARY_DIR}/oj/include
+        ${CMAKE_BINARY_DIR}/oj/include/openjtalk
+    )
+    target_link_directories(test_streaming_sentence_language PRIVATE
+        ${CMAKE_BINARY_DIR}/fi/lib
+        ${CMAKE_BINARY_DIR}/si/lib
+        ${ORT_LIB_DIR}
+    )
+    if(WIN32)
+        target_link_libraries(test_streaming_sentence_language PRIVATE
+            optimized ${CMAKE_BINARY_DIR}/fi/lib/fmt.lib
+            debug ${CMAKE_BINARY_DIR}/fi/lib/fmtd.lib
+            optimized ${CMAKE_BINARY_DIR}/si/lib/spdlog.lib
+            debug ${CMAKE_BINARY_DIR}/si/lib/spdlogd.lib
+            ${ORT_LIB_DIR}/onnxruntime.lib
+            ${CMAKE_BINARY_DIR}/oj/lib/openjtalk.lib
+        )
+    else()
+        target_link_libraries(test_streaming_sentence_language PRIVATE
+            fmt
+            spdlog
+            onnxruntime
+            ${CMAKE_BINARY_DIR}/oj/lib/libopenjtalk.a
+        )
+    endif()
+    if(TARGET hts_engine_stub)
+        target_link_libraries(test_streaming_sentence_language PRIVATE hts_engine_stub)
+    endif()
+    if(UNIX)
+        find_package(Threads REQUIRED)
+        target_link_libraries(test_streaming_sentence_language PRIVATE Threads::Threads)
+        if(NOT APPLE)
+            target_link_libraries(test_streaming_sentence_language PRIVATE dl)
+        endif()
+    endif()
+    foreach(dep fmt_external spdlog_external openjtalk_external openjtalk_dic_download)
+        if(TARGET ${dep})
+            add_dependencies(test_streaming_sentence_language ${dep})
+        endif()
+    endforeach()
+    add_test(NAME test_streaming_sentence_language COMMAND test_streaming_sentence_language)
+    set_tests_properties(test_streaming_sentence_language PROPERTIES
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        TIMEOUT 300
+    )
+endif()
 
 # ---- test_c_api_audio_regression: Audio regression tests (M5-21, model required) ----
 # Near-deterministic synthesis output checked for sample count range + RMS energy.

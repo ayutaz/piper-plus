@@ -119,6 +119,9 @@ on:
       - '**/sv_function_words.json'
       - 'scripts/check_swedish_lid_consistency.py'
       - 'docs/spec/swedish-lid-mirrors.toml'
+  # Runs the full matrix on any branch: gh workflow run <workflow> --ref <branch>
+  # (docs/ci/pr-vs-dev-matrix.md).
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
@@ -375,6 +378,12 @@ jobs:
       # docs/spec/streaming-api-contract.toml [[consumers]] names; the
       # default-feature steps above compile it out.
       run: cargo test -p piper-plus --features onnx --test test_streaming_api --no-fail-fast 2>&1 | tee -a "$RUNNER_TEMP/rust-test.log"
+
+    - name: Run training-layout ID golden tests (onnx feature)
+      # test_encode_training_layout.rs compares the IDs of the text path
+      # (tokens_to_ids_and_prosody, gated behind onnx) with
+      # tests/fixtures/g2p/encode_training_layout.json (#1066).
+      run: cargo test -p piper-plus --features onnx --test test_encode_training_layout --no-fail-fast 2>&1 | tee -a "$RUNNER_TEMP/rust-test.log"
 
     - name: Run ORT session contract tests (onnx feature)
       # test_ort_session_contract.rs imports MAX_INTRA_THREADS / WARMUP_PHONEME_LENGTH

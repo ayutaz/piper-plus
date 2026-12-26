@@ -140,6 +140,9 @@ STATE_MARKER = "dev-failure-state"
 STATE_VERSION = 1
 _STATE_RE = re.compile(r"<!-- " + STATE_MARKER + r": (\{.*?\}) -->", re.DOTALL)
 _TRACKED_EVENTS = frozenset({"push", "schedule"})
+# Not a result: a newer dev push cancels the waiting run of the same workflow
+# (concurrency), so such a run says nothing about the commit (#1397).
+_NO_RESULT_CONCLUSIONS = frozenset({"cancelled", "skipped"})
 
 
 def issue_title() -> str:
@@ -168,8 +171,13 @@ def run_entry(
     run_url: str | None = None,
     *,
     unfinished: bool = False,
+    no_runner: bool = False,
 ) -> dict[str, Any]:
-    """One table row for a failed run (the workflow name is the state key)."""
+    """One table row for a failed run (the workflow name is the state key).
+
+    ``no_runner`` marks a re-run whose failed jobs again never got a runner
+    (#1397). It is stored only when true, so older rows keep their shape.
+    """
     failed_at = next(
         (
             run[key]
@@ -178,7 +186,7 @@ def run_entry(
         ),
         None,
     )
-    return {
+    entry = {
         "run_id": int(run["id"]),
         "run_url": _safe_url(run_url) or _safe_url(run.get("html_url")),
         "run_attempt": _int(run.get("run_attempt")),
@@ -186,6 +194,9 @@ def run_entry(
         "failures": 1,
         "unfinished": unfinished,
     }
+    if no_runner:
+        entry["no_runner"] = True
+    return entry
 
 
 def parse_state(body: str | None) -> dict[str, dict[str, Any]]:
@@ -222,13 +233,20 @@ def parse_state(body: str | None) -> dict[str, dict[str, Any]]:
             "failures": failures if failures and failures > 0 else 1,
             "unfinished": raw.get("unfinished") is True,
         }
+        if raw.get("no_runner") is True:
+            state[_safe_name(name)]["no_runner"] = True
     return state
 
 
 def latest_dev_runs(
     runs: list[dict[str, Any]], inventory_names: frozenset[str] | set[str]
 ) -> dict[str, dict[str, Any]]:
-    """Newest completed dev push/schedule run per inventory workflow name."""
+    """Newest completed dev push/schedule run per inventory workflow name.
+
+    Cancelled and skipped runs are left out: a run that a newer push replaced
+    must not hide the success before it, which would keep a fixed workflow
+    in the table (#1397).
+    """
     latest: dict[str, dict[str, Any]] = {}
     for run in runs:
         if not isinstance(run, dict):
@@ -241,6 +259,7 @@ def latest_dev_runs(
             or run.get("event") not in _TRACKED_EVENTS
             or run.get("head_branch") != "dev"
             or run.get("status") != "completed"
+            or run.get("conclusion") in _NO_RESULT_CONCLUSIONS
         ):
             continue
         if name not in latest or run_id > latest[name]["id"]:
@@ -345,6 +364,11 @@ def issue_body(state: dict[str, dict[str, Any]]) -> str:
             attempt = str(row.get("run_attempt") or "-")
             if row.get("unfinished"):
                 attempt += " (did not finish after its automatic re-run)"
+            if row.get("no_runner"):
+                attempt += (
+                    " (no runner was assigned, also on the automatic re-run:"
+                    " GitHub's runner capacity, not a test failure)"
+                )
             lines.append(
                 f"| {_cell(name)} | {link} | {attempt} | "
                 f"{_utc(row.get('failed_at'))} | {row.get('failures', 1)} |"

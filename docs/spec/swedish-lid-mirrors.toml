@@ -12,9 +12,9 @@
 #   2. Cross-runtime parity fixture matrix (6 mirrors): a single shared
 #      fixture that EVERY runtime loads + asserts against, modeled on the
 #      ZH-EN loanword fixture matrix. Python (g2p and runtime), C# and
-#      Swift read the canonical directly. Which test reads which copy, and
-#      whether it reaches the runtime's phonemize entry, is in the
-#      [[consumers]] rows at the end.
+#      Swift read the canonical directly; Kotlin reads a build-time copy.
+#      Which test reads which copy, and whether it reaches the runtime's
+#      phonemize entry, is in the [[consumers]] rows at the end.
 #
 # Schema validation for group 1 is registered in code by the wrapper
 # (`register_schema_validator`) because it inspects JSON structure that
@@ -58,7 +58,7 @@ mirrors = [
   "src/rust/piper-core/tests/fixtures/swedish_lid_matrix.json",
 ]
 incident_refs = ["Issue #539"]
-notes = "Cross-runtime Swedish per-word LID parity fixture. Each runtime builds a detector with languages=[en,sv]/default_latin=en, runs segmentation, and asserts ('sv' in segment languages) == expect_contains_sv for every case. Python g2p, the Python runtime, C# (SwedishLidParityTests.cs; the TestData copy below is opened by no test) and Swift (tests/PiperPlusG2PTests/SwedishLidMatrixTests.swift, which compares an [en, sv] handle with an [en] handle because the Swift API exposes no detector) read the canonical directly (Issue #1096). Per-runtime status: [[consumers]]."
+notes = "Cross-runtime Swedish per-word LID parity fixture. Each runtime builds a detector with languages=[en,sv]/default_latin=en, runs segmentation, and asserts ('sv' in segment languages) == expect_contains_sv for every case. Python g2p, the Python runtime, C# (SwedishLidParityTests.cs; the TestData copy below is opened by no test) and Swift (tests/PiperPlusG2PTests/SwedishLidMatrixTests.swift, which compares an [en, sv] handle with an [en] handle because the Swift API exposes no detector) read the canonical directly (Issue #1096). Kotlin (android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/SwedishLidMatrixTest.kt) reads the copy that the syncG2pFixture Gradle task makes at build time (not committed), and compares the reading with en as the Latin default against the one with sv, because the C API always registers all eight languages. Per-runtime status: [[consumers]]."
 
 # ---------------------------------------------------------------------------
 # Consumers: the test that holds each runtime to the fixture matrix
@@ -146,9 +146,10 @@ note = "Reads the canonical. The Swift API exposes no detector, so each case com
 
 [[consumers]]
 runtime = "Kotlin Android"
-status = "gap"
-issue = 1096
-reason = "No androidTest reads the matrix; PiperPlusG2p.phonemize(text, null) auto-detects through the C API (piper_plus_g2p_phonemize), and only phonemize(\"hej\", \"sv\") with an explicit language is tested."
+status = "covered"
+test = "android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/SwedishLidMatrixTest.kt"
+entry_points = ["create", "phonemize"]
+note = "Instrumented test (kotlin-g2p-ci connectedDebugAndroidTest). Reads the canonical's build-time copy in the androidTest assets (syncG2pFixture; not committed, so not a mirror above). The Kotlin API exposes no detector and the C API registers all eight languages, so each case compares PiperPlusG2p.phonemize(text, default_latin) with phonemize(text, \"sv\") (JNI -> C API piper_plus_g2p_phonemize): the two are equal exactly when the C++ detector turns the Latin segment into Swedish."
 
 [[consumers]]
 runtime = "C# CLI"

@@ -16,6 +16,18 @@
 # Chinese segments need no rewriting (ChinesePhonemizer maps ，。！？ to
 # , . ! ?) and Japanese segments are read by OpenJTalk as they are.
 #
+# A caller that hands a whole text to ONE Latin language's phonemizer instead
+# of the multilingual one applies the same rewrite first; the text is then a
+# single Latin segment. Python piper_train.infer_onnx (the infer_onnx CLI with
+# `--language en`, the Docker inference server and the Docker WebUI) builds
+# get_phonemizer("en") for one language and skipped it, so "Hello，world" was
+# read as "helloworld" there while the Python runtime, which always goes
+# through MultilingualPhonemizer, read "Hello,world". It now calls
+# piper_plus_g2p.multilingual.normalize_cjk_punctuation_for_language. The
+# other runtimes route a language hint through their multilingual phonemizer
+# (Rust phonemize_with_language, Go PhonemizeWithLanguage, C# / C++ segment
+# loops, the npm G2P's _prepareText), which already rewrites.
+#
 # Before #823 Python, Rust, Go, the JS G2P and C# classified these characters
 # as Japanese whenever "ja" was a configured language, so a Chinese sentence
 # lost its punctuation in a multilingual model; C++ already treated them as
@@ -171,16 +183,25 @@ reason = "Program.ResolveTextModePhonemizer (the --language dispatch) is tested 
 
 [[consumers]]
 runtime = "Kotlin Android"
-status = "gap"
-entry_points = ["phonemize"]
-reason = "PiperPlusG2p wraps the C API over JNI; its tests read phoneme_test_cases_golden.json, input_sanitize_cases.json and zh_en_loanword_matrix.json, not this fixture."
-issue = 1096
+status = "covered"
+test = "android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/CjkPunctuationContractTest.kt"
+entry_points = ["create", "phonemize"]
+# Wraps the C API over JNI and exposes no detector or replacement, so both are
+# checked through PiperPlusG2p.phonemize (Issue #1096).
+note = "Instrumented test (kotlin-g2p-ci connectedDebugAndroidTest). Reads the copy of the fixture that the syncG2pFixture Gradle task puts into the androidTest assets at build time (not committed). Each neutral character between two Latin letters must read as its latin string; a fullwidth letter must leave default_latin as the dominant language the C API reports. U+FF61 is checked at the end of the text, because the C API splits \"a.b\" into two sentences before the replacement and \"a｡b\" into one (SENTENCE_SPLIT_DIVERGENCES in the test)."
 
 [[consumers]]
-runtime = ["Docker python-inference", "Docker webui"]
+runtime = "Docker python-inference"
+status = "covered"
+test = "docker/python-inference/test_phoneme_encoding.py"
+entry_points = ["synthesize"]
+note = "PiperInferenceEngine.synthesize -> text_to_phoneme_ids_and_prosody -> piper_train.infer_onnx.encode_text, which applies normalize_cjk_punctuation_for_language when one Latin language gets its own phonemizer (#1412). The test feeds \"Hello<char>world\" for each latin_languages entry and compares the fed IDs with the training-side IDs of the ASCII text."
+
+[[consumers]]
+runtime = "Docker webui"
 status = "gap"
-entry_points = ["text_to_phoneme_ids_and_prosody"]
-reason = "Both phonemize through piper_train.infer_onnx with get_phonemizer(phonemizer_language(...)), which promotes only \"ja\" to the multilingual G2P: a single Latin language (en, es, fr, pt, sv) gets its own phonemizer and the Latin-segment rewrite is not applied. No test runs that path on the fixture."
+entry_points = ["synthesize"]
+reason = "app.py synthesize() phonemizes through piper_train.infer_onnx.text_to_phoneme_ids_and_prosody with the dropdown language, and src/python/tests/test_infer_onnx_cjk_punctuation.py runs that function on the fixture for every latin_languages entry (#1412); no docker/webui test runs synthesize() on the fixture."
 
 [[consumers]]
 runtime = "Rust CLI"

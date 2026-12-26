@@ -1,0 +1,1 @@
+- CI (`Dev failure notifier`, #1397): a dev run that a newer push cancelled no longer hides the success before it, so a workflow that passed again leaves the `[ci-failure] dev CI failures` table (G2P WASM CI stayed listed). A re-run whose failed jobs again never got a runner is marked in the table as GitHub's runner capacity rather than a test failure.

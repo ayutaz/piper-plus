@@ -322,7 +322,8 @@ def test_missing_status_table_fails() -> None:
         ("go", "warmup", "no", "code implements it"),
         ("csharp", "env_disable_cache", "no", "code implements it"),
         ("cpp", "env_intra_threads", "yes", "does not implement it"),
-        ("wasm", "warmup", "yes", "does not implement it"),
+        ("wasm", "warmup", "no", "code implements it"),
+        ("wasm", "env_disable_warmup", "no", "code implements it"),
         ("wasm", "graph_optimization_level", "yes", "does not implement it"),
         ("rust", "env_disable_warmup", "yes", "does not implement it"),
         ("npm_cli", "intra_threads", "yes", "does not implement it"),
@@ -344,9 +345,11 @@ def test_status_that_disagrees_with_code_fails(
 
 def test_non_yes_status_needs_a_reason() -> None:
     reasons = dict(_contract()["implementation_status"]["wasm"]["reasons"])
-    del reasons["warmup"]
+    del reasons["graph_optimization_level"]
     errors = _errors_with(wasm={"reasons": reasons})
-    assert any("wasm.warmup" in e and "needs a reason" in e for e in errors), errors
+    assert any(
+        "wasm.graph_optimization_level" in e and "needs a reason" in e for e in errors
+    ), errors
 
 
 def test_yes_status_with_a_reason_fails() -> None:
@@ -415,21 +418,34 @@ def _text(rel: Path) -> str:
     return (REPO_ROOT / rel).read_text(encoding="utf-8")
 
 
-def test_wasm_warmup_call_restored_fails_until_toml_says_yes(
+_WASM_WARMUP_CALL = "this._warmupPromise = this._runWarmup();"
+
+
+def test_wasm_warmup_call_removed_fails_while_toml_says_yes(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    src = (
-        _text(_WASM_INDEX)
-        + "\nfunction _w(self) { self._unused = this._runWarmup(2); }\n"
-    )
+    # #301 removed this call from initialize() and the contract still said
+    # the warmup ran; #1412 restored it.
+    src = _replace_once(_text(_WASM_INDEX), _WASM_WARMUP_CALL, "void 0;")
     assert _run(monkeypatch, tmp_path, overrides={_WASM_INDEX: src}) == 1
 
 
 def test_wasm_warmup_call_in_a_comment_is_not_a_call(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    src = _text(_WASM_INDEX) + "\n// this._warmupPromise = this._runWarmup(2);\n"
-    assert _run(monkeypatch, tmp_path, overrides={_WASM_INDEX: src}) == 0
+    src = _replace_once(
+        _text(_WASM_INDEX), _WASM_WARMUP_CALL, f"void 0; // {_WASM_WARMUP_CALL}"
+    )
+    assert _run(monkeypatch, tmp_path, overrides={_WASM_INDEX: src}) == 1
+
+
+def test_wasm_env_read_removed_fails_while_toml_says_yes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    src = _replace_once(
+        _text(_WASM_INDEX), "env?.[DISABLE_WARMUP_ENV]", "env?.unrelated"
+    )
+    assert _run(monkeypatch, tmp_path, overrides={_WASM_INDEX: src}) == 1
 
 
 def test_cpp_warmup_definition_without_a_call_fails(
@@ -508,3 +524,21 @@ def test_pre_commit_hook_runs_when_a_listed_file_changes() -> None:
     listed = [*map(str, _runtime_files()), str(CONTRACT_REL), "scripts/gate_source.py"]
     missing = [p for p in listed if not re.search(pattern, Path(p).as_posix())]
     assert missing == [], f"add to the ort-session-contract hook's files: {missing}"
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        'const X = "PIPER_PLUS_DISABLE_WARMUP";\nconst v = process.env[X];\n',
+        'const X = "PIPER_PLUS_DISABLE_WARMUP";\n'
+        "function f(env = globalThis.process?.env) { return env?.[X]; }\n",
+        'function f(env) { return env["PIPER_PLUS_DISABLE_WARMUP"]; }\n',
+    ],
+)
+def test_js_env_read_shapes_are_accepted(code: str) -> None:
+    assert gate.reads_env_var_in("js", code, "PIPER_PLUS_DISABLE_WARMUP")
+
+
+def test_js_env_name_without_a_read_is_not_an_env_read() -> None:
+    code = 'const X = "PIPER_PLUS_DISABLE_WARMUP";\nconsole.log(X);\n'
+    assert not gate.reads_env_var_in("js", code, "PIPER_PLUS_DISABLE_WARMUP")

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -306,51 +305,4 @@ func sortedKeysByLenDesc(m map[string]textEntry) []string {
 // Len returns the total number of entries in the dictionary (both maps combined).
 func (td *TextDictionary) Len() int {
 	return len(td.entries) + len(td.caseSensitive)
-}
-
-// FindDefaultDicts searches for default dictionary JSON files in standard locations:
-//  1. modelDir/dictionaries/*.json
-//  2. <exe_dir>/../share/piper-plus/dictionaries/*.json
-//  3. $PIPER_PLUS_CUSTOM_DICT_PATH/*.json
-//
-// Returns a sorted list of found JSON file paths.
-func FindDefaultDicts(modelDir string) []string {
-	var results []string
-	seen := make(map[string]bool)
-
-	addGlob := func(pattern string) {
-		matches, err := filepath.Glob(pattern)
-		if err != nil {
-			return
-		}
-		for _, m := range matches {
-			abs, err := filepath.Abs(m)
-			if err != nil {
-				abs = m
-			}
-			if !seen[abs] {
-				seen[abs] = true
-				results = append(results, abs)
-			}
-		}
-	}
-
-	// 1. modelDir/dictionaries/*.json
-	if modelDir != "" {
-		addGlob(filepath.Join(modelDir, "dictionaries", "*.json"))
-	}
-
-	// 2. <exe_dir>/../share/piper-plus/dictionaries/*.json
-	if exe, err := os.Executable(); err == nil {
-		exeDir := filepath.Dir(exe)
-		addGlob(filepath.Join(exeDir, "..", "share", "piper-plus", "dictionaries", "*.json"))
-	}
-
-	// 3. $PIPER_PLUS_CUSTOM_DICT_PATH/*.json
-	if envPath := os.Getenv("PIPER_PLUS_CUSTOM_DICT_PATH"); envPath != "" {
-		addGlob(filepath.Join(envPath, "*.json"))
-	}
-
-	sort.Strings(results)
-	return results
 }
