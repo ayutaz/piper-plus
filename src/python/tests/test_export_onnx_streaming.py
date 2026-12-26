@@ -354,12 +354,19 @@ def test_infer_streaming_cli_short_utterance_is_written(exported):
     np.testing.assert_array_equal(samples, _fixed_scale_int16(audio.squeeze()))
 
 
-def test_infer_streaming_cli_requires_speaker_embedding(exported):
+def test_infer_streaming_cli_without_speaker_embedding_feeds_zeros(exported):
+    """No ``speaker_embedding`` in the JSONL line: the encoder gets zeros of
+    its width, as every runtime feeds a graph that declares the input
+    (docs/spec/onnx-io-signature.toml [runtime_feed]; the streaming encoder
+    declares no mask). Same audio as an explicit zero embedding."""
     name = "prosody16-zero-shot"
     _, out_dir = exported(name)
     feeds = _inputs(name)
-    with pytest.raises(SystemExit, match="speaker_embedding"):
-        _run_infer_streaming_cli(out_dir, _jsonl_line(feeds, with_speaker=False))
+    zero = dict(feeds, speaker_embedding=np.zeros((1, 192), dtype=np.float32))
+    _enc_out, audio = _run_streaming(out_dir, zero)
+
+    samples = _run_infer_streaming_cli(out_dir, _jsonl_line(feeds, with_speaker=False))
+    np.testing.assert_array_equal(samples, _fixed_scale_int16(audio.squeeze()))
 
 
 def test_infer_streaming_cli_embedding_of_another_width_is_wrong_dim(exported):
@@ -413,6 +420,288 @@ def test_infer_streaming_cli_matching_config_dim_synthesizes(exported, tmp_path)
         out_dir, _jsonl_line(_inputs(name)), ["--config", str(config)]
     )
     assert samples.size > 0
+
+
+def _run_infer_streaming_cli_capturing(out_dir, stdin_text, extra_args=()):
+    """``_run_infer_streaming_cli`` that also returns what reached stdout
+    when the run stops with ``SystemExit``: ``(exit, samples)``."""
+    from piper_train import infer_onnx_streaming
+
+    stdout = io.TextIOWrapper(io.BytesIO())
+    argv = [
+        "infer_onnx_streaming",
+        "--encoder",
+        str(out_dir / "encoder.onnx"),
+        "--decoder",
+        str(out_dir / "decoder.onnx"),
+        "--noise-scale",
+        "0",
+        "--noise-scale-w",
+        "0",
+        *extra_args,
+    ]
+    exit_exc = None
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(sys, "argv", argv)
+        mp.setattr(sys, "stdin", io.StringIO(stdin_text))
+        mp.setattr(sys, "stdout", stdout)
+        try:
+            infer_onnx_streaming.main()
+        except SystemExit as e:
+            exit_exc = e
+    return exit_exc, np.frombuffer(stdout.buffer.getvalue(), dtype=np.int16)
+
+
+# docs/spec/onnx-io-signature.toml [runtime_feed.jsonl_ids], as
+# piper_train.infer_onnx: a JSON integer >= 0; null / absent is "not given".
+_BAD_IDS = [
+    ("1", "wrong-dtype"),
+    (True, "wrong-dtype"),
+    (1.7, "wrong-dtype"),
+    (1.0, "wrong-dtype"),
+    ([1], "wrong-dtype"),
+    (-1, "out-of-range"),
+]
+
+
+@pytest.mark.parametrize("key", ["language_id", "speaker_id"])
+@pytest.mark.parametrize(
+    ("value", "code"), _BAD_IDS, ids=[repr(v) for v, _ in _BAD_IDS]
+)
+def test_infer_streaming_cli_bad_id_is_one_error_line(exported, key, value, code):
+    """A bad id stops the run with one ``piper-plus: <key>: <code>`` line
+    and nothing written for that line. ``speaker_id`` is checked like
+    ``infer_onnx`` does, whether or not the encoder declares ``sid``."""
+    name = "prosody16-zero-shot-multilingual"
+    _, out_dir = exported(name)
+    utt = json.loads(_jsonl_line(_inputs(name)))
+    utt[key] = value
+    exc, samples = _run_infer_streaming_cli_capturing(out_dir, json.dumps(utt) + "\n")
+    assert exc is not None, f"{key}={value!r} was accepted"
+    message = str(exc.code)
+    assert message.startswith(f"piper-plus: {key}: {code} ("), message
+    assert message.endswith("[JSONL line 1]"), message
+    assert "\n" not in message
+    assert samples.size == 0
+
+
+def test_infer_streaming_cli_bad_id_on_a_later_line(exported):
+    """Line 1 is synthesized and written (the output streams per line);
+    line 2 stops the run before it is synthesized."""
+    name = "prosody16-zero-shot-multilingual"
+    _, out_dir = exported(name)
+    good = _jsonl_line(_inputs(name, lid_value=1))
+    bad = json.loads(good)
+    bad["language_id"] = "1"
+    first = _run_infer_streaming_cli(out_dir, good)
+    exc, samples = _run_infer_streaming_cli_capturing(
+        out_dir, good + json.dumps(bad) + "\n"
+    )
+    assert exc is not None
+    assert str(exc.code).startswith("piper-plus: language_id: wrong-dtype (")
+    assert str(exc.code).endswith("[JSONL line 2]")
+    np.testing.assert_array_equal(samples, first)
+
+
+@pytest.mark.parametrize("form", ["null", "absent"])
+def test_infer_streaming_cli_null_or_absent_language_id_is_lid_0(exported, form):
+    name = "prosody16-zero-shot-multilingual"
+    _, out_dir = exported(name)
+    feeds = _inputs(name, lid_value=0)
+    _enc_out, audio = _run_streaming(out_dir, feeds)
+    utt = json.loads(_jsonl_line(feeds))
+    if form == "null":
+        utt["language_id"] = None
+    else:
+        del utt["language_id"]
+    samples = _run_infer_streaming_cli(out_dir, json.dumps(utt) + "\n")
+    np.testing.assert_array_equal(samples, _fixed_scale_int16(audio.squeeze()))
+
+
+def test_infer_streaming_cli_bad_id_exits_1_with_one_stderr_line(exported, tmp_path):
+    """The process: exit status 1, one ``piper-plus: `` line on stderr, no
+    PCM on stdout."""
+    import os
+    import subprocess
+    from pathlib import Path
+
+    name = "prosody16-zero-shot-multilingual"
+    _, out_dir = exported(name)
+    utt = json.loads(_jsonl_line(_inputs(name)))
+    utt["language_id"] = "1"
+    src = Path(__file__).resolve().parents[1]
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join([str(src), os.environ.get("PYTHONPATH", "")]),
+        "PIPER_PLUS_DISABLE_WARMUP": "1",
+    }
+    proc = subprocess.run(  # noqa: S603
+        [
+            sys.executable,
+            "-m",
+            "piper_train.infer_onnx_streaming",
+            "--encoder",
+            str(out_dir / "encoder.onnx"),
+            "--decoder",
+            str(out_dir / "decoder.onnx"),
+        ],
+        input=(json.dumps(utt) + "\n").encode(),
+        capture_output=True,
+        env=env,
+        cwd=tmp_path,
+        timeout=300,
+        check=False,
+    )
+    assert proc.returncode == 1
+    assert proc.stdout == b""
+    errors = [
+        line
+        for line in proc.stderr.decode().splitlines()
+        if line.startswith("piper-plus: ")
+    ]
+    assert errors == [
+        line for line in errors if line.startswith("piper-plus: language_id: ")
+    ]
+    assert len(errors) == 1, proc.stderr.decode()
+
+
+class _ProxySession:
+    """A real session whose outputs are presented in another order, with an
+    extra output first, renamed or cast (what another exporter could write)."""
+
+    def __init__(self, session, *, reverse=False, extra=False, rename=None, cast=None):
+        self._session = session
+        self.feeds: list[dict] = []
+        names = [o.name for o in session.get_outputs()]
+        if reverse:
+            names = names[::-1]
+        if extra:
+            names = ["aux", *names]
+        self._rename = rename or {}
+        self._cast = cast or {}
+        self._names = [self._rename.get(n, n) for n in names]
+
+    def get_inputs(self):
+        return self._session.get_inputs()
+
+    def get_outputs(self):
+        from types import SimpleNamespace
+
+        return [SimpleNamespace(name=n) for n in self._names]
+
+    def __getattr__(self, name):
+        return getattr(self._session, name)
+
+    def run(self, output_names, feed, *args, **kwargs):
+        self.feeds.append(dict(feed))
+        real = dict(
+            zip(
+                [o.name for o in self._session.get_outputs()],
+                self._session.run(None, feed),
+                strict=True,
+            )
+        )
+        back = {v: k for k, v in self._rename.items()}
+        out = {}
+        for n in self._names:
+            if n == "aux":
+                out[n] = np.full((1, 7), 3.0, dtype=np.float32)
+                continue
+            value = real[back.get(n, n)]
+            if n in self._cast:
+                value = value.astype(self._cast[n])
+            out[n] = value
+        return [out[n] for n in (output_names or self._names)]
+
+
+def _patch_sessions(mp, encoder=None, decoder=None):
+    """Wrap the sessions infer_onnx_streaming opens (by path)."""
+    import onnxruntime
+
+    real = onnxruntime.InferenceSession
+    made = {}
+
+    def make(path, *args, **kwargs):
+        session = real(path, *args, **kwargs)
+        which = "encoder" if str(path).endswith("encoder.onnx") else "decoder"
+        wrap = encoder if which == "encoder" else decoder
+        if wrap is not None:
+            session = wrap(session)
+        made[which] = session
+        return session
+
+    mp.setattr(onnxruntime, "InferenceSession", make)
+    return made
+
+
+@pytest.mark.parametrize(
+    "name", ["prosody16-zero-shot-multilingual", "prosody0-single"]
+)
+def test_infer_streaming_cli_reads_the_outputs_by_name(exported, name):
+    """Encoder outputs in reverse order and a decoder whose ``output`` is
+    not first: ``z`` / ``y_mask`` / ``g`` and ``output`` are read by name,
+    and the decoder gets only the inputs it declares."""
+    _, out_dir = exported(name)
+    feeds = _inputs(name, lid_value=1)
+    _enc_out, audio = _run_streaming(out_dir, feeds)
+    with pytest.MonkeyPatch.context() as mp:
+        made = _patch_sessions(
+            mp,
+            encoder=lambda s: _ProxySession(s, reverse=True),
+            decoder=lambda s: _ProxySession(s, extra=True),
+        )
+        samples = _run_infer_streaming_cli(out_dir, _jsonl_line(feeds))
+        declared = {i.name for i in made["decoder"].get_inputs()}
+        assert all(set(f) == declared for f in made["decoder"].feeds)
+    np.testing.assert_array_equal(samples, _fixed_scale_int16(audio.squeeze()))
+
+
+def test_infer_streaming_cli_encoder_feed_is_the_declared_inputs(exported):
+    """The encoder gets exactly the inputs it declares, with the training-side
+    rule (``build_conditioning_feed``): lid of the line, the zero embedding
+    of the resolved width when the line has none."""
+    name = "prosody16-zero-shot-multilingual"
+    _, out_dir = exported(name)
+    feeds = _inputs(name, lid_value=1)
+    with pytest.MonkeyPatch.context() as mp:
+        made = _patch_sessions(mp, encoder=_ProxySession)
+        _run_infer_streaming_cli(
+            out_dir,
+            _jsonl_line(feeds, with_speaker=False),
+            ["--chunk-size", "4", "--chunk-padding", "2"],
+        )
+        feed = made["encoder"].feeds[-1]
+        declared = {i.name for i in made["encoder"].get_inputs()}
+    assert set(feed) == declared
+    assert feed["lid"].dtype == np.int64 and feed["lid"].tolist() == [1]
+    assert feed["speaker_embedding"].dtype == np.float32
+    assert feed["speaker_embedding"].shape == (1, 192)
+    assert not feed["speaker_embedding"].any()
+
+
+@pytest.mark.parametrize(
+    ("proxy", "prefix"),
+    [
+        ({"cast": {"output": np.float16}}, "piper-plus: output: wrong-dtype"),
+        ({"rename": {"output": "audio"}}, "piper-plus: output: missing"),
+    ],
+    ids=["fp16-output", "missing-output"],
+)
+def test_infer_streaming_cli_decoder_output_error(exported, proxy, prefix):
+    """The decoder's audio follows [runtime_feed]: a non-float32 ``output``
+    or none at all is one ``piper-plus: output:`` line and no PCM."""
+    name = "prosody16-multilingual"
+    _, out_dir = exported(name)
+    with pytest.MonkeyPatch.context() as mp:
+        _patch_sessions(mp, decoder=lambda s: _ProxySession(s, **proxy))
+        exc, samples = _run_infer_streaming_cli_capturing(
+            out_dir, _jsonl_line(_inputs(name))
+        )
+    assert exc is not None
+    message = str(exc.code)
+    assert message.startswith(prefix), message
+    assert "\n" not in message
+    assert samples.size == 0
 
 
 def _fixed_scale_int16(audio):

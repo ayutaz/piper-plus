@@ -176,9 +176,7 @@ def _load_module(name: str, path: Path):
     return module
 
 
-def _copy_case(
-    case: dict, tmp_path: Path, *, config_dim=_KEEP
-) -> tuple[Path, Path]:
+def _copy_case(case: dict, tmp_path: Path, *, config_dim=_KEEP) -> tuple[Path, Path]:
     """Copy the model and its config so the ORT cache never lands in the repo.
 
     ``config_dim`` (when given) is written as the copy's
@@ -974,6 +972,25 @@ def _docker_language(case: dict) -> str:
     return case["language"] or "ja"
 
 
+# Two segments around a break (docs/spec/ssml-contract.toml [synthesis]).
+_SSML_BREAK_MS = 100
+_SSML_TEXT = f'<speak>abc<break time="{_SSML_BREAK_MS}ms"/>def</speak>'
+
+
+class _RecordingSession(_SpySession):
+    """A spy that also keeps every run's outputs by name."""
+
+    def __init__(self, session):
+        super().__init__(session)
+        self.runs: list[tuple[dict[str, np.ndarray], dict[str, np.ndarray]]] = []
+
+    def run(self, output_names, feed, *args, **kwargs):
+        results = super().run(output_names, feed, *args, **kwargs)
+        names = output_names or [o.name for o in self._session.get_outputs()]
+        self.runs.append((dict(feed), dict(zip(names, results, strict=True))))
+        return results
+
+
 class TestDockerPythonInference:
     @pytest.mark.parametrize("case", _AUDIO_CASES, ids=_ids(_AUDIO_CASES))
     def test_synthesize(self, case, tmp_path, monkeypatch, docker_inference, caplog):
@@ -1030,6 +1047,48 @@ class TestDockerPythonInference:
             _assert_feed_matches_expected(case, engine.model.feeds[-1])
         else:
             # A graph without "output" is refused before any run.
+            assert not engine.model.feeds
+
+    @pytest.mark.parametrize("case", _AUDIO_CASES, ids=_ids(_AUDIO_CASES))
+    def test_ssml_synthesize(
+        self, case, tmp_path, monkeypatch, docker_inference, caplog
+    ):
+        """The SSML path (``_synthesize_ssml`` -> ``_run_model``, which the
+        HTTP ``/v1/audio/speech`` and ``/synthesize`` handlers reach for an
+        SSML input) reads the audio by name and feeds what the plain path
+        feeds: one run per segment, each the ``output`` tensor of that run,
+        then the break and the document silence."""
+        engine = _docker_engine(docker_inference, case, tmp_path, monkeypatch)
+        engine.model = _RecordingSession(engine.model._session)
+        with caplog.at_level(logging.WARNING):
+            audio = engine.synthesize(_SSML_TEXT, language=_docker_language(case))
+        runs = engine.model.runs
+        assert len(runs) == 2, f"{case['name']}: {len(runs)} runs for 2 segments"
+        for feed, _outputs in runs:
+            _assert_feed_matches_expected(case, feed)
+        sr = engine.sample_rate
+        expected = np.concatenate(
+            [
+                docker_inference.audio_float_to_int16(runs[0][1]["output"].squeeze()),
+                np.zeros(round(sr * _SSML_BREAK_MS / 1000), dtype=np.int16),
+                docker_inference.audio_float_to_int16(runs[1][1]["output"].squeeze()),
+                np.zeros(round(engine.ssml_sentence_silence * sr), dtype=np.int16),
+            ]
+        )
+        _assert_audio(audio)
+        np.testing.assert_array_equal(audio, expected, err_msg=case["name"])
+        _assert_durations_warning(case, caplog)
+
+    @pytest.mark.parametrize("case", _ERROR_CASES, ids=_ids(_ERROR_CASES))
+    def test_ssml_output_error(self, case, tmp_path, monkeypatch, docker_inference):
+        """An SSML input is refused like a plain one: no audio from a graph
+        without ``output`` (nothing runs) or with a non-float32 one."""
+        engine = _docker_engine(docker_inference, case, tmp_path, monkeypatch)
+        with pytest.raises(ValueError, match=f"^{_error_prefix(case)}"):
+            engine.synthesize(_SSML_TEXT, language=_docker_language(case))
+        if case["error"] == "output-dtype":
+            _assert_feed_matches_expected(case, engine.model.feeds[-1])
+        else:
             assert not engine.model.feeds
 
     @pytest.mark.parametrize("case", _ERROR_CASES, ids=_ids(_ERROR_CASES))

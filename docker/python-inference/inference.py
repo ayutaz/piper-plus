@@ -545,8 +545,12 @@ class PiperInferenceEngine:
             length_scale,
             noise_scale_w,
         )
-        outputs = self.model.run(None, inputs)
-        return audio_float_to_int16(outputs[0].squeeze(0).squeeze())
+        # Outputs by name, with the checks of the plain path: no "output"
+        # raises "piper-plus: output: missing", a non-float32 one
+        # "piper-plus: output: wrong-dtype"; a non-float32 durations output
+        # logs "piper-plus: durations: wrong-dtype" (no trim reads it here).
+        audio, _durations = run_and_read_outputs(self.model, inputs)
+        return audio_float_to_int16(audio.squeeze())
 
     def synthesize_with_timing(
         self,
