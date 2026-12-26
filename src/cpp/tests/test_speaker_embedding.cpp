@@ -20,7 +20,10 @@
 // against what ships (issue #703).
 namespace {
 
-constexpr int64_t EXPECTED_DIM = piper::kSpeakerEmbeddingDim;
+// The width these tests fit to: the loaders take it from the caller (the CLI
+// passes the width resolved when the model is loaded), and 192 is the CAM++
+// embedding width the zs-v1 fixtures use.
+constexpr int64_t EXPECTED_DIM = 192;
 
 // Records whether the loader had to pad or truncate. The production callback
 // is spdlog::warn, which a test cannot observe; padding with zeros yields a
@@ -32,16 +35,16 @@ struct DimensionAdjustment {
   int64_t expected = 0;
 };
 
-std::vector<float> loadSpeakerEmbeddingImpl(const std::filesystem::path &path,
-                                            DimensionAdjustment *adjust = nullptr) {
-  return piper::loadSpeakerEmbeddingIn(
-      path, [adjust](std::size_t actual, int64_t expected) {
-        if (adjust != nullptr) {
-          adjust->fired = true;
-          adjust->actual = actual;
-          adjust->expected = expected;
-        }
-      });
+std::vector<float> loadSpeakerEmbeddingImpl(const std::filesystem::path& path,
+                                            DimensionAdjustment* adjust = nullptr) {
+    return piper::loadSpeakerEmbeddingIn(path, EXPECTED_DIM,
+                                         [adjust](std::size_t actual, int64_t expected) {
+                                             if (adjust != nullptr) {
+                                                 adjust->fired = true;
+                                                 adjust->actual = actual;
+                                                 adjust->expected = expected;
+                                             }
+                                         });
 }
 
 // Write raw float32 data to a temp file and return its path.

@@ -343,11 +343,11 @@ public class InferenceTests
     // SpeakerId × SpeakerEmbedding validation (both may be given)
     //
     // PiperSession routes every Synthesize* entry point through
-    // SynthesisInput.Validate(), which enforces that callers cannot
-    // simultaneously condition the model on a discrete sid and a
-    // continuous embedding. The four facts below pin every corner of
-    // the (sid, embedding) truth table so the contract regresses
-    // loudly if either branch is ever loosened.
+    // SynthesisInput.Validate(). A discrete sid and a continuous embedding
+    // are not exclusive: a graph that declares both gets both
+    // (docs/spec/onnx-io-signature.toml [runtime_feed] sid). The four facts
+    // below pin every corner of the (sid, embedding) truth table, so
+    // Validate() accepts each of them.
     // ----------------------------------------------------------------
     [Fact]
     public void Synthesize_SpeakerIdOnly_DoesNotThrow()
@@ -367,10 +367,8 @@ public class InferenceTests
     [Fact]
     public void Synthesize_SpeakerEmbeddingOnly_DoesNotThrow()
     {
-        // SpeakerEmbedding set, SpeakerId left at the default (0). The
-        // record cannot distinguish "user picked sid 0" from "user did not
-        // set sid", so the embedding-only path is permitted whenever sid
-        // equals the default.
+        // SpeakerEmbedding set, SpeakerId left at the default (0): the
+        // embedding-only path (a graph that declares sid gets 0).
         float[] embedding = new float[256];
         for (int i = 0; i < embedding.Length; i++)
         {

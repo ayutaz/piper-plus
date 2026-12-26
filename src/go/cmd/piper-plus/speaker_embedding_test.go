@@ -10,7 +10,9 @@ import (
 
 // Issue #1422: on a zero-shot model (speaker_embedding input, no
 // speaker_embedding_mask) a --speaker-embedding file is padded with zeros or
-// truncated to the graph's width (192 when symbolic) with a warning, as the Rust / C# / C++ CLIs do.
+// truncated to the width resolved at load (the graph's static width, else
+// config.json's speaker_embedding_dim) with a warning, as the Rust / C# / C++
+// CLIs do.
 // Other models get the values as read.
 func TestFitSpeakerEmbeddingForModel(t *testing.T) {
 	seq := func(n int) []float32 {
@@ -25,7 +27,7 @@ func TestFitSpeakerEmbeddingForModel(t *testing.T) {
 		name     string
 		in       []float32
 		zeroShot bool
-		dim      int // Voice.SpeakerEmbeddingDim: graph width, 192 if symbolic
+		dim      int // Voice.SpeakerEmbeddingDim: the width resolved at load
 		wantLen  int
 		wantWarn bool
 	}{

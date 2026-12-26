@@ -65,8 +65,11 @@ internal sealed class JsonlUtterance
     public string? Speaker { get; set; }
 
     /// <summary>
-    /// 192-dimensional speaker embedding for zero-shot TTS.
-    /// When present, takes priority over <see cref="SpeakerId"/>.
+    /// Speaker embedding for zero-shot TTS, as wide as the model's
+    /// <c>speaker_embedding</c> input (resolved when the model is loaded; a
+    /// line of another width is <c>piper-plus: speaker_embedding: wrong-dim</c>).
+    /// A model that also declares <c>sid</c> still gets <see cref="SpeakerId"/>
+    /// (<c>docs/spec/onnx-io-signature.toml</c> <c>[runtime_feed]</c>).
     /// </summary>
     [JsonPropertyName("speaker_embedding")]
     public float[]? SpeakerEmbedding { get; set; }
@@ -1843,11 +1846,6 @@ internal static partial class Program
     // Synthesis helpers
     // ----------------------------------------------------------------
 
-    /// <summary>
-    /// The error of <c>--output-timing</c> with SSML input: the joined audio
-    /// of the segments and breaks has no single duration tensor (as in the Go
-    /// and Rust CLIs).
-    /// </summary>
     /// <summary>
     /// The <c>unavailable</c> reason for SSML input with <c>--output-timing</c>:
     /// the document is synthesized segment by segment, so no durations line

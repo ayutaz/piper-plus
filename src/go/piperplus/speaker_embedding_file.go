@@ -11,10 +11,18 @@ import (
 	"strings"
 )
 
-// ZeroShotSpeakerEmbeddingDim is the number of values the speaker_embedding
-// input of a zero-shot model (speaker_embedding without
-// speaker_embedding_mask) takes: the CAM++ embedding width. A loaded voice
-// uses the width resolved from its graph (Voice.SpeakerEmbeddingDim).
+// ZeroShotSpeakerEmbeddingDim is the width of the CAM++ encoder's output
+// (CampplusEmbeddingDim), which the public zs-v1 export takes. It is not the
+// width of every zero-shot model: a loaded voice resolves its width when it
+// is loaded (Voice.SpeakerEmbeddingDim: the graph's static width, else
+// config.json's speaker_embedding_dim, else
+// "piper-plus: speaker_embedding: dim-unknown"; docs/spec/onnx-io-signature.toml
+// [runtime_feed], docs/spec/inference-input-contract.toml
+// [speaker_embedding.resolution]).
+//
+// Deprecated: nothing in this module assumes this width; use
+// Voice.SpeakerEmbeddingDim for a loaded model, or CampplusEmbeddingDim for
+// the CAM++ encoder's output width.
 const ZeroShotSpeakerEmbeddingDim = CampplusEmbeddingDim
 
 // FitSpeakerEmbedding returns a copy of emb with exactly dim values: padded

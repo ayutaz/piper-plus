@@ -33,8 +33,9 @@ public record SynthesisResult(short[] Audio, float[]? Durations);
 /// <param name="NoiseW">Noise scale W for the stochastic duration predictor. Range <c>[0, 5]</c>.</param>
 /// <param name="SpeakerEmbedding">
 /// Optional speaker embedding for voice cloning, as wide as the model's
-/// <c>speaker_embedding</c> input is wide (<see cref="PiperModel.SpeakerEmbeddingDim"/>:
-/// 192 for zero-shot CAM++ exports, 256 for v1.12 voice-cloning exports). A
+/// <c>speaker_embedding</c> input is wide (<see cref="PiperModel.SpeakerEmbeddingDim"/>,
+/// resolved when the model is loaded; the public zs-v1 export takes the
+/// 192-value CAM++ embedding, v1.12 voice-cloning exports 256). A
 /// model that also declares <c>sid</c> still gets <c>sid</c>
 /// (<see cref="SpeakerId"/>, which may be non-zero), and a declared
 /// <c>speaker_embedding_mask</c> gets 1

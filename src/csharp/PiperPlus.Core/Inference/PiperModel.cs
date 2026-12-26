@@ -82,8 +82,8 @@ public sealed class PiperModel : IDisposable
 
     /// <summary>
     /// <c>true</c> when the model accepts a <c>speaker_embedding</c> tensor
-    /// (float32 <c>[1, <see cref="SpeakerEmbeddingDim"/>]</c>: 192 for
-    /// zero-shot, 256 for v1.12 voice cloning). When the model also declares
+    /// (float32 <c>[1, <see cref="SpeakerEmbeddingDim"/>]</c>, the width
+    /// resolved when the model is loaded). When the model also declares
     /// <c>sid</c>, both are fed (<c>docs/spec/onnx-io-signature.toml</c>
     /// <c>[runtime_feed]</c>).
     /// </summary>

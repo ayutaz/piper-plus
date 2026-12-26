@@ -237,9 +237,10 @@ public sealed partial class OnnxIoKindsCliTests
     }
 
     /// <summary>
-    /// A JSONL <c>speaker_embedding</c> is never fitted: the graph width (192
-    /// when symbolic) feeds the values and mask 1 when declared, another width
-    /// is one <c>wrong-dim</c> line with no file.
+    /// A JSONL <c>speaker_embedding</c> is never fitted: the resolved width
+    /// (the graph's static width, else config.json's
+    /// <c>speaker_embedding_dim</c>) feeds the values and mask 1 when declared,
+    /// another width is one <c>wrong-dim</c> line with no file.
     /// </summary>
     [Theory]
     [MemberData(nameof(EmbeddingCases))]

@@ -163,8 +163,10 @@ struct RunConfig {
   //       users to pre-compute the embedding via the Python/Rust runtime
   //       and pass it through --speaker-embedding.
   optional<filesystem::path> referenceAudioPath;
-  // Pre-computed 256-dim speaker embedding (raw float32 little-endian,
-  // matches the Rust CLI on-disk format produced by other runtimes).
+  // Pre-computed speaker embedding (raw float32 little-endian or .npy,
+  // matches the Rust CLI on-disk format produced by other runtimes). Its
+  // width is checked against, or for a zero-shot model fitted to, the width
+  // resolved when the model is loaded (ModelSession::speakerEmbeddingDim).
   optional<filesystem::path> speakerEmbeddingPath;
   // Speaker encoder ONNX model path (ECAPA-TDNN). Required by
   // --reference-audio. Accepted on the CLI for forward compatibility but
@@ -204,12 +206,10 @@ static bool fitSpeakerEmbeddingForModel(std::vector<float>& emb, const piper::Mo
     }
     if (session.hasSpeakerEmbedding) {
         piper::fitSpeakerEmbeddingDimIn(
-            emb,
-            [source](std::size_t actual, std::int64_t expected) {
+            emb, session.speakerEmbeddingDim, [source](std::size_t actual, std::int64_t expected) {
                 spdlog::warn("{} has {} values, expected {}; padding/truncating", source, actual,
                              expected);
-            },
-            session.speakerEmbeddingDim);
+            });
         return true;
     }
     return false;

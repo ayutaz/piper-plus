@@ -15,9 +15,13 @@
 // That last line is the problem: nothing enforces it, and a mirror cannot
 // catch drift in the thing it mirrors (issue #703). What these functions
 // decide is how many floats a file yields and what happens when that is not
-// 192 -- get it wrong and the voice silently changes rather than failing, so
-// the padding/truncation rule is exactly the part that needs a test against
-// the real code.
+// the model's width -- get it wrong and the voice silently changes rather
+// than failing, so the padding/truncation rule is exactly the part that needs
+// a test against the real code. The width is not assumed here: the caller
+// passes the one resolved when the model is loaded (the graph's static width,
+// else config.json's speaker_embedding_dim; docs/spec/onnx-io-signature.toml
+// [runtime_feed], docs/spec/inference-input-contract.toml
+// [speaker_embedding.resolution]).
 //
 // Warnings go through a callback rather than spdlog so this header stays
 // dependency-free; main.cpp passes a lambda that calls spdlog::warn.
@@ -41,9 +45,6 @@
 #include <vector>
 
 namespace piper {
-
-// The dimension every shipped speaker encoder produces (CAM++ / ECAPA-TDNN).
-inline constexpr std::int64_t kSpeakerEmbeddingDim = 192;
 
 // Load a speaker embedding from a raw float32 little-endian binary file.
 //
@@ -250,18 +251,17 @@ inline std::vector<float> readSpeakerEmbeddingFileIn(const std::filesystem::path
 }
 
 // Pad with zeros or truncate `embedding` to `targetDim`, the width a
-// zero-shot model reads (the Rust and C# CLIs do the same). The CLI passes the
-// width the model's graph declares (ModelSession::speakerEmbeddingDim,
-// docs/spec/onnx-io-signature.toml [runtime_feed]); kSpeakerEmbeddingDim is
-// the default for callers without a model.
+// zero-shot model reads (the Rust and C# CLIs do the same). There is no
+// default width: the CLI passes the one resolved when the model is loaded
+// (ModelSession::speakerEmbeddingDim, docs/spec/onnx-io-signature.toml
+// [runtime_feed]).
 // `onDimensionAdjusted(actual, expected)` is invoked, when set, whenever that
 // resize happens. Padding with zeros produces a valid-looking but wrong voice
 // rather than an error, so the notification is the only signal the caller
 // gets.
 inline void fitSpeakerEmbeddingDimIn(
-    std::vector<float>& embedding,
-    const std::function<void(std::size_t, std::int64_t)>& onDimensionAdjusted = nullptr,
-    std::int64_t targetDim = kSpeakerEmbeddingDim) {
+    std::vector<float>& embedding, std::int64_t targetDim,
+    const std::function<void(std::size_t, std::int64_t)>& onDimensionAdjusted = nullptr) {
     if (static_cast<std::int64_t>(embedding.size()) != targetDim) {
         if (onDimensionAdjusted) {
             onDimensionAdjusted(embedding.size(), targetDim);
@@ -271,13 +271,14 @@ inline void fitSpeakerEmbeddingDimIn(
 }
 
 // readSpeakerEmbeddingFileIn, then fitSpeakerEmbeddingDimIn: a raw binary
-// file (192 float32 = 768 bytes) or a NumPy .npy file (header + 192 float32)
-// as 192 values.
+// file (N float32 = 4N bytes) or a NumPy .npy file (header + N values) as
+// `targetDim` values. The CLI reads and fits in two steps (main.cpp); the
+// tests call this.
 inline std::vector<float> loadSpeakerEmbeddingIn(
-    const std::filesystem::path& path,
+    const std::filesystem::path& path, std::int64_t targetDim,
     const std::function<void(std::size_t, std::int64_t)>& onDimensionAdjusted = nullptr) {
     auto embedding = readSpeakerEmbeddingFileIn(path);
-    fitSpeakerEmbeddingDimIn(embedding, onDimensionAdjusted);
+    fitSpeakerEmbeddingDimIn(embedding, targetDim, onDimensionAdjusted);
     return embedding;
 }
 
