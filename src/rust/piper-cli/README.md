@@ -82,7 +82,15 @@ piper-plus-cli --model models/zs-v1/base.onnx \
 
 `--reference-audio` additionally requires `--speaker-encoder-model` and lets
 the CLI compute the embedding. The model's ONNX metadata determines the
-required dimension; legacy models may use a different encoder.
+required dimension; legacy models may use a different encoder. A zero-shot
+model (a `speaker_embedding` input without `speaker_embedding_mask`) gets a
+`--speaker-embedding` file padded or truncated to 192 values with a warning.
+Any other embedding whose size is not the model's width (192 when the width
+is symbolic) stops the CLI before inference with
+`piper-plus: speaker_embedding: wrong-dim`. A `--speaker-embedding` file that
+does not exist stops it with `piper-plus: speaker_embedding: file-not-found`;
+one that cannot be read (a directory, a broken `.npy`, raw float32 data whose
+length is not a multiple of 4) with `piper-plus: speaker_embedding: unreadable`.
 
 With a 192-dimensional encoder such as `campplus.onnx`, the CLI computes the
 embedding with the zs-v1 recipe (Kaiser resampling, Kaldi fbank, L2
@@ -117,9 +125,30 @@ line when the element count differs from `phoneme_ids` or an element is
 malformed; the message contains `piper-plus: prosody_features:` and a code
 from `docs/spec/inference-input-contract.toml`.
 
+`speaker_id` and `language_id` are JSON integers >= 0; `null` or a missing
+key means not given (0 is fed when the model has the input). A string such
+as `"1"`, a float or a boolean stops the CLI with
+`piper-plus: speaker_id: wrong-dtype`, a negative number with
+`piper-plus: speaker_id: out-of-range` (`language_id` alike). A
+`speaker_embedding` whose size is not the model's width stops it with
+`piper-plus: speaker_embedding: wrong-dim`.
+
+A run that fails exits non-zero with one stderr line starting with
+`piper-plus: ` (no backtrace), for example
+`piper-plus: output: wrong-dtype` for a model whose audio output is not
+float32 or `piper-plus: output: missing` for one without an output named
+`output`. The failed synthesis writes no output file and does not truncate an
+existing one. A `durations` output that is not float32 only logs
+`piper-plus: durations: wrong-dtype`: the audio is written without phoneme
+timing. With `--output-timing FILE` (or the deprecated `--timing`) and no
+usable durations (not float32, or a model without a `durations` output), the
+audio is still written, no timing file is created, the exit status is 0 and
+stderr has one line such as
+`piper-plus: durations: missing (...); no timing written to FILE`.
+
 Choose IDs from the model configuration. Use `--batch FILE` for one utterance per line.
 `--output-timing FILE` with `--timing-format json|tsv|srt` writes the phoneme timing of a `--text`
-synthesis when the loaded model exposes duration data (`--timing FORMAT`, which prints it to
+synthesis when the loaded model exposes float32 duration data (`--timing FORMAT`, which prints it to
 stderr, is deprecated). `--json-input` is accepted for compatibility with the other CLIs and changes
 nothing: stdin is read as JSONL whenever neither `--text` nor `--batch` is given.
 

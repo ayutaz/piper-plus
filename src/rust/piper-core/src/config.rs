@@ -102,6 +102,28 @@ impl VoiceConfig {
         self.num_languages > 1
     }
 
+    /// The languages a multilingual / bilingual phonemizer segments text
+    /// into, sorted: the keys of `language_id_map`, or, when the config has
+    /// none, the languages the Python runtime uses for such a config
+    /// (`PiperVoice._multilingual_languages`): `["en", "ja"]` for bilingual,
+    /// the six trained languages otherwise. A config without
+    /// language_id_map still loads (`docs/spec/onnx-io-signature.toml`
+    /// [runtime_feed] config_gates_load = false); the graph's lid gets 0.
+    pub fn phonemizer_languages(&self) -> Vec<String> {
+        let mut languages: Vec<String> = if self.language_id_map.is_empty() {
+            let fallback: &[&str] = if self.phoneme_type == PhonemeType::Bilingual {
+                &["ja", "en"]
+            } else {
+                &["ja", "en", "zh", "es", "fr", "pt"]
+            };
+            fallback.iter().map(|l| (*l).to_string()).collect()
+        } else {
+            self.language_id_map.keys().cloned().collect()
+        };
+        languages.sort();
+        languages
+    }
+
     /// sid テンソルが必要か
     pub fn needs_sid(&self) -> bool {
         self.is_multi_speaker() || self.is_multilingual()
@@ -191,21 +213,22 @@ impl VoiceConfig {
             ));
         }
 
-        // 7-8. Multilingual/Bilingual require non-empty language_id_map
+        // 7-8. Multilingual/Bilingual: a language_id_map that is there must
+        // match num_languages. An empty one is valid: the phonemizer falls
+        // back to `phonemizer_languages()` and the graph's lid gets 0
+        // (onnx-io-signature.toml [runtime_feed] config_gates_load = false).
         if matches!(
             self.phoneme_type,
             PhonemeType::Multilingual | PhonemeType::Bilingual
-        ) {
-            if self.language_id_map.is_empty() {
-                return Err("multilingual model requires non-empty language_id_map".to_string());
-            }
-            if self.num_languages > 1 && self.language_id_map.len() != self.num_languages {
-                return Err(format!(
-                    "num_languages={} but language_id_map has {} entries",
-                    self.num_languages,
-                    self.language_id_map.len()
-                ));
-            }
+        ) && !self.language_id_map.is_empty()
+            && self.num_languages > 1
+            && self.language_id_map.len() != self.num_languages
+        {
+            return Err(format!(
+                "num_languages={} but language_id_map has {} entries",
+                self.num_languages,
+                self.language_id_map.len()
+            ));
         }
 
         // 9. speaker_id_map warning (non-blocking)
@@ -353,18 +376,46 @@ mod tests {
         assert!(err.contains("out of range"), "Error: {err}");
     }
 
+    /// A multilingual / bilingual config without language_id_map is valid
+    /// (`docs/spec/onnx-io-signature.toml` [runtime_feed]
+    /// config_gates_load = false, case lid-without-language-map): the
+    /// phonemizer falls back to the Python runtime's languages and the
+    /// graph's lid gets 0. A map that is there must still match
+    /// num_languages.
     #[test]
     fn test_validate_multilingual_empty_lang_map() {
+        for (phoneme_type, expected) in [
+            ("multilingual", vec!["en", "es", "fr", "ja", "pt", "zh"]),
+            ("bilingual", vec!["en", "ja"]),
+        ] {
+            let json = format!(
+                r#"{{
+                "phoneme_id_map": {{"^": [1], "_": [0], "$": [2]}},
+                "audio": {{"sample_rate": 22050}},
+                "phoneme_type": "{phoneme_type}",
+                "num_languages": 6,
+                "language_id_map": {{}}
+            }}"#
+            );
+            let config: VoiceConfig = serde_json::from_str(&json).unwrap();
+            assert!(
+                config.validate().is_ok(),
+                "{phoneme_type}: {:?}",
+                config.validate()
+            );
+            assert_eq!(config.phonemizer_languages(), expected, "{phoneme_type}");
+        }
         let json = r#"{
             "phoneme_id_map": {"^": [1], "_": [0], "$": [2]},
             "audio": {"sample_rate": 22050},
             "phoneme_type": "multilingual",
             "num_languages": 6,
-            "language_id_map": {}
+            "language_id_map": {"ja": 0, "en": 1}
         }"#;
         let config: VoiceConfig = serde_json::from_str(json).unwrap();
         let err = config.validate().unwrap_err();
-        assert!(err.contains("requires non-empty"), "Error: {err}");
+        assert!(err.contains("num_languages=6"), "Error: {err}");
+        assert_eq!(config.phonemizer_languages(), ["en", "ja"]);
     }
 
     #[test]

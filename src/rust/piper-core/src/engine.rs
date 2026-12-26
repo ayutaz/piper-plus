@@ -100,6 +100,28 @@ pub const ZERO_SHOT_SPEAKER_EMBEDDING_DIM: usize = 192;
 /// The bytes are never reinterpreted as float32.
 pub const OUTPUT_DTYPE_ERROR_PREFIX: &str = "piper-plus: output: wrong-dtype";
 
+/// Prefix of the error raised when the graph has no output named `output`
+/// (`[runtime_feed]` `audio_missing_error`). No other output is read as the
+/// audio.
+pub const OUTPUT_MISSING_ERROR_PREFIX: &str = "piper-plus: output: missing";
+
+/// Prefix of the warning logged when the `durations` output is not float32
+/// (`[runtime_feed]` `durations_dtype_warning`). The audio is returned and
+/// the durations are treated as absent.
+pub const DURATIONS_DTYPE_WARNING_PREFIX: &str = "piper-plus: durations: wrong-dtype";
+
+/// `tracing` target of the durations warning. A caller that reports the
+/// warning itself (the CLI's `--output-timing`, which says in the same line
+/// that no timing was written) turns this target off, so the warning is one
+/// line; it reads the message with [`OnnxEngine::last_durations_warning`].
+pub const DURATIONS_WARNING_TARGET: &str = "piper_plus::durations";
+
+/// Prefix of the error raised before the session runs when the caller's
+/// speaker embedding is not as wide as the graph takes (the declared width,
+/// 192 when symbolic): `[runtime_feed]` `speaker_embedding_width_error` /
+/// `docs/spec/inference-input-contract.toml` `[speaker_embedding.error_codes]`.
+pub const SPEAKER_EMBEDDING_WRONG_DIM_PREFIX: &str = "piper-plus: speaker_embedding: wrong-dim";
+
 /// The width of the zero `speaker_embedding` for a graph whose embedding
 /// input declares `dim` on axis 1: the declared width, or
 /// [`ZERO_SHOT_SPEAKER_EMBEDDING_DIM`] when the axis is symbolic (ORT gives
@@ -125,17 +147,167 @@ pub(crate) fn declared_speaker_embedding_width(session: &Session) -> usize {
     speaker_embedding_width(dim)
 }
 
+/// The conditioning inputs a graph declares (`sid`, `lid`,
+/// `speaker_embedding`, `speaker_embedding_mask`) and the embedding width.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ConditioningInputs {
+    pub has_sid: bool,
+    pub has_lid: bool,
+    pub has_speaker_embedding: bool,
+    pub has_speaker_embedding_mask: bool,
+    /// The declared width, 192 when symbolic.
+    pub speaker_embedding_width: usize,
+}
+
+/// One conditioning tensor as it is fed to the session.
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct FeedTensor<T> {
+    pub shape: Vec<usize>,
+    pub values: Vec<T>,
+}
+
+/// The `sid` / `lid` / `speaker_embedding` / `speaker_embedding_mask` values
+/// fed to the session by the last synthesis (`None` = not fed).
+///
+/// The tensors given to ONNX Runtime are made from this value, so tests can
+/// check what was fed against `tests/fixtures/onnx_io_kinds/cases.json`
+/// `expected_feed`. It is also logged at debug level as
+/// `onnx feed: <json>`.
+#[doc(hidden)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
+pub struct ConditioningFeed {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sid: Option<FeedTensor<i64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lid: Option<FeedTensor<i64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speaker_embedding: Option<FeedTensor<f32>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speaker_embedding_mask: Option<FeedTensor<i64>>,
+}
+
+impl ConditioningFeed {
+    /// Build the conditioning feed by the rule of
+    /// `docs/spec/onnx-io-signature.toml` `[runtime_feed]`:
+    ///
+    /// - `sid` whenever declared (also with an embedding): `speaker_id`, else 0
+    /// - `lid` whenever declared: `language_id`, else 0
+    /// - `speaker_embedding` when declared: `embedding`, else zeros of the
+    ///   graph width (192 when symbolic). An embedding of another size is a
+    ///   `PiperError::InvalidArgument` starting with
+    ///   [`SPEAKER_EMBEDDING_WRONG_DIM_PREFIX`], before the session runs.
+    /// - `speaker_embedding_mask` only when declared: 1 with an embedding,
+    ///   0 for the zero fallback
+    ///
+    /// An embedding for a graph without `speaker_embedding` is not fed (the
+    /// graph would reject an undeclared input); a warning is logged.
+    pub(crate) fn build(
+        inputs: &ConditioningInputs,
+        speaker_id: Option<i64>,
+        language_id: Option<i64>,
+        embedding: Option<&[f32]>,
+    ) -> Result<Self, PiperError> {
+        let scalar = |v: i64| FeedTensor {
+            shape: vec![1],
+            values: vec![v],
+        };
+        let sid = inputs.has_sid.then(|| scalar(speaker_id.unwrap_or(0)));
+        let lid = inputs.has_lid.then(|| scalar(language_id.unwrap_or(0)));
+        let width = inputs.speaker_embedding_width;
+        let speaker_embedding = if inputs.has_speaker_embedding {
+            let values = match embedding {
+                Some(emb) if emb.len() != width => {
+                    return Err(PiperError::InvalidArgument {
+                        reason: format!(
+                            "{SPEAKER_EMBEDDING_WRONG_DIM_PREFIX} (got {} values, the model takes {width})",
+                            emb.len()
+                        ),
+                    });
+                }
+                Some(emb) => emb.to_vec(),
+                None => vec![0.0_f32; width],
+            };
+            Some(FeedTensor {
+                shape: vec![1, width],
+                values,
+            })
+        } else {
+            if embedding.is_some() {
+                tracing::warn!(
+                    "speaker_embedding given but the model declares no speaker_embedding input; not fed"
+                );
+            }
+            None
+        };
+        let speaker_embedding_mask = inputs.has_speaker_embedding_mask.then(|| FeedTensor {
+            // shape (1, 1): export_onnx.py and the Python runtime; rank 1 is
+            // refused by the graph ("Invalid rank").
+            shape: vec![1, 1],
+            values: vec![i64::from(embedding.is_some())],
+        });
+        Ok(Self {
+            sid,
+            lid,
+            speaker_embedding,
+            speaker_embedding_mask,
+        })
+    }
+
+    /// Log the feed at debug level (`onnx feed: <json>`).
+    pub(crate) fn log(&self) {
+        tracing::debug!(
+            "onnx feed: {}",
+            serde_json::to_string(self).unwrap_or_default()
+        );
+    }
+
+    /// The ONNX Runtime tensors of this feed, named as the graph's inputs.
+    pub(crate) fn tensors(&self) -> Result<Vec<(&'static str, ort::value::DynValue)>, PiperError> {
+        fn tensor<T>(
+            name: &'static str,
+            t: &FeedTensor<T>,
+        ) -> Result<(&'static str, ort::value::DynValue), PiperError>
+        where
+            T: ort::value::PrimitiveTensorElementType + Clone + std::fmt::Debug + 'static,
+        {
+            let value = Tensor::from_array((t.shape.clone(), t.values.clone().into_boxed_slice()))
+                .map_err(|e| PiperError::Inference(format!("{name} tensor: {e}")))?;
+            Ok((name, value.into_dyn()))
+        }
+        let mut out = Vec::with_capacity(4);
+        if let Some(t) = &self.speaker_embedding {
+            out.push(tensor("speaker_embedding", t)?);
+        }
+        if let Some(t) = &self.speaker_embedding_mask {
+            out.push(tensor("speaker_embedding_mask", t)?);
+        }
+        if let Some(t) = &self.sid {
+            out.push(tensor("sid", t)?);
+        }
+        if let Some(t) = &self.lid {
+            out.push(tensor("lid", t)?);
+        }
+        Ok(out)
+    }
+}
+
 /// Read the audio output by name (`output`) and check that it is float32.
 ///
-/// Any other dtype (an FP16 output, for one) is an
-/// `PiperError::Inference` starting with [`OUTPUT_DTYPE_ERROR_PREFIX`]
-/// instead of reading the bytes as float32.
+/// A graph without an output named `output` is an `PiperError::Inference`
+/// starting with [`OUTPUT_MISSING_ERROR_PREFIX`] (no other output is read
+/// as the audio); any dtype other than float32 (an FP16 output, for one)
+/// one starting with [`OUTPUT_DTYPE_ERROR_PREFIX`] instead of reading the
+/// bytes as float32.
 pub(crate) fn extract_audio_output<'a>(
     outputs: &'a ort::session::SessionOutputs<'_>,
 ) -> Result<&'a [f32], PiperError> {
-    let output = outputs
-        .get("output")
-        .ok_or_else(|| PiperError::Inference("model has no output named \"output\"".to_string()))?;
+    let output = outputs.get("output").ok_or_else(|| {
+        let names: Vec<&str> = outputs.keys().collect();
+        PiperError::Inference(format!(
+            "{OUTPUT_MISSING_ERROR_PREFIX} (the model has no output named \"output\"; outputs: {names:?})"
+        ))
+    })?;
     match output.dtype() {
         ort::value::ValueType::Tensor {
             ty: ort::value::TensorElementType::Float32,
@@ -156,6 +328,48 @@ pub(crate) fn extract_audio_output<'a>(
         .try_extract_tensor::<f32>()
         .map_err(|e| PiperError::Inference(format!("extract output: {e}")))?;
     Ok(audio)
+}
+
+/// Read the `durations` output by name. A durations output that is not
+/// float32 does not fail the synthesis: the durations are `None`, as for a
+/// graph without durations (no timing, no duration-based trimming), and the
+/// second value is the warning, starting with
+/// [`DURATIONS_DTYPE_WARNING_PREFIX`] (logged by the caller).
+pub(crate) fn extract_durations_output(
+    outputs: &ort::session::SessionOutputs<'_>,
+) -> (Option<Vec<f32>>, Option<String>) {
+    let Some(d) = outputs.get("durations") else {
+        tracing::warn!("Model declares 'durations' output but tensor was not found in results");
+        return (None, None);
+    };
+    match d.dtype() {
+        ort::value::ValueType::Tensor {
+            ty: ort::value::TensorElementType::Float32,
+            ..
+        } => {}
+        other => {
+            let ty = match other {
+                ort::value::ValueType::Tensor { ty, .. } => ty.to_string(),
+                other => format!("{other:?}"),
+            };
+            return (
+                None,
+                Some(format!(
+                    "{DURATIONS_DTYPE_WARNING_PREFIX} (output \"durations\" is {ty}, expected f32)"
+                )),
+            );
+        }
+    }
+    match d.try_extract_tensor::<f32>() {
+        Ok((_shape, data)) => {
+            tracing::debug!("Duration tensor extracted: {} values", data.len());
+            (Some(data.to_vec()), None)
+        }
+        Err(e) => {
+            tracing::warn!("Duration tensor extraction failed: {e}");
+            (None, None)
+        }
+    }
 }
 
 /// キャッシュパスに入れるデバイス名。コロンを除く: `"cuda:0"` → `"cuda0"`
@@ -327,6 +541,16 @@ impl ModelCapabilities {
     /// mask and are not zero-shot.
     pub fn is_zero_shot(&self) -> bool {
         self.has_speaker_embedding && !self.has_speaker_embedding_mask
+    }
+
+    pub(crate) fn conditioning_inputs(&self) -> ConditioningInputs {
+        ConditioningInputs {
+            has_sid: self.has_sid,
+            has_lid: self.has_lid,
+            has_speaker_embedding: self.has_speaker_embedding,
+            has_speaker_embedding_mask: self.has_speaker_embedding_mask,
+            speaker_embedding_width: self.speaker_embedding_dim,
+        }
     }
 }
 
@@ -624,6 +848,11 @@ pub struct OnnxEngine {
     /// Number of ONNX session runs since load (warmup included). Shared so a
     /// caller can read it while a `SentenceStream` holds `&mut PiperVoice`.
     session_runs: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// The conditioning values fed by the last synthesis (tests).
+    last_feed: Option<ConditioningFeed>,
+    /// Why the last synthesis has no durations although the graph declares
+    /// them (`piper-plus: durations: wrong-dtype (...)`), if it has none.
+    last_durations_warning: Option<String>,
 }
 
 impl OnnxEngine {
@@ -945,6 +1174,8 @@ impl OnnxEngine {
             sample_rate: config.audio.sample_rate,
             hop_size,
             session_runs: std::sync::Arc::default(),
+            last_feed: None,
+            last_durations_warning: None,
         })
     }
 
@@ -957,6 +1188,26 @@ impl OnnxEngine {
     #[doc(hidden)]
     pub fn session_run_counter(&self) -> std::sync::Arc<std::sync::atomic::AtomicU64> {
         std::sync::Arc::clone(&self.session_runs)
+    }
+
+    /// The `sid` / `lid` / `speaker_embedding` / `speaker_embedding_mask`
+    /// values the last synthesis (or warmup run) fed to the session.
+    ///
+    /// For tests (`docs/spec/onnx-io-signature.toml` `[runtime_feed]`): the
+    /// tensors given to ONNX Runtime are made from this value.
+    #[doc(hidden)]
+    pub fn last_conditioning_feed(&self) -> Option<&ConditioningFeed> {
+        self.last_feed.as_ref()
+    }
+
+    /// Why the last synthesis returned no durations although the graph
+    /// declares a `durations` output: the warning that starts with
+    /// [`DURATIONS_DTYPE_WARNING_PREFIX`] (also logged under
+    /// [`DURATIONS_WARNING_TARGET`]). `None` when the last synthesis had
+    /// float32 durations or the graph has none
+    /// (`ModelCapabilities::has_duration_output`).
+    pub fn last_durations_warning(&self) -> Option<&str> {
+        self.last_durations_warning.as_deref()
     }
 
     /// モデルの能力情報を返す
@@ -985,9 +1236,16 @@ impl OnnxEngine {
     /// 規則: `docs/spec/onnx-io-signature.toml` `[runtime_feed]`。
     ///
     /// ONNX 出力 (名前で読む):
-    /// - `output`: float32 \[1, 1, audio_samples\]。float32 でなければ
+    /// - `output`: float32 \[1, 1, audio_samples\]。無ければ
+    ///   [`OUTPUT_MISSING_ERROR_PREFIX`]、float32 でなければ
     ///   [`OUTPUT_DTYPE_ERROR_PREFIX`] で始まる `PiperError::Inference`
-    /// - `durations` (オプション): float32 \[1, phoneme_length\]
+    /// - `durations` (オプション): float32 \[1, phoneme_length\]。float32 で
+    ///   なければ [`DURATIONS_DTYPE_WARNING_PREFIX`] の警告を出し、無いもの
+    ///   として扱う (timing なし、durations による trim なし)
+    ///
+    /// 呼び出し側の埋め込みの幅がグラフの幅 (symbolic なら 192) と違えば、
+    /// 推論前に [`SPEAKER_EMBEDDING_WRONG_DIM_PREFIX`] で始まる
+    /// `PiperError::InvalidArgument` を返す。
     ///
     /// scale が契約の範囲外 (`crate::scales`) なら推論前に
     /// `PiperError::InvalidArgument` (`piper-plus: scales: <code>`) を返す。
@@ -1008,6 +1266,7 @@ impl OnnxEngine {
         &mut self,
         request: &SynthesisRequest,
     ) -> Result<SynthesisResult, PiperError> {
+        self.last_durations_warning = None;
         // 入力組み合わせ検証 (speaker_id × speaker_embedding 排他など)。
         request.validate()?;
 
@@ -1071,35 +1330,23 @@ impl OnnxEngine {
         ))
         .map_err(|e| PiperError::Inference(format!("scales tensor: {e}")))?;
 
-        // 5. sid: int64 [1] (条件付き — model が input として declare すれば feed)
-        //
-        // PR #222 で speaker_embedding 系の入力が複数パターンに分岐:
-        // - Issue #426 path: sid + speaker_embedding + speaker_embedding_mask
-        //   (mask=0 で sid fallback)
-        // - Zero-shot CSM path: speaker_embedding のみ (mask なし、sid なし)
-        // - Test fixture (sid + speaker_embedding, mask なし): 両 feed が必要
-        // 安全策として model が declare する input は全て feed する
-        // (`has_sid` ベース、 has_spk_emb 排他は廃止)。
-        let sid_val = request.speaker_id.unwrap_or(0);
-        let sid_tensor = if self.capabilities.has_sid {
-            Some(
-                Tensor::from_array(([1_usize], vec![sid_val].into_boxed_slice()))
-                    .map_err(|e| PiperError::Inference(format!("sid tensor: {e}")))?,
-            )
-        } else {
-            None
-        };
-
-        // 6. lid: int64 [1] (条件付き)
-        let lid_val = request.language_id.unwrap_or(0);
-        let lid_tensor = if self.capabilities.has_lid {
-            Some(
-                Tensor::from_array(([1_usize], vec![lid_val].into_boxed_slice()))
-                    .map_err(|e| PiperError::Inference(format!("lid tensor: {e}")))?,
-            )
-        } else {
-            None
-        };
+        // 4-7. sid / lid / speaker_embedding / speaker_embedding_mask
+        //      (`docs/spec/onnx-io-signature.toml` [runtime_feed]): each only
+        //      when the graph declares it. sid / lid whenever declared (id or
+        //      0); the caller's embedding or zeros of the graph width (192 when
+        //      symbolic); the mask 1 with an embedding, 0 for the zero fallback
+        //      (`src/python/piper_train/vits/models.py`: mask 0 falls back to
+        //      emb_g(sid)). An embedding of another width is refused here,
+        //      before the session runs (`piper-plus: speaker_embedding: wrong-dim`).
+        let feed = ConditioningFeed::build(
+            &self.capabilities.conditioning_inputs(),
+            request.speaker_id,
+            request.language_id,
+            request.speaker_embedding.as_deref(),
+        )?;
+        let conditioning_tensors = feed.tensors()?;
+        feed.log();
+        self.last_feed = Some(feed);
 
         // 7. prosody_features: int64 [1, phoneme_len, 3] (条件付き)
         //    Strategy A で延長済みの prosody_features を使用する。
@@ -1122,52 +1369,6 @@ impl OnnxEngine {
             None
         };
 
-        // 7. speaker_embedding: float32 [1, embedding_dim] (条件付き)
-        // 8. speaker_embedding_mask: int64 [1, 1] (条件付き, 1 = embedding active)
-        //
-        // PR #320 以降 MB-iSTFT-VITS2 + Voice Cloning 系の export は
-        // speaker_embedding / mask を **常時 declare** する。提供されない
-        // 場合でも zero embedding + mask=0 を feed しなければ ORT が
-        // "Required inputs missing" を返す (Issue #426)。
-        // mask=0 のときモデルは emb_g(sid) にフォールバックする
-        // (`src/python/piper_train/vits/models.py:1015-1037`)。
-        // emb_dim はモデルの input shape から検出した値を使う
-        // (capabilities.speaker_embedding_dim)。動的軸時は 192 fallback。
-        let speaker_emb_tensor = if self.capabilities.has_speaker_embedding {
-            let (dim, data) = if let Some(ref emb) = request.speaker_embedding {
-                (emb.len(), emb.to_vec())
-            } else {
-                let d = self.capabilities.speaker_embedding_dim;
-                (d, vec![0.0_f32; d])
-            };
-            Some(
-                Tensor::from_array(([1_usize, dim], data.into_boxed_slice()))
-                    .map_err(|e| PiperError::Inference(format!("speaker_embedding tensor: {e}")))?,
-            )
-        } else {
-            None
-        };
-
-        let speaker_emb_mask_tensor = if self.capabilities.has_speaker_embedding_mask {
-            let mask_val: i64 = if request.speaker_embedding.is_some() {
-                1
-            } else {
-                0
-            };
-            // shape (1, 1) — matches export_onnx.py:506 and the Python
-            // runtime (`src/python_run/piper_plus/voice.py:208`). The fixture
-            // ONNX requires rank 2; passing rank 1 raises "Invalid rank
-            // for input: speaker_embedding_mask".
-            Some(
-                Tensor::from_array(([1_usize, 1_usize], vec![mask_val].into_boxed_slice()))
-                    .map_err(|e| {
-                        PiperError::Inference(format!("speaker_embedding_mask tensor: {e}"))
-                    })?,
-            )
-        } else {
-            None
-        };
-
         // ValueMap を構築
         let mut inputs: Vec<(Cow<str>, ort::session::SessionInputValue<'_>)> =
             Vec::with_capacity(8);
@@ -1176,17 +1377,8 @@ impl OnnxEngine {
         inputs.push(("input_lengths".into(), (&lengths_tensor).into()));
         inputs.push(("scales".into(), (&scales_tensor).into()));
 
-        if let Some(ref t) = speaker_emb_tensor {
-            inputs.push(("speaker_embedding".into(), t.into()));
-        }
-        if let Some(ref t) = speaker_emb_mask_tensor {
-            inputs.push(("speaker_embedding_mask".into(), t.into()));
-        }
-        if let Some(ref t) = sid_tensor {
-            inputs.push(("sid".into(), t.into()));
-        }
-        if let Some(ref t) = lid_tensor {
-            inputs.push(("lid".into(), t.into()));
+        for (name, t) in &conditioning_tensors {
+            inputs.push(((*name).into(), t.into()));
         }
         if let Some(ref t) = prosody_tensor {
             inputs.push(("prosody_features".into(), t.into()));
@@ -1216,30 +1408,18 @@ impl OnnxEngine {
         // padded sequence の durations を保持して `trim_padding_by_durations`
         // から正確に padding 範囲を切り出すために必要。
         // 呼び出し側へ返す `durations` は後で original 長に切り詰める。
+        // durations は名前で読む。float32 でなければ警告して無いものとして扱う
+        // (`piper-plus: durations: wrong-dtype`、timing も durations による trim もしない)。
         let padded_durations: Option<Vec<f32>> = if self.capabilities.has_duration_output {
-            match outputs.get("durations") {
-                Some(d) => match d.try_extract_tensor::<f32>() {
-                    Ok((_shape, data)) => {
-                        let vec = data.to_vec();
-                        tracing::debug!("Duration tensor extracted: {} values", vec.len());
-                        Some(vec)
-                    }
-                    Err(e) => {
-                        tracing::warn!(
-                            "Duration tensor extraction failed (shape/type mismatch): {}. \
-                             Expected f32 tensor with shape [1, phoneme_length].",
-                            e
-                        );
-                        None
-                    }
-                },
-                None => {
-                    tracing::warn!(
-                        "Model declares 'durations' output but tensor was not found in results"
-                    );
-                    None
-                }
+            let (durations, warning) = extract_durations_output(&outputs);
+            if let Some(ref warning) = warning {
+                tracing::warn!(
+                    target: DURATIONS_WARNING_TARGET,
+                    "{warning}; phoneme timing and duration-based trimming are skipped"
+                );
             }
+            self.last_durations_warning = warning;
+            durations
         } else {
             None
         };

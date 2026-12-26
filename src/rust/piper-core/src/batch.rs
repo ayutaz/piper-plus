@@ -130,11 +130,15 @@ pub fn jobs_from_text_file(
 ///
 /// Each line must have a "text" field. Optional fields: "speaker_id",
 /// "language", "output_file".
+///
+/// `speaker_id` is a JSON integer >= 0 or null
+/// ([`crate::input::jsonl_id`]); a string, float or negative value is an
+/// error (`piper-plus: speaker_id: wrong-dtype` / `out-of-range`).
 #[derive(serde::Deserialize)]
 struct BatchJsonlLine {
     text: String,
     #[serde(default)]
-    speaker_id: Option<i64>,
+    speaker_id: Option<serde_json::Value>,
     #[serde(default)]
     language: Option<String>,
     #[serde(default)]
@@ -170,10 +174,19 @@ pub fn jobs_from_jsonl(jsonl_path: &Path, output_dir: &Path) -> Result<Vec<Batch
             auto_output_path(output_dir, auto_index, "utt")
         };
 
+        let speaker_id = crate::input::jsonl_id("speaker_id", parsed.speaker_id.as_ref()).map_err(
+            |e| match e {
+                PiperError::InvalidArgument { reason } => PiperError::InvalidArgument {
+                    reason: format!("{reason} (JSONL line {})", line_no + 1),
+                },
+                other => other,
+            },
+        )?;
+
         jobs.push(BatchJob {
             text: parsed.text,
             output_path,
-            speaker_id: parsed.speaker_id,
+            speaker_id,
             language: parsed.language,
         });
         auto_index += 1;
@@ -720,6 +733,39 @@ mod tests {
             result.is_err(),
             "speaker_id as string should cause a deserialization error"
         );
+    }
+
+    /// `[runtime_feed.jsonl_ids]`: speaker_id is a JSON integer >= 0; a
+    /// string / float is wrong-dtype and a negative integer out-of-range.
+    #[test]
+    fn test_jobs_from_jsonl_speaker_id_codes() {
+        let dir = tempfile::tempdir().unwrap();
+        let jsonl_path = dir.path().join("sid.jsonl");
+        for (raw, code) in [
+            (r#""1""#, "wrong-dtype"),
+            ("1.5", "wrong-dtype"),
+            ("-1", "out-of-range"),
+        ] {
+            fs::write(
+                &jsonl_path,
+                format!(r#"{{"text": "hello", "speaker_id": {raw}}}"#),
+            )
+            .unwrap();
+            match jobs_from_jsonl(&jsonl_path, dir.path()) {
+                Err(PiperError::InvalidArgument { reason }) => assert!(
+                    reason.starts_with(&format!("piper-plus: speaker_id: {code}")),
+                    "{raw}: {reason}"
+                ),
+                Err(other) => panic!("{raw}: expected InvalidArgument, got {other:?}"),
+                Ok(_) => panic!("{raw}: expected an error"),
+            }
+        }
+        fs::write(&jsonl_path, r#"{"text": "hello", "speaker_id": null}"#).unwrap();
+        let jobs = jobs_from_jsonl(&jsonl_path, dir.path()).unwrap();
+        assert_eq!(jobs[0].speaker_id, None);
+        fs::write(&jsonl_path, r#"{"text": "hello", "speaker_id": 2}"#).unwrap();
+        let jobs = jobs_from_jsonl(&jsonl_path, dir.path()).unwrap();
+        assert_eq!(jobs[0].speaker_id, Some(2));
     }
 
     // -----------------------------------------------------------------------

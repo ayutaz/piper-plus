@@ -66,6 +66,8 @@ pub struct WasmVoice {
     config: VoiceConfig,
     session: Session,
     capabilities: WasmModelCapabilities,
+    /// The conditioning values fed by the last synthesis (tests).
+    last_feed: Option<crate::engine::ConditioningFeed>,
 }
 
 impl WasmVoice {
@@ -126,6 +128,7 @@ impl WasmVoice {
             config,
             session,
             capabilities,
+            last_feed: None,
         })
     }
 
@@ -167,13 +170,18 @@ impl WasmVoice {
     /// - `sid` whenever declared (also with an embedding): `speaker_id`, else 0
     /// - `lid` whenever declared: `language_id`, else 0
     /// - `speaker_embedding` when declared: `speaker_embedding`, else zeros of
-    ///   the declared width (192 when symbolic)
+    ///   the declared width (192 when symbolic). An embedding of another
+    ///   width is a `PiperError::InvalidArgument` starting with
+    ///   [`crate::engine::SPEAKER_EMBEDDING_WRONG_DIM_PREFIX`], before the
+    ///   session runs.
     /// - `speaker_embedding_mask` only when declared: 1 with an embedding,
     ///   0 for the zero fallback
     ///
     /// An embedding for a graph that does not declare `speaker_embedding` is
     /// not fed (as `OnnxEngine::synthesize`). The audio output is read by name
-    /// and must be float32; any other dtype is a `PiperError::Inference`
+    /// and must be float32: no output named `output` is a
+    /// `PiperError::Inference` starting with
+    /// [`crate::engine::OUTPUT_MISSING_ERROR_PREFIX`], any other dtype one
     /// starting with [`crate::engine::OUTPUT_DTYPE_ERROR_PREFIX`].
     #[allow(clippy::too_many_arguments)]
     pub fn synthesize_ids_with_embedding(
@@ -213,27 +221,27 @@ impl WasmVoice {
         ))
         .map_err(|e| PiperError::Inference(format!("scales tensor: {e}")))?;
 
-        // 4. sid: int64 [1] (conditional)
-        let sid_val = speaker_id.unwrap_or(0);
-        let sid_tensor = if self.capabilities.has_sid {
-            Some(
-                Tensor::from_array(([1_usize], vec![sid_val].into_boxed_slice()))
-                    .map_err(|e| PiperError::Inference(format!("sid tensor: {e}")))?,
-            )
-        } else {
-            None
-        };
-
-        // 5. lid: int64 [1] (conditional)
-        let lid_val = language_id.unwrap_or(0);
-        let lid_tensor = if self.capabilities.has_lid {
-            Some(
-                Tensor::from_array(([1_usize], vec![lid_val].into_boxed_slice()))
-                    .map_err(|e| PiperError::Inference(format!("lid tensor: {e}")))?,
-            )
-        } else {
-            None
-        };
+        // 4-5, 7-8. sid / lid / speaker_embedding / speaker_embedding_mask:
+        //    the same rule and builder as `OnnxEngine::synthesize`
+        //    (`docs/spec/onnx-io-signature.toml` [runtime_feed]). An embedding
+        //    whose width is not the graph's is refused here, before the session
+        //    runs (`piper-plus: speaker_embedding: wrong-dim`).
+        let caps = &self.capabilities;
+        let feed = crate::engine::ConditioningFeed::build(
+            &crate::engine::ConditioningInputs {
+                has_sid: caps.has_sid,
+                has_lid: caps.has_lid,
+                has_speaker_embedding: caps.has_speaker_embedding,
+                has_speaker_embedding_mask: caps.has_speaker_embedding_mask,
+                speaker_embedding_width: caps.speaker_embedding_dim,
+            },
+            speaker_id,
+            language_id,
+            speaker_embedding,
+        )?;
+        let conditioning_tensors = feed.tensors()?;
+        feed.log();
+        self.last_feed = Some(feed);
 
         // 6. prosody_features: int64 [1, phoneme_len, 3] (conditional, zero-filled)
         let prosody_tensor = if self.capabilities.has_prosody {
@@ -241,40 +249,6 @@ impl WasmVoice {
             Some(
                 Tensor::from_array(([1_usize, phoneme_len, 3], flat.into_boxed_slice()))
                     .map_err(|e| PiperError::Inference(format!("prosody tensor: {e}")))?,
-            )
-        } else {
-            None
-        };
-
-        // 7. speaker_embedding: float32 [1, dim] (conditional). The caller's
-        //    embedding, else zeros of the declared width (Issue #426 / zero-shot
-        //    graphs fail with "Missing Input" otherwise).
-        let speaker_emb_tensor = if self.capabilities.has_speaker_embedding {
-            let data: Vec<f32> = match speaker_embedding {
-                Some(emb) => emb.to_vec(),
-                None => vec![0.0_f32; self.capabilities.speaker_embedding_dim],
-            };
-            Some(
-                Tensor::from_array(([1_usize, data.len()], data.into_boxed_slice()))
-                    .map_err(|e| PiperError::Inference(format!("speaker_embedding tensor: {e}")))?,
-            )
-        } else {
-            if speaker_embedding.is_some() {
-                tracing::warn!(
-                    "speaker_embedding given but the model declares no speaker_embedding input; not fed"
-                );
-            }
-            None
-        };
-
-        // 8. speaker_embedding_mask: int64 [1, 1] (only when declared)
-        let speaker_emb_mask_tensor = if self.capabilities.has_speaker_embedding_mask {
-            let mask_val: i64 = i64::from(speaker_embedding.is_some());
-            Some(
-                Tensor::from_array(([1_usize, 1_usize], vec![mask_val].into_boxed_slice()))
-                    .map_err(|e| {
-                        PiperError::Inference(format!("speaker_embedding_mask tensor: {e}"))
-                    })?,
             )
         } else {
             None
@@ -288,20 +262,11 @@ impl WasmVoice {
         inputs.push(("input_lengths".into(), (&lengths_tensor).into()));
         inputs.push(("scales".into(), (&scales_tensor).into()));
 
-        if let Some(ref t) = sid_tensor {
-            inputs.push(("sid".into(), t.into()));
-        }
-        if let Some(ref t) = lid_tensor {
-            inputs.push(("lid".into(), t.into()));
+        for (name, t) in &conditioning_tensors {
+            inputs.push(((*name).into(), t.into()));
         }
         if let Some(ref t) = prosody_tensor {
             inputs.push(("prosody_features".into(), t.into()));
-        }
-        if let Some(ref t) = speaker_emb_tensor {
-            inputs.push(("speaker_embedding".into(), t.into()));
-        }
-        if let Some(ref t) = speaker_emb_mask_tensor {
-            inputs.push(("speaker_embedding_mask".into(), t.into()));
         }
 
         // --- Run inference ---
@@ -315,8 +280,9 @@ impl WasmVoice {
         let infer_seconds = start.elapsed().as_secs_f64();
 
         // --- Extract output ---
-        // output: float32 [1, 1, audio_samples], read by name; any other
-        // dtype is `piper-plus: output: wrong-dtype`.
+        // output: float32 [1, 1, audio_samples], read by name: no `output` is
+        // `piper-plus: output: missing`, any other dtype
+        // `piper-plus: output: wrong-dtype`. `durations` is not read here.
         let audio_slice = crate::engine::extract_audio_output(&outputs)?;
 
         // float32 -> int16 peak normalization
@@ -330,6 +296,14 @@ impl WasmVoice {
             infer_seconds,
             audio_seconds,
         })
+    }
+
+    /// The `sid` / `lid` / `speaker_embedding` / `speaker_embedding_mask`
+    /// values the last synthesis fed to the session (tests; see
+    /// [`crate::engine::ConditioningFeed`]).
+    #[doc(hidden)]
+    pub fn last_conditioning_feed(&self) -> Option<&crate::engine::ConditioningFeed> {
+        self.last_feed.as_ref()
     }
 
     /// Get the loaded config

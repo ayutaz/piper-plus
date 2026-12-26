@@ -13,27 +13,60 @@ use pyo3::prelude::*;
 // Error conversion: PiperError -> PyErr
 // ---------------------------------------------------------------------------
 
-/// PiperError を Python 例外に変換する。
-///
-/// Rust の orphan rule により `impl From<PiperError> for PyErr` は直接書けない
-/// (両方とも外部クレートの型) ため、変換関数として提供する。
+/// The Python exception class a `PiperError` becomes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PyErrKind {
+    Value,
+    Io,
+    Runtime,
+}
+
+/// Prefix of the contract error messages (`piper-plus: <field>: <code>`).
+const CONTRACT_ERROR_PREFIX: &str = "piper-plus: ";
+
+/// The exception class and message for a `PiperError` (no GIL needed, so
+/// the mapping can be tested without an interpreter).
 ///
 /// - Config / validation 系 -> ValueError
 /// - IO / WAV 系 -> IOError
 /// - その他 (推論・モデルロード) -> RuntimeError
+///
+/// A contract message (a reason starting with `piper-plus: `, e.g.
+/// `piper-plus: speaker_embedding: wrong-dim (...)` or
+/// `piper-plus: output: wrong-dtype (...)`) is passed on as it is, without
+/// the `invalid argument: ` / `inference failed: ` of the Rust `Display`,
+/// so the Python message starts with the code as in every other runtime:
+/// `InvalidArgument` -> `ValueError(reason)`, `Inference` ->
+/// `RuntimeError(reason)`.
+fn py_error_parts(err: &piper_core::PiperError) -> (PyErrKind, String) {
+    use piper_core::PiperError as E;
+    match err {
+        E::InvalidArgument { reason } if reason.starts_with(CONTRACT_ERROR_PREFIX) => {
+            (PyErrKind::Value, reason.clone())
+        }
+        E::Inference(message) if message.starts_with(CONTRACT_ERROR_PREFIX) => {
+            (PyErrKind::Runtime, message.clone())
+        }
+        E::ConfigNotFound { .. }
+        | E::InvalidConfig { .. }
+        | E::UnsupportedLanguage { .. }
+        | E::UnknownPhoneme { .. }
+        | E::PhonemeIdNotFound { .. } => (PyErrKind::Value, err.to_string()),
+        E::AudioOutput(_) | E::WavWrite(_) => (PyErrKind::Io, err.to_string()),
+        _ => (PyErrKind::Runtime, err.to_string()),
+    }
+}
+
+/// PiperError を Python 例外に変換する ([`py_error_parts`])。
+///
+/// Rust の orphan rule により `impl From<PiperError> for PyErr` は直接書けない
+/// (両方とも外部クレートの型) ため、変換関数として提供する。
 fn piper_err_to_pyerr(err: piper_core::PiperError) -> PyErr {
-    match &err {
-        piper_core::PiperError::ConfigNotFound { .. }
-        | piper_core::PiperError::InvalidConfig { .. }
-        | piper_core::PiperError::UnsupportedLanguage { .. }
-        | piper_core::PiperError::UnknownPhoneme { .. }
-        | piper_core::PiperError::PhonemeIdNotFound { .. } => {
-            PyValueError::new_err(err.to_string())
-        }
-        piper_core::PiperError::AudioOutput(_) | piper_core::PiperError::WavWrite(_) => {
-            PyIOError::new_err(err.to_string())
-        }
-        _ => PyRuntimeError::new_err(err.to_string()),
+    let (kind, message) = py_error_parts(&err);
+    match kind {
+        PyErrKind::Value => PyValueError::new_err(message),
+        PyErrKind::Io => PyIOError::new_err(message),
+        PyErrKind::Runtime => PyRuntimeError::new_err(message),
     }
 }
 
@@ -552,7 +585,7 @@ fn piper_plus(m: &Bound<'_, PyModule>) -> PyResult<()> {
 // and is unaffected.
 #[cfg(test)]
 mod tests {
-    use super::{SendPtr, piper_err_to_pyerr};
+    use super::{PyErrKind, SendPtr, piper_err_to_pyerr, py_error_parts};
     use pyo3::Python;
     use pyo3::exceptions::{PyIOError, PyRuntimeError, PyValueError};
 
@@ -769,9 +802,9 @@ mod tests {
         });
     }
 
-    /// `InvalidArgument` falls through to the `_` arm -> `PyRuntimeError`.
-    /// The task description called this case "value_error", but the source
-    /// code maps it to `PyRuntimeError` (no explicit arm).  Pin the actual
+    /// `InvalidArgument` without a contract code (`piper-plus: ...`) falls
+    /// through to `PyRuntimeError`; one with a code is a `ValueError`
+    /// (`py_error_parts_passes_contract_messages_through`). Pin the actual
     /// behaviour so any future re-categorisation is intentional.
     #[test]
     fn test_piper_err_to_pyerr_invalid_argument_maps_to_py_runtime_error() {
@@ -835,6 +868,66 @@ mod tests {
                 py_err
             );
         });
+    }
+
+    /// Contract messages reach Python as they are (no `invalid argument: ` /
+    /// `inference failed: ` in front): `InvalidArgument` -> ValueError,
+    /// `Inference` -> RuntimeError. Other messages keep the old mapping.
+    /// Pure function: runs without a Python interpreter.
+    #[test]
+    fn py_error_parts_passes_contract_messages_through() {
+        let wrong_dim =
+            "piper-plus: speaker_embedding: wrong-dim (got 193 values, the model takes 192)";
+        assert_eq!(
+            py_error_parts(&piper_core::PiperError::InvalidArgument {
+                reason: wrong_dim.to_string()
+            }),
+            (PyErrKind::Value, wrong_dim.to_string())
+        );
+        let speaker_id =
+            "piper-plus: speaker_id: wrong-dtype (expected a JSON integer >= 0, got \"1\")";
+        assert_eq!(
+            py_error_parts(&piper_core::PiperError::InvalidArgument {
+                reason: speaker_id.to_string()
+            }),
+            (PyErrKind::Value, speaker_id.to_string())
+        );
+        for message in [
+            "piper-plus: output: wrong-dtype (output \"output\" is f16, expected f32)",
+            "piper-plus: output: missing (the model has no output named \"output\")",
+        ] {
+            assert_eq!(
+                py_error_parts(&piper_core::PiperError::Inference(message.to_string())),
+                (PyErrKind::Runtime, message.to_string())
+            );
+        }
+        // Without the prefix: the Rust Display, as before.
+        assert_eq!(
+            py_error_parts(&piper_core::PiperError::InvalidArgument {
+                reason: "speaker_id out of range".to_string()
+            }),
+            (
+                PyErrKind::Runtime,
+                "invalid argument: speaker_id out of range".to_string()
+            )
+        );
+        assert_eq!(
+            py_error_parts(&piper_core::PiperError::Inference(
+                "ORT session failed".into()
+            )),
+            (
+                PyErrKind::Runtime,
+                "inference failed: ORT session failed".to_string()
+            )
+        );
+        assert_eq!(
+            py_error_parts(&piper_core::PiperError::WavWrite("disk full".into())).0,
+            PyErrKind::Io
+        );
+        assert_eq!(
+            py_error_parts(&piper_core::PiperError::InvalidConfig { reason: "x".into() }).0,
+            PyErrKind::Value
+        );
     }
 
     /// The Python-side error message must preserve the original

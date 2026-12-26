@@ -21,6 +21,40 @@ use crate::error::PiperError;
 /// (`docs/spec/inference-input-contract.toml` `[prosody_features.error_codes]`).
 pub const PROSODY_ERROR_PREFIX: &str = "piper-plus: prosody_features: ";
 
+/// A JSONL `speaker_id` / `language_id` value
+/// (`docs/spec/onnx-io-signature.toml` `[runtime_feed.jsonl_ids]`).
+///
+/// Only a JSON integer `>= 0` is accepted. `null` (or a missing key, which
+/// the caller passes as `None`) means "not given". A string (`"1"`), a float
+/// (`1.0`), a boolean or another type is refused with
+/// `piper-plus: <field>: wrong-dtype`, a negative integer (or one beyond
+/// int64) with `piper-plus: <field>: out-of-range`
+/// (`docs/spec/inference-input-contract.toml` `[speaker_id.error_codes]` /
+/// `[language_id.error_codes]`).
+pub fn jsonl_id(field: &str, value: Option<&Value>) -> Result<Option<i64>, PiperError> {
+    let invalid = |code: &str, value: &Value| PiperError::InvalidArgument {
+        reason: format!("piper-plus: {field}: {code} (expected a JSON integer >= 0, got {value})"),
+    };
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(v @ Value::Number(n)) => {
+            if let Some(i) = n.as_i64() {
+                if i < 0 {
+                    Err(invalid("out-of-range", v))
+                } else {
+                    Ok(Some(i))
+                }
+            } else if n.is_u64() {
+                // An integer above i64::MAX: the ONNX input is int64.
+                Err(invalid("out-of-range", v))
+            } else {
+                Err(invalid("wrong-dtype", v))
+            }
+        }
+        Some(v) => Err(invalid("wrong-dtype", v)),
+    }
+}
+
 /// JSONL の1行を表す構造体
 #[derive(Debug, Deserialize)]
 pub struct JsonlUtterance {
@@ -156,7 +190,12 @@ fn deserialize_prosody_field<'de, D: Deserializer<'de>>(
 }
 
 impl JsonlUtterance {
-    /// JSONL 行をパースし、`prosody_features` を検証する。
+    /// JSONL 行をパースし、`prosody_features` と `speaker_id` /
+    /// `language_id` を検証する。
+    ///
+    /// `speaker_id` / `language_id` は JSON の整数 >= 0 だけ ([`jsonl_id`])。
+    /// 誤りは `PiperError::InvalidArgument` (`piper-plus: speaker_id:
+    /// wrong-dtype (...)` / `out-of-range`、language_id も同様)。
     ///
     /// `prosody_features` の誤りは `PiperError::InvalidArgument` で返し、
     /// その理由は `piper-plus: prosody_features: <code> (...)` の形になる
@@ -169,7 +208,16 @@ impl JsonlUtterance {
         let raw_prosody = value
             .as_object_mut()
             .and_then(|m| m.remove("prosody_features"));
+        // speaker_id / language_id も同じ: JSON の整数 >= 0 だけを受け付け、
+        // 文字列・小数・負の数は code 付きのエラーにする (serde の i64 は
+        // 負の数を通し、型の誤りに code を載せられない)。
+        let raw_speaker_id = value.as_object_mut().and_then(|m| m.remove("speaker_id"));
+        let raw_language_id = value.as_object_mut().and_then(|m| m.remove("language_id"));
+        let speaker_id = jsonl_id("speaker_id", raw_speaker_id.as_ref())?;
+        let language_id = jsonl_id("language_id", raw_language_id.as_ref())?;
         let mut utt: JsonlUtterance = serde_json::from_value(value)?;
+        utt.speaker_id = speaker_id;
+        utt.language_id = language_id;
         if let Some(raw) = raw_prosody {
             utt.prosody_features = prosody_field_from_value(&raw)
                 .map_err(|reason| PiperError::InvalidArgument { reason })?;
@@ -255,6 +303,51 @@ impl<R: std::io::BufRead> Iterator for JsonlReader<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `[runtime_feed.jsonl_ids]`: a JSON integer >= 0 only; null / no key
+    /// is "not given"; any other type is wrong-dtype, a negative integer
+    /// out-of-range. One message per line, starting with the code.
+    #[test]
+    fn jsonl_ids_accept_only_non_negative_integers() {
+        for field in ["speaker_id", "language_id"] {
+            let ok = |raw: &str| {
+                let utt = JsonlUtterance::parse(&format!(r#"{{"phoneme_ids": [1, 2], {raw}}}"#))
+                    .unwrap_or_else(|e| panic!("{raw}: {e}"));
+                if field == "speaker_id" {
+                    utt.speaker_id
+                } else {
+                    utt.language_id
+                }
+            };
+            assert_eq!(ok(&format!(r#""{field}": 0"#)), Some(0));
+            assert_eq!(ok(&format!(r#""{field}": 3"#)), Some(3));
+            assert_eq!(ok(&format!(r#""{field}": null"#)), None);
+            assert_eq!(ok(r#""output_file": "x.wav""#), None);
+
+            for (raw, code) in [
+                (r#""1""#, "wrong-dtype"),
+                ("1.0", "wrong-dtype"),
+                ("1.5", "wrong-dtype"),
+                ("true", "wrong-dtype"),
+                ("[1]", "wrong-dtype"),
+                (r#"{"id": 1}"#, "wrong-dtype"),
+                ("-1", "out-of-range"),
+                ("18446744073709551615", "out-of-range"),
+            ] {
+                let line = format!(r#"{{"phoneme_ids": [1, 2], "{field}": {raw}}}"#);
+                match JsonlUtterance::parse(&line) {
+                    Err(PiperError::InvalidArgument { reason }) => {
+                        let prefix = format!("piper-plus: {field}: {code}");
+                        assert!(
+                            reason.starts_with(&prefix) && !reason.contains('\n'),
+                            "{line}: expected one line starting with {prefix:?}, got {reason:?}"
+                        );
+                    }
+                    other => panic!("{line}: expected InvalidArgument, got {other:?}"),
+                }
+            }
+        }
+    }
 
     #[test]
     fn test_parse_minimal_jsonl() {

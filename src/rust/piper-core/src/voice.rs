@@ -250,13 +250,16 @@ impl PiperVoice {
                 Self::create_japanese_phonemizer()?,
             )))),
             crate::config::PhonemeType::Bilingual | crate::config::PhonemeType::Multilingual => {
-                let mut languages: Vec<String> = config.language_id_map.keys().cloned().collect();
-                languages.sort();
-                if languages.is_empty() {
-                    return Err(PiperError::InvalidConfig {
-                        reason: "multilingual model requires language_id_map".to_string(),
-                    });
+                if config.language_id_map.is_empty() {
+                    // A config without language_id_map still loads
+                    // (`docs/spec/onnx-io-signature.toml` [runtime_feed]
+                    // config_gates_load = false; the graph's lid gets 0).
+                    tracing::info!(
+                        "config has no language_id_map; phonemizing with {:?} (lid 0)",
+                        config.phonemizer_languages()
+                    );
                 }
+                let languages = config.phonemizer_languages();
                 let default_latin = if languages.contains(&"en".to_string()) {
                     "en".to_string()
                 } else {
@@ -1057,7 +1060,9 @@ mod tests {
 
     #[test]
     fn test_create_phonemizer_bilingual_empty_language_id_map() {
-        // Bilingual with empty language_id_map should return InvalidConfig
+        // A bilingual config without language_id_map still loads
+        // (onnx-io-signature.toml [runtime_feed] config_gates_load = false):
+        // the phonemizer reads Japanese and English, as the Python runtime.
         let config = VoiceConfig {
             audio: Default::default(),
             num_speakers: 1,
@@ -1068,15 +1073,10 @@ mod tests {
             language_id_map: HashMap::new(),
             speaker_id_map: HashMap::new(),
         };
-        match expect_err(PiperVoice::create_phonemizer(&config, None)) {
-            PiperError::InvalidConfig { reason } => {
-                assert!(
-                    reason.contains("language_id_map"),
-                    "expected 'language_id_map' in reason, got: {reason}"
-                );
-            }
-            other => panic!("expected InvalidConfig, got: {other:?}"),
-        }
+        let phonemizer = PiperVoice::create_phonemizer(&config, None)
+            .unwrap_or_else(|e| panic!("bilingual config without language_id_map: {e}"));
+        let (tokens, _, _) = phonemizer.phonemize_with_eos("hello", None).unwrap();
+        assert!(!tokens.is_empty());
     }
 
     #[test]
@@ -1166,7 +1166,11 @@ mod tests {
 
     #[test]
     fn test_create_phonemizer_multilingual_empty_language_id_map() {
-        // Multilingual with empty language_id_map should return InvalidConfig
+        // A multilingual config without language_id_map still loads
+        // (onnx-io-signature.toml [runtime_feed] config_gates_load = false,
+        // case lid-without-language-map): the phonemizer segments into the
+        // six languages the Python runtime uses, so Latin text is English
+        // and kana Japanese.
         let config = VoiceConfig {
             audio: Default::default(),
             num_speakers: 571,
@@ -1177,15 +1181,10 @@ mod tests {
             language_id_map: HashMap::new(),
             speaker_id_map: HashMap::new(),
         };
-        match expect_err(PiperVoice::create_phonemizer(&config, None)) {
-            PiperError::InvalidConfig { reason } => {
-                assert!(
-                    reason.contains("language_id_map"),
-                    "expected 'language_id_map' in reason, got: {reason}"
-                );
-            }
-            other => panic!("expected InvalidConfig, got: {other:?}"),
-        }
+        let phonemizer = PiperVoice::create_phonemizer(&config, None)
+            .unwrap_or_else(|e| panic!("multilingual config without language_id_map: {e}"));
+        let (tokens, _, _) = phonemizer.phonemize_with_eos("hello", None).unwrap();
+        assert!(!tokens.is_empty());
     }
 
     #[test]

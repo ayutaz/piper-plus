@@ -2,16 +2,22 @@
 //! `[runtime_feed]`).
 //!
 //! The runtime feeds exactly the inputs the graph declares, with the declared
-//! dtype and width, and reads the audio output by name, checking that it is
-//! float32. The shared fixture `tests/fixtures/onnx_io_kinds/cases.json`
-//! (built by `build_fixtures.py` from `export_onnx.py`) holds one small ONNX
-//! and config per model kind; every case must give audio, and the
-//! `fp16-output` case must fail with `piper-plus: output: wrong-dtype`.
+//! dtype and width, and reads the outputs by name. The shared fixture
+//! `tests/fixtures/onnx_io_kinds/cases.json` (built by `build_fixtures.py`
+//! from `export_onnx.py`) holds one small ONNX and config per case, what each
+//! case must give (`expect` audio / error, `warning`, `durations`), and the
+//! values a runtime must feed (`expected_feed`, computed with the training
+//! side `piper_train.ort_utils.build_conditioning_feed`, not copied from a
+//! runtime).
 //!
-//! Every Rust entry point that runs the graph is driven here:
-//! `OnnxEngine::synthesize` / `warmup`, `PiperVoice::warmup`, and
-//! `WasmVoice::synthesize_ids` / `synthesize_ids_with_embedding` (the second
-//! feed in `wasm.rs`). The CLI is covered in `piper-cli/tests`.
+//! Every Rust entry point that runs the graph is driven on every case:
+//! `OnnxEngine::synthesize` / `warmup`, `PiperVoice::synthesize_with_params`
+//! (plain text and SSML), `synthesize_stream`, `synthesize_sentence_of_input`
+//! and `warmup`, and `WasmVoice::synthesize_ids` /
+//! `synthesize_ids_with_embedding` (the second feed in `wasm.rs`). After each
+//! call the values the entry point fed (`last_conditioning_feed`, the value
+//! the ONNX tensors are made from) are compared with `expected_feed`. The CLI
+//! is covered in `piper-cli/tests`.
 //!
 //! ```sh
 //! cargo test -p piper-plus --features onnx --test test_onnx_io_kinds
@@ -21,11 +27,15 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::atomic::Ordering;
 
 use piper_plus::config::VoiceConfig;
-use piper_plus::engine::OUTPUT_DTYPE_ERROR_PREFIX;
+use piper_plus::engine::{
+    ConditioningFeed, DURATIONS_DTYPE_WARNING_PREFIX, OUTPUT_DTYPE_ERROR_PREFIX,
+    OUTPUT_MISSING_ERROR_PREFIX, SPEAKER_EMBEDDING_WRONG_DIM_PREFIX,
+};
 use piper_plus::wasm::WasmVoice;
-use piper_plus::{OnnxEngine, PiperError, PiperVoice, SynthesisRequest};
+use piper_plus::{OnnxEngine, PiperError, PiperVoice, SynthesisParams, SynthesisRequest};
 use serde_json::Value;
 
 fn repo_root() -> PathBuf {
@@ -36,14 +46,61 @@ fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
+fn fixture_doc() -> &'static Value {
+    static DOC: OnceLock<Value> = OnceLock::new();
+    DOC.get_or_init(|| {
+        let path = repo_root().join("tests/fixtures/onnx_io_kinds/cases.json");
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        serde_json::from_str(&text).expect("cases.json parses")
+    })
+}
+
+/// What a case must give.
+#[derive(Debug, Clone, PartialEq)]
+enum Expect {
+    Audio,
+    /// The error prefix (`errors.<code>` in cases.json).
+    Error(String),
+}
+
 #[derive(Debug)]
 struct Case {
     name: String,
     model: PathBuf,
     config: PathBuf,
-    speaker_embedding_dim: Option<usize>,
+    raw: Value,
+    /// `speaker_embedding_width`: the width fed and checked (None = the graph
+    /// has no speaker_embedding).
+    width: Option<usize>,
+    wrong_dim_width: Option<usize>,
     language_id: Option<i64>,
-    expect_error: bool,
+    language: Option<String>,
+    expect: Expect,
+    /// `"durations": "absent"`: the result carries no durations.
+    durations_absent: bool,
+    /// The graph declares a `durations` output.
+    declares_durations: bool,
+}
+
+impl Case {
+    fn declares(&self, input: &str) -> bool {
+        self.raw["inputs"].get(input).is_some()
+    }
+
+    fn scenarios(&self) -> &serde_json::Map<String, Value> {
+        let scenarios = self.raw["expected_feed"]
+            .as_object()
+            .expect("expected_feed");
+        assert!(scenarios.contains_key("default"), "{}", self.name);
+        scenarios
+    }
+
+    fn caller_embedding(&self) -> Option<Vec<f32>> {
+        // cases.json `caller_embedding`: 1/sqrt(width) in every element.
+        self.width
+            .map(|w| vec![(1.0 / (w as f64).sqrt()) as f32; w])
+    }
 }
 
 /// Copies of the fixture models and configs. OnnxEngine writes its
@@ -63,10 +120,8 @@ fn fixture_copy(root: &Path, rel: &str) -> PathBuf {
 
 fn load_cases() -> (Vec<i64>, Vec<Case>) {
     let root = repo_root();
-    let path = root.join("tests/fixtures/onnx_io_kinds/cases.json");
-    let text =
-        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-    let doc: Value = serde_json::from_str(&text).expect("cases.json parses");
+    let doc = fixture_doc();
+    assert_eq!(doc["schema_version"], 2, "cases.json schema_version");
     let phoneme_ids: Vec<i64> = doc["phoneme_ids"]
         .as_array()
         .expect("phoneme_ids")
@@ -81,309 +136,578 @@ fn load_cases() -> (Vec<i64>, Vec<Case>) {
             name: c["name"].as_str().expect("name").to_string(),
             model: fixture_copy(&root, c["model"].as_str().expect("model")),
             config: fixture_copy(&root, c["config"].as_str().expect("config")),
-            speaker_embedding_dim: c["speaker_embedding_dim"].as_u64().map(|d| d as usize),
+            raw: c.clone(),
+            width: c["speaker_embedding_width"].as_u64().map(|d| d as usize),
+            wrong_dim_width: c["wrong_dim_width"].as_u64().map(|d| d as usize),
             language_id: c["language_id"].as_i64(),
-            expect_error: match c["expect"].as_str().expect("expect") {
-                "audio" => false,
+            language: c["language"].as_str().map(str::to_string),
+            expect: match c["expect"].as_str().expect("expect") {
+                "audio" => Expect::Audio,
                 "error" => {
-                    assert_eq!(c["error"].as_str(), Some("output-dtype"), "{c}");
-                    true
+                    let code = c["error"].as_str().expect("error code");
+                    Expect::Error(
+                        doc["errors"][code]
+                            .as_str()
+                            .unwrap_or_else(|| panic!("errors.{code} in cases.json"))
+                            .to_string(),
+                    )
                 }
                 other => panic!("unknown expect {other:?}"),
             },
+            durations_absent: c["durations"] == "absent",
+            declares_durations: c["outputs"].get("durations").is_some(),
         })
         .collect::<Vec<_>>();
-    assert!(!cases.is_empty(), "cases.json has no cases");
+    assert_eq!(cases.len(), 12, "cases.json has 12 cases");
     (phoneme_ids, cases)
 }
 
-/// The case declares `inputs.<name>` in the fixture.
-fn declares(case_name: &str, input: &str) -> bool {
-    let root = repo_root();
-    let text = std::fs::read_to_string(root.join("tests/fixtures/onnx_io_kinds/cases.json"))
-        .expect("read cases.json");
-    let doc: Value = serde_json::from_str(&text).expect("parse");
-    doc["cases"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|c| c["name"] == case_name)
-        .map(|c| c["inputs"].get(input).is_some())
-        .unwrap_or(false)
+/// Compare the values an entry point fed with `expected` (an
+/// `expected_feed.<scenario>` object): the same set of inputs, and for each
+/// the shape, the dtype and the values (`fill` = every element, or `values`).
+fn assert_feed_matches(entry: &str, case: &Case, actual: &ConditioningFeed, expected: &Value) {
+    let actual = serde_json::to_value(actual).expect("feed to json");
+    assert_feed_json_matches(entry, &case.name, &actual, expected);
 }
 
-fn assert_wrong_dtype<T: std::fmt::Debug>(entry: &str, case: &Case, result: Result<T, PiperError>) {
-    match result {
-        Err(PiperError::Inference(msg)) => assert!(
-            msg.starts_with(OUTPUT_DTYPE_ERROR_PREFIX),
-            "{entry} [{}]: error must start with {OUTPUT_DTYPE_ERROR_PREFIX:?}, got {msg:?}",
-            case.name
-        ),
-        other => panic!(
-            "{entry} [{}]: expected Inference({OUTPUT_DTYPE_ERROR_PREFIX} ...), got {other:?}",
-            case.name
-        ),
+fn assert_feed_json_matches(entry: &str, case: &str, actual: &Value, expected: &Value) {
+    let as_u64s = |v: &Value| -> Vec<u64> {
+        v.as_array()
+            .expect("array")
+            .iter()
+            .map(|x| x.as_u64().expect("u64"))
+            .collect()
+    };
+    for name in ["sid", "lid", "speaker_embedding", "speaker_embedding_mask"] {
+        match (expected.get(name), actual.get(name)) {
+            (None, None) => {}
+            (Some(want), None) => panic!("{entry} [{case}]: {name} not fed; expected {want}"),
+            (None, Some(_)) => panic!("{entry} [{case}]: {name} fed but not expected"),
+            (Some(want), Some(got)) => {
+                let want_shape = as_u64s(&want["shape"]);
+                assert_eq!(
+                    as_u64s(&got["shape"]),
+                    want_shape,
+                    "{entry} [{case}]: {name} shape"
+                );
+                let got_values = got["values"].as_array().expect("values");
+                let n: u64 = want_shape.iter().product();
+                assert_eq!(
+                    got_values.len() as u64,
+                    n,
+                    "{entry} [{case}]: {name} length"
+                );
+                let want_values: Vec<f64> = match want.get("fill") {
+                    Some(fill) => vec![fill.as_f64().expect("fill"); n as usize],
+                    None => want["values"]
+                        .as_array()
+                        .expect("values")
+                        .iter()
+                        .map(|v| v.as_f64().expect("value"))
+                        .collect(),
+                };
+                for (i, (g, w)) in got_values.iter().zip(&want_values).enumerate() {
+                    let g = g.as_f64().expect("number");
+                    assert!(
+                        (g - w).abs() <= 1e-6,
+                        "{entry} [{case}]: {name}[{i}] = {g}, expected {w}"
+                    );
+                }
+                // dtype: int64 inputs are fed as integers, float32 as floats.
+                let is_int = want["dtype"] == "int64";
+                assert_eq!(
+                    got_values.iter().all(Value::is_i64),
+                    is_int,
+                    "{entry} [{case}]: {name} dtype (expected {})",
+                    want["dtype"]
+                );
+            }
+        }
     }
 }
 
-fn assert_audio(entry: &str, case: &Case, audio: &[i16]) {
+/// `expected_feed.default` with `lid` 0: a warmup passes no language.
+fn warmup_feed(case: &Case) -> Value {
+    let mut feed = case.scenarios()["default"].clone();
+    if let Some(lid) = feed.get_mut("lid") {
+        lid["fill"] = 0.into();
+    }
+    feed
+}
+
+fn assert_error_prefix<T: std::fmt::Debug>(
+    entry: &str,
+    case: &Case,
+    prefix: &str,
+    result: Result<T, PiperError>,
+) {
+    let msg = match result {
+        Err(PiperError::Inference(msg)) => msg,
+        Err(PiperError::InvalidArgument { reason }) => reason,
+        other => panic!(
+            "{entry} [{}]: expected an error {prefix:?}, got {other:?}",
+            case.name
+        ),
+    };
     assert!(
-        !audio.is_empty(),
-        "{entry} [{}]: expected non-empty audio",
+        msg.starts_with(prefix),
+        "{entry} [{}]: error must start with {prefix:?}, got {msg:?}",
         case.name
     );
 }
 
+type Outcome = Result<(Vec<i16>, Option<Vec<f32>>), PiperError>;
+
+/// The result of an entry point on a case: audio for an `audio` case (with
+/// durations unless the graph has none or the case says `absent`), the
+/// case's error otherwise. `check_durations` is false for results that never
+/// carry durations (SSML joins segments).
+fn check_outcome(entry: &str, case: &Case, result: Outcome, check_durations: bool) {
+    match &case.expect {
+        Expect::Error(prefix) => assert_error_prefix(entry, case, prefix, result),
+        Expect::Audio => {
+            let (audio, durations) =
+                result.unwrap_or_else(|e| panic!("{entry} [{}]: {e}", case.name));
+            assert!(!audio.is_empty(), "{entry} [{}]: empty audio", case.name);
+            if !check_durations {
+                return;
+            }
+            if case.durations_absent || !case.declares_durations {
+                assert!(
+                    durations.is_none(),
+                    "{entry} [{}]: durations must be absent, got {durations:?}",
+                    case.name
+                );
+            } else {
+                assert!(
+                    durations.is_some_and(|d| !d.is_empty()),
+                    "{entry} [{}]: durations expected",
+                    case.name
+                );
+            }
+        }
+    }
+}
+
+fn load_engine(case: &Case) -> OnnxEngine {
+    let config = VoiceConfig::load(&case.config)
+        .unwrap_or_else(|e| panic!("VoiceConfig::load {}: {e}", case.name));
+    OnnxEngine::load(&case.model, &config, "cpu")
+        .unwrap_or_else(|e| panic!("OnnxEngine::load {}: {e}", case.name))
+}
+
+fn load_voice(case: &Case) -> PiperVoice {
+    PiperVoice::load(&case.model, Some(&case.config), "cpu")
+        .unwrap_or_else(|e| panic!("PiperVoice::load {}: {e}", case.name))
+}
+
+fn load_wasm(case: &Case) -> WasmVoice {
+    let model = std::fs::read(&case.model).expect("model bytes");
+    let config = std::fs::read_to_string(&case.config).expect("config");
+    WasmVoice::load_from_bytes(&model, &config)
+        .unwrap_or_else(|e| panic!("WasmVoice::load_from_bytes {}: {e}", case.name))
+}
+
 #[test]
-fn prefix_matches_the_contract() {
+fn prefixes_match_the_contract() {
     let spec = std::fs::read_to_string(repo_root().join("docs/spec/onnx-io-signature.toml"))
         .expect("read onnx-io-signature.toml");
-    assert!(
-        spec.contains(&format!(
-            "audio_dtype_error = \"{OUTPUT_DTYPE_ERROR_PREFIX}\""
-        )),
-        "OUTPUT_DTYPE_ERROR_PREFIX must equal [runtime_feed] audio_dtype_error"
+    for (key, value) in [
+        ("audio_dtype_error", OUTPUT_DTYPE_ERROR_PREFIX),
+        ("audio_missing_error", OUTPUT_MISSING_ERROR_PREFIX),
+        ("durations_dtype_warning", DURATIONS_DTYPE_WARNING_PREFIX),
+        (
+            "speaker_embedding_width_error",
+            SPEAKER_EMBEDDING_WRONG_DIM_PREFIX,
+        ),
+    ] {
+        assert!(
+            spec.contains(&format!("{key} = \"{value}\"")),
+            "{value:?} must equal [runtime_feed] {key}"
+        );
+    }
+    let doc = fixture_doc();
+    assert_eq!(doc["errors"]["output-dtype"], OUTPUT_DTYPE_ERROR_PREFIX);
+    assert_eq!(doc["errors"]["output-missing"], OUTPUT_MISSING_ERROR_PREFIX);
+    assert_eq!(
+        doc["errors"]["speaker-embedding-wrong-dim"],
+        SPEAKER_EMBEDDING_WRONG_DIM_PREFIX
+    );
+    assert_eq!(
+        doc["warnings"]["durations-dtype"],
+        DURATIONS_DTYPE_WARNING_PREFIX
     );
 }
 
+/// Every case loads through every loader (`config_gates_load = false`: a
+/// config with num_speakers 1 and a graph with sid, or without
+/// language_id_map and a graph with lid, loads), and the capabilities follow
+/// the graph.
 #[test]
-fn engine_capabilities_follow_the_graph() {
+fn every_case_loads_and_capabilities_follow_the_graph() {
     let (_, cases) = load_cases();
     for case in &cases {
-        let config = VoiceConfig::load(&case.config).expect("config");
-        let engine = OnnxEngine::load(&case.model, &config, "cpu")
-            .unwrap_or_else(|e| panic!("load {}: {e}", case.name));
+        let engine = load_engine(case);
         let caps = engine.capabilities();
-        assert_eq!(caps.has_sid, declares(&case.name, "sid"), "{}", case.name);
-        assert_eq!(caps.has_lid, declares(&case.name, "lid"), "{}", case.name);
+        assert_eq!(caps.has_sid, case.declares("sid"), "{}", case.name);
+        assert_eq!(caps.has_lid, case.declares("lid"), "{}", case.name);
         assert_eq!(
             caps.has_speaker_embedding,
-            declares(&case.name, "speaker_embedding"),
+            case.declares("speaker_embedding"),
             "{}",
             case.name
         );
         assert_eq!(
             caps.has_speaker_embedding_mask,
-            declares(&case.name, "speaker_embedding_mask"),
+            case.declares("speaker_embedding_mask"),
             "{}",
             case.name
         );
-        if let Some(dim) = case.speaker_embedding_dim {
-            assert_eq!(caps.speaker_embedding_dim, dim, "{}", case.name);
+        if let Some(width) = case.width {
+            assert_eq!(caps.speaker_embedding_dim, width, "{}", case.name);
         }
-    }
-}
-
-/// `OnnxEngine::synthesize` with no speaker id / embedding: sid 0, lid (the
-/// case's language id, or 0), zero embedding of the graph width, mask 0.
-#[test]
-fn engine_synthesize_without_embedding_every_kind() {
-    let (ids, cases) = load_cases();
-    for case in &cases {
-        let config = VoiceConfig::load(&case.config).expect("config");
-        let mut engine = OnnxEngine::load(&case.model, &config, "cpu")
-            .unwrap_or_else(|e| panic!("load {}: {e}", case.name));
-        let request = SynthesisRequest {
-            phoneme_ids: ids.clone(),
-            language_id: case.language_id,
-            ..SynthesisRequest::default()
-        };
-        let result = engine.synthesize(&request);
-        if case.expect_error {
-            assert_wrong_dtype("OnnxEngine::synthesize", case, result);
-        } else {
-            let result = result.unwrap_or_else(|e| panic!("synthesize {}: {e}", case.name));
-            assert_audio("OnnxEngine::synthesize", case, &result.audio);
-        }
-    }
-}
-
-/// `OnnxEngine::synthesize` with a caller embedding of the graph width
-/// (mask 1, sid still fed as 0 where declared).
-#[test]
-fn engine_synthesize_with_embedding_every_embedding_kind() {
-    let (ids, cases) = load_cases();
-    let mut ran = 0;
-    for case in &cases {
-        let Some(dim) = case.speaker_embedding_dim else {
-            continue;
-        };
-        let config = VoiceConfig::load(&case.config).expect("config");
-        let mut engine = OnnxEngine::load(&case.model, &config, "cpu")
-            .unwrap_or_else(|e| panic!("load {}: {e}", case.name));
-        let request = SynthesisRequest {
-            phoneme_ids: ids.clone(),
-            language_id: case.language_id,
-            speaker_embedding: Some(vec![0.1; dim]),
-            ..SynthesisRequest::default()
-        };
-        let result = engine.synthesize(&request);
-        if case.expect_error {
-            assert_wrong_dtype("OnnxEngine::synthesize(embedding)", case, result);
-        } else {
-            let result = result.unwrap_or_else(|e| panic!("synthesize {}: {e}", case.name));
-            assert_audio("OnnxEngine::synthesize(embedding)", case, &result.audio);
-        }
-        ran += 1;
-    }
-    assert!(ran >= 3, "expected the embedding kinds in cases.json");
-}
-
-/// Warmup passes no language / speaker: lid 0 and sid 0 must still be fed,
-/// and the `fp16-output` kind fails with `piper-plus: output: wrong-dtype`
-/// instead of misreading the audio or panicking, through both
-/// `OnnxEngine::warmup` and `PiperVoice::warmup`.
-#[test]
-fn engine_and_voice_warmup_every_kind() {
-    let (_, cases) = load_cases();
-    let mut voice_ran = 0;
-    for case in &cases {
-        let config = VoiceConfig::load(&case.config).expect("config");
-        let mut engine = OnnxEngine::load(&case.model, &config, "cpu")
-            .unwrap_or_else(|e| panic!("load {}: {e}", case.name));
-        let result = engine.warmup(1);
-        if case.expect_error {
-            assert_wrong_dtype("OnnxEngine::warmup", case, result);
-        } else {
-            result.unwrap_or_else(|e| panic!("OnnxEngine::warmup {}: {e}", case.name));
-        }
-
-        let mut voice = PiperVoice::load(&case.model, Some(&case.config), "cpu")
-            .unwrap_or_else(|e| panic!("PiperVoice::load {}: {e}", case.name));
-        let result = voice.warmup(1);
-        if case.expect_error {
-            assert_wrong_dtype("PiperVoice::warmup", case, result);
-        } else {
-            result.unwrap_or_else(|e| panic!("PiperVoice::warmup {}: {e}", case.name));
-        }
-        voice_ran += 1;
-    }
-    assert_eq!(voice_ran, cases.len(), "PiperVoice::warmup on every kind");
-}
-
-/// The second feed (`wasm.rs`) without an embedding: zero embedding of the
-/// graph width, mask 0 where declared.
-#[test]
-fn wasm_synthesize_ids_every_kind() {
-    let (ids, cases) = load_cases();
-    for case in &cases {
-        let model = std::fs::read(&case.model).expect("model bytes");
-        let config = std::fs::read_to_string(&case.config).expect("config");
-        let mut voice = WasmVoice::load_from_bytes(&model, &config)
-            .unwrap_or_else(|e| panic!("WasmVoice::load_from_bytes {}: {e}", case.name));
-        let caps = voice.capabilities().clone();
-        assert_eq!(caps.has_sid, declares(&case.name, "sid"), "{}", case.name);
-        assert_eq!(caps.has_lid, declares(&case.name, "lid"), "{}", case.name);
+        let _ = load_voice(case);
+        let wasm = load_wasm(case);
+        let caps = wasm.capabilities();
+        assert_eq!(caps.has_sid, case.declares("sid"), "{}", case.name);
+        assert_eq!(caps.has_lid, case.declares("lid"), "{}", case.name);
         assert_eq!(
             caps.has_speaker_embedding,
-            declares(&case.name, "speaker_embedding"),
+            case.declares("speaker_embedding"),
             "{}",
             case.name
         );
         assert_eq!(
             caps.has_speaker_embedding_mask,
-            declares(&case.name, "speaker_embedding_mask"),
+            case.declares("speaker_embedding_mask"),
             "{}",
             case.name
         );
-        if let Some(dim) = case.speaker_embedding_dim {
-            assert_eq!(caps.speaker_embedding_dim, dim, "{}", case.name);
-        }
-        let result = voice.synthesize_ids(&ids, None, case.language_id, 0.667, 1.0, 0.8);
-        if case.expect_error {
-            assert_wrong_dtype("WasmVoice::synthesize_ids", case, result);
-        } else {
-            let result =
-                result.unwrap_or_else(|e| panic!("WasmVoice::synthesize_ids {}: {e}", case.name));
-            assert_audio("WasmVoice::synthesize_ids", case, &result.audio_samples);
+        if let Some(width) = case.width {
+            assert_eq!(caps.speaker_embedding_dim, width, "{}", case.name);
         }
     }
 }
 
-/// `WasmVoice::synthesize_ids_with_embedding` with an embedding of the graph
-/// width (mask 1 where declared).
+/// `OnnxEngine::synthesize` (the phoneme-ID API) in every scenario of
+/// `expected_feed`.
 #[test]
-fn wasm_synthesize_ids_with_embedding_every_embedding_kind() {
+fn engine_synthesize_feeds_expected_values_every_case() {
+    let (ids, cases) = load_cases();
+    for case in &cases {
+        let mut engine = load_engine(case);
+        for (scenario, expected) in case.scenarios() {
+            let mut request = SynthesisRequest {
+                phoneme_ids: ids.clone(),
+                language_id: case.language_id,
+                ..SynthesisRequest::default()
+            };
+            match scenario.as_str() {
+                "default" => {}
+                "with_embedding" => request.speaker_embedding = case.caller_embedding(),
+                "with_speaker_id_1" => request.speaker_id = Some(1),
+                other => panic!("unknown scenario {other}"),
+            }
+            let entry = format!("OnnxEngine::synthesize({scenario})");
+            let result = engine.synthesize(&request);
+            check_outcome(&entry, case, result.map(|r| (r.audio, r.durations)), true);
+            let feed = engine
+                .last_conditioning_feed()
+                .unwrap_or_else(|| panic!("{entry} [{}]: no feed", case.name));
+            assert_feed_matches(&entry, case, feed, expected);
+        }
+    }
+}
+
+/// An embedding whose width is not the graph's is refused before the
+/// session runs, through every entry point that takes an embedding.
+#[test]
+fn wrong_dim_embedding_is_refused_before_the_session_runs() {
     let (ids, cases) = load_cases();
     let mut ran = 0;
     for case in &cases {
-        let Some(dim) = case.speaker_embedding_dim else {
+        let Some(wrong) = case.wrong_dim_width else {
             continue;
         };
-        let model = std::fs::read(&case.model).expect("model bytes");
-        let config = std::fs::read_to_string(&case.config).expect("config");
-        let mut voice = WasmVoice::load_from_bytes(&model, &config)
-            .unwrap_or_else(|e| panic!("WasmVoice::load_from_bytes {}: {e}", case.name));
-        let embedding = vec![0.1_f32; dim];
-        let result = voice.synthesize_ids_with_embedding(
-            &ids,
-            None,
-            case.language_id,
-            Some(&embedding),
-            0.667,
-            1.0,
-            0.8,
-        );
-        if case.expect_error {
-            assert_wrong_dtype("WasmVoice::synthesize_ids_with_embedding", case, result);
-        } else {
-            let result = result.unwrap_or_else(|e| {
-                panic!(
-                    "WasmVoice::synthesize_ids_with_embedding {}: {e}",
-                    case.name
-                )
+        for len in [wrong, case.width.expect("width") - 1] {
+            let embedding = vec![0.05_f32; len];
+
+            let mut engine = load_engine(case);
+            let runs = engine.session_run_counter();
+            let result = engine.synthesize(&SynthesisRequest {
+                phoneme_ids: ids.clone(),
+                language_id: case.language_id,
+                speaker_embedding: Some(embedding.clone()),
+                ..SynthesisRequest::default()
             });
-            assert_audio(
+            assert_error_prefix(
+                "OnnxEngine::synthesize",
+                case,
+                SPEAKER_EMBEDDING_WRONG_DIM_PREFIX,
+                result,
+            );
+            assert_eq!(
+                runs.load(Ordering::SeqCst),
+                0,
+                "[{}] the session must not run",
+                case.name
+            );
+
+            let mut voice = load_voice(case);
+            let params = SynthesisParams {
+                speaker_embedding: Some(embedding.clone()),
+                language_override: case.language.clone(),
+                ..SynthesisParams::default()
+            };
+            assert_error_prefix(
+                "PiperVoice::synthesize_with_params",
+                case,
+                SPEAKER_EMBEDDING_WRONG_DIM_PREFIX,
+                voice.synthesize_with_params("hello", &params),
+            );
+            assert_error_prefix(
+                "PiperVoice::synthesize_with_params(ssml)",
+                case,
+                SPEAKER_EMBEDDING_WRONG_DIM_PREFIX,
+                voice.synthesize_with_params("<speak>hello</speak>", &params),
+            );
+            let first = voice.synthesize_stream("hello. world.", &params).next();
+            assert_error_prefix(
+                "PiperVoice::synthesize_stream",
+                case,
+                SPEAKER_EMBEDDING_WRONG_DIM_PREFIX,
+                first.expect("one chunk").map(|c| c.result.audio),
+            );
+            assert_eq!(
+                voice.engine().session_run_counter().load(Ordering::SeqCst),
+                0,
+                "[{}] the session must not run",
+                case.name
+            );
+
+            let mut wasm = load_wasm(case);
+            assert_error_prefix(
                 "WasmVoice::synthesize_ids_with_embedding",
                 case,
-                &result.audio_samples,
+                SPEAKER_EMBEDDING_WRONG_DIM_PREFIX,
+                wasm.synthesize_ids_with_embedding(
+                    &ids,
+                    None,
+                    case.language_id,
+                    Some(&embedding),
+                    0.667,
+                    1.0,
+                    0.8,
+                ),
             );
         }
         ran += 1;
     }
-    assert!(ran >= 3, "expected the embedding kinds in cases.json");
+    assert!(ran >= 8, "expected the embedding cases in cases.json");
+}
+
+/// Warmup passes no language / speaker: lid 0, sid 0, the zero embedding and
+/// mask 0 are still fed. A case whose outputs are wrong fails the warmup
+/// with that error instead of misreading the audio or panicking (the CLI
+/// logs it and goes on), through both `OnnxEngine::warmup` and
+/// `PiperVoice::warmup`.
+#[test]
+fn engine_and_voice_warmup_every_case() {
+    let (_, cases) = load_cases();
+    for case in &cases {
+        let mut engine = load_engine(case);
+        let result = engine.warmup(1);
+        match &case.expect {
+            Expect::Error(prefix) => {
+                assert_error_prefix("OnnxEngine::warmup", case, prefix, result)
+            }
+            Expect::Audio => {
+                result.unwrap_or_else(|e| panic!("OnnxEngine::warmup {}: {e}", case.name))
+            }
+        }
+        assert_feed_matches(
+            "OnnxEngine::warmup",
+            case,
+            engine.last_conditioning_feed().expect("feed"),
+            &warmup_feed(case),
+        );
+
+        let mut voice = load_voice(case);
+        let result = voice.warmup(1);
+        match &case.expect {
+            Expect::Error(prefix) => {
+                assert_error_prefix("PiperVoice::warmup", case, prefix, result)
+            }
+            Expect::Audio => {
+                result.unwrap_or_else(|e| panic!("PiperVoice::warmup {}: {e}", case.name))
+            }
+        }
+        assert_feed_matches(
+            "PiperVoice::warmup",
+            case,
+            voice.engine().last_conditioning_feed().expect("feed"),
+            &warmup_feed(case),
+        );
+    }
+}
+
+/// The text entry points of `PiperVoice` (plain text, SSML, the sentence
+/// stream and `synthesize_sentence_of_input`) on every case, with the
+/// case's language: the feed is the case's `expected_feed`.
+#[test]
+fn voice_text_entry_points_feed_expected_values_every_case() {
+    let (_, cases) = load_cases();
+    for case in &cases {
+        let mut voice = load_voice(case);
+        for (scenario, expected) in case.scenarios() {
+            let mut params = SynthesisParams {
+                language_override: case.language.clone(),
+                ..SynthesisParams::default()
+            };
+            match scenario.as_str() {
+                "default" => {}
+                "with_embedding" => params.speaker_embedding = case.caller_embedding(),
+                "with_speaker_id_1" => params.speaker_id = Some(1),
+                other => panic!("unknown scenario {other}"),
+            }
+            let check = |entry: &str, voice: &PiperVoice, result: Outcome, durations: bool| {
+                let entry = format!("{entry}({scenario})");
+                check_outcome(&entry, case, result, durations);
+                let feed = voice
+                    .engine()
+                    .last_conditioning_feed()
+                    .unwrap_or_else(|| panic!("{entry} [{}]: no feed", case.name));
+                assert_feed_matches(&entry, case, feed, expected);
+            };
+
+            let r = voice.synthesize_with_params("hello world", &params);
+            check(
+                "PiperVoice::synthesize_with_params",
+                &voice,
+                r.map(|r| (r.audio, r.durations)),
+                true,
+            );
+
+            let r = voice.synthesize_with_params(
+                "<speak>hello <break time=\"100ms\"/> world</speak>",
+                &params,
+            );
+            check(
+                "PiperVoice::synthesize_with_params(ssml)",
+                &voice,
+                r.map(|r| (r.audio, r.durations)),
+                false,
+            );
+
+            let r = voice
+                .synthesize_stream("hello world.", &params)
+                .next()
+                .expect("one chunk")
+                .map(|c| (c.result.audio, c.result.durations));
+            check("PiperVoice::synthesize_stream", &voice, r, true);
+
+            let r = voice.synthesize_sentence_of_input("hello world.", &params, false);
+            check(
+                "PiperVoice::synthesize_sentence_of_input",
+                &voice,
+                r.map(|r| (r.audio, r.durations)),
+                true,
+            );
+        }
+    }
+}
+
+/// The second feed (`wasm.rs`) in every scenario of `expected_feed`.
+#[test]
+fn wasm_feeds_expected_values_every_case() {
+    let (ids, cases) = load_cases();
+    for case in &cases {
+        let mut voice = load_wasm(case);
+        for (scenario, expected) in case.scenarios() {
+            let (entry, result) = match scenario.as_str() {
+                "default" => (
+                    "WasmVoice::synthesize_ids",
+                    voice.synthesize_ids(&ids, None, case.language_id, 0.667, 1.0, 0.8),
+                ),
+                "with_embedding" => {
+                    let emb = case.caller_embedding().expect("width");
+                    (
+                        "WasmVoice::synthesize_ids_with_embedding",
+                        voice.synthesize_ids_with_embedding(
+                            &ids,
+                            None,
+                            case.language_id,
+                            Some(&emb),
+                            0.667,
+                            1.0,
+                            0.8,
+                        ),
+                    )
+                }
+                "with_speaker_id_1" => (
+                    "WasmVoice::synthesize_ids",
+                    voice.synthesize_ids(&ids, Some(1), case.language_id, 0.667, 1.0, 0.8),
+                ),
+                other => panic!("unknown scenario {other}"),
+            };
+            let entry = format!("{entry}({scenario})");
+            // WasmVoice does not read durations.
+            match &case.expect {
+                Expect::Error(prefix) => assert_error_prefix(&entry, case, prefix, result),
+                Expect::Audio => {
+                    let r = result.unwrap_or_else(|e| panic!("{entry} [{}]: {e}", case.name));
+                    assert!(!r.audio_samples.is_empty(), "{entry} [{}]", case.name);
+                }
+            }
+            let feed = voice
+                .last_conditioning_feed()
+                .unwrap_or_else(|| panic!("{entry} [{}]: no feed", case.name));
+            assert_feed_matches(&entry, case, feed, expected);
+        }
+    }
 }
 
 /// An embedding for a graph that does not declare `speaker_embedding` is
-/// not fed (the graph would reject an undeclared input), as
-/// `OnnxEngine::synthesize` does.
+/// not fed (the graph would reject an undeclared input), and is not a
+/// wrong-dim error either.
 #[test]
 fn embedding_for_a_graph_without_the_input_is_not_fed() {
     let (ids, cases) = load_cases();
-    let case = cases
+    let mut ran = 0;
+    for case in cases
         .iter()
-        .find(|c| c.speaker_embedding_dim.is_none() && !c.expect_error)
-        .expect("a kind without speaker_embedding");
-    let model = std::fs::read(&case.model).expect("model bytes");
-    let config = std::fs::read_to_string(&case.config).expect("config");
-    let mut voice = WasmVoice::load_from_bytes(&model, &config).expect("load");
-    let embedding = vec![0.1_f32; 192];
-    let result = voice
-        .synthesize_ids_with_embedding(
-            &ids,
-            None,
-            case.language_id,
-            Some(&embedding),
-            0.667,
-            1.0,
-            0.8,
-        )
-        .unwrap_or_else(|e| panic!("{}: {e}", case.name));
-    assert_audio(
-        "WasmVoice::synthesize_ids_with_embedding",
-        case,
-        &result.audio_samples,
-    );
+        .filter(|c| c.width.is_none() && c.expect == Expect::Audio)
+    {
+        let embedding = vec![0.1_f32; 100];
+        let mut voice = load_wasm(case);
+        voice
+            .synthesize_ids_with_embedding(
+                &ids,
+                None,
+                case.language_id,
+                Some(&embedding),
+                0.667,
+                1.0,
+                0.8,
+            )
+            .unwrap_or_else(|e| panic!("{}: {e}", case.name));
+        let feed = voice.last_conditioning_feed().unwrap();
+        assert!(feed.speaker_embedding.is_none(), "{}", case.name);
+        assert!(feed.speaker_embedding_mask.is_none(), "{}", case.name);
 
-    let voice_config = VoiceConfig::load(&case.config).expect("config");
-    let mut engine = OnnxEngine::load(&case.model, &voice_config, "cpu").expect("load");
-    let result = engine
-        .synthesize(&SynthesisRequest {
-            phoneme_ids: ids.clone(),
-            language_id: case.language_id,
-            speaker_embedding: Some(embedding),
-            ..SynthesisRequest::default()
-        })
-        .unwrap_or_else(|e| panic!("{}: {e}", case.name));
-    assert_audio("OnnxEngine::synthesize(embedding)", case, &result.audio);
+        let mut engine = load_engine(case);
+        engine
+            .synthesize(&SynthesisRequest {
+                phoneme_ids: ids.clone(),
+                language_id: case.language_id,
+                speaker_embedding: Some(embedding),
+                ..SynthesisRequest::default()
+            })
+            .unwrap_or_else(|e| panic!("{}: {e}", case.name));
+        let feed = engine.last_conditioning_feed().unwrap();
+        assert!(feed.speaker_embedding.is_none(), "{}", case.name);
+        assert!(feed.speaker_embedding_mask.is_none(), "{}", case.name);
+        ran += 1;
+    }
+    assert!(ran >= 3, "expected kinds without speaker_embedding");
 }
