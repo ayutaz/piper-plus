@@ -321,17 +321,99 @@ def make_fp16_output(source: Path, output: Path) -> Path:
     return output
 
 
+def make_reversed_outputs(source: Path, output: Path) -> Path:
+    """The source graph with its outputs declared as ``durations, output``.
+
+    A runtime that reads the audio as output 0 gets the durations instead.
+    """
+    import onnx
+
+    model = onnx.load(str(source))
+    graph = model.graph
+    by_name = {value.name: value for value in graph.output}
+    values = [by_name["durations"], by_name["output"]]
+    del graph.output[:]
+    graph.output.extend(values)
+    onnx.save(model, str(output))
+    return output
+
+
+def make_symbolic_embedding_width(source: Path, output: Path) -> Path:
+    """The source graph with a symbolic ``speaker_embedding`` width.
+
+    The model still needs 192 values (spk_proj), so a zero fallback of any
+    other width fails inside the graph.
+    """
+    import onnx
+
+    model = onnx.load(str(source))
+    dim = _input(model.graph, "speaker_embedding").type.tensor_type.shape.dim[1]
+    dim.ClearField("dim_value")
+    dim.dim_param = "embedding_dim"
+    onnx.save(model, str(output))
+    return output
+
+
+def _retype_output(model, name: str, to: int) -> None:
+    """Cast the graph output ``name`` to the ONNX element type ``to``."""
+    from onnx import helper
+
+    graph = model.graph
+    for node in graph.node:
+        for i, value in enumerate(node.output):
+            if value == name:
+                node.output[i] = f"{name}_before_cast"
+    graph.node.append(helper.make_node("Cast", [f"{name}_before_cast"], [name], to=to))
+    for value in graph.output:
+        if value.name == name:
+            value.type.tensor_type.elem_type = to
+
+
+def make_int64_durations(source: Path, output: Path) -> Path:
+    """The source graph with its ``durations`` output cast to int64."""
+    import onnx
+    from onnx import TensorProto
+
+    model = onnx.load(str(source))
+    _retype_output(model, "durations", TensorProto.INT64)
+    onnx.save(model, str(output))
+    return output
+
+
+def make_missing_output(source: Path, output: Path) -> Path:
+    """The source graph with its audio output named ``audio``, not ``output``."""
+    import onnx
+
+    model = onnx.load(str(source))
+    graph = model.graph
+    for node in graph.node:
+        for i, value in enumerate(node.output):
+            if value == "output":
+                node.output[i] = "audio"
+        for i, value in enumerate(node.input):
+            if value == "output":
+                node.input[i] = "audio"
+    for value in graph.output:
+        if value.name == "output":
+            value.name = "audio"
+    onnx.save(model, str(output))
+    return output
+
+
 # --------------------------------------------------------------------------
 # Config, checks, cases.json
 # --------------------------------------------------------------------------
 
 
-def write_config(path: Path, *, num_speakers: int) -> None:
+def write_config(path: Path, *, num_speakers: int, language_map: bool = True) -> None:
     """Piper config with single-codepoint phoneme keys (C++ requires them).
 
-    Every config is multilingual with the same language_id_map, also for the
-    kinds whose graph has no ``lid``: every runtime reads the config as is,
-    and the graph alone decides whether ``lid`` is fed ([runtime_feed]).
+    By default every config is multilingual with the same language_id_map,
+    also for the kinds whose graph has no ``lid``: every runtime reads the
+    config as is, and the graph alone decides whether ``lid`` is fed
+    ([runtime_feed]). ``language_map=False`` leaves out ``num_languages``,
+    ``language_id_map`` and ``language``: a graph that declares ``lid`` must
+    still load and get lid 0.
     """
     phoneme_id_map = {"_": [0], "^": [1], "$": [2], " ": [3]}
     for i in range(4, NUM_SYMBOLS):
@@ -352,9 +434,10 @@ def write_config(path: Path, *, num_speakers: int) -> None:
             {f"speaker_{i}": i for i in range(num_speakers)} if num_speakers > 1 else {}
         ),
     }
-    cfg["num_languages"] = len(LANGUAGE_ID_MAP)
-    cfg["language_id_map"] = dict(LANGUAGE_ID_MAP)
-    cfg["language"] = {"code": "ja-en"}
+    if language_map:
+        cfg["num_languages"] = len(LANGUAGE_ID_MAP)
+        cfg["language_id_map"] = dict(LANGUAGE_ID_MAP)
+        cfg["language"] = {"code": "ja-en"}
     path.write_text(
         json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
@@ -369,29 +452,226 @@ def _signature(path: Path) -> tuple[dict, list[str]]:
     return sig, [v.name for v in model.graph.output]
 
 
-def _run_once(path: Path, case: dict) -> list:
+def _session(path: Path):
     import onnxruntime as ort
 
-    session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+    return ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+
+
+def _base_feed() -> dict:
     n = len(PHONEME_IDS)
-    feed = {
+    return {
         "input": np.array([PHONEME_IDS], dtype=np.int64),
         "input_lengths": np.array([n], dtype=np.int64),
         "scales": np.array([0.667, 1.0, 0.8], dtype=np.float32),
     }
-    names = {i.name for i in session.get_inputs()}
+
+
+def _describe(array: np.ndarray) -> dict:
+    """A fed tensor as JSON: dtype, shape and its values (``fill`` if all equal)."""
+    flat = array.reshape(-1)
+    out = {"dtype": str(array.dtype), "shape": list(array.shape)}
+    if flat.size and np.all(flat == flat[0]):
+        value = flat[0].item()
+        out["fill"] = value
+    else:
+        out["values"] = [v.item() for v in flat]
+    return out
+
+
+def caller_embedding(width: int) -> np.ndarray:
+    """The embedding the runtimes' tests pass: L2-normalised, all equal."""
+    return np.full((width,), 1.0 / np.sqrt(width), dtype=np.float32)
+
+
+def expected_feeds(path: Path, language_id: int | None) -> dict:
+    """The conditioning inputs a runtime must feed, per scenario.
+
+    Computed by the training-side reference ``piper_train.ort_utils
+    .build_conditioning_feed`` on the model's graph ([runtime_feed]); never
+    copied from a runtime. Only the inputs the graph declares appear.
+    """
+    from piper_train import ort_utils
+
+    session = _session(path)
+    names = ort_utils.declared_input_names(session)
+    width = ort_utils.speaker_embedding_width(session)
+    scenarios: dict[str, dict] = {
+        "default": ort_utils.build_conditioning_feed(session, language_id=language_id),
+    }
+    if width is not None:
+        scenarios["with_embedding"] = ort_utils.build_conditioning_feed(
+            session, language_id=language_id, speaker_embedding=caller_embedding(width)
+        )
     if "sid" in names:
-        feed["sid"] = np.array([0], dtype=np.int64)
-    if "lid" in names:
-        feed["lid"] = np.array([1], dtype=np.int64)
+        scenarios["with_speaker_id_1"] = ort_utils.build_conditioning_feed(
+            session, speaker_id=1, language_id=language_id
+        )
+    return {
+        scenario: {name: _describe(value) for name, value in sorted(feed.items())}
+        for scenario, feed in scenarios.items()
+    }
+
+
+def _run_once(path: Path, case: dict) -> dict:
+    """Run the model with the ``default`` expected feed; outputs by name."""
+    session = _session(path)
+    feed = _base_feed()
+    names = {i.name for i in session.get_inputs()}
     if "prosody_features" in names:
-        feed["prosody_features"] = np.zeros((1, n, 3), dtype=np.int64)
-    if "speaker_embedding" in names:
-        dim = case["speaker_embedding_dim"]
-        feed["speaker_embedding"] = np.zeros((1, dim), dtype=np.float32)
-    if "speaker_embedding_mask" in names:
-        feed["speaker_embedding_mask"] = np.zeros((1, 1), dtype=np.int64)
-    return session.run(None, feed)
+        feed["prosody_features"] = np.zeros((1, len(PHONEME_IDS), 3), dtype=np.int64)
+    for name, desc in case["expected_feed"]["default"].items():
+        shape = desc["shape"]
+        if "fill" in desc:
+            feed[name] = np.full(shape, desc["fill"], dtype=desc["dtype"])
+        else:
+            feed[name] = np.array(desc["values"], dtype=desc["dtype"]).reshape(shape)
+    output_names = [o.name for o in session.get_outputs()]
+    return dict(zip(output_names, session.run(None, feed), strict=True))
+
+
+# (case name, spec kind or None, base kind for kind None, num_speakers,
+#  config has language_id_map, expect, extra case fields)
+def _plan(models: dict) -> list:
+    zs_ml = "zero-shot-multilingual-prosody"
+    return [
+        (zs_ml, zs_ml, None, 2, True, "audio", {}),
+        ("multilingual-prosody", "multilingual-prosody", None, 1, True, "audio", {}),
+        (
+            "v1.12-voice-cloning-multilingual-prosody",
+            "v1.12-voice-cloning-multilingual-prosody",
+            None,
+            1,
+            True,
+            "audio",
+            {},
+        ),
+        ("fixture-426-sid-mask", "fixture-426-sid-mask", None, 2, True, "audio", {}),
+        (
+            "legacy-upstream-multispeaker",
+            "legacy-upstream-multispeaker",
+            None,
+            2,
+            True,
+            "audio",
+            {},
+        ),
+        (
+            "fp16-output",
+            None,
+            zs_ml,
+            2,
+            True,
+            "error",
+            {
+                "deviation": {"output": "dtype float16"},
+                "error": "output-dtype",
+                "reason": (
+                    "audio output declared float16; a runtime must raise instead "
+                    "of reading it as float32"
+                ),
+            },
+        ),
+        (
+            "reversed-output-order",
+            None,
+            zs_ml,
+            2,
+            True,
+            "audio",
+            {
+                "deviation": {"output_order": "durations, output"},
+                "reason": (
+                    "outputs declared as durations, output: a runtime that reads "
+                    "the audio by index gets the durations"
+                ),
+            },
+        ),
+        (
+            "sid-single-speaker-config",
+            "fixture-426-sid-mask",
+            None,
+            1,
+            True,
+            "audio",
+            {
+                "reason": (
+                    "config num_speakers 1 but the graph declares sid: sid is "
+                    "still fed (0, or the caller's id)"
+                ),
+            },
+        ),
+        (
+            "lid-without-language-map",
+            "multilingual-prosody",
+            None,
+            1,
+            False,
+            "audio",
+            {
+                "reason": (
+                    "config has no language_id_map / num_languages but the graph "
+                    "declares lid: the model loads and lid 0 is fed"
+                ),
+            },
+        ),
+        (
+            "symbolic-embedding-width",
+            None,
+            zs_ml,
+            2,
+            True,
+            "audio",
+            {
+                "deviation": {"speaker_embedding": "width symbolic (embedding_dim)"},
+                "reason": (
+                    "speaker_embedding width is symbolic: the zero fallback is "
+                    "192 wide (the graph needs 192)"
+                ),
+            },
+        ),
+        (
+            "int64-durations",
+            None,
+            zs_ml,
+            2,
+            True,
+            "audio",
+            {
+                "deviation": {"durations": "dtype int64"},
+                "durations": "absent",
+                "warning": "durations-dtype",
+                "reason": (
+                    "durations declared int64: the audio is returned, the "
+                    "durations are treated as absent (no timing) with a warning"
+                ),
+            },
+        ),
+        (
+            "missing-output",
+            None,
+            zs_ml,
+            2,
+            True,
+            "error",
+            {
+                "deviation": {"output": "named audio"},
+                "error": "output-missing",
+                "reason": (
+                    "no output named 'output': a runtime must raise instead of "
+                    "reading another output as the audio"
+                ),
+            },
+        ),
+    ]
+
+
+ERRORS = {
+    "output-dtype": "piper-plus: output: wrong-dtype",
+    "output-missing": "piper-plus: output: missing",
+    "speaker-embedding-wrong-dim": "piper-plus: speaker_embedding: wrong-dim",
+}
+WARNINGS = {"durations-dtype": "piper-plus: durations: wrong-dtype"}
 
 
 def main() -> int:
@@ -412,61 +692,72 @@ def main() -> int:
             {"num_speakers": 2, "num_languages": 1, "prosody_dim": 0},
             tmp_dir / "zero-shot.onnx",
         )
-        v112 = make_v112_voice_cloning(
-            zs_ml, HERE / "v1.12-voice-cloning-multilingual-prosody.onnx"
-        )
-        sid_mask = make_sid_mask(zs, HERE / "fixture-426-sid-mask.onnx")
-        upstream = make_upstream_multispeaker(
-            zs, HERE / "legacy-upstream-multispeaker.onnx"
-        )
-        fp16 = make_fp16_output(zs_ml, HERE / "fp16-output.onnx")
+        models = {
+            "zero-shot-multilingual-prosody": zs_ml,
+            "multilingual-prosody": ml,
+            "v1.12-voice-cloning-multilingual-prosody": make_v112_voice_cloning(
+                zs_ml, HERE / "v1.12-voice-cloning-multilingual-prosody.onnx"
+            ),
+            "fixture-426-sid-mask": make_sid_mask(
+                zs, HERE / "fixture-426-sid-mask.onnx"
+            ),
+            "legacy-upstream-multispeaker": make_upstream_multispeaker(
+                zs, HERE / "legacy-upstream-multispeaker.onnx"
+            ),
+            "fp16-output": make_fp16_output(zs_ml, HERE / "fp16-output.onnx"),
+            "reversed-output-order": make_reversed_outputs(
+                zs_ml, HERE / "reversed-output-order.onnx"
+            ),
+            # Same graph as fixture-426-sid-mask (same bytes); its own file so
+            # that every runtime finds the config next to it.
+            "sid-single-speaker-config": make_sid_mask(
+                zs, HERE / "sid-single-speaker-config.onnx"
+            ),
+            "symbolic-embedding-width": make_symbolic_embedding_width(
+                zs_ml, HERE / "symbolic-embedding-width.onnx"
+            ),
+            "int64-durations": make_int64_durations(
+                zs_ml, HERE / "int64-durations.onnx"
+            ),
+            "missing-output": make_missing_output(zs_ml, HERE / "missing-output.onnx"),
+        }
+        # Same graph as multilingual-prosody (same bytes).
+        lid_copy = HERE / "lid-without-language-map.onnx"
+        lid_copy.write_bytes(ml.read_bytes())
+        models["lid-without-language-map"] = lid_copy
 
-    # (case name, spec kind or None, model, num_speakers, graph has lid, expect)
-    plan = [
-        (
-            "zero-shot-multilingual-prosody",
-            "zero-shot-multilingual-prosody",
-            zs_ml,
-            2,
-            True,
-            "audio",
-        ),
-        ("multilingual-prosody", "multilingual-prosody", ml, 1, True, "audio"),
-        (
-            "v1.12-voice-cloning-multilingual-prosody",
-            "v1.12-voice-cloning-multilingual-prosody",
-            v112,
-            1,
-            True,
-            "audio",
-        ),
-        ("fixture-426-sid-mask", "fixture-426-sid-mask", sid_mask, 2, False, "audio"),
-        (
-            "legacy-upstream-multispeaker",
-            "legacy-upstream-multispeaker",
-            upstream,
-            2,
-            False,
-            "audio",
-        ),
-        ("fp16-output", None, fp16, 2, True, "error"),
-    ]
     variants = {v["name"]: v for v in spec["variants"]}
     cases = []
-    for name, kind, path, num_speakers, multilingual, expect in plan:
+    for name, kind, base_kind, num_speakers, language_map, expect, extra in _plan(
+        models
+    ):
+        path = models[name]
+        assert path.stat().st_size <= 2048 * 1024, f"{name} is over 2048 KiB"
         config = path.with_suffix(".onnx.json")
-        write_config(config, num_speakers=num_speakers)
+        write_config(config, num_speakers=num_speakers, language_map=language_map)
         if kind is not None:
             ok, msg = checker.check_signature(path, variant=kind)
             assert ok, msg
+        else:
+            # Exactly one deviation from base_kind.
+            ok, msg = checker.check_signature(path, variant=base_kind)
+            assert not ok, f"{name} unexpectedly matches {base_kind}"
         sig, output_order = _signature(path)
         inputs = sig["inputs"]
         emb = inputs.get("speaker_embedding")
+        has_lid = "lid" in inputs
+        language = "en" if language_map else None
+        language_id = (
+            (LANGUAGE_ID_MAP["en"] if language_map else 0) if has_lid else None
+        )
         case = {
             "name": name,
             "kind": kind,
+            "base_kind": base_kind,
             "model": path.relative_to(REPO_ROOT).as_posix(),
             "config": config.relative_to(REPO_ROOT).as_posix(),
+            "config_num_speakers": num_speakers,
+            "config_has_language_id_map": language_map,
             "inputs": {
                 key: {"dtype": dtype, "shape": shape}
                 for key, (dtype, shape) in inputs.items()
@@ -476,36 +767,51 @@ def main() -> int:
                 for key, (dtype, shape) in sig["outputs"].items()
             },
             "output_order": output_order,
+            # The declared width (a symbolic name for symbolic-embedding-width).
             "speaker_embedding_dim": emb[1][1] if emb else None,
-            "language_id": LANGUAGE_ID_MAP["en"] if multilingual else None,
-            # The language of the text; fed as lid only when the graph has lid.
-            "language": "en",
+            # The width a runtime feeds and checks a caller embedding against.
+            "speaker_embedding_width": (
+                emb[1][1]
+                if emb and isinstance(emb[1][1], int)
+                else (192 if emb else None)
+            ),
+            # The lid fed for the text language (``language``); None = no lid.
+            "language_id": language_id,
+            # The language of the text; None = pass no language.
+            "language": language,
             "expect": expect,
+            **extra,
         }
-        if expect == "error":
-            case["error"] = "output-dtype"
-            case["reason"] = (
-                "audio output declared float16; a runtime must raise instead of "
-                "reading it as float32"
-            )
+        if emb:
+            # A caller embedding of this width is refused with ERRORS[...].
+            case["wrong_dim_width"] = case["speaker_embedding_width"] + 1
+        case["expected_feed"] = expected_feeds(path, language_id)
         outputs = _run_once(path, case)
-        assert outputs[0].size > 0, name
+        audio_name = "audio" if name == "missing-output" else "output"
+        assert outputs[audio_name].size > 0, name
         if kind is not None:
             assert set(case["inputs"]) == set(variants[kind]["inputs"]), name
         cases.append(case)
         print(f"{name}: {path.stat().st_size / 1024:.0f} KiB, inputs={sorted(inputs)}")
 
     payload = {
-        "schema_version": 1,
+        "schema_version": 2,
         "generated_by": "tests/fixtures/onnx_io_kinds/build_fixtures.py",
         "spec": "docs/spec/onnx-io-signature.toml",
         "rule": (
             "feed exactly the inputs the graph declares, with the declared dtype "
-            "and width (speaker_embedding width from the graph, mask only when "
-            "declared, lid whenever declared, sid whenever declared); read the "
-            "audio output by name and check that it is float32"
+            "and width (speaker_embedding width from the graph, 192 when "
+            "symbolic; mask only when declared; lid and sid whenever declared, "
+            "whatever the config says); read the outputs by name: the audio must "
+            "be float32, a non-float32 durations output is treated as absent "
+            "with a warning"
         ),
         "phoneme_ids": PHONEME_IDS,
+        # expected_feed.with_embedding uses this embedding: every value is
+        # 1/sqrt(width) (L2 norm 1).
+        "caller_embedding": "1/sqrt(width) in every element",
+        "errors": ERRORS,
+        "warnings": WARNINGS,
         "extra_cases_in_repo": {
             "zero-shot-prosody": "test/models/zero-shot-test.onnx",
             "legacy-hifigan-multilingual-prosody": "test/models/multilingual-test-medium.onnx",

@@ -257,13 +257,15 @@ message_example = "piper-plus: scales: length-scale-out-of-range (length_scale=5
 # ===========================================================================
 # speaker_id (sid) — multi-speaker models only
 # ===========================================================================
-# Optional ONNX input `sid: int64[1]`. Only present in multi-speaker
-# models (config.num_speakers > 1). For single-speaker models the
-# runtime MUST NOT pass `sid`; passing it triggers
-# `onnxruntime.InvalidArgument: too many inputs`.
+# Optional ONNX input `sid: int64[1]`. Fed if and only if the model graph
+# declares it (onnx-io-signature.toml [runtime_feed]), whatever
+# config.num_speakers says: a graph without `sid` MUST NOT get it (passing
+# it triggers `onnxruntime.InvalidArgument: too many inputs`), and a graph
+# that declares it gets it even when config.num_speakers is 1 or missing.
 #
-# For multi-speaker models with `sid` declared but no caller-provided
-# value, runtimes default to speaker 0.
+# With `sid` declared but no caller-provided value, runtimes default to
+# speaker 0. In JSONL, speaker_id must be a JSON integer >= 0
+# ([runtime_feed.jsonl_ids]): a string is `wrong-dtype`.
 #
 # Out-of-range values: the embedding lookup will silently index into
 # adjacent speakers (or crash on a CUDA bound check, depending on EP).
@@ -272,7 +274,7 @@ message_example = "piper-plus: scales: length-scale-out-of-range (length_scale=5
 [speaker_id]
 dtype = "int64"
 shape = "(1,)"
-present_when = "config.num_speakers > 1"
+present_when = "model graph declares 'sid' input"
 default_value = 0
 range_min_inclusive = 0
 range_max_exclusive = "num_speakers"     # i.e. valid IDs are [0, num_speakers - 1]

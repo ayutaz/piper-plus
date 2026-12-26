@@ -37,6 +37,7 @@ on:
       # One tiny model per ONNX kind (docs/spec/onnx-io-signature.toml
       # [runtime_feed]), read by test_onnx_io_kinds.rs in piper-core and piper-cli.
       - 'tests/fixtures/onnx_io_kinds/**'
+      - 'docs/spec/onnx-io-signature.toml'
       - 'tests/fixtures/cli_consumer/**'
       - 'test/fixtures/speaker_encoder_golden.json'
       - 'test/fixtures/kaldi_fbank_golden.json'
@@ -106,6 +107,7 @@ on:
       # One tiny model per ONNX kind (docs/spec/onnx-io-signature.toml
       # [runtime_feed]), read by test_onnx_io_kinds.rs in piper-core and piper-cli.
       - 'tests/fixtures/onnx_io_kinds/**'
+      - 'docs/spec/onnx-io-signature.toml'
       - 'tests/fixtures/cli_consumer/**'
       - 'test/fixtures/speaker_encoder_golden.json'
       - 'test/fixtures/kaldi_fbank_golden.json'

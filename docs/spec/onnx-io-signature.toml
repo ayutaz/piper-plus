@@ -274,27 +274,88 @@ overrides = { sid = { shape = [1] }, output = { shape = ["batch", "legacy_axis1"
 [runtime_feed]
 fixture = "tests/fixtures/onnx_io_kinds/cases.json"
 fixture_builder = "tests/fixtures/onnx_io_kinds/build_fixtures.py"
+# cases.json `expected_feed` lists, per case and scenario (default /
+# with_embedding / with_speaker_id_1), the sid / lid / speaker_embedding /
+# mask values a runtime must feed. build_fixtures.py computes them with the
+# training-side reference piper_train.ort_utils.build_conditioning_feed; the
+# runtimes' tests check the values they feed against it.
 # Feed an input if and only if the graph declares it.
 feed_only_declared = true
 # sid: whenever declared (also when a speaker_embedding is given); the
-# caller's speaker id, else 0. Not gated on config num_speakers.
+# caller's speaker id, else 0. Not gated on config num_speakers (1 or
+# missing included: case sid-single-speaker-config).
 sid = "declared -> speaker id or 0"
 # lid: whenever declared; the language id, else 0. Not gated on config
-# language_id_map or on a language being passed (warmup included).
+# language_id_map or on a language being passed (warmup included; case
+# lid-without-language-map).
 lid = "declared -> language id or 0"
+# The config never stops a model from loading because of these inputs: a
+# config with num_speakers 1 whose graph declares sid, or without
+# language_id_map / num_languages whose graph declares lid, loads in every
+# runtime (public API and CLI) and synthesizes phoneme-ID input. A text
+# language that is not in the (absent) map is the language_id contract's
+# business, not a load error.
+config_gates_load = false
 # speaker_embedding: the caller's embedding, else zeros of the width the
-# graph declares (192 when the axis is symbolic).
+# graph declares (192 when the axis is symbolic: case
+# symbolic-embedding-width).
 speaker_embedding = "declared -> embedding, else zeros of the graph width (192 if symbolic)"
+symbolic_width = 192
+# A caller embedding whose size is not that width (the graph width, 192
+# when symbolic) is refused before the session runs, in every public API
+# and CLI path that does not fit it to the model (a model with a mask,
+# JSONL, the C API), with a message that starts with this prefix
+# (inference-input-contract.toml [speaker_embedding.error_codes]). It is
+# never left to onnxruntime's own error.
+speaker_embedding_width_error = "piper-plus: speaker_embedding: wrong-dim"
 # speaker_embedding_mask: only when declared; 1 with a caller embedding,
 # 0 for the zero fallback. Never fed to a graph that does not declare it
 # (every current zero-shot export).
 speaker_embedding_mask = "declared -> 1 with an embedding, 0 for the zero fallback"
-# Outputs are read by name ("output", "durations"), never by index. The
-# audio output must be float32; any other dtype is an error with this
-# message prefix instead of reinterpreting the bytes. A warmup that meets
-# such an output logs the error and the model still loads; the first
-# synthesis raises it (Python / Rust CLI / C# / Go / WASM; the C++ warmup does not read
-# the outputs).
+# Outputs are read by name ("output", "durations"), never by index (case
+# reversed-output-order). The audio output must be float32; any other dtype
+# is an error with audio_dtype_error instead of reinterpreting the bytes. A
+# graph with no output named "output" is an error with audio_missing_error
+# (case missing-output); no runtime reads another output as the audio. A
+# warmup that meets either logs the error and the model still loads; the
+# first synthesis raises it (Python / Rust CLI / C# / Go / WASM; the C++
+# warmup does not read the outputs).
 read_outputs_by_name = true
 audio_dtype = "float32"
 audio_dtype_error = "piper-plus: output: wrong-dtype"
+audio_missing_error = "piper-plus: output: missing"
+# durations: optional. A durations output that is not float32 (case
+# int64-durations) does not fail the synthesis: the audio is returned, the
+# durations are treated as absent (no phoneme timing, no duration-based
+# trimming, as for a graph without durations) and a warning that starts
+# with durations_dtype_warning is logged once per synthesis (a warmup may
+# skip it).
+durations_dtype = "float32"
+durations_dtype_policy = "warn-and-ignore"
+durations_dtype_warning = "piper-plus: durations: wrong-dtype"
+
+# What a CLI does with these errors (Python runtime / Rust / Go / C# / C++ /
+# WASM Node CLI, and piper_train.infer_onnx):
+# - the error is one line on stderr that starts with "piper-plus: " (the
+#   codes above, speaker_id / language_id codes of
+#   inference-input-contract.toml); no stack trace; non-zero exit.
+# - a synthesis that fails leaves no output file behind: no 0-byte or
+#   44-byte header-only WAV is created, and an existing file is not
+#   truncated (synthesize first and write after, or write a temporary file
+#   and rename it). Files of lines that succeeded before the failure stay.
+[runtime_feed.cli]
+error_line_prefix = "piper-plus: "
+stack_trace = false
+leave_output_on_failure = false
+
+# speaker_id / language_id in a JSONL line (every runtime that reads JSONL):
+# a JSON integer >= 0. A string ("1"), a float, a boolean or another type is
+# refused with "piper-plus: speaker_id: wrong-dtype" (or language_id); a
+# negative integer with "...: out-of-range". The line is refused as one
+# error line, as above; null or a missing key means "not given" (0 when the
+# graph declares the input).
+[runtime_feed.jsonl_ids]
+accepted = "JSON integer >= 0"
+non_integer_error = "wrong-dtype"
+negative_error = "out-of-range"
+null_means = "not given"
