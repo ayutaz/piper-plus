@@ -6,6 +6,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Xunit;
+using static PiperPlus.Cli.Tests.OnnxIoKindsCliTests;
 
 namespace PiperPlus.Cli.Tests;
 
@@ -27,8 +28,10 @@ namespace PiperPlus.Cli.Tests;
 ///         <c>piper-plus: language_id: out-of-range</c>, before the map.</item>
 /// </list>
 /// The values fed are read from the <c>[DBG] ONNX feed: ...</c> lines.
+/// The helpers are <see cref="OnnxIoKindsCliTests"/>'s; this class is its own
+/// xUnit collection so it runs beside that one.
 /// </summary>
-public sealed partial class OnnxIoKindsCliTests
+public sealed class OnnxIoKindsLanguageIdCliTests
 {
     private const string NoMapCase = "lid-without-language-map";
     private const string MapCase = "multilingual-prosody";

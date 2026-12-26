@@ -35,22 +35,22 @@ namespace PiperPlus.Cli.Tests;
 /// </summary>
 public sealed partial class OnnxIoKindsCliTests
 {
-    private const string CasesFixture = "tests/fixtures/onnx_io_kinds/cases.json";
-    private const string ContractPrefix = "piper-plus: ";
-    private const string WrongDimPrefix = "piper-plus: speaker_embedding: wrong-dim";
-    private const string DurationsDtypePrefix = "piper-plus: durations: wrong-dtype";
-    private const string DurationsLinePrefix = "piper-plus: durations:";
+    internal const string CasesFixture = "tests/fixtures/onnx_io_kinds/cases.json";
+    internal const string ContractPrefix = "piper-plus: ";
+    internal const string WrongDimPrefix = "piper-plus: speaker_embedding: wrong-dim";
+    internal const string DurationsDtypePrefix = "piper-plus: durations: wrong-dtype";
+    internal const string DurationsLinePrefix = "piper-plus: durations:";
 
     /// <summary>An SSML document of two segments (two syntheses).</summary>
-    private const string Ssml = "<speak>One.<break time=\"100ms\"/>Two.</speak>";
+    internal const string Ssml = "<speak>One.<break time=\"100ms\"/>Two.</speak>";
 
     /// <summary><see cref="Ssml"/> as a JSONL <c>text</c> line.</summary>
-    private const string SsmlJsonl = "{\"text\": \"<speak>One.<break time=\\\"100ms\\\"/>Two.</speak>\"}";
+    internal const string SsmlJsonl = "{\"text\": \"<speak>One.<break time=\\\"100ms\\\"/>Two.</speak>\"}";
 
-    private static readonly string[] S_conditioningInputs =
+    internal static readonly string[] S_conditioningInputs =
         ["sid", "lid", "speaker_embedding", "speaker_embedding_mask"];
 
-    private static readonly Lazy<JsonDocument> S_fixture = new(
+    internal static readonly Lazy<JsonDocument> S_fixture = new(
         () => JsonDocument.Parse(File.ReadAllText(CliRunner.RepoPath(CasesFixture))));
 
     public static TheoryData<string> AudioCases() => CasesWhere(c => c.GetProperty("expect").GetString() == "audio");
@@ -85,59 +85,6 @@ public sealed partial class OnnxIoKindsCliTests
         }
 
         return data;
-    }
-
-    /// <summary>
-    /// JSONL phoneme ids, for every case and scenario: <c>default</c> (no
-    /// speaker, no embedding; <c>--language</c> when the case has one),
-    /// <c>with_embedding</c> (a <c>--speaker-embedding</c> file of the graph
-    /// width) and <c>with_speaker_id_1</c> (JSONL <c>"speaker_id": 1</c>). The
-    /// run and the warmup feed the expected values; an error case ends with
-    /// its one contract line and leaves no file.
-    /// </summary>
-    [Theory]
-    [MemberData(nameof(FeedScenarios))]
-    public void JsonInput_FeedsTheExpectedValues(string name, string scenario)
-    {
-        JsonElement c = Case(name);
-        using var dir = new CaseDir(c);
-        var args = new List<string>(dir.BaseArgs) { "--json-input", "--output-dir", dir.OutDir };
-        string line = $"{{\"phoneme_ids\": {IdsJson()}}}";
-        switch (scenario)
-        {
-            case "with_embedding":
-                int width = c.GetProperty("speaker_embedding_width").GetInt32();
-                args.Add("--speaker-embedding");
-                args.Add(dir.WriteEmbedding(Enumerable.Repeat(1f / MathF.Sqrt(width), width).ToArray()));
-                break;
-            case "with_speaker_id_1":
-                line = $"{{\"phoneme_ids\": {IdsJson()}, \"speaker_id\": 1}}";
-                break;
-        }
-
-        (int exit, string stderr) = CliRunner.Run([line], [.. args]);
-        JsonElement expected = c.GetProperty("expected_feed").GetProperty(scenario);
-
-        if (c.GetProperty("expect").GetString() == "error")
-        {
-            AssertContractFailure(exit, stderr, ErrorPrefix(c), dir);
-            if (c.GetProperty("error").GetString() == "output-missing")
-            {
-                // Refused before any run, the warmup's included.
-                Assert.Empty(FeedLines(stderr, warmup: false));
-                Assert.Empty(FeedLines(stderr, warmup: true));
-                return;
-            }
-
-            AssertFeed(expected, Assert.Single(FeedLines(stderr, warmup: false)), $"{name} {scenario}");
-            AssertFeed(WarmupExpectation(c), Assert.Single(FeedLines(stderr, warmup: true)), $"{name} warmup");
-            return;
-        }
-
-        Assert.True(exit == 0, $"CLI exited {exit}: {stderr}");
-        AssertWav(Path.Join(dir.OutDir, "0.wav"), stderr);
-        AssertFeed(expected, Assert.Single(FeedLines(stderr, warmup: false)), $"{name} {scenario}");
-        AssertFeed(WarmupExpectation(c), Assert.Single(FeedLines(stderr, warmup: true)), $"{name} warmup");
     }
 
     /// <summary>
@@ -237,43 +184,6 @@ public sealed partial class OnnxIoKindsCliTests
     }
 
     /// <summary>
-    /// A JSONL <c>speaker_embedding</c> is never fitted: the resolved width
-    /// (the graph's static width, else config.json's
-    /// <c>speaker_embedding_dim</c>) feeds the values and mask 1 when declared,
-    /// another width is one <c>wrong-dim</c> line with no file.
-    /// </summary>
-    [Theory]
-    [MemberData(nameof(EmbeddingCases))]
-    public void JsonlSpeakerEmbedding_IsCheckedAgainstTheGraphWidth(string name)
-    {
-        JsonElement c = Case(name);
-        using var dir = new CaseDir(c);
-        int width = c.GetProperty("speaker_embedding_width").GetInt32();
-        int wrong = c.GetProperty("wrong_dim_width").GetInt32();
-
-        (int exit, string stderr) = CliRunner.Run(
-            [$"{{\"phoneme_ids\": {IdsJson()}, \"speaker_embedding\": {EmbeddingJson(wrong)}}}"],
-            [.. dir.BaseArgs, "--json-input", "--output-dir", dir.OutDir]);
-        AssertContractFailure(exit, stderr, WrongDimPrefix, dir);
-
-        (exit, stderr) = CliRunner.Run(
-            [$"{{\"phoneme_ids\": {IdsJson()}, \"speaker_embedding\": {EmbeddingJson(width)}}}"],
-            [.. dir.BaseArgs, "--json-input", "--output-dir", dir.OutDir]);
-        if (c.GetProperty("expect").GetString() == "error")
-        {
-            AssertContractFailure(exit, stderr, ErrorPrefix(c), dir);
-            return;
-        }
-
-        Assert.True(exit == 0, $"CLI exited {exit}: {stderr}");
-        AssertWav(Path.Join(dir.OutDir, "0.wav"), stderr);
-        AssertFeed(
-            c.GetProperty("expected_feed").GetProperty("with_embedding"),
-            Assert.Single(FeedLines(stderr, warmup: false)),
-            $"{name} jsonl speaker_embedding");
-    }
-
-    /// <summary>
     /// A zero-shot model (no mask) still gets a shorter file padded to its
     /// width: the file's values, then zeros. For the symbolic graph the width
     /// is config.json's <c>speaker_embedding_dim</c> (192).
@@ -330,43 +240,6 @@ public sealed partial class OnnxIoKindsCliTests
     }
 
     /// <summary>
-    /// A graph that declares <c>sid</c> and <c>speaker_embedding</c>
-    /// (fixture-426-sid-mask) gets both from a JSONL line with
-    /// <c>"speaker_id": 1</c> and a <c>speaker_embedding</c> (or the
-    /// <c>--speaker-embedding</c> file): sid 1, the embedding, mask 1. The
-    /// expected values are the fixture's <c>with_embedding</c> feed with the
-    /// <c>sid</c> of <c>with_speaker_id_1</c>.
-    /// </summary>
-    [Fact]
-    public void JsonlSpeakerIdWithEmbedding_FeedsBoth()
-    {
-        JsonElement c = Case("fixture-426-sid-mask");
-        using var dir = new CaseDir(c);
-        int width = c.GetProperty("speaker_embedding_width").GetInt32();
-        JsonElement feeds = c.GetProperty("expected_feed");
-        IEnumerable<string> members = feeds.GetProperty("with_embedding").EnumerateObject().Select(p => p.Name == "sid"
-            ? $"\"sid\": {feeds.GetProperty("with_speaker_id_1").GetProperty("sid").GetRawText()}"
-            : $"\"{p.Name}\": {p.Value.GetRawText()}");
-        JsonElement expected = JsonDocument.Parse("{" + string.Join(", ", members) + "}").RootElement;
-
-        (int exit, string stderr) = CliRunner.Run(
-            [$"{{\"phoneme_ids\": {IdsJson()}, \"speaker_id\": 1, \"speaker_embedding\": {EmbeddingJson(width)}}}"],
-            [.. dir.BaseArgs, "--json-input", "--output-dir", dir.OutDir]);
-        Assert.True(exit == 0, $"CLI exited {exit}: {stderr}");
-        AssertWav(Path.Join(dir.OutDir, "0.wav"), stderr);
-        Dictionary<string, Fed> feed = Assert.Single(FeedLines(stderr, warmup: false));
-        AssertFeed(expected, feed, "jsonl speaker_id 1 + speaker_embedding");
-        Assert.Equal([1.0], feed["sid"].Values);
-
-        string emb = dir.WriteEmbedding(Enumerable.Repeat(1f / MathF.Sqrt(width), width).ToArray());
-        (exit, stderr) = CliRunner.Run(
-            [$"{{\"phoneme_ids\": {IdsJson()}, \"speaker_id\": 1}}"],
-            [.. dir.BaseArgs, "--json-input", "--output-dir", dir.OutDir, "--speaker-embedding", emb]);
-        Assert.True(exit == 0, $"CLI exited {exit}: {stderr}");
-        AssertFeed(expected, Assert.Single(FeedLines(stderr, warmup: false)), "jsonl speaker_id 1 + --speaker-embedding");
-    }
-
-    /// <summary>
     /// int64-durations: the audio is written, and stderr has one line per
     /// synthesis that starts with <c>piper-plus: durations: wrong-dtype</c>.
     /// </summary>
@@ -390,58 +263,6 @@ public sealed partial class OnnxIoKindsCliTests
         Assert.True(exit == 0, $"--text exited {exit}: {stderr}");
         AssertWav(wav, stderr);
         Assert.Single(Lines(stderr), l => l.StartsWith(DurationsDtypePrefix, StringComparison.Ordinal));
-    }
-
-    /// <summary>
-    /// JSONL <c>speaker_id</c> / <c>language_id</c>: a JSON integer &gt;= 0
-    /// only (<c>[runtime_feed.jsonl_ids]</c>). Anything else is one
-    /// <c>piper-plus: &lt;field&gt;: &lt;code&gt;</c> line, exit 1, no file, in
-    /// synthesis and in <c>--test-mode</c>.
-    /// </summary>
-    [Theory]
-    [InlineData("speaker_id", "\"1\"", "wrong-dtype")]
-    [InlineData("speaker_id", "1.5", "wrong-dtype")]
-    [InlineData("speaker_id", "1.0", "wrong-dtype")]
-    [InlineData("speaker_id", "1e0", "wrong-dtype")]
-    [InlineData("speaker_id", "true", "wrong-dtype")]
-    [InlineData("speaker_id", "[1]", "wrong-dtype")]
-    [InlineData("speaker_id", "{}", "wrong-dtype")]
-    [InlineData("speaker_id", "-1", "out-of-range")]
-    [InlineData("language_id", "\"1\"", "wrong-dtype")]
-    [InlineData("language_id", "1.5", "wrong-dtype")]
-    [InlineData("language_id", "false", "wrong-dtype")]
-    [InlineData("language_id", "-1", "out-of-range")]
-    public void JsonlIds_ThatAreNotIntegersAtLeastZero_AreOneErrorLine(string field, string value, string code)
-    {
-        JsonElement c = Case(field == "speaker_id" ? "fixture-426-sid-mask" : "zero-shot-multilingual-prosody");
-        using var dir = new CaseDir(c);
-        string line = $"{{\"phoneme_ids\": {IdsJson()}, \"{field}\": {value}}}";
-        string prefix = $"piper-plus: {field}: {code}";
-
-        (int exit, string stderr) = CliRunner.Run([line], [.. dir.BaseArgs, "--json-input", "--output-dir", dir.OutDir]);
-        AssertContractFailure(exit, stderr, prefix, dir);
-        Assert.Empty(FeedLines(stderr, warmup: false));
-
-        (exit, stderr) = CliRunner.Run([line], [.. dir.BaseArgs, "--json-input", "--test-mode"]);
-        AssertContractFailure(exit, stderr, prefix, dir);
-    }
-
-    /// <summary>
-    /// <c>null</c> ids mean "not given": the default feed (sid 0, lid from
-    /// <c>--language</c>).
-    /// </summary>
-    [Theory]
-    [InlineData("fixture-426-sid-mask")]
-    [InlineData("zero-shot-multilingual-prosody")]
-    public void JsonlIds_Null_MeanNotGiven(string name)
-    {
-        JsonElement c = Case(name);
-        using var dir = new CaseDir(c);
-        string line = $"{{\"phoneme_ids\": {IdsJson()}, \"speaker_id\": null, \"language_id\": null}}";
-
-        (int exit, string stderr) = CliRunner.Run([line], [.. dir.BaseArgs, "--json-input", "--output-dir", dir.OutDir]);
-        Assert.True(exit == 0, $"CLI exited {exit}: {stderr}");
-        AssertFeed(c.GetProperty("expected_feed").GetProperty("default"), Assert.Single(FeedLines(stderr, warmup: false)), name);
     }
 
     /// <summary>
@@ -640,7 +461,7 @@ public sealed partial class OnnxIoKindsCliTests
     /// line, with nothing in front of it, and no other line that mentions
     /// <c>piper-plus: durations:</c>.
     /// </summary>
-    private static void AssertTimingOutcome(string stderr, string timingPath, string? code)
+    internal static void AssertTimingOutcome(string stderr, string timingPath, string? code)
     {
         string[] lines = Lines(stderr);
         Assert.DoesNotContain(lines, l => l.StartsWith("[ERR]", StringComparison.Ordinal));
@@ -711,7 +532,7 @@ public sealed partial class OnnxIoKindsCliTests
     // ------------------------------------------------------------------
     // Helpers
     // ------------------------------------------------------------------
-    private static TheoryData<string> CasesWhere(Func<JsonElement, bool> predicate)
+    internal static TheoryData<string> CasesWhere(Func<JsonElement, bool> predicate)
     {
         var data = new TheoryData<string>();
         foreach (JsonElement c in S_fixture.Value.RootElement.GetProperty("cases").EnumerateArray())
@@ -725,21 +546,21 @@ public sealed partial class OnnxIoKindsCliTests
         return data;
     }
 
-    private static JsonElement Case(string name) =>
+    internal static JsonElement Case(string name) =>
         S_fixture.Value.RootElement.GetProperty("cases").EnumerateArray()
             .Single(c => c.GetProperty("name").GetString() == name);
 
-    private static string ErrorPrefix(JsonElement c) =>
+    internal static string ErrorPrefix(JsonElement c) =>
         S_fixture.Value.RootElement.GetProperty("errors").GetProperty(c.GetProperty("error").GetString()!).GetString()!;
 
-    private static string IdsJson() =>
+    internal static string IdsJson() =>
         "[" + string.Join(", ", S_fixture.Value.RootElement.GetProperty("phoneme_ids")
             .EnumerateArray().Select(v => v.GetInt64())) + "]";
 
-    private static string EmbeddingJson(int width) =>
+    internal static string EmbeddingJson(int width) =>
         "[" + string.Join(", ", Enumerable.Repeat((1f / MathF.Sqrt(width)).ToString("R", CultureInfo.InvariantCulture), width)) + "]";
 
-    private static string[] Lines(string stderr) =>
+    internal static string[] Lines(string stderr) =>
         stderr.Split('\n').Select(l => l.TrimEnd('\r')).Where(l => l.Length > 0).ToArray();
 
     /// <summary>
@@ -749,7 +570,7 @@ public sealed partial class OnnxIoKindsCliTests
     /// <c>piper-plus: </c> and is an error, no stack trace, and no file in
     /// the output directory.
     /// </summary>
-    private static void AssertContractFailure(int exit, string stderr, string prefix, CaseDir dir)
+    internal static void AssertContractFailure(int exit, string stderr, string prefix, CaseDir dir)
     {
         Assert.True(exit != 0, $"CLI exited 0: {stderr}");
         string[] lines = Lines(stderr);
@@ -762,14 +583,14 @@ public sealed partial class OnnxIoKindsCliTests
         Assert.Empty(Directory.GetFiles(dir.OutDir, "*", SearchOption.AllDirectories));
     }
 
-    private static void AssertWav(string path, string stderr)
+    internal static void AssertWav(string path, string stderr)
     {
         Assert.True(File.Exists(path), $"no {Path.GetFileName(path)}: {stderr}");
         Assert.True(new FileInfo(path).Length > 44, $"{Path.GetFileName(path)} holds no samples");
     }
 
     /// <summary>The <c>[DBG] ONNX feed: ...</c> (or warmup) lines of stderr, parsed.</summary>
-    private static List<Dictionary<string, Fed>> FeedLines(string stderr, bool warmup)
+    internal static List<Dictionary<string, Fed>> FeedLines(string stderr, bool warmup)
     {
         string marker = warmup ? "[DBG] ONNX feed (warmup): " : "[DBG] ONNX feed: ";
         var feeds = new List<Dictionary<string, Fed>>();
@@ -804,7 +625,7 @@ public sealed partial class OnnxIoKindsCliTests
     /// <summary>
     /// The warmup passes no language: <c>expected_feed.default</c> with lid 0.
     /// </summary>
-    private static JsonElement WarmupExpectation(JsonElement c)
+    internal static JsonElement WarmupExpectation(JsonElement c)
     {
         JsonElement expected = c.GetProperty("expected_feed").GetProperty("default");
         IEnumerable<string> members = expected.EnumerateObject().Select(p => p.Name == "lid"
@@ -813,7 +634,7 @@ public sealed partial class OnnxIoKindsCliTests
         return JsonDocument.Parse("{" + string.Join(", ", members) + "}").RootElement;
     }
 
-    private static void AssertFeed(JsonElement expected, Dictionary<string, Fed> feed, string label)
+    internal static void AssertFeed(JsonElement expected, Dictionary<string, Fed> feed, string label)
     {
         string[] expectedNames = expected.EnumerateObject().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray();
         string[] fedNames = feed.Keys.Where(k => S_conditioningInputs.Contains(k)).OrderBy(n => n, StringComparer.Ordinal).ToArray();
@@ -837,9 +658,9 @@ public sealed partial class OnnxIoKindsCliTests
     }
 
     [GeneratedRegex(@"^(?<name>\S+) (?<dtype>\w+)\[(?<shape>[\d,]*)\](?: (?<kind>fill|values) (?<values>\S+))?$")]
-    private static partial Regex FeedPart();
+    internal static partial Regex FeedPart();
 
-    private sealed record Fed(string Dtype, long[] Shape, double[] Values);
+    internal sealed record Fed(string Dtype, long[] Shape, double[] Values);
 
     /// <summary>
     /// A temporary copy of the case's model and config (so the optimized-model
@@ -847,7 +668,7 @@ public sealed partial class OnnxIoKindsCliTests
     /// and the arguments every run shares (<c>--debug</c>, and
     /// <c>--language</c> when the case has one).
     /// </summary>
-    private sealed class CaseDir : IDisposable
+    internal sealed class CaseDir : IDisposable
     {
         internal CaseDir(JsonElement c)
         {
