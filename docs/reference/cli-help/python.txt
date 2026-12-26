@@ -51,9 +51,8 @@ options:
   --speaker-embedding, --speaker_embedding FILE
                         Path to speaker embedding file (.npy, float32) for
                         zero-shot TTS. Its length must be the model's
-                        speaker_embedding width: 192 for a zero-shot model,
-                        the model's own width (e.g. 256) for a model with
-                        speaker_embedding_mask
+                        speaker_embedding width: the width the graph declares,
+                        else the config's speaker_embedding_dim
   --length-scale, --length_scale LENGTH_SCALE
                         Phoneme length
   --noise-scale, --noise_scale NOISE_SCALE
@@ -89,11 +88,16 @@ options:
                         formats and matching rules as the other runtimes
                         (docs/features/custom-dictionary.md). Not applied to
                         --json-input phoneme_ids
-  --output-timing FILE  Write phoneme timing to FILE ('-' for stdout); needs a
-                        model with a durations output. With --output-dir each
-                        input line gets FILE_001, FILE_002, ... (the suffix
-                        goes before the extension). Not available with
-                        --output-raw, --streaming or --json-input
+  --output-timing FILE  Write phoneme timing to FILE ('-' for stdout) from the
+                        model's durations output. When the durations cannot be
+                        used (not float32, no durations output, or none that
+                        line up, e.g. SSML) the audio is still written, the
+                        timing file is not, and stderr gets one 'piper-plus:
+                        durations: <code> (...); no timing written to FILE'
+                        line per timing file. With --output-dir each input
+                        line gets FILE_001, FILE_002, ... (the suffix goes
+                        before the extension). Not available with --output-
+                        raw, --streaming or --json-input
   --timing-format {json,tsv,srt}
                         Format of --output-timing: json, tsv or srt (default:
                         json)

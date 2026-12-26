@@ -264,7 +264,10 @@ message_example = "piper-plus: scales: length-scale-out-of-range (length_scale=5
 # that declares it gets it even when config.num_speakers is 1 or missing.
 #
 # With `sid` declared but no caller-provided value, runtimes default to
-# speaker 0. In JSONL, speaker_id must be a JSON integer >= 0
+# speaker 0. A speaker id and a speaker_embedding given together are not
+# exclusive: a graph that declares `sid` gets the caller's id beside the
+# embedding (Issue #426 models declare both; the mask picks the
+# conditioning). In JSONL, speaker_id must be a JSON integer >= 0
 # ([runtime_feed.jsonl_ids]): a string is `wrong-dtype`.
 #
 # Out-of-range values: the embedding lookup will silently index into
@@ -282,8 +285,11 @@ range_max_exclusive = "num_speakers"     # i.e. valid IDs are [0, num_speakers -
 [speaker_id.error_codes]
 prefix = "piper-plus: speaker_id: "
 codes = [
-    "out-of-range",                        # >= num_speakers or < 0
-    "passed-to-single-speaker-model",      # sid given but num_speakers <= 1
+    # < 0. Some runtimes also refuse >= num_speakers when config.json gives
+    # num_speakers > 1; a config with num_speakers 1 or none never gates sid
+    # ([runtime_feed] sid; the former passed-to-single-speaker-model code is
+    # gone: such a sid is fed).
+    "out-of-range",
     "wrong-dtype",
 ]
 
@@ -368,9 +374,72 @@ description = "v2 zero-shot canonical. New v2 exports use this dim; the encoder 
 # read alike in all five: tests/fixtures/speaker_embedding/cases.json, made by
 # scripts/regenerate_speaker_embedding_fixture.py, lists the values each case
 # gives or the reason (dtype / fortran_order / truncated) it is an error.
+# ---------------------------------------------------------------------------
+# Width of speaker_embedding (Issue #1082)
+# ---------------------------------------------------------------------------
+# Resolved when the voice is loaded, from the model graph:
+#   - static second axis: that width. config.json's optional top-level
+#     `speaker_embedding_dim`, when present, must equal it
+#     (config-dim-mismatch otherwise).
+#   - dynamic axis (symbolic / -1 / 0): the config's speaker_embedding_dim;
+#     without it the load fails (dim-unknown). No runtime assumes 192 or 256.
+#   - config value not a positive JSON integer (0, negative, a fraction, a
+#     string such as "192", a boolean): invalid-config-dim, never a JSON
+#     type error of the runtime's parser.
+#   - no speaker_embedding input: no width is needed and the config key is
+#     ignored.
+# The resolved width is used for the zero embedding fed when the caller gives
+# none (mask 0), for warm-up, and to check the length of an embedding the
+# caller gives (wrong-dim). export_onnx.py writes a static width (192), and
+# the training side does not write speaker_embedding_dim, so released models
+# load as before. The same rule as PR #1418; the shared cases here are
+# symbolic-embedding-width (config 192) and
+# symbolic-embedding-width-no-config-dim (load-error) of
+# tests/fixtures/onnx_io_kinds/cases.json (onnx-io-signature.toml
+# [runtime_feed]). The WASM loader cannot tell 192.0 from 192 (JSON.parse).
+[speaker_embedding.resolution]
+source = "graph-input-shape"
+config_key = "speaker_embedding_dim"
+config_key_required = false
+dynamic_axis_without_config = "error"
+checked_when = "voice-load"
+fixture = "tests/fixtures/onnx_io_kinds/cases.json"
+# Test files that load the cases of that fixture through each runtime's
+# load path (public API and CLI).
+consumers = [
+    "src/python_run/tests/test_onnx_io_kinds_feed.py",
+    "src/python_run/tests/test_voice_speaker_embedding.py",
+    "src/python_run/tests/test_piper_plus_engine.py",
+    "src/python/tests/test_onnx_runtime_feed_kinds.py",
+    "docker/python-inference/test_openai_api.py",
+    "docker/webui/test_app.py",
+    "src/rust/piper-core/tests/test_onnx_io_kinds.rs",
+    "src/rust/piper-cli/tests/test_onnx_io_kinds.rs",
+    "src/go/piperplus/onnx_io_kinds_integration_test.go",
+    "src/go/cmd/piper-plus/onnx_io_kinds_integration_test.go",
+    "src/csharp/PiperPlus.Core.Tests/OnnxIoKindsContractTests.cs",
+    "src/csharp/PiperPlus.Cli.Tests/OnnxIoKindsCliTests.cs",
+    "src/cpp/tests/test_onnx_io_kinds.cpp",
+    "src/cpp/tests/test_onnx_io_kinds_cli.cpp",
+    "src/wasm/openjtalk-web/test/js/test-onnx-io-kinds.js",
+]
+
 # A zero-shot model (speaker_embedding without speaker_embedding_mask) gets
-# 192 values in Rust, Go, C# and C++: fewer are padded with zeros, more are
-# truncated, with a warning.
+# the width resolved in [speaker_embedding.resolution] (192 for the public
+# models) in the Rust, Go, C# and C++ CLIs: fewer values are padded with
+# zeros, more are truncated, with a warning. Any other model, an embedding in
+# a JSONL line and one given to a library API must already have that width;
+# a different length is wrong-dim.
+#
+# Errors of the file itself are one stderr line, exit status 1, before any
+# synthesis (no output file): a path that does not exist is
+# `piper-plus: speaker_embedding: file-not-found (<path>...)`; anything else
+# that cannot be read is `piper-plus: speaker_embedding: unreadable (<path>:
+# <reason>)`: not a regular file (a directory) or not openable, a malformed
+# .npy (magic / version / header / dtype / fortran_order / truncated), raw
+# data that is not a multiple of 4 bytes, and a file with no values (0-byte
+# raw data, an .npy of shape (0,)): an all-zero speaker would hide the broken
+# file. Python's piper_plus CLI and piper_train.infer_onnx read .npy only.
 [speaker_embedding.file]
 npy_magic = "\\x93NUMPY"
 npy_versions = ["1.0", "2.0", "3.0"]
@@ -379,12 +448,22 @@ npy_order = "C; fortran_order only with at most one dimension above 1"
 npy_short_data = "error (truncated); bytes after the data are ignored"
 raw_format = "float32 little-endian, a multiple of 4 bytes (not read by Python)"
 zero_shot_length = 192
+empty_file = "error (unreadable); only a file with at least one value is padded"
+zero_shot_length_source = "the width of [speaker_embedding.resolution]; zero_shot_length is the public models' width"
+other_length = "the width of [speaker_embedding.resolution]; a different length is wrong-dim (#1082)"
+missing_file_error = "file-not-found"
+unreadable_file_error = "unreadable"
 fixture = "tests/fixtures/speaker_embedding/cases.json"
 
 [speaker_embedding.error_codes]
 prefix = "piper-plus: speaker_embedding: "
 codes = [
-    "wrong-dim",                # dim != session.get_inputs()['speaker_embedding'].shape[1]
+    "wrong-dim",                # length != the width of [speaker_embedding.resolution]
+    "config-dim-mismatch",      # config speaker_embedding_dim != static graph width
+    "dim-unknown",              # dynamic graph width and no config speaker_embedding_dim
+    "invalid-config-dim",       # config speaker_embedding_dim is not a positive integer
+    "file-not-found",           # --speaker-embedding path does not exist
+    "unreadable",               # --speaker-embedding file cannot be read or holds no values
     "not-l2-normalized",        # |norm - 1| > 1e-3
     "wrong-dtype",
     "wrong-rank",

@@ -282,8 +282,10 @@ fixture_builder = "tests/fixtures/onnx_io_kinds/build_fixtures.py"
 # Feed an input if and only if the graph declares it.
 feed_only_declared = true
 # sid: whenever declared (also when a speaker_embedding is given); the
-# caller's speaker id, else 0. Not gated on config num_speakers (1 or
-# missing included: case sid-single-speaker-config).
+# caller's speaker id, else 0. A caller that gives both a speaker id and an
+# embedding gets both fed: they are not exclusive (Python / Rust / Go / C# /
+# C++). Not gated on config num_speakers (1 or missing included: case
+# sid-single-speaker-config).
 sid = "declared -> speaker id or 0"
 # lid: whenever declared; the language id, else 0. Not gated on config
 # language_id_map or on a language being passed (warmup included; case
@@ -296,17 +298,26 @@ lid = "declared -> language id or 0"
 # language that is not in the (absent) map is the language_id contract's
 # business, not a load error.
 config_gates_load = false
-# speaker_embedding: the caller's embedding, else zeros of the width the
-# graph declares (192 when the axis is symbolic: case
-# symbolic-embedding-width).
-speaker_embedding = "declared -> embedding, else zeros of the graph width (192 if symbolic)"
-symbolic_width = 192
-# A caller embedding whose size is not that width (the graph width, 192
-# when symbolic) is refused before the session runs, in every public API
-# and CLI path that does not fit it to the model (a model with a mask,
-# JSONL, the C API), with a message that starts with this prefix
-# (inference-input-contract.toml [speaker_embedding.error_codes]). It is
-# never left to onnxruntime's own error.
+# speaker_embedding: the caller's embedding, else zeros of the width
+# resolved when the voice loads (inference-input-contract.toml
+# [speaker_embedding.resolution], the rule of PR #1418): the graph's static
+# width (a config.json speaker_embedding_dim must equal it:
+# config-dim-mismatch), else config.json's speaker_embedding_dim for a
+# dynamic axis (case symbolic-embedding-width, config 192). A dynamic axis
+# without speaker_embedding_dim fails the load with
+# speaker_embedding_dim_error (case symbolic-embedding-width-no-config-dim,
+# expect "load-error": public API load / initialize, the CLIs with one line
+# and exit 1, C API piper_plus_create with PIPER_PLUS_ERR_CONFIG); a config
+# value that is not a positive JSON integer is invalid-config-dim. No
+# runtime assumes 192 or 256. The same width is used by the warmup.
+speaker_embedding = "declared -> embedding, else zeros of the resolved width (graph, else config speaker_embedding_dim, else load error)"
+speaker_embedding_dim_error = "piper-plus: speaker_embedding: dim-unknown"
+# A caller embedding whose size is not that width is refused before the
+# session runs, in every public API and CLI path that does not fit it to the
+# model (a model with a mask, JSONL, the C API), with a message that starts
+# with this prefix (inference-input-contract.toml
+# [speaker_embedding.error_codes]). It is never left to onnxruntime's own
+# error.
 speaker_embedding_width_error = "piper-plus: speaker_embedding: wrong-dim"
 # speaker_embedding_mask: only when declared; 1 with a caller embedding,
 # 0 for the zero fallback. Never fed to a graph that does not declare it
@@ -347,6 +358,44 @@ durations_dtype_warning = "piper-plus: durations: wrong-dtype"
 error_line_prefix = "piper-plus: "
 stack_trace = false
 leave_output_on_failure = false
+
+# --output-timing when the durations cannot be used (Python runtime / Rust /
+# Go / C# / C++ CLIs; the WASM Node CLI, piper_train.infer_onnx and the
+# docker CLI have no --output-timing):
+# - the audio is written, no timing file is created (an existing one is left
+#   as it was), and the exit status is 0;
+# - one line per timing file not written (N lines for N JSONL / batch
+#   utterances), on stderr, starting with "piper-plus: durations: " and
+#   without another prefix ([WRN] / WARNING: / time=...):
+#     piper-plus: durations: <code> (<reason>); no timing written to <path>
+#   Rust's deprecated --timing writes "...; no timing written to stderr";
+#   Python writes "stdout" for the path "-".
+# - code: wrong-dtype (the durations output is not float32, case
+#   int64-durations), missing (the graph has no durations output, case
+#   legacy-upstream-multispeaker), unavailable (float32 durations are
+#   declared but this synthesis has none aligned with its phonemes: SSML in
+#   Python / Rust / Go / C#, an input without phoneme timing such as SSML of
+#   only <break> in C++).
+# - the library's per-synthesis durations warning is not printed besides
+#   that line: exactly one stderr line contains "piper-plus: durations:" per
+#   timing file not written.
+# - printed with --quiet too: it is the only notice that a requested file
+#   was not written. Without --output-timing, a non-float32 durations output
+#   gets the library warning once per synthesis (--quiet may silence it) and
+#   a graph without durations gets nothing.
+# SSML timing differs: C++ writes the concatenated timing of the SSML text
+# segments when each has phonemes; Python, Rust, Go and C# write no timing
+# for SSML (unavailable).
+[runtime_feed.timing]
+applies_to = ["python-runtime", "rust", "go", "csharp", "cpp"]
+audio_written = true
+timing_file_written = false
+exit_status = 0
+line_format = "piper-plus: durations: <code> (<reason>); no timing written to <path>"
+lines = "one per timing file not written"
+codes = ["wrong-dtype", "missing", "unavailable"]
+library_warning_besides = false
+shown_with_quiet = true
 
 # speaker_id / language_id in a JSONL line (every runtime that reads JSONL):
 # a JSON integer >= 0. A string ("1"), a float, a boolean or another type is

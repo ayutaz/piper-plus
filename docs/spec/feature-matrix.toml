@@ -1604,7 +1604,7 @@ status = "implemented"
 files = ["src/csharp/PiperPlus.Cli/Program.cs", "src/csharp/PiperPlus.Cli/SpeakerEmbeddingFile.cs"]
 tests = ["src/csharp/PiperPlus.Core.Tests/CliIntegrationTests.cs", "src/csharp/PiperPlus.Cli.Tests/SpeakerEmbeddingFileTests.cs"]
 refs = ["--speaker-embedding", "SpeakerEmbeddingFile"]
-note = "CLI が SpeakerEmbeddingFile.Load でファイルを読む (.npy は magic で判定、それ以外は raw float32 LE)。.npy の dtype・fortran_order・データ不足は共通 fixture tests/fixtures/speaker_embedding/cases.json の規則で、SpeakerEmbeddingFileTests が本番コードで全 case を読む (#1422)。192 に 0 埋め・切り詰め。CLI を通すテストは不正サイズ・空ファイルのエラーだけで、読めた embedding で合成するテストは無い"
+note = "CLI が SpeakerEmbeddingFile.Load でファイルを読む (.npy は magic で判定、それ以外は raw float32 LE)。.npy の dtype・fortran_order・データ不足は共通 fixture tests/fixtures/speaker_embedding/cases.json の規則で、SpeakerEmbeddingFileTests が本番コードで全 case を読む (#1422)。zero-shot モデルは解決した幅 (公開モデルは 192) に 0 埋め・切り詰め。読めた embedding で合成するのは onnx_runtime_feed の OnnxIoKindsCliTests"
 
 [feature.cells."Rust core"]
 status = "implemented"
@@ -1618,7 +1618,7 @@ status = "implemented"
 files = ["src/rust/piper-cli/src/main.rs"]
 tests = ["src/rust/piper-cli/tests/test_cli_smoke.rs", "src/rust/piper-cli/src/main.rs"]
 refs = ["--speaker-embedding", "load_speaker_embedding"]
-note = "--speaker-embedding PATH (.npy か raw float32 LE を magic で判定、192 次元に 0 埋め・切り詰め) を load_speaker_embedding が読む。.npy の dtype・fortran_order・データ不足は共通 fixture tests/fixtures/speaker_embedding/cases.json の規則 (main.rs の単体テストが全 case を読む、#1422)。--speaker / --reference-audio との排他を CLI で判定する。CLI を起動するテストは --speaker との排他エラーだけで、埋め込みで合成するテストは無い (読み込みは main.rs 内の単体テスト)"
+note = "--speaker-embedding PATH (.npy か raw float32 LE を magic で判定、zero-shot モデルは解決した幅に 0 埋め・切り詰め) を load_speaker_embedding が読む。.npy の dtype・fortran_order・データ不足は共通 fixture tests/fixtures/speaker_embedding/cases.json の規則 (main.rs の単体テストが全 case を読む、#1422)。--speaker / --reference-audio との排他を CLI で判定する。CLI を起動するテストは --speaker との排他エラーだけで、埋め込みで合成するテストは無い (読み込みは main.rs 内の単体テスト)"
 
 [feature.cells."Rust G2P"]
 status = "n/a"
@@ -1640,7 +1640,7 @@ status = "implemented"
 files = ["src/go/cmd/piper-plus/main.go"]
 tests = ["src/go/cmd/piper-plus/main_test.go"]
 refs = ["speaker-embedding"]
-note = "ファイル読み込みは runtime の LoadSpeakerEmbeddingFile。zero-shot モデル (Voice.IsZeroShot: speaker_embedding があり mask が無い) では 192 に 0 埋め・切り詰めて警告する (Rust / C# / C++ と同じ、speaker_embedding_test.go、#1422)。CLI は --reference-audio / --speaker との排他を自前で判定する。CLI のテストはフラグ登録の確認 (TestRootCmd_LocalFlags_Defined) だけ"
+note = "ファイル読み込みは runtime の LoadSpeakerEmbeddingFile。zero-shot モデル (Voice.IsZeroShot: speaker_embedding があり mask が無い) では解決した幅 (公開モデルは 192) に 0 埋め・切り詰めて警告する (Rust / C# / C++ と同じ、speaker_embedding_test.go、#1422)。CLI は --reference-audio / --speaker との排他を自前で判定する。CLI のテストはフラグ登録の確認 (TestRootCmd_LocalFlags_Defined) だけ"
 
 [feature.cells."Go G2P"]
 status = "n/a"
@@ -1662,7 +1662,7 @@ status = "implemented"
 files = ["src/cpp/main.cpp", "src/cpp/speaker_embedding_io.hpp", "src/cpp/piper_plus_c_api.cpp", "src/cpp/piper_plus.h"]
 tests = ["src/cpp/tests/test_zero_shot_e2e.cpp", "src/cpp/tests/test_speaker_embedding.cpp"]
 refs = ["speaker_embedding_dim", "readSpeakerEmbeddingFileIn"]
-note = "CLI は --speaker-embedding を readSpeakerEmbeddingFileIn で 1 回だけ読み、.npy (先頭の \\x93NUMPY で判定) か raw float32 LE かをファイルの中身で見分ける (Rust / Go / C# と同じ。名前は見ない)。.npy の dtype・fortran_order・データ不足は共通 fixture tests/fixtures/speaker_embedding/cases.json の規則 (test_speaker_embedding が全 case を読む)。長さはモデルで決める: zero-shot (mask 無しの speaker_embedding) は 192 に 0 埋め・切り詰め (Rust / C# / Go と同じ)、mask 付きはモデルの次元と違えばエラー、入力の無いモデルは警告して無視。Python は .npy だけを読み、長さを合わせない。C API は PiperPlusSynthOptions.speaker_embedding / speaker_embedding_dim。test_zero_shot_e2e は C API 経由で合成する (モデルが無いと GTEST_SKIP)。test_speaker_embedding_cli は CLI を起動し、.npy (1.0 / 2.0) と raw で同じ値なら同じ WAV、値が違えば違う WAV、短い .npy は 0 埋め、警告はモデルに入力が無いときだけ、を確かめる (#1422)。test_voice_cloning_cli.cpp は main.cpp の解析を写した複製を検査するだけ"
+note = "CLI は --speaker-embedding を readSpeakerEmbeddingFileIn で 1 回だけ読み、.npy (先頭の \\x93NUMPY で判定) か raw float32 LE かをファイルの中身で見分ける (Rust / Go / C# と同じ。名前は見ない)。.npy の dtype・fortran_order・データ不足は共通 fixture tests/fixtures/speaker_embedding/cases.json の規則 (test_speaker_embedding が全 case を読む)。長さはモデルで決める: zero-shot (mask 無しの speaker_embedding) は解決した幅 (公開モデルは 192) に 0 埋め・切り詰め (Rust / C# / Go と同じ)、mask 付きはモデルの次元と違えばエラー、入力の無いモデルは警告して無視。Python は .npy だけを読み、長さを合わせない。C API は PiperPlusSynthOptions.speaker_embedding / speaker_embedding_dim。test_zero_shot_e2e は C API 経由で合成する (モデルが無いと GTEST_SKIP)。test_speaker_embedding_cli は CLI を起動し、.npy (1.0 / 2.0) と raw で同じ値なら同じ WAV、値が違えば違う WAV、短い .npy は 0 埋め、警告はモデルに入力が無いときだけ、を確かめる (#1422)。test_voice_cloning_cli.cpp は main.cpp の解析を写した複製を検査するだけ"
 
 [feature.cells."iOS SPM"]
 status = "implemented"
@@ -1808,35 +1808,35 @@ status = "implemented"
 files = ["src/python_run/piper_plus/voice.py", "src/python_run/piper_plus/api/engine.py", "src/python_run/piper_plus/http_server.py", "src/python_run/piper_plus/__main__.py"]
 tests = ["src/python_run/tests/test_onnx_io_kinds_feed.py"]
 refs = ["tests/fixtures/onnx_io_kinds/cases.json"]
-note = "voice.py の fill_declared_inputs / read_audio_and_durations を PiperVoice・PiperPlus (api/engine.py)・warmup (inline と piper_train の共有版) が使う。sid は [id] の形、lid は言語の指定が無くても 0。HTTP サーバーは埋め込みの幅をグラフで検査する。CLI は wrong-dtype を 1 行の stderr と終了コード 1 で返す。テストは fixture の全 case を PiperVoice / PiperPlus / CLI / HTTP / warmup で合成する"
+note = "voice.py の fill_declared_inputs / read_audio_and_durations を PiperVoice・PiperPlus (api/engine.py)・warmup (inline と piper_train の共有版) が使う。sid は [id] の形、lid は言語の指定が無くても 0。埋め込みの幅は読み込みで決める (グラフの固定幅、動的なら config.json の speaker_embedding_dim、無ければ dim-unknown)。HTTP サーバーはその幅で検査する。CLI の読み込み・合成のエラーは 1 行の stderr と終了コード 1。--output-timing で durations が使えないときは音声を書き、timing ファイルごとに 1 行 (SSML は unavailable、path が - なら stdout、CLI に --quiet は無い)。テストは fixture の全 case を PiperVoice / PiperPlus / CLI / HTTP / warmup で合成する"
 
 [feature.cells."C# Core"]
 status = "implemented"
 files = ["src/csharp/PiperPlus.Core/Inference/OnnxFeed.cs", "src/csharp/PiperPlus.Core/Inference/PiperSession.cs", "src/csharp/PiperPlus.Core/Inference/SessionFactory.cs"]
 tests = ["src/csharp/PiperPlus.Core.Tests/OnnxIoKindsContractTests.cs"]
 refs = ["tests/fixtures/onnx_io_kinds/cases.json"]
-note = "OnnxFeed が宣言された入力だけを作る。埋め込みを渡しても sid を落とさない。warmup も mask を宣言どおりに渡し、fp16 の出力は警告して読み込みは続ける (合成で wrong-dtype)。幅の違う埋め込みは piper-plus: speaker_embedding: wrong-dim"
+note = "OnnxFeed が宣言された入力だけを作る。SynthesisInput は sid と埋め込みを両方受け、埋め込みを渡しても sid を落とさない。幅は読み込みで PiperModel.SpeakerEmbeddingDim に決める (SpeakerEmbeddingWidth.Resolve、config.json の speaker_embedding_dim を使う規則は #1418 と同じ)。warmup も mask を宣言どおりに渡し、fp16 の出力は警告して読み込みは続ける (合成で wrong-dtype)。durations の dtype の警告は PiperSession.Logger に出す。幅の違う埋め込みは piper-plus: speaker_embedding: wrong-dim"
 
 [feature.cells."C# CLI"]
 status = "implemented"
 files = ["src/csharp/PiperPlus.Cli/Program.cs", "src/csharp/PiperPlus.Cli/SpeakerEmbeddingFile.cs"]
 tests = ["src/csharp/PiperPlus.Cli.Tests/OnnxIoKindsCliTests.cs"]
 refs = ["tests/fixtures/onnx_io_kinds/cases.json"]
-note = "SpeakerEmbeddingFile.FitForModel: zero-shot モデルだけ 192 に 0 埋め・切り詰め、mask 付きのモデルはそのモデルの幅"
+note = "SpeakerEmbeddingFile.FitForModel: zero-shot モデルだけ解決した幅 (公開モデルは 192) に 0 埋め・切り詰め、mask 付きのモデルはその幅でないと wrong-dim。ファイルが無ければ file-not-found、読めない・値が 0 個なら unreadable (どちらも 1 行で終了コード 1)。--output-timing で durations が使えないときは timing ファイルごとに 1 行 (--quiet でも出す、SSML は unavailable)。--debug は ONNX feed: の行を出す"
 
 [feature.cells."Rust core"]
 status = "implemented"
 files = ["src/rust/piper-core/src/engine.rs", "src/rust/piper-core/src/wasm.rs"]
 tests = ["src/rust/piper-core/tests/test_onnx_io_kinds.rs"]
 refs = ["tests/fixtures/onnx_io_kinds/cases.json"]
-note = "symbolic な幅の 0 埋めは 192。出力の dtype エラーは OUTPUT_DTYPE_ERROR_PREFIX。WasmVoice に synthesize_ids_with_embedding を足し、zero-shot モデルにも speaker_embedding を渡す"
+note = "幅は読み込みで config::resolve_speaker_embedding_dim が決める (OnnxEngine / PiperVoice / WasmVoice / PyO3。動的な軸は config.json の speaker_embedding_dim、無ければ dim-unknown)。ModelCapabilities::speaker_embedding_dim は入力が無いと 0。出力の dtype エラーは OUTPUT_DTYPE_ERROR_PREFIX。WasmVoice に synthesize_ids_with_embedding を足し、zero-shot モデルにも speaker_embedding を渡す。WasmPhonemizer は language_id_map の無い config を受ける。piper-python は契約のメッセージをそのまま ValueError / RuntimeError にする"
 
 [feature.cells."Rust CLI"]
 status = "implemented"
 files = ["src/rust/piper-cli/src/main.rs"]
 tests = ["src/rust/piper-cli/tests/test_onnx_io_kinds.rs"]
 refs = ["tests/fixtures/onnx_io_kinds/cases.json"]
-note = "--speaker-embedding のファイルは zero-shot モデルのときだけ 192 に合わせる"
+note = "--speaker-embedding のファイルは zero-shot モデルのときだけ解決した幅に合わせる。空のファイルは unreadable。--output-timing (と旧 --timing) で durations が使えないときは timing ファイルごとに 1 行 (--quiet でも出す、SSML は unavailable、--timing は to stderr)"
 
 [feature.cells."Rust G2P"]
 status = "n/a"
@@ -1851,14 +1851,14 @@ status = "implemented"
 files = ["src/go/piperplus/onnx_feed.go", "src/go/piperplus/engine.go", "src/go/piperplus/ort_session.go", "src/go/piperplus/errors.go"]
 tests = ["src/go/piperplus/onnx_io_kinds_integration_test.go"]
 refs = ["tests/fixtures/onnx_io_kinds/cases.json"]
-note = "buildFeed が宣言された入力だけを作り、checkAudioDtype が float32 以外を OutputDtypeError にする。fp16 の出力で warmup が panic していたのを直した。テストは integration タグ (go-ci の integration-test job)"
+note = "buildFeed が宣言された入力だけを作り、checkAudioDtype が float32 以外を OutputDtypeError にする。幅は読み込みで resolveSpeakerEmbeddingDim が決め、エラーは SpeakerEmbeddingError。language_id_map の無い config は phonemizer 無しで読み込む。durations の dtype の警告は engine を 1 回回すごとに slog に出し、WithoutDurationsWarning で止める。fp16 の出力で warmup が panic していたのを直した。テストは integration タグ (go-ci の integration-test job)"
 
 [feature.cells."Go CLI"]
 status = "implemented"
 files = ["src/go/cmd/piper-plus/main.go"]
 tests = ["src/go/cmd/piper-plus/onnx_io_kinds_integration_test.go"]
 refs = ["tests/fixtures/onnx_io_kinds/cases.json"]
-note = "--batch の phoneme_ids と --speaker-embedding で fixture の全 case を合成する。ORT が無いと Skip (test-skip-allowlist.toml に記載)"
+note = "--batch の phoneme_ids と --speaker-embedding で fixture の全 case を合成する。--speaker-embedding はモデルより前に読み、zero-shot のときだけ解決した幅に合わせる (値が 0 個は unreadable)。エラーは piper-plus: <field>: <code> (...) の 1 行で終了コード 1。--output-timing のときは WithoutDurationsWarning で読み込み、timing ファイルごとに 1 行を出す (--quiet でも出す、SSML は unavailable)。CLI は slog の既定 logger を設定する。ORT が無いと Skip (test-skip-allowlist.toml に記載)"
 
 [feature.cells."Go G2P"]
 status = "n/a"
@@ -1869,7 +1869,7 @@ status = "implemented"
 files = ["src/wasm/openjtalk-web/src/onnx-input-contract.js", "src/wasm/openjtalk-web/src/index.js", "src/wasm/openjtalk-web/bin/piper-cli.js"]
 tests = ["src/wasm/openjtalk-web/test/js/test-onnx-io-kinds.js"]
 refs = ["tests/fixtures/onnx_io_kinds/cases.json"]
-note = "readInputContract / createIdFeeds / readSynthesisOutputs を _buildFeeds と Node CLI が使う。sid は宣言があれば 0 (公開 API に speaker id は無い)。テストは npm run test:onnx-inputs。WebGPU の経路は test:browser"
+note = "readInputContract / createIdFeeds / readSynthesisOutputs を _buildFeeds と Node CLI が使う。sid は宣言があれば 0 (公開 API に speaker id は無く、with_speaker_id_1 は CLI でだけ照合)。幅は initialize で warmup より前に決め、CLI の幅のエラーは終了コード 1。CLI に埋め込みを渡す経路は無いので wrong-dim はライブラリだけの規則。language_id_map の無い config は日本語を除く言語で読み込む。durations の dtype の警告は呼び出し 1 回につき 1 回で、warmup では出さない。onnxruntime-node は ^1.22.0。テストは npm run test:onnx-inputs。WebGPU の経路は test:browser"
 
 [feature.cells."WASM npm (G2P)"]
 status = "n/a"
@@ -1880,7 +1880,7 @@ status = "implemented"
 files = ["src/cpp/piper.cpp", "src/cpp/piper.hpp", "src/cpp/main.cpp", "src/cpp/piper_plus_c_api.cpp"]
 tests = ["src/cpp/tests/test_onnx_io_kinds.cpp", "src/cpp/tests/test_onnx_io_kinds_cli.cpp"]
 refs = ["tests/fixtures/onnx_io_kinds/cases.json"]
-note = "幅をグラフから読み、float32OutputData() で出力の dtype を確かめる。checkSpeakerEmbeddingWidth は dimension-mismatch。CLI は fitSpeakerEmbeddingForModel で zero-shot だけ 192 に合わせ、例外を stderr に出して EXIT_FAILURE。warmup は出力を読まない"
+note = "幅は loadVoice の resolveSpeakerEmbeddingDim で決め (動的な軸は config.json の speaker_embedding_dim、無ければ dim-unknown)、C API の piper_plus_create は PIPER_PLUS_ERR_CONFIG を返す。float32OutputData() で出力の dtype を確かめる。checkSpeakerEmbeddingWidth は wrong-dim (JSONL と C API は常にこの検査)。CLI は fitSpeakerEmbeddingForModel で zero-shot なら解決した幅に詰める・切る (mask 付きは wrong-dim)、エラーは 1 行で EXIT_FAILURE。--output-timing で durations が使えないときは timing ファイルごとに 1 行 (--quiet でも出す、SSML は区間ごとの timing を連結して書く)。--debug は ORT feed (<stage>): <json> を出す。warmup は出力を読まない"
 
 [feature.cells."iOS SPM"]
 status = "implemented"
@@ -1901,14 +1901,14 @@ status = "implemented"
 files = ["docker/python-inference/inference.py", "src/python/piper_train/ort_utils.py"]
 tests = ["src/python/tests/test_onnx_runtime_feed_kinds.py"]
 refs = ["tests/fixtures/onnx_io_kinds/cases.json"]
-note = "piper_train.ort_utils の build_conditioning_feed / run_and_read_outputs を使う (infer_onnx.py・huggingface-space・tools/benchmark も同じ)。mask の無い zero-shot モデルを読み込みで拒否していたのをやめた"
+note = "piper_train.ort_utils の build_conditioning_feed / run_and_read_outputs / resolve_session_speaker_embedding_dim を使う (infer_onnx.py・huggingface-space・tools/benchmark も同じ)。mask の無い zero-shot モデルを読み込みで拒否していたのをやめた。/api/phoneme-timing は int64 の durations で 400。--server も読み込みのエラーは 1 行で終了コード 1。warmup は durations の dtype を警告せず、streaming の encoder は音声を読まない (read_audio_output=False)。JSONL の id は合成の前に全行を検査する。generate_samples は読み込めないモデルを飛ばす"
 
 [feature.cells."Docker webui"]
 status = "implemented"
 files = ["docker/webui/app.py", "src/python/piper_train/ort_utils.py"]
 tests = ["docker/webui/test_app.py"]
 refs = ["tests/fixtures/onnx_io_kinds/cases.json"]
-note = "_build_session_inputs が build_conditioning_feed を使う。韻律が空のときに prosody_features が欠けていたのも直した"
+note = "_build_session_inputs が build_conditioning_feed を使い、SSML の区間も build_conditioning_feed / run_and_read_outputs を通す。埋め込みの幅は読み込みで決める (resolve_session_speaker_embedding_dim)。韻律が空のときに prosody_features が欠けていたのも直した"
 
 [[feature]]
 key = "speaker_select"
@@ -1935,7 +1935,7 @@ status = "implemented"
 files = ["src/csharp/PiperPlus.Core/Inference/PiperSession.cs"]
 tests = ["src/csharp/PiperPlus.Core.Tests/InferenceTests.cs"]
 refs = ["SpeakerId"]
-note = "SynthesisInput.SpeakerId を sid に渡す。テストは record の値と SpeakerEmbedding との排他だけ"
+note = "SynthesisInput.SpeakerId を sid に渡す。SpeakerEmbedding と両方を渡してもよい (グラフが sid を宣言していれば両方を渡す)。テストは record の値と、両方を受けることの確認"
 
 [feature.cells."C# CLI"]
 status = "implemented"

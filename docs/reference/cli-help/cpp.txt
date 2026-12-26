@@ -14,7 +14,7 @@ options:
    -d  DIR   --output_dir  DIR   path to output directory (default: cwd)
    --output_raw                  output raw audio to stdout as it becomes available
    -s  NUM   --speaker     NUM   id of speaker (default: 0)
-   --speaker-embedding     FILE  path to speaker embedding file (float32 values, raw binary or .npy). A zero-shot model takes 192 values (fewer are padded with zeros, more truncated); a model with speaker_embedding_mask takes them at its own width (e.g. 256)
+   --speaker-embedding     FILE  path to speaker embedding file (float32 values, raw binary or .npy). A zero-shot model takes them at its speaker_embedding width (fewer are padded with zeros, more truncated); a model with speaker_embedding_mask takes exactly its width (e.g. 256)
    -l  CODE  --language    CODE  language code or id (default: auto)
    --noise_scale           NUM   generator noise (default: 0.4)
    --length_scale          NUM   phoneme length (default: 1.0)
