@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"sort"
 	"time"
@@ -12,7 +13,19 @@ import (
 	"github.com/ayutaz/piper-plus/src/go/piperplus/ssml"
 )
 
-// createPhonemizer builds the appropriate Phonemizer based on VoiceConfig.
+// createPhonemizer builds the appropriate Phonemizer based on VoiceConfig;
+// see createPhonemizers.
+func createPhonemizer(config *VoiceConfig, dicts *dictData) (phonemize.Phonemizer, error) {
+	ph, _, err := createPhonemizers(config, dicts)
+	return ph, err
+}
+
+// createPhonemizers builds the phonemizer of config and, for a model that
+// reads Portuguese, one phonemizer per dialect (keyed ptDialectBR /
+// ptDialectEU) that Voice.phonemizerFor picks by language code
+// (docs/spec/pt-dialect-contract.toml [language_codes]). The dialect map is
+// nil for a model without Portuguese.
+//
 // phoneme_type "openjtalk" always gets the Japanese phonemizer, whatever
 // num_languages / language_id_map say, as the Python runtime reads it
 // (docs/spec/inference-input-contract.toml [phoneme_type]). Other
@@ -21,17 +34,50 @@ import (
 // config's language code. A single-language "multilingual" / "bilingual"
 // config with no language code gets a MultilingualPhonemizer over
 // defaultMultilingualLanguages, as the Python runtime does.
-func createPhonemizer(config *VoiceConfig, dicts *dictData) (phonemize.Phonemizer, error) {
-	if config.PhonemeType == PhonemeTypeOpenJTalk {
-		return createSingleLanguagePhonemizer(config, dicts)
+func createPhonemizers(config *VoiceConfig, dicts *dictData) (phonemize.Phonemizer, map[string]phonemize.Phonemizer, error) {
+	if config.PhonemeType != PhonemeTypeOpenJTalk {
+		if config.IsMultilingual() {
+			return createMultilingualPhonemizers(config.LanguageIDMap, dicts)
+		}
+		if singleLanguageCode(config) == "" {
+			return createMultilingualPhonemizers(defaultMultilingualLanguages(config), dicts)
+		}
 	}
-	if config.IsMultilingual() {
-		return createMultilingualPhonemizer(config.LanguageIDMap, dicts)
+
+	code := singleLanguageCode(config)
+	base, err := phonemizerForLanguage(code, dicts)
+	if err != nil {
+		return nil, nil, err
 	}
-	if singleLanguageCode(config) == "" {
-		return createMultilingualPhonemizer(defaultMultilingualLanguages(config), dicts)
+	if ptDialectOf(code) == "" {
+		return base, nil, nil
 	}
-	return createSingleLanguagePhonemizer(config, dicts)
+	return base, map[string]phonemize.Phonemizer{
+		ptDialectBR: phonemize.NewPortuguesePhonemizer(),
+		ptDialectEU: phonemize.NewEuropeanPortuguesePhonemizer(),
+	}, nil
+}
+
+// createMultilingualPhonemizers builds a MultilingualPhonemizer over the
+// given languages and, when they include "pt", the Portuguese dialect
+// phonemizers of createPhonemizers.
+func createMultilingualPhonemizers(languageIDMap map[string]int64, dicts *dictData) (phonemize.Phonemizer, map[string]phonemize.Phonemizer, error) {
+	phonemizers, err := languagePhonemizers(languageIDMap, dicts)
+	if err != nil {
+		return nil, nil, err
+	}
+	base := newMultilingualPhonemizer(phonemizers)
+	if _, ok := phonemizers["pt"]; !ok {
+		return base, nil, nil
+	}
+	// The language set has "pt" only; the European reading is the same
+	// set of phonemizers with "pt" read as pt-PT.
+	eu := maps.Clone(phonemizers)
+	eu["pt"] = phonemize.NewEuropeanPortuguesePhonemizer()
+	return base, map[string]phonemize.Phonemizer{
+		ptDialectBR: base,
+		ptDialectEU: newMultilingualPhonemizer(eu),
+	}, nil
 }
 
 // defaultMultilingualLanguages is the language set of a single-language
@@ -56,6 +102,17 @@ func defaultMultilingualLanguages(config *VoiceConfig) map[string]int64 {
 // createMultilingualPhonemizer builds a MultilingualPhonemizer over the given
 // languages. Japanese is skipped if no G2P engine is available.
 func createMultilingualPhonemizer(languageIDMap map[string]int64, dicts *dictData) (phonemize.Phonemizer, error) {
+	phonemizers, err := languagePhonemizers(languageIDMap, dicts)
+	if err != nil {
+		return nil, err
+	}
+	return newMultilingualPhonemizer(phonemizers), nil
+}
+
+// languagePhonemizers builds one phonemizer per language of languageIDMap.
+// A language whose phonemizer cannot be built is skipped (Japanese without
+// a G2P engine silently).
+func languagePhonemizers(languageIDMap map[string]int64, dicts *dictData) (map[string]phonemize.Phonemizer, error) {
 	phonemizers := make(map[string]phonemize.Phonemizer, len(languageIDMap))
 	for lang := range languageIDMap {
 		p, err := phonemizerForLanguage(lang, dicts)
@@ -78,8 +135,12 @@ func createMultilingualPhonemizer(languageIDMap map[string]int64, dicts *dictDat
 		}
 		return nil, fmt.Errorf("no phonemizers could be created for languages %v", allLangs)
 	}
+	return phonemizers, nil
+}
 
-	// Build the languages list from successfully created phonemizers only.
+// newMultilingualPhonemizer joins per-language phonemizers into a
+// MultilingualPhonemizer.
+func newMultilingualPhonemizer(phonemizers map[string]phonemize.Phonemizer) phonemize.Phonemizer {
 	// Sort for deterministic order since Go map iteration is non-deterministic.
 	languages := make([]string, 0, len(phonemizers))
 	for lang := range phonemizers {
@@ -89,13 +150,7 @@ func createMultilingualPhonemizer(languageIDMap map[string]int64, dicts *dictDat
 
 	defaultLatinLang := phonemize.DefaultLatinLanguage(languages)
 
-	return phonemize.NewMultilingualPhonemizer(languages, defaultLatinLang, phonemizers), nil
-}
-
-// createSingleLanguagePhonemizer builds a language-specific phonemizer based on
-// the config's PhonemeType or Language.Code.
-func createSingleLanguagePhonemizer(config *VoiceConfig, dicts *dictData) (phonemize.Phonemizer, error) {
-	return phonemizerForLanguage(singleLanguageCode(config), dicts)
+	return phonemize.NewMultilingualPhonemizer(languages, defaultLatinLang, phonemizers)
 }
 
 // singleLanguageCode is the language a single-language model is read in:
@@ -183,8 +238,10 @@ func phonemizerForLanguage(lang string, dicts *dictData) (phonemize.Phonemizer, 
 		return phonemize.NewSpanishPhonemizer(), nil
 	case "fr":
 		return phonemize.NewFrenchPhonemizer(), nil
-	case "pt":
+	case "pt", "pt-BR", "pt-br":
 		return phonemize.NewPortuguesePhonemizer(), nil
+	case "pt-PT", "pt-pt":
+		return phonemize.NewEuropeanPortuguesePhonemizer(), nil
 	case "ko":
 		return phonemize.NewKoreanPhonemizer(), nil
 	case "sv":
@@ -205,11 +262,44 @@ type languagePhonemizer interface {
 // apart from English by script, so without this a multilingual model reads
 // them as its default Latin language. Python's training data is phonemized
 // with the utterance language as that default.
+//
+// language is a language_id_map key: the Portuguese dialect codes are read
+// as "pt" here, their dialect is chosen by Voice.phonemizerFor.
 func phonemizeText(p phonemize.Phonemizer, text, language string) (*phonemize.PhonemizeResult, error) {
 	if lp, ok := p.(languagePhonemizer); ok && language != "" {
-		return lp.PhonemizeWithLanguage(text, language)
+		return lp.PhonemizeWithLanguage(text, languageMapKey(language))
 	}
 	return p.PhonemizeWithProsody(text)
+}
+
+// phonemizerFor returns the phonemizer that reads language: the Portuguese
+// dialect phonemizer the code names (pt / pt-BR / pt-br or pt-PT / pt-pt) on
+// a model that reads Portuguese, the Voice's phonemizer otherwise.
+func (v *Voice) phonemizerFor(language string) phonemize.Phonemizer {
+	if p := v.ptDialects[ptDialectOf(language)]; p != nil {
+		return p
+	}
+	return v.phonemizer
+}
+
+// warnNoLanguageMap warns, once per Voice, that a language code was given to
+// a model without a language_id_map: no language ID is sent and synthesis
+// goes on.
+func (v *Voice) warnNoLanguageMap(language string) {
+	v.noLanguageMapWarn.Do(func() {
+		v.languageLogger().Warn("model has no language_id_map; the language code is not sent as a language ID",
+			"language", language)
+	})
+}
+
+// languageLogger is the logger of the language code warnings: the Voice's
+// logger, so a logger that drops warnings (the CLI's --quiet) drops them, and
+// the slog default for a Voice built without one.
+func (v *Voice) languageLogger() *slog.Logger {
+	if v.logger != nil {
+		return v.logger
+	}
+	return slog.Default()
 }
 
 // hasInlinePhonemes reports whether segments hold a [[ phonemes ]] block.
@@ -346,6 +436,18 @@ func (v *Voice) prepareSynthesisRequest(text string, so SynthesisOptions) (*Synt
 	if v.phonemizer == nil {
 		return nil, false, fmt.Errorf("piperplus: phonemizer not configured; use SynthesizeFromIDs for direct phoneme input")
 	}
+	// Resolve the language ID before phonemizing: a code the model does not
+	// take is an error (Issue #1019); the five Portuguese codes take the ID
+	// of "pt" (docs/spec/pt-dialect-contract.toml [language_codes]).
+	languageID, hasLanguageID, err := v.config.ResolveLanguageID(so.Language)
+	if err != nil {
+		return nil, false, err
+	}
+	if so.Language != "" && !hasLanguageID {
+		v.warnNoLanguageMap(so.Language)
+	}
+	ph := v.phonemizerFor(so.Language)
+
 	// Before the custom dictionary and the short-text check
 	// (docs/spec/input-sanitize-contract.toml).
 	text = phonemize.StripControlChars(text)
@@ -363,17 +465,16 @@ func (v *Voice) prepareSynthesisRequest(text string, so SynthesisOptions) (*Synt
 	if segments := phonemize.ParseInlinePhonemes(text); hasInlinePhonemes(segments) {
 		// [[ phonemes ]] in the text (Issue #1087): one utterance, framed
 		// once in the model's layout.
-		var err error
 		phonemeIDs, prosody, err = assembleInlinePhonemeIDs(segments,
 			func(s string) (*phonemize.PhonemizeResult, error) {
-				return phonemizeText(v.phonemizer, s, so.Language)
+				return phonemizeText(ph, s, so.Language)
 			},
 			v.config.PhonemeIDMap, v.inlineLayout())
 		if err != nil {
 			return nil, false, fmt.Errorf("piperplus: phonemization failed: %w", err)
 		}
 	} else {
-		result, err := phonemizeText(v.phonemizer, text, so.Language)
+		result, err := phonemizeText(ph, text, so.Language)
 		if err != nil {
 			return nil, false, fmt.Errorf("piperplus: phonemization failed: %w", err)
 		}
@@ -401,23 +502,15 @@ func (v *Voice) prepareSynthesisRequest(text string, so SynthesisOptions) (*Synt
 		}
 	}
 
-	// Resolve language ID from options + config.
 	// When language is not specified but the model is multilingual, default to the
 	// phonemizer's primary language so the language ID matches the phonemized output.
 	// TODO: support per-segment language detection for mixed-language text.
-	var languageID int64
-	if so.Language != "" {
-		lid, ok := v.config.LanguageIDMap[so.Language]
-		if !ok {
-			return nil, false, fmt.Errorf("piperplus: unknown language %q; available: %v", so.Language, v.config.LanguageIDMap)
-		}
-		languageID = lid
-	} else if v.config.IsMultilingual() {
+	if so.Language == "" && v.config.IsMultilingual() {
 		defaultLang := v.phonemizer.LanguageCode()
 		if lid, ok := v.config.LanguageIDMap[defaultLang]; ok {
 			languageID = lid
 		}
-		slog.Warn("multilingual model but no language specified; using phonemizer default",
+		v.languageLogger().Warn("multilingual model but no language specified; using phonemizer default",
 			"default_language", defaultLang, "language_id", languageID)
 	}
 
@@ -529,6 +622,14 @@ func (v *Voice) synthesizeSSMLText(
 	so SynthesisOptions,
 	infer func(*Voice, context.Context, *SynthesisRequest) (*SynthesisResult, error),
 ) (*SynthesisResult, error) {
+	// A code the model does not take is an error before any segment, also
+	// for a document with no text to read (Issue #1019 / #1399), as on the
+	// plain-text path. Each segment resolves the code again in
+	// prepareSynthesisRequest, so the pt dialect codes read every segment in
+	// their dialect.
+	if _, _, err := v.config.ResolveLanguageID(so.Language); err != nil {
+		return nil, err
+	}
 	return synthesizeSSML(ctx, text, v.config.Audio.SampleRate, so.SentenceSilence, func(part string, rate float32) (*SynthesisResult, error) {
 		segmentSo := so
 		segmentSo.LengthScale = so.LengthScale * rate

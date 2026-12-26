@@ -145,6 +145,14 @@ TEST(CApiQueryNull, LanguageIdNullNameReturnsNegative) {
     EXPECT_EQ(piper_plus_language_id(nullptr, nullptr), -1);
 }
 
+TEST(CApiNullSafety, SetLanguageNullEngine) {
+    for (const char* language : {"pt-PT", "", static_cast<const char*>(nullptr)}) {
+        EXPECT_EQ(piper_plus_set_language(nullptr, language), PIPER_PLUS_ERR);
+        ASSERT_NE(piper_plus_get_last_error(), nullptr);
+        EXPECT_STREQ(piper_plus_get_last_error(), "engine is NULL");
+    }
+}
+
 // ===== Invalid model path tests =====
 
 TEST(CApiCreateError, InvalidModelPath) {

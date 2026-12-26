@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -40,15 +39,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	// Configure logging.
-	level := slog.LevelInfo
-	if debug {
-		level = slog.LevelDebug
-	}
-	if quiet {
-		level = slog.LevelError + 1
-	}
-	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	logger := newCLILogger(cmd.ErrOrStderr())
 
 	// Resolve model path: flag > env.
 	resolvedModel := modelPath

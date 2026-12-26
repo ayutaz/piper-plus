@@ -32,6 +32,7 @@ from .config import (
     session_speaker_embedding_dim,
 )
 from .const import BOS, DEFAULT_SENTENCE_SILENCE, EOS, PAD
+from .inference_config import resolve_language
 from .inline_phonemes import (
     assemble_inline_phonemes,
     has_inline_phonemes,
@@ -932,6 +933,30 @@ def _trim_silence(
     return audio[start_sample:end_sample]
 
 
+def _select_language(
+    voice: "PiperVoice", language_id: int | None, language: str | None
+) -> tuple[int | None, str | None]:
+    """:meth:`PiperVoice._select_language`, a no-op without ``language``.
+
+    A function so the paths without a code do not touch the voice (tests
+    drive the methods with a stand-in ``self``).
+    """
+    if not language:
+        return language_id, None
+    return voice._select_language(language_id, language)
+
+
+def _phonemizer(
+    voice: "PiperVoice", language_id: int | None, phonemizer_language: str | None
+):
+    """``voice._phonemize_one_factory`` for an id and a code's G2P language."""
+    if phonemizer_language is None:
+        return voice._phonemize_one_factory(language_id)
+    return voice._phonemize_one_factory(
+        language_id, phonemizer_language=phonemizer_language
+    )
+
+
 @dataclass
 class PiperVoice:
     session: onnxruntime.InferenceSession
@@ -1002,7 +1027,12 @@ class PiperVoice:
             return []
         return split_sentences(text) or [text]
 
-    def _latin_language(self, language_id: int | None, languages: list[str]) -> str:
+    def _latin_language(
+        self,
+        language_id: int | None,
+        languages: list[str],
+        phonemizer_language: str | None = None,
+    ) -> str:
         """Language that reads Latin-script text for ``language_id``.
 
         The requested language when it is a Latin-script language the
@@ -1010,7 +1040,14 @@ class PiperVoice:
         with each utterance's own language, so Spanish text must be read with
         the Spanish rules, not the English ones (the C API picks its Latin
         default from ``languageId`` the same way).
+
+        ``phonemizer_language`` (from a language code, see
+        :meth:`_select_language`) wins when it is one of ``languages``: it
+        carries the Portuguese dialect (``pt-PT``), which the id of ``pt``
+        does not, and selects the rules of a model without a map.
         """
+        if phonemizer_language is not None and phonemizer_language in languages:
+            return phonemizer_language
         if language_id is None or not self.config.language_id_map:
             return "en"
         for code, lid in self.config.language_id_map.items():
@@ -1020,7 +1057,9 @@ class PiperVoice:
                 break
         return "en"
 
-    def _multilingual_languages(self) -> list[str]:
+    def _multilingual_languages(
+        self, phonemizer_language: str | None = None
+    ) -> list[str]:
         """Languages the multilingual phonemizer segments text into.
 
         Swedish is added only when the model's ``language_id_map`` has ``sv``:
@@ -1033,8 +1072,14 @@ class PiperVoice:
         if self.config.phoneme_type == PhonemeType.BILINGUAL:
             return ["ja", "en"]
         languages = ["ja", "en", "zh", "es", "fr", "pt"]
-        if self.config.language_id_map and "sv" in self.config.language_id_map:
+        if (self.config.language_id_map and "sv" in self.config.language_id_map) or (
+            phonemizer_language == "sv"
+        ):
             languages.append("sv")
+        if phonemizer_language == "pt-PT":
+            # The EU rules read Portuguese in place of the BR ones
+            # (docs/spec/pt-dialect-contract.toml).
+            languages[languages.index("pt")] = "pt-PT"
         return languages
 
     def _needs_prosody(self) -> bool:
@@ -1050,7 +1095,9 @@ class PiperVoice:
         except (AttributeError, TypeError):
             return True
 
-    def _phonemize_one_factory(self, language_id: int | None = None):
+    def _phonemize_one_factory(
+        self, language_id: int | None = None, phonemizer_language: str | None = None
+    ):
         """Return a callable that phonemizes a single sentence.
 
         The G2P of :meth:`_text_phonemize_one_factory`, plus the
@@ -1058,7 +1105,13 @@ class PiperVoice:
         ``[[ ]]`` block is phonemized segment by segment
         (:meth:`_phonemize_inline`); any other sentence goes to the G2P as is.
         """
-        phonemize_text = self._text_phonemize_one_factory(language_id)
+        phonemize_text = (
+            self._text_phonemize_one_factory(language_id)
+            if phonemizer_language is None
+            else self._text_phonemize_one_factory(
+                language_id, phonemizer_language=phonemizer_language
+            )
+        )
 
         def _phonemize_one(sentence: str, language_hint: str | None = None):
             if not has_inline_phonemes(sentence):
@@ -1113,7 +1166,9 @@ class PiperVoice:
             return body
         return SentencePhonemes(body, eos=eos or EOS, prosody=rows)
 
-    def _text_phonemize_one_factory(self, language_id: int | None = None):
+    def _text_phonemize_one_factory(
+        self, language_id: int | None = None, phonemizer_language: str | None = None
+    ):
         """Return the G2P of a single sentence of plain text.
 
         Selecting the per-language backend once (here) lets both the
@@ -1123,7 +1178,8 @@ class PiperVoice:
 
         ``language_id`` selects the language that reads Latin-script text
         (see :meth:`_latin_language`); other scripts are detected per
-        character as before.
+        character as before. ``phonemizer_language`` (from a language code)
+        overrides it, e.g. ``pt-PT`` for the European Portuguese rules.
         """
         # NOTE: PhonemeType.BILINGUAL is a legacy compatibility branch for
         # v3/v4 JA+EN datasets that predate the 6-language multilingual model
@@ -1139,10 +1195,12 @@ class PiperVoice:
                     "MultilingualPhonemizer unavailable; falling back to JA phonemizer"
                 )
             else:
-                languages = self._multilingual_languages()
+                languages = self._multilingual_languages(phonemizer_language)
                 mp = MultilingualPhonemizer(
                     languages=languages,
-                    default_latin_language=self._latin_language(language_id, languages),
+                    default_latin_language=self._latin_language(
+                        language_id, languages, phonemizer_language
+                    ),
                     with_prosody=self._needs_prosody(),
                 )
                 # MultilingualPhonemizer instances are immutable after init
@@ -1194,12 +1252,43 @@ class PiperVoice:
 
         raise ValueError(f"Unsupported phoneme type: {self.config.phoneme_type}")
 
-    def phonemize(self, text: str, language_id: int | None = None) -> list[list[str]]:
+    def _select_language(
+        self, language_id: int | None, language: str | None
+    ) -> tuple[int | None, str | None]:
+        """``(language_id, phonemizer_language)`` for a ``language`` code.
+
+        ``language`` is a code of the config's ``language_id_map``, one of
+        the Portuguese codes of ``docs/spec/pt-dialect-contract.toml``
+        (``pt`` / ``pt-BR`` / ``pt-br`` BR, ``pt-PT`` / ``pt-pt`` EU, all
+        with the id of ``pt``) or a numeric id
+        (:func:`~piper_plus.inference_config.resolve_language`). Raises
+        :class:`~piper_plus.inference_config.LanguageNotInModelError` (a
+        ``ValueError``) for a language the map does not have. A model without
+        a map gets no id; the code still selects the G2P rules. An explicit
+        ``language_id`` is kept. ``""`` is no language (Issue #1019 rule 8).
+        """
+        if not language:
+            return language_id, None
+        selection = resolve_language(language, self.config.language_id_map)
+        if language_id is None:
+            language_id = selection.language_id
+        return language_id, selection.phonemizer_language
+
+    def phonemize(
+        self,
+        text: str,
+        language_id: int | None = None,
+        *,
+        language: str | None = None,
+    ) -> list[list[str]]:
         """Text to phonemes grouped by sentence.
 
         ``language_id`` (an id from the config's ``language_id_map``) selects
         the language that reads Latin-script text in multilingual models,
         as in :meth:`synthesize`. Without it, Latin text is read as English.
+        ``language`` is a language code instead (see :meth:`_select_language`;
+        ``pt-PT`` reads European Portuguese); a code the model's
+        ``language_id_map`` does not have raises ``ValueError``.
 
         Plain text is split at sentence boundaries (`.`, `!`, `?`, `。`,
         `！`, `？`, `．`, including trailing closing punctuation) so callers
@@ -1213,6 +1302,7 @@ class PiperVoice:
         Control characters are stripped first
         (:func:`piper_plus.text_sanitize.strip_control_chars`).
         """
+        language_id, phonemizer_language = _select_language(self, language_id, language)
         text = strip_control_chars(text)
         sentences = self._split_sentences(text)
         sentences = _merge_japanese_compound_markers(
@@ -1220,7 +1310,7 @@ class PiperVoice:
         )
         if not sentences:
             return []
-        fn = self._phonemize_one_factory(language_id)
+        fn = _phonemizer(self, language_id, phonemizer_language)
         parallelism = _resolve_g2p_parallelism(len(sentences))
         return _map_sentences(fn, sentences, parallelism)
 
@@ -1273,8 +1363,13 @@ class PiperVoice:
         volume: float = 1.0,
         language_id: int | None = None,
         speaker_embedding: np.ndarray | None = None,
+        *,
+        language: str | None = None,
     ):
         """Synthesize WAV audio from text.
+
+        ``language`` is a language code (see :meth:`phonemize`); it is
+        checked against the model before any audio is written.
 
         Multi-sentence input is split at sentence boundaries by
         :meth:`phonemize` and rendered chunk-by-chunk via
@@ -1293,6 +1388,8 @@ class PiperVoice:
         >>> with wave.open("out.wav", "wb") as wav:  # doctest: +SKIP
         ...     voice.synthesize("Hello world.", wav)
         """
+        # Raises for an unknown code before the WAV is touched.
+        _select_language(self, language_id, language)
         wav_file.setframerate(self.config.sample_rate)
         wav_file.setsampwidth(2)  # 16-bit
         wav_file.setnchannels(1)  # mono
@@ -1307,6 +1404,7 @@ class PiperVoice:
             volume=volume,
             language_id=language_id,
             speaker_embedding=speaker_embedding,
+            language=language,
         ):
             wav_file.writeframes(audio_bytes)
 
@@ -1341,6 +1439,7 @@ class PiperVoice:
         volume: float,
         language_id: int | None,
         speaker_embedding: np.ndarray | None,
+        phonemizer_language: str | None = None,
     ) -> Iterable[bytes]:
         """Render parsed SSML as one chunk without per-fragment padding."""
         base_length_scale = (
@@ -1370,6 +1469,7 @@ class PiperVoice:
             base_length_scale=base_length_scale,
             language_id=language_id,
             sentence_silence=sentence_silence,
+            phonemizer_language=phonemizer_language,
         )
 
     def _render_ssml(
@@ -1380,6 +1480,7 @@ class PiperVoice:
         base_length_scale: float,
         language_id: int | None,
         sentence_silence: float,
+        phonemizer_language: str | None = None,
     ) -> bytes:
         """Render SSML to 16-bit PCM by the ``[synthesis]`` rules (#1080).
 
@@ -1391,14 +1492,17 @@ class PiperVoice:
         zero samples end the document. ``synthesize_segment(text, phoneme_ids,
         prosody_rows, length_scale)`` returns the PCM of one segment, so the
         public ``PiperPlus`` API renders SSML with these rules over its own
-        inference. Raises :class:`~piper_plus.phonemize.ssml.SSMLInputError`
-        for input over the size limit.
+        inference. ``phonemizer_language`` (from a language code, see
+        :meth:`_select_language`) selects the G2P as on the plain-text path,
+        so ``pt-PT`` reads European Portuguese inside SSML too. Raises
+        :class:`~piper_plus.phonemize.ssml.SSMLInputError` for input over the
+        size limit.
         """
         from .phonemize.multilingual import UnicodeLanguageDetector
         from .phonemize.ssml import process_ssml
 
         segments = process_ssml(text)
-        phonemize_one = self._phonemize_one_factory(language_id)
+        phonemize_one = _phonemizer(self, language_id, phonemizer_language)
         language_map = self.config.language_id_map or {}
         language_by_id = {value: key for key, value in language_map.items()}
         context_language = language_by_id.get(language_id)
@@ -1459,8 +1563,12 @@ class PiperVoice:
         volume: float = 1.0,
         language_id: int | None = None,
         speaker_embedding: np.ndarray | None = None,
+        *,
+        language: str | None = None,
     ) -> Iterable[bytes]:
         """Synthesize raw audio per sentence from text.
+
+        ``language`` is a language code (see :meth:`phonemize`).
 
         Yields one PCM 16-bit mono audio chunk per sentence. Sentence
         boundaries are detected by :func:`piper_plus.text_splitter.split_sentences`
@@ -1475,6 +1583,7 @@ class PiperVoice:
         silence; very short plain-text inputs additionally receive
         Strategy C silence padding around every chunk.
         """
+        language_id, phonemizer_language = _select_language(self, language_id, language)
         # Strip control characters first, so the short-text check, SSML
         # detection and sentence splitting read the text that is spoken.
         text = strip_control_chars(text)
@@ -1490,6 +1599,7 @@ class PiperVoice:
                 volume=volume,
                 language_id=language_id,
                 speaker_embedding=speaker_embedding,
+                phonemizer_language=phonemizer_language,
             )
             return
         # Strategy C: auto-inject silence padding for very short plain text
@@ -1509,7 +1619,7 @@ class PiperVoice:
         if not sentences:
             return
 
-        phonemize_one = self._phonemize_one_factory(language_id)
+        phonemize_one = _phonemizer(self, language_id, phonemizer_language)
         parallelism = _resolve_g2p_parallelism(len(sentences))
 
         # 16-bit mono
@@ -1937,6 +2047,7 @@ class PiperVoice:
         volume: float = 1.0,
         language_id: int | None = None,
         speaker_embedding: np.ndarray | None = None,
+        language: str | None = None,
     ) -> tuple[bytes, TimingResult | None]:
         """Synthesize audio with phoneme timing information.
 
@@ -1968,6 +2079,10 @@ class PiperVoice:
         language_id : int or None, optional
             Language ID for multilingual models. Required for models that
             expose an ``lid`` input tensor.
+        language : str or None, optional
+            Language code instead of ``language_id`` (see :meth:`phonemize`;
+            ``pt-PT`` reads European Portuguese). ``ValueError`` for a code
+            the model's ``language_id_map`` does not have.
 
         Returns
         -------
@@ -1996,6 +2111,8 @@ class PiperVoice:
         ...         print(f'{p.phoneme}: {p.start_ms:.1f}-{p.end_ms:.1f} ms')
         """
         self._check_scales(length_scale, noise_scale, noise_w)
+        # The id of the code (the code itself reaches the G2P in phonemize).
+        language_id, _ = _select_language(self, language_id, language)
         wav_buf = io.BytesIO()
         with wave.open(wav_buf, "wb") as wf:
             wf.setframerate(self.config.sample_rate)
@@ -2020,7 +2137,11 @@ class PiperVoice:
                 self.config.phoneme_id_map, pua_reverse
             )
 
-            sentence_phonemes = self.phonemize(text, language_id=language_id)
+            sentence_phonemes = (
+                self.phonemize(text, language_id=language_id)
+                if not language
+                else self.phonemize(text, language_id=language_id, language=language)
+            )
             num_silence_samples = int(sentence_silence * self.config.sample_rate)
             all_raw_frames: list[bytes] = []
 

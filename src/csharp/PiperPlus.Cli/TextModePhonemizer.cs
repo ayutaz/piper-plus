@@ -114,8 +114,8 @@ internal static partial class Program
         }
 
         return new MultilingualPhonemizer(
-            new Dictionary<string, IPhonemizer> { [language] = phonemizer },
-            language);
+            new Dictionary<string, IPhonemizer> { [LanguageKey(language)] = phonemizer },
+            LanguageKey(language));
     }
 
     /// <summary>
@@ -129,7 +129,11 @@ internal static partial class Program
     ///         and the English phonemizer for embedded English letters)</item>
     ///   <item><c>es</c> — Spanish (requires <c>SpanishPhonemizer</c> + <c>SpanishG2PEngine</c>)</item>
     ///   <item><c>fr</c> — French (requires <c>FrenchPhonemizer</c> + <c>FrenchG2PEngine</c>)</item>
-    ///   <item><c>pt</c> — Portuguese (requires <c>PortuguesePhonemizer</c> + <c>PortugueseG2PEngine</c>)</item>
+    ///   <item><c>pt</c> / <c>pt-BR</c> / <c>pt-br</c> — Brazilian Portuguese
+    ///         (<c>PortuguesePhonemizer</c> + <c>PortugueseG2PEngine</c>);
+    ///         <c>pt-PT</c> / <c>pt-pt</c> — European Portuguese
+    ///         (<c>EuropeanPortuguesePhonemizer</c>), per
+    ///         <c>[language_codes]</c> of <c>docs/spec/pt-dialect-contract.toml</c></item>
     ///   <item>Combined codes (e.g. <c>ja-en-zh-es-fr-pt</c>) — returns a
     ///         <see cref="MultilingualPhonemizer"/> that auto-detects language per segment.</item>
     /// </list>
@@ -143,16 +147,19 @@ internal static partial class Program
         "ensure DotNetG2PEngine is preserved.")]
     internal static IPhonemizer ResolveTextModePhonemizer(string language)
     {
-        // Multi-language code: "ja-en", "ja-en-zh-es-fr-pt", etc.
-        if (language.Contains('-'))
+        // Multi-language code: "ja-en", "ja-en-zh-es-fr-pt", "ja-pt-PT", etc.
+        // A Portuguese dialect code (pt-BR, pt-PT, ...) is one language
+        // (SplitLanguageCodes) and is registered under "pt" (LanguageKey),
+        // the code the language detector gives Latin text.
+        List<string> codes = SplitLanguageCodes(language);
+        if (codes.Count > 1)
         {
-            var parts = language.Split('-');
             var phonemizers = new Dictionary<string, IPhonemizer>();
-            foreach (var part in parts)
+            foreach (string code in codes)
             {
                 // MultilingualPhonemizer rewrites the CJK punctuation of Latin
                 // segments itself, so it gets the plain phonemizers.
-                phonemizers[part] = ResolveSingleLanguagePhonemizer(part);
+                phonemizers[LanguageKey(code)] = ResolveSingleLanguagePhonemizer(code);
             }
 
             // Determine default Latin language (prefer en, then es, pt, fr)
@@ -177,7 +184,8 @@ internal static partial class Program
         // Chinese registers en next to it: the letters are read as pinyin when
         // they touch Chinese text and as English otherwise. Japanese and Korean
         // read the whole text themselves.
-        return language switch
+        string key = LanguageKey(language);
+        return key switch
         {
             "zh" => new MultilingualPhonemizer(
                 new Dictionary<string, IPhonemizer>
@@ -187,8 +195,8 @@ internal static partial class Program
                 },
                 "en"),
             "en" or "es" or "fr" or "pt" or "sv" => new MultilingualPhonemizer(
-                new Dictionary<string, IPhonemizer> { [language] = ResolveSingleLanguagePhonemizer(language) },
-                language),
+                new Dictionary<string, IPhonemizer> { [key] = ResolveSingleLanguagePhonemizer(language) },
+                key),
             _ => ResolveSingleLanguagePhonemizer(language),
         };
     }
@@ -218,8 +226,12 @@ internal static partial class Program
             case "fr":
                 return new FrenchPhonemizer(new FrenchG2PEngine());
 
-            case "pt":
+            // docs/spec/pt-dialect-contract.toml [language_codes]
+            case "pt" or "pt-BR" or "pt-br":
                 return new PortuguesePhonemizer(new PortugueseG2PEngine());
+
+            case "pt-PT" or "pt-pt":
+                return new EuropeanPortuguesePhonemizer(new PortugueseG2PEngine());
 
             case "sv":
                 return new SwedishPhonemizer(new DotNetSwedishG2PEngine());
@@ -227,7 +239,8 @@ internal static partial class Program
             default:
                 throw new NotSupportedException(
                     $"Unsupported language for --text mode: {language}. " +
-                    "Supported languages: ja, en, zh, ko, es, fr, pt, sv, or combined (e.g. ja-en-zh-ko-es-fr-pt).");
+                    "Supported languages: ja, en, zh, ko, es, fr, pt (pt-BR, pt-br, pt-PT, pt-pt), sv, " +
+                    "or combined (e.g. ja-en-zh-ko-es-fr-pt).");
         }
     }
 }

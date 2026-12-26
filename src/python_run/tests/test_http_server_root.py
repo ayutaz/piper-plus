@@ -4,7 +4,7 @@
 happy path of `/`. This file fills the audit gaps:
 
 - 413 size cap (MAX_TEXT_BYTES) on POST and GET
-- `_resolve_language_id` corner cases (parse error, out-of-range, language map)
+- `_resolve_language_id` corner cases (parse error, out-of-range = 400, language map)
 - `_parse_bool_flag` truthy/falsy/empty
 - `_read_text` UTF-8 decoding fallback (errors=replace)
 - `_warn_if_public_bind` triggers on 0.0.0.0 / :: / empty host
@@ -24,6 +24,7 @@ pytest.importorskip("httpx")
 pytest.importorskip("uvicorn")
 
 from fastapi.testclient import TestClient  # noqa: E402
+from piper_plus.inference_config import LanguageNotInModelError  # noqa: E402
 from piper_plus.http_server import (  # noqa: E402
     MAX_TEXT_BYTES,
     _parse_bool_flag,
@@ -70,11 +71,14 @@ class TestResolveLanguageId:
         voice = _make_voice(language_id_map={"en": 0, "ja": 1})
         assert _resolve_language_id(voice, "abc", None) is None
 
-    def test_out_of_range_falls_back_to_none(self, caplog):
+    def test_out_of_range_raises(self):
+        # An id the map does not have is an error, like an unknown code
+        # (Issue #1019 rule 3); the routes answer 400.
         voice = _make_voice(language_id_map={"en": 0, "ja": 1})
-        with caplog.at_level(logging.WARNING):
-            assert _resolve_language_id(voice, "99", None) is None
-        assert any("out of range" in r.message for r in caplog.records)
+        with pytest.raises(
+            LanguageNotInModelError, match=r"language id 99 .*available: en, ja"
+        ):
+            _resolve_language_id(voice, "99", None)
 
     def test_valid_int_passes_through(self):
         voice = _make_voice(language_id_map={"en": 0, "ja": 1})
@@ -89,9 +93,28 @@ class TestResolveLanguageId:
         voice = _make_voice(language_id_map={"en": 0, "ja": 1, "zh": 2})
         assert _resolve_language_id(voice, None, "ja") == 1
 
-    def test_unknown_language_string_returns_none(self):
+    def test_unknown_language_string_raises(self):
+        # A code the map does not have is an error (Issue #1019 rule 3);
+        # the routes answer 400 (TestLanguageCodeRoutes).
         voice = _make_voice(language_id_map={"en": 0, "ja": 1})
-        assert _resolve_language_id(voice, None, "ko") is None
+        with pytest.raises(LanguageNotInModelError, match="available: en, ja"):
+            _resolve_language_id(voice, None, "ko")
+
+    @pytest.mark.parametrize("code", ["pt", "pt-BR", "pt-br", "pt-PT", "pt-pt"])
+    def test_pt_dialect_codes_take_the_pt_id(self, code):
+        # docs/spec/pt-dialect-contract.toml [language_codes] (Issue #1399)
+        voice = _make_voice(language_id_map={"en": 0, "pt": 1})
+        assert _resolve_language_id(voice, None, code) == 1
+
+    @pytest.mark.parametrize("code", ["PT-pt", "pt_PT"])
+    def test_other_pt_spellings_raise(self, code):
+        voice = _make_voice(language_id_map={"en": 0, "pt": 1})
+        with pytest.raises(LanguageNotInModelError):
+            _resolve_language_id(voice, None, code)
+
+    def test_language_string_without_map_returns_none(self):
+        voice = _make_voice(language_id_map=None)
+        assert _resolve_language_id(voice, None, "es") is None
 
     def test_language_id_takes_priority_over_language(self):
         voice = _make_voice(language_id_map={"en": 0, "ja": 1})
@@ -114,12 +137,12 @@ class TestResolveLanguageId:
         voice = _make_voice(language_id_map={"en": 0, "ja": 1})
         assert _resolve_language_id(voice, "   ", None) is None
 
-    def test_negative_int_treated_as_out_of_range_when_map_set(self, caplog):
-        # Negative IDs are not in any map -> warn + None.
+    def test_negative_int_is_out_of_range_when_map_set(self):
+        # Negative IDs are not in any map -> an error, like any other id
+        # the map does not have.
         voice = _make_voice(language_id_map={"en": 0, "ja": 1})
-        with caplog.at_level(logging.WARNING):
-            assert _resolve_language_id(voice, "-1", None) is None
-        assert any("out of range" in r.message for r in caplog.records)
+        with pytest.raises(LanguageNotInModelError, match="language id -1"):
+            _resolve_language_id(voice, "-1", None)
 
     def test_negative_int_passes_when_map_is_none(self):
         # Without a map, validation is skipped — even negatives pass through.
@@ -143,6 +166,75 @@ class TestResolveLanguageId:
         # `int("  1  ")` strips whitespace and parses to 1.
         voice = _make_voice(language_id_map={"en": 0, "ja": 1})
         assert _resolve_language_id(voice, "  1  ", None) == 1
+
+
+# ---------------------------------------------------------------------------
+# `?language=` on the routes (Issue #1019 / #1399)
+# ---------------------------------------------------------------------------
+
+
+class TestLanguageCodeRoutes:
+    @pytest.fixture
+    def voice(self) -> MagicMock:
+        voice = _make_voice(language_id_map={"en": 0, "pt": 1})
+        voice.synthesize_with_timing.return_value = (b"", None)
+        return voice
+
+    @pytest.mark.parametrize("route", ["/", "/api/phoneme-timing"])
+    def test_unknown_code_is_400_with_the_available_codes(self, voice, route):
+        client = TestClient(create_app(voice, synthesize_args={}))
+        resp = client.get(route, params={"text": "ola", "language": "ko"})
+        assert resp.status_code == 400
+        error = resp.json()["error"]
+        assert "'ko'" in error
+        assert "available: en, pt" in error
+        voice.synthesize.assert_not_called()
+        voice.synthesize_with_timing.assert_not_called()
+
+    def test_pt_pt_reaches_the_voice_with_the_pt_id(self, voice):
+        client = TestClient(create_app(voice, synthesize_args={}))
+        resp = client.get("/", params={"text": "noite", "language": "pt-PT"})
+        assert resp.status_code == 200
+        kwargs = voice.synthesize.call_args.kwargs
+        assert kwargs["language_id"] == 1
+        assert kwargs["language"] == "pt-PT"
+
+    @pytest.mark.parametrize("route", ["/", "/api/phoneme-timing"])
+    @pytest.mark.parametrize("value", ["99", "-1"])
+    def test_language_id_not_in_the_map_is_400(self, voice, route, value):
+        client = TestClient(create_app(voice, synthesize_args={}))
+        resp = client.get(route, params={"text": "ola", "language_id": value})
+        assert resp.status_code == 400
+        error = resp.json()["error"]
+        assert f"language id {value}" in error
+        assert "available: en, pt" in error
+        voice.synthesize.assert_not_called()
+        voice.synthesize_with_timing.assert_not_called()
+
+    def test_empty_language_is_no_language(self, voice):
+        # ``?language=`` is no language (rule 8): no error, no code passed.
+        client = TestClient(create_app(voice, synthesize_args={}))
+        resp = client.get("/", params={"text": "ola", "language": ""})
+        assert resp.status_code == 200
+        kwargs = voice.synthesize.call_args.kwargs
+        assert kwargs["language_id"] is None
+        assert "language" not in kwargs
+
+    def test_empty_language_is_no_language_for_timing(self, voice):
+        client = TestClient(create_app(voice, synthesize_args={}))
+        # The stand-in voice returns no timing (the route then answers 400
+        # for a model without durations); what matters is what it was given.
+        client.get("/api/phoneme-timing", params={"text": "ola", "language": ""})
+        kwargs = voice.synthesize_with_timing.call_args.kwargs
+        assert kwargs["language_id"] is None
+        assert "language" not in kwargs
+
+    def test_pt_pt_reaches_the_timing_voice(self, voice):
+        client = TestClient(create_app(voice, synthesize_args={}))
+        client.get("/api/phoneme-timing", params={"text": "noite", "language": "pt-pt"})
+        kwargs = voice.synthesize_with_timing.call_args.kwargs
+        assert kwargs["language_id"] == 1
+        assert kwargs["language"] == "pt-pt"
 
 
 # ---------------------------------------------------------------------------

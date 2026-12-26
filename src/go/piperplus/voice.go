@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 
 	"github.com/ayutaz/piper-plus/src/go/phonemize"
@@ -15,12 +16,19 @@ type Voice struct {
 	engine     *OnnxEngine
 	config     *VoiceConfig
 	phonemizer phonemize.Phonemizer
+	// ptDialects holds, for a model that reads Portuguese, the phonemizer of
+	// each dialect (ptDialectBR / ptDialectEU) that a pt / pt-BR / pt-br or
+	// pt-PT / pt-pt language code reads with; nil otherwise.
+	ptDialects map[string]phonemize.Phonemizer
 	textDict   *phonemize.TextDictionary // custom dictionary for text substitution
 	// phonemeSilence is the load-time default from WithPhonemeSilenceLoad,
 	// used when a request carries no PhonemeSilence map of its own.
 	phonemeSilence map[string]float64
 	logger         *slog.Logger
 	closed         atomic.Bool
+	// noLanguageMapWarn keeps the warning for a language code given to a
+	// model without a language_id_map to one per Voice.
+	noLanguageMapWarn sync.Once
 	// inferHook, when set, replaces the ONNX engine for one request. It is
 	// an internal seam for tests that run the production synthesis paths
 	// with a fake model; it is never set outside tests.
@@ -83,7 +91,7 @@ func LoadVoice(ctx context.Context, modelPath string, opts ...LoadOption) (*Voic
 
 	// A working phonemizer is required. LoadConfig has already rejected the
 	// phoneme types without one ("espeak", "text", ...; #1082).
-	ph, err := createPhonemizer(config, dicts)
+	ph, ptDialects, err := createPhonemizers(config, dicts)
 	if err != nil {
 		_ = engine.Close()
 		return nil, fmt.Errorf("piperplus: phonemizer required for phoneme_type %q: %w", config.PhonemeType, err)
@@ -109,6 +117,7 @@ func LoadVoice(ctx context.Context, modelPath string, opts ...LoadOption) (*Voic
 		engine:     engine,
 		config:     config,
 		phonemizer: ph,
+		ptDialects: ptDialects,
 		textDict:   textDict,
 		logger:     logger,
 		// Copied so later changes to the caller's map do not race with synthesis.

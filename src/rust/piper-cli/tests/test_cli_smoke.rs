@@ -1139,6 +1139,399 @@ fn cli_rejects_a_jsonl_speaker_embedding_of_the_wrong_width() {
 }
 
 // ---------------------------------------------------------------------------
+// --language (Issue #1019 / #1399, docs/spec/pt-dialect-contract.toml
+// [language_codes])
+//
+// These run the real binary on the committed test model. Rejected codes stop
+// before the model is loaded (only the config is read); the phonemization
+// checks use --test-mode, which loads the model but skips inference.
+// ---------------------------------------------------------------------------
+
+const PORTUGUESE_CODES: [&str; 5] = ["pt", "pt-BR", "pt-br", "pt-PT", "pt-pt"];
+
+fn model_or_skip() -> Option<PathBuf> {
+    let model = test_model_path();
+    if model.exists() {
+        Some(model)
+    } else {
+        eprintln!("SKIP: test model not found at {:?}", model);
+        None
+    }
+}
+
+/// The fixture's IPA token, as the runtime emits it (tʃ / dʒ are one PUA
+/// codepoint).
+fn pt_fixture_token(token: &str) -> String {
+    if token.chars().count() == 1 {
+        return token.to_string();
+    }
+    piper_plus::phonemize::token_map::token_to_pua(token)
+        .unwrap_or_else(|| panic!("multi-codepoint token {token:?} has no PUA mapping"))
+        .to_string()
+}
+
+/// `(word, br tokens, eu tokens)` of `tests/fixtures/g2p/pt_dialect_parity.json`.
+fn pt_fixture_examples() -> Vec<(String, Vec<String>, Vec<String>)> {
+    let path = repo_root().join("tests/fixtures/g2p/pt_dialect_parity.json");
+    let fixture: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let tokens = |v: &serde_json::Value| -> Vec<String> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|t| pt_fixture_token(t.as_str().unwrap()))
+            .collect()
+    };
+    let mut out = Vec::new();
+    for case in fixture["test_cases"].as_array().unwrap() {
+        for example in case["examples"].as_array().unwrap() {
+            out.push((
+                example["word"].as_str().unwrap().to_string(),
+                tokens(&example["br"]),
+                tokens(&example["eu"]),
+            ));
+        }
+    }
+    out
+}
+
+/// Each Portuguese code, through `--language CODE --test-mode`, gives the
+/// phoneme IDs of its dialect in the fixture: `pt` / `pt-BR` / `pt-br`
+/// Brazilian, `pt-PT` / `pt-pt` European. The test model's map lacks the EU
+/// symbol `ɫ`, so the words are those whose BR and EU tokens it maps and
+/// whose dialects differ.
+#[test]
+fn language_portuguese_codes_read_the_fixture_dialect() {
+    let Some(model) = model_or_skip() else {
+        return;
+    };
+    let config: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(test_config_path()).unwrap()).unwrap();
+    let id_map = config["phoneme_id_map"].as_object().unwrap();
+    let ids_of = |tokens: &[String]| -> Vec<i64> {
+        tokens
+            .iter()
+            .flat_map(|t| {
+                id_map[t]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_i64().unwrap())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    let pad_bos_eos = ids_of(&["_".into(), "^".into(), "$".into()]);
+    let words: Vec<_> = pt_fixture_examples()
+        .into_iter()
+        .filter(|(_, br, eu)| br != eu && br.iter().chain(eu).all(|t| id_map.contains_key(t)))
+        .take(2)
+        .collect();
+    assert_eq!(words.len(), 2, "the fixture has no mappable BR/EU pair");
+
+    for code in PORTUGUESE_CODES {
+        let european = matches!(code, "pt-PT" | "pt-pt");
+        for (word, br, eu) in &words {
+            let output = cli()
+                .args([
+                    "--model",
+                    model.to_str().unwrap(),
+                    "--config",
+                    test_config_path().to_str().unwrap(),
+                    "--no-warmup",
+                    "--test-mode",
+                    "--language",
+                    code,
+                    "--text",
+                    word,
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{code} {word}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let ids: Vec<i64> = serde_json::from_slice(&output.stdout).unwrap();
+            let got: Vec<i64> = ids
+                .into_iter()
+                .filter(|id| !pad_bos_eos.contains(id))
+                .collect();
+            let want = ids_of(if european { eu } else { br });
+            assert_eq!(got, want, "{code} {word}");
+        }
+    }
+}
+
+/// A code the model's language_id_map lacks fails (non-zero) in every input
+/// mode, naming the code and the model's codes (#1019). Before, --batch and
+/// --stream read it as language ID 0 and JSONL ignored it.
+#[test]
+fn language_outside_the_model_map_fails_in_every_input_mode() {
+    let Some(model) = model_or_skip() else {
+        return;
+    };
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let batch = tmp.path().join("batch.txt");
+    std::fs::write(&batch, "altitude\n").unwrap();
+    let modes: [(&str, Vec<&str>); 4] = [
+        ("text", vec!["--test-mode", "--text", "altitude"]),
+        // --streaming writes raw PCM to stdout (no --output-dir, #1413).
+        ("streaming", vec!["--streaming", "--text", "altitude."]),
+        (
+            "batch",
+            vec![
+                "--batch",
+                batch.to_str().unwrap(),
+                "--output-dir",
+                tmp.path().to_str().unwrap(),
+            ],
+        ),
+        ("jsonl", vec!["--output-dir", tmp.path().to_str().unwrap()]),
+    ];
+    for code in ["ko", "sv"] {
+        for (mode, args) in &modes {
+            let mut cmd = cli();
+            cmd.args([
+                "--model",
+                model.to_str().unwrap(),
+                "--config",
+                test_config_path().to_str().unwrap(),
+                "--no-warmup",
+                "--language",
+                code,
+            ])
+            .args(args);
+            if *mode == "jsonl" {
+                cmd.write_stdin(CANONICAL_JSONL.to_string() + "\n");
+            }
+            cmd.assert()
+                .failure()
+                .stderr(predicate::str::contains(format!(
+                    "Language '{code}' is not available in this model. Available: en, es, fr, ja, pt, zh"
+                )));
+        }
+    }
+    assert!(
+        std::fs::read_dir(tmp.path()).unwrap().count() == 1,
+        "nothing but the batch file should be written"
+    );
+}
+
+/// `--streaming` takes the same codes as `--text`: a Portuguese dialect code
+/// (the id of `pt`) and `""` (auto-detection) stream audio to stdout.
+#[test]
+fn streaming_accepts_portuguese_dialect_codes_and_the_empty_code() {
+    let Some(model) = model_or_skip() else {
+        return;
+    };
+    for code in ["pt-PT", "pt-br", ""] {
+        let output = cli()
+            .args([
+                "--model",
+                model.to_str().unwrap(),
+                "--config",
+                test_config_path().to_str().unwrap(),
+                "--no-warmup",
+                "--streaming",
+                "--language",
+                code,
+                "--text",
+                "Olá.",
+            ])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{code:?}: {stderr}");
+        assert!(!output.stdout.is_empty(), "{code:?}: no PCM on stdout");
+    }
+}
+
+/// Spellings outside the contract (`PT-pt`, `pt_PT`) are not Portuguese.
+#[test]
+fn language_rejects_portuguese_spellings_outside_the_contract() {
+    let Some(model) = model_or_skip() else {
+        return;
+    };
+    for code in ["PT-pt", "pt_PT"] {
+        cli()
+            .args([
+                "--model",
+                model.to_str().unwrap(),
+                "--config",
+                test_config_path().to_str().unwrap(),
+                "--no-warmup",
+                "--test-mode",
+                "--language",
+                code,
+                "--text",
+                "altitude",
+            ])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(format!(
+                "Unsupported language: '{code}'"
+            )));
+    }
+}
+
+/// A model without a language_id_map: `--language` warns once on stderr
+/// and the run continues; without `--language` there is no warning.
+#[test]
+fn language_without_a_model_map_warns_once_and_continues() {
+    let Some(model) = model_or_skip() else {
+        return;
+    };
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut config: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(test_config_path()).unwrap()).unwrap();
+    let object = config.as_object_mut().unwrap();
+    object.remove("language_id_map");
+    object.insert("num_languages".into(), 1.into());
+    object.insert("phoneme_type".into(), "openjtalk".into());
+    let config_path = tmp.path().join("single.onnx.json");
+    std::fs::write(&config_path, serde_json::to_string(&config).unwrap()).unwrap();
+
+    let run = |language: Option<&str>| {
+        let mut cmd = cli();
+        cmd.args([
+            "--model",
+            model.to_str().unwrap(),
+            "--config",
+            config_path.to_str().unwrap(),
+            "--no-warmup",
+            "--test-mode",
+            "--text",
+            "こんにちは",
+        ]);
+        if let Some(language) = language {
+            cmd.args(["--language", language]);
+        }
+        let output = cmd.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{language:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    let stderr = run(Some("ja"));
+    assert_eq!(
+        stderr
+            .matches("warning: --language ja: this model has no language_id_map")
+            .count(),
+        1,
+        "{stderr}"
+    );
+    let stderr = run(None);
+    assert!(!stderr.contains("warning: --language"), "{stderr}");
+}
+
+/// A copy of the test config without `language_id_map` (a single-language
+/// model), written into `dir`.
+fn map_less_config(dir: &std::path::Path) -> PathBuf {
+    let mut config: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(test_config_path()).unwrap()).unwrap();
+    let object = config.as_object_mut().unwrap();
+    object.remove("language_id_map");
+    object.insert("num_languages".into(), 1.into());
+    object.insert("phoneme_type".into(), "openjtalk".into());
+    let config_path = dir.join("single.onnx.json");
+    std::fs::write(&config_path, serde_json::to_string(&config).unwrap()).unwrap();
+    config_path
+}
+
+/// `--quiet` hides the map-less warning (Issue #1399 rule 7), but not the
+/// error for a code the model's map lacks.
+#[test]
+fn language_quiet_hides_the_map_less_warning_but_not_errors() {
+    let Some(model) = model_or_skip() else {
+        return;
+    };
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let config_path = map_less_config(tmp.path());
+    let output = cli()
+        .args([
+            "--model",
+            model.to_str().unwrap(),
+            "--config",
+            config_path.to_str().unwrap(),
+            "--no-warmup",
+            "--test-mode",
+            "--quiet",
+            "--language",
+            "ja",
+            "--text",
+            "こんにちは",
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(!stderr.contains("warning: --language"), "{stderr}");
+
+    cli()
+        .args([
+            "--model",
+            model.to_str().unwrap(),
+            "--config",
+            test_config_path().to_str().unwrap(),
+            "--no-warmup",
+            "--test-mode",
+            "--quiet",
+            "--language",
+            "ko",
+            "--text",
+            "altitude",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "Language 'ko' is not available in this model. Available: en, es, fr, ja, pt, zh",
+        ));
+}
+
+/// `--language ""` is no `--language` (Issue #1399 rule 8): the same phoneme
+/// IDs as auto-detection on the multilingual model, and no warning on a
+/// map-less one.
+#[test]
+fn language_empty_is_auto_detection() {
+    let Some(model) = model_or_skip() else {
+        return;
+    };
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let map_less = map_less_config(tmp.path());
+    let run = |config: &std::path::Path, text: &str, language: Option<&str>| {
+        let mut cmd = cli();
+        cmd.args([
+            "--model",
+            model.to_str().unwrap(),
+            "--config",
+            config.to_str().unwrap(),
+            "--no-warmup",
+            "--test-mode",
+            "--text",
+            text,
+        ]);
+        if let Some(language) = language {
+            cmd.args(["--language", language]);
+        }
+        let output = cmd.output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(output.status.success(), "{language:?} {text}: {stderr}");
+        (String::from_utf8_lossy(&output.stdout).into_owned(), stderr)
+    };
+    for text in ["altitude", "こんにちは"] {
+        let (auto, _) = run(&test_config_path(), text, None);
+        let (empty, stderr) = run(&test_config_path(), text, Some(""));
+        assert_eq!(empty, auto, "{text}");
+        assert!(!stderr.contains("warning: --language"), "{stderr}");
+    }
+    let (_, stderr) = run(&map_less, "こんにちは", Some(""));
+    assert!(!stderr.contains("warning: --language"), "{stderr}");
+}
+
+// ---------------------------------------------------------------------------
 // --streaming (Issue #1089)
 // ---------------------------------------------------------------------------
 

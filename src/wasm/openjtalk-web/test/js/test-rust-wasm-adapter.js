@@ -408,3 +408,88 @@ describe("RustWasmAdapter.loadEnglishDictionary() — 中国語文中の英語�
     assert.match(setterFailure.warnings.join(" | "), /Failed to load English dictionary/);
   });
 });
+
+describe("RustWasmAdapter#encode() — 言語コード (#1019 / #1399)", () => {
+  /**
+   * The WASM of a build before #1399: phonemize() takes any hint and records
+   * it, so only the adapter can refuse a language. `rejecting` makes it throw
+   * like the current build (UNSUPPORTED_LANGUAGE) for codes outside the map.
+   */
+  function wasmPhonemizer({ rejecting = false } = {}) {
+    const hints = [];
+    return {
+      hints,
+      phonemize(_text, language) {
+        if (rejecting && language !== undefined && !["ja", "zh", "es"].includes(language)) {
+          const err = new Error(`language "${language}" is not in the model's language_id_map`);
+          err.code = "UNSUPPORTED_LANGUAGE";
+          throw err;
+        }
+        hints.push(language);
+        return {
+          phonemeIds: new Int32Array([1, 0, 2]),
+          prosodyFeatures: new Int32Array(0),
+          free() {},
+        };
+      },
+      detectLanguage: () => "ja",
+      free() {},
+    };
+  }
+
+  it("map に無い言語は WASM に渡さずエラーにし、既定の言語で読まない", () => {
+    const wasm = wasmPhonemizer();
+    const adapter = new RustWasmAdapter(wasm, ["ja", "zh", "es"]);
+    for (const code of ["de", "PT-pt", "pt"]) {
+      assert.throws(
+        () => adapter.encode("hola", code),
+        (err) => {
+          assert.equal(err.code, "UNSUPPORTED_LANGUAGE");
+          assert.match(err.message, /^piper-plus: language_id: unknown-language-code/);
+          assert.ok(err.message.includes(`"${code}"`), err.message);
+          assert.match(err.message, /available: ja, zh, es/);
+          return true;
+        },
+        code
+      );
+    }
+    assert.deepEqual(wasm.hints, [], "WASM must not read a language the model lacks");
+  });
+
+  it("組み合わせコード (ja-en / es-pt-PT) も 1 つの言語ではないのでエラー (規則 9)", () => {
+    const wasm = wasmPhonemizer();
+    const adapter = new RustWasmAdapter(wasm, ["ja", "en", "zh", "es", "pt"]);
+    for (const code of ["ja-en", "es-pt-PT", "ja-zh"]) {
+      assert.throws(() => adapter.encode("hola", code), /unknown-language-code/, code);
+    }
+    assert.deepEqual(wasm.hints, []);
+  });
+
+  it("map の言語と pt の方言コードは WASM にそのまま渡す", () => {
+    const wasm = wasmPhonemizer();
+    const adapter = new RustWasmAdapter(wasm, ["ja", "zh", "es", "pt"]);
+    for (const code of ["ja", "es", "pt", "pt-BR", "pt-br", "pt-PT", "pt-pt"]) {
+      adapter.encode("hola", code);
+    }
+    assert.deepEqual(wasm.hints, ["ja", "es", "pt", "pt-BR", "pt-br", "pt-PT", "pt-pt"]);
+  });
+
+  it('言語なし・空文字 ("") は自動判定 (WASM に undefined を渡す。規則 8)', () => {
+    const wasm = wasmPhonemizer();
+    const adapter = new RustWasmAdapter(wasm, ["ja", "zh"]);
+    adapter.encode("こんにちは");
+    adapter.encode("こんにちは", "");
+    assert.deepEqual(wasm.hints, [undefined, undefined]);
+  });
+
+  it("WASM が投げた UNSUPPORTED_LANGUAGE は握りつぶさずそのまま投げる", () => {
+    const wasm = wasmPhonemizer({ rejecting: true });
+    // The adapter's list says pt, the WASM's map does not: the WASM decides.
+    const adapter = new RustWasmAdapter(wasm, ["ja", "zh", "es", "pt"]);
+    assert.throws(
+      () => adapter.encode("noite", "pt"),
+      (err) => err.code === "UNSUPPORTED_LANGUAGE" && /language_id_map/.test(err.message)
+    );
+    assert.deepEqual(wasm.hints, []);
+  });
+});

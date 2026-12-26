@@ -118,7 +118,7 @@ pub fn jobs_from_text_file(
             text,
             output_path: auto_output_path(output_dir, index, "utt"),
             speaker_id,
-            language: language.map(|s| s.to_string()),
+            language: piper_plus_g2p::language_code::specified(language).map(str::to_string),
         });
         index += 1;
     }
@@ -174,7 +174,7 @@ pub fn jobs_from_jsonl(jsonl_path: &Path, output_dir: &Path) -> Result<Vec<Batch
             text: parsed.text,
             output_path,
             speaker_id: parsed.speaker_id,
-            language: parsed.language,
+            language: parsed.language.filter(|code| !code.is_empty()),
         });
         auto_index += 1;
     }
@@ -498,6 +498,22 @@ mod tests {
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].language.as_deref(), Some("fr"));
         assert_eq!(jobs[0].speaker_id, Some(2));
+    }
+
+    /// An empty language (`"language": ""` in a JSONL line, `Some("")` for a
+    /// text file) means none: the job auto-detects (Issue #1399 rule 8).
+    #[test]
+    fn test_empty_language_is_no_language() {
+        let dir = tempfile::tempdir().unwrap();
+        let jsonl_path = dir.path().join("batch.jsonl");
+        fs::write(&jsonl_path, r#"{"text": "Bonjour", "language": ""}"#).unwrap();
+        let jobs = jobs_from_jsonl(&jsonl_path, dir.path()).unwrap();
+        assert_eq!(jobs[0].language, None);
+
+        let text_path = dir.path().join("input.txt");
+        fs::write(&text_path, "Bonjour\n").unwrap();
+        let jobs = jobs_from_text_file(&text_path, dir.path(), None, Some("")).unwrap();
+        assert_eq!(jobs[0].language, None);
     }
 
     #[test]

@@ -22,7 +22,7 @@ Flags:
       --download-model string          download a catalog model by name (e.g. tsukuyomi) or a model file by URL into the cache directory
   -h, --help                           help for piper-plus
       --json-input                     read stdin as JSON lines
-      --language string                language code (e.g. ja, en, zh, ko)
+      --language string                language code (e.g. ja, en, zh, ko, pt, pt-PT); must be in the model's language_id_map when it has one
       --length-scale float32           speech rate (length scale) (unset: config inference.length_scale, else 1.0)
       --list-models                    list downloaded models in cache directory
   -m, --model string                   ONNX model file, catalog name (e.g. tsukuyomi; downloaded when not cached) or cached model name (or $PIPER_PLUS_DEFAULT_MODEL)

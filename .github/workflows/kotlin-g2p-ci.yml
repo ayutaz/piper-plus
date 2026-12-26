@@ -5,6 +5,10 @@ on:
     branches: [dev]
     paths:
       - 'android/piper-plus-g2p/**'
+      # The engine module's JVM tests (JniBindingContractTest) run in the L1
+      # job and read the JNI wrapper and the C API header.
+      - 'android/piper-plus/**'
+      - 'src/cpp/piper_plus.h'
       # libpiper_plus.so is built from the root CMake project, so any C++
       # G2P change ships in the AAR and must run L3 (golden parity).
       - 'src/cpp/**'
@@ -47,6 +51,10 @@ on:
     branches: [dev]
     paths:
       - 'android/piper-plus-g2p/**'
+      # The engine module's JVM tests (JniBindingContractTest) run in the L1
+      # job and read the JNI wrapper and the C API header.
+      - 'android/piper-plus/**'
+      - 'src/cpp/piper_plus.h'
       # libpiper_plus.so is built from the root CMake project, so any C++
       # G2P change ships in the AAR and must run L3 (golden parity).
       - 'src/cpp/**'
@@ -387,12 +395,22 @@ jobs:
         working-directory: android
         run: gradle :piper-plus-g2p:testReleaseUnitTest --no-daemon --stacktrace
 
+      # JVM tests of the engine module (android/piper-plus). No native
+      # library: JniBindingContractTest checks that every external fun has
+      # its JNI export and that PiperPlus.setLanguage reaches
+      # piper_plus_set_language (#1399).
+      - name: Run engine JVM unit tests
+        working-directory: android
+        run: gradle :piper-plus:testReleaseUnitTest --no-daemon --stacktrace
+
       - name: Upload unit test reports
         if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
           name: kotlin-g2p-l1-reports
-          path: android/piper-plus-g2p/build/reports/tests/
+          path: |
+            android/piper-plus-g2p/build/reports/tests/
+            android/piper-plus/build/reports/tests/
           retention-days: 7
 
   # ---------------------------------------------------------------------------

@@ -135,7 +135,9 @@ typedef struct PiperPlusConfig {
  *        synthesis fail with "piper-plus: speaker_embedding: wrong-dim". */
 typedef struct PiperPlusSynthOptions {
     int32_t speaker_id;                 /* Speaker index (default: 0) */
-    int32_t language_id;                /* Language index (-1 = auto-detect, default: -1) */
+    int32_t language_id;                /* Language index (-1 = the language of
+                                           piper_plus_set_language, else auto-detect;
+                                           default: -1) */
     float noise_scale;  /* VITS noise_scale (default: PIPER_PLUS_SCALE_FROM_CONFIG) */
     float length_scale; /* VITS length_scale (default: PIPER_PLUS_SCALE_FROM_CONFIG) */
     float noise_w;      /* VITS noise_w (default: PIPER_PLUS_SCALE_FROM_CONFIG) */
@@ -205,10 +207,40 @@ PIPER_PLUS_API int32_t piper_plus_num_speakers(const PiperPlusEngine *engine);
 PIPER_PLUS_API int32_t piper_plus_num_languages(const PiperPlusEngine *engine);
 
 /** Returns language index for the given name, or -1 if not found or on error.
- *  @param language_name  Language code string (e.g. "ja", "en"). */
+ *  @param language_name  Language code string (e.g. "ja", "en"). pt-BR, pt-br,
+ *                        pt-PT and pt-pt give the index of "pt"
+ *                        (docs/spec/pt-dialect-contract.toml). The index
+ *                        does not carry the dialect: to read European
+ *                        Portuguese, use piper_plus_set_language. */
 PIPER_PLUS_API int32_t piper_plus_language_id(
     const PiperPlusEngine *engine,
     const char            *language_name);
+
+/** Sets the language of later synthesis on this engine (piper_plus_synthesize,
+ *  piper_plus_synth_start, piper_plus_synthesize_streaming[_ex]) and of
+ *  piper_plus_phonemize called with no language. Stays until the next call.
+ *
+ *  @param language  Language code. pt / pt-BR / pt-br read Brazilian and
+ *                   pt-PT / pt-pt European Portuguese, all with the language
+ *                   index of "pt" (docs/spec/pt-dialect-contract.toml). NULL
+ *                   or "" clears it (back to auto-detection).
+ *
+ *  With PiperPlusSynthOptions.language_id:
+ *    - -1 (the default): the index and the dialect set here.
+ *    - >= 0: that index. The dialect set here is kept only when that index is
+ *      the one of the language set here (pt-PT with the index of "pt" reads
+ *      European Portuguese; any other index reads as if nothing were set).
+ *
+ *  @return PIPER_PLUS_OK; PIPER_PLUS_ERR_TEXT when the model's
+ *          language_id_map lacks the code (piper_plus_get_last_error names
+ *          the code and the codes the model has) and the language is left as
+ *          it was; PIPER_PLUS_ERR on a NULL engine. A model without a
+ *          language_id_map logs a warning and returns PIPER_PLUS_OK: no index
+ *          is passed, only the dialect is kept.
+ *  @threading Same contract as the other engine calls (one thread per
+ *             engine). */
+PIPER_PLUS_API PiperPlusStatus piper_plus_set_language(PiperPlusEngine* engine,
+                                                       const char* language);
 
 /* ===== ZH-EN code-switching dispatch (Issue #384) ===== */
 
@@ -437,7 +469,12 @@ typedef struct PiperPlusPhonemeResult {
     int32_t     _reserved[4];  /**< Must be zero -- reserved for future fields */
 } PiperPlusPhonemeResult;
 
-/** Phonemize text without synthesis. language=NULL for auto-detect. */
+/** Phonemize text without synthesis. language=NULL or "" reads the language
+ *  of piper_plus_set_language, else auto-detects.
+ *  pt / pt-BR / pt-br read Brazilian and pt-PT / pt-pt European Portuguese,
+ *  all with the language "pt". A code that the model's language_id_map
+ *  lacks returns PIPER_PLUS_ERR_TEXT (the message names the available
+ *  codes); a model without a language_id_map logs a warning and goes on. */
 PIPER_PLUS_API PiperPlusStatus piper_plus_phonemize(
     PiperPlusEngine         *engine,
     const char              *text,
@@ -569,7 +606,10 @@ PIPER_PLUS_API void piper_plus_g2p_free(PiperPlusG2pHandle *handle);
  *  @param text        UTF-8 input text. NULL or empty yields zero phonemes
  *                     with PIPER_PLUS_OK.
  *  @param language    Language code (e.g. "en", "ja"). NULL or empty enables
- *                     auto-detection via Unicode script analysis.
+ *                     auto-detection via Unicode script analysis. pt /
+ *                     pt-BR / pt-br read Brazilian and pt-PT / pt-pt
+ *                     European Portuguese (result language "pt"). Another
+ *                     code returns PIPER_PLUS_ERR_TEXT.
  *  @param out_result  Receives BORROWED pointers to a space-separated IPA
  *                     phoneme string and the resolved language code. Valid
  *                     until the next piper_plus_g2p_phonemize() call on the

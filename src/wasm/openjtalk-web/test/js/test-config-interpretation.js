@@ -385,6 +385,19 @@ async function initializeWithG2p(config, options = {}) {
   }
 }
 
+/** console.warn calls (joined) while `fn` runs. */
+async function captureWarnings(fn) {
+  const warnings = [];
+  const orig = console.warn;
+  console.warn = (...args) => warnings.push(args.join(" "));
+  try {
+    await fn();
+  } finally {
+    console.warn = orig;
+  }
+  return warnings;
+}
+
 // The fixture's openjtalk cases: the single-language model
 // (piper_train.preprocess writes no language_id_map for it) and one whose
 // config also has num_languages / language_id_map for two languages.
@@ -456,11 +469,43 @@ describe("phoneme_type openjtalk: every text goes to the Japanese phonemizer", (
       });
 
       for (const language of [undefined, "en", "zh", "ja"]) {
+        const languageIdMap = openjtalkConfig(c).language_id_map;
+        // #1019 (cli-flag-contract.toml [language_resolution]) still holds
+        // for an openjtalk model: the code picks the lid, so a code its
+        // language_id_map lacks is an error, as in Python's
+        // PiperVoice._select_language. Only the phonemizer ignores it.
+        if (language !== undefined && languageIdMap && !Object.hasOwn(languageIdMap, language)) {
+          it(`synthesize() with language ${language} the map lacks throws`, async () => {
+            const { piper, runs, record } = await initializeWithG2p(openjtalkConfig(c));
+            try {
+              await assert.rejects(
+                piper.synthesize(MIXED_TEXTS[0], { language }),
+                /piper-plus: language_id: unknown-language-code/
+              );
+              assert.deepEqual(record.calls, []);
+              assert.equal(runs.length, 0);
+            } finally {
+              piper.dispose();
+            }
+          });
+          continue;
+        }
         it(`synthesize() with language ${language ?? "(none)"}`, async () => {
           const { piper, runs, record } = await initializeWithG2p(openjtalkConfig(c));
           try {
-            for (const text of MIXED_TEXTS) {
-              await piper.synthesize(text, language === undefined ? {} : { language });
+            const warnings = await captureWarnings(async () => {
+              for (const text of MIXED_TEXTS) {
+                await piper.synthesize(text, language === undefined ? {} : { language });
+              }
+            });
+            // A map-less openjtalk model warns once for a given code, and
+            // says the text is read in Japanese (#1019 no_map).
+            const languageWarnings = warnings.filter((w) => w.includes("language_id_map"));
+            if (language !== undefined && !languageIdMap) {
+              assert.equal(languageWarnings.length, 1, JSON.stringify(warnings));
+              assert.match(languageWarnings[0], /reads the text in Japanese/);
+            } else {
+              assert.deepEqual(languageWarnings, []);
             }
             assert.deepEqual(
               record.calls,

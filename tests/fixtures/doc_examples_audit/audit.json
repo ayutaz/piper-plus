@@ -2584,7 +2584,7 @@
       "placeholders_detected": [],
       "directives_detected": [],
       "env_dependencies": [],
-      "hash_sha1": "5866ca2cc10baa164006c0897be46a2c7a20dfe0"
+      "hash_sha1": "b4522d80f3bd70786bcc2234369b2e67908961e2"
     },
     {
       "file": "docs/guides/integration/open-webui-integration.md",
@@ -2623,7 +2623,7 @@
         "unknown_language"
       ],
       "env_dependencies": [],
-      "hash_sha1": "a4095d741748987ef8caa9909a2350bc95864716"
+      "hash_sha1": "48ef7818303cd5a184076d63ef87eadbe02f1972"
     },
     {
       "file": "docs/guides/integration/open-webui-integration.md",
@@ -3083,6 +3083,19 @@
     },
     {
       "file": "docs/guides/platform/ios-integration.md",
+      "language_raw": "swift",
+      "language": "unknown",
+      "category": "skip_warranted",
+      "suggested_action": "route_via_language_alias_table",
+      "placeholders_detected": [],
+      "directives_detected": [
+        "unknown_language"
+      ],
+      "env_dependencies": [],
+      "hash_sha1": "8d11629fc05757108383eb50877e2c6d1f6cb20d"
+    },
+    {
+      "file": "docs/guides/platform/ios-integration.md",
       "language_raw": "gdscript",
       "language": "unknown",
       "category": "skip_warranted",
@@ -3169,6 +3182,19 @@
       ],
       "env_dependencies": [],
       "hash_sha1": "5d62a6b3fdb817fb2fc838027b13c2c9542ec1ae"
+    },
+    {
+      "file": "docs/guides/platform/swift-g2p-integration.md",
+      "language_raw": "swift",
+      "language": "unknown",
+      "category": "skip_warranted",
+      "suggested_action": "route_via_language_alias_table",
+      "placeholders_detected": [],
+      "directives_detected": [
+        "unknown_language"
+      ],
+      "env_dependencies": [],
+      "hash_sha1": "a45dec0a0558d46a0bc9e0681796db2b390d754b"
     },
     {
       "file": "docs/guides/platform/swift-g2p-integration.md",

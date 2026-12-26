@@ -377,6 +377,49 @@ def test_csharp_snake_only_flags_are_detected():
     assert gate.flag_status(csharp, "espeak-data") == "snake_only"
 
 
+# How each runtime's real CLI source loses its ``--language`` declaration.
+# Each pattern matches the declaration only; the rest of the source, full of
+# ``language`` identifiers, stays as it is (Issue #1019).
+_DROP_LANGUAGE_DECLARATION = {
+    "python_runtime": (r"([\"'])--language\1", r"\1--removed-flag\1"),
+    "rust": (r"(?m)^(\s*(?:pub\s+)?)language(\s*:\s*Option<)", r"\1removed_flag\2"),
+    "go": (r"(\.StringVar\(\s*&\w+\s*,\s*)\"language\"", r'\1"removed-flag"'),
+    "csharp": (r"\"--language\"", '"--removed-flag"'),
+    "cpp": (r"\"--language\"", '"--removed-flag"'),
+}
+
+
+def test_language_drop_table_covers_the_common_group():
+    gate = _load()
+    common = set(gate._load_contract()["groups"]["common"])
+
+    assert set(_DROP_LANGUAGE_DECLARATION) == common
+
+
+@pytest.mark.parametrize("key", sorted(_DROP_LANGUAGE_DECLARATION))
+def test_removing_the_language_declaration_fails_the_gate(tmp_path, key):
+    """Issue #1019: each real CLI fails the gate once ``--language`` is not declared.
+
+    The mutated source still names ``language`` many times, so a substring
+    check would keep passing; only the declaration match catches it.
+    """
+    import re
+
+    gate = _load()
+    source = _runtime_path(key)
+    text = source.read_text(encoding="utf-8")
+    pattern, replacement = _DROP_LANGUAGE_DECLARATION[key]
+    mutated, count = re.subn(pattern, replacement, text)
+    assert count >= 1, f"{key}: the --language declaration pattern no longer matches"
+    assert "language" in mutated
+
+    copy_path = tmp_path / source.name
+    copy_path.write_text(mutated, encoding="utf-8")
+
+    assert gate.flag_status(source, "language") == "ok"
+    assert gate.flag_status(copy_path, "language") == "missing"
+
+
 def test_contract_flags_pass_on_current_sources(capsys):
     gate = _load()
 
@@ -742,3 +785,65 @@ def test_cpp_voice_cloning_skips_are_marked_declared_but_unsupported():
 
     for flag in ("reference-audio", "speaker-encoder-model"):
         assert skips[("cpp", flag)].get("declared_but_unsupported") is True, flag
+
+
+def test_language_resolution_rules_hold_on_the_contract():
+    gate = _load()
+
+    assert gate._language_resolution_failures(gate._load_contract()) == []
+
+
+@pytest.mark.parametrize(
+    ("mutate", "expected"),
+    [
+        (lambda c: c.pop("language_resolution"), "[language_resolution] is missing"),
+        (
+            lambda c: c["language_resolution"].update(unknown_code="warn"),
+            "unknown_code must be 'error'",
+        ),
+        (
+            lambda c: c["language_resolution"].update(no_map="error"),
+            "no_map must be 'warn-and-continue'",
+        ),
+        (
+            lambda c: c["language_resolution"]["tests"].pop("cpp"),
+            "has no test for 'cpp'",
+        ),
+        (
+            lambda c: c["language_resolution"]["tests"].update(go="src/go/no_such_test.go"),
+            "missing: src/go/no_such_test.go",
+        ),
+        (
+            lambda c: c["language_resolution"]["tests"].update(npm="x.js"),
+            "npm is not a `common` runtime",
+        ),
+    ],
+)
+def test_language_resolution_drift_fails(mutate, expected):
+    """Issue #1019: the --language rules and a test per CLI stay in the contract."""
+    gate = _load()
+    contract = copy.deepcopy(gate._load_contract())
+    mutate(contract)
+
+    failures = gate._language_resolution_failures(contract)
+    assert any(expected in failure for failure in failures), failures
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("quiet", "warning"),
+        ("empty_code", "error"),
+        ("combined_codes", "ignore-unknown"),
+        ("numeric_id_over_http", "fallback"),
+        ("known_differences", []),
+    ],
+)
+def test_language_resolution_second_stage_rules_are_pinned(key, value):
+    """--quiet, empty codes, combined codes, HTTP ids and the known differences."""
+    gate = _load()
+    contract = copy.deepcopy(gate._load_contract())
+    contract["language_resolution"][key] = value
+
+    failures = gate._language_resolution_failures(contract)
+    assert any(f"[language_resolution].{key} must be" in failure for failure in failures)

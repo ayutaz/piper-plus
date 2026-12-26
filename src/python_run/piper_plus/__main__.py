@@ -14,7 +14,7 @@ from typing import Any, NoReturn
 from . import PiperVoice
 from .const import DEFAULT_SENTENCE_SILENCE
 from .download import ensure_voice_exists, find_voice, get_voices, print_model_notice
-from .inference_config import InferenceConfig, resolve_language_id
+from .inference_config import InferenceConfig, LanguageNotInModelError, resolve_language
 from .scales import check_scale_args
 
 
@@ -190,11 +190,24 @@ def _run_streaming(
     )
     language_id_map: dict[str, int] = tts.config.get("language_id_map") or {}
     language_by_id = {value: code for code, value in language_id_map.items()}
+    # --language follows the same rules as the non-streaming path (Issue
+    # #1019 / #1399): an unknown code or id stops the run, a model without a
+    # map warns once and gets no id, and a Portuguese dialect code keeps its
+    # dialect for the G2P.
+    language_code: str | None = None
+    warned_no_language_map = False
     if config.language is not None:
         try:
-            config.language_id = resolve_language_id(config.language, language_id_map)
-        except ValueError as e:
-            parser.error(str(e))
+            selection = resolve_language(config.language, language_id_map)
+        except LanguageNotInModelError as e:
+            parser.error(f"--language: {e}")
+        if selection.warning is not None:
+            print(f"Warning: --language: {selection.warning}", file=sys.stderr)
+        warned_no_language_map = True
+        config.language_id = selection.language_id
+        language_code = selection.phonemizer_language
+    if language_code is None:
+        language_code = language_by_id.get(config.language_id)
 
     default_embedding = (
         np.asarray(config.speaker_embedding, dtype=np.float32)
@@ -212,7 +225,7 @@ def _run_streaming(
         text: str,
         *,
         speaker_id: int | None,
-        language_id: int | None,
+        language: str | None,
         speaker_embedding: Any,
     ) -> None:
         if custom_dict is not None:
@@ -223,7 +236,7 @@ def _run_streaming(
             ssml_audio = tts.synthesize_ssml(
                 text,
                 speaker_id=speaker_id or 0,
-                language=language_by_id.get(language_id),
+                language=language,
                 speaker_embedding=speaker_embedding,
                 sentence_silence=config.sentence_silence,
                 volume=config.volume,
@@ -234,7 +247,7 @@ def _run_streaming(
         for chunk in tts.synthesize_stream(
             text,
             speaker_id=speaker_id or 0,
-            language=language_by_id.get(language_id),
+            language=language,
             speaker_embedding=speaker_embedding,
         ):
             audio = chunk.audio
@@ -245,6 +258,42 @@ def _run_streaming(
     def fail(message: str) -> NoReturn:
         print(f"Error: {message}", file=sys.stderr)
         sys.exit(1)
+
+    def line_language(entry: dict, where: str) -> tuple[int | None, str | None]:
+        """A line's ``(language_id, code)`` under the --language rules.
+
+        ``language_id`` / ``language`` of a line follow the rules of
+        ``--language`` (Issue #1019 rule 5), as the non-streaming
+        ``--json-input`` reads them; a line without either (or with
+        ``"language": ""``) takes the ``--language`` value.
+        """
+        nonlocal warned_no_language_map
+        if "language_id" in entry:
+            value = entry["language_id"]
+            if not language_id_map:
+                # A model without a map takes any id unchecked.
+                return value, None
+            if not isinstance(value, int) or value < 0:
+                fail(
+                    f"language_id {value!r} is not in this model's "
+                    f"language_id_map {where}"
+                )
+            language = str(value)
+        elif entry.get("language"):
+            language = str(entry["language"])
+        else:
+            return config.language_id, language_code
+        try:
+            selection = resolve_language(language, language_id_map)
+        except LanguageNotInModelError as e:
+            fail(f"{e} {where}")
+        if selection.warning is not None and not warned_no_language_map:
+            print(f"Warning: {selection.warning} {where}", file=sys.stderr)
+            warned_no_language_map = True
+        code = selection.phonemizer_language
+        if code is None:
+            code = language_by_id.get(selection.language_id)
+        return selection.language_id, code
 
     def stream_jsonl_line(line_number: int, line: str) -> None:
         where = f"[--json-input line {line_number}]"
@@ -260,7 +309,7 @@ def _run_streaming(
                 f"goes to stdout {where}"
             )
         speaker_id = entry.get("speaker_id", config.speaker_id)
-        language_id = entry.get("language_id", config.language_id)
+        language_id, language = line_language(entry, where)
         embedding = (
             np.asarray(entry["speaker_embedding"], dtype=np.float32)
             if "speaker_embedding" in entry
@@ -285,15 +334,10 @@ def _run_streaming(
             return
         if not isinstance(entry.get("text"), str):
             fail(f"a line needs 'phoneme_ids' or 'text' {where}")
-        if language_id is not None and language_id not in language_by_id:
-            fail(
-                f"language_id {language_id} is not in this model's "
-                f"language_id_map {where}"
-            )
         stream_text(
             entry["text"],
             speaker_id=speaker_id,
-            language_id=language_id,
+            language=language,
             speaker_embedding=embedding,
         )
 
@@ -323,7 +367,7 @@ def _run_streaming(
         stream_text(
             line,
             speaker_id=config.speaker_id,
-            language_id=config.language_id,
+            language=language_code,
             speaker_embedding=default_embedding,
         )
 
@@ -376,10 +420,13 @@ def main() -> None:
         metavar="LANG",
         help=(
             "Language of the text input: a code from the model config's "
-            "language_id_map (e.g. es) or a numeric language id. Selects the "
-            "rules that read Latin-script text and the model's language id; "
-            "it is an error if the model has no such language. Also the "
-            "default language_id for --json-input lines without one "
+            "language_id_map (e.g. es; pt, pt-BR, pt-br read Brazilian and "
+            "pt-PT, pt-pt European Portuguese, all with the id of pt) or a "
+            "numeric language id. Selects the rules that read Latin-script "
+            "text and the model's language id; it is an error if the model "
+            "has no such language. A model without a language_id_map gets a "
+            "warning and only the rules. Also the default language_id for "
+            "--json-input lines without language_id / language "
             "(default: Latin-script text is read as English, other scripts "
             "are detected per character)"
         ),
@@ -656,14 +703,17 @@ def main() -> None:
             "this model has none"
         )
 
-    # Resolve --language through the model's language_id_map (issue #1006)
+    # Resolve --language through the model's language_id_map (issue #1006,
+    # #1019 / #1399): an unknown code or id stops the run, a model without a
+    # map warns once and gets no id.
     if config.language is not None:
         try:
-            config.language_id = resolve_language_id(
-                config.language, voice.config.language_id_map
-            )
-        except ValueError as e:
-            parser.error(str(e))
+            selection = resolve_language(config.language, voice.config.language_id_map)
+        except LanguageNotInModelError as e:
+            parser.error(f"--language: {e}")
+        if selection.warning is not None:
+            print(f"Warning: --language: {selection.warning}", file=sys.stderr)
+        config.language_id = selection.language_id
         _LOGGER.debug(
             "Language: %s (language_id=%s)", config.language, config.language_id
         )
@@ -701,6 +751,44 @@ def main() -> None:
         )
 
         wrote_any = False
+        # A line's language_id / language follow the --language rules
+        # (Issue #1019 rule 5); a model without a map warns once per run.
+        warned_no_language_map = config.language is not None
+
+        def _line_language_id(entry: dict, line_number: int) -> int | None:
+            nonlocal warned_no_language_map
+            if "language_id" in entry:
+                value = entry["language_id"]
+                if not voice.config.language_id_map:
+                    return value
+                language = str(value) if isinstance(value, int) else None
+                if language is None or value < 0:
+                    print(
+                        f"piper-plus: JSON input line {line_number}: language_id "
+                        f"{value!r} is not an id of this model's language_id_map",
+                        file=sys.stderr,
+                    )
+                    sys.exit(1)
+            elif entry.get("language"):
+                language = str(entry["language"])
+            else:
+                # No language, or "language": "" (Issue #1019 rule 8).
+                return config.language_id
+            try:
+                selection = resolve_language(language, voice.config.language_id_map)
+            except LanguageNotInModelError as e:
+                print(
+                    f"piper-plus: JSON input line {line_number}: {e}", file=sys.stderr
+                )
+                sys.exit(1)
+            if selection.warning is not None and not warned_no_language_map:
+                print(
+                    f"Warning: JSON input line {line_number}: {selection.warning}",
+                    file=sys.stderr,
+                )
+                warned_no_language_map = True
+            return selection.language_id
+
         for line_number, line in enumerate(sys.stdin, start=1):
             line = line.strip()
             if not line:
@@ -717,7 +805,7 @@ def main() -> None:
             raw_audio = voice.synthesize_ids_to_raw(
                 phoneme_ids,
                 speaker_id=entry.get("speaker_id", config.speaker_id),
-                language_id=entry.get("language_id", config.language_id),
+                language_id=_line_language_id(entry, line_number),
                 length_scale=config.length_scale,
                 noise_scale=config.noise_scale,
                 noise_w=config.noise_w,

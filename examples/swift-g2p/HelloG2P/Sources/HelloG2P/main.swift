@@ -5,7 +5,9 @@
 //   swift run HelloG2P "ja:こんにちは" "en:hi"      # custom inputs
 //
 // Each input is passed as `<lang>:<text>` where lang is one of the 8
-// language codes recognized by PiperPlusG2P (ja, en, zh, ko, es, fr, pt, sv).
+// language codes recognized by PiperPlusG2P (ja, en, zh, ko, es, fr, pt, sv),
+// read with `Language(code:)`: pt / pt-BR / pt-br are Brazilian and
+// pt-PT / pt-pt European Portuguese (docs/spec/pt-dialect-contract.toml).
 // Output is one phonemized line per input on stdout, errors on stderr.
 
 import Foundation
@@ -14,13 +16,13 @@ import PiperPlusG2P
 struct InvalidArgument: Error, CustomStringConvertible {
     let arg: String
     var description: String {
-        "invalid argument \"\(arg)\" — expected <lang>:<text> with lang ∈ ja/en/zh/ko/es/fr/pt/sv"
+        "invalid argument \"\(arg)\" — expected <lang>:<text> with lang ∈ ja/en/zh/ko/es/fr/pt/pt-BR/pt-PT/sv"
     }
 }
 
 func parse(_ arg: String) throws -> (Language, String) {
     let parts = arg.split(separator: ":", maxSplits: 1)
-    guard parts.count == 2, let lang = Language(rawValue: String(parts[0])) else {
+    guard parts.count == 2, let lang = Language(code: String(parts[0])) else {
         throw InvalidArgument(arg: arg)
     }
     return (lang, String(parts[1]))

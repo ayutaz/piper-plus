@@ -666,6 +666,7 @@ impl MultilingualPhonemizer {
         text: &str,
         language: &str,
     ) -> Result<(Vec<String>, Vec<Option<ProsodyInfo>>), G2pError> {
+        let language = crate::language_code::phonemizer_language(language);
         if let Some(phonemizer) = self.phonemizers.get(language) {
             let (tokens, prosody) = phonemizer.phonemize_with_prosody(text)?;
 
@@ -725,6 +726,9 @@ impl MultilingualPhonemizer {
         let has_zh_segment = segments.iter().any(|(lang, _)| lang == "zh");
 
         for (i, (lang, seg_text)) in segments.iter().enumerate() {
+            // `i` finds the neighbours of an `en` segment for ZH-EN dispatch.
+            #[cfg(not(feature = "chinese"))]
+            let _ = i;
             // CJK punctuation in a Latin-script segment is read as ASCII
             // (Issue #823, docs/spec/cjk-punctuation-contract.toml).
             let seg_text = if LATIN_SEGMENT_LANGUAGES.contains(&lang.as_str()) {
@@ -860,7 +864,10 @@ impl Phonemizer for MultilingualPhonemizer {
         language: Option<&str>,
     ) -> Result<(Vec<String>, Vec<Option<ProsodyInfo>>, String), G2pError> {
         // Non-Latin or unsupported languages are recognised by their script.
+        // `pt-BR` / `pt-br` / `pt-pt` name the `pt` / `pt-PT` phonemizers
+        // (docs/spec/pt-dialect-contract.toml [language_codes]).
         let detector = language
+            .map(crate::language_code::phonemizer_language)
             .and_then(|l| self.latin_detectors.get(l))
             .unwrap_or(&self.detector);
         self.phonemize_segments(text, detector)

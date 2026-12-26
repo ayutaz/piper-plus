@@ -41,13 +41,16 @@ options:
   -s, --speaker SPEAKER
                         Id of speaker (default: 0)
   -l, --language LANG   Language of the text input: a code from the model
-                        config's language_id_map (e.g. es) or a numeric
-                        language id. Selects the rules that read Latin-script
-                        text and the model's language id; it is an error if
-                        the model has no such language. Also the default
-                        language_id for --json-input lines without one
-                        (default: Latin-script text is read as English, other
-                        scripts are detected per character)
+                        config's language_id_map (e.g. es; pt, pt-BR, pt-br
+                        read Brazilian and pt-PT, pt-pt European Portuguese,
+                        all with the id of pt) or a numeric language id.
+                        Selects the rules that read Latin-script text and the
+                        model's language id; it is an error if the model has
+                        no such language. A model without a language_id_map
+                        gets a warning and only the rules. Also the default
+                        language_id for --json-input lines without language_id
+                        / language (default: Latin-script text is read as
+                        English, other scripts are detected per character)
   --speaker-embedding, --speaker_embedding FILE
                         Path to speaker embedding file (.npy float32, as many
                         values as the model's speaker_embedding input) for

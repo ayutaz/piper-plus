@@ -79,6 +79,7 @@ pub mod custom_dict;
 pub mod encode;
 pub mod error;
 pub mod ipa;
+pub mod language_code;
 pub mod phonemizer;
 pub mod ssml;
 pub mod token_map;

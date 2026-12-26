@@ -31,7 +31,8 @@ type synthesizeRequest struct {
 // synthesisOptions returns the options of the fields the request gives.
 // Absent scale fields are left out, so Voice.Synthesize takes them from the
 // config's "inference" section, then the fallback (ResolveSynthesisOptions,
-// #1071).
+// #1071). An empty language ("language": "" or ?lang=) is no language: the
+// model's automatic detection, as when the field is absent.
 func (req *synthesizeRequest) synthesisOptions() []SynthesisOption {
 	var opts []SynthesisOption
 	if req.Language != "" {
@@ -152,6 +153,11 @@ func (s *Server) handleSynthesize(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	result, err := s.voice.Synthesize(ctx, req.Text, opts...)
+	if errors.Is(err, ErrUnsupportedLang) {
+		// A language code the model does not take is the caller's error.
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	// An out-of-range scale is the client's error (400). An explicit 0 is a
 	// value, not "unset": length_scale=0 is rejected, noise_scale=0 and
 	// noise_w=0 are accepted (docs/spec/inference-input-contract.toml [scales]).
@@ -177,6 +183,12 @@ func (s *Server) handleSynthesize(w http.ResponseWriter, r *http.Request) {
 	if _, err := result.WriteTo(w); err != nil {
 		s.logger.Error("failed to write response", "error", err)
 	}
+}
+
+// synthesizeOptions builds the synthesis options of a request; see
+// synthesizeRequest.synthesisOptions.
+func synthesizeOptions(req synthesizeRequest) []SynthesisOption {
+	return req.synthesisOptions()
 }
 
 func parseSynthesizeQuery(r *http.Request) (synthesizeRequest, error) {

@@ -381,17 +381,17 @@ def synthesize_speech(
 
         voice = _get_voice(model_path)
 
-        # Resolve language_code -> numeric language_id
-        language_id: int | None = None
-        if language_code and language_code != "auto":
-            if voice.config.language_id_map:
-                language_id = voice.config.language_id_map.get(language_code)
-                if language_id is None:
-                    logger.warning(
-                        "Language '%s' not found in model's language_id_map; "
-                        "falling back to model default",
-                        _sanitize_for_log(language_code),
-                    )
+        # The voice resolves the code (Issue #1019 / #1399): its id in the
+        # model's language_id_map (pt-PT etc. take pt's, with their
+        # dialect's G2P), an error for a code the map does not have, the
+        # code's G2P rules alone for a model without a map.
+        language = language_code if language_code and language_code != "auto" else None
+        if language is not None and not voice.config.language_id_map:
+            logger.warning(
+                "Language '%s': the model has no language_id_map; "
+                "the model gets no language id",
+                _sanitize_for_log(language),
+            )
 
         # Create in-memory WAV file
         wav_buffer = io.BytesIO()
@@ -409,7 +409,7 @@ def synthesize_speech(
                 length_scale=length_scale,
                 noise_scale=noise_scale,
                 noise_w=noise_w,
-                language_id=language_id,
+                language=language,
             )
 
         # Read audio data from buffer
@@ -805,6 +805,7 @@ def create_interface(data_dir: Path) -> gr.Blocks:
                                     ("Spanish (es)", "es"),
                                     ("French (fr)", "fr"),
                                     ("Portuguese (pt)", "pt"),
+                                    ("Portuguese, European (pt-PT)", "pt-PT"),
                                 ],
                                 label="Language",
                                 value="auto",

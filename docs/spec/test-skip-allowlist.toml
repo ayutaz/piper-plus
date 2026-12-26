@@ -324,6 +324,13 @@ reason = "The shared text prosody fixture also holds the Korean cases that the R
 
 [[entry]]
 runtime = "python"
+test = "src/python/tests/test_dp_prosody_grad.py::test_bf16_autocast_grad_is_finite*"
+reason_pattern = "^bf16 autocast on CPU died with an illegal instruction \\(exit code -?[0-9]+\\); this CPU does not execute torch's bf16 kernels$"
+kind = "harmless"
+reason = "Runs bf16 autocast in a child process and skips only when the child dies with an illegal instruction (SIGILL / 0xC000001D): some windows-latest runners advertise bf16 support their CPU does not execute. Any other failure fails, and runners whose CPU runs the kernels execute the check."
+
+[[entry]]
+runtime = "python"
 test = "src/python/tests/test_compat.py::test_posixpath_routed_to_windowspath_on_windows"
 kind = "harmless"
 platforms = ["linux", "macos"]

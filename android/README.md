@@ -129,6 +129,16 @@ PiperPlus.create(context, modelPath).use { tts ->
 val audio = tts.synthesize("Text", speakerId = 5)
 ```
 
+### Specifying language
+
+```kotlin
+// Later synthesis reads this language; "pt-PT" / "pt-pt" read European and
+// "pt" / "pt-BR" / "pt-br" Brazilian Portuguese. null or "" goes back to
+// auto-detection. A code the model does not have throws PiperPlusException.
+tts.setLanguage("pt-PT")
+val audio = tts.synthesize("Boa noite")
+```
+
 ### Model info
 
 ```kotlin
@@ -152,6 +162,7 @@ consuming apps.
 | `PiperPlus.create(context, modelPath, configPath?, dictDir?)` | Create engine |
 | `synthesize(text, speakerId)` | One-shot synthesis, returns `ShortArray` |
 | `synthesizeStream(text, speakerId)` | Streaming synthesis via `Flow<ShortArray>` |
+| `setLanguage(language)` | Language of later synthesis (`null` / `""` = auto-detect) |
 | `sampleRate` | Sample rate in Hz |
 | `numSpeakers` | Number of speakers |
 | `numLanguages` | Number of languages |

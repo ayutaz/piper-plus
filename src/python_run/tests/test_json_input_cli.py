@@ -197,6 +197,7 @@ class _FakeConfig:
     sample_rate = 22050
     num_symbols = 256
     num_speakers = 1
+    language_id_map = None
 
 
 class _FakeVoice:
@@ -485,6 +486,7 @@ class _FakeConfig:
     sample_rate = 22050
     num_symbols = 256
     num_speakers = 1
+    language_id_map = None
 
 
 class _FakeVoice:

@@ -3,6 +3,8 @@
  * @module piper-plus/phonemizer/rust-wasm-adapter
  */
 
+import { resolveLanguageCode } from "../language-code.js";
+
 export class RustWasmAdapter {
   /**
    * @param {object} wasm - Rust WASM WasmPhonemizer instance
@@ -162,14 +164,27 @@ export class RustWasmAdapter {
 
   /**
    * Encode text into phoneme IDs and optional prosody features.
+   *
+   * `language` follows the rules of the other runtimes (Issue #1019 /
+   * #1399): a code outside `supportedLanguages` (the model's
+   * language_id_map; `pt-BR` / `pt-br` / `pt-PT` / `pt-pt` with `pt`) throws
+   * `piper-plus: language_id: unknown-language-code` with `code`
+   * `UNSUPPORTED_LANGUAGE`, as the WASM does since #1399, instead of being
+   * read in a default language by an older build. A combined code
+   * (`ja-en`) is not one of them. Omitted or `""` detects the language.
+   *
    * @param {string} text
-   * @param {string} language
+   * @param {string} [language]
    * `droppedSymbols` lists symbols missing from the model's phoneme ID map
    * (null when the WASM build predates the getter).
    * @returns {{ phonemeIds: number[], prosodyFeatures: number[][]|null, droppedSymbols: string[]|null }}
    */
   encode(text, language) {
-    const result = this._wasm.phonemize(text, language);
+    const hint = language === "" ? undefined : language;
+    if (hint !== undefined) {
+      this._checkLanguage(hint);
+    }
+    const result = this._wasm.phonemize(text, hint);
     try {
       const phonemeIds = Array.from(result.phonemeIds);
 
@@ -188,6 +203,21 @@ export class RustWasmAdapter {
       return { phonemeIds, prosodyFeatures, droppedSymbols };
     } finally {
       result.free();
+    }
+  }
+
+  /**
+   * Throw for a language the model does not hold (see encode()).
+   * @param {string} language
+   * @private
+   */
+  _checkLanguage(language) {
+    const idMap = Object.fromEntries(this._languages.map((code, i) => [code, i]));
+    try {
+      resolveLanguageCode(language, idMap);
+    } catch (err) {
+      err.code = "UNSUPPORTED_LANGUAGE";
+      throw err;
     }
   }
 
