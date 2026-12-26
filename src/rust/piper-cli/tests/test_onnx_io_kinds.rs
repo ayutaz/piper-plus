@@ -1262,3 +1262,96 @@ fn load_error_cases_fail_on_every_cli_path() {
         }
     }
 }
+
+/// `[runtime_feed]` lid / `config_gates_load = false`: `--language` decides
+/// lid through `language_id_map` whether or not the config has
+/// `num_languages`. Every audio case that declares lid and names a language
+/// runs with `num_languages` removed from a copy of its config (the fixture
+/// files are not edited) on `--text`, `--batch`, `--streaming --text` and a
+/// `--streaming` JSONL `text` line (the line format the streaming path
+/// reads): the feed is `expected_feed.default` (lid = the map's id
+/// of the case's language).
+#[test]
+fn language_decides_lid_without_num_languages() {
+    let (_, cases) = load_cases();
+    let tmp = tempfile::tempdir().unwrap();
+    let batch = tmp.path().join("batch.txt");
+    std::fs::write(&batch, "hello world\n").unwrap();
+    let mut ran = 0;
+    for case in cases.iter().filter(|c| {
+        c.raw["expect"] == "audio" && c.raw["inputs"].get("lid").is_some() && c.language.is_some()
+    }) {
+        ran += 1;
+        let dir = tmp.path().join(&case.name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let model = dir.join("model.onnx");
+        std::fs::copy(&case.model, &model).expect("copy model");
+        let mut config: Value =
+            serde_json::from_str(&std::fs::read_to_string(&case.config).expect("config"))
+                .expect("config json");
+        config.as_object_mut().unwrap().remove("num_languages");
+        let config_path = dir.join("model.onnx.json");
+        std::fs::write(&config_path, serde_json::to_string(&config).unwrap()).unwrap();
+        let language = case.language.clone().unwrap();
+        let expected = case.expected_feed("default").unwrap();
+
+        let out = dir.join("text.wav");
+        let batch_dir = dir.join("batch");
+        let runs: Vec<(&str, Vec<String>, Option<String>, Option<PathBuf>)> = vec![
+            (
+                "--text",
+                vec![
+                    "--text".into(),
+                    "hello world".into(),
+                    "--output-file".into(),
+                    out.display().to_string(),
+                ],
+                None,
+                Some(out.clone()),
+            ),
+            (
+                "--batch",
+                vec![
+                    "--batch".into(),
+                    batch.display().to_string(),
+                    "--output-dir".into(),
+                    batch_dir.display().to_string(),
+                ],
+                None,
+                Some(batch_dir.join("0001.wav")),
+            ),
+            (
+                "--streaming --text",
+                vec!["--streaming".into(), "--text".into(), "hello world.".into()],
+                None,
+                None,
+            ),
+            (
+                "--streaming JSONL text",
+                vec!["--streaming".into()],
+                Some(serde_json::json!({ "text": "hello world" }).to_string() + "\n"),
+                None,
+            ),
+        ];
+        for (label, args, stdin, out) in runs {
+            let label = format!("{label} --language {language} (no num_languages)");
+            let mut cmd = cli();
+            cmd.args(["--model", model.to_str().unwrap()])
+                .args(["--config", config_path.to_str().unwrap()])
+                .args(["--language", language.as_str(), "--no-warmup"])
+                .args(&args);
+            if let Some(stdin) = stdin {
+                cmd.write_stdin(stdin);
+            }
+            let output = cmd.output().expect("run piper-plus-cli");
+            check_run(&label, case, &output, out.as_deref(), None);
+            assert_last_feed(
+                &label,
+                case,
+                &String::from_utf8_lossy(&output.stderr),
+                expected,
+            );
+        }
+    }
+    assert!(ran >= 3, "expected the cases with lid and a language");
+}

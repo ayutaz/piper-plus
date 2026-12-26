@@ -272,7 +272,12 @@ impl VoiceConfig {
         self.is_multi_speaker() || self.is_multilingual()
     }
 
-    /// lid テンソルが必要か
+    /// config が多言語モデルを名乗っているか (`num_languages > 1`)。
+    ///
+    /// lid を渡すか・その値はこれで決めない: lid はグラフが宣言していれば
+    /// 渡し、値は呼び出し側の言語を `language_id_map` から引く
+    /// (`docs/spec/onnx-io-signature.toml` [runtime_feed] lid /
+    /// `config_gates_load = false`、`PiperVoice` のテキスト経路)。
     pub fn needs_lid(&self) -> bool {
         self.is_multilingual()
     }

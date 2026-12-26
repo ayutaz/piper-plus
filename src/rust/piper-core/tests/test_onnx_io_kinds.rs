@@ -1102,3 +1102,106 @@ fn symbolic_width_follows_the_config_value_on_synthesis() {
         result,
     );
 }
+
+/// A copy of `case`'s model in its own directory and its config.json without
+/// `num_languages` (the fixture files are not edited).
+fn without_num_languages(case: &Case) -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let model = dir.path().join("model.onnx");
+    std::fs::copy(&case.model, &model).expect("copy model");
+    let mut config: Value =
+        serde_json::from_str(&std::fs::read_to_string(&case.config).expect("config"))
+            .expect("config json");
+    config.as_object_mut().unwrap().remove("num_languages");
+    std::fs::write(
+        dir.path().join("model.onnx.json"),
+        serde_json::to_string(&config).unwrap(),
+    )
+    .expect("write config");
+    (dir, model)
+}
+
+/// `[runtime_feed]` lid / `config_gates_load = false`: the lid of the text
+/// entry points is the caller's language looked up in `language_id_map`
+/// (else the language the text is detected as), whether or not the config
+/// has `num_languages`. Every audio case that declares lid and names a
+/// language runs with `num_languages` removed from its config: with the
+/// case's language the feed is `expected_feed.default`; without a language
+/// "hello world" is detected as English, so lid is the map's `en` id.
+#[test]
+fn voice_lid_follows_the_language_without_num_languages() {
+    let (_, cases) = load_cases();
+    let mut ran = 0;
+    for case in cases
+        .iter()
+        .filter(|c| matches!(c.expect, Expect::Audio) && c.declares("lid") && c.language.is_some())
+    {
+        ran += 1;
+        let (_dir, model) = without_num_languages(case);
+        let mut voice = PiperVoice::load(&model, Some(&model.with_extension("onnx.json")), "cpu")
+            .unwrap_or_else(|e| panic!("PiperVoice::load {}: {e}", case.name));
+        assert!(
+            !voice.config().is_multilingual(),
+            "[{}]: num_languages must be gone",
+            case.name
+        );
+        let expected = &case.scenarios()["default"];
+        let en_id = voice.config().language_id_map["en"];
+        let mut detected = expected.clone();
+        detected["lid"]["fill"] = en_id.into();
+
+        for (label, language, expected) in [
+            ("language", case.language.clone(), expected),
+            ("detected", None, &detected),
+        ] {
+            let params = SynthesisParams {
+                language_override: language,
+                ..SynthesisParams::default()
+            };
+            let check = |entry: &str, voice: &PiperVoice, result: Outcome, durations: bool| {
+                let entry = format!("{entry}({label}, no num_languages)");
+                check_outcome(&entry, case, result, durations);
+                let feed = voice
+                    .engine()
+                    .last_conditioning_feed()
+                    .unwrap_or_else(|| panic!("{entry} [{}]: no feed", case.name));
+                assert_feed_matches(&entry, case, feed, expected);
+            };
+
+            let r = voice.synthesize_with_params("hello world", &params);
+            check(
+                "PiperVoice::synthesize_with_params",
+                &voice,
+                r.map(|r| (r.audio, r.durations)),
+                true,
+            );
+
+            let r = voice.synthesize_with_params(
+                "<speak>hello <break time=\"100ms\"/> world</speak>",
+                &params,
+            );
+            check(
+                "PiperVoice::synthesize_with_params(ssml)",
+                &voice,
+                r.map(|r| (r.audio, r.durations)),
+                false,
+            );
+
+            let r = voice
+                .synthesize_stream("hello world.", &params)
+                .next()
+                .expect("one chunk")
+                .map(|c| (c.result.audio, c.result.durations));
+            check("PiperVoice::synthesize_stream", &voice, r, true);
+
+            let r = voice.synthesize_sentence_of_input("hello world.", &params, false);
+            check(
+                "PiperVoice::synthesize_sentence_of_input",
+                &voice,
+                r.map(|r| (r.audio, r.durations)),
+                true,
+            );
+        }
+    }
+    assert!(ran >= 3, "expected the cases with lid and a language");
+}

@@ -569,15 +569,19 @@ impl PiperVoice {
             params.language_override.as_deref(),
         )?;
 
-        // 5. Determine language_id from config
-        //    language_override が指定されていればそちらを優先。
-        //    多言語モデルの場合、テキストの最初の言語セグメントを自動検出して language_id を決定。
-        //    単言語モデルの場合は phonemizer の言語コードを使用。
-        let language_id = if self.config.needs_lid() {
-            let lang_code = if let Some(ref ovr) = params.language_override {
-                ovr.as_str()
-            } else {
-                self.detect_language(text)
+        // 5. language_id: language_override があればそれ、無ければテキストの
+        //    最初の言語セグメントを検出した言語を language_id_map から引く
+        //    (map に無い言語は 0)。config の num_languages では決めない
+        //    (`docs/spec/onnx-io-signature.toml` [runtime_feed] lid /
+        //    `config_gates_load = false`): num_languages の無い config でも、
+        //    グラフが lid を宣言していれば言語の id を渡す。map が無ければ
+        //    引くものが無いので None (engine は宣言された lid に 0 を渡す)。
+        let language_id = if self.config.language_id_map.is_empty() {
+            None
+        } else {
+            let lang_code = match params.language_override.as_deref() {
+                Some(ovr) => ovr,
+                None => self.detect_language(text),
             };
             Some(
                 self.config
@@ -586,8 +590,6 @@ impl PiperVoice {
                     .copied()
                     .unwrap_or(0),
             )
-        } else {
-            None
         };
 
         // 6. Build request and run inference
