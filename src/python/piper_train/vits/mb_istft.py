@@ -152,6 +152,48 @@ class PQMF(nn.Module):
         return x
 
 
+def legacy_pqmf_coefficients(
+    subbands: int = 4,
+    taps: int = 62,
+    cutoff_ratio: float = 0.15,
+    beta: float = 9.0,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Reproduce the pre-2026-08 (buggy) PQMF coefficients.
+
+    Returns ``(analysis_filter, synthesis_filter, updown_filter)`` with the
+    same shapes as the :class:`PQMF` buffers. Every MB-iSTFT checkpoint
+    trained before the fix restores these values through ``state_dict`` and
+    keeps exporting them. The bugs (no ``(-1)^k·π/4`` phase, modulation
+    centred at ``subbands/2``, cutoff 0.15, grouped-eye ``updown`` skew) are
+    described in the :class:`PQMF` docstring.
+
+    For identifying legacy models and for tests ONLY
+    (``piper_train.tools.detect_pqmf_variant``, ``tests/test_pqmf.py``).
+    Do NOT use it to build a new bank.
+    """
+    filter_length = taps + 1
+    omega_c = np.pi * cutoff_ratio
+    t = np.arange(-(taps // 2), taps // 2 + 1, dtype=np.float64)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        sinc = np.where(t == 0, omega_c / np.pi, np.sin(omega_c * t) / (np.pi * t))
+    prototype = sinc * np.kaiser(filter_length, beta)
+    analysis = np.zeros((subbands, 1, filter_length))
+    n = np.arange(filter_length, dtype=np.float64)
+    for k in range(subbands):
+        analysis[k, 0] = (
+            2.0
+            * prototype
+            * np.cos((2 * k + 1) * np.pi / (2 * subbands) * (n - subbands / 2))
+        )
+    synthesis = analysis[:, :, ::-1].copy()
+    updown = np.eye(subbands, dtype=np.float32).reshape(subbands, 1, subbands)
+    return (
+        torch.from_numpy(analysis).float(),
+        torch.from_numpy(synthesis).float(),
+        torch.from_numpy(updown),
+    )
+
+
 class MBiSTFTGenerator(nn.Module):
     """Multi-Band inverse STFT Generator.
 
