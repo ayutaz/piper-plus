@@ -384,6 +384,9 @@ func TestParseConfigSpeakerEmbeddingDim(t *testing.T) {
 		{"true", 0, true, true},
 		{"[192]", 0, true, true},
 		{"99999999999999999999", 0, true, true},
+		// Wider than int32: rejected at parse, so the width always fits an int.
+		{"2147483648", 0, true, true},
+		{"1099511627776", 0, true, true},
 	} {
 		t.Run(tc.raw, func(t *testing.T) {
 			var raw json.RawMessage

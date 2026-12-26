@@ -110,7 +110,9 @@ func parseConfigSpeakerEmbeddingDim(raw json.RawMessage) (dim int64, present boo
 	if !jsonIntegerPattern.MatchString(text) {
 		return 0, true, invalid
 	}
-	dim, perr := strconv.ParseInt(text, 10, 64)
+	// bitSize 32: a width that does not fit an int32 is invalid, so the
+	// resolved width always converts to int without overflow.
+	dim, perr := strconv.ParseInt(text, 10, 32)
 	if perr != nil || dim <= 0 {
 		return 0, true, invalid
 	}
