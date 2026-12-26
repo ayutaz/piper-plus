@@ -374,7 +374,7 @@ experimental functional release, not a quality-approved model. See
 
 The following features are enabled by default and do not need explicit flags:
 
-- **Prosody features** (`--prosody-dim 16`): A1/A2/A3 accent features from OpenJTalk are fed into the Duration Predictor.
+- **Prosody features** (`--prosody-dim 16`): A1/A2/A3 accent features from OpenJTalk are fed into the Duration Predictor. Their projection (`prosody_proj`) is trained by the duration loss, which still does not reach the text encoder or the speaker / language conditioning (#1445). In a multilingual model (`num_languages > 1`) only Japanese (`prosody_language_ids`, fixed to `{0}`; the training CLI has no option for it) feeds real features; for the other languages the features are zeroed, so only the projection's bias learns from them. A single-language model feeds its features as they are.
 - **EMA weights** (`--ema-decay 0.9995`): Exponential Moving Average is applied to the decoder for smoother convergence.
 - **WavLM Discriminator**: training-only perceptual discriminator (no inference
   graph or inference-speed change). This repository has no controlled MOS study,
@@ -1068,7 +1068,7 @@ Summary of key CLI options for `piper_train`:
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--freeze-dp` | off (auto-enabled with `--resume-from-multispeaker-checkpoint`) | Freeze Duration Predictor parameters to prevent catastrophic forgetting during fine-tuning. Automatically enabled when using `--resume-from-multispeaker-checkpoint`. |
+| `--freeze-dp` | off (auto-enabled with `--resume-from-multispeaker-checkpoint`) | Freeze Duration Predictor parameters to prevent catastrophic forgetting during fine-tuning. The prosody projection (`prosody_proj`) is kept fixed too: it stays in the optimizer (so existing fine-tune checkpoints resume with their optimizer state) but gets no gradient. Automatically enabled when using `--resume-from-multispeaker-checkpoint`. |
 | `--resume-from-multispeaker-checkpoint <path>` | - | Transfer learning from a multi-speaker model to single-speaker. Automatically removes `emb_g`, corrects `emb_lang`, and enables `--freeze-dp`. |
 | `--language-balanced-sampling` | auto (enabled when speaker ratio >= 3:1) | Force language-balanced batch sampling. Ensures equal representation across language groups. Automatically enabled when speaker count ratio between languages exceeds 3:1. |
 | `--no-wavlm` | WavLM ON | Disable WavLM discriminator. T4 (VRAM 16GB) で推奨 (~1-2GB 節約)、 Ada 6000 / RTX 5090 (32-48GB) では WavLM 有効が canonical。 |

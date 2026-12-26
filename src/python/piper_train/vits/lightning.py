@@ -300,6 +300,9 @@ class VitsModel(pl.LightningModule):
             use_sdp=self.hparams.use_sdp,
             prosody_dim=self.hparams.prosody_dim,
         )
+        # Tells forward whether the duration loss may train prosody_proj
+        # (Issue #1445). configure_optimizers sets it again.
+        self.model_g.freeze_dp = bool(getattr(self.hparams, "freeze_dp", False))
         self.model_d = MultiPeriodDiscriminator(
             use_spectral_norm=self.hparams.use_spectral_norm
         )
@@ -1398,12 +1401,21 @@ class VitsModel(pl.LightningModule):
         from torch.optim.lr_scheduler import CosineAnnealingLR, LinearLR, SequentialLR
 
         # Freeze Duration Predictor parameters if requested
-        freeze_dp = getattr(self.hparams, "freeze_dp", False)
+        freeze_dp = bool(getattr(self.hparams, "freeze_dp", False))
+        # prosody_proj sits outside ``dp.`` and keeps requires_grad=True so the
+        # optimizer's parameter list (and the optimizer state in existing
+        # fine-tune checkpoints, see _generator_named_params) is unchanged.
+        # It is held fixed by the detach in SynthesizerTrn.forward instead:
+        # no gradient, so AdamW skips it (Issue #1445).
+        self.model_g.freeze_dp = freeze_dp
         if freeze_dp:
             for name, param in self.model_g.named_parameters():
                 if name.startswith("dp."):
                     param.requires_grad = False
-            _LOGGER.info("Froze Duration Predictor parameters (--freeze-dp)")
+            _LOGGER.info(
+                "Froze Duration Predictor parameters (--freeze-dp); "
+                "prosody_proj is also kept fixed"
+            )
 
         # Collect generator parameters (exclude frozen DP params when freeze_dp)
         g_params = [p for p in self.model_g.parameters() if p.requires_grad]
