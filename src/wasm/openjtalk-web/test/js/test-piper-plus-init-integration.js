@@ -11,6 +11,15 @@
 
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+
+// Canonical warmup values (docs/spec/ort-session-contract.toml).
+const ORT_CONTRACT = JSON.parse(
+  readFileSync(
+    new URL("../../../../../tests/fixtures/ort_session/contract.json", import.meta.url),
+    "utf-8"
+  )
+);
 
 // ---------------------------------------------------------------------------
 // Save original globals
@@ -628,6 +637,131 @@ describe("PiperPlus._init() integration (real _init, mocked deps)", { skip }, ()
       assert.equal(capturedOpts.language, "es", "explicit language should be forwarded");
 
       instance.dispose();
+    });
+  });
+
+  // -----------------------------------------------------------------------
+  // F) ORT warmup (docs/spec/ort-session-contract.toml [warmup])
+  //
+  // initialize() starts the warmup runs after the model is loaded and the
+  // first synthesize() waits for them. The calls had been lost in #301:
+  // _runWarmup() was defined but never called.
+  // -----------------------------------------------------------------------
+
+  describe("F) ORT warmup after initialize()", () => {
+    const WARMUP = ORT_CONTRACT.warmup;
+    const DISABLE_ENV = ORT_CONTRACT.env_vars.disable_warmup;
+    let savedEnv;
+
+    beforeEach(() => {
+      savedEnv = process.env[DISABLE_ENV];
+      delete process.env[DISABLE_ENV];
+    });
+
+    afterEach(() => {
+      if (savedEnv === undefined) {
+        delete process.env[DISABLE_ENV];
+      } else {
+        process.env[DISABLE_ENV] = savedEnv;
+      }
+    });
+
+    // `gate`, when given, holds every run until it resolves.
+    function recordingOrt({ gate } = {}) {
+      const runs = [];
+      const ort = createMockOrt({
+        sessionCreateFn: async () => ({
+          ...createMockSession(),
+          run: async (feeds) => {
+            runs.push(feeds);
+            await gate;
+            return { output: { data: new Float32Array(22050), dims: [1, 22050] } };
+          },
+        }),
+      });
+      return { ort, runs };
+    }
+
+    const isWarmupRun = (feeds) => feeds.input.dims[1] === WARMUP.phoneme_length;
+
+    it("runs default_runs warmup inferences with the contract's ids and scales", async () => {
+      const { ort, runs } = recordingOrt();
+      const instance = await PiperPlus.initialize({ model: "test", ort });
+      await instance.synthesize("hello");
+
+      const warmups = runs.filter(isWarmupRun);
+      assert.equal(warmups.length, WARMUP.default_runs);
+      const expectedIds = [
+        WARMUP.bos_token,
+        ...Array(WARMUP.phoneme_length - 2).fill(WARMUP.dummy_phoneme),
+        WARMUP.eos_token,
+      ];
+      for (const feeds of warmups) {
+        assert.deepEqual(feeds.input.dims, [1, WARMUP.phoneme_length]);
+        assert.deepEqual([...feeds.input.data].map(Number), expectedIds);
+        assert.deepEqual(
+          [...feeds.scales.data],
+          [WARMUP.noise_scale, WARMUP.length_scale, WARMUP.noise_w].map(Math.fround)
+        );
+      }
+      // Warmup comes before the first real synthesis, which follows it.
+      assert.equal(runs.length, WARMUP.default_runs + 1);
+      assert.ok(runs.slice(0, WARMUP.default_runs).every(isWarmupRun));
+
+      instance.dispose();
+    });
+
+    it("warmup: false skips the warmup", async () => {
+      const { ort, runs } = recordingOrt();
+      const instance = await PiperPlus.initialize({ model: "test", ort, warmup: false });
+      await instance.synthesize("hello");
+      assert.equal(runs.filter(isWarmupRun).length, 0);
+      assert.equal(runs.length, 1);
+      instance.dispose();
+    });
+
+    for (const value of ["1", "true", " YES "]) {
+      it(`${DISABLE_ENV}=${JSON.stringify(value)} skips the warmup`, async () => {
+        process.env[DISABLE_ENV] = value;
+        const { ort, runs } = recordingOrt();
+        const instance = await PiperPlus.initialize({ model: "test", ort });
+        await instance.synthesize("hello");
+        assert.equal(runs.filter(isWarmupRun).length, 0);
+        instance.dispose();
+      });
+    }
+
+    it(`${DISABLE_ENV}=0 keeps the warmup`, async () => {
+      process.env[DISABLE_ENV] = "0";
+      const { ort, runs } = recordingOrt();
+      const instance = await PiperPlus.initialize({ model: "test", ort });
+      await instance.synthesize("hello");
+      assert.equal(runs.filter(isWarmupRun).length, WARMUP.default_runs);
+      instance.dispose();
+    });
+
+    it("dispose() during the warmup stops it without a warning", async () => {
+      let release;
+      const { ort, runs } = recordingOrt({ gate: new Promise((r) => (release = r)) });
+      const warnings = [];
+      const origWarn = console.warn;
+      console.warn = (...args) => warnings.push(args);
+      try {
+        const instance = await PiperPlus.initialize({ model: "test", ort });
+        const pending = instance._warmupPromise;
+        assert.ok(pending, "initialize() should start the warmup");
+        instance.dispose();
+        release();
+        await pending;
+      } finally {
+        console.warn = origWarn;
+      }
+      // The run in flight at dispose() finishes; no further run starts.
+      assert.equal(runs.length, 1);
+      assert.deepEqual(
+        warnings.filter((w) => String(w[0]).includes("warmup")),
+        []
+      );
     });
   });
 });

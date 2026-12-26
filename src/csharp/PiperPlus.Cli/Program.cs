@@ -713,8 +713,8 @@ internal static partial class Program
                 }
 
                 // Resolve voice-cloning input into a speaker embedding (if provided).
-                //   --speaker-embedding: raw float32 binary file (e.g. 256×4 = 1024 bytes
-                //                        for ECAPA-TDNN); loaded as-is.
+                //   --speaker-embedding: NumPy .npy (float32 / float64) or raw float32
+                //                        little-endian; see SpeakerEmbeddingFile.
                 //   --reference-audio:   WAV file fed through SpeakerEncoder ONNX
                 //                        (path supplied via --speaker-encoder-model).
                 // Cross-runtime parity: src/rust/piper-cli/src/main.rs:381-390,
@@ -730,21 +730,12 @@ internal static partial class Program
 
                     if (!string.IsNullOrEmpty(speakerEmbeddingPath))
                     {
-                        // Direct embedding file: raw little-endian float32 binary, or NumPy .npy.
-                        // LoadSpeakerEmbedding handles both formats and pads to the expected dim.
+                        // Direct embedding file: NumPy .npy (shared rules, Issue #1422) or raw
+                        // little-endian float32. SpeakerEmbeddingFile reads both and pads to the
+                        // expected dim; a malformed file is an InvalidDataException.
                         try
                         {
-                            byte[] rawBytes = File.ReadAllBytes(speakerEmbeddingPath);
-                            if (rawBytes.Length == 0 || rawBytes.Length % sizeof(float) != 0)
-                            {
-                                LogError(
-                                    $"--speaker-embedding file size ({rawBytes.Length} bytes) "
-                                    + "is invalid: must be a non-zero multiple of 4 bytes (float32).");
-                                Environment.ExitCode = 1;
-                                return Environment.ExitCode;
-                            }
-
-                            speakerEmbedding = LoadSpeakerEmbedding(speakerEmbeddingPath);
+                            speakerEmbedding = SpeakerEmbeddingFile.Load(speakerEmbeddingPath);
                             LogInfo(
                                 quiet,
                                 $"Loaded speaker embedding from {speakerEmbeddingPath} ({speakerEmbedding.Length} values)");
@@ -752,6 +743,12 @@ internal static partial class Program
                                 debug,
                                 quiet,
                                 $"Loaded speaker embedding: {speakerEmbedding.Length} dims from {speakerEmbeddingPath}");
+                        }
+                        catch (InvalidDataException ex)
+                        {
+                            LogError(ex.Message);
+                            Environment.ExitCode = 1;
+                            return Environment.ExitCode;
                         }
                         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                         {
@@ -2062,66 +2059,6 @@ internal static partial class Program
             Console.Error.WriteLine(ModelManager.ModelNoticeFooter);
             return;
         }
-    }
-
-    // ----------------------------------------------------------------
-    // Speaker embedding I/O
-    // ----------------------------------------------------------------
-
-    /// <summary>
-    /// Load a speaker embedding from a raw binary file (192 float32 = 768 bytes)
-    /// or a NumPy .npy file (header + 192 float32).
-    /// </summary>
-    private static float[] LoadSpeakerEmbedding(string path)
-    {
-        const int expectedDim = 192;
-        byte[] bytes = File.ReadAllBytes(path);
-
-        float[] embedding;
-
-        // Detect NumPy .npy magic: \x93NUMPY
-        if (bytes.Length >= 10
-            && bytes[0] == 0x93 && bytes[1] == (byte)'N'
-            && bytes[2] == (byte)'U' && bytes[3] == (byte)'M'
-            && bytes[4] == (byte)'P' && bytes[5] == (byte)'Y')
-        {
-            // bytes[6] = major version; bytes[7] = minor version
-            // v1.0 (major=1): uint16 header_len at offset 8, data at offset 10 + headerLen
-            // v2.0 (major=2): uint32 header_len at offset 8, data at offset 12 + headerLen
-            int majorVersion = bytes[6];
-            int headerLen;
-            int dataOffset;
-            if (majorVersion >= 2)
-            {
-                headerLen = (int)BitConverter.ToUInt32(bytes, 8);
-                dataOffset = 12 + headerLen; // magic(6) + ver(2) + headerLen_uint32(4) + header
-            }
-            else
-            {
-                headerLen = BitConverter.ToUInt16(bytes, 8);
-                dataOffset = 10 + headerLen; // magic(6) + ver(2) + headerLen_uint16(2) + header
-            }
-
-            int numFloats = (bytes.Length - dataOffset) / sizeof(float);
-            embedding = new float[numFloats];
-            Buffer.BlockCopy(bytes, dataOffset, embedding, 0, numFloats * sizeof(float));
-        }
-        else
-        {
-            // Raw binary: expect 192 * 4 = 768 bytes
-            int numFloats = bytes.Length / sizeof(float);
-            embedding = new float[numFloats];
-            Buffer.BlockCopy(bytes, 0, embedding, 0, numFloats * sizeof(float));
-        }
-
-        if (embedding.Length != expectedDim)
-        {
-            var padded = new float[expectedDim];
-            Array.Copy(embedding, padded, Math.Min(embedding.Length, expectedDim));
-            return padded;
-        }
-
-        return embedding;
     }
 }
 

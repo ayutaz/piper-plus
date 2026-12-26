@@ -18,6 +18,7 @@ _LOGGER = logging.getLogger(__name__)
 __all__ = [
     "MultilingualPhonemizer",
     "UnicodeLanguageDetector",
+    "normalize_cjk_punctuation_for_language",
     "normalize_cjk_punctuation_for_latin",
 ]
 
@@ -62,6 +63,22 @@ def normalize_cjk_punctuation_for_latin(text: str) -> str:
     if not any(_is_cjk_punctuation(ord(ch)) for ch in text):
         return text
     return "".join(_cjk_punctuation_to_latin(ch) for ch in text)
+
+
+def normalize_cjk_punctuation_for_language(text: str, language: str) -> str:
+    """Rewrite CJK punctuation as ASCII when *language* is a Latin-script one.
+
+    :func:`normalize_cjk_punctuation_for_latin` for ``en`` / ``es`` / ``fr``
+    / ``pt`` / ``pt-PT`` / ``sv`` (``[latin_segments].languages`` of
+    ``docs/spec/cjk-punctuation-contract.toml``); other languages get *text*
+    back unchanged. ``MultilingualPhonemizer`` applies it to each segment;
+    a caller that hands text to one language's phonemizer directly (e.g.
+    ``get_phonemizer("en")``) must apply it too, or the Latin G2P drops the
+    punctuation and joins the words around it.
+    """
+    if language in _LATIN_SEGMENT_LANGUAGES:
+        return normalize_cjk_punctuation_for_latin(text)
+    return text
 
 
 # ---------------------------------------------------------------------------
@@ -483,11 +500,7 @@ class MultilingualPhonemizer(Phonemizer):
         all_prosody: list[ProsodyInfo | None] = []
 
         for i, (lang, raw_text) in enumerate(segments):
-            segment_text = (
-                normalize_cjk_punctuation_for_latin(raw_text)
-                if lang in _LATIN_SEGMENT_LANGUAGES
-                else raw_text
-            )
+            segment_text = normalize_cjk_punctuation_for_language(raw_text, lang)
             if has_zh and lang == "en":
                 prev_is_zh = i > 0 and segments[i - 1][0] == "zh"
                 next_is_zh = i + 1 < len(segments) and segments[i + 1][0] == "zh"

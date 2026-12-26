@@ -21,9 +21,13 @@
  *   - session.* — onnxruntime-web's WebGPU EP forces graphOptimizationLevel
  *     to 'extended' (see src/webgpu-session-manager.js:53) and exposes no
  *     intra/inter-thread / dynamic_block settings. The WASM runtime does
- *     not implement caching nor PIPER_PLUS_DISABLE_* / PIPER_PLUS_INTRA_THREADS
- *     env vars. Pinning the fixture rows guards against silent contract-side
- *     renames that would later catch the runtime out.
+ *     not implement caching nor PIPER_PLUS_DISABLE_CACHE /
+ *     PIPER_PLUS_INTRA_THREADS. Pinning the fixture rows guards against
+ *     silent contract-side renames that would later catch the runtime out.
+ *
+ * That PiperPlus.initialize() runs the warmup with these values, and that
+ * `warmup: false` / PIPER_PLUS_DISABLE_WARMUP skip it, is tested through the
+ * public entry point in test-piper-plus-init-integration.js.
  */
 
 import { describe, it } from "node:test";

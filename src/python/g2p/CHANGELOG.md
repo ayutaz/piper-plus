@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `normalize_cjk_punctuation_for_language(text, language)`: the CJK
+  punctuation rewrite of `normalize_cjk_punctuation_for_latin` for the
+  Latin-script languages of `docs/spec/cjk-punctuation-contract.toml`
+  (en/es/fr/pt/pt-PT/sv), and the text unchanged for the others. For callers
+  that use one language's phonemizer directly, such as `get_phonemizer("en")`;
+  `MultilingualPhonemizer` uses it for each segment.
+
 ### Fixed
 
 - The `ko` and `all` extras declare `python-mecab-ko>=1.3.7,<2` for Linux
