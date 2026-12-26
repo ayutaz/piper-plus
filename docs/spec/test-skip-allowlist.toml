@@ -258,6 +258,13 @@ platforms = ["macos", "windows"]
 reason = "A Linux-only regression (getcwd returning ENOENT after the current directory is deleted); runs on Linux."
 
 [[entry]]
+runtime = "csharp"
+test = "PiperPlus.Core.Tests.ChildProcessGateTests.ChildStartedWhileModelsLoad_InheritsNoModelHandle"
+kind = "harmless"
+platforms = ["windows"]
+reason = "Lists the files a child process holds open from /proc (Linux) or lsof (macOS), which Windows has no equivalent of; runs on Linux and macOS. On Windows an inherited model handle makes the file deletes of OnnxIoKindsContractTests fail, so those tests are the check there."
+
+[[entry]]
 runtime = "python"
 test = "src/python/tests/test_speaker_encoder_golden.py::test_mel_case_matches_generator*"
 reason_pattern = "^the fixture was generated on x86_64; "
