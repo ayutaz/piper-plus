@@ -457,7 +457,7 @@ func (v *Voice) Synthesize(ctx context.Context, text string, opts ...SynthesisOp
 // checkModelInput returns, before any G2P or inference, the errors the
 // engine would return for every request of this synthesis: a model without
 // a float32 "output" output (*OutputMissingError / *OutputDtypeError) and a
-// caller embedding of the wrong width (*SpeakerEmbeddingDimError). The
+// caller embedding of the wrong width (*SpeakerEmbeddingError). The
 // engine checks the same again for each request.
 func (v *Voice) checkModelInput(embedding []float32) error {
 	if v.engine == nil || v.engine.session == nil {

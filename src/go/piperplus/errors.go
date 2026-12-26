@@ -14,7 +14,7 @@ var (
 	_ error = (*PhonemeIDNotFoundError)(nil)
 	_ error = (*OutputDtypeError)(nil)
 	_ error = (*OutputMissingError)(nil)
-	_ error = (*SpeakerEmbeddingDimError)(nil)
+	_ error = (*SpeakerEmbeddingError)(nil)
 	_ error = (*JSONLIDError)(nil)
 	_ error = (*DurationsError)(nil)
 	_ error = (*SpeakerEmbeddingFileError)(nil)
@@ -121,19 +121,37 @@ func (e *OutputMissingError) Error() string {
 		audioOutputName, e.Outputs)
 }
 
-// SpeakerEmbeddingDimError reports a caller speaker embedding whose size is
-// not the width the model's speaker_embedding input takes (the declared
-// width, symbolicSpeakerEmbeddingDim when the axis is symbolic). It is
-// returned before the session runs (docs/spec/inference-input-contract.toml
-// [speaker_embedding.error_codes]). Its message starts with
-// "piper-plus: speaker_embedding: wrong-dim".
-type SpeakerEmbeddingDimError struct {
-	Got  int // values given
-	Want int // values the model takes
+// Speaker embedding error codes (docs/spec/inference-input-contract.toml
+// [speaker_embedding.error_codes]).
+const (
+	// SpeakerEmbeddingErrWrongDim: the caller's embedding is not as wide as
+	// the width resolved when the voice was loaded.
+	SpeakerEmbeddingErrWrongDim = "wrong-dim"
+	// SpeakerEmbeddingErrConfigDimMismatch: config.json's
+	// speaker_embedding_dim differs from the static width the graph declares.
+	SpeakerEmbeddingErrConfigDimMismatch = "config-dim-mismatch"
+	// SpeakerEmbeddingErrDimUnknown: the graph's width is dynamic and
+	// config.json has no speaker_embedding_dim.
+	SpeakerEmbeddingErrDimUnknown = "dim-unknown"
+	// SpeakerEmbeddingErrInvalidConfigDim: config.json's
+	// speaker_embedding_dim is not a positive JSON integer.
+	SpeakerEmbeddingErrInvalidConfigDim = "invalid-config-dim"
+)
+
+// SpeakerEmbeddingError reports a speaker_embedding width problem. Its
+// message is "piper-plus: speaker_embedding: <code> (<detail>)". A caller
+// embedding of the wrong width (SpeakerEmbeddingErrWrongDim) is returned
+// before the session runs; the other codes fail LoadVoice.
+type SpeakerEmbeddingError struct {
+	Code   string
+	Detail string
 }
 
-func (e *SpeakerEmbeddingDimError) Error() string {
-	return fmt.Sprintf("piper-plus: speaker_embedding: wrong-dim (got %d values, the model takes %d)", e.Got, e.Want)
+func (e *SpeakerEmbeddingError) Error() string {
+	if e.Detail == "" {
+		return "piper-plus: speaker_embedding: " + e.Code
+	}
+	return fmt.Sprintf("piper-plus: speaker_embedding: %s (%s)", e.Code, e.Detail)
 }
 
 // durationsDtypeWarning starts the warning logged when the durations output

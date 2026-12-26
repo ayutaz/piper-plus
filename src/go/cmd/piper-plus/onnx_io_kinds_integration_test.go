@@ -300,6 +300,9 @@ func TestCLI_OnnxIOKinds(t *testing.T) {
 	t.Parallel()
 	fx := loadCLIOnnxFixture(t)
 	for _, c := range fx.Cases {
+		if c.Expect == "load-error" {
+			continue // TestCLI_OnnxIOKinds_LoadError
+		}
 		t.Run(c.Name, func(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
@@ -386,6 +389,70 @@ func TestCLI_OnnxIOKinds(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestCLI_OnnxIOKinds_LoadError: a case whose voice does not load (expect
+// "load-error": a dynamic speaker_embedding width without
+// speaker_embedding_dim in config.json) fails every CLI entry point with one
+// "piper-plus: " line starting with the case's error, exit 1, before any
+// output file is written; under --quiet that line is all of stderr.
+func TestCLI_OnnxIOKinds_LoadError(t *testing.T) {
+	t.Parallel()
+	fx := loadCLIOnnxFixture(t)
+	n := 0
+	for _, c := range fx.Cases {
+		if c.Expect != "load-error" {
+			continue
+		}
+		n++
+		want := fx.Errors[c.Error]
+		if want == "" {
+			t.Fatalf("case %s: error %q has no message in the fixture", c.Name, c.Error)
+		}
+		t.Run(c.Name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			base := []string{"--model", repoFixturePath(t, c.Model), "--config", repoFixturePath(t, c.Config)}
+			with := func(extra ...string) []string { return append(append([]string(nil), base...), extra...) }
+			batch := writeLines(t, dir, "load.jsonl", c.jsonlLine(fx))
+			raw, _ := json.Marshal(c.jsonlLine(fx))
+			emb := writeRawEmbedding(t, dir, 192)
+			for _, r := range []struct {
+				label string
+				args  []string
+				stdin []byte
+				out   string // a file the run must not write
+				quiet bool
+			}{
+				{label: "batch", args: with("--batch", batch, "--output-dir", filepath.Join(dir, "b")), out: filepath.Join(dir, "b", "line_001.wav")},
+				{label: "stdin", args: with("--json-input", "--output-dir", filepath.Join(dir, "s")), stdin: append(raw, '\n'), out: filepath.Join(dir, "s", "line_001.wav")},
+				{label: "streaming", args: with("--streaming", "--batch", batch)},
+				{label: "text", args: with("--text", "a bad cab", "--language", *c.Language, "--output-file", filepath.Join(dir, "t.wav")), out: filepath.Join(dir, "t.wav")},
+				{label: "speaker-embedding", args: with("--text", "a bad cab", "--language", *c.Language, "--speaker-embedding", emb, "--output-file", filepath.Join(dir, "e.wav")), out: filepath.Join(dir, "e.wav")},
+				{label: "quiet", args: with("-q", "--batch", batch, "--output-dir", filepath.Join(dir, "q")), out: filepath.Join(dir, "q", "line_001.wav"), quiet: true},
+			} {
+				res := runCLI(t, r.stdin, r.args...)
+				requireErrorLine(t, r.label, res, want)
+				if res.code != 1 {
+					t.Errorf("%s: exit %d, want 1", r.label, res.code)
+				}
+				if len(res.stdout) != 0 {
+					t.Errorf("%s: %d bytes on stdout from a failed load", r.label, len(res.stdout))
+				}
+				if r.out != "" {
+					if _, err := os.Stat(r.out); err == nil {
+						t.Errorf("%s: failed load wrote %s", r.label, r.out)
+					}
+				}
+				if r.quiet && strings.TrimRight(res.stderr, "\n") != strings.Join(res.errorLines(), "\n") {
+					t.Errorf("%s: stderr has more than the error line:\n%s", r.label, res.stderr)
+				}
+			}
+		})
+	}
+	if n == 0 {
+		t.Fatal("the fixture has no load-error case")
 	}
 }
 
@@ -606,20 +673,27 @@ func TestCLI_SpeakerEmbeddingFileErrors(t *testing.T) {
 	}
 }
 
-// TestCLI_OutputTimingWithoutDurations: --output-timing on a model whose
-// durations cannot be used (int64 durations, or no durations output) writes
-// the audio, writes no timing file, warns with one "piper-plus: durations: "
-// line and exits 0. A model with float32 durations writes the timing file.
+// TestCLI_OutputTimingWithoutDurations: --output-timing on a synthesis
+// without usable durations writes the audio, leaves the timing file
+// unwritten (an existing one keeps its content) and exits 0, with exactly
+// one stderr line containing "piper-plus: durations:" per timing file not
+// written, "piper-plus: durations: <code> (<reason>); no timing written to
+// <path>", also under --quiet. The engine's per-synthesis wrong-dtype
+// warning is not printed besides it. code: wrong-dtype (int64 durations),
+// missing (no durations output), unavailable (float32 durations, but an
+// SSML synthesis has no aligned durations).
 func TestCLI_OutputTimingWithoutDurations(t *testing.T) {
 	t.Parallel()
 	fx := loadCLIOnnxFixture(t)
+	const ssmlText = `<speak>a bad <break time="100ms"/>cab</speak>`
 	for _, tc := range []struct {
 		name string // case name
-		warn string // "" = timing written
+		code string // "" = timing written
+		ssml string // code for an SSML --text ("" = timing written)
 	}{
-		{"int64-durations", "piper-plus: durations: wrong-dtype"},
-		{"legacy-upstream-multispeaker", "piper-plus: durations: missing"},
-		{"multilingual-prosody", ""},
+		{"int64-durations", "wrong-dtype", "wrong-dtype"},
+		{"legacy-upstream-multispeaker", "missing", "missing"},
+		{"multilingual-prosody", "", "unavailable"},
 	} {
 		var c cliOnnxCase
 		for _, x := range fx.Cases {
@@ -635,47 +709,106 @@ func TestCLI_OutputTimingWithoutDurations(t *testing.T) {
 			dir := t.TempDir()
 			base := []string{"--model", repoFixturePath(t, c.Model), "--config", repoFixturePath(t, c.Config)}
 			type run struct {
-				label, wav, timing string
-				args               []string
+				label   string
+				wavs    []string
+				timings []string // timing files, in the order of the lines
+				code    string
+				args    []string
+				quiet   bool
 			}
-			batch := writeLines(t, dir, "timing.jsonl", c.jsonlLine(fx))
-			runs := []run{{
-				label: "batch", wav: filepath.Join(dir, "batch", "line_001.wav"), timing: filepath.Join(dir, "t_001.json"),
-				args: append(append([]string(nil), base...), "--batch", batch, "--output-dir", filepath.Join(dir, "batch"),
-					"--output-timing", filepath.Join(dir, "t.json")),
-			}}
-			if c.Language != nil {
+			args := func(extra ...string) []string { return append(append([]string(nil), base...), extra...) }
+			batch := writeLines(t, dir, "timing.jsonl", c.jsonlLine(fx), c.jsonlLine(fx))
+			var runs []run
+			for _, quiet := range []bool{false, true} {
+				q := map[bool]string{false: "", true: "-quiet"}[quiet]
+				var qf []string
+				if quiet {
+					qf = []string{"--quiet"}
+				}
+				bdir := filepath.Join(dir, "batch"+q)
 				runs = append(runs, run{
-					label: "text", wav: filepath.Join(dir, "text.wav"), timing: filepath.Join(dir, "text.json"),
-					args: append(append([]string(nil), base...), "--text", "a bad cab", "--language", *c.Language,
-						"--output-file", filepath.Join(dir, "text.wav"), "--output-timing", filepath.Join(dir, "text.json")),
+					label: "batch" + q, quiet: quiet, code: tc.code,
+					wavs:    []string{filepath.Join(bdir, "line_001.wav"), filepath.Join(bdir, "line_002.wav")},
+					timings: []string{filepath.Join(dir, "b"+q+"_001.json"), filepath.Join(dir, "b"+q+"_002.json")},
+					args: args(append([]string{
+						"--batch", batch, "--output-dir", bdir,
+						"--output-timing", filepath.Join(dir, "b"+q+".json"),
+					}, qf...)...),
 				})
+				for _, text := range []struct{ label, text, code string }{
+					{"text", "a bad cab", tc.code},
+					{"ssml", ssmlText, tc.ssml},
+				} {
+					wav := filepath.Join(dir, text.label+q+".wav")
+					timing := filepath.Join(dir, text.label+q+".json")
+					runs = append(runs, run{
+						label: text.label + q, quiet: quiet, code: text.code,
+						wavs: []string{wav}, timings: []string{timing},
+						args: args(append([]string{
+							"--text", text.text, "--language", *c.Language,
+							"--output-file", wav, "--output-timing", timing,
+						}, qf...)...),
+					})
+				}
 			}
+			const existing = "existing timing, must stay"
 			for _, r := range runs {
+				if r.code != "" {
+					// An existing timing file keeps its content.
+					if err := os.WriteFile(r.timings[0], []byte(existing), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
 				res := runCLI(t, nil, r.args...)
 				if res.code != 0 {
 					t.Errorf("%s: exit %d, want 0:\n%s", r.label, res.code, res.stderr)
 					continue
 				}
-				if info, err := os.Stat(r.wav); err != nil || info.Size() <= 44 {
-					t.Errorf("%s: no audio written (%v)", r.label, err)
-				}
-				_, timingErr := os.Stat(r.timing)
-				lines := res.errorLines()
-				if tc.warn == "" {
-					if timingErr != nil {
-						t.Errorf("%s: no timing file: %v", r.label, timingErr)
+				for _, wav := range r.wavs {
+					if info, err := os.Stat(wav); err != nil || info.Size() <= 44 {
+						t.Errorf("%s: no audio written to %s (%v)", r.label, wav, err)
 					}
-					if len(lines) != 0 {
-						t.Errorf("%s: unexpected piper-plus lines %q", r.label, lines)
+				}
+				var durLines []string
+				for _, line := range strings.Split(res.stderr, "\n") {
+					if strings.Contains(line, "piper-plus: durations:") {
+						durLines = append(durLines, line)
+					}
+				}
+				if r.code == "" {
+					for _, timing := range r.timings {
+						if _, err := os.Stat(timing); err != nil {
+							t.Errorf("%s: no timing file: %v", r.label, err)
+						}
+					}
+					if len(durLines) != 0 || len(res.errorLines()) != 0 {
+						t.Errorf("%s: unexpected lines %q / %q", r.label, durLines, res.errorLines())
 					}
 					continue
 				}
-				if timingErr == nil {
-					t.Errorf("%s: timing file %s written without durations", r.label, r.timing)
+				for i, timing := range r.timings {
+					data, err := os.ReadFile(timing)
+					switch {
+					case i == 0 && string(data) != existing:
+						t.Errorf("%s: existing timing file %s changed to %q (%v)", r.label, timing, data, err)
+					case i > 0 && err == nil:
+						t.Errorf("%s: timing file %s written without durations", r.label, timing)
+					}
 				}
-				if len(lines) != 1 || !strings.HasPrefix(lines[0], tc.warn) {
-					t.Errorf("%s: piper-plus lines %q, want one starting with %q (stderr:\n%s)", r.label, lines, tc.warn, res.stderr)
+				if len(durLines) != len(r.timings) {
+					t.Errorf("%s: %d lines contain \"piper-plus: durations:\", want %d (one per timing file):\n%s",
+						r.label, len(durLines), len(r.timings), res.stderr)
+					continue
+				}
+				for i, line := range durLines {
+					re := regexp.MustCompile(`^piper-plus: durations: ` + regexp.QuoteMeta(r.code) +
+						` \(.+\); no timing written to ` + regexp.QuoteMeta(r.timings[i]) + `$`)
+					if !re.MatchString(line) {
+						t.Errorf("%s: line %q does not match %s", r.label, line, re)
+					}
+				}
+				if r.quiet && strings.TrimRight(res.stderr, "\n") != strings.Join(durLines, "\n") {
+					t.Errorf("%s: --quiet stderr has more than the durations lines:\n%s", r.label, res.stderr)
 				}
 			}
 		})

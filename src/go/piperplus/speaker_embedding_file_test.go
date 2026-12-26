@@ -243,6 +243,12 @@ func TestLoadSpeakerEmbeddingFile_ErrorCodes(t *testing.T) {
 		}
 		return p
 	}
+	// npy builds a v<major> .npy file with the given header dict and payload.
+	npy := func(major byte, header string, payload []byte) []byte {
+		b := append([]byte("\x93NUMPY"), major, 0, byte(len(header)), byte(len(header)>>8))
+		return append(append(b, header...), payload...)
+	}
+	four := make([]byte, 16)
 	fixtures := findSpeakerEmbeddingFixtureDir(t)
 	for _, tc := range []struct {
 		name, path, code string
@@ -254,6 +260,11 @@ func TestLoadSpeakerEmbeddingFile_ErrorCodes(t *testing.T) {
 		{"npy dtype", filepath.Join(fixtures, "i4.npy"), SpeakerEmbeddingFileUnreadable},
 		{"npy truncated", filepath.Join(fixtures, "f4_short.npy"), SpeakerEmbeddingFileUnreadable},
 		{"npy bad header", write("bad.npy", append([]byte("\x93NUMPY\x01\x00\x04\x00"), []byte("{}  ")...)), SpeakerEmbeddingFileUnreadable},
+		// Zero values (shape (0,)) is unreadable, as an empty raw file is.
+		{"npy shape (0,)", write("zero.npy", npy(1, "{'descr': '<f4', 'fortran_order': False, 'shape': (0,), }\n", nil)), SpeakerEmbeddingFileUnreadable},
+		{"npy version 9", write("v9.npy", npy(9, "{'descr': '<f4', 'fortran_order': False, 'shape': (4,), }\n", four)), SpeakerEmbeddingFileUnreadable},
+		{"npy fortran_order 2-D", write("f.npy", npy(1, "{'descr': '<f4', 'fortran_order': True, 'shape': (2, 2), }\n", four)), SpeakerEmbeddingFileUnreadable},
+		{"npy magic only", write("magic.npy", []byte("\x93NUMPY")), SpeakerEmbeddingFileUnreadable},
 	} {
 		_, err := LoadSpeakerEmbeddingFile(tc.path)
 		var ferr *SpeakerEmbeddingFileError

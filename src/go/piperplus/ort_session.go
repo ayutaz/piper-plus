@@ -49,9 +49,6 @@ const (
 	warmupNoiseScale    = float32(0.4)
 	warmupLengthScale   = float32(1.0)
 	warmupNoiseW        = float32(0.5)
-	// warmupSpeakerEmbeddingDim is used when the model's speaker_embedding
-	// width is symbolic (CAM++ 192-dim, as in Python).
-	warmupSpeakerEmbeddingDim = symbolicSpeakerEmbeddingDim
 )
 
 // autoDetectIntraOpThreads returns min(logicalCores/2, maxIntraThreads),
@@ -154,9 +151,10 @@ type warmupInputData struct {
 }
 
 // newWarmupInputData builds the warmup input for a model with the given
-// capabilities. embDim is the declared speaker_embedding width; a symbolic
-// width (<= 0) falls back to warmupSpeakerEmbeddingDim.
-func newWarmupInputData(caps ModelCapabilities, embDim int64) warmupInputData {
+// capabilities. embDim is the speaker_embedding width resolved at load time
+// (resolveSpeakerEmbeddingDim); a model with a speaker_embedding input and
+// no resolved width is a dim-unknown error, not a guessed width (#1082).
+func newWarmupInputData(caps ModelCapabilities, embDim int64) (warmupInputData, error) {
 	ids := make([]int64, warmupPhonemeLength)
 	for i := range ids {
 		ids[i] = warmupDummyPhoneme
@@ -172,15 +170,22 @@ func newWarmupInputData(caps ModelCapabilities, embDim int64) warmupInputData {
 		d.prosody = make([]int64, warmupPhonemeLength*3)
 	}
 	if caps.HasSpeakerEmbedding {
-		d.speakerEmbedding = make([]float32, speakerEmbeddingFeedDim(embDim))
+		if embDim <= 0 {
+			return warmupInputData{}, &SpeakerEmbeddingError{
+				Code:   SpeakerEmbeddingErrDimUnknown,
+				Detail: "warmup needs the speaker_embedding width resolved at load time",
+			}
+		}
+		d.speakerEmbedding = make([]float32, embDim)
 	}
-	return d
+	return d, nil
 }
 
 // warmup runs runs dummy inferences straight through the session (no
 // short-text padding). It feeds exactly the inputs the graph declares
 // (buildFeed, as Synthesize does): sid / lid 0, zero prosody_features, a
-// zero speaker_embedding of the graph's width and speaker_embedding_mask 0.
+// zero speaker_embedding of the width resolved at load time and
+// speaker_embedding_mask 0.
 // It mirrors Python's warmup_onnx_session.
 func (e *OnnxEngine) warmup(runs int) error {
 	if e.session == nil {
@@ -192,7 +197,10 @@ func (e *OnnxEngine) warmup(runs int) error {
 	if err := e.checkAudioOutput(); err != nil {
 		return err
 	}
-	d := newWarmupInputData(e.capabilities, e.speakerEmbeddingDim)
+	d, err := newWarmupInputData(e.capabilities, e.speakerEmbeddingDim)
+	if err != nil {
+		return err
+	}
 
 	tensors, err := e.buildFeed(feedInputs{
 		phonemeIDs:       d.phonemeIDs,

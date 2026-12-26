@@ -13,7 +13,8 @@ import (
 
 // ZeroShotSpeakerEmbeddingDim is the number of values the speaker_embedding
 // input of a zero-shot model (speaker_embedding without
-// speaker_embedding_mask) takes: the CAM++ embedding width.
+// speaker_embedding_mask) takes: the CAM++ embedding width. A loaded voice
+// uses the width resolved from its graph (Voice.SpeakerEmbeddingDim).
 const ZeroShotSpeakerEmbeddingDim = CampplusEmbeddingDim
 
 // FitSpeakerEmbedding returns a copy of emb with exactly dim values: padded

@@ -226,9 +226,11 @@
 //
 // Voice cloning:
 //   - [WithSpeakerEmbedding]: inject an embedding into the ONNX
-//     `speaker_embedding` input. It must have the width the graph declares
-//     ([Voice.SpeakerEmbeddingDim]; 192 when symbolic), otherwise synthesis
-//     returns a [SpeakerEmbeddingDimError] before inference.
+//     `speaker_embedding` input. It must have the width resolved when the
+//     voice was loaded ([Voice.SpeakerEmbeddingDim]: the graph's static
+//     width, else config.json's `speaker_embedding_dim`; a dynamic width
+//     without it fails LoadVoice with `dim-unknown`), otherwise synthesis
+//     returns a [SpeakerEmbeddingError] (`wrong-dim`) before inference.
 //   - [LoadSpeakerEncoder], [SpeakerEncoder.EmbedWAV]: extract an embedding
 //     from a reference WAV (matches Python / Rust / C# behavior).
 //
@@ -263,7 +265,7 @@
 //     sentinel errors.
 //   - [ModelLoadError], [ConfigError], [InferenceError], [PhonemeError],
 //     [PhonemeIDNotFoundError]: structured error types.
-//   - [SpeakerEmbeddingDimError], [OutputDtypeError], [OutputMissingError],
+//   - [SpeakerEmbeddingError], [OutputDtypeError], [OutputMissingError],
 //     [JSONLIDError], [ProsodyFeaturesError]: contract errors whose message
 //     starts with "piper-plus: <field>: <code>".
 package piperplus

@@ -27,7 +27,7 @@ type feedInputs struct {
 	// prosody is [phonemeLen*3] A1/A2/A3 values; nil feeds zeros.
 	prosody []int64
 	// speakerEmbedding feeds speaker_embedding; empty feeds zeros of the
-	// graph's width (symbolicSpeakerEmbeddingDim when symbolic).
+	// width resolved at load time (resolveSpeakerEmbeddingDim).
 	speakerEmbedding []float32
 	// embeddingFromCaller sets speaker_embedding_mask (when declared) to 1;
 	// false (the zero fallback) feeds 0.
@@ -62,7 +62,7 @@ func (e *OnnxEngine) buildFeed(f feedInputs) ([]ort.Value, error) {
 		case "speaker_embedding":
 			emb := f.speakerEmbedding
 			if len(emb) == 0 {
-				emb = make([]float32, speakerEmbeddingFeedDim(e.speakerEmbeddingDim))
+				emb = make([]float32, e.speakerEmbeddingDim)
 			}
 			v, err = newTensorValue(ort.NewShape(1, int64(len(emb))), emb)
 		case "speaker_embedding_mask":
@@ -96,29 +96,28 @@ func (e *OnnxEngine) checkAudioOutput() error {
 	return &OutputDtypeError{Output: audioOutputName, Dtype: dtypeName(e.audioDtype)}
 }
 
-// checkSpeakerEmbeddingDim returns a *SpeakerEmbeddingDimError when a caller
-// embedding (non-empty emb) does not have the width the graph's
-// speaker_embedding input takes (symbolicSpeakerEmbeddingDim when the axis
-// is symbolic). A graph without speaker_embedding does not read emb.
+// checkSpeakerEmbeddingDim returns a *SpeakerEmbeddingError
+// (SpeakerEmbeddingErrWrongDim) when a caller embedding (non-empty emb)
+// does not have the width resolved at load time. A graph without
+// speaker_embedding does not read emb.
 func (e *OnnxEngine) checkSpeakerEmbeddingDim(emb []float32) error {
 	if len(emb) == 0 || !e.capabilities.HasSpeakerEmbedding {
 		return nil
 	}
-	want := speakerEmbeddingFeedDim(e.speakerEmbeddingDim)
-	if int64(len(emb)) != want {
-		return &SpeakerEmbeddingDimError{Got: len(emb), Want: int(want)}
+	if int64(len(emb)) != e.speakerEmbeddingDim {
+		return &SpeakerEmbeddingError{
+			Code:   SpeakerEmbeddingErrWrongDim,
+			Detail: fmt.Sprintf("got %d values, the model takes %d", len(emb), e.speakerEmbeddingDim),
+		}
 	}
 	return nil
 }
 
-// SpeakerEmbeddingDim returns the number of values the model's
-// speaker_embedding input takes: the declared width, or 192 when the axis is
-// symbolic. It returns 0 when the model has no speaker_embedding input.
+// SpeakerEmbeddingDim returns the width of the speaker_embedding input
+// resolved at load time (the graph's static width, else the config's
+// speaker_embedding_dim), or 0 when the model has no such input.
 func (e *OnnxEngine) SpeakerEmbeddingDim() int {
-	if !e.capabilities.HasSpeakerEmbedding {
-		return 0
-	}
-	return int(speakerEmbeddingFeedDim(e.speakerEmbeddingDim))
+	return int(e.speakerEmbeddingDim)
 }
 
 // observeFeed hands the feed to feedObserver (tests) and, at debug level,

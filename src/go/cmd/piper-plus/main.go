@@ -281,6 +281,10 @@ func runSynthesize(cmd *cobra.Command, args []string) error {
 		level = slog.LevelError + 1 // suppress all output
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	// Library code that logs through the default logger (the G2P's
+	// "unknown phoneme token" warning) follows the same level, so --quiet
+	// silences it too.
+	slog.SetDefault(logger)
 
 	// --list-models: list downloaded models and exit.
 	if listModels {
@@ -378,6 +382,12 @@ func runSynthesize(cmd *cobra.Command, args []string) error {
 		loadOpts = append(loadOpts, piperplus.WithPhonemeSilenceLoad(phonemeSilenceMap))
 	}
 	loadOpts = appendWarmupOption(loadOpts, noWarmup)
+	if timingOutput != "" {
+		// Unusable durations are reported by writeTimingFile, one
+		// "piper-plus: durations:" line per timing file not written; the
+		// engine's per-synthesis wrong-dtype warning would repeat it.
+		loadOpts = append(loadOpts, piperplus.WithoutDurationsWarning())
+	}
 
 	// Read the --speaker-embedding file before the model: a missing or
 	// unreadable file is "piper-plus: speaker_embedding: file-not-found" /
@@ -933,7 +943,8 @@ func writeTimingFile(result *piperplus.SynthesisResult, voice *piperplus.Voice, 
 // fitSpeakerEmbeddingForModel returns a --speaker-embedding file's values as
 // the model takes them. A zero-shot model (speaker_embedding input, no
 // speaker_embedding_mask) takes dim values (Voice.SpeakerEmbeddingDim: the
-// graph's width, 192 when symbolic), so a shorter embedding is padded with
+// width resolved when the voice was loaded, the graph's, else the config's
+// speaker_embedding_dim), so a shorter embedding is padded with
 // zeros and a longer one truncated, with a warning, as the Rust / C# / C++
 // CLIs do (Issue #1422). Any other model gets emb unchanged; a size it does
 // not take is refused before inference with

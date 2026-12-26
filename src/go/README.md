@@ -183,7 +183,7 @@ before loading the model with `--streaming cannot be combined with --<flag>`
 | `--output-timing` | | Write phoneme timing to file |
 | `--timing-format` | `json` | Timing output format (json / tsv / srt) |
 | `--reference-audio` | | Voice cloning input WAV; use with a compatible encoder model and the published zs-v1 preprocessing flow |
-| `--speaker-embedding` | | Voice cloning: load a pre-computed model-compatible embedding (NumPy `.npy` or raw little-endian float32 `.bin`). A zero-shot model (no `speaker_embedding_mask`) gets it padded / truncated to the width its graph declares (192 when symbolic), with a warning; any other model refuses a different size with `piper-plus: speaker_embedding: wrong-dim` before inference, as does a JSONL `speaker_embedding` of the wrong size |
+| `--speaker-embedding` | | Voice cloning: load a pre-computed model-compatible embedding (NumPy `.npy` or raw little-endian float32 `.bin`). A zero-shot model (no `speaker_embedding_mask`) gets it padded / truncated to the model's width (the graph's, else config.json's `speaker_embedding_dim`), with a warning; any other model refuses a different size with `piper-plus: speaker_embedding: wrong-dim` before inference, as does a JSONL `speaker_embedding` of the wrong size |
 | `--speaker-encoder-model` | | Speaker encoder ONNX used with `--reference-audio`; its output dimension must match the loaded TTS model |
 | `--model-dir` | `$PIPER_PLUS_MODEL_DIR`, else `DefaultCacheDir()` | Model cache directory. The OS-specific default is described under [Model Manager](#model-manager--モデル管理) |
 | `--list-models` | | List models already downloaded in the cache |
@@ -558,7 +558,7 @@ flags such as `--text`, `--language`, or `--noise-scale` are not available to `s
 | `PhonemeIDNotFoundError` | Missing phoneme in the ID map. |
 | `ProsodyFeaturesError` | Malformed `prosody_features` in a JSONL line; `Code` is one of the `ProsodyErr*` constants. |
 | `JSONLIDError` | `speaker_id` / `language_id` in a JSONL line that is not a JSON integer >= 0 (`piper-plus: speaker_id: wrong-dtype` / `out-of-range`). |
-| `SpeakerEmbeddingDimError` | Caller embedding whose size is not the model's `speaker_embedding` width (`Voice.SpeakerEmbeddingDim()`, 192 when symbolic); returned before inference (`piper-plus: speaker_embedding: wrong-dim`). |
+| `SpeakerEmbeddingError` | `piper-plus: speaker_embedding: <code>`. `wrong-dim`: a caller embedding whose size is not the model's `speaker_embedding` width (`Voice.SpeakerEmbeddingDim()`), returned before inference. `dim-unknown` / `config-dim-mismatch` / `invalid-config-dim`: `LoadVoice` fails because the width cannot be resolved (a dynamic graph width needs config.json's `speaker_embedding_dim`; a static one must match it; the value must be a positive JSON integer). |
 | `OutputDtypeError` | The model's `output` (audio) is not float32 (`piper-plus: output: wrong-dtype`). |
 | `OutputMissingError` | The model has no output named `output` (`piper-plus: output: missing`); no other output is read as the audio. |
 

@@ -17,7 +17,7 @@ import (
 // in the chain comes first, the CLI's context after it in brackets.
 func TestFormatCLIError(t *testing.T) {
 	t.Parallel()
-	dimErr := &piperplus.SpeakerEmbeddingDimError{Got: 193, Want: 192}
+	dimErr := &piperplus.SpeakerEmbeddingError{Code: piperplus.SpeakerEmbeddingErrWrongDim, Detail: "got 193 values, the model takes 192"}
 	idErr := &piperplus.JSONLIDError{Field: "speaker_id", Code: piperplus.JSONLIDErrWrongDtype, Value: `"1"`}
 	for _, tc := range []struct {
 		err  error

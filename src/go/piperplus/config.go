@@ -45,6 +45,15 @@ type VoiceConfig struct {
 	LanguageIDMap     map[string]int64    `json:"language_id_map,omitempty"`
 	ProsodyNumSymbols int                 `json:"prosody_num_symbols,omitempty"`
 	ProsodyIDMap      map[string][]int64  `json:"prosody_id_map,omitempty"`
+	// SpeakerEmbeddingDim is the raw JSON value of the optional top-level
+	// "speaker_embedding_dim": the width of the model's speaker_embedding
+	// input. nil (or JSON null) when the key is absent. It is kept raw so a
+	// value that is not a JSON integer (192.5, "192", true) fails as
+	// invalid-config-dim ([SpeakerEmbeddingError]) when the voice is loaded,
+	// not as a JSON type error, and only for a model with a speaker_embedding
+	// input. The width the graph declares wins and is checked against it; a
+	// graph with a dynamic width needs it (#1082).
+	SpeakerEmbeddingDim json.RawMessage `json:"speaker_embedding_dim,omitempty"`
 }
 
 // AudioConfig holds audio output parameters.

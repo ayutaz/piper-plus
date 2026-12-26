@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
 	"os"
@@ -55,8 +56,9 @@ type onnxIOKindCase struct {
 	Outputs map[string]struct {
 		Dtype string `json:"dtype"`
 	} `json:"outputs"`
-	// SpeakerEmbeddingWidth is the width to feed and check (192 when the
-	// graph's axis is symbolic); nil without speaker_embedding.
+	// SpeakerEmbeddingWidth is the width to feed and check (the graph's,
+	// else config.json's speaker_embedding_dim); nil without
+	// speaker_embedding or when the voice does not load.
 	SpeakerEmbeddingWidth *int    `json:"speaker_embedding_width"`
 	WrongDimWidth         *int    `json:"wrong_dim_width"`
 	LanguageID            *int64  `json:"language_id"`
@@ -354,6 +356,9 @@ func TestOnnxIOKinds_PublicEntryPoints(t *testing.T) {
 	root, fx := loadOnnxIOKinds(t)
 	t.Setenv(envDisableWarmup, "") // the load-time warmup is part of the check
 	for _, c := range fx.Cases {
+		if c.Expect == "load-error" {
+			continue // TestOnnxIOKinds_LoadError
+		}
 		t.Run(c.Name, func(t *testing.T) {
 			t.Parallel()
 			v, logs := loadOnnxIOKindVoice(t, root, c)
@@ -482,7 +487,7 @@ func checkDurations(t *testing.T, label, entry string, c onnxIOKindCase, fx onnx
 }
 
 // TestOnnxIOKinds_WrongDimEmbedding: an embedding whose size is not the
-// graph's width (192 when symbolic) is refused before the session runs,
+// width resolved at load time is refused before the session runs,
 // with "piper-plus: speaker_embedding: wrong-dim", on every public entry
 // point, with and without a mask.
 func TestOnnxIOKinds_WrongDimEmbedding(t *testing.T) {
@@ -509,9 +514,10 @@ func TestOnnxIOKinds_WrongDimEmbedding(t *testing.T) {
 					continue
 				}
 				_, err := ep.run(v, fx, c, args)
-				var dimErr *SpeakerEmbeddingDimError
-				if err == nil || !strings.HasPrefix(err.Error(), want) || !errors.As(err, &dimErr) {
-					t.Errorf("%s: err = %v, want *SpeakerEmbeddingDimError starting with %q", ep.name, err, want)
+				var dimErr *SpeakerEmbeddingError
+				if err == nil || !strings.HasPrefix(err.Error(), want) || !errors.As(err, &dimErr) ||
+					dimErr.Code != SpeakerEmbeddingErrWrongDim {
+					t.Errorf("%s: err = %v, want *SpeakerEmbeddingError starting with %q", ep.name, err, want)
 				}
 				if got := feeds.take(); len(got) != 0 {
 					t.Errorf("%s: the session ran %d times before the error", ep.name, len(got))
@@ -519,6 +525,205 @@ func TestOnnxIOKinds_WrongDimEmbedding(t *testing.T) {
 			}
 		})
 	}
+}
+
+// requireLoadError checks a LoadVoice that must fail with the contract
+// error want: a *SpeakerEmbeddingError whose message starts with want, in
+// the returned chain.
+func requireLoadError(t *testing.T, label string, v *Voice, err error, want string) {
+	t.Helper()
+	if err == nil {
+		_ = v.Close()
+		t.Errorf("%s: LoadVoice succeeded, want %q", label, want)
+		return
+	}
+	var serr *SpeakerEmbeddingError
+	if !errors.As(err, &serr) || !strings.HasPrefix(serr.Error(), want) {
+		t.Errorf("%s: LoadVoice error = %v, want a *SpeakerEmbeddingError starting with %q", label, err, want)
+	}
+}
+
+// TestOnnxIOKinds_LoadError: a case whose voice does not load (expect
+// "load-error": a dynamic speaker_embedding width and no
+// speaker_embedding_dim in config.json) fails LoadVoice with the case's
+// error, with and without the warmup, instead of assuming a width.
+func TestOnnxIOKinds_LoadError(t *testing.T) {
+	t.Parallel()
+	root, fx := loadOnnxIOKinds(t)
+	n := 0
+	for _, c := range fx.Cases {
+		if c.Expect != "load-error" {
+			continue
+		}
+		n++
+		want := fx.Errors[c.Error]
+		if want == "" {
+			t.Fatalf("case %s: error %q has no message in the fixture", c.Name, c.Error)
+		}
+		t.Run(c.Name, func(t *testing.T) {
+			t.Parallel()
+			for _, noWarmup := range []bool{false, true} {
+				opts := []LoadOption{
+					WithConfig(filepath.Join(root, c.Config)),
+					WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+				}
+				if noWarmup {
+					opts = append(opts, WithNoWarmup())
+				}
+				v, err := LoadVoice(context.Background(), filepath.Join(root, c.Model), opts...)
+				requireLoadError(t, fmt.Sprintf("noWarmup=%v", noWarmup), v, err, want)
+			}
+		})
+	}
+	if n == 0 {
+		t.Fatal("the fixture has no load-error case")
+	}
+}
+
+// writeDerivedConfig copies the config of case name with
+// speaker_embedding_dim set to raw (raw JSON) and returns the case and the
+// new config's path.
+func writeDerivedConfig(t *testing.T, root string, fx onnxIOKindsFixture, name, raw string) (onnxIOKindCase, string) {
+	t.Helper()
+	for _, c := range fx.Cases {
+		if c.Name != name {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(root, c.Config))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cfg map[string]json.RawMessage
+		if err := json.Unmarshal(data, &cfg); err != nil {
+			t.Fatal(err)
+		}
+		cfg["speaker_embedding_dim"] = json.RawMessage(raw)
+		out, err := json.Marshal(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), "config.json")
+		if err := os.WriteFile(path, out, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return c, path
+	}
+	t.Fatalf("case %s missing", name)
+	return onnxIOKindCase{}, ""
+}
+
+// TestOnnxIOKinds_WidthFromConfig: the width of a dynamic speaker_embedding
+// axis comes from config.json's speaker_embedding_dim (no 192 is assumed);
+// a static axis wins and must match it; a value that is not a positive JSON
+// integer fails the load; a model without speaker_embedding ignores the key.
+func TestOnnxIOKinds_WidthFromConfig(t *testing.T) {
+	t.Parallel()
+	root, fx := loadOnnxIOKinds(t)
+	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
+	load := func(c onnxIOKindCase, config string) (*Voice, error) {
+		return LoadVoice(context.Background(), filepath.Join(root, c.Model),
+			WithConfig(config), WithLogger(discard), WithNoWarmup())
+	}
+
+	// A dynamic axis takes the config's width, whatever it is: 256 here
+	// (the graph itself computes with 192, so nothing is synthesized).
+	c, config := writeDerivedConfig(t, root, fx, "symbolic-embedding-width", "256")
+	v, err := load(c, config)
+	if err != nil {
+		t.Fatalf("symbolic + config 256: %v", err)
+	}
+	feeds := captureFeeds(v)
+	if got := v.SpeakerEmbeddingDim(); got != 256 {
+		t.Errorf("symbolic + config 256: SpeakerEmbeddingDim() = %d, want 256", got)
+	}
+	req := NewSynthesisRequest(append([]int64(nil), fx.PhonemeIDs...), WithSpeakerEmbedding(unitEmbedding(192)))
+	_, err = v.SynthesizeFromIDs(context.Background(), req)
+	const wantDim = "piper-plus: speaker_embedding: wrong-dim (got 192 values, the model takes 256)"
+	if err == nil || !strings.HasPrefix(err.Error(), wantDim) {
+		t.Errorf("symbolic + config 256, 192 values: err = %v, want %q", err, wantDim)
+	}
+	if got := feeds.take(); len(got) != 0 {
+		t.Errorf("symbolic + config 256: the session ran %d times before the error", len(got))
+	}
+	_ = v.Close()
+
+	for _, tc := range []struct {
+		name, raw, want string
+	}{
+		{"zero-shot-multilingual-prosody", "256", "piper-plus: speaker_embedding: config-dim-mismatch"},
+		{"symbolic-embedding-width", `"192"`, "piper-plus: speaker_embedding: invalid-config-dim"},
+		{"symbolic-embedding-width", "192.5", "piper-plus: speaker_embedding: invalid-config-dim"},
+		{"symbolic-embedding-width", "0", "piper-plus: speaker_embedding: invalid-config-dim"},
+		{"symbolic-embedding-width", "null", "piper-plus: speaker_embedding: dim-unknown"},
+	} {
+		c, config := writeDerivedConfig(t, root, fx, tc.name, tc.raw)
+		v, err := load(c, config)
+		requireLoadError(t, tc.name+" + config "+tc.raw, v, err, tc.want)
+	}
+
+	// The static width matches the config: loads.
+	c, config = writeDerivedConfig(t, root, fx, "zero-shot-multilingual-prosody", "192")
+	if v, err := load(c, config); err != nil {
+		t.Errorf("static 192 + config 192: %v", err)
+	} else {
+		_ = v.Close()
+	}
+	// No speaker_embedding input: the key is ignored, even when invalid.
+	c, config = writeDerivedConfig(t, root, fx, "multilingual-prosody", `"x"`)
+	if v, err := load(c, config); err != nil {
+		t.Errorf("no speaker_embedding + config \"x\": %v", err)
+	} else {
+		if got := v.SpeakerEmbeddingDim(); got != 0 {
+			t.Errorf("no speaker_embedding: SpeakerEmbeddingDim() = %d, want 0", got)
+		}
+		_ = v.Close()
+	}
+}
+
+// TestOnnxIOKinds_WithoutDurationsWarning: WithoutDurationsWarning drops
+// the per-synthesis "piper-plus: durations: wrong-dtype" warning (the CLI's
+// --output-timing prints its own line instead); the durations are ignored
+// either way and DurationsUnavailable still names the reason.
+func TestOnnxIOKinds_WithoutDurationsWarning(t *testing.T) {
+	t.Parallel()
+	root, fx := loadOnnxIOKinds(t)
+	warning := fx.Warnings["durations-dtype"]
+	for _, c := range fx.Cases {
+		if c.Name != "int64-durations" {
+			continue
+		}
+		for _, quiet := range []bool{false, true} {
+			buf := &lockedBuffer{}
+			opts := []LoadOption{
+				WithConfig(filepath.Join(root, c.Config)), WithNoWarmup(),
+				WithLogger(slog.New(slog.NewTextHandler(buf, &slog.HandlerOptions{Level: slog.LevelDebug}))),
+			}
+			if quiet {
+				opts = append(opts, WithoutDurationsWarning())
+			}
+			v, err := LoadVoice(context.Background(), filepath.Join(root, c.Model), opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := v.SynthesizeFromIDs(context.Background(), NewSynthesisRequest(append([]int64(nil), fx.PhonemeIDs...)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Durations != nil || len(res.Audio) == 0 {
+				t.Errorf("quiet=%v: %d durations, %d samples; want none, audio", quiet, len(res.Durations), len(res.Audio))
+			}
+			if got := strings.Count(buf.String(), warning); got != map[bool]int{false: 1, true: 0}[quiet] {
+				t.Errorf("WithoutDurationsWarning=%v: %d %q warnings for one synthesis", quiet, got, warning)
+			}
+			var derr *DurationsError
+			if err := v.DurationsUnavailable(); !errors.As(err, &derr) || derr.Code != DurationsErrWrongDtype {
+				t.Errorf("DurationsUnavailable() = %v, want wrong-dtype", err)
+			}
+			_ = v.Close()
+		}
+		return
+	}
+	t.Fatal("int64-durations case missing")
 }
 
 // TestOnnxIOKinds_FeedLog: at debug level each conditioning input is logged

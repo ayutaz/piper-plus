@@ -189,9 +189,9 @@ func WithPhonemeSilence(m map[string]float64) SynthesisOption {
 // WithSpeakerEmbedding sets a pre-computed speaker embedding for zero-shot
 // voice cloning. When set, it takes priority over SpeakerID.
 // It must have the width the model's speaker_embedding input takes
-// (Voice.SpeakerEmbeddingDim); any other size is refused before inference
-// with a *SpeakerEmbeddingDimError ("piper-plus: speaker_embedding:
-// wrong-dim").
+// (Voice.SpeakerEmbeddingDim, resolved when the voice was loaded); any
+// other size is refused before inference with a *SpeakerEmbeddingError
+// ("piper-plus: speaker_embedding: wrong-dim").
 func WithSpeakerEmbedding(emb []float32) SynthesisOption {
 	return func(o *SynthesisOptions) { o.SpeakerEmbedding = emb }
 }
@@ -254,6 +254,9 @@ type LoadOptions struct {
 	Logger          *slog.Logger       // default slog.Default()
 	PhonemeSilence  map[string]float64 // phoneme -> seconds of silence after it (applied at load time as default)
 	NoWarmup        bool               // skip the load-time ORT warmup (see WithNoWarmup)
+	// NoDurationsWarning drops the per-synthesis durations warning (see
+	// WithoutDurationsWarning).
+	NoDurationsWarning bool
 }
 
 // LoadOption is a functional option applied to LoadOptions.
@@ -285,6 +288,17 @@ func WithDevice(device string) LoadOption {
 // WithLogger sets a custom structured logger.
 func WithLogger(logger *slog.Logger) LoadOption {
 	return func(o *LoadOptions) { o.Logger = logger }
+}
+
+// WithoutDurationsWarning drops the "piper-plus: durations: wrong-dtype"
+// warning that every synthesis otherwise logs when the model's durations
+// output is not float32. It is for a caller that reports the unusable
+// durations itself: the CLI's --output-timing writes one
+// "piper-plus: durations: <code> (...); no timing written to <path>" line
+// per timing file instead (docs/spec/onnx-io-signature.toml [runtime_feed]).
+// The durations are ignored either way ([Voice.DurationsUnavailable]).
+func WithoutDurationsWarning() LoadOption {
+	return func(o *LoadOptions) { o.NoDurationsWarning = true }
 }
 
 // WithPhonemeSilenceLoad sets a default phoneme silence map at model-load time.

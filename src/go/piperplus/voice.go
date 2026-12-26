@@ -72,6 +72,7 @@ func LoadVoice(ctx context.Context, modelPath string, opts ...LoadOption) (*Voic
 	if err != nil {
 		return nil, err
 	}
+	engine.noDurationsWarning = loadOpts.NoDurationsWarning
 
 	// Load dictionaries for languages that need them.
 	// WithDictDir overrides the default model-directory search.
@@ -226,11 +227,13 @@ func (v *Voice) DurationsUnavailable() error {
 	return nil
 }
 
-// SpeakerEmbeddingDim returns the number of values the model's
-// speaker_embedding input takes: the width the graph declares, or 192 when
-// the axis is symbolic. It is 0 for a model without speaker_embedding. A
-// caller embedding of any other size is refused before inference with a
-// *SpeakerEmbeddingDimError ("piper-plus: speaker_embedding: wrong-dim").
+// SpeakerEmbeddingDim returns the width of the model's speaker_embedding
+// input resolved when the voice was loaded: the width the graph declares,
+// else config.json's speaker_embedding_dim (a dynamic width without it fails
+// LoadVoice with "piper-plus: speaker_embedding: dim-unknown"). It is 0 for
+// a model without speaker_embedding. A caller embedding of any other size is
+// refused before inference with a *SpeakerEmbeddingError
+// ("piper-plus: speaker_embedding: wrong-dim").
 func (v *Voice) SpeakerEmbeddingDim() int {
 	return v.engine.SpeakerEmbeddingDim()
 }
