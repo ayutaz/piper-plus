@@ -271,17 +271,36 @@ pub struct AudioConfig {
     /// VITS hop length (samples per acoustic frame).
     ///
     /// Required for converting frame-level ``durations`` (model output) into
-    /// audio-sample positions during Strategy A post-trim. Defaults to 256
-    /// to keep older config.json files (no `audio.hop_size` field) working.
-    #[serde(default = "default_hop_size")]
+    /// audio-sample positions during Strategy A post-trim. `audio.hop_size`
+    /// when it is a positive whole number; a missing, zero or negative value
+    /// (or one that does not fit in u32) reads as 256, as in every runtime
+    /// (`docs/spec/short-text-contract.toml` `[trim] default_hop_size`,
+    /// `trim.hop_size_cases` of `tests/fixtures/short_text/contract.json`).
+    #[serde(
+        default = "default_hop_size",
+        deserialize_with = "deserialize_hop_size"
+    )]
     pub hop_size: u32,
+}
+
+impl AudioConfig {
+    /// The hop the trims and the timing use: `hop_size`, or 256 when it is
+    /// 0 (an `AudioConfig` built in code; config.json is already resolved by
+    /// the deserializer).
+    pub fn resolved_hop_size(&self) -> u32 {
+        if self.hop_size > 0 {
+            self.hop_size
+        } else {
+            default_hop_size()
+        }
+    }
 }
 
 impl Default for AudioConfig {
     fn default() -> Self {
         Self {
             sample_rate: 22050,
-            hop_size: 256,
+            hop_size: default_hop_size(),
         }
     }
 }
@@ -370,7 +389,28 @@ fn default_sample_rate() -> u32 {
     22050
 }
 fn default_hop_size() -> u32 {
-    256
+    crate::timing::DEFAULT_HOP_LENGTH as u32
+}
+
+/// `audio.hop_size` -> hop: a positive whole number that fits in u32, else
+/// [`default_hop_size`].
+fn deserialize_hop_size<'de, D>(deserializer: D) -> Result<u32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let hop = match &value {
+        serde_json::Value::Number(n) => n.as_u64().or_else(|| {
+            n.as_f64()
+                .filter(|f| f.fract() == 0.0 && *f > 0.0)
+                .map(|f| f as u64)
+        }),
+        _ => None,
+    };
+    Ok(hop
+        .filter(|h| *h > 0)
+        .and_then(|h| u32::try_from(h).ok())
+        .unwrap_or_else(default_hop_size))
 }
 
 impl VoiceConfig {

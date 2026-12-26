@@ -3,8 +3,13 @@ use std::path::Path;
 
 use crate::error::PiperError;
 
-/// float32 音声データを int16 に変換 (ピーク正規化)
-/// C++ 版 piper.cpp と同じアルゴリズム
+/// float32 音声データを int16 に変換 (ピーク正規化)。
+///
+/// 正本 `src/python/piper_train/vits/utils.py:audio_float_to_int16` とビット
+/// 単位で同じ (#1084): peak = max|x| (f32)、scale = 32767 / max(0.01, peak)
+/// を f32 で割り、x * scale を f32 で掛け、[-32767, 32767] に clip して 0 方向に
+/// 切り捨てる。`tests/fixtures/int16_conversion/cases.json` で照合する
+/// (`docs/spec/audio-parity-contract.toml` `[int16_conversion]`)。
 pub fn audio_float_to_int16(audio: &[f32]) -> Vec<i16> {
     if audio.is_empty() {
         return Vec::new();
@@ -17,7 +22,7 @@ pub fn audio_float_to_int16(audio: &[f32]) -> Vec<i16> {
 
     let mut result = Vec::with_capacity(audio.len());
     for &x in audio {
-        result.push((x * scale).clamp(-32768.0, 32767.0) as i16);
+        result.push((x * scale).clamp(-32767.0, 32767.0) as i16);
     }
     result
 }

@@ -51,6 +51,7 @@ set(TEST_SOURCES
     test_streaming.cpp
     test_phoneme_timing_text_path.cpp
     test_synthesize_append_scope.cpp
+    test_rms_trim_entry.cpp
     test_ssml_synth.cpp
     test_streaming_simple.cpp
     test_streaming_raw_phonemes.cpp
@@ -467,6 +468,7 @@ foreach(test_source ${TEST_SOURCES})
         ${test_name} STREQUAL "test_config_interpretation" OR
         ${test_name} STREQUAL "test_phoneme_timing_text_path" OR
         ${test_name} STREQUAL "test_synthesize_append_scope" OR
+        ${test_name} STREQUAL "test_rms_trim_entry" OR
         ${test_name} STREQUAL "test_ssml_synth" OR
         ${test_name} STREQUAL "test_streaming")
         target_sources(${test_name} PRIVATE
@@ -962,6 +964,7 @@ endforeach()
 # same explicit 300 s budget as the other model-backed tests below.
 set_tests_properties(test_phoneme_timing_text_path PROPERTIES TIMEOUT 300)
 set_tests_properties(test_synthesize_append_scope PROPERTIES TIMEOUT 300)
+set_tests_properties(test_rms_trim_entry PROPERTIES TIMEOUT 300)
 set_tests_properties(test_ssml_synth PROPERTIES TIMEOUT 300)
 
 # Direct unit tests for piper_proc_exec.c (argv-based process spawn helpers).
@@ -1239,6 +1242,26 @@ target_link_libraries(test_jsonl_prosody_contract
 )
 add_test(NAME test_jsonl_prosody_contract COMMAND test_jsonl_prosody_contract)
 set_tests_properties(test_jsonl_prosody_contract PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+
+# float32 -> int16 conversion contract test (Issue #1084).
+# Reads tests/fixtures/int16_conversion/cases.json (generated from the
+# training-side audio_float_to_int16) and runs every case through
+# ../audio_int16.hpp, the conversion piper::synthesize() uses.
+# Header-only (json.hpp), so only gtest is linked.
+add_executable(test_int16_conversion_contract test_int16_conversion_contract.cpp)
+target_include_directories(test_int16_conversion_contract PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../
+)
+target_compile_definitions(test_int16_conversion_contract PRIVATE
+    PIPER_PLUS_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+)
+target_link_libraries(test_int16_conversion_contract
+    gtest_main
+)
+add_test(NAME test_int16_conversion_contract COMMAND test_int16_conversion_contract)
+set_tests_properties(test_int16_conversion_contract PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 

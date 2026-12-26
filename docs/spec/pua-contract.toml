@@ -40,6 +40,12 @@ forward_compat_policy = "strict"
 # but must not disagree. The WASM Japanese extractor
 # (src/wasm/g2p/src/ja/phoneme-extract.js) imports pua-map.js instead of
 # keeping its own copy.
+#
+# It also reads the named constants of the language phonemizers
+# (LANGUAGE_CONSTANT_FILES: C++ / Rust piper-plus-g2p / Rust piper-core / WASM
+# for zh, ko, sv, fr, es, pt; e.g. `constexpr Phoneme PUA_PH = 0xE020; // pʰ`).
+# Each constant must be a pua.json codepoint, and its comment must start with
+# that codepoint's token, so a constant moved to another codepoint fails.
 
 [invariants.canonical_source]
 file = "src/python/g2p/piper_plus_g2p/data/pua.json"

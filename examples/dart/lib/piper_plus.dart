@@ -316,14 +316,26 @@ class PiperPlus {
     }
   }
 
-  /// Convert float32 samples [-1, 1] to 16-bit signed PCM bytes (LE).
+  /// One C API sample as int16: truncate(clamp(s * 32767, -32767, 32767)),
+  /// with the product rounded to float32 as the canonical
+  /// `audio_float_to_int16` computes it (#1084). The C API already scales each
+  /// output by the peak of the whole model output, before its silence trim
+  /// (x / max(0.01, peak)), so 32767 is the canonical scale; taking the peak
+  /// of these samples again would rescale audio whose peak was trimmed off.
+  static final Float32List _f32 = Float32List(1);
+  static int _sampleToPcm16(double s) {
+    _f32[0] = s * 32767;
+    var y = _f32[0];
+    if (y > 32767) y = 32767;
+    if (y < -32767) y = -32767;
+    return y.toInt();
+  }
+
+  /// Convert the C API's float32 samples to 16-bit signed PCM bytes (LE).
   static Uint8List _floatToPcm16(Float32List floats) {
     final pcm = ByteData(floats.length * 2);
     for (var i = 0; i < floats.length; i++) {
-      var s = floats[i];
-      if (s > 1.0) s = 1.0;
-      if (s < -1.0) s = -1.0;
-      pcm.setInt16(i * 2, (s * 32767).toInt(), Endian.little);
+      pcm.setInt16(i * 2, _sampleToPcm16(floats[i]), Endian.little);
     }
     return pcm.buffer.asUint8List();
   }
@@ -373,10 +385,7 @@ class PiperPlus {
 
     // PCM samples
     for (var i = 0; i < numSamples; i++) {
-      var s = samples[i];
-      if (s > 1.0) s = 1.0;
-      if (s < -1.0) s = -1.0;
-      buf.setInt16(offset, (s * 32767).toInt(), Endian.little);
+      buf.setInt16(offset, _sampleToPcm16(samples[i]), Endian.little);
       offset += 2;
     }
 

@@ -287,13 +287,64 @@ export function trimEosRegion(
 ): Float32Array;
 
 /**
- * Strategy A (post-step): Trim leading and trailing silence from audio
- * using a sliding RMS window. Used as a fallback when the model does
- * not expose a `durations` output.
+ * Strategy A (post-step): Trim leading and trailing silence from model
+ * output. Used as a fallback when the model does not expose a `durations`
+ * output.
  *
- * Keeps at least TRIM_MIN_SAMPLES (2205) to avoid producing empty audio.
+ * The decision is made on the peak-normalised int16 samples the WAV writer
+ * stores (scale = 32767 / max(0.01, peak), as `AudioResult.toWav`), so it
+ * does not depend on the model's output level; the cut is applied to the
+ * float samples. See {@link rmsTrimRange} for the rule. Keeps at least
+ * TRIM_MIN_SAMPLES (2205) to avoid producing empty audio.
  */
 export function trimSilence(audio: Float32Array, windowSize?: number): Float32Array;
+
+/**
+ * The range `[start, end)` the RMS silence trim keeps, read from
+ * peak-normalised int16 audio (the rule of `_trim_silence` in the Python
+ * runtime, docs/spec/short-text-contract.toml `[trim]`).
+ *
+ * Length <= 2205: everything. Otherwise non-overlapping `windowSize`-sample
+ * windows from 0 (the remainder is not judged); a window is sound when the
+ * RMS of `s / 32768` is above 0.01. No sound window: the first 2205
+ * samples. Otherwise from the first to the end of the last sound window,
+ * widened around its centre to 2205 samples when shorter.
+ */
+export function rmsTrimRange(
+  pcm16: ArrayLike<number>,
+  windowSize?: number,
+): [number, number];
+
+/**
+ * The hop size the trims and the timing convert frames with: `audio.hop_size`
+ * of config.json, or DEFAULT_HOP_SIZE (256) when it is missing or not a
+ * positive number.
+ */
+export function resolveHopSize(config: unknown): number;
+
+/** Options for {@link applyPostTrim}: the padding of the inference and the hop size. */
+export interface PostTrimOptions {
+  wasPadded: boolean;
+  frontPad: number;
+  backPad: number;
+  hopSize: number;
+}
+
+/**
+ * The post-trim of one inference, in the order of the Python runtime: a
+ * padded input is cut by its durations (or, without durations, by the RMS
+ * trim); an unpadded input with durations loses its EOS region (Issue #499).
+ *
+ * The float samples are cut as they are. `peak` is the peak of the whole
+ * model output before the cut: the int16 conversion scales by it
+ * (`new AudioResult(audio, sampleRate, timing, peak)`), as the Python runtime
+ * converts the whole output to int16 before the trim (#1084).
+ */
+export function applyPostTrim(
+  audio: Float32Array,
+  durations: ArrayLike<number> | null,
+  options: PostTrimOptions,
+): { audio: Float32Array; peak: number };
 
 /**
  * Strategy B: Adjust noise scales for short inputs.
@@ -545,8 +596,16 @@ export class AudioResult {
    * @param samples - Audio sample data (range: -1.0 to 1.0)
    * @param sampleRate - Sample rate in Hz (default: 22050)
    * @param timing - Phoneme timing info, or null if unavailable
+   * @param peak - Peak of the whole model output when `samples` is what is
+   *   left after the post-trim; `toWav()` scales by it. Null: the peak of
+   *   `samples`.
    */
-  constructor(samples: Float32Array, sampleRate?: number, timing?: TimingResult | null);
+  constructor(
+    samples: Float32Array,
+    sampleRate?: number,
+    timing?: TimingResult | null,
+    peak?: number | null,
+  );
 
   /** Audio sample data. */
   readonly samples: Float32Array;
@@ -585,9 +644,10 @@ export class AudioResult {
 
   /**
    * Generate a WAV ArrayBuffer (PCM 16-bit, mono). The samples are
-   * peak-normalized as the native runtimes write them: scaled by
-   * `32767 / max(0.01, peak)` and clamped to ±32767. `samples` and `play()`
-   * keep the model output.
+   * peak-normalized bit for bit as every runtime writes them
+   * (docs/spec/audio-parity-contract.toml [int16_conversion]): scaled in
+   * float32 by `float32(32767 / max(0.01, peak))`, clamped to ±32767 and
+   * truncated toward zero. `samples` and `play()` keep the model output.
    */
   toWav(): ArrayBuffer;
 

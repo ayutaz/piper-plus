@@ -76,11 +76,6 @@ else()
   )
 endif()
 
-# Add NEON optimized audio processing for ARM64
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64")
-  list(APPEND PIPER_COMMON_SOURCES src/cpp/audio_neon.cpp)
-endif()
-
 # =============================================================================
 # ZH-EN code-switching loanword data (TICKET-05 P5, Issue #384)
 #

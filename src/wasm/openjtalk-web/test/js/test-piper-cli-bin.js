@@ -359,8 +359,14 @@ describe("piper-plus bin: bin source structural contract", () => {
     assert.match(content, /from ['"]\.\.\/src\/short-text\.js['"]/);
     assert.match(content, /adjustScalesForShortInput\(/);
     assert.match(content, /padPhonemeIds\(originalIds/);
-    assert.match(content, /trimPaddingByDurations\(/);
-    assert.match(content, /trimEosRegion\(audioFloat, durations, hopSize\)/);
+    // 後処理 (padding / EOS trim) は PiperPlus._synthesizeIds() と同じ
+    // applyPostTrim を通し、 int16 の scale は trim 前の出力全体の peak から
+    // 取る (#1084、 test-post-trim-fixture.js が値を固定する)。
+    assert.match(content, /applyPostTrim\(/);
+    assert.match(content, /resolveHopSize\(config\)/);
+    assert.match(content, /floatToPcm16\(trimmed\.audio, trimmed\.peak\)/);
+    const index = readFileSync(resolve(__dirname, "../../src/index.js"), "utf8");
+    assert.match(index, /applyPostTrim\(inferResult\.audio, durations/);
   });
 });
 

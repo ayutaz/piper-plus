@@ -69,9 +69,8 @@ public sealed class PiperModel : IDisposable
 
         // Hop size needed for durations-based Strategy A trim (issue #356).
         // Falls back to ShortTextProcessor.DefaultHopSize when the config
-        // omits audio.hop_size (older configs).
-        int hop = config.Audio.HopSize ?? 0;
-        HopSize = hop > 0 ? hop : ShortTextProcessor.DefaultHopSize;
+        // omits audio.hop_size (older configs) or declares a non-positive one.
+        HopSize = ResolveHopSize(config);
     }
 
     // ----------------------------------------------------------------
@@ -140,6 +139,20 @@ public sealed class PiperModel : IDisposable
     /// config does not declare <c>audio.hop_size</c>.
     /// </summary>
     public int HopSize { get; }
+
+    /// <summary>
+    /// Hop length the runtime uses for a config: <c>audio.hop_size</c> when it
+    /// is positive, otherwise <see cref="ShortTextProcessor.DefaultHopSize"/>
+    /// (missing, zero or negative). Contract:
+    /// <c>docs/spec/short-text-contract.toml</c> <c>[trim]</c> <c>hop_size_cases</c>.
+    /// </summary>
+    /// <param name="config">Parsed config.json.</param>
+    /// <returns>The hop length in samples (always positive).</returns>
+    internal static int ResolveHopSize(PiperConfig config)
+    {
+        int? hop = config.Audio.HopSize;
+        return hop is > 0 ? hop.Value : ShortTextProcessor.DefaultHopSize;
+    }
 
     /// <summary>
     /// Ordered list of input tensor names exposed by the ONNX model.

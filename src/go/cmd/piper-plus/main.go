@@ -883,14 +883,9 @@ func timingPathForLine(path string, line int) string {
 	return strings.TrimSuffix(path, ext) + fmt.Sprintf("_%03d", line) + ext
 }
 
-func writeTimingFile(result *piperplus.SynthesisResult, voice *piperplus.Voice, logger *slog.Logger, path string) error {
-	if path == "" {
-		return nil
-	}
-	if result.Durations == nil {
-		return fmt.Errorf("timing requested but no aligned durations are available (model, segmented SSML, or --phoneme-silence)")
-	}
-
+// buildTiming turns the durations of result into the phoneme timing the
+// CLI writes: names from cfg's phoneme_id_map, frames of cfg's hop size.
+func buildTiming(result *piperplus.SynthesisResult, cfg *piperplus.VoiceConfig, logger *slog.Logger) (*piperplus.TimingResult, error) {
 	// Resolve phoneme names from the model's phoneme_id_map (issue #656).
 	// Previously this emitted `p0`, `p1`, ... positional placeholders, so the
 	// timing output could not identify phonemes and was unusable for lip-sync.
@@ -901,7 +896,7 @@ func writeTimingFile(result *piperplus.SynthesisResult, voice *piperplus.Voice, 
 	tokens, resolved := piperplus.ResolveTimingTokens(
 		result.PhonemeIDs,
 		len(result.Durations),
-		voice.Config().PhonemeIDMap,
+		cfg.PhonemeIDMap,
 		nil,
 	)
 	if !resolved {
@@ -909,10 +904,11 @@ func writeTimingFile(result *piperplus.SynthesisResult, voice *piperplus.Voice, 
 			"ids", len(result.PhonemeIDs), "durations", len(result.Durations))
 	}
 
-	hopLength := piperplus.DefaultHopLength
+	// Frames are audio.hop_size samples long, as in the trims (#1084).
+	hopLength := cfg.Audio.ResolvedHopSize()
 	timing, err := piperplus.DurationsToTiming(result.Durations, tokens, result.SampleRate, hopLength)
 	if err != nil {
-		return fmt.Errorf("failed to compute timing: %w", err)
+		return nil, fmt.Errorf("failed to compute timing: %w", err)
 	}
 
 	// Drop PAD / BOS / EOS entries (contract [calculation.special_ids]).
@@ -926,6 +922,22 @@ func writeTimingFile(result *piperplus.SynthesisResult, voice *piperplus.Voice, 
 	// in #660.
 	if result.SampleRate > 0 {
 		timing.TotalDurationMs = float64(len(result.Audio)) / float64(result.SampleRate) * 1000.0
+	}
+
+	return timing, nil
+}
+
+func writeTimingFile(result *piperplus.SynthesisResult, voice *piperplus.Voice, logger *slog.Logger, path string) error {
+	if path == "" {
+		return nil
+	}
+	if result.Durations == nil {
+		return fmt.Errorf("timing requested but no aligned durations are available (model, segmented SSML, or --phoneme-silence)")
+	}
+
+	timing, err := buildTiming(result, voice.Config(), logger)
+	if err != nil {
+		return err
 	}
 
 	var data []byte

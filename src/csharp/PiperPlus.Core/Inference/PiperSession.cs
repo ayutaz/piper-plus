@@ -184,17 +184,33 @@ public sealed class PiperSession
         ArgumentNullException.ThrowIfNull(input);
         input.Validate();
 
-        float[] raw = SynthesizeToFloat(input);
-        short[] pcm = ConvertToInt16(raw);
-
-        return AppendSentenceSilence(pcm, SentenceSilenceSeconds, _model.SampleRate);
+        return AppendSentenceSilence(SynthesizeUtterance(input), SentenceSilenceSeconds, _model.SampleRate);
     }
+
+    /// <summary>
+    /// The int16 audio of one validated input without the sentence silence:
+    /// the whole model output is normalised, then the int16 is trimmed
+    /// (#1084). <see cref="Synthesize"/> and each SSML segment of
+    /// <see cref="SynthesizeText"/> share it, so a segment gets the same
+    /// post-processing as plain text, as Python's
+    /// <c>synthesize_ids_to_raw</c> does for both.
+    /// </summary>
+    private short[] SynthesizeUtterance(SynthesisInput input)
+        => input.PhonemeIds.Length == 0
+            ? []
+            : NormalizeAndTrim(RunInferenceCore(input, includeDurations: false));
 
     /// <summary>
     /// Synthesize audio from phoneme IDs and return raw float32 samples
     /// before peak normalization. Useful when the caller wants to apply
     /// custom post-processing (denoising, gain, concatenation, etc.).
     /// </summary>
+    /// <remarks>
+    /// The post-inference trim is applied to the float samples. Converting
+    /// the result with <see cref="ConvertToInt16"/> is not the same as
+    /// <see cref="Synthesize"/>: that path normalises the whole model output
+    /// before trimming, so a peak in the trimmed part still sets the level.
+    /// </remarks>
     /// <param name="input">Synthesis parameters including phoneme IDs and optional speaker/prosody data.</param>
     /// <returns>Raw float32 audio as produced by the ONNX model.</returns>
     public float[] SynthesizeToFloat(SynthesisInput input)
@@ -207,7 +223,9 @@ public sealed class PiperSession
             return [];
         }
 
-        return RunInferenceCore(input, includeDurations: false).Audio;
+        RawInference raw = RunInferenceCore(input, includeDurations: false);
+        return ShortTextProcessor.ApplyPostTrim(
+            raw.Audio, raw.TrimDurations, raw.WasPadded, raw.FrontPad, raw.BackPad, _model.HopSize);
     }
 
     /// <summary>
@@ -231,14 +249,23 @@ public sealed class PiperSession
             return new SynthesisResult([], null);
         }
 
-        (float[]? audioFloat, float[]? durations) = RunInferenceCore(input, includeDurations: true);
-        short[] pcm = ConvertToInt16(audioFloat);
+        RawInference raw = RunInferenceCore(input, includeDurations: true);
 
-        // Append sentence silence if configured.
-        pcm = AppendSentenceSilence(pcm, SentenceSilenceSeconds, _model.SampleRate);
+        // Normalise the whole model output, then trim the int16 (#1084).
+        short[] pcm = AppendSentenceSilence(NormalizeAndTrim(raw), SentenceSilenceSeconds, _model.SampleRate);
 
-        return new SynthesisResult(pcm, durations);
+        return new SynthesisResult(pcm, raw.Durations);
     }
+
+    /// <summary>
+    /// The int16 post-processing shared by <see cref="Synthesize"/>,
+    /// <see cref="SynthesizeWithDurations"/> and the SSML segments of
+    /// <see cref="SynthesizeText"/>: <see cref="ShortTextProcessor.NormalizeAndTrim"/>
+    /// on the untrimmed model output.
+    /// </summary>
+    private short[] NormalizeAndTrim(RawInference raw)
+        => ShortTextProcessor.NormalizeAndTrim(
+            raw.Audio, raw.TrimDurations, raw.WasPadded, raw.FrontPad, raw.BackPad, _model.HopSize);
 
     /// <summary>
     /// Synthesize text as one utterance, or an SSML document segment by
@@ -297,7 +324,14 @@ public sealed class PiperSession
                 // null and the segment loses its rate.
                 (_, float baseLengthScale, _) = Config.InferenceScales.Resolve(
                     input.NoiseScale, input.LengthScale, input.NoiseW, _model.Inference);
-                return ConvertToInt16(SynthesizeToFloat(input with { LengthScale = baseLengthScale * rate }));
+                input = input with { LengthScale = baseLengthScale * rate };
+                input.Validate();
+
+                // The int16 path of Synthesize (normalise, then trim; #1084),
+                // not ConvertToInt16(SynthesizeToFloat(...)), which trims
+                // before it normalises. The sentence silence follows the
+                // document once (SsmlSynthesizer), not each segment.
+                return SynthesizeUtterance(input);
             });
     }
 
@@ -392,8 +426,28 @@ public sealed class PiperSession
     // ------------------------------------------------------------------
 
     /// <summary>
-    /// Build input tensors, run ONNX inference, and return the raw float32 audio
-    /// together with optional per-phoneme durations.
+    /// Untrimmed model output plus what the post-inference trim needs.
+    /// </summary>
+    /// <param name="Audio">Model output, squeezed to 1-D, not trimmed.</param>
+    /// <param name="TrimDurations">Durations of the (padded) sequence, for the trim; <c>null</c> when the model has none.</param>
+    /// <param name="WasPadded">Whether Strategy A padding was applied.</param>
+    /// <param name="FrontPad">Pause IDs inserted after BOS.</param>
+    /// <param name="BackPad">Pause IDs inserted before EOS.</param>
+    /// <param name="Durations">Durations for callers (original phoneme length), or <c>null</c>.</param>
+    private readonly record struct RawInference(
+        float[] Audio,
+        float[]? TrimDurations,
+        bool WasPadded,
+        int FrontPad,
+        int BackPad,
+        float[]? Durations);
+
+    /// <summary>
+    /// Build input tensors, run ONNX inference, and return the untrimmed
+    /// float32 audio together with the trim parameters and optional
+    /// per-phoneme durations. The callers apply the post-inference trim:
+    /// <see cref="ShortTextProcessor.NormalizeAndTrim"/> for int16,
+    /// <see cref="ShortTextProcessor.ApplyPostTrim"/> for float.
     /// <para>
     /// When the phoneme sequence is shorter than <see cref="ShortTextProcessor.MinPhonemeIds"/>,
     /// Strategies A and B are applied automatically:
@@ -412,9 +466,10 @@ public sealed class PiperSession
     /// has it, because the post-inference trims need it either way.
     /// </param>
     /// <returns>
-    /// Raw float32 audio (shape squeezed to 1-D) and optional durations array.
+    /// Untrimmed float32 audio (shape squeezed to 1-D), trim parameters and
+    /// optional durations array.
     /// </returns>
-    private (float[] Audio, float[]? Durations) RunInferenceCore(
+    private RawInference RunInferenceCore(
         SynthesisInput input, bool includeDurations)
     {
         InferenceObserver?.Invoke(input);
@@ -612,30 +667,10 @@ public sealed class PiperSession
             }
 
             // ----- Strategy A: Post-inference padding-induced trim -----
-            // Prefer durations-based precise trim (issue #356); fall back to
-            // legacy RMS trim only when durations are unavailable.
-            if (wasPadded)
-            {
-                if (paddedDurations is not null)
-                {
-                    audio = ShortTextProcessor.TrimPaddingByDurations(
-                        audio, paddedDurations, frontPad, backPad, _model.HopSize);
-                }
-                else
-                {
-                    audio = ShortTextProcessor.TrimSilence(audio);
-                }
-            }
-            else if (paddedDurations is not null)
-            {
-                // Tier 1 workaround for Issue #499: even without short-text
-                // padding, the EOS region carries decoder leakage that
-                // sounds like the final syllable was repeated. Strategy A
-                // above already handles this for padded inputs; this branch
-                // applies the same EOS-region drop to long-text outputs.
-                audio = ShortTextProcessor.TrimEosRegion(
-                    audio, paddedDurations, _model.HopSize);
-            }
+            // Not applied here: the int16 paths normalise the whole output
+            // first and trim afterwards (#1084), the float path trims the
+            // float. Durations-based trim (issue #356), RMS fallback without
+            // durations, EOS-region trim without padding (Issue #499 Tier 1).
 
             // Truncate durations back to the original phoneme length for
             // timing consumers (they treat the padded extras as out-of-band).
@@ -647,7 +682,9 @@ public sealed class PiperSession
                 durations = trimmed;
             }
 
-            return (audio, includeDurations ? durations : null);
+            return new RawInference(
+                audio, paddedDurations, wasPadded, frontPad, backPad,
+                includeDurations ? durations : null);
         }
         finally
         {
@@ -680,12 +717,16 @@ public sealed class PiperSession
     /// audio.
     /// </para>
     /// <para>
-    /// This matches the C++ implementation in <c>piper.cpp</c> and the Python
-    /// <c>audio_float_to_int16</c> in <c>vits/utils.py</c>:
+    /// Bit for bit the canonical <c>audio_float_to_int16</c> in
+    /// <c>src/python/piper_train/vits/utils.py</c> (#1084, spec
+    /// <c>docs/spec/audio-parity-contract.toml</c> <c>[int16_conversion]</c>,
+    /// fixture <c>tests/fixtures/int16_conversion/cases.json</c>). Every step
+    /// is float32 arithmetic:
     /// <code>
-    /// scale = 32767 / max(0.01, max(|sample|))
-    /// sample_i16 = clamp(sample * scale, -32768, 32767)
+    /// scale      = float32(32767 / max(0.01, max(|sample|)))
+    /// sample_i16 = truncate_toward_zero(clamp(float32(sample * scale), -32767, 32767))
     /// </code>
+    /// No rounding to nearest: the <c>(short)</c> cast truncates.
     /// </para>
     /// </remarks>
     /// <param name="audio">Raw float32 samples from the model.</param>

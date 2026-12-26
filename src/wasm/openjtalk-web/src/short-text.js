@@ -1,11 +1,15 @@
 /**
  * Short-text mitigation (Strategy A + B) and the Issue #499 EOS-region trim.
  *
- * Kept free of imports so that `bin/piper-cli.js` (the Node parity / RTF
- * surface, which installs only onnxruntime-node) applies the same
- * post-processing as `PiperPlus.synthesize()`. `index.js` re-exports every
- * name, so the public API is unchanged.
+ * Imports only `./audio-result.js` (which has no imports and needs no
+ * browser API until a method such as play() is called), so that
+ * `bin/piper-cli.js` (the Node parity / RTF surface, which installs only
+ * onnxruntime-node) applies the same post-processing as
+ * `PiperPlus.synthesize()`. `index.js` re-exports the public names, so the
+ * public API is unchanged.
  */
+
+import { audioPeak, floatToPcm16 } from "./audio-result.js";
 
 // Short-text mitigation constants (keep in sync with other runtimes —
 // docs/spec/short-text-contract.toml).
@@ -25,6 +29,7 @@ export const TRIM_EOS_MAX_FRAMES = 0;
 export const DEFAULT_HOP_SIZE = 256;
 const TRIM_THRESHOLD_RMS = 0.01;
 const TRIM_MIN_SAMPLES = 2205; // 22050 Hz * 0.1 s
+const TRIM_WINDOW_SIZE = 256;
 
 // ---------------------------------------------------------------------------
 // Short-text mitigation helpers (Strategy A + B)
@@ -227,34 +232,37 @@ export function trimEosRegion(audio, durations, hopSize, eosMaxFrames = TRIM_EOS
 }
 
 /**
- * Strategy A (post-step): Trim leading and trailing silence from Float32Array
- * audio using a sliding RMS window.
+ * The range [start, end) that the RMS silence trim keeps, read from
+ * peak-normalised int16 audio. Same rule as `_trim_silence` of
+ * src/python_run/piper_plus/voice.py (docs/spec/short-text-contract.toml
+ * `[trim]`, fixture tests/fixtures/short_text/rms_trim_cases.json):
  *
- * Keeps at least TRIM_MIN_SAMPLES to avoid producing empty audio.
+ * - length <= TRIM_MIN_SAMPLES (2205): keep everything.
+ * - Non-overlapping windows from sample 0; floor(length / windowSize)
+ *   windows, the remainder is not judged.
+ * - A window is sound when sqrt(mean((s / 32768.0)^2)) > 0.01.
+ * - No sound window: keep the first TRIM_MIN_SAMPLES.
+ * - Otherwise keep from the first sound window to the end of the last one,
+ *   widened around its centre to TRIM_MIN_SAMPLES when shorter.
  *
- * @param {Float32Array} audio - Audio samples in the range -1.0 to 1.0
+ * @param {Int16Array|ArrayLike<number>} pcm16 - Peak-normalised int16 samples
  * @param {number} [windowSize=256] - RMS window size in samples
- * @returns {Float32Array}
+ * @returns {[number, number]} start and end sample (end exclusive)
  */
-export function trimSilence(audio, windowSize = 256) {
-  const n = audio.length;
+export function rmsTrimRange(pcm16, windowSize = TRIM_WINDOW_SIZE) {
+  const n = pcm16.length;
   if (n <= TRIM_MIN_SAMPLES) {
-    return audio;
+    return [0, n];
   }
 
   const nWindows = Math.floor(n / windowSize);
-  if (nWindows === 0) {
-    return audio;
-  }
-
-  // Compute per-window RMS
   let firstAbove = -1;
   let lastAbove = -1;
   for (let w = 0; w < nWindows; w++) {
     const offset = w * windowSize;
     let sumSq = 0;
     for (let j = 0; j < windowSize; j++) {
-      const s = audio[offset + j];
+      const s = pcm16[offset + j] / 32768.0;
       sumSq += s * s;
     }
     const rms = Math.sqrt(sumSq / windowSize);
@@ -266,43 +274,96 @@ export function trimSilence(audio, windowSize = 256) {
     }
   }
 
-  // Check partial window (remainder samples after the last full window)
-  const remainder = n % windowSize;
-  if (remainder > 0) {
-    const offset = nWindows * windowSize;
-    let sumSq = 0;
-    for (let j = 0; j < remainder; j++) {
-      const s = audio[offset + j];
-      sumSq += s * s;
-    }
-    const rms = Math.sqrt(sumSq / remainder);
-    if (rms > TRIM_THRESHOLD_RMS) {
-      if (firstAbove < 0) {
-        firstAbove = nWindows;
-      } // virtual window index for the partial
-      lastAbove = nWindows;
-    }
-  }
-
   if (firstAbove < 0) {
-    // All silence — return minimum-length slice from the start
-    return audio.slice(0, TRIM_MIN_SAMPLES);
+    // All silence — keep the minimum length from the start.
+    return [0, TRIM_MIN_SAMPLES];
   }
 
   let startSample = firstAbove * windowSize;
   let endSample = Math.min((lastAbove + 1) * windowSize, n);
 
   // Ensure minimum length
-  const length = endSample - startSample;
-  if (length < TRIM_MIN_SAMPLES) {
+  if (endSample - startSample < TRIM_MIN_SAMPLES) {
     const center = Math.floor((startSample + endSample) / 2);
-    const half = Math.floor(TRIM_MIN_SAMPLES / 2);
-    startSample = Math.max(0, center - half);
+    startSample = Math.max(0, center - Math.floor(TRIM_MIN_SAMPLES / 2));
     endSample = Math.min(n, startSample + TRIM_MIN_SAMPLES);
     startSample = Math.max(0, endSample - TRIM_MIN_SAMPLES);
   }
+  return [startSample, endSample];
+}
 
+/**
+ * Strategy A (post-step): Trim leading and trailing silence from model
+ * output when the model gives no durations.
+ *
+ * The decision is made on the peak-normalised int16 samples the WAV writer
+ * stores (see {@link rmsTrimRange}), so it matches the Python runtime and
+ * does not depend on the model's output level; the cut is applied to the
+ * float samples. Keeps at least TRIM_MIN_SAMPLES to avoid empty audio.
+ *
+ * @param {Float32Array} audio - Model output samples (before normalisation)
+ * @param {number} [windowSize=256] - RMS window size in samples
+ * @returns {Float32Array}
+ */
+export function trimSilence(audio, windowSize = TRIM_WINDOW_SIZE) {
+  if (audio.length <= TRIM_MIN_SAMPLES) {
+    return audio;
+  }
+  const [startSample, endSample] = rmsTrimRange(floatToPcm16(audio), windowSize);
   return audio.slice(startSample, endSample);
+}
+
+/**
+ * The hop size the trims and the timing convert frames with:
+ * `audio.hop_size` of config.json, or DEFAULT_HOP_SIZE (256) when it is
+ * missing or not a positive whole number (tests/fixtures/short_text/contract.json
+ * `trim.hop_size_cases`). `PiperPlus._hopSize()` and bin/piper-cli.js both
+ * read it here.
+ *
+ * @param {object|null|undefined} config - Parsed config.json
+ * @returns {number}
+ */
+export function resolveHopSize(config) {
+  const hopSize = config?.audio?.hop_size;
+  return Number.isInteger(hopSize) && hopSize > 0 ? hopSize : DEFAULT_HOP_SIZE;
+}
+
+/**
+ * The post-trim of one inference, in the order of `_synthesize_ids_core` of
+ * src/python_run/piper_plus/voice.py (`_apply_post_trim`): a padded input is
+ * cut by its durations ({@link trimPaddingByDurations}) or, without
+ * durations, by the RMS trim ({@link trimSilence}); an unpadded input with
+ * durations loses its EOS region ({@link trimEosRegion}).
+ *
+ * Python converts the whole model output to int16 before it cuts, so the
+ * part that stays keeps the scale of the whole output even when the peak is
+ * in the part that is cut (#1084, tests/fixtures/short_text/post_trim_cases.json).
+ * The float samples are cut as they are; `peak` is the peak of the whole
+ * output, to be given to `floatToPcm16(audio, peak)` or
+ * `new AudioResult(audio, sampleRate, timing, peak)`.
+ *
+ * @param {Float32Array} audio - Model output
+ * @param {number[]|Float32Array|null} durations - Model durations, or null
+ * @param {{ wasPadded: boolean, frontPad: number, backPad: number, hopSize: number }} opts
+ * @returns {{ audio: Float32Array, peak: number }}
+ */
+export function applyPostTrim(audio, durations, { wasPadded, frontPad, backPad, hopSize }) {
+  const peak = audioPeak(audio);
+  const hasDurations = durations !== null && durations !== undefined;
+  let out = audio;
+  if (wasPadded) {
+    // Prefer the durations-based precise trim (issue #356); fall back to the
+    // RMS trim only when durations are unavailable.
+    out = hasDurations
+      ? trimPaddingByDurations(audio, durations, frontPad, backPad, hopSize)
+      : trimSilence(audio);
+  } else if (hasDurations) {
+    // Tier 1 workaround for Issue #499: even without short-text padding,
+    // the EOS region carries decoder leakage that sounds like the final
+    // syllable was repeated.
+    out = trimEosRegion(audio, durations, hopSize);
+  }
+  return { audio: out, peak };
 }
 
 /**

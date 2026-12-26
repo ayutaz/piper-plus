@@ -243,7 +243,7 @@ repos:
         entry: uv run --no-sync python scripts/check_pua_consistency.py --check-version
         language: system
         # Mirror of the pua filter in .github/workflows/sync-gates.yml
-        files: ^(src/python/g2p/piper_plus_g2p/data/pua\.json|src/python/g2p/piper_plus_g2p/encode/.+|src/python_run/piper_plus/phonemize/token_mapper\.py|src/rust/piper-plus-g2p/src/token_map\.rs|src/go/phonemize/pua\.go|src/go/phonemize/pua_test\.go|src/wasm/g2p/src/pua-map\.js|src/csharp/PiperPlus\.Core/Mapping/OpenJTalkToPiperMapping\.cs|src/cpp/phoneme_parser\.cpp|src/cpp/timing_helpers\.hpp|src/cpp/openjtalk_phonemize_utils\.cpp|src/python/jp_phoneme_map\.py|Sources/PiperPlusG2P/PUAMap\.swift|docs/spec/pua\-contract\.toml|scripts/check_pua_consistency\.py)$
+        files: ^(src/python/g2p/piper_plus_g2p/data/pua\.json|src/python/g2p/piper_plus_g2p/encode/.+|src/python_run/piper_plus/phonemize/token_mapper\.py|src/rust/piper-plus-g2p/src/token_map\.rs|src/go/phonemize/pua\.go|src/go/phonemize/pua_test\.go|src/wasm/g2p/src/pua-map\.js|src/csharp/PiperPlus\.Core/Mapping/OpenJTalkToPiperMapping\.cs|src/cpp/phoneme_parser\.cpp|src/cpp/timing_helpers\.hpp|src/cpp/openjtalk_phonemize_utils\.cpp|src/python/jp_phoneme_map\.py|src/cpp/(chinese|korean|swedish|french|spanish|portuguese)_phonemize\.cpp|src/rust/piper-plus-g2p/src/(korean|french|spanish|portuguese)\.rs|src/rust/piper-core/src/phonemize/(korean|french|spanish|portuguese)\.rs|src/wasm/g2p/src/(ko|fr|es|pt)/index\.js|Sources/PiperPlusG2P/PUAMap\.swift|docs/spec/pua\-contract\.toml|scripts/check_pua_consistency\.py)$
         pass_filenames: false
 
       - id: pua-fixture-drift
@@ -686,7 +686,9 @@ repos:
         name: Short-text strategy contract (6 runtimes vs toml)
         entry: uv run --no-sync python scripts/check_short_text_contract.py
         language: system
-        files: ^(docs/spec/short-text-contract\.toml|scripts/(check_short_text_contract|gate_source|contract_consumers|contract_runtime_labels|runtime_registry)\.py|src/python_run/piper_plus/voice\.py|src/rust/piper-core/src/(short_text|voice|engine)\.rs|src/go/piperplus/.*\.go|src/python/piper_train/infer_onnx\.py|src/python_run/piper_plus/api/(api|engine)\.py|src/python/piper_wyoming/__main__\.py|docker/python-inference/inference\.py|docker/webui/app\.py|src/csharp/PiperPlus\.Core/Inference/PiperSession\.cs|src/csharp/PiperPlus\.Cli/Program\.cs|src/wasm/openjtalk-web/src/index\.js|src/cpp/piper\.cpp)$
+        # The default-hop check (#1084) reads the hop constants and scans the
+        # runtime sources for a bare 256 hop default, hence the runtime dirs.
+        files: ^(docs/spec/short-text-contract\.toml|scripts/(check_short_text_contract|gate_source|contract_consumers|contract_runtime_labels|runtime_registry)\.py|src/python_run/piper_plus/.*\.py|src/rust/piper-core/src/.*\.rs|src/rust/piper-cli/src/.*\.rs|src/go/(piperplus|cmd)/.*\.go|src/python/piper_train/infer_onnx\.py|src/python/piper_wyoming/__main__\.py|docker/(python-inference|webui)/.*\.py|src/csharp/PiperPlus\.(Core|Cli)/.*\.cs|src/wasm/openjtalk-web/(src|bin)/.*\.js|src/cpp/.*\.(cpp|hpp|h))$
         pass_filenames: false
 
       # Text splitter (.!?。！？．) 終止符による文単位分割の cross-runtime

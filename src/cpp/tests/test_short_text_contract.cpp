@@ -30,6 +30,8 @@
 #include <string>
 #include <vector>
 
+#include "audio_int16.hpp"
+#include "hop_size.hpp"
 #include "json.hpp"
 #include "ssml.hpp"
 #include "trim_helpers.hpp"
@@ -254,7 +256,378 @@ TEST(ShortTextContract, SsmlInjection_SkipIfSsml_FixtureValue) {
 }
 
 // ---------------------------------------------------------------------------
-// 6. Strategy C decision cases (is_short_cases, Issue #1092)
+// 6. RMS silence trim (Strategy A fallback without durations, issue #1084)
+// ---------------------------------------------------------------------------
+//
+// tests/fixtures/short_text/rms_trim_cases.json is generated from the
+// canonical _trim_silence of src/python_run/piper_plus/voice.py. Each case is
+// the peak-normalised int16 audio of one synthesis unit (`runs` expanded in
+// order); the trim must keep exactly audio[expected_start, expected_end).
+//
+// The float path (synthesizeFloat) trims audio normalised to [-1, 1], which
+// piper.cpp builds as audio * invMax. Its fixture input is therefore
+// value / 32767.0f, the float that corresponds to int16 `value`, and the
+// expected range is the same.
+
+#include "phoneme_timing_concat.hpp"
+
+namespace {
+
+fs::path findRmsTrimFixturePath() {
+    if (const char* env = std::getenv("PIPER_PLUS_RMS_TRIM_FIXTURE")) {
+        return fs::path(env);
+    }
+    const fs::path needle = fs::path("tests") / "fixtures" / "short_text" / "rms_trim_cases.json";
+    fs::path cwd = fs::current_path();
+    for (int depth = 0; depth < 8; ++depth) {
+        fs::path candidate = cwd / needle;
+        if (fs::exists(candidate)) {
+            return candidate;
+        }
+        if (!cwd.has_parent_path() || cwd == cwd.parent_path()) {
+            break;
+        }
+        cwd = cwd.parent_path();
+    }
+    return needle;
+}
+
+json loadRmsTrimFixture() {
+    const fs::path path = findRmsTrimFixturePath();
+    std::ifstream stream(path);
+    EXPECT_TRUE(stream.is_open())
+        << "Cannot open RMS trim fixture: " << path << " (cwd=" << fs::current_path()
+        << "). Set PIPER_PLUS_RMS_TRIM_FIXTURE if the default search path "
+           "doesn't apply.";
+    std::stringstream buffer;
+    buffer << stream.rdbuf();
+    return json::parse(buffer.str());
+}
+
+std::vector<int16_t> expandRuns(const json& runs) {
+    std::vector<int16_t> audio;
+    for (const auto& run : runs) {
+        const auto count = run.at(0).get<std::size_t>();
+        const auto value = static_cast<int16_t>(run.at(1).get<int>());
+        audio.insert(audio.end(), count, value);
+    }
+    return audio;
+}
+
+struct RmsTrimCase {
+    std::string name;
+    std::vector<int16_t> audio;
+    std::size_t start;
+    std::size_t end;
+};
+
+std::vector<RmsTrimCase> loadRmsTrimCases() {
+    const auto fixture = loadRmsTrimFixture();
+    std::vector<RmsTrimCase> cases;
+    for (const auto& c : fixture.at("cases")) {
+        RmsTrimCase tc;
+        tc.name = c.at("name").get<std::string>();
+        tc.audio = expandRuns(c.at("runs"));
+        EXPECT_EQ(tc.audio.size(), c.at("length").get<std::size_t>())
+            << tc.name << ": runs do not add up to length";
+        tc.start = c.at("expected_start").get<std::size_t>();
+        tc.end = c.at("expected_end").get<std::size_t>();
+        cases.push_back(std::move(tc));
+    }
+    EXPECT_FALSE(cases.empty());
+    return cases;
+}
+
+std::vector<float> toNormalisedFloat(const std::vector<int16_t>& audio) {
+    std::vector<float> out;
+    out.reserve(audio.size());
+    for (const int16_t s : audio) {
+        out.push_back(static_cast<float>(s) / 32767.0f);
+    }
+    return out;
+}
+
+// A loud prefix that is not a multiple of the window size, so a trim that
+// scanned or sliced from index 0 instead of baseOffset would show (#655).
+constexpr std::size_t kPrefix = 777;
+int16_t prefixSample(std::size_t i) { return static_cast<int16_t>((i % 2 == 0) ? 12000 : -12000); }
+
+}  // namespace
+
+TEST(ShortTextContract, RmsTrim_FixtureParametersMatchCpp) {
+    const auto fixture = loadRmsTrimFixture();
+    EXPECT_EQ(fixture.at("schema_version").get<int>(), 1);
+    EXPECT_FLOAT_EQ(fixture.at("threshold_rms").get<float>(), cpp_constants::TRIM_THRESHOLD_RMS);
+    EXPECT_EQ(fixture.at("window_size").get<int>(), cpp_constants::TRIM_WINDOW_SIZE);
+    EXPECT_EQ(fixture.at("min_samples").get<int>(), cpp_constants::TRIM_MIN_SAMPLES);
+    EXPECT_EQ(fixture.at("int16_divisor").get<int>(), 32768);
+    EXPECT_EQ(fixture.at("rms_window").get<std::string>(), "non_overlapping_drop_remainder");
+}
+
+TEST(ShortTextContract, RmsTrim_Int16MatchesFixture) {
+    for (const auto& tc : loadRmsTrimCases()) {
+        auto audio = tc.audio;
+        piper::trimSilenceInt16(audio);
+        const std::vector<int16_t> expected(tc.audio.begin() + tc.start, tc.audio.begin() + tc.end);
+        EXPECT_EQ(audio.size(), expected.size()) << "case " << tc.name;
+        EXPECT_TRUE(audio == expected) << "case " << tc.name;
+    }
+}
+
+TEST(ShortTextContract, RmsTrim_FloatMatchesFixture) {
+    for (const auto& tc : loadRmsTrimCases()) {
+        const auto input = toNormalisedFloat(tc.audio);
+        auto audio = input;
+        piper::trimSilenceFloat(audio);
+        const std::vector<float> expected(input.begin() + tc.start, input.begin() + tc.end);
+        EXPECT_EQ(audio.size(), expected.size()) << "case " << tc.name;
+        EXPECT_TRUE(audio == expected) << "case " << tc.name;
+    }
+}
+
+TEST(ShortTextContract, RmsTrim_Int16WithBaseOffsetMatchesFixture) {
+    for (const auto& tc : loadRmsTrimCases()) {
+        std::vector<int16_t> audio;
+        for (std::size_t i = 0; i < kPrefix; ++i) audio.push_back(prefixSample(i));
+        audio.insert(audio.end(), tc.audio.begin(), tc.audio.end());
+        piper::trimSilenceInt16(audio, kPrefix);
+
+        std::vector<int16_t> expected;
+        for (std::size_t i = 0; i < kPrefix; ++i) expected.push_back(prefixSample(i));
+        expected.insert(expected.end(), tc.audio.begin() + tc.start, tc.audio.begin() + tc.end);
+        EXPECT_EQ(audio.size(), expected.size()) << "case " << tc.name;
+        EXPECT_TRUE(audio == expected) << "case " << tc.name;
+    }
+}
+
+TEST(ShortTextContract, RmsTrim_FloatWithBaseOffsetMatchesFixture) {
+    for (const auto& tc : loadRmsTrimCases()) {
+        const auto unit = toNormalisedFloat(tc.audio);
+        std::vector<float> prefix;
+        for (std::size_t i = 0; i < kPrefix; ++i) {
+            prefix.push_back(static_cast<float>(prefixSample(i)) / 32767.0f);
+        }
+        auto audio = prefix;
+        audio.insert(audio.end(), unit.begin(), unit.end());
+        piper::trimSilenceFloat(audio, kPrefix);
+
+        auto expected = prefix;
+        expected.insert(expected.end(), unit.begin() + tc.start, unit.begin() + tc.end);
+        EXPECT_EQ(audio.size(), expected.size()) << "case " << tc.name;
+        EXPECT_TRUE(audio == expected) << "case " << tc.name;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 7. Durations-based trim constants: EOS frames and the default hop
+// ---------------------------------------------------------------------------
+
+TEST(ShortTextContract, Trim_EosMaxFrames) {
+    const auto fixture = loadFixture();
+    EXPECT_EQ(cpp_constants::TRIM_EOS_MAX_FRAMES, fixture["trim"]["eos_max_frames"].get<int>());
+}
+
+// The default hop of the C++ tree: piper::kDefaultHopSize (hop_size.hpp) is
+// what piper.cpp, the SSML loop and the CLI timing JSON fall back to through
+// configHopSize, and the timing cursor starts from its own default.
+TEST(ShortTextContract, Trim_DefaultHopSize_TimingCursor) {
+    const auto fixture = loadFixture();
+    EXPECT_EQ(piper_plus::timing::ConcatCursor{}.hopSize,
+              fixture["trim"]["default_hop_size"].get<int>());
+}
+
+TEST(ShortTextContract, Trim_DefaultHopSize_ConfigHopSize) {
+    const auto fixture = loadFixture();
+    const int expected = fixture["trim"]["default_hop_size"].get<int>();
+    EXPECT_EQ(piper::kDefaultHopSize, expected);
+    EXPECT_EQ(piper::configHopSize(nlohmann::json::object()), expected);
+}
+
+// trim.hop_size_cases: the config's audio.hop_size -> the hop the trims and
+// timings use. piper::configHopSize is what piper.cpp (resolveHopSize), the
+// SSML loop and the CLI timing JSON call. A case without `hop_size` is a
+// config whose `audio` object has no hop_size key.
+TEST(ShortTextContract, Trim_HopSizeCases_ConfigHopSize) {
+    const auto fixture = loadFixture();
+    const auto& cases = fixture.at("trim").at("hop_size_cases");
+    ASSERT_FALSE(cases.empty());
+    for (const auto& c : cases) {
+        const std::string name = c.at("name").get<std::string>();
+        nlohmann::json config = {{"audio", nlohmann::json::object()}};
+        if (c.contains("hop_size")) {
+            config["audio"]["hop_size"] = c.at("hop_size");
+        }
+        EXPECT_EQ(piper::configHopSize(config), c.at("expected").get<int>()) << "case " << name;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 8. Normalise, then trim (issue #1084)
+// ---------------------------------------------------------------------------
+//
+// tests/fixtures/short_text/post_trim_cases.json is generated from the
+// canonical audio_float_to_int16 + _apply_post_trim of
+// src/python_run/piper_plus/voice.py: the WHOLE model output is converted to
+// int16 (peak from all of it) first, and the post trim cuts that int16 audio.
+// Every case puts the peak in the part that is cut, so trimming first (or
+// re-normalising after the cut) changes every kept sample.
+//
+// piper::appendUnitAsInt16 / appendUnitAsNormalisedFloat (trim_helpers.hpp)
+// are what synthesize() / synthesizeFloat() in piper.cpp call on the model
+// output of one inference.
+
+namespace {
+
+fs::path findPostTrimFixturePath() {
+    if (const char* env = std::getenv("PIPER_PLUS_POST_TRIM_FIXTURE")) {
+        return fs::path(env);
+    }
+    const fs::path needle = fs::path("tests") / "fixtures" / "short_text" / "post_trim_cases.json";
+    fs::path cwd = fs::current_path();
+    for (int depth = 0; depth < 8; ++depth) {
+        fs::path candidate = cwd / needle;
+        if (fs::exists(candidate)) {
+            return candidate;
+        }
+        if (!cwd.has_parent_path() || cwd == cwd.parent_path()) {
+            break;
+        }
+        cwd = cwd.parent_path();
+    }
+    return needle;
+}
+
+struct PostTrimCase {
+    std::string name;
+    std::vector<float> modelOutput;
+    bool wasPadded = false;
+    int frontPad = 0;
+    int backPad = 0;
+    int hopSize = 0;
+    bool haveDurations = false;
+    std::vector<float> durations;
+    std::vector<int16_t> expected;
+};
+
+std::vector<PostTrimCase> loadPostTrimCases() {
+    const fs::path path = findPostTrimFixturePath();
+    std::ifstream stream(path);
+    EXPECT_TRUE(stream.is_open())
+        << "Cannot open post-trim fixture: " << path << " (cwd=" << fs::current_path()
+        << "). Set PIPER_PLUS_POST_TRIM_FIXTURE if the default search path "
+           "doesn't apply.";
+    std::stringstream buffer;
+    buffer << stream.rdbuf();
+    const auto fixture = json::parse(buffer.str());
+    EXPECT_EQ(fixture.at("schema_version").get<int>(), 1);
+
+    std::vector<PostTrimCase> cases;
+    for (const auto& c : fixture.at("cases")) {
+        PostTrimCase tc;
+        tc.name = c.at("name").get<std::string>();
+        for (const auto& run : c.at("runs")) {
+            const auto count = run.at(0).get<std::size_t>();
+            const double d = run.at(1).get<double>();
+            const float f = static_cast<float>(d);
+            // The fixture writes float32 values exactly; narrowing must not round.
+            EXPECT_EQ(static_cast<double>(f), d) << tc.name;
+            tc.modelOutput.insert(tc.modelOutput.end(), count, f);
+        }
+        EXPECT_EQ(tc.modelOutput.size(), c.at("length").get<std::size_t>())
+            << tc.name << ": runs do not add up to length";
+        tc.wasPadded = c.at("was_padded").get<bool>();
+        tc.frontPad = c.at("front_pad").get<int>();
+        tc.backPad = c.at("back_pad").get<int>();
+        tc.hopSize = c.at("hop_size").get<int>();
+        tc.haveDurations = !c.at("durations").is_null();
+        if (tc.haveDurations) {
+            tc.durations = c.at("durations").get<std::vector<float>>();
+        }
+        tc.expected = expandRuns(c.at("expected_runs"));
+        EXPECT_EQ(tc.expected.size(), c.at("expected_length").get<std::size_t>())
+            << tc.name << ": expected_runs do not add up to expected_length";
+        cases.push_back(std::move(tc));
+    }
+    EXPECT_FALSE(cases.empty());
+    return cases;
+}
+
+const std::vector<float>* durationsOf(const PostTrimCase& tc) {
+    return tc.haveDurations ? &tc.durations : nullptr;
+}
+
+}  // namespace
+
+TEST(ShortTextContract, PostTrim_Int16MatchesFixture) {
+    for (const auto& tc : loadPostTrimCases()) {
+        std::vector<int16_t> audio;
+        piper::appendUnitAsInt16(tc.modelOutput.data(), tc.modelOutput.size(), durationsOf(tc),
+                                 tc.wasPadded, tc.frontPad, tc.backPad, tc.hopSize, audio);
+        EXPECT_EQ(audio.size(), tc.expected.size()) << "case " << tc.name;
+        EXPECT_TRUE(audio == tc.expected) << "case " << tc.name;
+    }
+}
+
+TEST(ShortTextContract, PostTrim_Int16WithBaseOffsetMatchesFixture) {
+    // synthesize() appends: the unit after an earlier one must come out the
+    // same, and the earlier samples must stay as they were (#655).
+    for (const auto& tc : loadPostTrimCases()) {
+        std::vector<int16_t> audio;
+        for (std::size_t i = 0; i < kPrefix; ++i) audio.push_back(prefixSample(i));
+        piper::appendUnitAsInt16(tc.modelOutput.data(), tc.modelOutput.size(), durationsOf(tc),
+                                 tc.wasPadded, tc.frontPad, tc.backPad, tc.hopSize, audio);
+
+        std::vector<int16_t> expected;
+        for (std::size_t i = 0; i < kPrefix; ++i) expected.push_back(prefixSample(i));
+        expected.insert(expected.end(), tc.expected.begin(), tc.expected.end());
+        EXPECT_EQ(audio.size(), expected.size()) << "case " << tc.name;
+        EXPECT_TRUE(audio == expected) << "case " << tc.name;
+    }
+}
+
+// The float path returns floats normalised over the whole model output (the
+// C API hands them to the caller as they are), so its expected values are not
+// int16. It must keep the same range as the int16 path: the kept floats are a
+// contiguous slice of the whole normalised output, and the canonical int16 of
+// the same slice is the fixture's expected audio.
+TEST(ShortTextContract, PostTrim_FloatKeepsTheFixtureRange) {
+    for (const auto& tc : loadPostTrimCases()) {
+        for (const std::size_t prefix : {std::size_t{0}, kPrefix}) {
+            std::vector<float> head;
+            for (std::size_t i = 0; i < prefix; ++i) {
+                head.push_back(static_cast<float>(prefixSample(i)) / 32767.0f);
+            }
+            std::vector<float> audio = head;
+            piper::appendUnitAsNormalisedFloat(tc.modelOutput.data(), tc.modelOutput.size(),
+                                               durationsOf(tc), tc.wasPadded, tc.frontPad,
+                                               tc.backPad, tc.hopSize, audio);
+            ASSERT_GE(audio.size(), prefix) << "case " << tc.name;
+            EXPECT_TRUE(std::equal(head.begin(), head.end(), audio.begin()))
+                << "case " << tc.name << ": the caller's prefix changed";
+            const std::vector<float> unit(audio.begin() + static_cast<std::ptrdiff_t>(prefix),
+                                          audio.end());
+            ASSERT_EQ(unit.size(), tc.expected.size())
+                << "case " << tc.name << " (prefix " << prefix << ")";
+
+            std::vector<float> wholeFloat;
+            piper::appendAudioFloatNormalised(tc.modelOutput.data(), tc.modelOutput.size(),
+                                              wholeFloat);
+            std::vector<int16_t> wholeInt16;
+            piper::appendAudioFloatAsInt16(tc.modelOutput.data(), tc.modelOutput.size(),
+                                           wholeInt16);
+            bool found = false;
+            for (std::size_t s = 0; s + unit.size() <= wholeFloat.size() && !found; ++s) {
+                found = std::equal(unit.begin(), unit.end(), wholeFloat.begin() + s) &&
+                        std::equal(tc.expected.begin(), tc.expected.end(), wholeInt16.begin() + s);
+            }
+            EXPECT_TRUE(found) << "case " << tc.name << " (prefix " << prefix
+                               << "): the float path kept a different range or level";
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 9. Strategy C decision cases (is_short_cases, Issue #1092)
 // ---------------------------------------------------------------------------
 //
 // C++ has no Strategy C, so it has no "is this short plain text" decision to

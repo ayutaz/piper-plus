@@ -22,9 +22,10 @@ namespace { // anonymous namespace for internal helpers
 // ---------------------------------------------------------------------------
 // Must match token_mapper.py FIXED_PUA_MAPPING + dynamic allocation order.
 constexpr char32_t PUA_Y_VOWEL    = 0xE01E; // y_vowel [y] (lune, tu)
-constexpr char32_t PUA_NASAL_EIN  = 0xE056; // nasal open-mid front unrounded [nasal epsilon tilde]
-constexpr char32_t PUA_NASAL_AN   = 0xE057; // nasal open back unrounded [nasal alpha tilde]
-constexpr char32_t PUA_NASAL_ON   = 0xE058; // nasal open-mid back rounded [nasal open-o tilde]
+constexpr char32_t PUA_NASAL_EIN =
+    0xE056;  // ɛ̃ -- nasal open-mid front unrounded [nasal epsilon tilde]
+constexpr char32_t PUA_NASAL_AN = 0xE057;  // ɑ̃ -- nasal open back unrounded [nasal alpha tilde]
+constexpr char32_t PUA_NASAL_ON = 0xE058;  // ɔ̃ -- nasal open-mid back rounded [nasal open-o tilde]
 
 // Single IPA codepoints (output directly)
 constexpr char32_t IPA_OPEN_E     = 0x025B; // open-mid front unrounded

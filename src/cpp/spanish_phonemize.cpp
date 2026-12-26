@@ -19,8 +19,8 @@ namespace {
 // -----------------------------------------------------------------------
 // PUA codepoints for multi-character phonemes
 // -----------------------------------------------------------------------
-static constexpr Phoneme PUA_RR   = 0xE01D; // trill r (rr)
-static constexpr Phoneme PUA_TCH  = 0xE054; // affricate tS (ch)
+static constexpr Phoneme PUA_RR = 0xE01D;   // rr -- trill r (rr)
+static constexpr Phoneme PUA_TCH = 0xE054;  // tʃ -- affricate tS (ch)
 
 // IPA codepoints used in output
 static constexpr Phoneme IPA_BETA    = 0x03B2; // voiced bilabial fricative

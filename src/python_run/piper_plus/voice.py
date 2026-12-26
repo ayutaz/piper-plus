@@ -889,6 +889,87 @@ def _trim_eos_region(
     return audio[:-trim_samples]
 
 
+def _rms_trim_range(
+    audio: np.ndarray,
+    threshold_rms: float = TRIM_THRESHOLD_RMS,
+    window: int = 256,
+    min_samples: int = TRIM_MIN_SAMPLES,
+) -> tuple[int, int]:
+    """``(start, end)`` of the samples :func:`_trim_silence` keeps.
+
+    The canonical RMS trim of ``docs/spec/short-text-contract.toml``
+    ``[trim]`` (``rms_window = "non_overlapping_drop_remainder"``): *audio*
+    is the peak-normalised int16 audio, read as ``s / 32768``; the windows
+    are the ``len // window`` non-overlapping blocks from 0 (the remainder
+    is never measured); a window is sound when its RMS is above
+    *threshold_rms*. Every runtime matches the cases of
+    ``tests/fixtures/short_text/rms_trim_cases.json`` (#1084).
+    """
+    n = len(audio)
+    if n <= min_samples:
+        return 0, n
+
+    float_audio = np.asarray(audio).astype(np.float32) / 32768.0
+    n_windows = n // window
+
+    if n_windows == 0:
+        return 0, n
+
+    # Compute per-window RMS
+    truncated = float_audio[: n_windows * window].reshape(n_windows, window)
+    rms = np.sqrt(np.mean(truncated**2, axis=1))
+
+    # Find first and last window above threshold
+    above = np.where(rms > threshold_rms)[0]
+    if len(above) == 0:
+        return 0, min_samples
+
+    start_sample = int(above[0]) * window
+    end_sample = min((int(above[-1]) + 1) * window, n)
+
+    length = end_sample - start_sample
+    if length < min_samples:
+        center = (start_sample + end_sample) // 2
+        start_sample = max(0, center - min_samples // 2)
+        end_sample = min(n, start_sample + min_samples)
+        start_sample = max(0, end_sample - min_samples)
+
+    return start_sample, end_sample
+
+
+def _apply_post_trim(
+    audio: np.ndarray,
+    durations: np.ndarray | None,
+    was_padded: bool,
+    front_pad: int,
+    back_pad: int,
+    hop_size: int,
+) -> np.ndarray:
+    """Strategy A / issue #499 post-trim of the peak-normalised int16 audio.
+
+    The audio is normalised over the whole model output first and cut
+    afterwards, so a peak in the cut part still sets the level of the kept
+    part (docs/spec/short-text-contract.toml ``[trim]``; shared cases:
+    tests/fixtures/short_text/post_trim_cases.json).
+
+    * Padded input: the durations-based trim, or the RMS trim when the model
+      has no durations output (older VITS exports).
+    * Unpadded input with durations: the EOS-region trim. VITS expands
+      attention with ceil(w) but exposes raw w as durations, so the EOS
+      frame(s) carry decoder leakage that sounds like the final syllable was
+      repeated (Tier 1 workaround for issue #499).
+    """
+    if was_padded:
+        if durations is not None:
+            return _trim_padding_by_durations(
+                audio, durations, front_pad, back_pad, hop_size
+            )
+        return _trim_silence(audio)
+    if durations is not None:
+        return _trim_eos_region(audio, durations, hop_size)
+    return audio
+
+
 def _trim_silence(
     audio: np.ndarray,
     threshold_rms: float = TRIM_THRESHOLD_RMS,
@@ -901,36 +982,10 @@ def _trim_silence(
     tokens often produce voiced-looking audio (RMS > threshold), so this
     method is unreliable for Strategy A trimming; prefer
     :func:`_trim_padding_by_durations` whenever durations are present.
+    The kept range is :func:`_rms_trim_range`.
     """
-    if len(audio) <= min_samples:
-        return audio
-
-    float_audio = audio.astype(np.float32) / 32768.0
-    n_windows = len(float_audio) // window
-
-    if n_windows == 0:
-        return audio
-
-    # Compute per-window RMS
-    truncated = float_audio[: n_windows * window].reshape(n_windows, window)
-    rms = np.sqrt(np.mean(truncated**2, axis=1))
-
-    # Find first and last window above threshold
-    above = np.where(rms > threshold_rms)[0]
-    if len(above) == 0:
-        return audio[:min_samples]
-
-    start_sample = above[0] * window
-    end_sample = min((above[-1] + 1) * window, len(audio))
-
-    length = end_sample - start_sample
-    if length < min_samples:
-        center = (start_sample + end_sample) // 2
-        start_sample = max(0, center - min_samples // 2)
-        end_sample = min(len(audio), start_sample + min_samples)
-        start_sample = max(0, end_sample - min_samples)
-
-    return audio[start_sample:end_sample]
+    start, end = _rms_trim_range(audio, threshold_rms, window, min_samples)
+    return audio[start:end]
 
 
 def _select_language(
@@ -1951,34 +2006,9 @@ class PiperVoice:
             if dur_idx < len(_outputs):
                 durations = _outputs[dur_idx].squeeze()
         audio = audio_float_to_int16(audio.squeeze(), volume=volume)
-
-        # Strategy A: trim silence introduced by padding.
-        # Prefer durations-based precise trim; fall back to RMS when the model
-        # has no durations output (older VITS exports).
-        if was_padded:
-            if durations is not None:
-                audio = _trim_padding_by_durations(
-                    audio,
-                    durations,
-                    front_pad,
-                    back_pad,
-                    self.config.hop_size,
-                )
-            else:
-                audio = _trim_silence(audio)
-        elif durations is not None:
-            # Tier 1 workaround for Issue #499: VITS expands attention with
-            # ceil(w) but exposes raw w as durations, so the EOS frame(s)
-            # carry decoder leakage that sounds like the final syllable was
-            # repeated. Strategy A above already drops the EOS region for
-            # padded short text; this branch applies the same drop to every
-            # other input so long-text outputs are not left with the
-            # audible doubled tail.
-            audio = _trim_eos_region(
-                audio,
-                durations,
-                self.config.hop_size,
-            )
+        audio = _apply_post_trim(
+            audio, durations, was_padded, front_pad, back_pad, self.config.hop_size
+        )
 
         return audio.tobytes(), durations, original_phoneme_ids
 
