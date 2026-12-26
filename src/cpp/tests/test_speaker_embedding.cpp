@@ -636,3 +636,95 @@ TEST_F(SpeakerEmbeddingTest, LongEmbeddingIsTruncatedAndReported) {
     EXPECT_EQ(adjust.actual, static_cast<std::size_t>(EXPECTED_DIM + 8));
     EXPECT_FLOAT_EQ(got.back(), 0.75f);
 }
+
+// ===========================================================================
+// readSpeakerEmbeddingFileIn -- the CLI's single read of --speaker-embedding
+// (issue #1422). The format is told by the magic, not the file name, and the
+// values come back unpadded: the CLI decides the length per model.
+// ===========================================================================
+
+TEST_F(SpeakerEmbeddingTest, ReadFileGivesTheNpyValuesUnpadded) {
+    const std::vector<float> values = {0.5f, -1.25f, 2.0f};
+    const auto path = writeNpyV2(tempDir, "three.bin", values);  // not named .npy
+
+    const auto got = piper::readSpeakerEmbeddingFileIn(path);
+
+    ASSERT_EQ(got.size(), values.size()) << "the .npy header was read as values";
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        EXPECT_FLOAT_EQ(got[i], values[i]) << "at index " << i;
+    }
+}
+
+TEST_F(SpeakerEmbeddingTest, ReadFileGivesTheRawValuesUnpadded) {
+    const std::vector<float> values = {1.0f, -2.5f, 0.0f, 3.25f, -0.125f};
+    const auto path = writeRawBinary(tempDir, "raw5.npy", values);  // named .npy, raw inside
+
+    const auto got = piper::readSpeakerEmbeddingFileIn(path);
+
+    ASSERT_EQ(got.size(), values.size());
+    EXPECT_FLOAT_EQ(got.back(), -0.125f);
+}
+
+TEST_F(SpeakerEmbeddingTest, ReadFileRejectsATruncatedNpyHeader) {
+    const auto path = tempDir / "truncated.npy";
+    {
+        std::ofstream f(path, std::ios::binary);
+        const char bytes[] = {'\x93', 'N', 'U', 'M', 'P', 'Y', 1, 0, 100, 0, '{'};
+        f.write(bytes, sizeof(bytes));
+    }
+    EXPECT_THROW(piper::readSpeakerEmbeddingFileIn(path), std::runtime_error);
+}
+
+// ===========================================================================
+// tests/fixtures/speaker_embedding/cases.json -- the .npy rules every
+// runtime's --speaker-embedding follows (issue #1422): <f4 / >f4 / <f8 / >f8
+// (float64 cast to float32), values in C order, fortran_order only with at
+// most one dimension above 1, an error naming the reason otherwise. Made by
+// scripts/regenerate_speaker_embedding_fixture.py from np.load.
+// ===========================================================================
+
+#include "json.hpp"
+
+#ifndef PIPER_PLUS_SOURCE_DIR
+#error "PIPER_PLUS_SOURCE_DIR must point at the repository root"
+#endif
+
+TEST(SpeakerEmbeddingNpyFixture, EveryRuntimeReadsTheCasesAlike) {
+    const std::filesystem::path dir =
+        std::filesystem::path(PIPER_PLUS_SOURCE_DIR) / "tests" / "fixtures" / "speaker_embedding";
+    std::ifstream in(dir / "cases.json", std::ios::binary);
+    ASSERT_TRUE(in.good()) << "cannot open " << (dir / "cases.json");
+    const auto fixture = nlohmann::json::parse(in);
+    ASSERT_FALSE(fixture.at("cases").empty());
+
+    for (const auto& c : fixture.at("cases")) {
+        const auto file = c.at("file").get<std::string>();
+        SCOPED_TRACE(file);
+        if (c.contains("error")) {
+            const auto reason = c.at("error").get<std::string>();
+            try {
+                piper::readSpeakerEmbeddingFileIn(dir / file);
+                ADD_FAILURE() << "accepted; expected an error naming " << reason;
+            } catch (const std::runtime_error& e) {
+                EXPECT_NE(std::string(e.what()).find(reason), std::string::npos)
+                    << "error does not name " << reason << ": " << e.what();
+            }
+            continue;
+        }
+        std::vector<float> got;
+        try {
+            got = piper::readSpeakerEmbeddingFileIn(dir / file);
+        } catch (const std::exception& e) {
+            ADD_FAILURE() << "rejected: " << e.what();
+            continue;
+        }
+        const auto expected = c.at("values").get<std::vector<double>>();
+        if (got.size() != expected.size()) {
+            ADD_FAILURE() << got.size() << " values, expected " << expected.size();
+            continue;
+        }
+        for (std::size_t i = 0; i < expected.size(); ++i) {
+            EXPECT_EQ(got[i], static_cast<float>(expected[i])) << "at index " << i;
+        }
+    }
+}

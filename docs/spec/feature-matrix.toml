@@ -831,7 +831,7 @@ tests = [
   "src/wasm/openjtalk-web/test/js/test-streaming-pipeline.js",
 ]
 refs = ["synthesizeStreaming", "StreamingTTSPipeline"]
-note = "PiperPlus.synthesizeStreaming は options.onChunk に Float32Array を渡す。文の切り方は text-splitter 契約の splitter ではなく TextChunker.split"
+note = "PiperPlus.synthesizeStreaming は options.onChunk に Float32Array を渡す。文の切り方は text-splitter 契約の splitter ではなく TextChunker.split。options.language が無いときは文ごとに _detectLanguage(文) で言語を決め、文の音素列と lid は前の文に左右されない (test-piper-plus-sentence-paths.js、#1422)"
 
 [feature.cells."C API"]
 status = "implemented"
@@ -841,9 +841,9 @@ files = [
   "src/cpp/piper.cpp",
   "src/cpp/main.cpp",
 ]
-tests = ["src/cpp/tests/test_c_api_integration.cpp", "src/cpp/tests/test_streaming.cpp"]
+tests = ["src/cpp/tests/test_c_api_integration.cpp", "src/cpp/tests/test_streaming.cpp", "src/cpp/tests/test_streaming_sentence_language.cpp"]
 refs = ["piper_plus_synthesize_streaming", "textToAudioStreaming"]
-note = "C API は piper_plus_synthesize_streaming(_ex) / piper_plus_synth_start + synth_next。C++ CLI の --streaming は自分で raw PCM の stdout を選び、textToAudioStreaming で 1 文ずつ推論して書く。-f / -d / --output-timing / --test-mode と一緒に書くと引数の解析で拒む (cli_streaming.hpp、#1089)。選択の規則は src/cpp/tests/test_cli_streaming.cpp が確かめる"
+note = "C API は piper_plus_synthesize_streaming(_ex) / piper_plus_synth_start + synth_next。文ごとの音素列と言語 id は前の文に左右されない (test_streaming_sentence_language、#1422)。C++ CLI の --streaming は自分で raw PCM の stdout を選び、textToAudioStreaming で 1 文ずつ推論して書く。-f / -d / --output-timing / --test-mode と一緒に書くと引数の解析で拒む (cli_streaming.hpp、#1089)。選択の規則は src/cpp/tests/test_cli_streaming.cpp が確かめる"
 
 [feature.cells."iOS SPM"]
 status = "implemented"
@@ -1577,9 +1577,9 @@ reason = "G2P (音素化) だけのパッケージで、音声合成と CLI の�
 [feature.cells."Python runtime"]
 status = "implemented"
 files = ["src/python_run/piper_plus/__main__.py", "src/python_run/piper_plus/inference_config.py", "src/python_run/piper_plus/voice.py", "src/python_run/piper_plus/http_server.py"]
-tests = ["src/python_run/tests/test_speaker_embedding.py", "src/python_run/tests/test_json_input_cli.py"]
+tests = ["src/python_run/tests/test_speaker_embedding.py", "src/python_run/tests/test_json_input_cli.py", "src/python_run/tests/test_speaker_embedding_npy_fixture.py"]
 refs = ["speaker_embedding", "--speaker-embedding"]
-note = "CLI の --speaker-embedding は .npy (192 次元 float32) を InferenceConfig.from_args が読む。HTTP サーバー (http_server.py) は JSON の speaker_embedding (list か base64)。テストは from_args の .npy 読み込み、PiperVoice への受け渡し、--json-input 行の speaker_embedding"
+note = "CLI の --speaker-embedding は .npy だけを InferenceConfig.from_args (load_speaker_embedding_file) が読む。dtype は <f4 / >f4 / <f8 / >f8 (float64 は float32 に)、ほかの dtype・2 次元以上の fortran_order・データ不足はエラー。共通 fixture tests/fixtures/speaker_embedding/cases.json を全ランタイムと同じに読む (#1422)。raw float32 は読まず、長さの 0 埋め・切り詰めもしない (ほかの CLI との差)。HTTP サーバー (http_server.py) は JSON の speaker_embedding (list か base64)。テストは from_args の .npy 読み込み、PiperVoice への受け渡し、--json-input 行の speaker_embedding"
 
 [feature.cells."C# Core"]
 status = "implemented"
@@ -1590,10 +1590,10 @@ note = "SynthesisInput.SpeakerEmbedding を speaker_embedding テンソルに渡
 
 [feature.cells."C# CLI"]
 status = "implemented"
-files = ["src/csharp/PiperPlus.Cli/Program.cs"]
-tests = ["src/csharp/PiperPlus.Core.Tests/CliIntegrationTests.cs"]
-refs = ["--speaker-embedding"]
-note = "CLI が自前でファイルを読む (raw float32 / .npy、LoadSpeakerEmbedding は Program.cs の private)。CLI を通すテストは不正サイズ・空ファイルのエラーだけで、読めた embedding で合成するテストは無い。Core.Tests/SpeakerEmbeddingTests.cs は読み込み処理をテスト内に写したもので本番コードを呼ばない"
+files = ["src/csharp/PiperPlus.Cli/Program.cs", "src/csharp/PiperPlus.Cli/SpeakerEmbeddingFile.cs"]
+tests = ["src/csharp/PiperPlus.Core.Tests/CliIntegrationTests.cs", "src/csharp/PiperPlus.Cli.Tests/SpeakerEmbeddingFileTests.cs"]
+refs = ["--speaker-embedding", "SpeakerEmbeddingFile"]
+note = "CLI が SpeakerEmbeddingFile.Load でファイルを読む (.npy は magic で判定、それ以外は raw float32 LE)。.npy の dtype・fortran_order・データ不足は共通 fixture tests/fixtures/speaker_embedding/cases.json の規則で、SpeakerEmbeddingFileTests が本番コードで全 case を読む (#1422)。192 に 0 埋め・切り詰め。CLI を通すテストは不正サイズ・空ファイルのエラーだけで、読めた embedding で合成するテストは無い"
 
 [feature.cells."Rust core"]
 status = "implemented"
@@ -1607,7 +1607,7 @@ status = "implemented"
 files = ["src/rust/piper-cli/src/main.rs"]
 tests = ["src/rust/piper-cli/tests/test_cli_smoke.rs", "src/rust/piper-cli/src/main.rs"]
 refs = ["--speaker-embedding", "load_speaker_embedding"]
-note = "--speaker-embedding PATH (.npy か raw float32 LE、192 次元) を load_speaker_embedding が読み、--speaker / --reference-audio との排他を CLI で判定する。CLI を起動するテストは --speaker との排他エラーだけで、埋め込みで合成するテストは無い (読み込みは main.rs 内の単体テスト)"
+note = "--speaker-embedding PATH (.npy か raw float32 LE を magic で判定、192 次元に 0 埋め・切り詰め) を load_speaker_embedding が読む。.npy の dtype・fortran_order・データ不足は共通 fixture tests/fixtures/speaker_embedding/cases.json の規則 (main.rs の単体テストが全 case を読む、#1422)。--speaker / --reference-audio との排他を CLI で判定する。CLI を起動するテストは --speaker との排他エラーだけで、埋め込みで合成するテストは無い (読み込みは main.rs 内の単体テスト)"
 
 [feature.cells."Rust G2P"]
 status = "n/a"
@@ -1620,16 +1620,16 @@ reason = "G2P (音素化) と SSML 解析だけを公開する wasm-bindgen パ�
 [feature.cells."Go runtime"]
 status = "implemented"
 files = ["src/go/piperplus/options.go", "src/go/piperplus/speaker_encoder.go", "src/go/piperplus/engine.go"]
-tests = ["src/go/piperplus/zero_shot_test.go", "src/go/piperplus/options_test.go", "src/go/piperplus/synthesize_test.go"]
+tests = ["src/go/piperplus/zero_shot_test.go", "src/go/piperplus/options_test.go", "src/go/piperplus/synthesize_test.go", "src/go/piperplus/speaker_embedding_file_test.go"]
 refs = ["LoadSpeakerEmbeddingFile", "WithSpeakerEmbedding", "SpeakerEmbedding"]
-note = "WithSpeakerEmbedding / SynthesisRequest.SpeakerEmbedding / LoadSpeakerEmbeddingFile。推論まで通す zero_shot_test.go は build tag integration"
+note = "WithSpeakerEmbedding / SynthesisRequest.SpeakerEmbedding / LoadSpeakerEmbeddingFile (.npy は magic で判定、それ以外は raw float32 LE。.npy の dtype・fortran_order・データ不足は共通 fixture tests/fixtures/speaker_embedding/cases.json の規則で speaker_embedding_file_test.go が全 case を読む、#1422)。FitSpeakerEmbedding が長さを合わせる。推論まで通す zero_shot_test.go は build tag integration"
 
 [feature.cells."Go CLI"]
 status = "implemented"
 files = ["src/go/cmd/piper-plus/main.go"]
 tests = ["src/go/cmd/piper-plus/main_test.go"]
 refs = ["speaker-embedding"]
-note = "ファイル読み込みは runtime の LoadSpeakerEmbeddingFile、CLI は --reference-audio / --speaker との排他を自前で判定する。CLI のテストはフラグ登録の確認 (TestRootCmd_LocalFlags_Defined) だけ"
+note = "ファイル読み込みは runtime の LoadSpeakerEmbeddingFile。zero-shot モデル (Voice.IsZeroShot: speaker_embedding があり mask が無い) では 192 に 0 埋め・切り詰めて警告する (Rust / C# / C++ と同じ、speaker_embedding_test.go、#1422)。CLI は --reference-audio / --speaker との排他を自前で判定する。CLI のテストはフラグ登録の確認 (TestRootCmd_LocalFlags_Defined) だけ"
 
 [feature.cells."Go G2P"]
 status = "n/a"
@@ -1650,8 +1650,8 @@ reason = "G2P (音素化) だけの npm パッケージで、音声合成と CLI
 status = "implemented"
 files = ["src/cpp/main.cpp", "src/cpp/speaker_embedding_io.hpp", "src/cpp/piper_plus_c_api.cpp", "src/cpp/piper_plus.h"]
 tests = ["src/cpp/tests/test_zero_shot_e2e.cpp", "src/cpp/tests/test_speaker_embedding.cpp"]
-refs = ["speaker_embedding_dim", "loadSpeakerEmbeddingIn"]
-note = "CLI は --speaker-embedding (raw float32 LE) を loadSpeakerEmbeddingBin で読み、C API は PiperPlusSynthOptions.speaker_embedding / speaker_embedding_dim。test_zero_shot_e2e は C API 経由で合成する (モデルが無いと GTEST_SKIP)。CLI の --speaker-embedding を起動して通すテストは無い (test_voice_cloning_cli.cpp は main.cpp の解析を写した複製を検査するだけ)"
+refs = ["speaker_embedding_dim", "readSpeakerEmbeddingFileIn"]
+note = "CLI は --speaker-embedding を readSpeakerEmbeddingFileIn で 1 回だけ読み、.npy (先頭の \\x93NUMPY で判定) か raw float32 LE かをファイルの中身で見分ける (Rust / Go / C# と同じ。名前は見ない)。.npy の dtype・fortran_order・データ不足は共通 fixture tests/fixtures/speaker_embedding/cases.json の規則 (test_speaker_embedding が全 case を読む)。長さはモデルで決める: zero-shot (mask 無しの speaker_embedding) は 192 に 0 埋め・切り詰め (Rust / C# / Go と同じ)、mask 付きはモデルの次元と違えばエラー、入力の無いモデルは警告して無視。Python は .npy だけを読み、長さを合わせない。C API は PiperPlusSynthOptions.speaker_embedding / speaker_embedding_dim。test_zero_shot_e2e は C API 経由で合成する (モデルが無いと GTEST_SKIP)。test_speaker_embedding_cli は CLI を起動し、.npy (1.0 / 2.0) と raw で同じ値なら同じ WAV、値が違えば違う WAV、短い .npy は 0 埋め、警告はモデルに入力が無いときだけ、を確かめる (#1422)。test_voice_cloning_cli.cpp は main.cpp の解析を写した複製を検査するだけ"
 
 [feature.cells."iOS SPM"]
 status = "implemented"

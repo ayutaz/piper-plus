@@ -734,21 +734,29 @@ export class PiperPlus {
       return;
     }
 
-    const language = this._requestLanguage(options.language, text);
+    // An explicit options.language is checked against the model once,
+    // before the first inference, and used for every sentence (an unknown
+    // code throws even when no sentence is synthesized).
+    const forcedLanguage = options.language ? this._requestLanguage(options.language) : null;
     // Python: int(sentence_silence * sample_rate) samples after every chunk.
     const sampleRate = this._config.audio?.sample_rate ?? DEFAULT_SAMPLE_RATE;
     const silenceSamples = Math.trunc(sentenceSilence * sampleRate);
 
     const pipeline = new StreamingTTSPipeline({
       // The pipeline hands what phonemize returns to synthesize, so the
-      // G2P's A1/A2/A3 rows travel with the ids of their sentence.
+      // G2P's A1/A2/A3 rows and the language travel with the ids of their
+      // sentence. Without options.language each sentence's language is
+      // detected from that sentence alone, so its ids and lid never depend
+      // on the sentences before it (streaming-api-contract.toml
+      // [sentence_language], Issue #1422).
       phonemize: async (chunk) => {
+        const language = forcedLanguage ?? this._detectLanguage(chunk);
         const { phonemeIds, prosodyFeatures } = await this._textToPhonemeIds(chunk, language);
-        return { phonemeIds, prosodyFeatures };
+        return { phonemeIds, prosodyFeatures, language };
       },
       // Each sentence gets the short-text handling of synthesize(), as the
       // Python runtime gives each streamed sentence.
-      synthesize: async ({ phonemeIds, prosodyFeatures }) => {
+      synthesize: async ({ phonemeIds, prosodyFeatures, language }) => {
         // The streaming pipeline expects a Float32Array, so unwrap .audio
         // from the { audio, durations } object returned by _synthesizeIds().
         const { audio } = await this._synthesizeIds(phonemeIds, prosodyFeatures, {
@@ -766,7 +774,7 @@ export class PiperPlus {
       onAudioChunk: onChunk,
     });
 
-    await pipeline.synthesizeAndPlay(text, language, { signal });
+    await pipeline.synthesizeAndPlay(text, options.language, { signal });
   }
 
   /**

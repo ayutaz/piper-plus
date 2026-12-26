@@ -82,6 +82,12 @@ struct IteratorState {
     std::vector<std::vector<piper::ProsodyFeature>> preProsody;
     // Each sentence's EOS (PhonemizeResult::eos), for phonemesToAudioFloat.
     std::vector<piper::Phoneme> preEos;
+    // Each sentence's detected language (PhonemizeResult::detectedLanguageId),
+    // used for that sentence when the caller set no language (issue #1422).
+    std::vector<std::optional<int64_t>> preLanguageIds;
+    // The language after synth_start applied the options: the caller's, or
+    // none. Every sentence starts from it.
+    std::optional<piper::LanguageId> callerLanguageId;
     bool usePrePhonemes = false;
     int parallelism = 1;
 
@@ -97,6 +103,8 @@ struct IteratorState {
         prePhonemes.clear();
         preProsody.clear();
         preEos.clear();
+        preLanguageIds.clear();
+        callerLanguageId.reset();
         usePrePhonemes = false;
         inProgress.store(false, std::memory_order_release);
     }
@@ -690,6 +698,8 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synth_start(
         engine->iterState.prePhonemes.clear();
         engine->iterState.preProsody.clear();
         engine->iterState.preEos.clear();
+        engine->iterState.preLanguageIds.clear();
+        engine->iterState.callerLanguageId = engine->voice.synthesisConfig.languageId;
         engine->iterState.usePrePhonemes = false;
         engine->iterState.parallelism = 1;
 
@@ -716,13 +726,12 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synth_start(
                 engine->iterState.prePhonemes.resize(nSentences);
                 engine->iterState.preProsody.resize(nSentences);
                 engine->iterState.preEos.assign(nSentences, U'$');
-                std::vector<std::optional<int64_t>> detected(nSentences);
+                engine->iterState.preLanguageIds.assign(nSentences, std::nullopt);
 
-                auto phonemizeOne = [&engine, &detected](size_t idx,
-                                                         const std::string &sentenceText) {
+                auto phonemizeOne = [&engine](size_t idx, const std::string& sentenceText) {
                     piper::PhonemizeResult res;
                     piper::phonemizeText(engine->voice, sentenceText, res, nullptr);
-                    detected[idx] = res.detectedLanguageId;
+                    engine->iterState.preLanguageIds[idx] = res.detectedLanguageId;
                     if (!res.phonemes.empty()) {
                         engine->iterState.prePhonemes[idx] = std::move(res.phonemes.front());
                     }
@@ -760,18 +769,8 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synth_start(
                     }
                 }
 
-                // Apply auto-detected language id (first non-empty wins) only
-                // if the caller did not explicitly set one — mirrors what
-                // textToAudioFloat does internally.
-                if (!engine->voice.synthesisConfig.languageId.has_value()) {
-                    for (auto &id : detected) {
-                        if (id.has_value()) {
-                            engine->voice.synthesisConfig.languageId = id;
-                            break;
-                        }
-                    }
-                }
-
+                // Each sentence's detected language is applied in synth_next,
+                // to that sentence only (issue #1422).
                 engine->iterState.usePrePhonemes = true;
             } catch (const std::exception &exc) {
                 // Best-effort: fall back to the legacy per-sentence path.
@@ -781,6 +780,7 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synth_start(
                 engine->iterState.prePhonemes.clear();
                 engine->iterState.preProsody.clear();
                 engine->iterState.preEos.clear();
+                engine->iterState.preLanguageIds.clear();
                 engine->iterState.usePrePhonemes = false;
             }
         }
@@ -845,6 +845,15 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synth_next(
         const std::string &sentence = state.sentences[state.currentIndex];
         std::vector<float> audioBuffer;
         piper::SynthesisResult synthResult;
+
+        // The sentence's language: the caller's, else the one detected from
+        // this sentence alone, never one left by an earlier sentence (issue
+        // #1422). textToAudioFloat detects it itself when none is set.
+        engine->voice.synthesisConfig.languageId = state.callerLanguageId;
+        if (!state.callerLanguageId.has_value() && state.usePrePhonemes &&
+            state.currentIndex < state.preLanguageIds.size()) {
+            engine->voice.synthesisConfig.languageId = state.preLanguageIds[state.currentIndex];
+        }
 
         if (state.usePrePhonemes &&
             state.currentIndex < state.prePhonemes.size()) {

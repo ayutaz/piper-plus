@@ -170,10 +170,9 @@ class InferenceConfig:
         speaker_embedding: list[float] | None = None
         speaker_embedding_path = getattr(args, "speaker_embedding", None)
         if speaker_embedding_path is not None:
-            import numpy as np
-
-            raw = np.load(speaker_embedding_path)
-            speaker_embedding = raw.flatten().tolist()
+            speaker_embedding = load_speaker_embedding_file(
+                speaker_embedding_path
+            ).tolist()
 
         return cls(
             model_path=args.model,
@@ -195,3 +194,44 @@ class InferenceConfig:
             # --language "" is no --language (Issue #1019 rule 8).
             language=getattr(args, "language", None) or None,
         )
+
+
+# .npy dtypes a speaker embedding file may hold (Issue #1422): float32 or
+# float64 in either byte order, float64 cast to float32. The Rust, Go, C# and
+# C++ CLIs read the same set (tests/fixtures/speaker_embedding/cases.json).
+_SPEAKER_EMBEDDING_DTYPES = ("<f4", ">f4", "<f8", ">f8")
+
+
+def load_speaker_embedding_file(path):
+    """Read a ``--speaker-embedding`` .npy file as flat float32 values.
+
+    ``np.load(path).flatten()`` narrowed to what an embedding can be, as every
+    runtime reads it: the dtype is float32 or float64 (else ``ValueError``
+    naming ``dtype``); ``fortran_order`` is read only with at most one
+    dimension above 1 (else ``fortran_order``); a file with fewer data bytes
+    than its shape is ``truncated``.
+    """
+    import numpy as np
+    from numpy.lib import format as npy_format
+
+    with open(path, "rb") as f:
+        version = npy_format.read_magic(f)
+        if version == (1, 0):
+            shape, fortran, dtype = npy_format.read_array_header_1_0(f)
+        else:
+            shape, fortran, dtype = npy_format.read_array_header_2_0(f)
+    if dtype.str not in _SPEAKER_EMBEDDING_DTYPES:
+        raise ValueError(
+            f"speaker embedding {path}: unsupported dtype {dtype.str!r} "
+            f"(float32 or float64: {', '.join(_SPEAKER_EMBEDDING_DTYPES)})"
+        )
+    if fortran and sum(1 for dim in shape if dim > 1) > 1:
+        raise ValueError(
+            f"speaker embedding {path}: fortran_order with more than one "
+            "dimension above 1 is not read (save the array in C order)"
+        )
+    try:
+        array = np.load(path)
+    except ValueError as exc:
+        raise ValueError(f"speaker embedding {path}: truncated data ({exc})") from exc
+    return array.flatten().astype(np.float32)

@@ -190,6 +190,8 @@ jobs:
               # Read by test_text_prosody_parity (the multilingual text path
               # against the training side's IDs and prosody rows).
               - 'tests/fixtures/g2p/text_prosody_cases.json'
+              # test_speaker_embedding: the --speaker-embedding .npy cases (#1422).
+              - 'tests/fixtures/speaker_embedding/**'
               # Read by test_encode_training_layout (tokens -> IDs against
               # the training side, #1066).
               - 'tests/fixtures/g2p/encode_training_layout.json'
@@ -239,6 +241,8 @@ jobs:
               - 'tests/fixtures/phoneme_timing/**'
               - 'tests/fixtures/g2p/audio-regression-baseline.json'
               - 'test/models/multilingual-test-medium.onnx.json'
+              # Read by the per-sentence language test of synthesizeStreaming (#1422).
+              - 'tests/fixtures/g2p/text_prosody_cases.json'
             go:
               - 'src/go/**'
             docker:
