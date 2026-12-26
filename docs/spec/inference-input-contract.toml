@@ -292,9 +292,15 @@ codes = [
 # declares `lid` (i.e. multilingual checkpoints). Mapping from
 # language code to ID is locked by language-id-map-contract.toml.
 #
-# Out-of-range / unparseable language values fall back to None (which
-# the HTTP server treats as "unspecified", and the synthesis path then
-# defaults to lid=0 for declared-multilingual models).
+# A language code or an integer language id that the model's
+# language_id_map does not have is an error, the same in every entry
+# (Issue #1019 rule 3): the CLIs exit non-zero, the Python HTTP server
+# answers 400 for ?language=<code> and for an out-of-range ?language_id=N,
+# both naming the available codes. Only a ?language_id= value that is not
+# an integer still falls back to None ("unspecified"; the synthesis path
+# then defaults to lid=0 for declared-multilingual models). An empty
+# language code (?language=, --language "") is no language (rule 8). A
+# model without a language_id_map takes any integer id unchecked.
 
 [language_id]
 dtype = "int64"
@@ -581,7 +587,7 @@ log_grep_pattern = "^piper-plus: "
 # phoneme_ids range     -       -     -   -   -    -     -
 # scales range          ✓       ✓     ✓   ✓   ✓    ✓     ✓    (C++ CLI + C API; Swift through the C API)
 # speaker_id range      ✓       -     -   -   -    -     -    (HTTP server warns)
-# language_id range     ✓       -     -   -   -    -     -    (HTTP server falls back)
+# language_id range     ✓       -     -   -   -    -     -    (HTTP server 400)
 # emb_dim verify        ✓       -     -   -   -    -     -    (Python infer-time)
 # graph-shape mismatch  ORT     ORT   ORT ORT ORT  ORT   ORT  (delegated)
 

@@ -218,7 +218,9 @@ internal static partial class Program
         // one and resolved from the config (DefaultTextLanguage, Issue #1070).
         var languageOption = new Option<string?>("--language")
         {
-            Description = "Language of the G2P for --text mode: ja, en, zh, ko, es, fr, pt, sv, or combined (e.g. ja-en-zh-ko-es-fr-pt-sv). " +
+            Description = "Language of the G2P for --text mode: ja, en, zh, ko, es, fr, pt (Brazilian; also pt-BR / pt-br), " +
+                          "pt-PT / pt-pt (European), sv, or combined (e.g. ja-en-zh-ko-es-fr-pt-sv). " +
+                          "A code the model's language_id_map does not have is an error. " +
                           "A multilingual or bilingual model gets the phoneme ID layout it was trained on whatever the language " +
                           "(default: from the config: all the languages of its language_id_map, ja when it has none)",
         };
@@ -737,7 +739,26 @@ internal static partial class Program
                     }
                 }
 
-                string language = parseResult.GetValue(languageOption) ?? DefaultTextLanguage(config);
+                // --language "" is no --language: the config's default applies.
+                string? explicitLanguage = ExplicitLanguage(parseResult.GetValue(languageOption));
+                string language = explicitLanguage ?? DefaultTextLanguage(config);
+
+                // A code the model's language_id_map does not have stops here,
+                // before --test-mode, so that --test-mode rejects what synthesis
+                // would reject; a model with no map warns once, unless --quiet
+                // (Issue #1019). The error is printed even with --quiet.
+                CliLanguage cliLanguage = ResolveCliLanguage(config, language, explicitLanguage is not null);
+                if (cliLanguage.Error is not null)
+                {
+                    LogError(cliLanguage.Error);
+                    Environment.ExitCode = 1;
+                    return Environment.ExitCode;
+                }
+
+                if (cliLanguage.Warning is not null)
+                {
+                    LogWarning(quiet, cliLanguage.Warning);
+                }
 
                 string? outputFile = parseResult.GetValue(outputFileOption);
                 DirectoryInfo outputDir = parseResult.GetValue(outputDirOption)!;
@@ -932,6 +953,14 @@ internal static partial class Program
                             JsonlUtterance? utterance = JsonSerializer.Deserialize(
                                 line, CliJsonContext.Default.JsonlUtterance);
 
+                            // --test-mode rejects the language_id synthesis would reject.
+                            if (CheckJsonlLanguageId(config, utterance?.LanguageId) is { } languageIdError)
+                            {
+                                LogError($"{languageIdError} (line {lineNum})");
+                                Environment.ExitCode = 1;
+                                return Environment.ExitCode;
+                            }
+
                             if (utterance?.PhonemeIds is not null)
                             {
                                 // prosody_features is checked as inference checks it
@@ -1026,8 +1055,8 @@ internal static partial class Program
                     LogDebug(debug, quiet, "ORT warmup complete");
                 }
 
-                // Resolve language ID from config's language_id_map
-                int languageId = ResolveLanguageId(config, language);
+                // Language ID from the config's language_id_map (ResolveCliLanguage above)
+                int languageId = cliLanguage.LanguageId;
 
                 if (useCuda)
                 {
@@ -1488,7 +1517,16 @@ internal static partial class Program
                                 uttSpeaker = speaker;
                             }
 
-                            // Resolve language_id from JSONL (overrides CLI default)
+                            // Resolve language_id from JSONL (overrides CLI default).
+                            // An ID the model's language_id_map does not have is an
+                            // error, as an unknown --language is (Issue #1019).
+                            if (CheckJsonlLanguageId(config, utterance?.LanguageId) is { } languageIdError)
+                            {
+                                LogError($"{languageIdError} (line {utteranceIndex + 1})");
+                                Environment.ExitCode = 1;
+                                return Environment.ExitCode;
+                            }
+
                             int uttLanguageId = utterance?.LanguageId ?? languageId;
 
                             // Resolve speaker_embedding: JSONL > CLI default
@@ -1920,39 +1958,6 @@ internal static partial class Program
     }
 
     // ----------------------------------------------------------------
-    // Language ID resolution
-    // ----------------------------------------------------------------
-
-    /// <summary>
-    /// Resolve the language ID from the config's <c>language_id_map</c>.
-    /// For single-language codes (e.g. "ja"), looks up directly.
-    /// For combined codes (e.g. "ja-en"), returns 0 (multilingual phonemizer
-    /// handles per-segment language selection via JSONL <c>language_id</c>).
-    /// </summary>
-    private static int ResolveLanguageId(PiperConfig config, string? language)
-    {
-        if (config.LanguageIdMap is null || string.IsNullOrEmpty(language))
-        {
-            return 0;
-        }
-
-        // Single language code: direct lookup
-        if (config.LanguageIdMap.TryGetValue(language, out int id))
-        {
-            return id;
-        }
-
-        // Combined code (e.g. "ja-en-zh"): default to first language
-        string first = language.Split('-')[0];
-        if (config.LanguageIdMap.TryGetValue(first, out int firstId))
-        {
-            return firstId;
-        }
-
-        return 0;
-    }
-
-    // ----------------------------------------------------------------
     // Text mode helpers
     // ----------------------------------------------------------------
 
@@ -2164,6 +2169,15 @@ internal static partial class Program
     private static void LogError(string message)
     {
         Console.Error.WriteLine($"[ERR] {message}");
+    }
+
+    /// <summary>A warning: --quiet keeps it quiet, unlike an error.</summary>
+    private static void LogWarning(bool quiet, string message)
+    {
+        if (!quiet)
+        {
+            Console.Error.WriteLine($"[WRN] {message}");
+        }
     }
 
     private static void LogInfo(bool quiet, string message)

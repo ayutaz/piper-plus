@@ -18,6 +18,10 @@ Drift between any of these three has happened in the past (PR #2f4efaf9
 fixed a WebUI/CLI drift where the WebUI listed 7 languages but the CLI
 choices accepted only 6). This gate prevents regression.
 
+Each source is compared by primary subtag: the pt dialect codes ``pt-PT`` /
+``pt-BR`` (Issue #1399) count as ``pt``, so the WebUI's ``pt-PT`` sample and
+the CLI's dialect choices do not drift from the model's six languages.
+
 Usage:
     python scripts/check_language_parity.py
 
@@ -130,6 +134,11 @@ def _extract_test_assertion_languages(path: Path) -> list[str] | None:
     return None
 
 
+def _primary_subtags(codes: list[str]) -> set[str]:
+    """``{"pt", "pt-PT", "ja"}`` -> ``{"pt", "ja"}``."""
+    return {code.split("-", 1)[0] for code in codes}
+
+
 def main() -> int:
     errors: list[str] = []
     found: dict[str, list[str] | None] = {}
@@ -169,9 +178,12 @@ def main() -> int:
     assert cli_langs is not None
     assert test_langs is not None
 
-    webui_set = set(webui_langs)
-    cli_set = set(cli_langs)
-    test_set = set(test_langs)
+    # The pt dialect codes (pt-BR / pt-PT, Issue #1399) select a phonemizer
+    # of the language their primary subtag names, so each source is compared
+    # by primary subtag (the WebUI has a pt-PT sample, the CLI takes them).
+    webui_set = _primary_subtags(webui_langs)
+    cli_set = _primary_subtags(cli_langs)
+    test_set = _primary_subtags(test_langs)
 
     if webui_set == cli_set == test_set:
         print(

@@ -12,7 +12,74 @@ use piper_plus::{
 };
 
 /// サポートされている言語コード
-const SUPPORTED_LANGUAGES: &[&str] = &["ja", "en", "zh", "ko", "es", "fr", "pt", "sv"];
+///
+/// ポルトガル語は `docs/spec/pt-dialect-contract.toml` `[language_codes]` の
+/// 5 つ: `pt` / `pt-BR` / `pt-br` はブラジル、`pt-PT` / `pt-pt` は欧州
+/// (Issue #1399)。
+const SUPPORTED_LANGUAGES: &[&str] = &[
+    "ja", "en", "zh", "ko", "es", "fr", "pt", "pt-BR", "pt-br", "pt-PT", "pt-pt", "sv",
+];
+
+/// `--language` をモデルに照らした結果 (Issue #1019 / #1399)。
+#[derive(Debug, PartialEq, Eq)]
+enum LanguageChoice {
+    /// `--language` なし: 自動判定。
+    Auto,
+    /// `language_id_map` にある (pt の方言コードは `"pt"` の ID)。
+    Mapped { code: String, id: i64 },
+    /// `language_id_map` の無いモデル: ID は渡さず、phonemizer にだけ効く。
+    /// 呼び出し側は [`no_language_map_warning`] を stderr に 1 回出す。
+    Unmapped { code: String },
+}
+
+/// `--language` を検証し、モデルの `language_id_map` で解決する。
+///
+/// - [`SUPPORTED_LANGUAGES`] に無いコードはエラー。
+/// - map があり、そのコード (pt の方言は `"pt"`) が map に無ければエラー。
+///   メッセージに指定されたコードと map のコード一覧を入れる。
+/// - map が無いモデルでは [`LanguageChoice::Unmapped`]。
+/// - `""` は `--language` なしと同じ (自動判定、Issue #1399)。
+fn resolve_cli_language(language: Option<&str>, config: &VoiceConfig) -> Result<LanguageChoice> {
+    let Some(code) = piper_plus::language_code::specified(language) else {
+        return Ok(LanguageChoice::Auto);
+    };
+    if !SUPPORTED_LANGUAGES.contains(&code) {
+        anyhow::bail!(
+            "Unsupported language: '{}'. Supported languages: {}",
+            code,
+            SUPPORTED_LANGUAGES.join(", "),
+        );
+    }
+    match config.resolve_language_id(code) {
+        Ok(Some(id)) => Ok(LanguageChoice::Mapped {
+            code: code.to_string(),
+            id,
+        }),
+        Ok(None) => Ok(LanguageChoice::Unmapped {
+            code: code.to_string(),
+        }),
+        Err(_) => anyhow::bail!(
+            "Language '{}' is not available in this model. Available: {}",
+            code,
+            config.available_languages().join(", "),
+        ),
+    }
+}
+
+/// `--language` の値。`--language ""` は指定なし (自動判定) として `None`
+/// (Issue #1399)。
+fn cli_language(cli: &Cli) -> Option<&str> {
+    piper_plus::language_code::specified(cli.language.as_deref())
+}
+
+/// map の無いモデルで `--language` が指定されたときの警告 (stderr に 1 回)。
+/// `--quiet` では出さない (エラーは `--quiet` でも出る)。
+fn no_language_map_warning(code: &str) -> String {
+    format!(
+        "warning: --language {code}: this model has no language_id_map, so no language ID is passed; \
+         the language only selects the phonemizer"
+    )
+}
 
 #[derive(Parser, Debug)]
 #[command(name = "piper-plus-cli", version, about = "Piper-Plus TTS inference")]
@@ -61,7 +128,7 @@ struct Cli {
     #[arg(short, long)]
     text: Option<String>,
 
-    /// 音素化の言語を指定 [ja, en, zh, ko, es, fr, pt, sv] (デフォルト: 自動検出)
+    /// 音素化の言語を指定 [ja, en, zh, ko, es, fr, pt, pt-BR, pt-PT, sv] (デフォルト: 自動検出)。pt / pt-BR / pt-br はブラジル、pt-PT / pt-pt は欧州ポルトガル語 (言語 ID はどれも pt)
     #[arg(short, long)]
     language: Option<String>,
 
@@ -423,7 +490,6 @@ fn run_streaming(
     voice_config: &VoiceConfig,
     speaker_emb: Option<Vec<f32>>,
 ) -> Result<()> {
-    validate_language_override(cli.language.as_deref(), voice_config)?;
     let custom_dict = load_custom_dict(&cli.custom_dicts);
     let dict = custom_dict.as_ref();
     let params = build_synthesis_params(cli, speaker_emb)?;
@@ -507,35 +573,6 @@ fn load_custom_dict(paths: &[PathBuf]) -> Option<CustomDictionary> {
         }
     }
     Some(dict)
-}
-
-/// `--language` を多言語モデルの `language_id_map` と照合する。
-fn validate_language_override(language: Option<&str>, voice_config: &VoiceConfig) -> Result<()> {
-    let Some(lang) = language else {
-        tracing::info!("Language: auto-detect (from phonemizer)");
-        return Ok(());
-    };
-    if !voice_config.is_multilingual() {
-        tracing::info!(
-            "Language specified: {} (model is monolingual, language detection handled by phonemizer)",
-            lang
-        );
-        return Ok(());
-    }
-    if let Some(&lid) = voice_config.language_id_map.get(lang) {
-        tracing::info!("Language override: {} (lid={})", lang, lid);
-        return Ok(());
-    }
-    let available: Vec<&str> = voice_config
-        .language_id_map
-        .keys()
-        .map(String::as_str)
-        .collect();
-    anyhow::bail!(
-        "Language '{}' is not available in this model. Available: {}",
-        lang,
-        available.join(", "),
-    );
 }
 
 /// --phoneme-silence の値をパースして HashMap に変換する。
@@ -627,7 +664,7 @@ fn build_synthesis_params(cli: &Cli, speaker_emb: Option<Vec<f32>>) -> Result<Sy
     Ok(SynthesisParams {
         phoneme_silence: parse_phoneme_silence(&cli.phoneme_silence)?,
         speaker_id: cli.speaker,
-        language_override: cli.language.clone(),
+        language_override: cli_language(cli).map(str::to_string),
         noise_scale: cli.noise_scale,
         length_scale: cli.length_scale,
         noise_w: cli.noise_w,
@@ -999,15 +1036,18 @@ fn main() -> Result<()> {
     // stdout 出力モード判定
     let output_to_stdout = cli.output_file.as_deref() == Some("-");
 
-    // --language バリデーション
-    if let Some(ref lang) = cli.language
-        && !SUPPORTED_LANGUAGES.contains(&lang.as_str())
-    {
-        anyhow::bail!(
-            "Unsupported language: '{}'. Supported languages: {}",
-            lang,
-            SUPPORTED_LANGUAGES.join(", "),
-        );
+    // --language バリデーション: モデルを読む前に、すべての入力モード
+    // (--text / --streaming / --batch / JSONL) で同じ規則を当てる (Issue #1019)。
+    match resolve_cli_language(cli_language(&cli), &voice_config)? {
+        LanguageChoice::Auto => tracing::info!("Language: auto-detect (from phonemizer)"),
+        LanguageChoice::Mapped { code, id } => {
+            tracing::info!("Language override: {} (lid={})", code, id)
+        }
+        LanguageChoice::Unmapped { code } => {
+            if !cli.quiet {
+                eprintln!("{}", no_language_map_warning(&code));
+            }
+        }
     }
 
     // --phoneme-silence パース
@@ -1150,9 +1190,6 @@ fn main() -> Result<()> {
 
         let custom_dict = load_custom_dict(&cli.custom_dicts);
 
-        // 言語ログ出力 (多言語モデルでは language_id_map と照合)
-        validate_language_override(cli.language.as_deref(), &voice_config)?;
-
         // 通常の --text モード (一括合成)
         let text_to_synth = if let Some(ref dict) = custom_dict {
             let modified = dict.apply_to_text(text);
@@ -1167,7 +1204,7 @@ fn main() -> Result<()> {
         // --test-mode: phoneme IDs のみ出力して終了 (ONNX 推論スキップ)
         if cli.test_mode {
             let ids = voice
-                .phonemize_to_ids_with_language(&text_to_synth, cli.language.as_deref())
+                .phonemize_to_ids_with_language(&text_to_synth, cli_language(&cli))
                 .context("Failed to phonemize text")?;
             let json = serde_json::to_string(&ids).context("Failed to serialize phoneme IDs")?;
             println!("{}", json);
@@ -1777,11 +1814,132 @@ mod tests {
         }
     }
 
+    // --language (Issue #1019 / #1399)
+
+    type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
+
+    fn six_language_config() -> serde_json::Result<VoiceConfig> {
+        serde_json::from_str(
+            r#"{
+                "num_languages": 6,
+                "phoneme_type": "multilingual",
+                "language_id_map": {"ja": 0, "en": 1, "zh": 2, "es": 3, "fr": 4, "pt": 5}
+            }"#,
+        )
+    }
+
+    #[test]
+    fn resolve_cli_language_maps_the_five_portuguese_codes_to_pt() -> TestResult {
+        let config = six_language_config()?;
+        for code in ["pt", "pt-BR", "pt-br", "pt-PT", "pt-pt"] {
+            assert_eq!(
+                resolve_cli_language(Some(code), &config).ok(),
+                Some(LanguageChoice::Mapped {
+                    code: code.to_string(),
+                    id: 5
+                }),
+                "{code}"
+            );
+        }
+        assert_eq!(
+            resolve_cli_language(None, &config).ok(),
+            Some(LanguageChoice::Auto)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn resolve_cli_language_rejects_a_code_outside_the_model_map() -> TestResult {
+        let config = six_language_config()?;
+        for code in ["ko", "sv"] {
+            let err = resolve_cli_language(Some(code), &config)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(&format!("'{code}'")), "{err}");
+            assert!(err.contains("Available: en, es, fr, ja, pt, zh"), "{err}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn resolve_cli_language_rejects_spellings_outside_the_contract() -> TestResult {
+        let config = six_language_config()?;
+        for code in ["PT-pt", "pt_PT", "PT", "xx"] {
+            let err = resolve_cli_language(Some(code), &config)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains(&format!("Unsupported language: '{code}'")),
+                "{err}"
+            );
+            assert!(err.contains("pt-BR, pt-br, pt-PT, pt-pt"), "{err}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn resolve_cli_language_without_a_map_continues_with_a_warning() -> TestResult {
+        let config: VoiceConfig = serde_json::from_str(r#"{"phoneme_type": "openjtalk"}"#)?;
+        assert_eq!(
+            resolve_cli_language(Some("ja"), &config).ok(),
+            Some(LanguageChoice::Unmapped {
+                code: "ja".to_string()
+            })
+        );
+        assert_eq!(
+            resolve_cli_language(None, &config).ok(),
+            Some(LanguageChoice::Auto)
+        );
+        let warning = no_language_map_warning("ja");
+        assert!(warning.starts_with("warning: --language ja:"), "{warning}");
+        assert!(warning.contains("no language_id_map"), "{warning}");
+        Ok(())
+    }
+
+    /// `--language ""` is no `--language`: auto-detection, neither an error
+    /// nor the map-less warning (Issue #1399 rule 8).
+    #[test]
+    fn resolve_cli_language_reads_an_empty_code_as_auto_detection() -> TestResult {
+        let single: VoiceConfig = serde_json::from_str(r#"{"phoneme_type": "openjtalk"}"#)?;
+        for config in [six_language_config()?, single] {
+            assert_eq!(
+                resolve_cli_language(Some(""), &config).ok(),
+                Some(LanguageChoice::Auto)
+            );
+        }
+        let cli = Cli::try_parse_from(["piper-plus-cli", "--language", "", "--text", "a"])?;
+        assert_eq!(cli_language(&cli), None);
+        let cli = Cli::try_parse_from(["piper-plus-cli", "--language", "ja", "--text", "a"])?;
+        assert_eq!(cli_language(&cli), Some("ja"));
+        assert_eq!(
+            build_synthesis_params(&Cli::try_parse_from(["piper-plus-cli", "-l", ""])?, None)?
+                .language_override,
+            None
+        );
+        Ok(())
+    }
+
+    /// A combined code (`ja-en`, `ja-pt-PT`) is not one language: the CLI
+    /// rejects it like any code it does not know (Issue #1399 rule 9).
+    #[test]
+    fn resolve_cli_language_rejects_combined_codes() -> TestResult {
+        let config = six_language_config()?;
+        for code in ["ja-en", "ja-pt-PT", "en-ja"] {
+            let err = resolve_cli_language(Some(code), &config)
+                .err()
+                .map(|e| e.to_string())
+                .unwrap_or_default();
+            assert!(
+                err.contains(&format!("Unsupported language: '{code}'")),
+                "{code}: {err}"
+            );
+        }
+        Ok(())
+    }
+
     // -----------------------------------------------------------------
     // --streaming (Issue #1089)
     // -----------------------------------------------------------------
-
-    type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
 
     #[test]
     fn streaming_flag_and_deprecated_stream_alias_parse() -> TestResult {

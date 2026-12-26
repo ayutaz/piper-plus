@@ -194,6 +194,13 @@ import PiperPlusBinary  // the module the xcframework's module.modulemap declare
 let synthesizer = piper_plus_create_synthesizer(...)
 ```
 
+To pick the synthesis language by code (for example European Portuguese, which a numeric `language_id` cannot carry), call `piperPlusSetLanguage` on the engine before synthesizing. It wraps the C API `piper_plus_set_language`: `pt` / `pt-BR` / `pt-br` read Brazilian and `pt-PT` / `pt-pt` European Portuguese with the model's `pt` language id; `nil` or `""` goes back to auto-detection; a code the model lacks throws `PiperPlusError` (the message is `piper_plus_get_last_error()`) and leaves the language as it was.
+
+```swift
+try piperPlusSetLanguage(engine, "pt-PT")   // later synthesis reads European Portuguese
+try piperPlusSetLanguage(engine, nil)       // back to auto-detection
+```
+
 > Requires the `module.modulemap` shipped in M2. The xcframework's Clang module is `PiperPlusBinary`, the same name as the `binaryTarget` in the root `Package.swift`. With SPM, write `import PiperPlus` instead: the `PiperPlus` wrapper target re-exports `PiperPlusBinary` and links ONNX Runtime. For the SPM-based workflow (avoids manual drag-and-drop), see [Package.swift integration](../../../examples/swift/README.md).
 >
 > Xcframeworks up to and including v2.1.0 declare `module PiperPlus` instead. With those, a drag-and-drop project writes `import PiperPlus`, and the SPM `PiperPlus` product fails with `no such module 'PiperPlusBinary'`. Use a later release for SPM.

@@ -113,3 +113,16 @@ afterEvaluate {
         }
     }
 }
+
+// JniBindingContractTest reads these sources at run time (it compares the
+// Kotlin bridge, the JNI exports and the C API header). Declaring them as
+// inputs makes a change to any of them rerun the test instead of replaying a
+// cached pass.
+tasks.withType<Test>().configureEach {
+    inputs.files(
+        "src/main/java/com/piperplus/PiperPlusNative.kt",
+        "src/main/java/com/piperplus/PiperPlus.kt",
+        "src/main/cpp/piper_plus_jni.cpp",
+        "../../src/cpp/piper_plus.h",
+    ).withPropertyName("jniContractSources").withPathSensitivity(PathSensitivity.RELATIVE)
+}

@@ -20,4 +20,23 @@ public enum Language: String, CaseIterable, Sendable {
     /// post-processing of docs/spec/pt-dialect-contract.toml.
     case europeanPortuguese = "pt-PT"
     case swedish = "sv"
+
+    /// The language of a code from docs/spec/pt-dialect-contract.toml
+    /// [language_codes] or a case's own code (Issue #1399).
+    ///
+    /// `pt` / `pt-BR` / `pt-br` give ``portuguese`` and `pt-PT` / `pt-pt`
+    /// ``europeanPortuguese``; every other case takes its `rawValue` only.
+    /// Other spellings (`PT-pt`, `pt_PT`, `pt-AO`, `""`, ...) give `nil`,
+    /// as the C FFI rejects them.
+    ///
+    /// `init(rawValue:)` keeps one code per case (`rawValue` round-trips,
+    /// and ``Phonemizer/availableLanguages`` reads the FFI's codes with
+    /// it); this initializer is the entry for a code a user typed.
+    public init?(code: String) {
+        switch code {
+        case "pt-BR", "pt-br": self = .portuguese
+        case "pt-pt": self = .europeanPortuguese
+        default: self.init(rawValue: code)
+        }
+    }
 }

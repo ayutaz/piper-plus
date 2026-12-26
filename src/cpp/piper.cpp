@@ -2412,8 +2412,13 @@ void phonemizeText(const Voice& voice, const std::string& rawText, PhonemizeResu
                     // French: native rule-based phonemizer
                     phonemize_french(segText, langPhonemes, prosodyOut);
                 } else if (langSeg.lang == "pt") {
-                    // Portuguese: native rule-based phonemizer
-                    phonemize_portuguese(segText, langPhonemes, prosodyOut);
+                    // Portuguese: native rule-based phonemizer, Brazilian
+                    // unless the language code was pt-PT / pt-pt (Issue #1399).
+                    if (voice.synthesisConfig.europeanPortuguese) {
+                        phonemize_european_portuguese(segText, langPhonemes, prosodyOut);
+                    } else {
+                        phonemize_portuguese(segText, langPhonemes, prosodyOut);
+                    }
                 } else if (langSeg.lang == "en") {
                     // ZH-EN code-switching dispatch (Issue #384, TICKET-05 P3).
                     // When the en segment is adjacent to zh, route through the

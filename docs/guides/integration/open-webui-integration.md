@@ -139,7 +139,7 @@ curl http://localhost:8000/health
 
 # 対応言語一覧 (モデルの config.json の language_id_map に定義された言語が返ります)
 curl http://localhost:8000/v1/audio/speech/languages
-# => {"languages":["en","es","fr","ja","pt","zh"]}  # 6lang モデルの例
+# => {"languages":["en","es","fr","ja","pt","pt-BR","pt-PT","zh"]}  # 6lang モデルの例
 
 # 音声合成テスト
 curl -X POST http://localhost:8000/v1/audio/speech \
@@ -264,9 +264,11 @@ piper-plus が提供する OpenAI 互換エンドポイントの一覧です。
 
 ```json
 {
-  "languages": ["en", "es", "fr", "ja", "pt", "zh"]
+  "languages": ["en", "es", "fr", "ja", "pt", "pt-BR", "pt-PT", "zh"]
 }
 ```
+
+`language_id_map` に `pt` があるモデルでは、ポルトガル語の方言コード `pt-BR` (ブラジル) と `pt-PT` (欧州) も返します。どちらも `pt` の言語 ID で合成し、`pt-PT` は欧州ポルトガル語の規則で読みます。リクエストでは `pt-br` / `pt-pt` も受け付けます。
 
 > **Note:** 上記は 6lang モデル (`ayousanz/piper-plus-tsukuyomi-chan` 等) の例です。異なるモデルを使用した場合、対応言語は変わります。
 

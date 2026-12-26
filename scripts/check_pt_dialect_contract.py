@@ -29,6 +29,12 @@ Checks:
     entry points never reached the EU phonemizer while every port's
     component test passed). Every test in the tree that reads the fixture
     is named by a row, so a test cannot drop out of the contract.
+7. Every covered [[consumers]] row pins every [language_codes] code: its
+    `literals` list all five codes (pt, pt-BR, pt-br, pt-PT, pt-pt), or,
+    with no `literals`, one of its tests reads this contract (a path literal
+    in code) to take the codes from [language_codes]. A row that pinned only
+    pt / pt-PT would leave the aliases unchecked at that entry (#1399: the
+    TTS entries took pt alone while every port's component test passed).
 
 The deferred EU rules are [[known_differences]] rows; their reason and issue
 are checked by the shared gate, check_contract_consumers.py.
@@ -232,6 +238,47 @@ def check_consumer_rows(
     return errors
 
 
+def check_code_literals(root: Path, contract: dict) -> list[str]:
+    """Each covered row pins every [language_codes] code (check 7)."""
+    codes = list(contract.get("language_codes", {}))
+    rows = contract.get("consumers")
+    if not codes or not isinstance(rows, list):
+        return []
+    contract_name = CONTRACT_REL.rsplit("/", 1)[-1]
+    errors: list[str] = []
+    for i, row in enumerate(rows):
+        if not isinstance(row, dict) or row.get("status") != "covered":
+            continue
+        labels = row.get("runtime")
+        label = ", ".join(labels) if isinstance(labels, list) else str(labels)
+        where = f"{CONTRACT_REL}: [[consumers]][{i}] ({label})"
+        literals = row.get("literals")
+        if literals:
+            listed = set(literals) if isinstance(literals, list) else {literals}
+            absent = [code for code in codes if code not in listed]
+            if absent:
+                errors.append(
+                    f"{where}: literals do not name the [language_codes] code(s) "
+                    f"{absent} (list all of them, so the entry is held to every code)"
+                )
+            continue
+        tests = row.get("test", [])
+        tests = tests if isinstance(tests, list) else [tests]
+        reads_contract = False
+        for rel in tests:
+            if not isinstance(rel, str) or not (root / rel).is_file():
+                continue
+            if names_path_literal(_read(root, rel), Path(rel).suffix, contract_name):
+                reads_contract = True
+                break
+        if not reads_contract:
+            errors.append(
+                f"{where}: names no literals and no test of it reads {contract_name}; "
+                "list every [language_codes] code in literals"
+            )
+    return errors
+
+
 # ----------------------------------------------------------------- the rest
 
 
@@ -340,6 +387,7 @@ def check_contract(
     else:
         errors.append("[runtimes] must be a table of path strings")
     errors.extend(check_consumer_rows(root, contract, registry))
+    errors.extend(check_code_literals(root, contract))
     errors.extend(_check_fixture(root))
     return errors
 

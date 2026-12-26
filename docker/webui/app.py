@@ -13,8 +13,10 @@ import onnxruntime
 from piper_plus_g2p.base import Phonemizer
 from piper_plus_g2p.ssml import SSMLParser
 from piper_train.infer_onnx import (
+    LanguageNotInModelError,
     ids_have_bos_eos,
     prepare_short_text_input,
+    resolve_language_id,
     text_to_phoneme_ids_and_prosody,
     trim_short_text_output,
 )
@@ -39,6 +41,9 @@ from piper_train.ort_utils import create_session_with_cache, warmup_onnx_session
 #   is neither Swedish nor Japanese — just confusing. We hide these
 #   languages from the UI rather than ship that footgun. Re-add `ko` / `sv`
 #   here once a checkpoint with those language ids is published.
+#
+# `pt-PT` reads European Portuguese with the model's `pt` language id
+# (docs/spec/pt-dialect-contract.toml, Issue #1399); `pt` is Brazilian.
 SAMPLE_TEXTS = {
     "ja": "こんにちは、今日はとても良い天気ですね。散歩に出かけましょう。",
     "en": "Hello, how are you today? The weather is beautiful, let's go for a walk.",
@@ -46,6 +51,7 @@ SAMPLE_TEXTS = {
     "es": "Hola, ¿cómo estás hoy? El clima es hermoso, vamos a dar un paseo.",
     "fr": "Bonjour, comment allez-vous aujourd'hui? Il fait beau, allons nous promener.",
     "pt": "Olá, como você está hoje? O tempo está lindo, vamos dar um passeio.",
+    "pt-PT": "Olá, como está hoje? Está um dia lindo, vamos dar um passeio.",
 }
 
 
@@ -200,8 +206,13 @@ def _build_session_inputs(
         inputs["sid"] = np.array([int(speaker_id)], dtype=np.int64)
 
     if has_lid:
-        language_id = language_id_map.get(language, 0)
-        inputs["lid"] = np.array([language_id], dtype=np.int64)
+        # The five pt dialect codes use the id of "pt"; a code the map lacks
+        # raises LanguageNotInModelError (Issues #1399, #1019). No map or a
+        # combination such as ja-en: 0, as before.
+        language_id = resolve_language_id(language, language_id_map)
+        inputs["lid"] = np.array(
+            [0 if language_id is None else language_id], dtype=np.int64
+        )
 
     if has_prosody and prosody_features_data:
         prosody_array = []
@@ -386,6 +397,12 @@ def synthesize(
     hop_size = int(audio_config.get("hop_size", 256))
 
     language_id_map = config.get("language_id_map", {})
+    # A language the model does not have stops here with the available codes
+    # instead of being read with the Japanese language id (Issue #1019).
+    try:
+        resolve_language_id(language, language_id_map)
+    except LanguageNotInModelError as e:
+        raise gr.Error(str(e)) from None
 
     session = _get_session(model_path)
 
