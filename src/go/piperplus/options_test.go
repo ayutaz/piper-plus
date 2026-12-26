@@ -85,12 +85,13 @@ func TestValidate_EmptyEmbeddingSlice_OK(t *testing.T) {
 	}
 }
 
-// TestValidateOptions_OK ensures SynthesisOptions.Validate is a stable
-// no-op for callers that wish to call it uniformly. The speaker_id ×
+// TestValidateOptions_OK ensures SynthesisOptions.Validate accepts in-range
+// scales whatever the speaker fields hold: the speaker_id ×
 // speaker_embedding check lives on SynthesisRequest because that is the
-// engine-facing canonical gate.
+// engine-facing canonical gate. The scale ranges are tested against the
+// shared fixture in scale_range_test.go.
 func TestValidateOptions_OK(t *testing.T) {
-	opts := &SynthesisOptions{SpeakerID: 5}
+	opts := &SynthesisOptions{SpeakerID: 5, NoiseScale: 0.4, LengthScale: 1.0, NoiseW: 0.5}
 	if err := opts.Validate(); err != nil {
 		t.Fatalf("expected nil error from SynthesisOptions.Validate, got %v", err)
 	}

@@ -42,7 +42,8 @@ import kotlin.coroutines.coroutineContext
  * @property numLanguages Number of languages available in the model.
  */
 class PiperPlus private constructor(
-    private var nativeHandle: Long
+    private var nativeHandle: Long,
+    private val native: PiperPlusBridge = PiperPlusNative
 ) : AutoCloseable {
 
     /**
@@ -59,21 +60,21 @@ class PiperPlus private constructor(
     val sampleRate: Int
         get() = synchronized(lock) {
             checkNotClosed()
-            PiperPlusNative.nativeSampleRate(nativeHandle)
+            native.nativeSampleRate(nativeHandle)
         }
 
     /** Number of speakers available in the loaded model. */
     val numSpeakers: Int
         get() = synchronized(lock) {
             checkNotClosed()
-            PiperPlusNative.nativeNumSpeakers(nativeHandle)
+            native.nativeNumSpeakers(nativeHandle)
         }
 
     /** Number of languages available in the loaded model. */
     val numLanguages: Int
         get() = synchronized(lock) {
             checkNotClosed()
-            PiperPlusNative.nativeNumLanguages(nativeHandle)
+            native.nativeNumLanguages(nativeHandle)
         }
 
     companion object {
@@ -108,6 +109,10 @@ class PiperPlus private constructor(
             val handle = PiperPlusNative.nativeCreate(modelPath, configPath, resolvedDictDir)
             return PiperPlus(handle)
         }
+
+        /** An engine over [bridge] instead of JNI, for unit tests. */
+        internal fun withBridge(handle: Long, bridge: PiperPlusBridge): PiperPlus =
+            PiperPlus(handle, bridge)
 
         /**
          * Extract the OpenJTalk dictionary from assets to internal storage
@@ -180,7 +185,7 @@ class PiperPlus private constructor(
     fun synthesize(text: String, speakerId: Int = 0): ShortArray {
         synchronized(lock) {
             checkNotClosed()
-            return PiperPlusNative.nativeSynthesize(nativeHandle, text, speakerId)
+            return native.nativeSynthesize(nativeHandle, text, speakerId)
         }
     }
 
@@ -191,9 +196,12 @@ class PiperPlus private constructor(
      * The flow completes when all sentences have been synthesized.
      *
      * Collection runs on [Dispatchers.IO] by default.
-     * The flow is cancellation-safe: if the collector cancels (e.g. the
-     * coroutine is cancelled), the [synthesizing] flag is always reset
-     * via try-finally so that subsequent calls are not blocked.
+     * The flow is cancellation-safe: if it stops before the last chunk (the
+     * collecting coroutine is cancelled, `take(n)` / `first()` stops it, or
+     * the collector throws), the native iterator is cancelled
+     * (`piper_plus_synth_cancel`) and the [synthesizing] flag is reset via
+     * try-finally, so the next synthesis is not blocked. Before issue #1416
+     * the engine stayed busy and every later call failed.
      *
      * @param text      Text to synthesize (UTF-8). Will be split into sentences.
      * @param speakerId Speaker index (0-based, default 0).
@@ -207,9 +215,13 @@ class PiperPlus private constructor(
             check(!synthesizing) { "A streaming synthesis is already in progress" }
             synthesizing = true
         }
+        // True from a successful synth_start until the last chunk: while it
+        // is true the native engine is busy with this flow's iterator.
+        var iterating = false
         try {
             synchronized(lock) {
-                PiperPlusNative.nativeSynthStart(nativeHandle, text, speakerId)
+                native.nativeSynthStart(nativeHandle, text, speakerId)
+                iterating = true
             }
 
             val isLast = BooleanArray(1)
@@ -219,7 +231,10 @@ class PiperPlus private constructor(
                 coroutineContext.ensureActive()
 
                 val chunk = synchronized(lock) {
-                    PiperPlusNative.nativeSynthNext(nativeHandle, isLast)
+                    native.nativeSynthNext(nativeHandle, isLast)
+                }
+                if (isLast[0]) {
+                    iterating = false
                 }
                 // A sentence that phonemizes to nothing gives an empty chunk
                 // that is not the last one: skip it, as the C API callback
@@ -232,6 +247,16 @@ class PiperPlus private constructor(
                 }
             }
         } finally {
+            // Stopped before the last chunk (cancelled, take(n), a throwing
+            // collector, or a failed synth_next, after which the native side
+            // has already finished and this is a no-op): free the engine.
+            if (iterating) {
+                synchronized(lock) {
+                    if (nativeHandle != 0L) {
+                        native.nativeSynthCancel(nativeHandle)
+                    }
+                }
+            }
             synthesizing = false
         }
     }.flowOn(Dispatchers.IO)
@@ -246,7 +271,7 @@ class PiperPlus private constructor(
             val handle = nativeHandle
             if (handle != 0L) {
                 nativeHandle = 0L
-                PiperPlusNative.nativeFree(handle)
+                native.nativeFree(handle)
             }
         }
     }

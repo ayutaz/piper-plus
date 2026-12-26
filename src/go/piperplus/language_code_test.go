@@ -298,6 +298,8 @@ func TestHandler_Synthesize_UnknownLanguage(t *testing.T) {
 		NumLanguages:  2,
 		LanguageIDMap: map[string]int64{"en": 0, "pt": 1},
 		PhonemeIDMap:  map[string][]int64{"_": {0}, "^": {1}, "$": {2}},
+		// The LoadConfig defaults; a zero length_scale is rejected (#1084).
+		Inference: InferenceConfig{NoiseScale: 0.4, LengthScale: 1.0, NoiseW: 0.5},
 	}
 	s := NewServer(newCodeTestVoice(t, config, nil), slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
 	req := httptest.NewRequest(http.MethodPost, "/synthesize", strings.NewReader(`{"text":"ola","language":"de"}`))

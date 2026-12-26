@@ -25,6 +25,11 @@ on:
       - 'tests/fixtures/g2p/input_sanitize_cases.json'
       # Synced into androidTest assets for PtDialectParityTest.
       - 'tests/fixtures/g2p/pt_dialect_parity.json'
+      # Synced for CjkPunctuationContractTest / SwedishLidMatrixTest /
+      # EnglishNormalizeTest (#1096).
+      - 'tests/fixtures/g2p/cjk_punctuation_cases.json'
+      - 'tests/fixtures/g2p/swedish_lid_matrix.json'
+      - 'tests/fixtures/g2p/english_normalize_cases.json'
       - 'src/python/g2p/piper_plus_g2p/data/pua.json'
       - 'src/rust/piper-plus-g2p/data/cmudict_data.json'
       - 'src/rust/piper-plus-g2p/data/pinyin_single.json'
@@ -36,6 +41,12 @@ on:
       - 'src/python/g2p/piper_plus_g2p/data/zh_en_loanword.json'
       # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
       - '.github/actions/gradle-resolve/**'
+      # :piper-plus (the TTS AAR, tts-unit-tests) and the Gradle build that
+      # both modules share. The `changes` job picks the jobs a change needs.
+      - 'android/piper-plus/**'
+      - 'android/build.gradle.kts'
+      - 'android/settings.gradle.kts'
+      - 'android/gradle.properties'
   push:
     branches: [dev]
     paths:
@@ -60,6 +71,11 @@ on:
       - 'tests/fixtures/g2p/input_sanitize_cases.json'
       # Synced into androidTest assets for PtDialectParityTest.
       - 'tests/fixtures/g2p/pt_dialect_parity.json'
+      # Synced for CjkPunctuationContractTest / SwedishLidMatrixTest /
+      # EnglishNormalizeTest (#1096).
+      - 'tests/fixtures/g2p/cjk_punctuation_cases.json'
+      - 'tests/fixtures/g2p/swedish_lid_matrix.json'
+      - 'tests/fixtures/g2p/english_normalize_cases.json'
       - 'src/python/g2p/piper_plus_g2p/data/pua.json'
       - 'src/rust/piper-plus-g2p/data/cmudict_data.json'
       - 'src/rust/piper-plus-g2p/data/pinyin_single.json'
@@ -71,6 +87,12 @@ on:
       - 'src/python/g2p/piper_plus_g2p/data/zh_en_loanword.json'
       # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
       - '.github/actions/gradle-resolve/**'
+      # :piper-plus (the TTS AAR, tts-unit-tests) and the Gradle build that
+      # both modules share. The `changes` job picks the jobs a change needs.
+      - 'android/piper-plus/**'
+      - 'android/build.gradle.kts'
+      - 'android/settings.gradle.kts'
+      - 'android/gradle.properties'
   workflow_dispatch:
 
 permissions:
@@ -94,12 +116,141 @@ env:
 
 jobs:
   # ---------------------------------------------------------------------------
+  # The workflow tests two modules: :piper-plus-g2p (every job below but
+  # tts-unit-tests) and :piper-plus (tts-unit-tests). A pull request or a push
+  # to dev runs the jobs of the module it changed; a change to a shared file
+  # (the root Gradle build, the workflow, the Gradle actions) runs both. A
+  # manual run starts every job (docs/ci/pr-vs-dev-matrix.md).
+  #
+  # `g2p` lists the `paths:` above but :piper-plus, without the
+  # `!src/cpp/tests/**` exclusion: dorny/paths-filter would read a negated
+  # pattern as "any other file". `tts` covers the files tts-unit-tests reads
+  # and the actions it calls (scripts/check_helper_fixture_triggers.py).
+  # ---------------------------------------------------------------------------
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      g2p: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.g2p == 'true' }}
+      tts: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.tts == 'true' }}
+    steps:
+      - uses: actions/checkout@v6.1.0
+        if: github.event_name != 'workflow_dispatch'
+      - uses: dorny/paths-filter@v4.0.3
+        id: filter
+        if: github.event_name != 'workflow_dispatch'
+        with:
+          filters: |
+            g2p:
+              - 'android/piper-plus-g2p/**'
+              - 'android/build.gradle.kts'
+              - 'android/settings.gradle.kts'
+              - 'android/gradle.properties'
+              - 'src/cpp/**'
+              - 'CMakeLists.txt'
+              - 'cmake/**'
+              - 'scripts/download_ort_android.sh'
+              - 'scripts/install_onnxruntime_nuget.sh'
+              - 'tests/fixtures/g2p/phoneme_test_cases.json'
+              - 'tests/fixtures/g2p/phoneme_test_cases_golden.json'
+              - 'tests/fixtures/g2p/known_divergences.json'
+              - 'tests/fixtures/g2p/input_sanitize_cases.json'
+              - 'tests/fixtures/g2p/pt_dialect_parity.json'
+              - 'tests/fixtures/g2p/cjk_punctuation_cases.json'
+              - 'tests/fixtures/g2p/swedish_lid_matrix.json'
+              - 'tests/fixtures/g2p/english_normalize_cases.json'
+              - 'src/python/g2p/piper_plus_g2p/data/pua.json'
+              - 'src/rust/piper-plus-g2p/data/cmudict_data.json'
+              - 'src/rust/piper-plus-g2p/data/pinyin_single.json'
+              - 'src/rust/piper-plus-g2p/data/pinyin_phrases.json'
+              - '.github/actions/android-ndk/**'
+              - '.github/actions/ort-cache/**'
+              - '.github/workflows/kotlin-g2p-ci.yml'
+              - 'src/python/g2p/piper_plus_g2p/data/zh_en_loanword.json'
+              - '.github/actions/gradle-resolve/**'
+            tts:
+              - 'android/piper-plus/**'
+              - 'android/build.gradle.kts'
+              - 'android/settings.gradle.kts'
+              - 'android/gradle.properties'
+              - '.github/actions/android-ndk/**'
+              - '.github/actions/gradle-resolve/**'
+              - '.github/workflows/kotlin-g2p-ci.yml'
+
+  # ---------------------------------------------------------------------------
+  # :piper-plus (Kotlin TTS) JVM unit tests (issue #1416). They drive
+  # PiperPlus through a fake PiperPlusBridge, so nothing native is built or
+  # staged: testDebugUnitTest has no externalNativeBuild (CMake) task. AGP
+  # still looks up the pinned ndkVersion at configuration, which the
+  # android-ndk action finds preinstalled.
+  # ---------------------------------------------------------------------------
+  tts-unit-tests:
+    name: piper-plus JVM unit tests
+    needs: changes
+    if: needs.changes.outputs.tts == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6.1.0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5.7.0
+        with: { distribution: temurin, java-version: 17 }
+
+      - name: Android NDK
+        uses: ./.github/actions/android-ndk
+        with:
+          version: ${{ env.ANDROID_NDK_VERSION }}
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6.5.0
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Resolve Gradle dependencies (piper-plus)
+        uses: ./.github/actions/gradle-resolve
+        with:
+          working-directory: android
+
+      - name: Run piper-plus unit tests
+        working-directory: android
+        run: gradle :piper-plus:testDebugUnitTest --no-daemon --stacktrace
+
+      # Gradle 8 passes a test task that ran no test class, so a test source
+      # set that stopped compiling into the task would go unnoticed.
+      - name: Fail when no unit test ran
+        run: |
+          results=android/piper-plus/build/test-results/testDebugUnitTest
+          count=0
+          if [ -d "$results" ]; then
+            count=$({ find "$results" -name '*.xml' -exec grep -o '<testcase ' {} + 2>/dev/null || true; } | wc -l)
+          fi
+          echo "piper-plus unit test cases reported: $count"
+          if [ "$count" -eq 0 ]; then
+            echo "::error::No piper-plus unit test ran (see $results)."
+            exit 1
+          fi
+
+      - name: Upload unit test reports
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: kotlin-tts-unit-reports
+          path: android/piper-plus/build/reports/tests/
+          retention-days: 7
+
+  # ---------------------------------------------------------------------------
   # Build libpiper_plus.so for the 3 ABIs the AAR ships, once per run. Every
   # Gradle job below and package-android download these artifacts instead of
   # building again (android-build.yml, which built the same three .so files
   # on every dev push, is folded into package-android).
   # ---------------------------------------------------------------------------
   build-native:
+    needs: changes
+    if: needs.changes.outputs.g2p == 'true'
     permissions:
       contents: read
       actions: read
@@ -179,7 +330,8 @@ jobs:
   # ---------------------------------------------------------------------------
   unit-tests:
     name: L1 unit tests
-    needs: build-native
+    needs: [changes, build-native]
+    if: needs.changes.outputs.g2p == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -254,7 +406,8 @@ jobs:
   # ---------------------------------------------------------------------------
   build-aar:
     name: Build AAR + L5 ABI gate
-    needs: build-native
+    needs: [changes, build-native]
+    if: needs.changes.outputs.g2p == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -382,7 +535,8 @@ jobs:
   # ---------------------------------------------------------------------------
   instrumented-tests:
     name: L3 instrumented tests (API ${{ matrix.api }})
-    needs: build-native
+    needs: [changes, build-native]
+    if: needs.changes.outputs.g2p == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -525,6 +679,8 @@ jobs:
   # ---------------------------------------------------------------------------
   linux-jvm-smoke:
     name: L2 JVM JNI smoke (Linux x86_64)
+    needs: changes
+    if: needs.changes.outputs.g2p == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -674,6 +830,8 @@ jobs:
   # ---------------------------------------------------------------------------
   asan-tests:
     name: ASan C API GTest
+    needs: changes
+    if: needs.changes.outputs.g2p == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -733,7 +891,8 @@ jobs:
   # ---------------------------------------------------------------------------
   sample-app:
     name: Sample app assembleDebug
-    needs: build-native
+    needs: [changes, build-native]
+    if: needs.changes.outputs.g2p == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -793,8 +952,8 @@ jobs:
   # ---------------------------------------------------------------------------
   package-android:
     name: Package Android (all ABIs)
-    needs: build-native
-    if: github.event_name != 'pull_request'
+    needs: [changes, build-native]
+    if: github.event_name != 'pull_request' && needs.changes.outputs.g2p == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

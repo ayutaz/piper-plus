@@ -31,6 +31,7 @@ from .inline_phonemes import (
 )
 from .phonemize.prosody import ProsodyPhonemes, ProsodyRow, prosody_of
 from .phonemize.token_mapper import FIXED_PUA_MAPPING
+from .scales import validate_scales
 from .text_sanitize import strip_control_chars
 from .timing import (
     SPECIAL_PHONEME_IDS as _SPECIAL_PHONEME_IDS,
@@ -1379,6 +1380,25 @@ class PiperVoice:
         ):
             wav_file.writeframes(audio_bytes)
 
+    def _check_scales(
+        self,
+        length_scale: float | None,
+        noise_scale: float | None,
+        noise_w: float | None,
+    ) -> None:
+        """Check the caller's scales (``None`` = the config value) once.
+
+        ``docs/spec/inference-input-contract.toml`` ``[scales]``. Values
+        derived later (SSML ``<prosody rate>``, Strategy B) are not checked.
+        """
+        validate_scales(
+            noise_scale=self.config.noise_scale if noise_scale is None else noise_scale,
+            length_scale=(
+                self.config.length_scale if length_scale is None else length_scale
+            ),
+            noise_w=self.config.noise_w if noise_w is None else noise_w,
+        )
+
     def _synthesize_ssml_segments(
         self,
         text: str,
@@ -1494,6 +1514,7 @@ class PiperVoice:
         # Strip control characters first, so the short-text check, SSML
         # detection and sentence splitting read the text that is spoken.
         text = strip_control_chars(text)
+        self._check_scales(length_scale, noise_scale, noise_w)
         from .phonemize.ssml import SSMLParser
 
         if SSMLParser.is_ssml(text):
@@ -1899,6 +1920,10 @@ class PiperVoice:
 
         ``prosody_features`` holds one ``[a1, a2, a3]`` row per phoneme id;
         see :meth:`_synthesize_ids_core`.
+
+        The scales are not range-checked here: the text entry points pass
+        values derived from the caller's (SSML ``<prosody rate>``) through
+        this method, and they check the caller's values themselves.
         """
         audio_bytes, _, _ = self._synthesize_ids_core(
             phoneme_ids,
@@ -2007,6 +2032,7 @@ class PiperVoice:
         ...     for p in timing.phonemes:
         ...         print(f'{p.phoneme}: {p.start_ms:.1f}-{p.end_ms:.1f} ms')
         """
+        self._check_scales(length_scale, noise_scale, noise_w)
         # The id of the code (the code itself reaches the G2P in phonemize).
         language_id, _ = _select_language(self, language_id, language)
         wav_buf = io.BytesIO()

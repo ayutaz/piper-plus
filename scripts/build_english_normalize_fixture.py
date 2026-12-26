@@ -58,6 +58,8 @@ CONSUMER_TESTS = [
     # Swift has no normalizer API; it compares phonemize(input) with
     # phonemize(output) for the `numbers` cases (Issue #1096).
     "tests/PiperPlusG2PTests/EnglishNormalizeTests.swift",
+    # Kotlin compares the same way through the C API (Issue #1096).
+    "android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/EnglishNormalizeTest.kt",
 ]
 
 NUMBER_INPUTS = [

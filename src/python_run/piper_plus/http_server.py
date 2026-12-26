@@ -38,6 +38,7 @@ from .const import DEFAULT_SENTENCE_SILENCE
 from .download import ensure_voice_exists, find_voice, get_voices, print_model_notice
 from .inference_config import LanguageNotInModelError, resolve_language
 from .phonemize.ssml import SSMLInputError, SSMLParser
+from .scales import check_scale_args
 from .text_sanitize import strip_control_chars
 from .timing import timing_to_json, timing_to_tsv
 
@@ -575,6 +576,7 @@ def main() -> None:
         "--debug", action="store_true", help="Print DEBUG messages to console"
     )
     args = parser.parse_args()
+    check_scale_args(parser, args)
     logging.basicConfig(level=logging.DEBUG if args.debug else logging.INFO)
     _LOGGER.debug(args)
 

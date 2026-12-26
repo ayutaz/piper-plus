@@ -869,6 +869,90 @@ note = "POST /v1/audio/speech の body に stream=true (クエリの ?streaming=
 "Go CLI" = { status = "gap", reason = "--streaming はあるが Voice.SynthesizeStream を使わず、Voice.Synthesize で入力全体を合成してから raw PCM を stdout に書くだけ (--output-raw と同じ)" }
 "Docker webui" = { status = "gap", reason = "Gradio の合成は入力全体を 1 回で合成して返し、文ごとに逐次返す経路が無い" }
 [[feature]]
+key = "streaming_cancel"
+label = "ストリーミングの途中取り消し (呼び出し側が最後の文の前に止め、残りの文を合成せずに終える)"
+contract = "docs/spec/streaming-api-contract.toml"
+gates = ["check_streaming_api_contract.py"]
+test_pattern = "cancel|abort|early_break"
+env = []
+cli_flags = []
+
+[feature.cells."Python runtime"]
+status = "implemented"
+files = ["src/python_run/piper_plus/voice.py", "src/python_run/piper_plus/api/api.py"]
+tests = [
+  "src/python_run/tests/test_piper_plus_api.py",
+  "src/python_run/tests/test_voice_streaming.py",
+  "src/python_run/tests/test_voice_g2p_parallel.py",
+]
+refs = ["synthesize_stream", "synthesize_stream_raw"]
+note = "生成器を close / break すると次の文の前で止まる。PiperPlus.synthesize_stream と PiperVoice.synthesize_stream_raw を 1 文目のあとで close し、推論が 1 回のままなことをテストが数える (#1416、契約の [[iterator_cancel.runtimes]])。早期 break で待ち行列の G2P が取り消されるテストもある"
+
+[feature.cells."C# Core"]
+status = "implemented"
+files = [
+  "src/csharp/PiperPlus.Core/Inference/PiperSession.cs",
+  "src/csharp/PiperPlus.Core/Inference/SentenceStreamSynthesizer.cs",
+]
+tests = ["src/csharp/PiperPlus.Core.Tests/SentenceStreamSynthesizerTests.cs"]
+refs = ["CancellationTokenSource", "SynthesizeAsync"]
+note = "SynthesizeStreamAsync の CancellationToken で次の文の境目に OperationCanceledException。列挙をやめても止まる。テストは Cancellation_StopsAtTheNextSentenceBoundary"
+
+[feature.cells."Rust core"]
+status = "implemented"
+files = ["src/rust/piper-core/src/streaming.rs"]
+tests = ["src/rust/piper-core/tests/test_streaming_api.rs"]
+refs = ["synthesize_stream"]
+note = "SentenceStream を drop すると次の文の前で止まる (合成は next() のたびに 1 文)。1 文目のあとで drop / take(1) したときに残りの文を合成しないことを、クロージャの呼び出し回数 (モデル不要) と、onnx feature ではテストモデルの session 実行回数で数える (#1416)"
+
+[feature.cells."Go runtime"]
+status = "implemented"
+files = ["src/go/piperplus/streaming.go"]
+tests = ["src/go/piperplus/streaming_cancel_test.go"]
+refs = ["SynthesizeStream"]
+note = "SynthesizeStream の ctx を取り消すと次の文の前で止まり、sink.Close を呼んで ctx.Err() を返す。WriteAudio のエラーでも止まる。どちらも最初の WriteAudio で止めたときに推論が 1 回のままなことをテストが数える (#1416)"
+
+[feature.cells."C API"]
+status = "implemented"
+files = ["src/cpp/piper_plus.h", "src/cpp/piper_plus_c_api.cpp"]
+tests = [
+  "src/cpp/tests/test_c_api_synth_cancel.cpp",
+  "src/cpp/tests/test_c_api_streaming_inference_count.cpp",
+]
+refs = ["piper_plus_synth_cancel", "piper_plus_synthesize_streaming_ex"]
+note = "iterator (piper_plus_synth_start / _next) は piper_plus_synth_cancel で止め、engine を IDLE に戻す (#1416、契約の [iterator_cancel])。コールバック型は piper_plus_synthesize_streaming_ex のコールバックが 0 以外を返すと止まる。Kotlin の TTS (android/piper-plus、この表の runtime ではない) は Flow が途中で止まると finally で cancel を呼ぶ"
+
+[feature.cells."WASM npm (TTS)"]
+status = "implemented"
+files = [
+  "src/wasm/openjtalk-web/src/index.js",
+  "src/wasm/openjtalk-web/src/streaming-pipeline.js",
+  "src/wasm/openjtalk-web/src/abort.js",
+]
+tests = ["src/wasm/openjtalk-web/test/js/test-piper-plus-sentence-paths.js"]
+refs = ["synthesizeStreaming", "AbortController"]
+note = "synthesizeStreaming の options.signal (AbortSignal、#1416)。文の境目ごとに見て、abort されたら次の文を推論せず、Promise を signal.reason で reject する (fetch と同じ)。始まっている推論は最後まで回るが、その chunk は渡さない。開始前に abort 済みなら推論 0 回で reject。SSML は 1 chunk で中では切らない"
+
+[feature.cells."iOS SPM"]
+status = "implemented"
+via = "C API"
+files = ["Sources/PiperPlus/PiperPlus.swift"]
+note = "@_exported import PiperPlusBinary で piper_plus.h の piper_plus_synth_cancel / piper_plus_synthesize_streaming_ex をそのまま再公開する。Swift の包み関数は無い"
+
+[feature.cells]
+"Python G2P" = { status = "n/a", reason = "G2P だけのパッケージで合成の入口が無い" }
+"Rust G2P" = { status = "n/a", reason = "G2P だけのクレートで合成の入口が無い" }
+"Rust WASM" = { status = "n/a", reason = "音素化と SSML 解析だけを WASM に出すクレートで合成の入口が無い" }
+"Go G2P" = { status = "n/a", reason = "G2P だけのモジュールで合成の入口が無い" }
+"WASM npm (G2P)" = { status = "n/a", reason = "G2P だけのパッケージで合成の入口が無い" }
+"Swift G2P" = { status = "n/a", reason = "Rust G2P の FFI ラッパーで合成の入口が無い" }
+"Kotlin Android" = { status = "n/a", reason = "G2P だけのパッケージで合成の入口が無い (TTS の android/piper-plus はこの表の runtime ではない)" }
+"C# CLI" = { status = "n/a", reason = "--streaming は stdout に最後まで書く。途中で止める入口はプロセスの終了だけで、取り消しの API が無い" }
+"Rust CLI" = { status = "n/a", reason = "--streaming は stdout に最後まで書く。途中で止める入口はプロセスの終了だけで、取り消しの API が無い" }
+"Go CLI" = { status = "n/a", reason = "--streaming は stdout に最後まで書く。途中で止める入口はプロセスの終了だけで、取り消しの API が無い" }
+"Docker python-inference" = { status = "n/a", reason = "HTTP の stream=true は応答を返すだけで、呼び出し側が取り消す API が無い (止めるのはクライアントの切断)" }
+"Docker webui" = { status = "n/a", reason = "文ごとに返すストリーミングの経路が無い" }
+[[feature]]
 key = "phoneme_timing"
 label = "音素ごとの時刻 (phoneme timing) の出力 (JSON / TSV / SRT)"
 contract = "docs/spec/phoneme-timing-contract.toml"

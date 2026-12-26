@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"strconv"
 )
 
 // ErrSpeakerIDEmbeddingExclusive indicates that a synthesis request specified
@@ -77,39 +78,97 @@ func WithSpeakerID(id int64) SynthesisOption {
 	}
 }
 
-// WithNoiseScale sets the generation noise scale.
-// NaN and Inf values are silently ignored.
+// WithNoiseScale sets the generation noise scale. Synthesize,
+// SynthesizeStream and SynthesizeFromIDs reject a value outside [0, 5]
+// (NaN and Inf included); see [SynthesisOptions.Validate].
 func WithNoiseScale(v float32) SynthesisOption {
-	return func(o *SynthesisOptions) {
-		if !isInvalidFloat32(v) {
-			o.NoiseScale = v
-		}
-	}
+	return func(o *SynthesisOptions) { o.NoiseScale = v }
 }
 
-// WithLengthScale sets the speech rate (length scale).
-// NaN and Inf values are silently ignored.
+// WithLengthScale sets the speech rate (length scale). Synthesize,
+// SynthesizeStream and SynthesizeFromIDs reject a value outside (0, 5]
+// (NaN and Inf included); see [SynthesisOptions.Validate].
 func WithLengthScale(v float32) SynthesisOption {
-	return func(o *SynthesisOptions) {
-		if !isInvalidFloat32(v) {
-			o.LengthScale = v
-		}
-	}
+	return func(o *SynthesisOptions) { o.LengthScale = v }
 }
 
-// WithNoiseW sets the duration predictor noise scale.
-// NaN and Inf values are silently ignored.
+// WithNoiseW sets the duration predictor noise scale. Synthesize,
+// SynthesizeStream and SynthesizeFromIDs reject a value outside [0, 5]
+// (NaN and Inf included); see [SynthesisOptions.Validate].
 func WithNoiseW(v float32) SynthesisOption {
-	return func(o *SynthesisOptions) {
-		if !isInvalidFloat32(v) {
-			o.NoiseW = v
-		}
+	return func(o *SynthesisOptions) { o.NoiseW = v }
+}
+
+// ---------------------------------------------------------------------------
+// Scale acceptance ranges (Issue #1084).
+// Spec: docs/spec/inference-input-contract.toml [scales].
+// ---------------------------------------------------------------------------
+
+// Lower bound of each scale and whether the bound itself is accepted. A
+// noise of 0 is deterministic inference; a length_scale of 0 is silence.
+// Change one line here to move a bound.
+const (
+	noiseScaleMin           = 0.0
+	noiseScaleMinInclusive  = true
+	lengthScaleMin          = 0.0
+	lengthScaleMinInclusive = false
+	noiseWMin               = 0.0
+	noiseWMinInclusive      = true
+
+	// scaleMax is the inclusive upper bound of every scale.
+	scaleMax = 5.0
+)
+
+// scaleErrorPrefix starts every scale rejection message.
+const scaleErrorPrefix = "piper-plus: scales: "
+
+// scaleRangeError reports a scale outside its accepted range, e.g.
+// "piper-plus: scales: length-scale-out-of-range (length_scale=5.01,
+// expected (0, 5])".
+type scaleRangeError struct {
+	code     string
+	name     string
+	value    float32
+	expected string
+}
+
+func (e *scaleRangeError) Error() string {
+	return fmt.Sprintf("%s%s (%s=%s, expected %s)", scaleErrorPrefix, e.code, e.name,
+		strconv.FormatFloat(float64(e.value), 'g', -1, 32), e.expected)
+}
+
+// checkScale returns a scaleRangeError when v is NaN, infinite, or outside
+// [lo, scaleMax] (or (lo, scaleMax] when loInclusive is false).
+func checkScale(code, name string, v float32, lo float64, loInclusive bool) error {
+	f := float64(v)
+	ok := !math.IsNaN(f) && f <= scaleMax && (f > lo || (loInclusive && f == lo))
+	if ok {
+		return nil
+	}
+	open := "("
+	if loInclusive {
+		open = "["
+	}
+	return &scaleRangeError{
+		code:  code,
+		name:  name,
+		value: v,
+		expected: open + strconv.FormatFloat(lo, 'g', -1, 64) + ", " +
+			strconv.FormatFloat(scaleMax, 'g', -1, 64) + "]",
 	}
 }
 
-// isInvalidFloat32 returns true if v is NaN or +/-Inf.
-func isInvalidFloat32(v float32) bool {
-	return math.IsNaN(float64(v)) || math.IsInf(float64(v), 0)
+// validateScales checks the three scales the caller passed (after the config
+// defaults are filled in). Values the runtime derives itself (an SSML
+// prosody rate, the short-text Strategy B) are not checked.
+func validateScales(noiseScale, lengthScale, noiseW float32) error {
+	if err := checkScale("noise-scale-out-of-range", "noise_scale", noiseScale, noiseScaleMin, noiseScaleMinInclusive); err != nil {
+		return err
+	}
+	if err := checkScale("length-scale-out-of-range", "length_scale", lengthScale, lengthScaleMin, lengthScaleMinInclusive); err != nil {
+		return err
+	}
+	return checkScale("noise-w-out-of-range", "noise_w", noiseW, noiseWMin, noiseWMinInclusive)
 }
 
 // WithSentenceSilence sets the silence duration (in seconds) inserted between
@@ -141,19 +200,18 @@ func WithSpeakerEmbedding(emb []float32) SynthesisOption {
 	return func(o *SynthesisOptions) { o.SpeakerEmbedding = emb }
 }
 
-// Validate checks SynthesisOptions for cross-field invariants. Currently the
-// only invariant enforced at this level is that SpeakerID is non-negative
-// (negative values are silently coerced via WithSpeakerID, so this is a
-// defense-in-depth check for callers constructing the struct directly). The
-// speaker_id × speaker_embedding mutual-exclusion check lives on
-// SynthesisRequest.Validate, since SynthesisOptions also exposes an embedding
-// field but the canonical mutual-exclusion gate is on the engine-facing
-// SynthesisRequest.
+// Validate checks the scales of SynthesisOptions against the accepted
+// ranges (docs/spec/inference-input-contract.toml [scales]): NoiseScale and
+// NoiseW in [0, 5], LengthScale in (0, 5], NaN and Inf rejected. The error
+// message starts with "piper-plus: scales: <code>". Synthesize and
+// SynthesizeStream call it after filling the defaults from the model config.
+// The speaker_id × speaker_embedding mutual-exclusion check lives on
+// SynthesisRequest.Validate, the engine-facing gate. A nil receiver is valid.
 func (o *SynthesisOptions) Validate() error {
 	if o == nil {
 		return nil
 	}
-	return nil
+	return validateScales(o.NoiseScale, o.LengthScale, o.NoiseW)
 }
 
 // Validate checks a SynthesisRequest for cross-field invariants. It returns

@@ -232,6 +232,12 @@ func runSynthesize(cmd *cobra.Command, args []string) error {
 	if len(phonemeSilence) > 0 && timingOutput != "" {
 		return fmt.Errorf("--phoneme-silence cannot be combined with --output-timing: segmented synthesis has no aligned timing output")
 	}
+	// --noise-scale / --length-scale / --noise-w are checked when the flags
+	// are read, before a model is resolved or downloaded
+	// (docs/spec/inference-input-contract.toml [scales]).
+	if err := validateScaleFlags(); err != nil {
+		return err
+	}
 	if err := checkStreamingFlags(streaming, cmd.Flags().Changed); err != nil {
 		return err
 	}
@@ -437,6 +443,13 @@ func checkLanguageFlag(cfg *piperplus.VoiceConfig, code string) error {
 		return fmt.Errorf("--language: %w", err)
 	}
 	return nil
+}
+
+// validateScaleFlags rejects out-of-range --noise-scale / --length-scale /
+// --noise-w values with the library's "piper-plus: scales: <code>" error.
+func validateScaleFlags() error {
+	o := piperplus.SynthesisOptions{NoiseScale: noiseScale, LengthScale: lengthScale, NoiseW: noiseW}
+	return o.Validate()
 }
 
 // buildSynthOpts constructs functional SynthesisOption values from CLI flags.

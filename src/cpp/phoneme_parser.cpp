@@ -223,6 +223,47 @@ static std::vector<char32_t> decodeUtf8Codepoints(const std::string& token) {
     return codepoints;
 }
 
+std::vector<Phoneme> phonemeTokenToPhonemes(const std::string& token, const PhonemeIdMap* idMap) {
+    std::vector<Phoneme> phonemes;
+    if (token.empty()) {
+        return phonemes;
+    }
+
+    // 1. Pause markers
+    if (token == "pau" || token == "_") {
+        phonemes.push_back(static_cast<Phoneme>('_'));
+        return phonemes;
+    }
+
+    // 2. Multi-codepoint tokens in pua.json ("ch", "N_m", "a:", "ɔɪ", "tʃ", ...),
+    //    when the model has that PUA symbol (or no model map is given)
+    const auto codepoints = decodeUtf8Codepoints(token);
+    auto it = kPuaTokenTable.find(token);
+    if (it != kPuaTokenTable.end()) {
+        if (idMap == nullptr || idMap->count(it->second) > 0) {
+            phonemes.push_back(it->second);
+            return phonemes;
+        }
+        // pua.json matches tokens in any language ("iː" is the Swedish
+        // U+E059); a model without that symbol gets the characters.
+        spdlog::warn(
+            "Phoneme '{}' (U+{:04X}) is not in the model's phoneme_id_map; "
+            "reading it as {} separate symbols",
+            token, static_cast<uint32_t>(it->second), codepoints.size());
+    } else if (codepoints.size() > 1) {
+        // 4. Not in the table: keep every codepoint rather than drop input.
+        spdlog::warn(
+            "Phoneme '{}' is not a known multi-character phoneme; "
+            "reading it as {} separate symbols",
+            token, codepoints.size());
+    }
+
+    // 3. A single codepoint (ASCII, IPA, a space, or a PUA codepoint written
+    //    directly)
+    phonemes.insert(phonemes.end(), codepoints.begin(), codepoints.end());
+    return phonemes;
+}
+
 std::vector<Phoneme> parsePhonemeString(const std::string& phonemeStr,
                                         PhonemeTypeInt /*phonemeType*/, const PhonemeIdMap* idMap) {
     // One rule for every phoneme type (Issue #1011). The PUA table holds every
@@ -233,41 +274,10 @@ std::vector<Phoneme> parsePhonemeString(const std::string& phonemeStr,
     std::istringstream iss(phonemeStr);
     std::string token;
 
-    // Split by whitespace
+    // Split by whitespace; each token by phonemeTokenToPhonemes.
     while (iss >> token) {
-        if (token.empty()) continue;
-
-        // 1. Pause markers
-        if (token == "pau" || token == "_") {
-            phonemes.push_back(static_cast<Phoneme>('_'));
-            continue;
-        }
-
-        // 2. Multi-codepoint tokens in pua.json ("ch", "N_m", "a:", "ɔɪ", "tʃ", ...),
-        //    when the model has that PUA symbol (or no model map is given)
-        const auto codepoints = decodeUtf8Codepoints(token);
-        auto it = kPuaTokenTable.find(token);
-        if (it != kPuaTokenTable.end()) {
-            if (idMap == nullptr || idMap->count(it->second) > 0) {
-                phonemes.push_back(it->second);
-                continue;
-            }
-            // pua.json matches tokens in any language ("iː" is the Swedish
-            // U+E059); a model without that symbol gets the characters.
-            spdlog::warn(
-                "Phoneme '{}' (U+{:04X}) is not in the model's phoneme_id_map; "
-                "reading it as {} separate symbols",
-                token, static_cast<uint32_t>(it->second), codepoints.size());
-        } else if (codepoints.size() > 1) {
-            // 4. Not in the table: keep every codepoint rather than drop input.
-            spdlog::warn(
-                "Phoneme '{}' is not a known multi-character phoneme; "
-                "reading it as {} separate symbols",
-                token, codepoints.size());
-        }
-
-        // 3. A single codepoint (ASCII, IPA, or a PUA codepoint written directly)
-        phonemes.insert(phonemes.end(), codepoints.begin(), codepoints.end());
+        const auto symbols = phonemeTokenToPhonemes(token, idMap);
+        phonemes.insert(phonemes.end(), symbols.begin(), symbols.end());
     }
 
     spdlog::debug("Parsed {} phonemes from string: {}", phonemes.size(), phonemeStr);

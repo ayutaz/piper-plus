@@ -37,6 +37,17 @@ fn piper_err_to_pyerr(err: piper_core::PiperError) -> PyErr {
     }
 }
 
+/// Check the synthesis scales against the contract ranges (#1084,
+/// `docs/spec/inference-input-contract.toml` `[scales]`) before the GIL is
+/// released. An out-of-range, NaN or infinite scale raises `ValueError`
+/// whose message starts `piper-plus: scales: <code>`.
+fn check_scales(noise_scale: f32, length_scale: f32, noise_w: f32) -> PyResult<()> {
+    piper_core::scales::validate_scales(noise_scale, length_scale, noise_w).map_err(|e| match e {
+        piper_core::PiperError::InvalidArgument { reason } => PyValueError::new_err(reason),
+        other => piper_err_to_pyerr(other),
+    })
+}
+
 // ---------------------------------------------------------------------------
 // Send wrapper for raw pointer (GIL release support)
 // ---------------------------------------------------------------------------
@@ -246,7 +257,9 @@ impl PiperVoice {
     ///     SynthesisResult with audio samples and timing metadata.
     ///
     /// Raises:
-    ///     ValueError: If the text produces unknown phonemes.
+    ///     ValueError: If the text produces unknown phonemes, or a scale is out
+    ///         of range (noise_scale / noise_w in [0, 5], length_scale in (0, 5],
+    ///         NaN / inf rejected; message ``piper-plus: scales: <code>``).
     ///     RuntimeError: If ONNX inference fails.
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature = (text, speaker_id=None, speaker_embedding=None, language=None, noise_scale=0.4, length_scale=1.0, noise_w=0.5))]
@@ -261,6 +274,8 @@ impl PiperVoice {
         length_scale: f32,
         noise_w: f32,
     ) -> PyResult<SynthesisResult> {
+        check_scales(noise_scale, length_scale, noise_w)?;
+
         // Copy parameters into owned values for the closure (text is &str,
         // language is Option<&str> -- we need owned copies to move into
         // detach).
@@ -321,7 +336,8 @@ impl PiperVoice {
     ///     List of SynthesisResult, one per input text, in the same order.
     ///
     /// Raises:
-    ///     ValueError: If any text produces unknown phonemes.
+    ///     ValueError: If any text produces unknown phonemes, or a scale is out
+    ///         of range (checked once, before any text is synthesized).
     ///     RuntimeError: If ONNX inference fails.
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature = (texts, speaker_id=None, speaker_embedding=None, language=None, noise_scale=0.4, length_scale=1.0, noise_w=0.5))]
@@ -336,6 +352,7 @@ impl PiperVoice {
         length_scale: f32,
         noise_w: f32,
     ) -> PyResult<Vec<SynthesisResult>> {
+        check_scales(noise_scale, length_scale, noise_w)?;
         let inner_ptr = SendPtr(&mut self.inner as *mut piper_core::PiperVoice);
 
         let results = py.detach(move || {
@@ -385,6 +402,7 @@ impl PiperVoice {
     ///     SynthesisResult with audio metadata (the WAV file is also written).
     ///
     /// Raises:
+    ///     ValueError: If noise_scale or noise_w is out of range ([0, 5]).
     ///     IOError: If the WAV file cannot be written.
     ///     RuntimeError: If ONNX inference fails.
     #[allow(clippy::too_many_arguments)]
@@ -399,6 +417,9 @@ impl PiperVoice {
         noise_scale: f32,
         noise_w: f32,
     ) -> PyResult<SynthesisResult> {
+        // synthesize_to_file has no length_scale argument; it synthesizes
+        // with the default 1.0.
+        check_scales(noise_scale, 1.0, noise_w)?;
         let text_owned = text.to_string();
         let output_owned = output_path.to_string();
 

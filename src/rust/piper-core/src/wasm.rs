@@ -117,6 +117,10 @@ impl WasmVoice {
 
     /// Synthesize from pre-computed phoneme IDs (no G2P needed).
     /// This is the primary API for WASM since G2P may not be available.
+    ///
+    /// Scales outside the contract range ([`crate::scales`]) are rejected
+    /// with `PiperError::InvalidArgument` (`piper-plus: scales: <code>`)
+    /// before inference.
     pub fn synthesize_ids(
         &mut self,
         phoneme_ids: &[i64],
@@ -126,6 +130,7 @@ impl WasmVoice {
         length_scale: f32,
         noise_w: f32,
     ) -> Result<WasmSynthesisResult, PiperError> {
+        crate::scales::validate_scales(noise_scale, length_scale, noise_w)?;
         let phoneme_len = phoneme_ids.len();
         if phoneme_len == 0 {
             return Err(PiperError::Inference("empty phoneme_ids".to_string()));
