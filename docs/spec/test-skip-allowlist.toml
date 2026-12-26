@@ -531,6 +531,14 @@ reason = "Windows CI does not install the train extra (needs torch)."
 
 [[entry]]
 runtime = "python"
+test = "src/python/tests/test_dp_prosody_grad.py*"
+reason_pattern = "^torch required$|^could not import 'onnx': "
+kind = "harmless"
+platforms = ["windows"]
+reason = "Windows CI does not install the train extra (torch required)."
+
+[[entry]]
+runtime = "python"
 test = "src/python/tests/test_energy_vad.py*"
 reason_pattern = "^could not import 'torchaudio': "
 kind = "harmless"

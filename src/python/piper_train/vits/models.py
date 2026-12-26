@@ -74,8 +74,21 @@ class StochasticDurationPredictor(nn.Module):
         if gin_channels != 0:
             self.cond = nn.Conv1d(gin_channels, filter_channels, 1)
 
-    def forward(self, x, x_mask, w=None, g=None, reverse=False, noise_scale=1.0):
-        x = torch.detach(x)
+    def forward(
+        self,
+        x,
+        x_mask,
+        w=None,
+        g=None,
+        reverse=False,
+        noise_scale=1.0,
+        detach_input: bool = True,
+    ):
+        # detach_input=False lets the duration loss reach the caller's input.
+        # SynthesizerTrn.forward uses it so ``prosody_proj`` is trained, after
+        # detaching the encoder part itself (Issue #1445). ``g`` stays cut.
+        if detach_input:
+            x = torch.detach(x)
         x = self.pre(x)
         if g is not None:
             g = torch.detach(g)
@@ -166,8 +179,10 @@ class DurationPredictor(nn.Module):
         if gin_channels != 0:
             self.cond = nn.Conv1d(gin_channels, in_channels, 1)
 
-    def forward(self, x, x_mask, g=None):
-        x = torch.detach(x)
+    def forward(self, x, x_mask, g=None, detach_input: bool = True):
+        # See StochasticDurationPredictor.forward for ``detach_input``.
+        if detach_input:
+            x = torch.detach(x)
         if g is not None:
             g = torch.detach(g)
             x = x + self.cond(g)
@@ -747,6 +762,11 @@ class SynthesizerTrn(nn.Module):
 
         self.use_sdp = use_sdp
         self.onnx_export_mode = False
+        # Plain attribute (not in state_dict). True while the duration
+        # predictor is frozen (--freeze-dp, set by VitsModel): forward then
+        # also keeps the duration loss away from ``prosody_proj``, so
+        # fine-tuning behaves exactly as before Issue #1445.
+        self.freeze_dp = False
 
         self.enc_p = TextEncoder(
             n_vocab,
@@ -971,16 +991,24 @@ class SynthesizerTrn(nn.Module):
                 .detach()
             )
 
-        # Prepare input for duration predictor with prosody features
-        x_dp = self._prepare_prosody_input(x, x_mask, prosody_features, lid=lid)
+        # Prepare input for duration predictor with prosody features.
+        # The duration loss must not reach the text encoder (VITS keeps the
+        # DP input cut), but it is the only loss that trains ``prosody_proj``
+        # (Issue #1445). So cut the encoder output here and let the DP keep
+        # its input live; with --freeze-dp the DP cuts its whole input as
+        # before, which keeps ``prosody_proj`` fixed during fine-tuning.
+        x_dp = self._prepare_prosody_input(
+            x.detach(), x_mask, prosody_features, lid=lid
+        )
+        detach_dp_input = bool(getattr(self, "freeze_dp", False))
 
         w = attn.sum(2)
         if self.use_sdp:
-            l_length = self.dp(x_dp, x_mask, w, g=g)
+            l_length = self.dp(x_dp, x_mask, w, g=g, detach_input=detach_dp_input)
             l_length = l_length / torch.sum(x_mask)
         else:
             logw_ = torch.log(w + 1e-6) * x_mask
-            logw = self.dp(x_dp, x_mask, g=g)
+            logw = self.dp(x_dp, x_mask, g=g, detach_input=detach_dp_input)
             l_length = torch.sum((logw - logw_) ** 2, [1, 2]) / torch.sum(
                 x_mask
             )  # for averaging

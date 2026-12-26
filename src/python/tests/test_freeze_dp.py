@@ -105,6 +105,49 @@ def test_no_freeze_dp_all_params_trainable():
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("freeze_dp", [False, True], ids=["scratch", "freeze"])
+def test_freeze_dp_flag_reaches_generator(freeze_dp):
+    """The generator learns whether DP is frozen (Issue #1445).
+
+    ``SynthesizerTrn.forward`` reads ``model_g.freeze_dp`` to decide whether
+    the duration loss may train ``prosody_proj``. It must match
+    ``hparams.freeze_dp`` from construction on (tests and callers may run
+    ``forward`` before ``configure_optimizers``) and after the optimizer is
+    built.
+    """
+    model = _make_model(freeze_dp=freeze_dp)
+    assert getattr(model.model_g, "freeze_dp", None) is freeze_dp
+    model.configure_optimizers()
+    assert getattr(model.model_g, "freeze_dp", None) is freeze_dp
+
+
+@pytest.mark.unit
+def test_freeze_dp_keeps_prosody_proj_in_optimizer_layout():
+    """Policy for ``prosody_proj`` under --freeze-dp (Issue #1445).
+
+    ``prosody_proj`` lives outside ``dp.`` and stays ``requires_grad=True`` so
+    the generator optimizer's parameter list (and therefore the optimizer
+    state saved in existing fine-tune checkpoints) keeps the same length and
+    order. It is kept fixed by detaching it inside ``SynthesizerTrn.forward``
+    instead, so AdamW skips it (no gradient) exactly as before the fix.
+    """
+    model = _make_model(freeze_dp=True)
+    optimizers, _ = model.configure_optimizers()
+    opt_g = optimizers[0]
+    opt_ids = [id(p) for group in opt_g.param_groups for p in group["params"]]
+
+    assert model.model_g.prosody_proj.weight.requires_grad
+    assert id(model.model_g.prosody_proj.weight) in opt_ids
+    assert id(model.model_g.prosody_proj.bias) in opt_ids
+
+    non_dp = [
+        p for name, p in model.model_g.named_parameters() if not name.startswith("dp.")
+    ]
+    assert len(opt_ids) == len(non_dp)
+    assert opt_ids == [id(p) for _, p in model._generator_named_params()]
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize(
     "raw_value, expected_shape, expected_dtype, expected_item",
     [
