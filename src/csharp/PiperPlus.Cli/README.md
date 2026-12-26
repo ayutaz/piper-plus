@@ -88,9 +88,13 @@ zs-v1 model uses a 192-dim L2-normalized CAM++ embedding; legacy models may
 use a 256-dim ECAPA-TDNN embedding. A model whose `speaker_embedding` width is
 dynamic needs `speaker_embedding_dim` in config.json. That value must be a
 positive JSON integer: a fraction, a string such as `"192"` or a boolean fails
-the load with `piper-plus: speaker_embedding: invalid-config-dim`. An embedding
-of another width fails with `piper-plus: speaker_embedding: wrong-dim`; it is
-not padded.
+the load with `piper-plus: speaker_embedding: invalid-config-dim`. For a
+zero-shot model (a `speaker_embedding` input and no `speaker_embedding_mask`),
+a `--speaker-embedding` file of another width is zero-padded or cut to the
+model's width, with the warning `Speaker embedding has N values, expected D;
+padding/truncating`. A model with `speaker_embedding_mask`, a JSONL
+`speaker_embedding` and an encoded `--reference-audio` embedding of another
+width fail with `piper-plus: speaker_embedding: wrong-dim`.
 
 The model fails to load when config.json's `phoneme_type` is not the string
 `openjtalk`, `bilingual` or `multilingual`, with

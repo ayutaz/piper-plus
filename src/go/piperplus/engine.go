@@ -560,10 +560,17 @@ func (e *OnnxEngine) Capabilities() ModelCapabilities {
 
 // IsZeroShot reports whether the model is zero-shot: it has a
 // speaker_embedding input and no speaker_embedding_mask input. The width of
-// that input is the one resolved at load time (speakerEmbeddingDim); an
-// embedding of another width is wrong-dim, not padded or truncated (#1082).
+// that input is the one resolved at load time (SpeakerEmbeddingDim); an
+// embedding of another width given to Synthesize is wrong-dim (#1082).
 func (e *OnnxEngine) IsZeroShot() bool {
 	return e.capabilities.HasSpeakerEmbedding && !e.hasSpeakerEmbeddingMask
+}
+
+// SpeakerEmbeddingDim returns the width of the speaker_embedding input
+// resolved at load time (the graph's static width, else the config's
+// speaker_embedding_dim), or 0 when the model has no such input.
+func (e *OnnxEngine) SpeakerEmbeddingDim() int {
+	return int(e.speakerEmbeddingDim)
 }
 
 // Close destroys the ONNX session and releases resources.

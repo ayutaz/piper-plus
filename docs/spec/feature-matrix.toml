@@ -1798,7 +1798,7 @@ status = "implemented"
 files = ["src/csharp/PiperPlus.Cli/Program.cs"]
 tests = ["src/csharp/PiperPlus.Cli.Tests/ConfigInterpretationCliTests.cs"]
 refs = ["speaker_embedding_dim"]
-note = "--speaker-embedding を 192 に詰めず、幅が違えば wrong-dim で止める"
+note = "--speaker-embedding は zero-shot のモデル (mask 無し) では読み込み時の幅に 0 埋め・切り詰めて警告し、mask 付きのモデルでは幅が違えば wrong-dim で止める"
 
 [feature.cells."Rust core"]
 status = "implemented"
@@ -1812,7 +1812,7 @@ status = "implemented"
 files = ["src/rust/piper-cli/src/main.rs"]
 tests = ["src/rust/piper-cli/tests/test_cli_smoke.rs"]
 refs = ["speaker_embedding_dim"]
-note = "--speaker-embedding を詰めずに渡し、エンジンが wrong-dim を出す"
+note = "--speaker-embedding は zero-shot のモデル (mask 無し) では読み込み時の幅に 0 埋め・切り詰めて警告し、ほかのモデルでは詰めずに渡してエンジンが wrong-dim を出す"
 
 [feature.cells."Rust G2P"]
 status = "n/a"
@@ -1833,7 +1833,7 @@ note = "resolveSpeakerEmbeddingDim を読み込み時に呼び、ゼロ埋め・
 status = "implemented"
 via = "Go runtime"
 files = ["src/go/cmd/piper-plus/main.go"]
-note = "LoadVoice の幅の解決と wrong-dim をそのまま使う"
+note = "LoadVoice の幅の解決を使い、--speaker-embedding は zero-shot のモデルではその幅 (Voice.SpeakerEmbeddingDim) に 0 埋め・切り詰めて警告する。ほかのモデルと JSONL は wrong-dim"
 
 [feature.cells."Go G2P"]
 status = "n/a"
@@ -1949,7 +1949,7 @@ status = "implemented"
 files = ["src/python_run/piper_plus/__main__.py", "src/python_run/piper_plus/inference_config.py", "src/python_run/piper_plus/voice.py", "src/python_run/piper_plus/http_server.py"]
 tests = ["src/python_run/tests/test_speaker_embedding.py", "src/python_run/tests/test_json_input_cli.py", "src/python_run/tests/test_speaker_embedding_npy_fixture.py"]
 refs = ["speaker_embedding", "--speaker-embedding"]
-note = "CLI の --speaker-embedding は .npy だけを InferenceConfig.from_args (load_speaker_embedding_file) が読む。dtype は <f4 / >f4 / <f8 / >f8 (float64 は float32 に)、ほかの dtype・2 次元以上の fortran_order・データ不足はエラー。共通 fixture tests/fixtures/speaker_embedding/cases.json を全ランタイムと同じに読む (#1422)。幅はモデルの入力で決まり、違えば wrong-dim (長さの 0 埋め・切り詰めはしない、#1082)。raw float32 は読まない (ほかの CLI との差)。HTTP サーバー (http_server.py) は JSON の speaker_embedding (list か base64)。テストは from_args の .npy 読み込み、PiperVoice への受け渡し、--json-input 行の speaker_embedding"
+note = "CLI の --speaker-embedding は .npy だけを InferenceConfig.from_args (load_speaker_embedding_file) が読む。dtype は <f4 / >f4 / <f8 / >f8 (float64 は float32 に)、ほかの dtype・2 次元以上の fortran_order・データ不足はエラー。共通 fixture tests/fixtures/speaker_embedding/cases.json を全ランタイムと同じに読む (#1422)。幅はモデルの入力で決まり、違えば wrong-dim (#1082)。raw float32 は読まず、長さの 0 埋め・切り詰めもしない (ほかの CLI は zero-shot のモデルで幅に合わせる。ほかの CLI との差)。HTTP サーバー (http_server.py) は JSON の speaker_embedding (list か base64)。テストは from_args の .npy 読み込み、PiperVoice への受け渡し、--json-input 行の speaker_embedding"
 
 [feature.cells."C# Core"]
 status = "implemented"
@@ -1963,7 +1963,7 @@ status = "implemented"
 files = ["src/csharp/PiperPlus.Cli/Program.cs", "src/csharp/PiperPlus.Cli/SpeakerEmbeddingFile.cs"]
 tests = ["src/csharp/PiperPlus.Core.Tests/CliIntegrationTests.cs", "src/csharp/PiperPlus.Cli.Tests/SpeakerEmbeddingFileTests.cs"]
 refs = ["--speaker-embedding", "SpeakerEmbeddingFile"]
-note = "CLI が SpeakerEmbeddingFile.Load でファイルを読む (.npy は magic で判定、それ以外は raw float32 LE)。.npy の dtype・fortran_order・データ不足は共通 fixture tests/fixtures/speaker_embedding/cases.json の規則で、SpeakerEmbeddingFileTests が本番コードで全 case を読む (#1422)。192 に 0 埋め・切り詰めず、幅がモデルと違えば wrong-dim (#1082)。CLI を通すテストは不正サイズ・空ファイルのエラーだけで、読めた embedding で合成するテストは無い"
+note = "CLI が SpeakerEmbeddingFile.Load でファイルを読む (.npy は magic で判定、それ以外は raw float32 LE)。.npy の dtype・fortran_order・データ不足は共通 fixture tests/fixtures/speaker_embedding/cases.json の規則で、SpeakerEmbeddingFileTests が本番コードで全 case を読む (#1422)。zero-shot のモデル (mask 無し) では読み込み時の幅 (PiperModel.SpeakerEmbeddingDim、公開モデルは 192) に 0 埋め・切り詰めて警告し、mask 付きのモデルでは幅が違えば wrong-dim (#1082)。空のファイルは 0 埋めせずエラー。CLI を通すテスト (ConfigInterpretationCliTests) は短い・長いファイルの幅合わせと警告、空のファイルの拒否を確かめる"
 
 [feature.cells."Rust core"]
 status = "implemented"
@@ -1977,7 +1977,7 @@ status = "implemented"
 files = ["src/rust/piper-cli/src/main.rs"]
 tests = ["src/rust/piper-cli/tests/test_cli_smoke.rs", "src/rust/piper-cli/src/main.rs"]
 refs = ["--speaker-embedding", "load_speaker_embedding"]
-note = "--speaker-embedding PATH (.npy か raw float32 LE を magic で判定、幅はモデルの入力で決まり違えば wrong-dim、0 埋め・切り詰めはしない #1082) を load_speaker_embedding が読む。.npy の dtype・fortran_order・データ不足は共通 fixture tests/fixtures/speaker_embedding/cases.json の規則 (main.rs の単体テストが全 case を読む、#1422)。--speaker / --reference-audio との排他を CLI で判定する。CLI を起動するテストは --speaker との排他エラーだけで、埋め込みで合成するテストは無い (読み込みは main.rs 内の単体テスト)"
+note = "--speaker-embedding PATH (.npy か raw float32 LE を magic で判定、zero-shot のモデル (mask 無し) では読み込み時の幅に 0 埋め・切り詰めて警告し、ほかのモデルでは幅が違えば wrong-dim、#1082) を load_speaker_embedding が読む。.npy の dtype・fortran_order・データ不足は共通 fixture tests/fixtures/speaker_embedding/cases.json の規則 (main.rs の単体テストが全 case を読む、#1422)。--speaker / --reference-audio との排他を CLI で判定する。空のファイルは 0 埋めせずエラー。CLI を起動するテスト (test_cli_smoke.rs) は zero-shot モデルへの幅合わせと警告、空のファイルの拒否、JSONL の埋め込みの wrong-dim を確かめる"
 
 [feature.cells."Rust G2P"]
 status = "n/a"
@@ -1992,14 +1992,14 @@ status = "implemented"
 files = ["src/go/piperplus/options.go", "src/go/piperplus/speaker_encoder.go", "src/go/piperplus/engine.go"]
 tests = ["src/go/piperplus/zero_shot_test.go", "src/go/piperplus/options_test.go", "src/go/piperplus/synthesize_test.go", "src/go/piperplus/speaker_embedding_file_test.go"]
 refs = ["LoadSpeakerEmbeddingFile", "WithSpeakerEmbedding", "SpeakerEmbedding"]
-note = "WithSpeakerEmbedding / SynthesisRequest.SpeakerEmbedding / LoadSpeakerEmbeddingFile (.npy は magic で判定、それ以外は raw float32 LE。.npy の dtype・fortran_order・データ不足は共通 fixture tests/fixtures/speaker_embedding/cases.json の規則で speaker_embedding_file_test.go が全 case を読む、#1422)。長さは合わせず、読み込み時の幅と違えば wrong-dim (TestSpeakerEmbeddingOfAnotherWidthIsWrongDim、#1082)。推論まで通す zero_shot_test.go は build tag integration"
+note = "WithSpeakerEmbedding / SynthesisRequest.SpeakerEmbedding / LoadSpeakerEmbeddingFile (.npy は magic で判定、それ以外は raw float32 LE。.npy の dtype・fortran_order・データ不足は共通 fixture tests/fixtures/speaker_embedding/cases.json の規則で speaker_embedding_file_test.go が全 case を読む、#1422)。API に渡した埋め込みは長さを合わせず、読み込み時の幅と違えば wrong-dim (TestSpeakerEmbeddingOfAnotherWidthIsWrongDim、#1082)。FitSpeakerEmbedding は CLI が zero-shot のモデルで長さを合わせるのに使う。推論まで通す zero_shot_test.go は build tag integration"
 
 [feature.cells."Go CLI"]
 status = "implemented"
 files = ["src/go/cmd/piper-plus/main.go"]
 tests = ["src/go/cmd/piper-plus/main_test.go"]
 refs = ["speaker-embedding"]
-note = "ファイル読み込みは runtime の LoadSpeakerEmbeddingFile。.npy は共通 fixture の規則で読む (speaker_embedding_file_test.go、#1422)。長さは 0 埋め・切り詰めず、LoadVoice が決めた幅と違えば wrong-dim (Rust / C# / C++ と同じ、#1082)。CLI は --reference-audio / --speaker との排他を自前で判定する。CLI のテストはフラグ登録の確認 (TestRootCmd_LocalFlags_Defined) だけ"
+note = "ファイル読み込みは runtime の LoadSpeakerEmbeddingFile。.npy は共通 fixture の規則で読む (speaker_embedding_file_test.go、#1422)。zero-shot のモデル (Voice.IsZeroShot: speaker_embedding があり mask が無い) では LoadVoice が決めた幅 (Voice.SpeakerEmbeddingDim、公開モデルは 192) に 0 埋め・切り詰めて警告する (Rust / C# / C++ と同じ、speaker_embedding_test.go、#1422)。mask 付きのモデルでは幅が違えば wrong-dim (#1082)。CLI は --reference-audio / --speaker との排他を自前で判定する。空のファイルはモデルを読む前にエラー (TestCLI_EmptySpeakerEmbeddingFileIsRejected が CLI を通して確かめる)。幅合わせは fitSpeakerEmbeddingForModel の単体テスト"
 
 [feature.cells."Go G2P"]
 status = "n/a"
@@ -2021,7 +2021,7 @@ status = "implemented"
 files = ["src/cpp/main.cpp", "src/cpp/speaker_embedding_io.hpp", "src/cpp/piper_plus_c_api.cpp", "src/cpp/piper_plus.h"]
 tests = ["src/cpp/tests/test_zero_shot_e2e.cpp", "src/cpp/tests/test_speaker_embedding.cpp"]
 refs = ["speaker_embedding_dim", "readSpeakerEmbeddingFileIn"]
-note = "CLI は --speaker-embedding を readSpeakerEmbeddingFileIn で 1 回だけ読み、.npy (先頭の \\x93NUMPY で判定) か raw float32 LE かをファイルの中身で見分ける (Rust / Go / C# と同じ。名前は見ない)。.npy の dtype・fortran_order・データ不足は共通 fixture tests/fixtures/speaker_embedding/cases.json の規則 (test_speaker_embedding が全 case を読む)。長さはモデルで決める: 0 埋め・切り詰めはせず、モデルの幅と違えば wrong-dim (Rust / C# / Go と同じ、#1082)、入力の無いモデルは警告して無視。Python は .npy だけを読み、長さを合わせない。C API は PiperPlusSynthOptions.speaker_embedding / speaker_embedding_dim。test_zero_shot_e2e は C API 経由で合成する (モデルが無いと GTEST_SKIP)。test_speaker_embedding_cli は CLI を起動し、.npy (1.0 / 2.0) と raw で同じ値なら同じ WAV、値が違えば違う WAV、短い .npy はモデルの幅と違うので wrong-dim、警告はモデルに入力が無いときだけ、を確かめる (#1422)。test_voice_cloning_cli.cpp は main.cpp の解析を写した複製を検査するだけ"
+note = "CLI は --speaker-embedding を readSpeakerEmbeddingFileIn で 1 回だけ読み、.npy (先頭の \\x93NUMPY で判定) か raw float32 LE かをファイルの中身で見分ける (Rust / Go / C# と同じ。名前は見ない)。.npy の dtype・fortran_order・データ不足は共通 fixture tests/fixtures/speaker_embedding/cases.json の規則 (test_speaker_embedding が全 case を読む)。長さはモデルで決める: zero-shot (mask 無しの speaker_embedding) は読み込み時の幅に 0 埋め・切り詰めて警告し (Rust / C# / Go と同じ)、mask 付きはモデルの幅と違えば wrong-dim (#1082)、入力の無いモデルは警告して無視。Python は .npy だけを読み、長さを合わせない。C API は PiperPlusSynthOptions.speaker_embedding / speaker_embedding_dim。test_zero_shot_e2e は C API 経由で合成する (モデルが無いと GTEST_SKIP)。test_speaker_embedding_cli は CLI を起動し、.npy (1.0 / 2.0) と raw で同じ値なら同じ WAV、値が違えば違う WAV、短い .npy・長い raw は zero-shot モデルの幅に 0 埋め・切り詰めて警告する、空のファイルは非 0 で止まる、を確かめる (#1422)。test_voice_cloning_cli.cpp は main.cpp の解析を写した複製を検査するだけ"
 
 [feature.cells."iOS SPM"]
 status = "implemented"

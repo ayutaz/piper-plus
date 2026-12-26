@@ -1004,19 +1004,89 @@ fn cli_rejects_config_dim_mismatch_at_load() {
         ));
 }
 
-/// `--speaker-embedding` with a file whose length differs from the model's
-/// width (192) fails with `wrong-dim` instead of being padded to 192.
+/// `--speaker-embedding` with a file shorter or longer than the zero-shot
+/// model's width (192 in `zero-shot-test.onnx`, no `speaker_embedding_mask`)
+/// is fitted to that width with a warning: zeros are appended to a short file
+/// and a long one is cut. The audio equals the one from a file that already
+/// holds the fitted 192 values.
 #[test]
-fn cli_rejects_speaker_embedding_of_the_wrong_width() {
+fn cli_fits_a_speaker_embedding_file_to_the_zero_shot_width() {
     let tmp = tempfile::tempdir().unwrap();
     let Some(model) = isolated_model("zero-shot-test", tmp.path()) else {
         eprintln!("SKIP: zero-shot test model not found");
         return;
     };
     let config = edited_config("zero-shot-test", tmp.path(), |_| {});
-    let embedding = tmp.path().join("emb.bin");
-    let bytes: Vec<u8> = (0..100).flat_map(|_| 0.1f32.to_le_bytes()).collect();
-    std::fs::write(&embedding, bytes).unwrap();
+    let write = |name: &str, values: &[f32]| {
+        let path = tmp.path().join(name);
+        let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+        std::fs::write(&path, bytes).unwrap();
+        path
+    };
+    let values: Vec<f32> = (0..300).map(|i| (i as f32 * 0.37).sin() * 0.1).collect();
+    let mut padded = values[..100].to_vec();
+    padded.resize(192, 0.0);
+    let cases = [
+        ("short.bin", values[..100].to_vec(), padded, 100),
+        ("long.bin", values.clone(), values[..192].to_vec(), 300),
+    ];
+    for (name, file_values, fitted, count) in cases {
+        let file = write(name, &file_values);
+        let exact = write(&format!("exact-{name}"), &fitted);
+        let run = |embedding: &std::path::Path, out: &str| {
+            let out = tmp.path().join(out);
+            let assert = cli()
+                .args([
+                    "--model",
+                    model.to_str().unwrap(),
+                    "--config",
+                    config.to_str().unwrap(),
+                    "--speaker-embedding",
+                    embedding.to_str().unwrap(),
+                    "--output-file",
+                    out.to_str().unwrap(),
+                    "--no-warmup",
+                    "--noise-scale",
+                    "0",
+                    "--noise-w",
+                    "0",
+                ])
+                .write_stdin("{\"phoneme_ids\": [1, 8, 8, 8, 8, 8, 2]}\n")
+                .assert()
+                .success();
+            let stderr = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
+            (std::fs::read(&out).unwrap(), stderr)
+        };
+        let (audio, stderr) = run(&file, &format!("{name}.wav"));
+        assert!(
+            stderr.contains(&format!(
+                "Speaker embedding has {count} values, expected 192; padding/truncating"
+            )),
+            "{name}: missing the fit warning in {stderr}"
+        );
+        let (exact_audio, exact_stderr) = run(&exact, &format!("exact-{name}.wav"));
+        assert!(
+            !exact_stderr.contains("padding/truncating"),
+            "{name}: a 192-value file needs no fit"
+        );
+        assert_eq!(audio, exact_audio, "{name}: fitted file = exact file");
+    }
+}
+
+/// An empty `--speaker-embedding` file (no values) is rejected, even for a
+/// zero-shot model: padding it would synthesize an all-zero speaker and hide
+/// the broken file. Only a file with at least one value is fitted.
+#[test]
+fn cli_rejects_an_empty_speaker_embedding_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(model) = isolated_model("zero-shot-test", tmp.path()) else {
+        eprintln!("SKIP: zero-shot test model not found");
+        return;
+    };
+    let config = edited_config("zero-shot-test", tmp.path(), |_| {});
+    let empty = tmp.path().join("empty.bin");
+    std::fs::write(&empty, b"").unwrap();
+    let out = tmp.path().join("out.wav");
     cli()
         .args([
             "--model",
@@ -1024,12 +1094,43 @@ fn cli_rejects_speaker_embedding_of_the_wrong_width() {
             "--config",
             config.to_str().unwrap(),
             "--speaker-embedding",
-            embedding.to_str().unwrap(),
+            empty.to_str().unwrap(),
+            "--output-file",
+            out.to_str().unwrap(),
+            "--no-warmup",
+        ])
+        .write_stdin("{\"phoneme_ids\": [1, 8, 8, 8, 8, 8, 2]}\n")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("Speaker embedding file is empty"));
+    assert!(!out.exists(), "no audio for an empty speaker embedding");
+}
+
+/// A JSONL line's own `speaker_embedding` is not fitted: its length must be
+/// the model's width (`wrong-dim`), even for the zero-shot model.
+#[test]
+fn cli_rejects_a_jsonl_speaker_embedding_of_the_wrong_width() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(model) = isolated_model("zero-shot-test", tmp.path()) else {
+        eprintln!("SKIP: zero-shot test model not found");
+        return;
+    };
+    let config = edited_config("zero-shot-test", tmp.path(), |_| {});
+    let line = serde_json::json!({
+        "phoneme_ids": [1, 8, 8, 8, 8, 8, 2],
+        "speaker_embedding": vec![0.1f32; 100],
+    });
+    cli()
+        .args([
+            "--model",
+            model.to_str().unwrap(),
+            "--config",
+            config.to_str().unwrap(),
             "--output-file",
             tmp.path().join("out.wav").to_str().unwrap(),
             "--no-warmup",
         ])
-        .write_stdin("{\"phoneme_ids\": [1, 8, 8, 8, 8, 8, 2]}\n")
+        .write_stdin(format!("{line}\n"))
         .assert()
         .failure()
         .stderr(predicate::str::contains(

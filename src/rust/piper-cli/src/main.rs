@@ -6,8 +6,8 @@ use clap::Parser;
 
 use piper_plus::phonemize::custom_dict::CustomDictionary;
 use piper_plus::{
-    OnnxEngine, PiperVoice, SynthesisParams, SynthesisRequest, SynthesisResult, VoiceConfig, audio,
-    config,
+    ModelCapabilities, OnnxEngine, PiperVoice, SynthesisParams, SynthesisRequest, SynthesisResult,
+    VoiceConfig, audio, config,
     input::{JsonlReader, JsonlUtterance},
 };
 
@@ -415,7 +415,7 @@ fn run_streaming(
     validate_language_override(cli.language.as_deref(), voice_config)?;
     let custom_dict = load_custom_dict(&cli.custom_dicts);
     let dict = custom_dict.as_ref();
-    let params = build_synthesis_params(cli, voice_config, speaker_emb)?;
+    let mut params = build_synthesis_params(cli, voice_config, speaker_emb)?;
     let mut stdout = std::io::stdout().lock();
     let silence = cli.sentence_silence;
 
@@ -431,6 +431,11 @@ fn run_streaming(
 
     let written = if let Some(inputs) = inputs {
         let mut voice = load_voice(cli, model_path, config_arg)?;
+        params.speaker_embedding = cli_speaker_embedding_for_model(
+            cli,
+            params.speaker_embedding.take(),
+            voice.engine().capabilities(),
+        );
         let mut written = 0;
         for sentences in inputs {
             let chunks = voice.synthesize_sentences(sentences, &params);
@@ -440,6 +445,11 @@ fn run_streaming(
     } else {
         let mut engine = OnnxEngine::load(model_path, voice_config, &cli.device)
             .context("Failed to load ONNX model")?;
+        params.speaker_embedding = cli_speaker_embedding_for_model(
+            cli,
+            params.speaker_embedding.take(),
+            engine.capabilities(),
+        );
         if !cli.no_warmup {
             tracing::info!("Warming up ORT session...");
             if let Err(e) = engine.warmup(piper_plus::DEFAULT_WARMUP_RUNS) {
@@ -1054,7 +1064,9 @@ fn main() -> Result<()> {
             batch_path.display()
         );
 
-        let params = build_synthesis_params(&cli, voice.config(), speaker_emb.clone())?;
+        let speaker_emb =
+            cli_speaker_embedding_for_model(&cli, speaker_emb, voice.engine().capabilities());
+        let params = build_synthesis_params(&cli, voice.config(), speaker_emb)?;
         for (i, line) in lines.iter().enumerate() {
             let idx = i + 1;
             let text_to_synth = if let Some(ref dict) = custom_dict {
@@ -1134,7 +1146,9 @@ fn main() -> Result<()> {
             return Ok(());
         }
 
-        let params = build_synthesis_params(&cli, voice.config(), speaker_emb.clone())?;
+        let speaker_emb =
+            cli_speaker_embedding_for_model(&cli, speaker_emb, voice.engine().capabilities());
+        let params = build_synthesis_params(&cli, voice.config(), speaker_emb)?;
         let result = voice
             .synthesize_with_params(&text_to_synth, &params)
             .context("Failed to synthesize text")?;
@@ -1201,6 +1215,7 @@ fn main() -> Result<()> {
         // JSONL stdin パイプライン (既存)
         let mut engine = OnnxEngine::load(&model_path, &voice_config, &cli.device)
             .context("Failed to load ONNX model")?;
+        let speaker_emb = cli_speaker_embedding_for_model(&cli, speaker_emb, engine.capabilities());
 
         // ORT warmup: JIT 最適化キャッシュを温める (失敗は非致命的)
         if !cli.no_warmup {
@@ -1288,10 +1303,8 @@ fn main() -> Result<()> {
 /// Load a speaker embedding from a raw binary file (float32 little endian)
 /// or a NumPy .npy file (header + float32).
 ///
-/// The values are returned as read: the engine checks their count against
-/// the model's `speaker_embedding` width resolved at load and fails with
-/// `piper-plus: speaker_embedding: wrong-dim` when they differ (Issue #1082).
-/// Padding or truncating to a fixed width would hide a wrong file.
+/// The values are returned as read. Once the model is loaded,
+/// [`cli_speaker_embedding_for_model`] fits them to a zero-shot model's width.
 fn load_speaker_embedding(path: &std::path::Path) -> Result<Vec<f32>> {
     let embedding = read_speaker_embedding_values(path)?;
 
@@ -1302,8 +1315,51 @@ fn load_speaker_embedding(path: &std::path::Path) -> Result<Vec<f32>> {
     Ok(embedding)
 }
 
-/// The values in a `--speaker-embedding` file, as read (no width adjustment;
-/// the engine checks the count against the model, Issue #1082).
+/// The CLI's speaker embedding as the loaded model gets it. Only a
+/// `--speaker-embedding` file is fitted ([`fit_speaker_embedding_to_model`]);
+/// a `--reference-audio` embedding, a JSONL line's `speaker_embedding` and the
+/// public APIs keep their length, and the engine fails with
+/// `piper-plus: speaker_embedding: wrong-dim` when it differs from the width.
+fn cli_speaker_embedding_for_model(
+    cli: &Cli,
+    embedding: Option<Vec<f32>>,
+    capabilities: &ModelCapabilities,
+) -> Option<Vec<f32>> {
+    match embedding {
+        Some(values) if cli.speaker_embedding.is_some() => {
+            Some(fit_speaker_embedding_to_model(values, capabilities))
+        }
+        other => other,
+    }
+}
+
+/// Fit `--speaker-embedding` file values to a zero-shot model: one that
+/// declares `speaker_embedding` and no `speaker_embedding_mask`. A short file
+/// is padded with zeros and a long one truncated to the width resolved at load
+/// (`ModelCapabilities::speaker_embedding_dim`: the graph's static width, else
+/// config.json `speaker_embedding_dim`), with a warning. A model with
+/// `speaker_embedding_mask` gets the values unchanged, so a wrong length fails
+/// with `wrong-dim`.
+fn fit_speaker_embedding_to_model(
+    mut embedding: Vec<f32>,
+    capabilities: &ModelCapabilities,
+) -> Vec<f32> {
+    let dim = capabilities.speaker_embedding_dim;
+    let zero_shot = capabilities.has_speaker_embedding && !capabilities.has_speaker_embedding_mask;
+    if !zero_shot || dim == 0 || embedding.len() == dim {
+        return embedding;
+    }
+    tracing::warn!(
+        "Speaker embedding has {} values, expected {}; padding/truncating",
+        embedding.len(),
+        dim
+    );
+    embedding.resize(dim, 0.0);
+    embedding
+}
+
+/// The values in a `--speaker-embedding` file, as read (before
+/// [`fit_speaker_embedding_to_model`]).
 fn read_speaker_embedding_values(path: &std::path::Path) -> Result<Vec<f32>> {
     let bytes = std::fs::read(path)
         .with_context(|| format!("Cannot open speaker embedding: {}", path.display()))?;
@@ -1640,15 +1696,95 @@ mod tests {
         }
     }
 
+    fn speaker_embedding_capabilities(dim: usize, mask: bool) -> ModelCapabilities {
+        ModelCapabilities {
+            has_sid: false,
+            has_spk_emb: true,
+            has_lid: false,
+            has_prosody: false,
+            has_duration_output: false,
+            has_speaker_embedding: true,
+            has_speaker_embedding_mask: mask,
+            speaker_embedding_dim: dim,
+        }
+    }
+
+    /// A `--speaker-embedding` file of the wrong length is fitted to a
+    /// zero-shot model's width (the one resolved at load, not a fixed 192):
+    /// zeros after a short file, a long file cut.
     #[test]
-    fn test_load_speaker_embedding_keeps_the_values_it_read() {
-        // 100 values stay 100 values: the engine compares the count with the
-        // model's speaker_embedding width and fails with `wrong-dim` (#1082).
-        // Padding to a fixed 192 would hide a wrong file.
+    fn test_load_speaker_embedding_wrong_size_pads() {
         let values: Vec<f32> = (0..100).map(|i| i as f32).collect();
         let (_file, path) = write_raw_floats(&values);
         let emb = load_speaker_embedding(&path).expect("load_speaker_embedding");
-        assert_eq!(emb, values);
+        assert_eq!(emb, values, "the loader keeps the values it read");
+
+        for dim in [192, 256] {
+            let fitted = fit_speaker_embedding_to_model(
+                emb.clone(),
+                &speaker_embedding_capabilities(dim, false),
+            );
+            assert_eq!(fitted.len(), dim, "padded to the model width {dim}");
+            assert_eq!(&fitted[..100], values.as_slice());
+            assert!(fitted[100..].iter().all(|&v| v == 0.0), "zero padding");
+        }
+
+        let long: Vec<f32> = (0..300).map(|i| i as f32).collect();
+        let fitted = fit_speaker_embedding_to_model(
+            long.clone(),
+            &speaker_embedding_capabilities(192, false),
+        );
+        assert_eq!(fitted, long[..192].to_vec(), "truncated to the model width");
+    }
+
+    /// A model with `speaker_embedding_mask` gets the file's values unchanged
+    /// (the engine fails with `wrong-dim`), and so does a model whose width
+    /// already matches.
+    #[test]
+    fn test_speaker_embedding_is_not_fitted_for_a_mask_model() {
+        let values = vec![0.5f32; 100];
+        let mask = speaker_embedding_capabilities(192, true);
+        assert_eq!(
+            fit_speaker_embedding_to_model(values.clone(), &mask),
+            values
+        );
+        let exact = vec![0.5f32; 192];
+        assert_eq!(
+            fit_speaker_embedding_to_model(
+                exact.clone(),
+                &speaker_embedding_capabilities(192, false)
+            ),
+            exact
+        );
+    }
+
+    /// Only a `--speaker-embedding` file is fitted; an embedding from
+    /// `--reference-audio` keeps its length.
+    #[test]
+    fn test_only_the_speaker_embedding_file_is_fitted() {
+        let zero_shot = speaker_embedding_capabilities(192, false);
+        let values = vec![0.5f32; 100];
+        let file = Cli::parse_from(["piper-plus-cli", "--speaker-embedding", "emb.bin"]);
+        assert_eq!(
+            cli_speaker_embedding_for_model(&file, Some(values.clone()), &zero_shot)
+                .map(|e| e.len()),
+            Some(192)
+        );
+        let reference = Cli::parse_from([
+            "piper-plus-cli",
+            "--reference-audio",
+            "ref.wav",
+            "--speaker-encoder-model",
+            "enc.onnx",
+        ]);
+        assert_eq!(
+            cli_speaker_embedding_for_model(&reference, Some(values.clone()), &zero_shot),
+            Some(values)
+        );
+        assert_eq!(
+            cli_speaker_embedding_for_model(&file, None, &zero_shot),
+            None
+        );
     }
 
     #[test]

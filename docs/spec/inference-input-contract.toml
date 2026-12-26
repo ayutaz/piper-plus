@@ -765,9 +765,13 @@ consumers = [
 # read alike in all five: tests/fixtures/speaker_embedding/cases.json, made by
 # scripts/regenerate_speaker_embedding_fixture.py, lists the values each case
 # gives or the reason (dtype / fortran_order / truncated) it is an error.
-# The values read are not padded or truncated to a fixed length: they must
-# have the width resolved in [speaker_embedding.resolution] (Issue #1082),
-# and a different length is wrong-dim in every runtime.
+# A zero-shot model (speaker_embedding without speaker_embedding_mask) gets
+# the width resolved in [speaker_embedding.resolution] (192 for the public
+# models) in the Rust, Go, C# and C++ CLIs: fewer values are padded with
+# zeros, more are truncated, with a warning. A file with no values is an
+# error, not padded (an all-zero speaker would hide the broken file). Any
+# other model, an embedding in a JSONL line and one given to a library API
+# must already have that width; a different length is wrong-dim (#1082).
 [speaker_embedding.file]
 npy_magic = "\\x93NUMPY"
 npy_versions = ["1.0", "2.0", "3.0"]
@@ -775,7 +779,10 @@ npy_dtypes = ["<f4", ">f4", "<f8", ">f8"]   # float64 is cast to float32
 npy_order = "C; fortran_order only with at most one dimension above 1"
 npy_short_data = "error (truncated); bytes after the data are ignored"
 raw_format = "float32 little-endian, a multiple of 4 bytes (not read by Python)"
-length = "the width of [speaker_embedding.resolution]; a different length is wrong-dim (#1082), never padded or truncated"
+zero_shot_length = 192
+empty_file = "error in the Rust, Go, C# and C++ CLIs; only a file with at least one value is padded"
+zero_shot_length_source = "the width of [speaker_embedding.resolution]; zero_shot_length is the public models' width"
+other_length = "the width of [speaker_embedding.resolution]; a different length is wrong-dim (#1082)"
 fixture = "tests/fixtures/speaker_embedding/cases.json"
 
 [speaker_embedding.error_codes]

@@ -324,6 +324,16 @@ func runSynthesize(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("--speaker and --reference-audio/--speaker-embedding are mutually exclusive (speaker_id and speaker_embedding cannot both be specified)")
 	}
 
+	// Read --speaker-embedding before the model is loaded, so an unreadable or
+	// empty file fails first. It is fitted to the model's width below.
+	var speakerEmbeddingValues []float32
+	if speakerEmbedding != "" {
+		speakerEmbeddingValues, err = loadSpeakerEmbeddingFlag(speakerEmbedding)
+		if err != nil {
+			return err
+		}
+	}
+
 	// Initialize ONNX Runtime.
 	if err := piperplus.Init(""); err != nil {
 		return fmt.Errorf("failed to initialize ONNX Runtime: %w", err)
@@ -354,15 +364,9 @@ func runSynthesize(cmd *cobra.Command, args []string) error {
 	// Load speaker embedding from flags (--speaker-embedding takes priority over
 	// --reference-audio + --speaker-encoder-model).
 	if speakerEmbedding != "" {
-		emb, err := piperplus.LoadSpeakerEmbeddingFile(speakerEmbedding)
-		if err != nil {
-			return fmt.Errorf("failed to load speaker embedding: %w", err)
-		}
+		emb := speakerEmbeddingValues
 		logger.Info("loaded speaker embedding", "path", speakerEmbedding, "dims", len(emb))
-		// The values are passed as read: the width is the model's (graph or
-		// config speaker_embedding_dim) and another count is wrong-dim at
-		// synthesis, with no padding or truncation (#1082).
-		resolvedSpeakerEmbedding = emb
+		resolvedSpeakerEmbedding = fitSpeakerEmbeddingForModel(emb, voice.IsZeroShot(), voice.SpeakerEmbeddingDim(), logger)
 	} else if referenceAudio != "" {
 		encoderPath := speakerEncoderModel
 		if encoderPath == "" {
@@ -887,4 +891,35 @@ func writeTimingFile(result *piperplus.SynthesisResult, voice *piperplus.Voice, 
 
 	logger.Info("timing written", "path", path, "format", timingFormat)
 	return nil
+}
+
+// loadSpeakerEmbeddingFlag reads a --speaker-embedding file. A file with no
+// values is an error: padding it would synthesize an all-zero speaker and
+// hide the broken file, so only an embedding with at least one value is
+// fitted to a zero-shot model's width.
+func loadSpeakerEmbeddingFlag(path string) ([]float32, error) {
+	emb, err := piperplus.LoadSpeakerEmbeddingFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load speaker embedding: %w", err)
+	}
+	if len(emb) == 0 {
+		return nil, fmt.Errorf("failed to load speaker embedding: speaker embedding file is empty: %s", path)
+	}
+	return emb, nil
+}
+
+// fitSpeakerEmbeddingForModel returns a --speaker-embedding file's values as
+// the model takes them. A zero-shot model (speaker_embedding input, no
+// speaker_embedding_mask) takes dim values, the width resolved when the voice
+// was loaded (the graph's, else the config's speaker_embedding_dim), so a
+// shorter embedding is padded with zeros and a longer one truncated, with a
+// warning, as the Rust / C# / C++ CLIs do (Issue #1422). Any other model gets
+// emb unchanged, and a count other than its width is wrong-dim at synthesis
+// (#1082); so is an embedding given through JSONL or the library API.
+func fitSpeakerEmbeddingForModel(emb []float32, zeroShot bool, dim int, logger *slog.Logger) []float32 {
+	if !zeroShot || dim <= 0 || len(emb) == dim {
+		return emb
+	}
+	logger.Warn(fmt.Sprintf("Speaker embedding has %d values, expected %d; padding/truncating", len(emb), dim))
+	return piperplus.FitSpeakerEmbedding(emb, dim)
 }

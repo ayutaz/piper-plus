@@ -9,6 +9,23 @@ import (
 	"strings"
 )
 
+// ZeroShotSpeakerEmbeddingDim is the number of values the speaker_embedding
+// input of a zero-shot model (speaker_embedding without
+// speaker_embedding_mask) takes: the CAM++ embedding width. A loaded voice
+// uses the width resolved from its graph (Voice.SpeakerEmbeddingDim).
+const ZeroShotSpeakerEmbeddingDim = CampplusEmbeddingDim
+
+// FitSpeakerEmbedding returns a copy of emb with exactly dim values: padded
+// with zeros when emb is shorter, truncated when it is longer.
+func FitSpeakerEmbedding(emb []float32, dim int) []float32 {
+	if dim < 0 {
+		dim = 0
+	}
+	out := make([]float32, dim)
+	copy(out, emb)
+	return out
+}
+
 // LoadSpeakerEmbeddingFile reads a pre-computed speaker embedding from a file.
 //
 // A file that starts with the NumPy magic (\x93NUMPY) is read as .npy, as

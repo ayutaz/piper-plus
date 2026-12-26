@@ -14,12 +14,21 @@
 //
 // That last line is the problem: nothing enforces it, and a mirror cannot
 // catch drift in the thing it mirrors (issue #703). What these functions
-// decide is how many floats a file yields.
+// decide is how many floats a file yields and what happens when that is not
+// the model's width -- get it wrong and the voice silently changes rather than
+// failing, so the padding/truncation rule is exactly the part that needs a
+// test against the real code.
 //
-// Neither pads nor truncates (#1082): the width is the voice's, resolved when
-// it is loaded (ModelSession::speakerEmbeddingDim), and a file of another
-// length is an error ("piper-plus: speaker_embedding: wrong-dim") rather than
-// a zero-padded vector that sounds like a different speaker.
+// The readers never pad or truncate. fitSpeakerEmbeddingDimIn pads with zeros
+// or truncates to a width the caller gives: the CLI's --speaker-embedding file
+// for a zero-shot model (speaker_embedding without a mask) is fitted to the
+// width the voice resolved at load (ModelSession::speakerEmbeddingDim, #1082),
+// as the Rust and C# CLIs do. A model with a mask, the JSONL speaker_embedding
+// and the C API reject another length ("piper-plus: speaker_embedding:
+// wrong-dim") instead.
+//
+// Warnings go through a callback rather than spdlog so this header stays
+// dependency-free; main.cpp passes a lambda that calls spdlog::warn.
 //
 // Depends only on the standard library, so the test links neither onnxruntime
 // nor spdlog.
@@ -32,6 +41,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <ios>
 #include <iterator>
 #include <stdexcept>
@@ -44,10 +54,8 @@ namespace piper {
 //
 // Format matches the Rust CLI's `--speaker-embedding`
 // (src/rust/piper-cli/src/main.rs:load_speaker_embedding), so a file written
-// by one runtime is readable by the other. Like the .npy-aware loader below,
-// it does NOT pad or truncate: the caller compares the length against the
-// model's own speaker_embedding dimension and fails on a mismatch, which is
-// the behaviour a cross-runtime format needs.
+// by one runtime is readable by the other. It does NOT pad or truncate: the
+// caller decides what another length means for the model it feeds.
 inline std::vector<float> loadSpeakerEmbeddingBinIn(
     const std::filesystem::path &path) {
   std::ifstream f(path, std::ios::binary | std::ios::ate);
@@ -244,12 +252,38 @@ inline std::vector<float> readSpeakerEmbeddingFileIn(const std::filesystem::path
     return floats;
 }
 
-// Load a speaker embedding from a raw float32 binary file or a NumPy .npy
-// file (readSpeakerEmbeddingFileIn), returning the values as stored. The
-// caller checks the length against the voice's speaker_embedding width
-// (#1082); nothing is padded or truncated.
-inline std::vector<float> loadSpeakerEmbeddingIn(const std::filesystem::path& path) {
-    return readSpeakerEmbeddingFileIn(path);
+// Pad with zeros or truncate `embedding` to `dim`, the width of the zero-shot
+// model's speaker_embedding input resolved at load (the Rust and C# CLIs do
+// the same). A `dim` of 0 or less (no speaker_embedding input) leaves the
+// values alone. An empty embedding is an error, not `dim` zeros: only one
+// with at least one value is padded (the Rust and Go CLIs reject an empty
+// file too). `onDimensionAdjusted(actual, expected)` is invoked, when set,
+// whenever that resize happens. Padding with zeros produces a valid-looking
+// but wrong voice rather than an error, so the notification is the only
+// signal the caller gets.
+inline void fitSpeakerEmbeddingDimIn(
+    std::vector<float>& embedding, std::int64_t dim,
+    const std::function<void(std::size_t, std::int64_t)>& onDimensionAdjusted = nullptr) {
+    if (dim <= 0) return;
+    if (embedding.empty()) {
+        throw std::runtime_error("Speaker embedding file is empty (no values)");
+    }
+    if (static_cast<std::int64_t>(embedding.size()) != dim) {
+        if (onDimensionAdjusted) {
+            onDimensionAdjusted(embedding.size(), dim);
+        }
+        embedding.resize(static_cast<std::size_t>(dim), 0.0f);
+    }
+}
+
+// readSpeakerEmbeddingFileIn, then fitSpeakerEmbeddingDimIn: a raw binary
+// file (float32) or a NumPy .npy file as `dim` values.
+inline std::vector<float> loadSpeakerEmbeddingIn(
+    const std::filesystem::path& path, std::int64_t dim,
+    const std::function<void(std::size_t, std::int64_t)>& onDimensionAdjusted = nullptr) {
+    auto embedding = readSpeakerEmbeddingFileIn(path);
+    fitSpeakerEmbeddingDimIn(embedding, dim, onDimensionAdjusted);
+    return embedding;
 }
 
 }  // namespace piper

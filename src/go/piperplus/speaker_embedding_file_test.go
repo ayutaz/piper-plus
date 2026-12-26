@@ -164,9 +164,55 @@ func TestLoadSpeakerEmbeddingFile_MalformedHeader(t *testing.T) {
 	}
 }
 
-// An embedding is used as read: one whose count is not the width resolved
-// when the voice is loaded is wrong-dim, never padded or truncated to it
-// (#1082, docs/spec/inference-input-contract.toml).
+func TestFitSpeakerEmbedding(t *testing.T) {
+	t.Run("shorter is padded with zeros", func(t *testing.T) {
+		got := FitSpeakerEmbedding([]float32{1, 2, 3}, 5)
+		want := []float32{1, 2, 3, 0, 0}
+		if len(got) != len(want) {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Fatalf("got %v, want %v", got, want)
+			}
+		}
+	})
+	t.Run("longer is truncated", func(t *testing.T) {
+		got := FitSpeakerEmbedding([]float32{1, 2, 3, 4, 5, 6}, 4)
+		want := []float32{1, 2, 3, 4}
+		if len(got) != len(want) {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Fatalf("got %v, want %v", got, want)
+			}
+		}
+	})
+	t.Run("exact length is unchanged", func(t *testing.T) {
+		in := []float32{1, 2, 3}
+		got := FitSpeakerEmbedding(in, 3)
+		if len(got) != 3 || got[0] != 1 || got[1] != 2 || got[2] != 3 {
+			t.Fatalf("got %v, want %v", got, in)
+		}
+	})
+	t.Run("input is not modified", func(t *testing.T) {
+		in := []float32{1, 2, 3}
+		got := FitSpeakerEmbedding(in, 2)
+		got[0] = 9
+		if in[0] != 1 {
+			t.Fatalf("FitSpeakerEmbedding changed its input: %v", in)
+		}
+	})
+	if ZeroShotSpeakerEmbeddingDim != 192 {
+		t.Fatalf("ZeroShotSpeakerEmbeddingDim = %d, want 192", ZeroShotSpeakerEmbeddingDim)
+	}
+}
+
+// An embedding given to the library is used as read: one whose count is not
+// the width resolved when the voice is loaded is wrong-dim, never padded or
+// truncated to it (#1082, docs/spec/inference-input-contract.toml). Only the
+// CLI fits a --speaker-embedding file to a zero-shot model's width.
 func TestSpeakerEmbeddingOfAnotherWidthIsWrongDim(t *testing.T) {
 	// A non-nil session that is never run: the check comes before inference.
 	e := &OnnxEngine{
@@ -213,5 +259,16 @@ func TestIsZeroShotInputs(t *testing.T) {
 				t.Fatalf("Voice.IsZeroShot() = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// Voice.SpeakerEmbeddingDim is the width resolved at load time, the one the
+// CLI fits a --speaker-embedding file to on a zero-shot model.
+func TestVoiceSpeakerEmbeddingDim(t *testing.T) {
+	for _, dim := range []int64{0, 192, 256} {
+		v := &Voice{engine: &OnnxEngine{speakerEmbeddingDim: dim}}
+		if got := v.SpeakerEmbeddingDim(); got != int(dim) {
+			t.Fatalf("SpeakerEmbeddingDim() = %d, want %d", got, dim)
+		}
 	}
 }

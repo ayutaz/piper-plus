@@ -190,3 +190,10 @@ func (v *Voice) Capabilities() ModelCapabilities {
 func (v *Voice) IsZeroShot() bool {
 	return v.engine.IsZeroShot()
 }
+
+// SpeakerEmbeddingDim returns the width of the model's speaker_embedding
+// input resolved when the voice was loaded, or 0 when the model has no such
+// input (see OnnxEngine.SpeakerEmbeddingDim).
+func (v *Voice) SpeakerEmbeddingDim() int {
+	return v.engine.SpeakerEmbeddingDim()
+}

@@ -20,13 +20,31 @@
 // against what ships (issue #703).
 namespace {
 
-// The width of test/models/test_speaker.npy (a CAM++ embedding). The loaders
-// themselves know no width: the voice's is resolved when it is loaded and
-// the CLI checks the file against it (#1082).
+// The width of zero-shot-test.onnx's speaker_embedding input (CAM++). The
+// fitting itself takes the width the voice resolved at load (#1082), not a
+// hard-coded 192: see FittingUsesTheWidthItIsGiven.
 constexpr int64_t EXPECTED_DIM = 192;
 
-std::vector<float> loadSpeakerEmbeddingImpl(const std::filesystem::path& path) {
-    return piper::loadSpeakerEmbeddingIn(path);
+// Records whether the loader had to pad or truncate. The production callback
+// is spdlog::warn, which a test cannot observe; padding with zeros yields a
+// valid-looking but wrong voice instead of an error, so whether it fired is
+// the interesting part.
+struct DimensionAdjustment {
+  bool fired = false;
+  std::size_t actual = 0;
+  int64_t expected = 0;
+};
+
+std::vector<float> loadSpeakerEmbeddingImpl(const std::filesystem::path &path,
+                                            DimensionAdjustment *adjust = nullptr) {
+    return piper::loadSpeakerEmbeddingIn(path, EXPECTED_DIM,
+                                         [adjust](std::size_t actual, int64_t expected) {
+                                             if (adjust != nullptr) {
+                                                 adjust->fired = true;
+                                                 adjust->actual = actual;
+                                                 adjust->expected = expected;
+                                             }
+                                         });
 }
 
 // Write raw float32 data to a temp file and return its path.
@@ -273,62 +291,76 @@ TEST_F(SpeakerEmbeddingTest, NpyV2NegativeValues) {
     }
 }
 
-TEST_F(SpeakerEmbeddingTest, NpyV2OtherSizeIsReturnedAsStored) {
-    // npy v2 containing only 10 floats: no zero padding (#1082); the CLI
-    // rejects it against the voice's width with wrong-dim.
+TEST_F(SpeakerEmbeddingTest, NpyV2WrongSizeIsPadded) {
+    // npy v2 containing only 10 floats -> padded to 192
     std::vector<float> small(10, 1.5f);
     auto path = writeNpyV2(tempDir, "small_v2.npy", small);
     auto result = loadSpeakerEmbeddingImpl(path);
 
-    ASSERT_EQ(result.size(), small.size());
+    ASSERT_EQ(result.size(), static_cast<size_t>(192));
     for (int i = 0; i < 10; ++i) {
         EXPECT_FLOAT_EQ(result[i], 1.5f) << "at index " << i;
+    }
+    for (int i = 10; i < 192; ++i) {
+        EXPECT_FLOAT_EQ(result[i], 0.0f) << "pad at " << i;
     }
 }
 
 // ============================================================
-// Other sizes: returned as stored, never padded or truncated (#1082)
+// Wrong-size / edge-case tests (padding / truncation)
 // ============================================================
 
-TEST_F(SpeakerEmbeddingTest, ShortFileIsNotPadded) {
+TEST_F(SpeakerEmbeddingTest, WrongSizeTooFewIsPadded) {
+    // Write only 10 floats -> should be padded to 192 with zeros
     std::vector<float> small(10, 9.9f);
     auto path = writeRawBinary(tempDir, "small.bin", small);
     auto result = loadSpeakerEmbeddingImpl(path);
 
-    ASSERT_EQ(result.size(), small.size());
+    ASSERT_EQ(result.size(), static_cast<size_t>(192));
     for (int i = 0; i < 10; ++i) {
         EXPECT_FLOAT_EQ(result[i], 9.9f) << "original value corrupted at " << i;
     }
+    for (int i = 10; i < 192; ++i) {
+        EXPECT_FLOAT_EQ(result[i], 0.0f) << "padding should be 0 at " << i;
+    }
 }
 
-TEST_F(SpeakerEmbeddingTest, LongFileIsNotTruncated) {
-    // A 256-wide (ECAPA-TDNN) embedding stays 256 wide.
+TEST_F(SpeakerEmbeddingTest, WrongSizeTooManyIsTruncated) {
+    // Write 256 floats -> should be truncated to 192
     std::vector<float> big(256, 7.7f);
-    big.back() = 9.0f;  // would be lost by a truncation
     auto path = writeRawBinary(tempDir, "big.bin", big);
     auto result = loadSpeakerEmbeddingImpl(path);
 
-    ASSERT_EQ(result.size(), big.size());
-    EXPECT_FLOAT_EQ(result.front(), 7.7f);
-    EXPECT_FLOAT_EQ(result.back(), 9.0f);
+    ASSERT_EQ(result.size(), static_cast<size_t>(192));
+    for (size_t i = 0; i < result.size(); ++i) {
+        EXPECT_FLOAT_EQ(result[i], 7.7f) << "at index " << i;
+    }
 }
 
-TEST_F(SpeakerEmbeddingTest, EmptyFileYieldsNoValues) {
+TEST_F(SpeakerEmbeddingTest, EmptyFileIsRejectedNotPadded) {
+    // A zero-byte file has no values: it is an error, not 192 zeros. Only an
+    // embedding with at least one value is padded (the Rust and Go CLIs too).
     auto path = tempDir / "empty.bin";
     { std::ofstream f(path); } // create empty file
 
-    auto result = loadSpeakerEmbeddingImpl(path);
-    EXPECT_TRUE(result.empty());
+    EXPECT_THROW(loadSpeakerEmbeddingImpl(path), std::runtime_error);
+    std::vector<float> none;
+    EXPECT_THROW(piper::fitSpeakerEmbeddingDimIn(none, EXPECTED_DIM), std::runtime_error);
+    EXPECT_TRUE(none.empty());
 }
 
-TEST_F(SpeakerEmbeddingTest, NpyOtherSizeIsReturnedAsStored) {
+TEST_F(SpeakerEmbeddingTest, NpyWrongSizeIsPadded) {
+    // npy containing only 10 floats -> padded to 192
     std::vector<float> small(10, 3.14f);
     auto path = writeNpyV1(tempDir, "small.npy", small);
     auto result = loadSpeakerEmbeddingImpl(path);
 
-    ASSERT_EQ(result.size(), small.size());
+    ASSERT_EQ(result.size(), static_cast<size_t>(192));
     for (int i = 0; i < 10; ++i) {
         EXPECT_FLOAT_EQ(result[i], 3.14f) << "at index " << i;
+    }
+    for (int i = 10; i < 192; ++i) {
+        EXPECT_FLOAT_EQ(result[i], 0.0f) << "pad at " << i;
     }
 }
 
@@ -557,24 +589,91 @@ TEST_F(SpeakerEmbeddingBinTest, AnEmptyFileYieldsAnEmptyVectorNotAThrow) {
 }
 
 // ===========================================================================
-// The .npy-aware loader keeps every length as stored (#1082).
+// The padding/truncation notification on the .npy-aware loader.
 //
-// It used to pad / truncate to a hard-coded 192 and only warn; padding with
-// zeros produces a valid-looking but WRONG voice. The width is now the
-// voice's (resolved at load) and the CLI fails on a mismatch.
+// Padding with zeros produces a valid-looking but WRONG voice rather than an
+// error, so whether the caller is told is the whole safety margin. The old
+// replica dropped the spdlog::warn entirely, so no test could see it.
 // ===========================================================================
 
-TEST_F(SpeakerEmbeddingTest, EveryLengthIsReturnedAsStored) {
-    for (const std::size_t n : {std::size_t{100}, static_cast<std::size_t>(EXPECTED_DIM),
-                                static_cast<std::size_t>(EXPECTED_DIM + 8)}) {
-        std::vector<float> values(n, 0.5f);
-        values.back() = 9.0f;
-        const auto path = writeRawBinary(tempDir, "len" + std::to_string(n) + ".bin", values);
-        const auto got = loadSpeakerEmbeddingImpl(path);
-        ASSERT_EQ(got.size(), n);
-        EXPECT_FLOAT_EQ(got.front(), 0.5f);
-        EXPECT_FLOAT_EQ(got.back(), 9.0f);
-    }
+TEST_F(SpeakerEmbeddingTest, ShortEmbeddingReportsTheAdjustmentItMade) {
+    const std::vector<float> values(100, 0.5f);
+    const auto path = writeRawBinary(tempDir, "short100.bin", values);
+
+    DimensionAdjustment adjust;
+    const auto got = loadSpeakerEmbeddingImpl(path, &adjust);
+
+    ASSERT_EQ(static_cast<int64_t>(got.size()), EXPECTED_DIM);
+    EXPECT_TRUE(adjust.fired)
+        << "the embedding was padded from 100 to 192 without telling anyone";
+    EXPECT_EQ(adjust.actual, 100u);
+    EXPECT_EQ(adjust.expected, EXPECTED_DIM);
+    // Padding is zeros, appended -- the real values must survive in place.
+    EXPECT_FLOAT_EQ(got[99], 0.5f);
+    EXPECT_FLOAT_EQ(got[100], 0.0f);
+}
+
+TEST_F(SpeakerEmbeddingTest, ExactLengthEmbeddingReportsNoAdjustment) {
+    // Anti-vacuity for the case above: a callback that fired unconditionally
+    // would satisfy it while saying nothing about the length check.
+    const std::vector<float> values(EXPECTED_DIM, 0.25f);
+    const auto path = writeRawBinary(tempDir, "exact192.bin", values);
+
+    DimensionAdjustment adjust;
+    const auto got = loadSpeakerEmbeddingImpl(path, &adjust);
+
+    ASSERT_EQ(static_cast<int64_t>(got.size()), EXPECTED_DIM);
+    EXPECT_FALSE(adjust.fired);
+}
+
+TEST_F(SpeakerEmbeddingTest, LongEmbeddingIsTruncatedAndReported) {
+    std::vector<float> values(EXPECTED_DIM + 8, 0.75f);
+    values.back() = 9.0f;  // would only survive if truncation were skipped
+    const auto path = writeRawBinary(tempDir, "long200.bin", values);
+
+    DimensionAdjustment adjust;
+    const auto got = loadSpeakerEmbeddingImpl(path, &adjust);
+
+    ASSERT_EQ(static_cast<int64_t>(got.size()), EXPECTED_DIM);
+    EXPECT_TRUE(adjust.fired);
+    EXPECT_EQ(adjust.actual, static_cast<std::size_t>(EXPECTED_DIM + 8));
+    EXPECT_FLOAT_EQ(got.back(), 0.75f);
+}
+
+// The width is the one the caller gives (the voice's, resolved at load from
+// the graph or config.json's speaker_embedding_dim), not 192: a 256-wide
+// input pads a 192-value embedding and leaves a 256-value one alone.
+TEST_F(SpeakerEmbeddingTest, FittingUsesTheWidthItIsGiven) {
+    std::vector<float> embedding(EXPECTED_DIM, 0.5f);
+    DimensionAdjustment adjust;
+    const auto record = [&adjust](std::size_t actual, int64_t expected) {
+        adjust.fired = true;
+        adjust.actual = actual;
+        adjust.expected = expected;
+    };
+
+    piper::fitSpeakerEmbeddingDimIn(embedding, 256, record);
+    ASSERT_EQ(embedding.size(), 256u);
+    EXPECT_TRUE(adjust.fired);
+    EXPECT_EQ(adjust.actual, static_cast<std::size_t>(EXPECTED_DIM));
+    EXPECT_EQ(adjust.expected, 256);
+    EXPECT_FLOAT_EQ(embedding[EXPECTED_DIM - 1], 0.5f);
+    EXPECT_FLOAT_EQ(embedding[EXPECTED_DIM], 0.0f);
+
+    adjust = DimensionAdjustment{};
+    piper::fitSpeakerEmbeddingDimIn(embedding, 256, record);
+    EXPECT_EQ(embedding.size(), 256u);
+    EXPECT_FALSE(adjust.fired) << "an embedding as wide as the input is not adjusted";
+}
+
+// A width of 0 means the model has no speaker_embedding input: nothing to
+// fit to, so the values are kept as they are and nobody is told.
+TEST_F(SpeakerEmbeddingTest, NoWidthLeavesTheEmbeddingAlone) {
+    std::vector<float> embedding(100, 0.5f);
+    bool fired = false;
+    piper::fitSpeakerEmbeddingDimIn(embedding, 0, [&fired](std::size_t, int64_t) { fired = true; });
+    EXPECT_EQ(embedding.size(), 100u);
+    EXPECT_FALSE(fired);
 }
 
 // ===========================================================================

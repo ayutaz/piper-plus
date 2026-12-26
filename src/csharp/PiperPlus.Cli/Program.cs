@@ -710,6 +710,10 @@ internal static partial class Program
                 // so by the time we reach here the two inputs are not both set
                 // alongside an explicit --speaker.
                 float[]? speakerEmbedding = null;
+
+                // true when speakerEmbedding came from --speaker-embedding: only that
+                // file is fitted to a zero-shot model's width (#1422 / #1429).
+                bool speakerEmbeddingFromFile = false;
                 {
                     string? referenceAudioPath = parseResult.GetValue(referenceAudioOption);
                     string? speakerEmbeddingPath = parseResult.GetValue(speakerEmbeddingOption);
@@ -719,11 +723,13 @@ internal static partial class Program
                     {
                         // Direct embedding file: NumPy .npy (shared rules, Issue #1422) or raw
                         // little-endian float32. SpeakerEmbeddingFile reads both and returns the
-                        // values as stored; a malformed file is an InvalidDataException. Its width
-                        // is checked against the model once it is loaded (#1082).
+                        // values as stored; a malformed file is an InvalidDataException. Once the
+                        // model is loaded they are fitted to a zero-shot model's width, or checked
+                        // against it (wrong-dim, #1082).
                         try
                         {
                             speakerEmbedding = SpeakerEmbeddingFile.Load(speakerEmbeddingPath);
+                            speakerEmbeddingFromFile = true;
                             LogInfo(
                                 quiet,
                                 $"Loaded speaker embedding from {speakerEmbeddingPath} ({speakerEmbedding.Length} values)");
@@ -978,6 +984,20 @@ internal static partial class Program
                 }
 
                 using PiperModel model = loadedModel;
+
+                // A --speaker-embedding file is padded / cut to a zero-shot model's
+                // width with a warning (#1422 / #1429); a model with
+                // speaker_embedding_mask and an encoded --reference-audio embedding
+                // are checked as they are.
+                if (speakerEmbedding is not null && speakerEmbeddingFromFile)
+                {
+                    speakerEmbedding = SpeakerEmbeddingFile.FitToModel(
+                        speakerEmbedding,
+                        zeroShot: model.HasSpeakerEmbedding && !model.HasSpeakerEmbeddingMask,
+                        model.SpeakerEmbeddingDim,
+                        message => LogWarn(quiet, message));
+                }
+
                 if (speakerEmbedding is not null
                     && model.HasSpeakerEmbedding
                     && speakerEmbedding.Length != model.SpeakerEmbeddingDim)
@@ -2076,6 +2096,14 @@ internal static partial class Program
         if (!quiet)
         {
             Console.Error.WriteLine($"[INF] {message}");
+        }
+    }
+
+    private static void LogWarn(bool quiet, string message)
+    {
+        if (!quiet)
+        {
+            Console.Error.WriteLine($"[WRN] {message}");
         }
     }
 

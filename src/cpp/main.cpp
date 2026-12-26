@@ -457,8 +457,9 @@ int main(int argc, char *argv[]) {
 
   // Voice cloning: resolve speaker embedding.
   // --speaker-embedding: load from raw float32 LE binary (cross-runtime
-  //                      format) or .npy; its length must be the voice's
-  //                      speaker_embedding width, resolved at load (#1082).
+  //                      format) or .npy. A zero-shot model gets it padded or
+  //                      truncated to its speaker_embedding width, resolved at
+  //                      load (#1082); a model with a mask needs that width.
   // --reference-audio:   currently unsupported in the C++ runtime; emit a
   //                      clear error rather than silently ignore the user's
   //                      intent. Use the Python/Rust runtime to pre-compute
@@ -477,14 +478,17 @@ int main(int argc, char *argv[]) {
       // Read once, as .npy or raw float32 told apart by the file's magic, like
       // the Rust, Go and C# CLIs (speaker_embedding_io.hpp). It used to be read
       // twice, the second time always as raw, so a .npy file reached the model
-      // with its header bytes as values (issue #1422). The values are not
-      // padded or truncated: the length must be the voice's speaker_embedding
-      // width, resolved when it was loaded (#1082).
+      // with its header bytes as values (issue #1422).
       try {
           auto emb = piper::readSpeakerEmbeddingFileIn(*runConfig.speakerEmbeddingPath);
-          spdlog::info("Loaded speaker embedding: {} values from {}", emb.size(),
-                       runConfig.speakerEmbeddingPath->string());
-          if (voice.session.speakerEmbeddingDim > 0) {
+          if (emb.empty()) {
+              // No values: an error for every model, never padded to zeros
+              // (the Rust and Go CLIs reject an empty file too).
+              throw std::runtime_error("Speaker embedding file is empty: " +
+                                       runConfig.speakerEmbeddingPath->string());
+          }
+          if (voice.session.hasSpeakerEmbeddingInput) {
+              // Voice cloning with a mask: the width resolved at load, exactly.
               auto expected = static_cast<size_t>(voice.session.speakerEmbeddingDim);
               if (emb.size() != expected) {
                   spdlog::error(
@@ -493,12 +497,24 @@ int main(int argc, char *argv[]) {
                       emb.size(), expected);
                   return EXIT_FAILURE;
               }
+          } else if (voice.session.hasSpeakerEmbedding) {
+              // Zero-shot: padded or truncated to the width resolved at load
+              // (#1082; 192 before it was resolved), as the Rust and C# CLIs.
+              piper::fitSpeakerEmbeddingDimIn(
+                  emb, voice.session.speakerEmbeddingDim,
+                  [](std::size_t actual, std::int64_t expected) {
+                      spdlog::warn(
+                          "Speaker embedding has {} values, expected {}; padding/truncating",
+                          actual, expected);
+                  });
           } else {
               // Only a model with no speaker_embedding input ignores it.
               spdlog::warn(
                   "Model has no speaker_embedding input; --speaker-embedding "
                   "will be ignored.");
           }
+          spdlog::info("Loaded speaker embedding: {} values from {}", emb.size(),
+                       runConfig.speakerEmbeddingPath->string());
           voice.synthesisConfig.speakerEmbedding = std::move(emb);
       } catch (const std::exception& e) {
           spdlog::error("Failed to load --speaker-embedding: {}", e.what());

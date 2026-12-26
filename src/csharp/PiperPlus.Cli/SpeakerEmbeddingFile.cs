@@ -23,18 +23,73 @@ namespace PiperPlus.Cli;
 ///   <item>fewer data bytes than <c>shape</c> needs is an error, bytes after them
 ///   are ignored.</item>
 /// </list>
-/// Errors are <see cref="InvalidDataException"/>. The values are returned as
-/// stored, never padded or cut: the CLI checks the count against the model's
-/// resolved <c>speaker_embedding</c> width and fails with <c>wrong-dim</c> (#1082).
+/// Errors are <see cref="InvalidDataException"/>. <see cref="Load"/> returns the
+/// values as stored; once the model is loaded the CLI fits them with
+/// <see cref="FitToModel"/>: for a zero-shot model (a <c>speaker_embedding</c>
+/// input and no <c>speaker_embedding_mask</c>) they are zero-padded or cut to
+/// the model's resolved width with a warning, as the Rust / Go / C++ CLIs do
+/// (#1422 / #1429). Any other model checks the count and fails with
+/// <c>wrong-dim</c> (#1082).
 /// </remarks>
 internal static class SpeakerEmbeddingFile
 {
     private static ReadOnlySpan<byte> NpyMagic => [0x93, (byte)'N', (byte)'U', (byte)'M', (byte)'P', (byte)'Y'];
 
     /// <summary>
-    /// Reads the file and returns its values as stored (no padding or cutting, #1082).
+    /// Reads the file and returns its values as stored; <see cref="FitToModel"/>
+    /// adjusts them to the model once it is loaded. A file with no values (an
+    /// empty raw file, or a <c>.npy</c> whose <c>shape</c> holds 0 values) is an
+    /// error, not an embedding to zero-pad, as in the Rust / Go CLIs.
     /// </summary>
-    internal static float[] Load(string path) => ReadValues(File.ReadAllBytes(path));
+    /// <exception cref="InvalidDataException">The file is malformed or holds no values.</exception>
+    internal static float[] Load(string path)
+    {
+        float[] values = ReadValues(File.ReadAllBytes(path));
+        if (values.Length == 0)
+        {
+            throw new InvalidDataException($"--speaker-embedding file is empty: it holds no values ({path})");
+        }
+
+        return values;
+    }
+
+    /// <summary>
+    /// The warning <see cref="FitToModel"/> gives, the same text as the Rust /
+    /// Go / C++ CLIs.
+    /// </summary>
+    /// <param name="count">The values the file holds.</param>
+    /// <param name="width">The model's <c>speaker_embedding</c> width.</param>
+    /// <returns>The warning text.</returns>
+    internal static string FitWarning(int count, int width) =>
+        $"Speaker embedding has {count} values, expected {width}; padding/truncating";
+
+    /// <summary>
+    /// Fits a <c>--speaker-embedding</c> file's values to the model. For a
+    /// zero-shot model (<paramref name="zeroShot"/>: a <c>speaker_embedding</c>
+    /// input and no <c>speaker_embedding_mask</c>) whose width is known, a
+    /// shorter embedding (of at least one value: <see cref="Load"/> rejects an
+    /// empty file) is padded with zeros and a longer one cut, and
+    /// <paramref name="warn"/> gets <see cref="FitWarning"/>. Otherwise the
+    /// values are returned unchanged, so a model with the mask still fails
+    /// with <c>wrong-dim</c> on a count that differs.
+    /// </summary>
+    /// <param name="values">The values <see cref="Load"/> returned.</param>
+    /// <param name="zeroShot">The model has <c>speaker_embedding</c> and no <c>speaker_embedding_mask</c>.</param>
+    /// <param name="width">The model's resolved width (<c>PiperModel.SpeakerEmbeddingDim</c>).</param>
+    /// <param name="warn">Gets the warning when the values are padded or cut.</param>
+    /// <returns><paramref name="values"/>, or a new array of <paramref name="width"/> values.</returns>
+    internal static float[] FitToModel(float[] values, bool zeroShot, int? width, Action<string> warn)
+    {
+        if (!zeroShot || width is not int w || values.Length == w)
+        {
+            return values;
+        }
+
+        warn(FitWarning(values.Length, w));
+        var fitted = new float[w];
+        Array.Copy(values, fitted, Math.Min(values.Length, w));
+        return fitted;
+    }
 
     /// <summary>
     /// The values the file holds.

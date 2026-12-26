@@ -113,6 +113,61 @@ public sealed class ConfigInterpretationContractTests : IDisposable
         Assert.NotEqual(fallbackLength.Length, viaConfig.Length);
     }
 
+    /// <summary>
+    /// Through <see cref="PiperSession"/>: a scale the config's
+    /// <c>inference</c> section fills is range-checked like an argument
+    /// (<c>inference-input-contract.toml</c> <c>[scales]</c>, #1084), so an
+    /// input without scales fails with <c>piper-plus: scales: &lt;code&gt;</c>
+    /// on every synthesis method. <c>noise_scale_w</c> is the legacy key for
+    /// <c>noise_w</c>.
+    /// </summary>
+    /// <param name="key">The key written into the <c>inference</c> section.</param>
+    /// <param name="value">Its out-of-range value.</param>
+    /// <param name="expected">The start of the exception message.</param>
+    [Theory]
+    [InlineData("noise_scale", 6.0, "piper-plus: scales: noise-scale-out-of-range (noise_scale=6, expected [0, 5])")]
+    [InlineData("length_scale", 0.0, "piper-plus: scales: length-scale-out-of-range (length_scale=0, expected (0, 5])")]
+    [InlineData("noise_w", -1.0, "piper-plus: scales: noise-w-out-of-range (noise_w=-1, expected [0, 5])")]
+    [InlineData("noise_scale_w", 5.5, "piper-plus: scales: noise-w-out-of-range (noise_w=5.5, expected [0, 5])")]
+    public void Session_OutOfRangeConfigScale_IsRejected(string key, double value, string expected)
+    {
+        string modelPath = Path.Join(TextSanitizerContractTests.RepoRoot(), MultilingualModel);
+        PiperConfig config = LoadConfigFrom(modelPath + ".json", root =>
+            root["inference"] = new JsonObject { [key] = value });
+        using var model = new PiperModel(new InferenceSession(modelPath), config);
+        var session = new PiperSession(model);
+        var input = new SynthesisInput([1, 10, 0, 11, 0, 12, 0, 2]);
+
+        foreach (Action synthesize in new Action[]
+        {
+            () => session.Synthesize(input),
+            () => session.SynthesizeToFloat(input),
+            () => session.SynthesizeWithDurations(input),
+        })
+        {
+            ArgumentOutOfRangeException ex = Assert.Throws<ArgumentOutOfRangeException>(synthesize);
+            Assert.StartsWith(expected, ex.Message, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
+    /// An explicit scale wins over an out-of-range config value, which is
+    /// then not used and not rejected.
+    /// </summary>
+    [Fact]
+    public void Session_OutOfRangeConfigScale_OverriddenByArgument_IsAccepted()
+    {
+        string modelPath = Path.Join(TextSanitizerContractTests.RepoRoot(), MultilingualModel);
+        PiperConfig config = LoadConfigFrom(modelPath + ".json", root =>
+            root["inference"] = new JsonObject { ["length_scale"] = 0 });
+        using var model = new PiperModel(new InferenceSession(modelPath), config);
+
+        float[] audio = new PiperSession(model).SynthesizeToFloat(
+            new SynthesisInput([1, 10, 0, 11, 0, 12, 0, 2], LengthScale: 1f));
+
+        Assert.NotEmpty(audio);
+    }
+
     // ----------------------------------------------------------------
     // phoneme_type (#1082)
     // ----------------------------------------------------------------

@@ -10,6 +10,10 @@
 // so the same values give the same WAV bytes whatever the file format, and
 // other values give another WAV.
 //
+// For a zero-shot model the file is fitted to the speaker_embedding width
+// resolved at load: padded with zeros or truncated, with a warning. The JSONL
+// speaker_embedding is not fitted: another length is wrong-dim (#1082).
+//
 // The CLI also warns that --speaker-embedding is ignored only for a model that
 // has no speaker_embedding input.
 //
@@ -297,22 +301,86 @@ TEST_F(SpeakerEmbeddingCliFileTest, OtherValuesGiveAnotherVoice) {
     EXPECT_FALSE(a == b);
 }
 
-// A file of another length than the voice's speaker_embedding width is an
-// error, not padded with zeros or truncated (#1082): a zero-padded embedding
-// sounds like a different speaker instead of failing.
-TEST_F(SpeakerEmbeddingCliFileTest, ShortNpyIsRejectedAsWrongDim) {
-    writeNpy(dir_ / "short.npy", ramp(100), 1);
+// A zero-shot model (speaker_embedding without a mask) gets as many values as
+// its speaker_embedding input is wide, resolved when the voice is loaded (192
+// for zero-shot-test.onnx): a shorter .npy file is padded with zeros, with a
+// warning, as the Rust and C# CLIs do. Only the CLI's --speaker-embedding file
+// is fitted; JSONL and the C API keep the wrong-dim error (#1082).
+TEST_F(SpeakerEmbeddingCliFileTest, ShortNpyIsPaddedWithZeros) {
+    const auto shortValues = ramp(100);
+    writeNpy(dir_ / "short.npy", shortValues, 1);
+    auto padded = shortValues;
+    padded.resize(192, 0.0f);
+    writeRaw(dir_ / "padded.bin", padded);
+
+    std::string out;
+    const auto got = synthesize(dir_ / "short.npy", out);
+    EXPECT_NE(out.find("Speaker embedding has 100 values, expected 192; padding/truncating"),
+              std::string::npos)
+        << out;
+    EXPECT_EQ(out.find("wrong-dim"), std::string::npos) << out;
+    const auto expected = synthesize(dir_ / "padded.bin", out);
+    ASSERT_GT(expected.size(), 44u) << out;
+    EXPECT_TRUE(got == expected);
+}
+
+// A longer raw file is truncated to the width, with the same warning.
+TEST_F(SpeakerEmbeddingCliFileTest, LongRawIsTruncated) {
+    auto longValues = ramp(200);
+    writeRaw(dir_ / "long.bin", longValues);
+    longValues.resize(192);
+    writeRaw(dir_ / "head.bin", longValues);
+
+    std::string out;
+    const auto got = synthesize(dir_ / "long.bin", out);
+    EXPECT_NE(out.find("Speaker embedding has 200 values, expected 192; padding/truncating"),
+              std::string::npos)
+        << out;
+    const auto expected = synthesize(dir_ / "head.bin", out);
+    EXPECT_EQ(out.find("padding/truncating"), std::string::npos)
+        << "a file as wide as the input is not adjusted\n"
+        << out;
+    ASSERT_GT(expected.size(), 44u) << out;
+    EXPECT_TRUE(got == expected);
+}
+
+// An empty file (no values) is an error, not 192 zeros: only an embedding
+// with at least one value is padded, as the Rust and Go CLIs do.
+TEST_F(SpeakerEmbeddingCliFileTest, EmptyFileIsRejected) {
+    { std::ofstream(dir_ / "empty.bin", std::ios::binary); }
     const fs::path onnx = kModels / "zero-shot-test.onnx";
-    const fs::path wav = dir_ / "short.wav";
+    const fs::path wav = dir_ / "empty.wav";
     const auto result = runCli({"--model", onnx.string(), "--config", onnx.string() + ".json",
-                                "--speaker-embedding", (dir_ / "short.npy").string(),
+                                "--speaker-embedding", (dir_ / "empty.bin").string(),
+                                "--json-input", "--output_file", wav.string(), "--no-warmup"},
+                               input_);
+    EXPECT_NE(result.status, 0) << result.output;
+    EXPECT_NE(result.output.find("Speaker embedding file is empty"), std::string::npos)
+        << result.output;
+    EXPECT_EQ(result.output.find("padding/truncating"), std::string::npos) << result.output;
+    EXPECT_FALSE(fs::exists(wav));
+}
+
+// The JSONL speaker_embedding is not fitted: another length is the wrong-dim
+// error (#1082), even for the zero-shot model whose file is fitted above.
+TEST_F(SpeakerEmbeddingCliFileTest, JsonlEmbeddingOfAnotherLengthIsWrongDim) {
+    std::string line =
+        "{\"phoneme_ids\": [1, 0, 10, 0, 57, 0, 14, 0, 10, 0, 2], "
+        "\"speaker_embedding\": [";
+    for (int i = 0; i < 100; ++i) {
+        line += (i == 0 ? "" : ", ") + std::string("0.01");
+    }
+    line += "]}\n";
+    std::ofstream(input_) << line;
+    const fs::path onnx = kModels / "zero-shot-test.onnx";
+    const fs::path wav = dir_ / "jsonl.wav";
+    const auto result = runCli({"--model", onnx.string(), "--config", onnx.string() + ".json",
                                 "--json-input", "--output_file", wav.string(), "--no-warmup"},
                                input_);
     EXPECT_NE(result.status, 0) << result.output;
     EXPECT_NE(result.output.find("piper-plus: speaker_embedding: wrong-dim"), std::string::npos)
         << result.output;
     EXPECT_EQ(result.output.find("padding/truncating"), std::string::npos) << result.output;
-    EXPECT_FALSE(fs::exists(wav));
 }
 
 }  // namespace

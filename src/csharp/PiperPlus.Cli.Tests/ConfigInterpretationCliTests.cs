@@ -137,6 +137,63 @@ public sealed class ConfigInterpretationCliTests : IDisposable
     /// the contract's code, not a JSON type error, even when it reads as the
     /// graph's width (<c>"192"</c>).
     /// </summary>
+    /// <summary>
+    /// A scale the config.json <c>inference</c> section gives is checked
+    /// after it fills an unset flag, with the same range as a flag
+    /// (<c>docs/spec/inference-input-contract.toml</c> <c>[scales]</c>,
+    /// #1084): out of range, the CLI exits 1 with
+    /// <c>piper-plus: scales: &lt;code&gt; (...)</c> at the start of a line and
+    /// writes no audio. <c>noise_scale_w</c> is the legacy key for
+    /// <c>noise_w</c>.
+    /// </summary>
+    /// <param name="key">The key written into the <c>inference</c> section.</param>
+    /// <param name="value">Its out-of-range value.</param>
+    /// <param name="expected">The start of the error line.</param>
+    [Theory]
+    [InlineData("noise_scale", 6.0, "piper-plus: scales: noise-scale-out-of-range (noise_scale=6, expected [0, 5])")]
+    [InlineData("length_scale", 0.0, "piper-plus: scales: length-scale-out-of-range (length_scale=0, expected (0, 5])")]
+    [InlineData("noise_w", -1.0, "piper-plus: scales: noise-w-out-of-range (noise_w=-1, expected [0, 5])")]
+    [InlineData("noise_scale_w", 5.5, "piper-plus: scales: noise-w-out-of-range (noise_w=5.5, expected [0, 5])")]
+    public void OutOfRangeConfigScale_IsRejected(string key, double value, string expected)
+    {
+        string config = WriteConfig(Model, "bad-scale.json", c => c["inference"] = new JsonObject { [key] = value });
+        string outDir = Path.Join(_dir, "out-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(outDir);
+
+        (int exit, string stderr) = CliRunner.Run(
+            [IdsLine],
+            "--model", CliRunner.RepoPath(Model), "--config", config, "--json-input",
+            "--output-dir", outDir, "--no-warmup", "--quiet");
+
+        Assert.Equal(1, exit);
+        Assert.True(
+            stderr.Split('\n').Any(line => line.StartsWith(expected, StringComparison.Ordinal)),
+            $"no line starts with \"{expected}\":\n{stderr}");
+        Assert.Empty(Directory.GetFiles(outDir));
+    }
+
+    /// <summary>
+    /// The check is on the value that reaches the model: a flag wins over an
+    /// out-of-range config value, which is then not used and not rejected.
+    /// </summary>
+    [Fact]
+    public void OutOfRangeConfigScale_OverriddenByFlag_IsAccepted()
+    {
+        string config = WriteConfig(Model, "bad-length.json", c =>
+            c["inference"] = new JsonObject { ["noise_scale"] = 0, ["length_scale"] = 0, ["noise_w"] = 0 });
+
+        byte[] overridden = Synthesize(Model, config, "--length-scale", "1");
+        byte[] reference = Synthesize(
+            Model, CliRunner.RepoPath(Model) + ".json",
+            "--noise-scale", "0", "--noise-w", "0", "--length-scale", "1");
+
+        Assert.Equal(reference, overridden);
+    }
+
+    /// <summary>
+    /// A config.json <c>speaker_embedding_dim</c> that is not a JSON integer
+    /// fails the load with <c>invalid-config-dim</c> (#1082).
+    /// </summary>
     /// <param name="rawJson">The value written into config.json as is.</param>
     [Theory]
     [InlineData("192.5")]
@@ -173,19 +230,65 @@ public sealed class ConfigInterpretationCliTests : IDisposable
         Assert.True(exit == 0, $"CLI exited {exit}: {stderr}");
     }
 
-    [Fact]
-    public void SpeakerEmbeddingFile_OfWrongWidth_IsRejected()
+    /// <summary>
+    /// A <c>--speaker-embedding</c> file of another width is zero-padded or
+    /// cut to a zero-shot model's width (the test model has
+    /// <c>speaker_embedding</c> [1, 192] and no <c>speaker_embedding_mask</c>)
+    /// with the warning the Rust / Go / C++ CLIs give, and synthesizes
+    /// (#1422 / #1429). A model with the mask fails with <c>wrong-dim</c>
+    /// instead (<c>SpeakerEmbeddingFileTests.ModelWithMask_IsNotFitted</c>).
+    /// </summary>
+    /// <param name="count">The values written to the file.</param>
+    [Theory]
+    [InlineData(100)]
+    [InlineData(256)]
+    public void SpeakerEmbeddingFile_OfOtherWidth_IsFittedForZeroShotModel(int count)
     {
-        // 100 floats for a model whose speaker_embedding is 192 wide: the CLI
-        // used to zero-pad it to 192 and synthesize anyway.
-        string embedding = Path.Join(_dir, "short.bin");
-        File.WriteAllBytes(embedding, new byte[100 * sizeof(float)]);
+        string embedding = Path.Join(_dir, $"emb-{count}.bin");
+        File.WriteAllBytes(embedding, new byte[count * sizeof(float)]);
+        string outDir = Path.Join(_dir, "out-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(outDir);
 
-        (int exit, string stderr) = Run(
-            ZeroShotModel, CliRunner.RepoPath(ZeroShotModel) + ".json", "--speaker-embedding", embedding);
+        // Without --quiet, which hides the warning as in the Rust CLI.
+        (int exit, string stderr) = CliRunner.Run(
+            [IdsLine],
+            "--model", CliRunner.RepoPath(ZeroShotModel),
+            "--config", CliRunner.RepoPath(ZeroShotModel) + ".json", "--json-input",
+            "--output-dir", outDir, "--no-warmup", "--speaker-embedding", embedding);
+
+        Assert.True(exit == 0, $"CLI exited {exit}: {stderr}");
+        Assert.Contains(
+            $"Speaker embedding has {count} values, expected 192; padding/truncating", stderr, StringComparison.Ordinal);
+        Assert.DoesNotContain("wrong-dim", stderr, StringComparison.Ordinal);
+        Assert.True(File.Exists(Path.Join(outDir, "0.wav")), stderr);
+    }
+
+    /// <summary>
+    /// An empty <c>--speaker-embedding</c> file (no values) is rejected, also
+    /// for a zero-shot model: only a file with at least one value is padded.
+    /// Both forms: a 0-byte raw file and a <c>.npy</c> of <c>shape (0,)</c>.
+    /// </summary>
+    /// <param name="npy">Write a <c>.npy</c> of shape <c>(0,)</c> instead of a 0-byte raw file.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SpeakerEmbeddingFile_Empty_IsRejected(bool npy)
+    {
+        string embedding = Path.Join(_dir, npy ? "empty.npy" : "empty.bin");
+        File.WriteAllBytes(embedding, npy ? EmptyNpy() : []);
+        string outDir = Path.Join(_dir, "out-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(outDir);
+
+        (int exit, string stderr) = CliRunner.Run(
+            [IdsLine],
+            "--model", CliRunner.RepoPath(ZeroShotModel),
+            "--config", CliRunner.RepoPath(ZeroShotModel) + ".json", "--json-input",
+            "--output-dir", outDir, "--no-warmup", "--speaker-embedding", embedding);
 
         Assert.NotEqual(0, exit);
-        Assert.Contains("piper-plus: speaker_embedding: wrong-dim", stderr, StringComparison.Ordinal);
+        Assert.Contains(npy ? "is empty" : "non-zero multiple of 4", stderr, StringComparison.Ordinal);
+        Assert.DoesNotContain("padding/truncating", stderr, StringComparison.Ordinal);
+        Assert.Empty(Directory.GetFiles(outDir));
     }
 
     [Fact]
@@ -311,6 +414,16 @@ public sealed class ConfigInterpretationCliTests : IDisposable
                 }
             }
         });
+
+    /// <summary>A version 1.0 <c>.npy</c> file of float32 and <c>shape (0,)</c>.</summary>
+    private static byte[] EmptyNpy()
+    {
+        string header = "{'descr': '<f4', 'fortran_order': False, 'shape': (0,), }";
+        header = header.PadRight(64 - 10 - 1) + "\n";
+        byte[] text = System.Text.Encoding.ASCII.GetBytes(header);
+        byte[] head = [0x93, (byte)'N', (byte)'U', (byte)'M', (byte)'P', (byte)'Y', 1, 0, (byte)text.Length, 0];
+        return [.. head, .. text];
+    }
 
     private string WriteConfig(string model, string name, Action<JsonObject> edit)
     {
