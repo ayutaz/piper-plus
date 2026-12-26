@@ -152,6 +152,8 @@ async function initializePiper(config, extraInputs = []) {
       // An openjtalk config loads the Rust WASM G2P (Japanese).
       wasmLoader: recordingWasmLoader().wasmLoader,
       showModelNotice: false,
+      // The two warmup runs would be counted as synthesis runs.
+      warmup: false,
     });
     piper._textToPhonemeIds = async () => ({ phonemeIds: [...LONG_IDS], prosodyFeatures: null });
     return { piper, runs };
@@ -374,6 +376,8 @@ async function initializeWithG2p(config, options = {}) {
       ort: { Tensor: MockTensor, InferenceSession: { create: async () => session } },
       wasmLoader,
       showModelNotice: false,
+      // The two warmup runs would be counted as synthesis runs.
+      warmup: false,
     });
     return { piper, runs, record };
   } finally {

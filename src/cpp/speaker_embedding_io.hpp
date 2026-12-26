@@ -29,9 +29,11 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <ios>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -42,10 +44,10 @@ namespace piper {
 //
 // Format matches the Rust CLI's `--speaker-embedding`
 // (src/rust/piper-cli/src/main.rs:load_speaker_embedding), so a file written
-// by one runtime is readable by the other. Unlike the .npy-aware loader below
-// this one does NOT pad or truncate: the caller compares the length against
-// the model's own speaker_embedding dimension and fails on a mismatch, which
-// is the behaviour a cross-runtime format needs.
+// by one runtime is readable by the other. Like the .npy-aware loader below,
+// it does NOT pad or truncate: the caller compares the length against the
+// model's own speaker_embedding dimension and fails on a mismatch, which is
+// the behaviour a cross-runtime format needs.
 inline std::vector<float> loadSpeakerEmbeddingBinIn(
     const std::filesystem::path &path) {
   std::ifstream f(path, std::ios::binary | std::ios::ate);
@@ -75,62 +77,179 @@ inline std::vector<float> loadSpeakerEmbeddingBinIn(
   return floats;
 }
 
-// Load a speaker embedding from a raw float32 binary file or a NumPy .npy
-// file (header + float32 data), returning the values as stored. The caller
-// checks the length against the voice's speaker_embedding width.
-inline std::vector<float> loadSpeakerEmbeddingIn(const std::filesystem::path& path) {
-    std::ifstream file(path, std::ios::binary | std::ios::ate);
+namespace detail {
+
+// The value of `key` in an .npy header (a Python dict literal), from the
+// first character after the colon; npos when the key is missing.
+inline std::size_t npyHeaderValue(const std::string& header, const std::string& key) {
+    for (const char quote : {'\'', '"'}) {
+        const auto at = header.find(quote + key + quote);
+        if (at == std::string::npos) {
+            continue;
+        }
+        auto pos = header.find(':', at + key.size() + 2);
+        if (pos == std::string::npos) {
+            return std::string::npos;
+        }
+        pos = header.find_first_not_of(" \t", pos + 1);
+        return pos;
+    }
+    return std::string::npos;
+}
+
+[[noreturn]] inline void npyError(const std::filesystem::path& path, const std::string& what) {
+    throw std::runtime_error("Speaker embedding .npy file " + path.string() + ": " + what);
+}
+
+}  // namespace detail
+
+// Read a speaker embedding file: a NumPy .npy file when it starts with the
+// magic "\x93NUMPY", otherwise raw float32 little-endian
+// (loadSpeakerEmbeddingBinIn). The file is told apart by its content, not its
+// name, as the Rust, Go and C# CLIs do. No padding or truncation: the caller
+// decides what length the model needs.
+//
+// An .npy file is read as the Python runtime's np.load(path).flatten() cast
+// to float32, narrowed to what an embedding can be (issue #1422,
+// tests/fixtures/speaker_embedding/cases.json): format 1.0 / 2.0 / 3.0;
+// descr <f4, >f4, <f8 or >f8 (float64 cast to float32), any other is an
+// error naming "dtype"; the values in C order, so fortran_order is read only
+// with at most one dimension above 1 (else an error naming "fortran_order");
+// fewer data bytes than the shape needs is an error naming "truncated", bytes
+// after them are ignored, as np.load does.
+inline std::vector<float> readSpeakerEmbeddingFileIn(const std::filesystem::path& path) {
+    std::ifstream file(path, std::ios::binary);
     if (!file.good()) {
         throw std::runtime_error("Cannot open speaker embedding file: " + path.string());
     }
-
-    const auto fileSize = file.tellg();
-    file.seekg(0, std::ios::beg);
-
-    // NumPy .npy starts with the magic "\x93NUMPY".
-    char magic[6] = {};
-    file.read(magic, 6);
-    file.seekg(0, std::ios::beg);
-
-    std::vector<float> embedding;
-
-    if (magic[0] == '\x93' && magic[1] == 'N' && magic[2] == 'U' && magic[3] == 'M' &&
-        magic[4] == 'P' && magic[5] == 'Y') {
-        // Layout: magic(6) + major(1) + minor(1) + headerLen(2 or 4, LE) +
-        //         header + data
-        file.seekg(6, std::ios::beg);
-        std::uint8_t majorVersion = 0;
-        file.read(reinterpret_cast<char*>(&majorVersion), 1);
-        file.seekg(8, std::ios::beg);
-        std::size_t dataOffset = 0;
-        if (majorVersion >= 2) {
-            // v2.0+: headerLen is uint32 at offset 8, data starts at 12 + headerLen.
-            std::uint32_t headerLen = 0;
-            file.read(reinterpret_cast<char*>(&headerLen), sizeof(headerLen));
-            dataOffset = 12 + headerLen;
-        } else {
-            // v1.0: headerLen is uint16 at offset 8, data starts at 10 + headerLen.
-            std::uint16_t headerLen = 0;
-            file.read(reinterpret_cast<char*>(&headerLen), sizeof(headerLen));
-            dataOffset = 10 + headerLen;
-        }
-        file.seekg(static_cast<std::streamoff>(dataOffset), std::ios::beg);
-
-        const auto dataStart = file.tellg();
-        const auto dataBytes = fileSize - dataStart;
-        const auto numFloats = static_cast<std::int64_t>(dataBytes) / sizeof(float);
-
-        embedding.resize(numFloats);
-        file.read(reinterpret_cast<char*>(embedding.data()),
-                  static_cast<std::streamsize>(numFloats * sizeof(float)));
-    } else {
-        const auto numFloats = static_cast<std::int64_t>(fileSize) / sizeof(float);
-        embedding.resize(numFloats);
-        file.read(reinterpret_cast<char*>(embedding.data()),
-                  static_cast<std::streamsize>(numFloats * sizeof(float)));
+    const std::string bytes((std::istreambuf_iterator<char>(file)),
+                            std::istreambuf_iterator<char>());
+    if (bytes.size() < 6 || bytes.compare(0, 6, "\x93NUMPY") != 0) {
+        return loadSpeakerEmbeddingBinIn(path);
     }
 
-    return embedding;
+    // magic(6) + major(1) + minor(1) + headerLen (uint16 LE in 1.0, uint32 LE
+    // from 2.0) + header + data.
+    const auto byteAt = [&bytes](std::size_t i) {
+        return static_cast<std::uint64_t>(static_cast<unsigned char>(bytes[i]));
+    };
+    const bool v1 = byteAt(6) < 2;
+    const std::size_t lenBytes = v1 ? 2 : 4;
+    if (bytes.size() < 8 + lenBytes) {
+        detail::npyError(path, "truncated header");
+    }
+    std::uint64_t headerLen = byteAt(8) | (byteAt(9) << 8);
+    if (!v1) {
+        headerLen |= (byteAt(10) << 16) | (byteAt(11) << 24);
+    }
+    const std::uint64_t dataOffset = 8 + lenBytes + headerLen;
+    if (dataOffset > bytes.size()) {
+        detail::npyError(path, "truncated header");
+    }
+    const std::string header = bytes.substr(8 + lenBytes, static_cast<std::size_t>(headerLen));
+
+    // descr
+    auto pos = detail::npyHeaderValue(header, "descr");
+    if (pos == std::string::npos || (header[pos] != '\'' && header[pos] != '"')) {
+        detail::npyError(path, "no readable 'descr' in the header (dtype)");
+    }
+    const auto descrEnd = header.find(header[pos], pos + 1);
+    if (descrEnd == std::string::npos) {
+        detail::npyError(path, "no readable 'descr' in the header (dtype)");
+    }
+    const std::string descr = header.substr(pos + 1, descrEnd - pos - 1);
+    std::size_t itemSize = 0;
+    if (descr == "<f4" || descr == ">f4") {
+        itemSize = 4;
+    } else if (descr == "<f8" || descr == ">f8") {
+        itemSize = 8;
+    } else {
+        detail::npyError(
+            path, "unsupported dtype '" + descr + "' (float32 or float64: <f4, >f4, <f8, >f8)");
+    }
+    const bool bigEndian = descr[0] == '>';
+
+    // fortran_order
+    pos = detail::npyHeaderValue(header, "fortran_order");
+    bool fortran = false;
+    if (pos != std::string::npos && header.compare(pos, 4, "True") == 0) {
+        fortran = true;
+    } else if (pos == std::string::npos || header.compare(pos, 5, "False") != 0) {
+        detail::npyError(path, "no readable 'fortran_order' in the header");
+    }
+
+    // shape
+    pos = detail::npyHeaderValue(header, "shape");
+    const auto shapeEnd = pos == std::string::npos ? pos : header.find(')', pos);
+    if (pos == std::string::npos || header[pos] != '(' || shapeEnd == std::string::npos) {
+        detail::npyError(path, "no readable 'shape' in the header");
+    }
+    std::uint64_t count = 1;
+    int dimsAboveOne = 0;
+    const std::uint64_t maxCount = bytes.size();
+    for (std::size_t k = pos + 1; k < shapeEnd;) {
+        k = header.find_first_not_of(" ,", k);
+        if (k == std::string::npos || k >= shapeEnd) {
+            break;
+        }
+        if (header[k] < '0' || header[k] > '9') {
+            detail::npyError(path, "no readable 'shape' in the header");
+        }
+        std::uint64_t dim = 0;
+        while (k < shapeEnd && header[k] >= '0' && header[k] <= '9') {
+            dim = dim * 10 + static_cast<std::uint64_t>(header[k] - '0');
+            if (dim > maxCount) {
+                detail::npyError(path, "truncated data (the shape needs more bytes than the file)");
+            }
+            ++k;
+        }
+        if (dim > 1) {
+            ++dimsAboveOne;
+        }
+        count *= dim;
+        if (count > maxCount) {
+            detail::npyError(path, "truncated data (the shape needs more bytes than the file)");
+        }
+    }
+    if (fortran && dimsAboveOne > 1) {
+        detail::npyError(path,
+                         "fortran_order with more than one dimension above 1 is not read "
+                         "(save the array in C order)");
+    }
+
+    const std::uint64_t needed = count * itemSize;
+    if (bytes.size() - dataOffset < needed) {
+        detail::npyError(path, "truncated data: the shape needs " + std::to_string(needed) +
+                                   " bytes, the file has " +
+                                   std::to_string(bytes.size() - dataOffset));
+    }
+
+    std::vector<float> floats(static_cast<std::size_t>(count));
+    for (std::size_t i = 0; i < floats.size(); ++i) {
+        const std::size_t at = static_cast<std::size_t>(dataOffset) + i * itemSize;
+        std::uint64_t bits = 0;
+        for (std::size_t b = 0; b < itemSize; ++b) {
+            const std::size_t shift = bigEndian ? (itemSize - 1 - b) : b;
+            bits |= byteAt(at + b) << (8 * shift);
+        }
+        if (itemSize == 4) {
+            const auto bits32 = static_cast<std::uint32_t>(bits);
+            std::memcpy(&floats[i], &bits32, sizeof(float));
+        } else {
+            double value = 0.0;
+            std::memcpy(&value, &bits, sizeof(double));
+            floats[i] = static_cast<float>(value);
+        }
+    }
+    return floats;
+}
+
+// Load a speaker embedding from a raw float32 binary file or a NumPy .npy
+// file (readSpeakerEmbeddingFileIn), returning the values as stored. The
+// caller checks the length against the voice's speaker_embedding width
+// (#1082); nothing is padded or truncated.
+inline std::vector<float> loadSpeakerEmbeddingIn(const std::filesystem::path& path) {
+    return readSpeakerEmbeddingFileIn(path);
 }
 
 }  // namespace piper

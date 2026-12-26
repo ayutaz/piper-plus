@@ -872,9 +872,22 @@ namespace {
 // ORT Run() calls made by synthesize() / synthesizeFloat() (issue #1089).
 // Warmup runs are counted apart, by g_warmupRunCount.
 std::atomic<std::uint64_t> g_synthesisRunCount{0};
+// Test hook (issue #1422), see setSynthesisRunObserver.
+std::function<void(const SynthesisRunInputs&)> g_synthesisRunObserver;
+
+void notifySynthesisRun(const std::vector<PhonemeId>& phonemeIds, int64_t languageId) {
+    if (g_synthesisRunObserver) {
+        g_synthesisRunObserver(SynthesisRunInputs{
+            std::vector<int64_t>(phonemeIds.begin(), phonemeIds.end()), languageId});
+    }
+}
 }  // namespace
 
 std::uint64_t synthesisRunCount() { return g_synthesisRunCount.load(); }
+
+void setSynthesisRunObserver(std::function<void(const SynthesisRunInputs&)> observer) {
+    g_synthesisRunObserver = std::move(observer);
+}
 
 // Phoneme ids to WAV audio
 void synthesize(std::vector<PhonemeId> &phonemeIds,
@@ -965,6 +978,7 @@ void synthesize(std::vector<PhonemeId> &phonemeIds,
       Ort::RunOptions{nullptr}, inputNamesVec.data(), inputTensors.data(),
       inputTensors.size(), outputNamesVec.data(), outputNamesVec.size());
   ++g_synthesisRunCount;
+  notifySynthesisRun(originalPhonemeIds, inputs.languageId.value_or(0));
   auto endTime = std::chrono::steady_clock::now();
 
   if (outputTensors.empty() || (!outputTensors.front().IsTensor())) {
@@ -1203,6 +1217,7 @@ void synthesizeFloat(std::vector<PhonemeId> &phonemeIds,
       Ort::RunOptions{nullptr}, inputNamesVec.data(), inputTensors.data(),
       inputTensors.size(), outputNamesVec.data(), outputNamesVec.size());
   ++g_synthesisRunCount;
+  notifySynthesisRun(originalPhonemeIds, inputs.languageId.value_or(0));
   auto endTime = std::chrono::steady_clock::now();
 
   if (outputTensors.empty() || (!outputTensors.front().IsTensor())) {
@@ -2648,12 +2663,23 @@ void textToAudioStreaming(PiperConfig &config, Voice &voice, std::string text,
   // Hop size for converting the sample cursor into decoder frames.
   const int hopSize = resolveHopSize(&voice);
 
+  // The language the caller set, or none. textToAudio stores the language it
+  // detects on the voice when none is set; each sentence starts again from the
+  // caller's value so it is detected from that sentence alone, not taken from
+  // the first one (issue #1422), and the voice is left as the caller set it.
+  struct LanguageIdRestore {
+      SynthesisConfig& config;
+      const std::optional<LanguageId> saved;
+      ~LanguageIdRestore() { config.languageId = saved; }
+  } languageIdRestore{voice.synthesisConfig, voice.synthesisConfig.languageId};
+
   // Synthesize each sentence through the unified textToAudio() path.
   // textToAudio handles all phoneme types (OpenJTalk, MultilingualPhonemes)
   // correctly, including prosody, language detection, and phoneme silence.
   for (size_t i = 0; i < sentences.size(); ++i) {
     const auto &sentence = sentences[i];
     spdlog::debug("Streaming sentence {}/{}: '{}'", i + 1, sentences.size(), sentence);
+    voice.synthesisConfig.languageId = languageIdRestore.saved;
 
     std::vector<int16_t> sentenceAudio;
     SynthesisResult sentenceResult;

@@ -37,6 +37,22 @@ fn piper_err_to_pyerr(err: piper_core::PiperError) -> PyErr {
     }
 }
 
+/// Check the synthesis scales against the contract ranges (#1084,
+/// `docs/spec/inference-input-contract.toml` `[scales]`) before the GIL is
+/// released. An out-of-range, NaN or infinite scale raises `ValueError`
+/// whose message starts `piper-plus: scales: <code>`.
+///
+/// `scales` are the values inference will use: the caller's, with the ones
+/// it left out taken from the config's `inference` section, else 0.4 / 1.0 /
+/// 0.5 (`piper_core::config::resolve_scales`, Issue #1071).
+fn check_scales(scales: piper_core::config::Scales) -> PyResult<()> {
+    piper_core::scales::validate_scales(scales.noise_scale, scales.length_scale, scales.noise_w)
+        .map_err(|e| match e {
+            piper_core::PiperError::InvalidArgument { reason } => PyValueError::new_err(reason),
+            other => piper_err_to_pyerr(other),
+        })
+}
+
 // ---------------------------------------------------------------------------
 // Send wrapper for raw pointer (GIL release support)
 // ---------------------------------------------------------------------------
@@ -245,7 +261,9 @@ impl PiperVoice {
     ///     SynthesisResult with audio samples and timing metadata.
     ///
     /// Raises:
-    ///     ValueError: If the text produces unknown phonemes.
+    ///     ValueError: If the text produces unknown phonemes, or a scale is out
+    ///         of range (noise_scale / noise_w in [0, 5], length_scale in (0, 5],
+    ///         NaN / inf rejected; message ``piper-plus: scales: <code>``).
     ///     RuntimeError: If ONNX inference fails.
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature = (text, speaker_id=None, speaker_embedding=None, language=None, noise_scale=None, length_scale=None, noise_w=None))]
@@ -260,6 +278,12 @@ impl PiperVoice {
         length_scale: Option<f32>,
         noise_w: Option<f32>,
     ) -> PyResult<SynthesisResult> {
+        check_scales(
+            self.inner
+                .config()
+                .resolve_scales(noise_scale, length_scale, noise_w),
+        )?;
+
         // Copy parameters into owned values for the closure (text is &str,
         // language is Option<&str> -- we need owned copies to move into
         // detach).
@@ -315,7 +339,8 @@ impl PiperVoice {
     ///     List of SynthesisResult, one per input text, in the same order.
     ///
     /// Raises:
-    ///     ValueError: If any text produces unknown phonemes.
+    ///     ValueError: If any text produces unknown phonemes, or a scale is out
+    ///         of range (checked once, before any text is synthesized).
     ///     RuntimeError: If ONNX inference fails.
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature = (texts, speaker_id=None, speaker_embedding=None, language=None, noise_scale=None, length_scale=None, noise_w=None))]
@@ -330,6 +355,11 @@ impl PiperVoice {
         length_scale: Option<f32>,
         noise_w: Option<f32>,
     ) -> PyResult<Vec<SynthesisResult>> {
+        check_scales(
+            self.inner
+                .config()
+                .resolve_scales(noise_scale, length_scale, noise_w),
+        )?;
         let inner_ptr = SendPtr(&mut self.inner as *mut piper_core::PiperVoice);
 
         let results = py.detach(move || {
@@ -378,6 +408,7 @@ impl PiperVoice {
     ///     SynthesisResult with audio metadata (the WAV file is also written).
     ///
     /// Raises:
+    ///     ValueError: If noise_scale or noise_w is out of range ([0, 5]).
     ///     IOError: If the WAV file cannot be written.
     ///     RuntimeError: If ONNX inference fails.
     #[allow(clippy::too_many_arguments)]
@@ -392,6 +423,13 @@ impl PiperVoice {
         noise_scale: Option<f32>,
         noise_w: Option<f32>,
     ) -> PyResult<SynthesisResult> {
+        // synthesize_to_file has no length_scale argument; it comes from the
+        // config's `inference` section, else 1.0.
+        check_scales(
+            self.inner
+                .config()
+                .resolve_scales(noise_scale, None, noise_w),
+        )?;
         let text_owned = text.to_string();
         let output_owned = output_path.to_string();
 

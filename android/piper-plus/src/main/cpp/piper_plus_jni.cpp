@@ -300,6 +300,26 @@ Java_com_piperplus_PiperPlusNative_nativeSynthNext(
 }
 
 /**
+ * Stop the iterator before its last chunk and free the engine (issue #1416).
+ *
+ * PiperPlus.synthesizeStream calls this when the flow stops early (the
+ * collector is cancelled or stops collecting, or emit throws). Without it
+ * piper_plus_synth_start kept the engine busy and every later synthesis
+ * failed with PIPER_PLUS_ERR_BUSY. With no iterator running it does nothing.
+ * Never throws: it runs on the exit path of a flow that may already be
+ * failing. Safe to call with 0 (no-op).
+ */
+JNIEXPORT void JNICALL
+Java_com_piperplus_PiperPlusNative_nativeSynthCancel(
+        JNIEnv * /* env */,
+        jobject /* thiz */,
+        jlong handle) {
+    if (handle != 0) {
+        piper_plus_synth_cancel(reinterpret_cast<PiperPlusEngine *>(handle));
+    }
+}
+
+/**
  * Free the native engine. Safe to call with 0 (no-op).
  */
 JNIEXPORT void JNICALL

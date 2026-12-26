@@ -486,6 +486,141 @@ fn other_model_prints_no_notice() {
 }
 
 // ---------------------------------------------------------------------------
+// Scale acceptance ranges (Issue #1084 item 8). Spec:
+// `docs/spec/inference-input-contract.toml` `[scales]`. The CLI rejects
+// out-of-range `--noise-scale` / `--length-scale` / `--noise-w` right after
+// parsing, before the model is resolved, so these run without ORT: a valid
+// value gets as far as the (missing) model, an invalid one stops at the
+// range check with `piper-plus: scales: <code>`.
+// ---------------------------------------------------------------------------
+
+const SCALE_RANGE_FIXTURE: &str = "tests/fixtures/phoneme_input/scale_range_cases.json";
+const MISSING_MODEL: &str = "/nonexistent/model.onnx";
+
+fn scale_cmd(flags: &[(&str, String)]) -> Command {
+    let mut cmd = cli();
+    cmd.args([
+        "--model",
+        MISSING_MODEL,
+        "--config",
+        "/nonexistent/config.json",
+        "--output-file",
+        "/tmp/should-never-be-written.wav",
+        "--no-warmup",
+    ]);
+    for (flag, value) in flags {
+        cmd.arg(format!("{flag}={value}"));
+    }
+    cmd.write_stdin(CANONICAL_JSONL.to_string() + "\n");
+    cmd
+}
+
+fn scale_flag(scale: &str) -> &'static str {
+    match scale {
+        "noise_scale" => "--noise-scale",
+        "length_scale" => "--length-scale",
+        "noise_w" => "--noise-w",
+        other => panic!("unknown scale {other:?}"),
+    }
+}
+
+#[test]
+fn scale_flags_follow_the_range_fixture() {
+    let path = repo_root().join(SCALE_RANGE_FIXTURE);
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("failed to read fixture {}: {e}", path.display()));
+    let fixture: serde_json::Value = serde_json::from_str(&text).expect("fixture is valid JSON");
+    let cases = fixture["cases"].as_array().expect("cases is an array");
+    assert!(!cases.is_empty());
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let scale = case["scale"].as_str().unwrap();
+        // The other two scales stay at the fixture defaults.
+        let flags: Vec<(&str, String)> = ["noise_scale", "length_scale", "noise_w"]
+            .iter()
+            .map(|key| {
+                let value = if *key == scale {
+                    &case["value"]
+                } else {
+                    &fixture["defaults"][*key]
+                };
+                (scale_flag(key), value.as_f64().unwrap().to_string())
+            })
+            .collect();
+        let assert = scale_cmd(&flags).assert().failure();
+        let stderr = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
+        if case["valid"].as_bool().unwrap() {
+            assert!(
+                !stderr.contains("piper-plus: scales:") && stderr.contains(MISSING_MODEL),
+                "{name}: a valid scale must pass the range check and reach the model: {stderr}"
+            );
+        } else {
+            let code = case["error_code"].as_str().unwrap();
+            assert!(
+                stderr.contains(&format!("piper-plus: scales: {code}")),
+                "{name}: stderr lacks \"piper-plus: scales: {code}\": {stderr}"
+            );
+            assert!(
+                !stderr.contains(MISSING_MODEL),
+                "{name}: the range check must run before the model is resolved: {stderr}"
+            );
+        }
+    }
+}
+
+#[test]
+fn scale_flags_reject_nan_and_infinity() {
+    for (flag, value, code) in [
+        ("--noise-scale", "NaN", "noise-scale-out-of-range"),
+        ("--length-scale", "NaN", "length-scale-out-of-range"),
+        ("--noise-w", "inf", "noise-w-out-of-range"),
+    ] {
+        scale_cmd(&[(flag, value.to_string())])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(format!(
+                "piper-plus: scales: {code}"
+            )));
+    }
+}
+
+/// `--streaming` (#1089) reads the same flags and stops at the same check,
+/// before the model is resolved and before any PCM reaches stdout.
+#[test]
+fn streaming_scale_flags_are_checked_before_the_model() {
+    for (flag, value, code) in [
+        ("--noise-scale", "-0.1", "noise-scale-out-of-range"),
+        ("--length-scale", "0", "length-scale-out-of-range"),
+        ("--noise-w", "5.01", "noise-w-out-of-range"),
+    ] {
+        let assert = cli()
+            .args([
+                "--model",
+                MISSING_MODEL,
+                "--config",
+                "/nonexistent/config.json",
+                "--no-warmup",
+                "--streaming",
+                "--text",
+                "Hello. World.",
+            ])
+            .arg(format!("{flag}={value}"))
+            .assert()
+            .failure()
+            .stdout(predicate::str::is_empty());
+        let stderr = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
+        assert!(
+            stderr.contains(&format!("piper-plus: scales: {code}")),
+            "{flag}={value}: stderr lacks \"piper-plus: scales: {code}\": {stderr}"
+        );
+        assert!(
+            !stderr.contains(MISSING_MODEL),
+            "{flag}={value}: the range check must run before the model is resolved: {stderr}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Flags shared with the other CLIs (docs/spec/cli-flag-contract.toml,
 // Issues #1084 / #1090): `--output-timing FILE` + `--timing-format`, and
 // `--json-input`. `--timing FORMAT` stays as a deprecated alias.

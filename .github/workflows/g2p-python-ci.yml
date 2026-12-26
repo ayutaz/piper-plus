@@ -13,6 +13,8 @@ on:
       # Read by tests/test_korean_golden.py.
       - 'tests/fixtures/g2p/phoneme_test_cases.json'
       - 'tests/fixtures/g2p/phoneme_test_cases_golden.json'
+      # Read by src/python/g2p/tests/test_encode_training_layout.py (#1066).
+      - 'tests/fixtures/g2p/encode_training_layout.json'
       - 'tools/generate_g2p_golden.py'
       # Read by tests/test_ja_golden.py (#1021).
       - 'tests/fixtures/g2p/ja_golden.json'
@@ -29,6 +31,7 @@ on:
       - 'scripts/build_english_normalize_fixture.py'
       - 'tests/fixtures/g2p/english_normalize_cases.json'
       - 'scripts/fetch_nltk_data.py'
+      - '.github/actions/nltk-data/**'
       - 'scripts/check_cmudict_parity.py'
       # The golden job's --check of the text prosody fixture (C++ / Rust / Go read it).
       - 'scripts/regenerate_text_prosody_fixture.py'
@@ -63,6 +66,8 @@ on:
       # Read by tests/test_korean_golden.py.
       - 'tests/fixtures/g2p/phoneme_test_cases.json'
       - 'tests/fixtures/g2p/phoneme_test_cases_golden.json'
+      # Read by src/python/g2p/tests/test_encode_training_layout.py (#1066).
+      - 'tests/fixtures/g2p/encode_training_layout.json'
       - 'tools/generate_g2p_golden.py'
       # Read by tests/test_ja_golden.py (#1021).
       - 'tests/fixtures/g2p/ja_golden.json'
@@ -79,6 +84,7 @@ on:
       - 'scripts/build_english_normalize_fixture.py'
       - 'tests/fixtures/g2p/english_normalize_cases.json'
       - 'scripts/fetch_nltk_data.py'
+      - '.github/actions/nltk-data/**'
       - 'scripts/check_cmudict_parity.py'
       # The golden job's --check of the text prosody fixture (C++ / Rust / Go read it).
       - 'scripts/regenerate_text_prosody_fixture.py'
@@ -209,6 +215,7 @@ jobs:
               - 'src/python/g2p/pyproject.toml'
               - 'src/python/g2p/uv.lock'
               - 'scripts/fetch_nltk_data.py'
+              - '.github/actions/nltk-data/**'
               # python-mecab-ko (the ko extra) installs on Linux / macOS only.
               - 'src/python/g2p/piper_plus_g2p/korean.py'
               - 'src/python/g2p/tests/conftest.py'
@@ -256,10 +263,9 @@ jobs:
       # Pinned commit and sha256 (#1076); nltk.download took whatever
       # nltk_data's gh-pages held that day.
       - name: Fetch pinned NLTK data (for g2p-en)
-        shell: bash
-        run: |
-          uv run --no-project python scripts/fetch_nltk_data.py --dest "$RUNNER_TEMP/nltk_data"
-          echo "NLTK_DATA=$RUNNER_TEMP/nltk_data" >> "$GITHUB_ENV"
+        uses: ./.github/actions/nltk-data
+        with:
+          python: uv run --no-project python
 
       - name: Run tests
         working-directory: src/python/g2p
@@ -364,14 +370,17 @@ jobs:
           uv export --project src/python/g2p --frozen --no-hashes --no-emit-project --extra ja -o "${RUNNER_TEMP}/constraints-ja.txt"
           uv pip install --python "${RUNNER_TEMP}/venv-ja" -c "${RUNNER_TEMP}/constraints-ja.txt" "./src/python/g2p[ja]"
           "${RUNNER_TEMP}/venv-ja/bin/python" -c "from piper_plus_g2p import get_phonemizer; p = get_phonemizer('ja'); print(p.phonemize('test'))"
-      - name: "en: install, fetch pinned NLTK data and phonemize"
+      - name: "en: fetch pinned NLTK data"
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/nltk-data
+      - name: "en: install and phonemize"
         if: ${{ !cancelled() }}
         run: |
           uv venv "${RUNNER_TEMP}/venv-en"
           uv export --project src/python/g2p --frozen --no-hashes --no-emit-project --extra en -o "${RUNNER_TEMP}/constraints-en.txt"
           uv pip install --python "${RUNNER_TEMP}/venv-en" -c "${RUNNER_TEMP}/constraints-en.txt" "./src/python/g2p[en]"
-          python3 scripts/fetch_nltk_data.py --dest "${RUNNER_TEMP}/nltk_data"
-          NLTK_DATA="${RUNNER_TEMP}/nltk_data" "${RUNNER_TEMP}/venv-en/bin/python" -c "from piper_plus_g2p import get_phonemizer; p = get_phonemizer('en'); print(p.phonemize('test'))"
+          # NLTK_DATA comes from the nltk-data step above.
+          "${RUNNER_TEMP}/venv-en/bin/python" -c "from piper_plus_g2p import get_phonemizer; p = get_phonemizer('en'); print(p.phonemize('test'))"
       - name: "zh: install and phonemize"
         if: ${{ !cancelled() }}
         run: |
@@ -427,9 +436,9 @@ jobs:
           uv pip list --python "$UV_PROJECT_ENVIRONMENT" | grep -iE '^(pypinyin|nltk|inflect|g2pk2|python-mecab-ko)'
 
       - name: Fetch pinned NLTK data
-        run: |
-          uv run --no-project python scripts/fetch_nltk_data.py --dest "$RUNNER_TEMP/nltk_data"
-          echo "NLTK_DATA=$RUNNER_TEMP/nltk_data" >> "$GITHUB_ENV"
+        uses: ./.github/actions/nltk-data
+        with:
+          python: uv run --no-project python
 
       - name: Regenerate the cross-runtime golden
         run: |

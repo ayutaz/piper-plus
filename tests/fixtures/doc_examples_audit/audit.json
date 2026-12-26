@@ -180,6 +180,19 @@
     },
     {
       "file": "docs/ci/pr-vs-dev-matrix.md",
+      "language_raw": "bash",
+      "language": "bash",
+      "category": "needs_placeholder",
+      "suggested_action": "wrap_with_doctest_skip_until_t011",
+      "placeholders_detected": [
+        "<pr-branch>"
+      ],
+      "directives_detected": [],
+      "env_dependencies": [],
+      "hash_sha1": "638b19d43c1cc4713f5d916b14434ae4efae2a7d"
+    },
+    {
+      "file": "docs/ci/pr-vs-dev-matrix.md",
       "language_raw": "yaml",
       "language": "unknown",
       "category": "skip_warranted",
@@ -213,7 +226,7 @@
       "placeholders_detected": [],
       "directives_detected": [],
       "env_dependencies": [],
-      "hash_sha1": "2a4d3db6e4fd661e053fe859f94f9b7a064de944"
+      "hash_sha1": "30df3689810350f5f9470e3c1e55cc14bff9d086"
     },
     {
       "file": "docs/design/documentation-consumer-audit-2026-10-15.md",
@@ -3772,6 +3785,17 @@
         "CUDA_VISIBLE_DEVICES"
       ],
       "hash_sha1": "8a5200e2b2d4d9de537319e2571ceebe36f7ded3"
+    },
+    {
+      "file": "docs/guides/training/training-guide.md",
+      "language_raw": "sh",
+      "language": "bash",
+      "category": "executable",
+      "suggested_action": "execution_gate_candidate",
+      "placeholders_detected": [],
+      "directives_detected": [],
+      "env_dependencies": [],
+      "hash_sha1": "722f3c3520693962d2eb4186d2789f9b5ae52ee9"
     },
     {
       "file": "docs/guides/training/training-guide.md",

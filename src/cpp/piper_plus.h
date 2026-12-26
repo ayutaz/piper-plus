@@ -93,7 +93,9 @@ typedef struct PiperPlusConfig {
 /** Value of noise_scale / length_scale / noise_w that leaves the scale to the
  *  voice: the config's `inference` section (noise_w, else the legacy
  *  noise_scale_w), else 0.4 / 1.0 / 0.5. piper_plus_default_options() returns
- *  it for all three. Any negative value or NaN means the same.
+ *  it for all three. Only this exact value means "from the config"; any other
+ *  negative value, NaN or +/-Inf is out of range and rejected (see the scale
+ *  range note on PiperPlusSynthOptions).
  *
  *  Behaviour change since #1071: piper_plus_default_options() used to return
  *  0.4 / 1.0 / 0.5, which reached the model as explicit values, so the
@@ -104,10 +106,29 @@ typedef struct PiperPlusConfig {
  *  The struct layout (ABI) is unchanged. */
 #define PIPER_PLUS_SCALE_FROM_CONFIG (-1.0f)
 
-/** @note A scale the caller sets wins over the config, even when it equals
+/** 合成のオプション。piper_plus_default_options() で既定値を得るか、
+ *  memset で 0 にしてから必要な欄を設定します。
+ *
+ *  @note A scale the caller sets wins over the config, even when it equals
  *        0.4 / 1.0 / 0.5. Zero-init safe: length_scale = 0.0 is "not set"
  *        (taken from the config, else 1.0); noise_scale = 0 and noise_w = 0
  *        are set values (deterministic inference).
+ *  @note Scale の範囲 (docs/spec/inference-input-contract.toml [scales]):
+ *        noise_scale と noise_w は [0, 5]、length_scale は (0, 5]。NaN と ±Inf は範囲外です。
+ *        - noise_scale = 0 と noise_w = 0 は有効で、決定的な推論になります。
+ *        - zero-init の決まり: length_scale が 0.0 のときは設定なしとして扱い、config の
+ *          値 (無ければ 1.0) に置き換えます (0 で初期化した構造体でも合成できるようにするため)。
+ *          PIPER_PLUS_SCALE_FROM_CONFIG も同じく config の値に置き換えます。置き換えた後に
+ *          範囲を検査するので、length_scale = 0 と PIPER_PLUS_SCALE_FROM_CONFIG はエラーに
+ *          なりません。
+ *        - それ以外の範囲外 (負の値、5 を超える値、NaN、±Inf) は推論の前に拒否し、
+ *          piper_plus_synthesize / piper_plus_synth_start /
+ *          piper_plus_synthesize_streaming / piper_plus_synthesize_streaming_ex は
+ *          PIPER_PLUS_ERR_TEXT を返します。piper_plus_get_last_error() の文は
+ *          "piper-plus: scales: <code> (<name>=<value>, expected <range>)" で、
+ *          code は noise-scale-out-of-range / length-scale-out-of-range /
+ *          noise-w-out-of-range です。範囲外が複数あるときは noise_scale、length_scale、
+ *          noise_w の順で最初のものを返します。
  *  @note speaker_embedding_dim must be the voice's speaker_embedding width
  *        (the model's input, checked against config.json's
  *        speaker_embedding_dim when the voice is loaded); another width makes
@@ -227,8 +248,8 @@ PIPER_PLUS_API int32_t piper_plus_is_zh_en_dispatch_enabled(
  * Audio data returned by iterator/streaming synthesis.
  *
  * @lifetime The samples pointer is BORROWED from the engine's internal buffer.
- *   - For synth_next(): valid until the next synth_next() or synth_start() call
- *     on the same engine.
+ *   - For synth_next(): valid until the next synth_next(), synth_start() or
+ *     synth_cancel() call on the same engine.
  *   - For streaming callback (PiperPlusAudioCallback / PiperPlusAudioCallbackEx):
  *     valid only during the callback invocation.
  *   - Caller MUST copy the data if retention is needed beyond these boundaries.
@@ -249,7 +270,9 @@ typedef struct PiperPlusAudioChunk {
  *
  * @note One engine = one synthesis at a time (NOT thread-safe).
  * @note out_chunk->samples points to internal buffer;
- *       valid until next synth_next() or synth_start() call.
+ *       valid until next synth_next(), synth_start() or synth_cancel() call.
+ * @note A caller that stops before the last chunk calls
+ *       piper_plus_synth_cancel(); otherwise the engine stays busy.
  */
 PIPER_PLUS_API PiperPlusStatus piper_plus_synth_start(
     PiperPlusEngine              *engine,
@@ -272,6 +295,29 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synth_start(
 PIPER_PLUS_API PiperPlusStatus piper_plus_synth_next(
     PiperPlusEngine      *engine,
     PiperPlusAudioChunk  *out_chunk);
+
+/**
+ * Stop the iterator of piper_plus_synth_start() before its last chunk.
+ *
+ * The engine stays busy from synth_start() until the synth_next() that
+ * returns PIPER_PLUS_DONE (or an error). A caller that stops earlier -- a
+ * cancelled coroutine, a loop that breaks -- calls this to free it: the
+ * remaining sentences are dropped without being synthesized, the options
+ * given to synth_start() are undone, and the engine is ready for the next
+ * synth_start() / piper_plus_synthesize(). No final chunk is produced; a
+ * later synth_next() returns PIPER_PLUS_ERR. The samples of the last chunk
+ * become invalid.
+ *
+ * With no iterator running (never started, already finished, or cancelled
+ * before) it does nothing and returns PIPER_PLUS_OK, so it is safe to call
+ * on every exit path. It does not touch a piper_plus_synthesize() in
+ * progress.
+ *
+ * @note Same threading rule as synth_next(): do not call it concurrently
+ *       with another call on the same engine.
+ * @return PIPER_PLUS_OK, or PIPER_PLUS_ERR for a NULL engine.
+ */
+PIPER_PLUS_API PiperPlusStatus piper_plus_synth_cancel(PiperPlusEngine* engine);
 
 /* ===== Streaming callback synthesis ===== */
 
@@ -492,8 +538,10 @@ typedef struct PiperPlusG2pHandle PiperPlusG2pHandle;
  *  dictionary (rules and embedded data are statically linked). English and
  *  Chinese need the CMU / pinyin dictionaries described below.
  *  Japanese requires an OpenJTalk dictionary; pass its directory in `dict_dir`
- *  or set the dictionary via the usual auto-detect / `PIPER_PLUS_OPENJTALK_DICT_DIR`
- *  environment variable mechanism.
+ *  or set the `OPENJTALK_DICTIONARY_PATH` environment variable (the same
+ *  variable the C#, Go and Rust runtimes read); otherwise the usual
+ *  auto-detect (executable-relative and system paths, then the auto-download)
+ *  applies.
  *
  *  CMU / pinyin auxiliary dictionaries (cmudict_data.json, pinyin_single.json,
  *  pinyin_phrases.json) are searched in `dict_dir` first (if non-NULL), then

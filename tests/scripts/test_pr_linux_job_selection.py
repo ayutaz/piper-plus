@@ -68,13 +68,66 @@ CASES = {
     },
     "android-source": {
         "files": ["android/piper-plus-g2p/src/main/java/com/piperplus/g2p/PiperPlusG2p.kt"],
-        # targetSdk on every pull request.
+        # targetSdk on every pull request; minSdk 24 (emulator-runner) when
+        # android/ changes: a JNI signature only API 24 rejects (#1393)
+        # passed API 34.
+        "runs": {
+            "kotlin-g2p-ci.yml::L3 instrumented tests (API 34)",
+            "kotlin-g2p-ci.yml::L3 instrumented tests (API 24)",
+        },
+        # API 35 on a push to dev only (#1107).
+        "skips": {"kotlin-g2p-ci.yml::L3 instrumented tests (API 35)"},
+    },
+    "c-api": {
+        # The C API the JNI glue calls.
+        "files": ["src/cpp/piper_plus_c_api.cpp"],
+        "runs": {
+            "kotlin-g2p-ci.yml::L3 instrumented tests (API 34)",
+            "kotlin-g2p-ci.yml::L3 instrumented tests (API 24)",
+        },
+        "skips": {"kotlin-g2p-ci.yml::L3 instrumented tests (API 35)"},
+    },
+    "cpp-g2p-not-c-api": {
+        # Ships in libpiper_plus.so but is not the JNI / C API surface.
+        "files": ["src/cpp/openjtalk_phonemize_utils.cpp"],
         "runs": {"kotlin-g2p-ci.yml::L3 instrumented tests (API 34)"},
-        # minSdk 24 (emulator-runner) and API 35 on a push to dev only (#1107).
+        # minSdk 24 and API 35 on a push to dev only (#1107).
         "skips": {
             "kotlin-g2p-ci.yml::L3 instrumented tests (API 24)",
             "kotlin-g2p-ci.yml::L3 instrumented tests (API 35)",
         },
+        # :piper-plus (the TTS module) is not built by the G2P jobs.
+        "unneeded": {"kotlin-g2p-ci.yml::piper-plus JVM unit tests"},
+    },
+    "android-tts-source": {
+        "files": ["android/piper-plus/src/main/java/com/piperplus/PiperPlus.kt"],
+        # The JVM unit tests of :piper-plus (#1416), on a pull request and a
+        # push to dev alike.
+        "runs": {"kotlin-g2p-ci.yml::piper-plus JVM unit tests"},
+        "skips": set(),
+        # The G2P jobs build and test :piper-plus-g2p and libpiper_plus.so only.
+        "unneeded": {
+            "kotlin-g2p-ci.yml::Native arm64-v8a",
+            "kotlin-g2p-ci.yml::L1 unit tests",
+            "kotlin-g2p-ci.yml::Build AAR + L5 ABI gate",
+            "kotlin-g2p-ci.yml::L3 instrumented tests (API 34)",
+            "kotlin-g2p-ci.yml::L2 JVM JNI smoke (Linux x86_64)",
+            "kotlin-g2p-ci.yml::ASan C API GTest",
+            "kotlin-g2p-ci.yml::Sample app assembleDebug",
+            "kotlin-g2p-ci.yml::Package Android (all ABIs)",
+        },
+    },
+    "android-shared-gradle": {
+        "files": ["android/build.gradle.kts"],
+        # The root build configures both modules, and the Gradle build sets
+        # minSdk, so L3 runs on API 24 too (the `minsdk` filter).
+        "runs": {
+            "kotlin-g2p-ci.yml::piper-plus JVM unit tests",
+            "kotlin-g2p-ci.yml::L1 unit tests",
+            "kotlin-g2p-ci.yml::L3 instrumented tests (API 34)",
+            "kotlin-g2p-ci.yml::L3 instrumented tests (API 24)",
+        },
+        "skips": set(),
     },
     "g2p-wasm-source": {
         "files": ["src/wasm/g2p/src/index.js"],
@@ -128,6 +181,16 @@ CASES = {
         "skips": set(),
         # A test file does not change the audio a runtime writes.
         "unneeded": {"runtime-parity-deep.yml::compare"},
+    },
+    "csharp-source": {
+        "files": ["src/csharp/PiperPlus.Cli/Program.cs"],
+        # The de-DE job runs on every pull request too: a culture bug (a
+        # number parsed with the current culture) is not OS-specific.
+        "runs": {
+            "csharp-ci.yml::build-and-test (ubuntu-24.04)",
+            "csharp-ci.yml::build-and-test (ubuntu-24.04, de-DE)",
+        },
+        "skips": set(),
     },
     "rust-source": {
         "files": ["src/rust/piper-core/src/lib.rs"],
@@ -239,6 +302,7 @@ SELECTING = {
     "security-audit.yml": {"changes", "dependency-review"},
     "public-base-runtime.yml": {"prepare", "summarize"},
     "cli-help-extract.yml": {"select", "drift-check"},
+    "kotlin-g2p-ci.yml": {"changes"},
 }
 
 

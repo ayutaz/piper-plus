@@ -30,16 +30,16 @@ public record SynthesisResult(short[] Audio, float[]? Durations);
 /// <param name="NoiseScale">
 /// Noise scale for the stochastic duration predictor (higher = more variation).
 /// <c>null</c> (the default) uses the config's <c>inference.noise_scale</c>,
-/// else 0.4 (<see cref="Config.InferenceScales"/>).
+/// else 0.4 (<see cref="Config.InferenceScales"/>). Range <c>[0, 5]</c>.
 /// </param>
 /// <param name="LengthScale">
 /// Length / speed scale (higher = slower speech). <c>null</c> (the default)
-/// uses the config's <c>inference.length_scale</c>, else 1.0.
+/// uses the config's <c>inference.length_scale</c>, else 1.0. Range <c>(0, 5]</c>.
 /// </param>
 /// <param name="NoiseW">
 /// Noise scale W for the stochastic duration predictor. <c>null</c> (the
 /// default) uses the config's <c>inference.noise_w</c> (or the legacy
-/// <c>noise_scale_w</c>), else 0.5.
+/// <c>noise_scale_w</c>), else 0.5. Range <c>[0, 5]</c>.
 /// </param>
 /// <param name="SpeakerEmbedding">
 /// Optional speaker embedding for zero-shot TTS, exactly
@@ -58,8 +58,10 @@ public record SynthesisInput(
     float[]? SpeakerEmbedding = null)
 {
     /// <summary>
-    /// Validates that <see cref="SpeakerId"/> and <see cref="SpeakerEmbedding"/>
-    /// are not both used in the same synthesis call.
+    /// Validates that the scales are in range and that <see cref="SpeakerId"/>
+    /// and <see cref="SpeakerEmbedding"/> are not both used in the same
+    /// synthesis call. Every <see cref="PiperSession"/> synthesis method calls
+    /// this first.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -75,13 +77,33 @@ public record SynthesisInput(
     /// Mirrors the same check applied by the Python / Rust / Go runtimes when
     /// the user passes both <c>speaker_id</c> and a reference audio / embedding.
     /// </para>
+    /// <para>
+    /// Scale ranges (Issue #1084, <c>docs/spec/inference-input-contract.toml</c>
+    /// <c>[scales]</c>): <see cref="NoiseScale"/> and <see cref="NoiseW"/> in
+    /// <c>[0, 5]</c>, <see cref="LengthScale"/> in <c>(0, 5]</c>; NaN and the
+    /// infinities are rejected. A scale left <c>null</c> is not checked here:
+    /// the session fills it from the config's <c>inference</c> section (#1071)
+    /// and checks the filled value before running the model.
+    /// </para>
     /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// Thrown when a scale is out of range, NaN or infinite. The message starts
+    /// with <c>piper-plus: scales: &lt;code&gt;</c> followed by the value, e.g.
+    /// <c>piper-plus: scales: length-scale-out-of-range (length_scale=5.01, expected (0, 5])</c>.
+    /// </exception>
     /// <exception cref="ArgumentException">
     /// Thrown when both a non-zero <see cref="SpeakerId"/> and a non-empty
     /// <see cref="SpeakerEmbedding"/> are supplied.
     /// </exception>
     public void Validate()
     {
+        // Unset scales are filled from the config later and checked there;
+        // the fallbacks stand in here because they are in range.
+        ScaleRange.Validate(
+            NoiseScale ?? Config.InferenceScales.DefaultNoiseScale,
+            LengthScale ?? Config.InferenceScales.DefaultLengthScale,
+            NoiseW ?? Config.InferenceScales.DefaultNoiseW);
+
         bool hasSpeakerId = SpeakerId != 0;
         bool hasSpeakerEmbedding = SpeakerEmbedding is not null && SpeakerEmbedding.Length > 0;
 
@@ -323,6 +345,10 @@ public sealed class PiperSession
         // Explicit > config.json inference > fallback (#1071).
         (float noiseScale, float lengthScale, float noiseW) = Config.InferenceScales.Resolve(
             input.NoiseScale, input.LengthScale, input.NoiseW, _model.Inference);
+
+        // The contract checks the values after unset ones are filled from the
+        // config (inference-input-contract.toml [scales], #1084).
+        ScaleRange.Validate(noiseScale, lengthScale, noiseW);
 
         // A caller's embedding must have the width resolved at load (#1082).
         // Checked before any tensor is pinned.

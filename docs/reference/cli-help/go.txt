@@ -39,7 +39,7 @@ Flags:
       --reference-audio string         reference audio file for voice cloning (WAV)
       --sentence-silence float         silence between sentences in seconds (default 0.2)
   -s, --speaker int                    speaker ID for multi-speaker models
-      --speaker-embedding string       pre-computed speaker embedding file (raw binary float32)
+      --speaker-embedding string       pre-computed speaker embedding file (.npy, or raw float32 little-endian)
       --speaker-encoder-model string   speaker encoder ONNX model path
       --streaming                      synthesize sentence by sentence and write each sentence to stdout as raw PCM int16 as soon as it is synthesized (no WAV header); not with --output-file, --output-dir or --output-timing
   -t, --text string                    text to synthesize (single utterance mode)

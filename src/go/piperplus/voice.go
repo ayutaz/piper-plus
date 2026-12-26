@@ -118,6 +118,10 @@ func LoadVoice(ctx context.Context, modelPath string, opts ...LoadOption) (*Voic
 // when that is nil) splits the IDs into phrases that are synthesized
 // separately; see [WithPhonemeSilence].
 //
+// The request's scales are checked like [SynthesisOptions.Validate]
+// (NoiseScale and NoiseW in [0, 5], LengthScale in (0, 5]); a zero-valued
+// LengthScale is rejected, so set all three (see [NewSynthesisRequest]).
+//
 // req.ProsodyFeatures, when not nil, must have one row per phoneme ID: a
 // different count is rejected before inference with a
 // *[ProsodyFeaturesError] (code [ProsodyErrWrongShapeTimeDim]), see
@@ -130,6 +134,9 @@ func (v *Voice) SynthesizeFromIDs(ctx context.Context, req *SynthesisRequest) (*
 		return nil, fmt.Errorf("piperplus: nil synthesis request")
 	}
 	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+	if err := validateScales(req.NoiseScale, req.LengthScale, req.NoiseW); err != nil {
 		return nil, err
 	}
 	return v.synthesizeRequest(ctx, req)
@@ -175,4 +182,11 @@ func (v *Voice) Config() *VoiceConfig {
 // Capabilities returns the model's capabilities (multi-speaker, multilingual, etc.).
 func (v *Voice) Capabilities() ModelCapabilities {
 	return v.engine.Capabilities()
+}
+
+// IsZeroShot reports whether the model is zero-shot: it has a
+// speaker_embedding input and no speaker_embedding_mask input (see
+// OnnxEngine.IsZeroShot).
+func (v *Voice) IsZeroShot() bool {
+	return v.engine.IsZeroShot()
 }

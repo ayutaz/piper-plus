@@ -56,6 +56,9 @@ on:
       - '.github/actions/gradle-resolve/**'
   schedule:
     - cron: '0 8 * * 1'  # Monday 08:00 UTC
+  # Runs the full matrix on any branch: gh workflow run <workflow> --ref <branch>
+  # (docs/ci/pr-vs-dev-matrix.md).
+  workflow_dispatch:
 
 # A run on dev is not cancelled by the next push: caches are saved on dev only,
 # mostly at the end of a job, so a cancelled dev run saves none. The next push
@@ -89,18 +92,19 @@ jobs:
       csharp: ${{ steps.changes.outputs.csharp }}
       cpp: ${{ steps.changes.outputs.cpp }}
       kotlin: ${{ steps.changes.outputs.kotlin }}
-      # The languages to analyze: every language on a schedule, the ones whose
-      # filter matched on a pull request or a push (dorny's `changes` output).
+      # The languages to analyze: every language on a schedule and a dispatch,
+      # the ones whose filter matched on a pull request or a push (dorny's
+      # `changes` output).
       # `analyze` starts one job per entry, so a pull request that touches only
       # Python no longer takes five more runners just to skip every step.
       languages: >-
-        ${{ github.event_name == 'schedule'
+        ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
         && '["python", "javascript-typescript", "go", "csharp", "cpp", "kotlin"]'
         || steps.changes.outputs.changes || '[]' }}
     steps:
       - uses: actions/checkout@v6.1.0
       - id: changes
-        # On schedule we run all languages; on PR we filter via paths.
+        # On schedule and dispatch we run all languages; on PR / push we filter via paths.
         if: github.event_name == 'pull_request' || github.event_name == 'push'
         uses: dorny/paths-filter@v4.0.3
         with:
@@ -150,7 +154,7 @@ jobs:
       - name: Skip if no relevant changes
         id: should-skip
         run: |
-          if [ "${{ github.event_name }}" = "schedule" ]; then
+          if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "skip=false" >> "$GITHUB_OUTPUT"
           elif [ "${{ matrix.language }}" = "python" ] && [ "${{ needs.filter.outputs.python }}" = "true" ]; then
             echo "skip=false" >> "$GITHUB_OUTPUT"

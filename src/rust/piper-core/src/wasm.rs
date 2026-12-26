@@ -137,6 +137,10 @@ impl WasmVoice {
     /// `inference` section). To take the scales the caller did not give from
     /// the config, pass the values of [`WasmVoice::resolve_scales`]
     /// (Issue #1071).
+    ///
+    /// Scales outside the contract range ([`crate::scales`]) are rejected
+    /// with `PiperError::InvalidArgument` (`piper-plus: scales: <code>`)
+    /// before inference.
     pub fn synthesize_ids(
         &mut self,
         phoneme_ids: &[i64],
@@ -146,6 +150,7 @@ impl WasmVoice {
         length_scale: f32,
         noise_w: f32,
     ) -> Result<WasmSynthesisResult, PiperError> {
+        crate::scales::validate_scales(noise_scale, length_scale, noise_w)?;
         let phoneme_len = phoneme_ids.len();
         if phoneme_len == 0 {
             return Err(PiperError::Inference("empty phoneme_ids".to_string()));

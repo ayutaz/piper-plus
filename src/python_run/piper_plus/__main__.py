@@ -15,6 +15,7 @@ from . import PiperVoice
 from .const import DEFAULT_SENTENCE_SILENCE
 from .download import ensure_voice_exists, find_voice, get_voices, print_model_notice
 from .inference_config import InferenceConfig, resolve_language_id
+from .scales import check_scale_args
 
 
 _FILE = Path(__file__)
@@ -533,6 +534,7 @@ def main() -> None:
         help="Show version and exit",
     )
     args = parser.parse_args()
+    check_scale_args(parser, args)
     logging.basicConfig(level=logging.DEBUG if args.debug else logging.INFO)
     _LOGGER.debug(args)
 

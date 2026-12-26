@@ -1,6 +1,7 @@
 using System.CommandLine;
 using System.CommandLine.Parsing;
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -149,18 +150,21 @@ internal static partial class Program
         var noiseScaleOption = new Option<float?>("--noise_scale", "--noise-scale")
         {
             Description = "Generator noise scale (default: inference.noise_scale in config.json, else 0.4)",
+            CustomParser = ParseInvariantNullableFloat,
         };
 
         // --length_scale / --length-scale
         var lengthScaleOption = new Option<float?>("--length_scale", "--length-scale")
         {
             Description = "Phoneme length scale (default: inference.length_scale in config.json, else 1.0)",
+            CustomParser = ParseInvariantNullableFloat,
         };
 
         // --noise_w / --noise-w
         var noiseWOption = new Option<float?>("--noise_w", "--noise-w")
         {
             Description = "Duration predictor noise (default: inference.noise_w in config.json, else 0.5)",
+            CustomParser = ParseInvariantNullableFloat,
         };
 
         // --sentence_silence / --sentence-silence
@@ -168,6 +172,7 @@ internal static partial class Program
         {
             Description = "Seconds of silence after each sentence (default: 0.2)",
             DefaultValueFactory = _ => 0.2f,
+            CustomParser = ParseInvariantFloat,
         };
 
         // --text / -t
@@ -492,6 +497,20 @@ internal static partial class Program
                     }
                 }
 
+                // Check --noise-scale / --length-scale / --noise-w against the
+                // ranges in docs/spec/inference-input-contract.toml [scales]
+                // (Issue #1084) before resolving or downloading the model.
+                // SynthesisInput.Validate holds the ranges; an empty input
+                // runs only that check.
+                if (!CheckScaleRanges(
+                    parseResult.GetValue(noiseScaleOption),
+                    parseResult.GetValue(lengthScaleOption),
+                    parseResult.GetValue(noiseWOption)))
+                {
+                    Environment.ExitCode = 1;
+                    return Environment.ExitCode;
+                }
+
                 // Resolve model path: CLI > env > error
                 // --model now accepts file paths, model names, or aliases
                 string? modelPath = parseResult.GetValue(modelOption);
@@ -681,8 +700,8 @@ internal static partial class Program
                 }
 
                 // Resolve voice-cloning input into a speaker embedding (if provided).
-                //   --speaker-embedding: raw float32 binary file (e.g. 256×4 = 1024 bytes
-                //                        for ECAPA-TDNN); loaded as-is.
+                //   --speaker-embedding: NumPy .npy (float32 / float64) or raw float32
+                //                        little-endian; see SpeakerEmbeddingFile.
                 //   --reference-audio:   WAV file fed through SpeakerEncoder ONNX
                 //                        (path supplied via --speaker-encoder-model).
                 // Cross-runtime parity: src/rust/piper-cli/src/main.rs:381-390,
@@ -698,21 +717,13 @@ internal static partial class Program
 
                     if (!string.IsNullOrEmpty(speakerEmbeddingPath))
                     {
-                        // Direct embedding file: raw little-endian float32 binary, or NumPy .npy.
-                        // Its width is checked against the model once it is loaded.
+                        // Direct embedding file: NumPy .npy (shared rules, Issue #1422) or raw
+                        // little-endian float32. SpeakerEmbeddingFile reads both and returns the
+                        // values as stored; a malformed file is an InvalidDataException. Its width
+                        // is checked against the model once it is loaded (#1082).
                         try
                         {
-                            byte[] rawBytes = File.ReadAllBytes(speakerEmbeddingPath);
-                            if (rawBytes.Length == 0 || rawBytes.Length % sizeof(float) != 0)
-                            {
-                                LogError(
-                                    $"--speaker-embedding file size ({rawBytes.Length} bytes) "
-                                    + "is invalid: must be a non-zero multiple of 4 bytes (float32).");
-                                Environment.ExitCode = 1;
-                                return Environment.ExitCode;
-                            }
-
-                            speakerEmbedding = LoadSpeakerEmbedding(speakerEmbeddingPath);
+                            speakerEmbedding = SpeakerEmbeddingFile.Load(speakerEmbeddingPath);
                             LogInfo(
                                 quiet,
                                 $"Loaded speaker embedding from {speakerEmbeddingPath} ({speakerEmbedding.Length} values)");
@@ -720,6 +731,12 @@ internal static partial class Program
                                 debug,
                                 quiet,
                                 $"Loaded speaker embedding: {speakerEmbedding.Length} dims from {speakerEmbeddingPath}");
+                        }
+                        catch (InvalidDataException ex)
+                        {
+                            LogError(ex.Message);
+                            Environment.ExitCode = 1;
+                            return Environment.ExitCode;
                         }
                         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                         {
@@ -1045,6 +1062,16 @@ internal static partial class Program
                 LogDebug(debug, quiet, $"Output mode: {outputMode}");
                 (float effectiveNoiseScale, float effectiveLengthScale, float effectiveNoiseW) =
                     InferenceScales.Resolve(noiseScale, lengthScale, noiseW, config.Inference);
+
+                // The flags were checked above; a scale filled from the config's
+                // inference section is checked here, as the contract checks the
+                // values after unset ones are filled from the model config (#1084).
+                if (!CheckScaleRanges(effectiveNoiseScale, effectiveLengthScale, effectiveNoiseW))
+                {
+                    Environment.ExitCode = 1;
+                    return Environment.ExitCode;
+                }
+
                 LogDebug(debug, quiet,
                     $"Params: noise_scale={effectiveNoiseScale}, length_scale={effectiveLengthScale}, " +
                     $"noise_w={effectiveNoiseW}, speaker={speaker}");
@@ -1977,6 +2004,65 @@ internal static partial class Program
         stream.Flush();
     }
 
+    /// <summary>
+    /// Reads a float flag with the invariant culture, as every other runtime
+    /// does. System.CommandLine's own parser follows the current culture, so
+    /// under de-DE "2.5" became 25 and "0.5" became 5 (the "." is a group
+    /// separator there), the same class of bug as #1236.
+    /// </summary>
+    private static float ParseInvariantFloat(ArgumentResult result)
+    {
+        string token = result.Tokens.Count > 0 ? result.Tokens[^1].Value : string.Empty;
+        if (float.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out float value))
+        {
+            return value;
+        }
+
+        string name = result.Parent is OptionResult option ? option.Option.Name : "option";
+        result.AddError($"Cannot parse argument '{token}' for option '{name}' as expected type 'System.Single'.");
+        return default;
+    }
+
+    /// <summary>
+    /// Checks the scales against docs/spec/inference-input-contract.toml
+    /// [scales] (Issue #1084) through <see cref="SynthesisInput.Validate"/>
+    /// (an empty input runs only that check). On failure prints
+    /// <c>piper-plus: scales: &lt;code&gt; (...)</c> to stderr and returns false.
+    /// </summary>
+    private static bool CheckScaleRanges(float? noiseScale, float? lengthScale, float? noiseW)
+    {
+        try
+        {
+            new SynthesisInput(
+                PhonemeIds: [],
+                NoiseScale: noiseScale,
+                LengthScale: lengthScale,
+                NoiseW: noiseW).Validate();
+            return true;
+        }
+        catch (ArgumentOutOfRangeException ex)
+        {
+            // No "[ERR] " so the line starts with "piper-plus: scales: ",
+            // and without the " (Parameter '...')" that .NET appends.
+            string message = ex.Message;
+            string parameterSuffix = $" (Parameter '{ex.ParamName}')";
+            if (message.EndsWith(parameterSuffix, StringComparison.Ordinal))
+            {
+                message = message[..^parameterSuffix.Length];
+            }
+
+            Console.Error.WriteLine(message);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// <see cref="ParseInvariantFloat"/> for the scale flags, which have no
+    /// option default: unset stays <c>null</c> so the config.json
+    /// <c>inference</c> section can fill it (#1071).
+    /// </summary>
+    private static float? ParseInvariantNullableFloat(ArgumentResult result) => ParseInvariantFloat(result);
+
     // ----------------------------------------------------------------
     // Logging helpers — all output goes to stderr
     // ----------------------------------------------------------------
@@ -2040,59 +2126,6 @@ internal static partial class Program
             Console.Error.WriteLine(ModelManager.ModelNoticeFooter);
             return;
         }
-    }
-
-    // ----------------------------------------------------------------
-    // Speaker embedding I/O
-    // ----------------------------------------------------------------
-
-    /// <summary>
-    /// Load a speaker embedding from a raw float32 binary file or a NumPy .npy
-    /// file. The values are returned as stored, never padded or cut: the
-    /// caller checks the count against the model's resolved width (#1082).
-    /// </summary>
-    internal static float[] LoadSpeakerEmbedding(string path)
-    {
-        byte[] bytes = File.ReadAllBytes(path);
-
-        float[] embedding;
-
-        // Detect NumPy .npy magic: \x93NUMPY
-        if (bytes.Length >= 10
-            && bytes[0] == 0x93 && bytes[1] == (byte)'N'
-            && bytes[2] == (byte)'U' && bytes[3] == (byte)'M'
-            && bytes[4] == (byte)'P' && bytes[5] == (byte)'Y')
-        {
-            // bytes[6] = major version; bytes[7] = minor version
-            // v1.0 (major=1): uint16 header_len at offset 8, data at offset 10 + headerLen
-            // v2.0 (major=2): uint32 header_len at offset 8, data at offset 12 + headerLen
-            int majorVersion = bytes[6];
-            int headerLen;
-            int dataOffset;
-            if (majorVersion >= 2)
-            {
-                headerLen = (int)BitConverter.ToUInt32(bytes, 8);
-                dataOffset = 12 + headerLen; // magic(6) + ver(2) + headerLen_uint32(4) + header
-            }
-            else
-            {
-                headerLen = BitConverter.ToUInt16(bytes, 8);
-                dataOffset = 10 + headerLen; // magic(6) + ver(2) + headerLen_uint16(2) + header
-            }
-
-            int numFloats = (bytes.Length - dataOffset) / sizeof(float);
-            embedding = new float[numFloats];
-            Buffer.BlockCopy(bytes, dataOffset, embedding, 0, numFloats * sizeof(float));
-        }
-        else
-        {
-            // Raw binary: little-endian float32 values
-            int numFloats = bytes.Length / sizeof(float);
-            embedding = new float[numFloats];
-            Buffer.BlockCopy(bytes, 0, embedding, 0, numFloats * sizeof(float));
-        }
-
-        return embedding;
     }
 }
 

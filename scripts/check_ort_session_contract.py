@@ -291,7 +291,9 @@ ENV_READ_CALLS = {
     "cs": r"\b(?:Environment\.GetEnvironmentVariable|IsTruthyEnv)\(\s*(?:{names})\s*[,)]",
     "cpp": r"\bgetenv\(\s*(?:{names})\s*\)",
     "go": r"\bos\.(?:Getenv|LookupEnv)\(\s*(?:{names})\s*\)",
-    "js": r"\bprocess\.env\s*\[\s*(?:{names})\s*\]",
+    # process.env[NAME], or env?.[NAME] / env[NAME] on an env parameter that
+    # defaults to process.env (openjtalk-web's isWarmupDisabledByEnv).
+    "js": r"\b(?:process\.)?env\s*(?:\?\.)?\s*\[\s*(?:{names})\s*\]",
 }
 
 _RUST_TEST_MODULE = re.compile(
@@ -345,13 +347,8 @@ def detect(item: str, lang: str, code: str, contract: dict) -> bool:
     if item in ENV_ITEMS:
         if lang == "js":
             name = contract["env_vars"][ENV_ITEMS[item]]
-            return (
-                re.search(
-                    ENV_READ_CALLS["js"].format(names=re.escape(f'"{name}"'))
-                    + rf"|\bprocess\.env\.{re.escape(name)}\b",
-                    code,
-                )
-                is not None
+            return reads_env_var_in("js", code, name) or (
+                re.search(rf"\bprocess\.env\.{re.escape(name)}\b", code) is not None
             )
         return reads_env_var_in(lang, code, contract["env_vars"][ENV_ITEMS[item]])
     return any(_matches(alt, code) for alt in DETECTORS[item][lang])

@@ -652,3 +652,63 @@ def test_decision_serialises_for_the_summary(mod):
     text = mod.format_summary(_run(), decision)
     assert "build (macos-latest)" in text
     json.dumps(decision._asdict())
+
+
+# --- only_runner_cancels(): the verdict on any attempt's jobs (#1397) ----------
+
+
+def test_only_runner_cancels_on_a_later_attempt(mod):
+    """The dev failure notifier asks this of a re-run that failed again: every
+    failed job of the latest attempt never got a runner (macOS capacity)."""
+    jobs = [
+        _ran(1, "build-and-test (ubuntu-latest)", "success"),
+        _cancelled_without_runner(2, "build-and-test (macos-latest)"),
+    ]
+    assert mod.only_runner_cancels("C# CI", jobs, _annotations(2)) is True
+
+
+def test_a_job_that_ran_and_failed_is_not_only_runner_cancels(mod):
+    jobs = [
+        _ran(1, "build-and-test (ubuntu-latest)", "failure"),
+        _cancelled_without_runner(2, "build-and-test (macos-latest)"),
+    ]
+    assert mod.only_runner_cancels("C# CI", jobs, _annotations(2)) is False
+
+
+def test_a_superseded_cancel_is_not_a_runner_cancel(mod):
+    jobs = [_cancelled_without_runner(2, "build-and-test (macos-latest)")]
+    annotations = _annotations(2, message=SUPERSEDED)
+    assert mod.only_runner_cancels("C# CI", jobs, annotations) is False
+
+
+def test_no_failed_job_is_not_only_runner_cancels(mod):
+    jobs = [_ran(1, "build-and-test (ubuntu-latest)", "success")]
+    assert mod.only_runner_cancels("C# CI", jobs, {}) is False
+
+
+def test_latest_attempt_with_more_jobs_than_one_page_is_a_doubt(mod, monkeypatch):
+    """Only the first 100 jobs are read. When the attempt has more, a real
+    failure may sit on the next page, so the verdict is a doubt (an error)
+    rather than a runner-only mark on a partial list."""
+    jobs = [_cancelled_without_runner(2, "build (macos-latest)")]
+
+    def fake_get(path: str, token: str):
+        if path.endswith("/annotations"):
+            return [{"message": NOT_ACQUIRED}]
+        return {"total_count": 150, "jobs": jobs}
+
+    monkeypatch.setattr(mod, "gh_get", fake_get)
+    with pytest.raises(ValueError):
+        mod.latest_attempt_runner_only("o/r", _run(run_attempt=2), "t")
+
+
+def test_latest_attempt_runner_only_reads_the_latest_attempt(mod, monkeypatch):
+    calls = _fake_api(
+        mod,
+        monkeypatch,
+        _run(),
+        [_cancelled_without_runner(2, "build (macos-latest)")],
+        _annotations(2),
+    )
+    assert mod.latest_attempt_runner_only("o/r", _run(run_attempt=2), "t") is True
+    assert calls[0] == "/repos/o/r/actions/runs/4242/attempts/2/jobs?per_page=100"

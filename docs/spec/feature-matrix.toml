@@ -31,7 +31,7 @@
 # max_gaps. A new gap fails; closing a gap fails until max_gaps is lowered.
 
 schema_version = 1
-max_gaps = 178
+max_gaps = 173
 
 [meta]
 spec_version = "1.0"
@@ -831,7 +831,7 @@ tests = [
   "src/wasm/openjtalk-web/test/js/test-streaming-pipeline.js",
 ]
 refs = ["synthesizeStreaming", "StreamingTTSPipeline"]
-note = "PiperPlus.synthesizeStreaming は options.onChunk に Float32Array を渡す。文の切り方は text-splitter 契約の splitter ではなく TextChunker.split"
+note = "PiperPlus.synthesizeStreaming は options.onChunk に Float32Array を渡す。文の切り方は text-splitter 契約の splitter ではなく TextChunker.split。options.language が無いときは文ごとに _detectLanguage(文) で言語を決め、文の音素列と lid は前の文に左右されない (test-piper-plus-sentence-paths.js、#1422)"
 
 [feature.cells."C API"]
 status = "implemented"
@@ -841,9 +841,9 @@ files = [
   "src/cpp/piper.cpp",
   "src/cpp/main.cpp",
 ]
-tests = ["src/cpp/tests/test_c_api_integration.cpp", "src/cpp/tests/test_streaming.cpp"]
+tests = ["src/cpp/tests/test_c_api_integration.cpp", "src/cpp/tests/test_streaming.cpp", "src/cpp/tests/test_streaming_sentence_language.cpp"]
 refs = ["piper_plus_synthesize_streaming", "textToAudioStreaming"]
-note = "C API は piper_plus_synthesize_streaming(_ex) / piper_plus_synth_start + synth_next。C++ CLI の --streaming は自分で raw PCM の stdout を選び、textToAudioStreaming で 1 文ずつ推論して書く。-f / -d / --output-timing / --test-mode と一緒に書くと引数の解析で拒む (cli_streaming.hpp、#1089)。選択の規則は src/cpp/tests/test_cli_streaming.cpp が確かめる"
+note = "C API は piper_plus_synthesize_streaming(_ex) / piper_plus_synth_start + synth_next。文ごとの音素列と言語 id は前の文に左右されない (test_streaming_sentence_language、#1422)。C++ CLI の --streaming は自分で raw PCM の stdout を選び、textToAudioStreaming で 1 文ずつ推論して書く。-f / -d / --output-timing / --test-mode と一緒に書くと引数の解析で拒む (cli_streaming.hpp、#1089)。選択の規則は src/cpp/tests/test_cli_streaming.cpp が確かめる"
 
 [feature.cells."iOS SPM"]
 status = "implemented"
@@ -868,6 +868,90 @@ note = "POST /v1/audio/speech の body に stream=true (クエリの ?streaming=
 "Kotlin Android" = { status = "n/a", reason = "G2P だけのパッケージで合成の入口が無い" }
 "Go CLI" = { status = "gap", reason = "--streaming はあるが Voice.SynthesizeStream を使わず、Voice.Synthesize で入力全体を合成してから raw PCM を stdout に書くだけ (--output-raw と同じ)" }
 "Docker webui" = { status = "gap", reason = "Gradio の合成は入力全体を 1 回で合成して返し、文ごとに逐次返す経路が無い" }
+[[feature]]
+key = "streaming_cancel"
+label = "ストリーミングの途中取り消し (呼び出し側が最後の文の前に止め、残りの文を合成せずに終える)"
+contract = "docs/spec/streaming-api-contract.toml"
+gates = ["check_streaming_api_contract.py"]
+test_pattern = "cancel|abort|early_break"
+env = []
+cli_flags = []
+
+[feature.cells."Python runtime"]
+status = "implemented"
+files = ["src/python_run/piper_plus/voice.py", "src/python_run/piper_plus/api/api.py"]
+tests = [
+  "src/python_run/tests/test_piper_plus_api.py",
+  "src/python_run/tests/test_voice_streaming.py",
+  "src/python_run/tests/test_voice_g2p_parallel.py",
+]
+refs = ["synthesize_stream", "synthesize_stream_raw"]
+note = "生成器を close / break すると次の文の前で止まる。PiperPlus.synthesize_stream と PiperVoice.synthesize_stream_raw を 1 文目のあとで close し、推論が 1 回のままなことをテストが数える (#1416、契約の [[iterator_cancel.runtimes]])。早期 break で待ち行列の G2P が取り消されるテストもある"
+
+[feature.cells."C# Core"]
+status = "implemented"
+files = [
+  "src/csharp/PiperPlus.Core/Inference/PiperSession.cs",
+  "src/csharp/PiperPlus.Core/Inference/SentenceStreamSynthesizer.cs",
+]
+tests = ["src/csharp/PiperPlus.Core.Tests/SentenceStreamSynthesizerTests.cs"]
+refs = ["CancellationTokenSource", "SynthesizeAsync"]
+note = "SynthesizeStreamAsync の CancellationToken で次の文の境目に OperationCanceledException。列挙をやめても止まる。テストは Cancellation_StopsAtTheNextSentenceBoundary"
+
+[feature.cells."Rust core"]
+status = "implemented"
+files = ["src/rust/piper-core/src/streaming.rs"]
+tests = ["src/rust/piper-core/tests/test_streaming_api.rs"]
+refs = ["synthesize_stream"]
+note = "SentenceStream を drop すると次の文の前で止まる (合成は next() のたびに 1 文)。1 文目のあとで drop / take(1) したときに残りの文を合成しないことを、クロージャの呼び出し回数 (モデル不要) と、onnx feature ではテストモデルの session 実行回数で数える (#1416)"
+
+[feature.cells."Go runtime"]
+status = "implemented"
+files = ["src/go/piperplus/streaming.go"]
+tests = ["src/go/piperplus/streaming_cancel_test.go"]
+refs = ["SynthesizeStream"]
+note = "SynthesizeStream の ctx を取り消すと次の文の前で止まり、sink.Close を呼んで ctx.Err() を返す。WriteAudio のエラーでも止まる。どちらも最初の WriteAudio で止めたときに推論が 1 回のままなことをテストが数える (#1416)"
+
+[feature.cells."C API"]
+status = "implemented"
+files = ["src/cpp/piper_plus.h", "src/cpp/piper_plus_c_api.cpp"]
+tests = [
+  "src/cpp/tests/test_c_api_synth_cancel.cpp",
+  "src/cpp/tests/test_c_api_streaming_inference_count.cpp",
+]
+refs = ["piper_plus_synth_cancel", "piper_plus_synthesize_streaming_ex"]
+note = "iterator (piper_plus_synth_start / _next) は piper_plus_synth_cancel で止め、engine を IDLE に戻す (#1416、契約の [iterator_cancel])。コールバック型は piper_plus_synthesize_streaming_ex のコールバックが 0 以外を返すと止まる。Kotlin の TTS (android/piper-plus、この表の runtime ではない) は Flow が途中で止まると finally で cancel を呼ぶ"
+
+[feature.cells."WASM npm (TTS)"]
+status = "implemented"
+files = [
+  "src/wasm/openjtalk-web/src/index.js",
+  "src/wasm/openjtalk-web/src/streaming-pipeline.js",
+  "src/wasm/openjtalk-web/src/abort.js",
+]
+tests = ["src/wasm/openjtalk-web/test/js/test-piper-plus-sentence-paths.js"]
+refs = ["synthesizeStreaming", "AbortController"]
+note = "synthesizeStreaming の options.signal (AbortSignal、#1416)。文の境目ごとに見て、abort されたら次の文を推論せず、Promise を signal.reason で reject する (fetch と同じ)。始まっている推論は最後まで回るが、その chunk は渡さない。開始前に abort 済みなら推論 0 回で reject。SSML は 1 chunk で中では切らない"
+
+[feature.cells."iOS SPM"]
+status = "implemented"
+via = "C API"
+files = ["Sources/PiperPlus/PiperPlus.swift"]
+note = "@_exported import PiperPlusBinary で piper_plus.h の piper_plus_synth_cancel / piper_plus_synthesize_streaming_ex をそのまま再公開する。Swift の包み関数は無い"
+
+[feature.cells]
+"Python G2P" = { status = "n/a", reason = "G2P だけのパッケージで合成の入口が無い" }
+"Rust G2P" = { status = "n/a", reason = "G2P だけのクレートで合成の入口が無い" }
+"Rust WASM" = { status = "n/a", reason = "音素化と SSML 解析だけを WASM に出すクレートで合成の入口が無い" }
+"Go G2P" = { status = "n/a", reason = "G2P だけのモジュールで合成の入口が無い" }
+"WASM npm (G2P)" = { status = "n/a", reason = "G2P だけのパッケージで合成の入口が無い" }
+"Swift G2P" = { status = "n/a", reason = "Rust G2P の FFI ラッパーで合成の入口が無い" }
+"Kotlin Android" = { status = "n/a", reason = "G2P だけのパッケージで合成の入口が無い (TTS の android/piper-plus はこの表の runtime ではない)" }
+"C# CLI" = { status = "n/a", reason = "--streaming は stdout に最後まで書く。途中で止める入口はプロセスの終了だけで、取り消しの API が無い" }
+"Rust CLI" = { status = "n/a", reason = "--streaming は stdout に最後まで書く。途中で止める入口はプロセスの終了だけで、取り消しの API が無い" }
+"Go CLI" = { status = "n/a", reason = "--streaming は stdout に最後まで書く。途中で止める入口はプロセスの終了だけで、取り消しの API が無い" }
+"Docker python-inference" = { status = "n/a", reason = "HTTP の stream=true は応答を返すだけで、呼び出し側が取り消す API が無い (止めるのはクライアントの切断)" }
+"Docker webui" = { status = "n/a", reason = "文ごとに返すストリーミングの経路が無い" }
 [[feature]]
 key = "phoneme_timing"
 label = "音素ごとの時刻 (phoneme timing) の出力 (JSON / TSV / SRT)"
@@ -1400,7 +1484,7 @@ tests = [
     "tests/scripts/test_cpp_cli_jsonl_prosody.py",
 ]
 refs = ["noise_scale", "length_scale", "--length_scale"]
-note = "PiperPlusSynthOptions.noise_scale/length_scale/noise_w → SynthesisConfig → scales。PIPER_PLUS_SCALE_FROM_CONFIG (-1)・NaN・length_scale=0 は config の inference 節から取る (config_scales_resolution)。C++ CLI は --noise-scale/--length-scale/--noise-w (アンダースコア形も)。CLI のテストはアンダースコア形で渡す"
+note = "PiperPlusSynthOptions.noise_scale/length_scale/noise_w → SynthesisConfig → scales。PIPER_PLUS_SCALE_FROM_CONFIG (-1.0 ちょうど)・length_scale=0 は config の inference 節から取る (config_scales_resolution)。ほかの負の値・NaN・±Inf は範囲外で拒否 ([scales])。C++ CLI は --noise-scale/--length-scale/--noise-w (アンダースコア形も)。CLI のテストはアンダースコア形で渡す"
 
 [feature.cells."iOS SPM"]
 status = "implemented"
@@ -1524,7 +1608,7 @@ status = "implemented"
 files = ["src/cpp/config_interpretation.hpp", "src/cpp/piper.cpp", "src/cpp/piper_plus_c_api.cpp", "src/cpp/piper_plus.h", "src/cpp/main.cpp"]
 tests = ["src/cpp/tests/test_config_interpretation.cpp", "src/cpp/tests/test_c_api_config_interpretation.cpp", "src/cpp/tests/test_cli_config_interpretation.cpp"]
 refs = ["tests/fixtures/config/config_interpretation_cases.json"]
-note = "piper_plus_default_options() は PIPER_PLUS_SCALE_FROM_CONFIG (-1) を返し、負・NaN・length_scale 0 は config から取る (ABI は不変)。C++ CLI のフラグも同じ関数で解決する"
+note = "piper_plus_default_options() は PIPER_PLUS_SCALE_FROM_CONFIG (-1) を返し、-1.0 ちょうどと length_scale 0 は config から取る (ほかの負・NaN・±Inf は範囲外で拒否、ABI は不変)。C++ CLI のフラグも同じ関数で解決する"
 
 [feature.cells."iOS SPM"]
 status = "implemented"
@@ -1863,9 +1947,9 @@ reason = "G2P (音素化) だけのパッケージで、音声合成と CLI の�
 [feature.cells."Python runtime"]
 status = "implemented"
 files = ["src/python_run/piper_plus/__main__.py", "src/python_run/piper_plus/inference_config.py", "src/python_run/piper_plus/voice.py", "src/python_run/piper_plus/http_server.py"]
-tests = ["src/python_run/tests/test_speaker_embedding.py", "src/python_run/tests/test_json_input_cli.py"]
+tests = ["src/python_run/tests/test_speaker_embedding.py", "src/python_run/tests/test_json_input_cli.py", "src/python_run/tests/test_speaker_embedding_npy_fixture.py"]
 refs = ["speaker_embedding", "--speaker-embedding"]
-note = "CLI の --speaker-embedding は .npy (float32、幅はモデルの入力で決まり違えば wrong-dim) を InferenceConfig.from_args が読む。HTTP サーバー (http_server.py) は JSON の speaker_embedding (list か base64)。テストは from_args の .npy 読み込み、PiperVoice への受け渡し、--json-input 行の speaker_embedding"
+note = "CLI の --speaker-embedding は .npy だけを InferenceConfig.from_args (load_speaker_embedding_file) が読む。dtype は <f4 / >f4 / <f8 / >f8 (float64 は float32 に)、ほかの dtype・2 次元以上の fortran_order・データ不足はエラー。共通 fixture tests/fixtures/speaker_embedding/cases.json を全ランタイムと同じに読む (#1422)。幅はモデルの入力で決まり、違えば wrong-dim (長さの 0 埋め・切り詰めはしない、#1082)。raw float32 は読まない (ほかの CLI との差)。HTTP サーバー (http_server.py) は JSON の speaker_embedding (list か base64)。テストは from_args の .npy 読み込み、PiperVoice への受け渡し、--json-input 行の speaker_embedding"
 
 [feature.cells."C# Core"]
 status = "implemented"
@@ -1876,10 +1960,10 @@ note = "SynthesisInput.SpeakerEmbedding を speaker_embedding テンソルに渡
 
 [feature.cells."C# CLI"]
 status = "implemented"
-files = ["src/csharp/PiperPlus.Cli/Program.cs"]
-tests = ["src/csharp/PiperPlus.Core.Tests/CliIntegrationTests.cs"]
-refs = ["--speaker-embedding"]
-note = "CLI が自前でファイルを読む (raw float32 / .npy、LoadSpeakerEmbedding は Program.cs の private)。CLI を通すテストは不正サイズ・空ファイルのエラーだけで、読めた embedding で合成するテストは無い。Core.Tests/SpeakerEmbeddingTests.cs は読み込み処理をテスト内に写したもので本番コードを呼ばない"
+files = ["src/csharp/PiperPlus.Cli/Program.cs", "src/csharp/PiperPlus.Cli/SpeakerEmbeddingFile.cs"]
+tests = ["src/csharp/PiperPlus.Core.Tests/CliIntegrationTests.cs", "src/csharp/PiperPlus.Cli.Tests/SpeakerEmbeddingFileTests.cs"]
+refs = ["--speaker-embedding", "SpeakerEmbeddingFile"]
+note = "CLI が SpeakerEmbeddingFile.Load でファイルを読む (.npy は magic で判定、それ以外は raw float32 LE)。.npy の dtype・fortran_order・データ不足は共通 fixture tests/fixtures/speaker_embedding/cases.json の規則で、SpeakerEmbeddingFileTests が本番コードで全 case を読む (#1422)。192 に 0 埋め・切り詰めず、幅がモデルと違えば wrong-dim (#1082)。CLI を通すテストは不正サイズ・空ファイルのエラーだけで、読めた embedding で合成するテストは無い"
 
 [feature.cells."Rust core"]
 status = "implemented"
@@ -1893,7 +1977,7 @@ status = "implemented"
 files = ["src/rust/piper-cli/src/main.rs"]
 tests = ["src/rust/piper-cli/tests/test_cli_smoke.rs", "src/rust/piper-cli/src/main.rs"]
 refs = ["--speaker-embedding", "load_speaker_embedding"]
-note = "--speaker-embedding PATH (.npy か raw float32 LE、幅はモデルの入力で決まる) を load_speaker_embedding が読み、--speaker / --reference-audio との排他を CLI で判定する。CLI を起動するテストは --speaker との排他エラーだけで、埋め込みで合成するテストは無い (読み込みは main.rs 内の単体テスト)"
+note = "--speaker-embedding PATH (.npy か raw float32 LE を magic で判定、幅はモデルの入力で決まり違えば wrong-dim、0 埋め・切り詰めはしない #1082) を load_speaker_embedding が読む。.npy の dtype・fortran_order・データ不足は共通 fixture tests/fixtures/speaker_embedding/cases.json の規則 (main.rs の単体テストが全 case を読む、#1422)。--speaker / --reference-audio との排他を CLI で判定する。CLI を起動するテストは --speaker との排他エラーだけで、埋め込みで合成するテストは無い (読み込みは main.rs 内の単体テスト)"
 
 [feature.cells."Rust G2P"]
 status = "n/a"
@@ -1906,16 +1990,16 @@ reason = "G2P (音素化) と SSML 解析だけを公開する wasm-bindgen パ�
 [feature.cells."Go runtime"]
 status = "implemented"
 files = ["src/go/piperplus/options.go", "src/go/piperplus/speaker_encoder.go", "src/go/piperplus/engine.go"]
-tests = ["src/go/piperplus/zero_shot_test.go", "src/go/piperplus/options_test.go", "src/go/piperplus/synthesize_test.go"]
+tests = ["src/go/piperplus/zero_shot_test.go", "src/go/piperplus/options_test.go", "src/go/piperplus/synthesize_test.go", "src/go/piperplus/speaker_embedding_file_test.go"]
 refs = ["LoadSpeakerEmbeddingFile", "WithSpeakerEmbedding", "SpeakerEmbedding"]
-note = "WithSpeakerEmbedding / SynthesisRequest.SpeakerEmbedding / LoadSpeakerEmbeddingFile。推論まで通す zero_shot_test.go は build tag integration"
+note = "WithSpeakerEmbedding / SynthesisRequest.SpeakerEmbedding / LoadSpeakerEmbeddingFile (.npy は magic で判定、それ以外は raw float32 LE。.npy の dtype・fortran_order・データ不足は共通 fixture tests/fixtures/speaker_embedding/cases.json の規則で speaker_embedding_file_test.go が全 case を読む、#1422)。長さは合わせず、読み込み時の幅と違えば wrong-dim (TestSpeakerEmbeddingOfAnotherWidthIsWrongDim、#1082)。推論まで通す zero_shot_test.go は build tag integration"
 
 [feature.cells."Go CLI"]
 status = "implemented"
 files = ["src/go/cmd/piper-plus/main.go"]
 tests = ["src/go/cmd/piper-plus/main_test.go"]
 refs = ["speaker-embedding"]
-note = "ファイル読み込みは runtime の LoadSpeakerEmbeddingFile、CLI は --reference-audio / --speaker との排他を自前で判定する。CLI のテストはフラグ登録の確認 (TestRootCmd_LocalFlags_Defined) だけ"
+note = "ファイル読み込みは runtime の LoadSpeakerEmbeddingFile。.npy は共通 fixture の規則で読む (speaker_embedding_file_test.go、#1422)。長さは 0 埋め・切り詰めず、LoadVoice が決めた幅と違えば wrong-dim (Rust / C# / C++ と同じ、#1082)。CLI は --reference-audio / --speaker との排他を自前で判定する。CLI のテストはフラグ登録の確認 (TestRootCmd_LocalFlags_Defined) だけ"
 
 [feature.cells."Go G2P"]
 status = "n/a"
@@ -1936,8 +2020,8 @@ reason = "G2P (音素化) だけの npm パッケージで、音声合成と CLI
 status = "implemented"
 files = ["src/cpp/main.cpp", "src/cpp/speaker_embedding_io.hpp", "src/cpp/piper_plus_c_api.cpp", "src/cpp/piper_plus.h"]
 tests = ["src/cpp/tests/test_zero_shot_e2e.cpp", "src/cpp/tests/test_speaker_embedding.cpp"]
-refs = ["speaker_embedding_dim", "loadSpeakerEmbeddingIn"]
-note = "CLI は --speaker-embedding (raw float32 LE) を loadSpeakerEmbeddingBin で読み、C API は PiperPlusSynthOptions.speaker_embedding / speaker_embedding_dim。test_zero_shot_e2e は C API 経由で合成する (モデルが無いと GTEST_SKIP)。CLI の --speaker-embedding を起動して通すテストは無い (test_voice_cloning_cli.cpp は main.cpp の解析を写した複製を検査するだけ)"
+refs = ["speaker_embedding_dim", "readSpeakerEmbeddingFileIn"]
+note = "CLI は --speaker-embedding を readSpeakerEmbeddingFileIn で 1 回だけ読み、.npy (先頭の \\x93NUMPY で判定) か raw float32 LE かをファイルの中身で見分ける (Rust / Go / C# と同じ。名前は見ない)。.npy の dtype・fortran_order・データ不足は共通 fixture tests/fixtures/speaker_embedding/cases.json の規則 (test_speaker_embedding が全 case を読む)。長さはモデルで決める: 0 埋め・切り詰めはせず、モデルの幅と違えば wrong-dim (Rust / C# / Go と同じ、#1082)、入力の無いモデルは警告して無視。Python は .npy だけを読み、長さを合わせない。C API は PiperPlusSynthOptions.speaker_embedding / speaker_embedding_dim。test_zero_shot_e2e は C API 経由で合成する (モデルが無いと GTEST_SKIP)。test_speaker_embedding_cli は CLI を起動し、.npy (1.0 / 2.0) と raw で同じ値なら同じ WAV、値が違えば違う WAV、短い .npy はモデルの幅と違うので wrong-dim、警告はモデルに入力が無いときだけ、を確かめる (#1422)。test_voice_cloning_cli.cpp は main.cpp の解析を写した複製を検査するだけ"
 
 [feature.cells."iOS SPM"]
 status = "implemented"
@@ -2819,7 +2903,7 @@ cli_flags = ["no-warmup"]
 "WASM npm (G2P)" = { status = "n/a", reason = "G2P だけのパッケージで ORT セッションを作らない" }
 "Swift G2P" = { status = "n/a", reason = "Rust G2P の FFI ラッパーで合成・ORT の入口が無い" }
 "Kotlin Android" = { status = "n/a", reason = "G2P だけのパッケージで合成・ORT の入口が無い" }
-"WASM npm (TTS)" = { status = "gap", reason = "契約の値は WARMUP_* 定数として出し test-ort-session-contract.js で照合するが、_runWarmup() は定義だけで initialize() からも合成からも呼ばれず warmup が走らない (_warmupPromise は null のまま)。セッションは graphOptimizationLevel=\"extended\" (契約は ORT_ENABLE_ALL) で、.opt.onnx キャッシュも無い。Node bin (bin/piper-cli.js) も InferenceSession.create(model) を既定設定で呼ぶだけで warmup も --no-warmup も無い" }
+"WASM npm (TTS)" = { status = "implemented", files = ["src/wasm/openjtalk-web/src/index.js"], tests = ["src/wasm/openjtalk-web/test/js/test-piper-plus-init-integration.js", "src/wasm/openjtalk-web/test/js/test-ort-session-contract.js"], refs = ["ort_session/contract.json", "_runWarmup"], note = "PiperPlus.initialize() がモデルを読んだあとに契約の warmup を回し、Node では PIPER_PLUS_DISABLE_WARMUP で止められる (#1412)。残りの差は ort-session-contract.toml の [implementation_status.wasm] / [implementation_status.npm_cli] に理由つきで書く: graphOptimizationLevel は \"extended\"、.opt.onnx キャッシュはブラウザでは n/a、Node bin (bin/piper-cli.js) は warmup を持たない", env_missing = { PIPER_PLUS_DISABLE_CACHE = "ブラウザにはモデルの隣に書ける場所が無く .opt.onnx キャッシュを作らないので、止める env も無い (契約の [cache.exceptions] wasm = not_applicable)", PIPER_PLUS_INTRA_THREADS = "onnxruntime-web は env.wasm.numThreads を自分で決め、cross-origin isolated でないページでは 1 スレッドで動く。SessionOptions の intraOpNumThreads を渡していない (契約の [implementation_status.wasm.reasons] intra_threads)" } }
 
 [feature.cells."Python runtime"]
 status = "implemented"
@@ -3706,7 +3790,6 @@ key = "custom_dict"
 label = "カスタム辞書 (JSON v1/v2 / TSV)"
 gates = ["check_dictionary_consistency.py"]
 test_pattern = "custom_?dict|customdictionary|cli_runtime_flags"
-env = ["PIPER_PLUS_CUSTOM_DICT_PATH"]
 cli_flags = ["custom-dict"]
 
 [feature.cells."Python G2P"]
@@ -3714,20 +3797,16 @@ status = "implemented"
 files = ["src/python/g2p/piper_plus_g2p/custom_dict.py", "src/python/g2p/piper_plus_g2p/japanese.py"]
 tests = ["src/python/g2p/tests/test_custom_dict_contract.py", "src/python/g2p/tests/test_custom_dict.py"]
 refs = ["apply_cases.json", "CustomDictionary"]
-note = "JapanesePhonemizer(custom_dict=...) で読みのテキストを置換する。JSON v1.0 / v2.0 だけで TSV は無い。PIPER_PLUS_CUSTOM_DICT_PATH は読まない"
+note = "JapanesePhonemizer(custom_dict=...) で読みのテキストを置換する。JSON v1.0 / v2.0 だけで TSV は無い"
 
-[feature.cells."Python G2P".env_missing]
-PIPER_PLUS_CUSTOM_DICT_PATH = "JapanesePhonemizer(custom_dict=...) の引数で渡す。既定の辞書ディレクトリを env で指定する手段が無い (env を読むのは Go G2P だけ)"
 
 [feature.cells."Python runtime"]
 status = "implemented"
 files = ["src/python_run/piper_plus/__main__.py", "src/python_run/piper_plus/phonemize/japanese.py"]
 tests = ["src/python_run/tests/test_custom_dictionary_runtime.py", "src/python_run/tests/test_cli_runtime_flags.py"]
 refs = ["apply_cases.json", "--custom-dict"]
-note = "CLI の --custom-dict (繰り返し指定)。JSON v1.0 / v2.0 だけで TSV は無い。読めないファイルは例外で止まる。PIPER_PLUS_CUSTOM_DICT_PATH は読まない。http_server.py に --custom-dict は無い。data/dictionaries/user_custom_dict.json を上方探索で見つけたときは既定辞書として自動で当てる"
+note = "CLI の --custom-dict (繰り返し指定)。JSON v1.0 / v2.0 だけで TSV は無い。読めないファイルは例外で止まる。http_server.py に --custom-dict は無い。data/dictionaries/user_custom_dict.json を上方探索で見つけたときは既定辞書として自動で当てる"
 
-[feature.cells."Python runtime".env_missing]
-PIPER_PLUS_CUSTOM_DICT_PATH = "--custom-dict で渡す。既定の辞書ディレクトリを env で指定する手段が無い (env を読むのは Go G2P だけ)"
 
 [feature.cells."C# Core"]
 status = "implemented"
@@ -3736,8 +3815,6 @@ tests = ["src/csharp/PiperPlus.Core.Tests/CustomDictionaryContractTests.cs", "sr
 refs = ["apply_cases.json", "LoadDictionary"]
 note = "JSON v1.0 / v2.0 と TSV に対応 (.json 以外の拡張子は TSV として読む)。TSV を読むのは全ランタイムでここだけ"
 
-[feature.cells."C# Core".env_missing]
-PIPER_PLUS_CUSTOM_DICT_PATH = "--custom-dict / API の引数で渡す。既定の辞書ディレクトリを env で指定する手段が無い (env を読むのは Go G2P だけ)"
 
 [feature.cells."C# CLI"]
 status = "implemented"
@@ -3750,10 +3827,8 @@ status = "implemented"
 files = ["src/rust/piper-plus-g2p/src/custom_dict.rs"]
 tests = ["src/rust/piper-plus-g2p/tests/custom_dict_contract.rs"]
 refs = ["apply_cases.json", "CustomDictionary"]
-note = "JSON v1.0 / v2.0 に対応し、TSV は読まない。PIPER_PLUS_CUSTOM_DICT_PATH は読まない"
+note = "JSON v1.0 / v2.0 に対応し、TSV は読まない"
 
-[feature.cells."Rust G2P".env_missing]
-PIPER_PLUS_CUSTOM_DICT_PATH = "API の引数で渡す。既定の辞書ディレクトリを env で指定する手段が無い (env を読むのは Go G2P だけ)"
 
 [feature.cells."Rust core"]
 status = "implemented"
@@ -3773,8 +3848,8 @@ note = "--custom-dict (繰り返し指定) を --text、--stream、--batch の�
 status = "implemented"
 files = ["src/go/phonemize/custom_dict.go"]
 tests = ["src/go/phonemize/custom_dict_contract_test.go", "src/go/phonemize/custom_dict_test.go"]
-refs = ["apply_cases.json", "LoadTextDictJSON", "LoadTextDictJSONFiles", "PIPER_PLUS_CUSTOM_DICT_PATH"]
-note = "JSON v1.0 / v2.0 に対応し、TSV は読まない。PIPER_PLUS_CUSTOM_DICT_PATH は FindDefaultDicts (modelDir/dictionaries → exe/../share/piper-plus/dictionaries → env/*.json) が読むが、Go runtime と Go CLI はこの関数を呼ばないので CLI には効かない"
+refs = ["apply_cases.json", "LoadTextDictJSON", "LoadTextDictJSONFiles"]
+note = "JSON v1.0 / v2.0 に対応し、TSV は読まない。どこからも呼ばれていなかった FindDefaultDicts と、それだけが読んでいた PIPER_PLUS_CUSTOM_DICT_PATH は削除した (#1412)。辞書のパスは呼び出し側が渡す"
 
 [feature.cells."Go runtime"]
 status = "implemented"
@@ -3783,8 +3858,6 @@ tests = ["src/go/piperplus/input_sanitize_test.go"]
 refs = ["LoadTextDictJSON", "textDict"]
 note = "WithCustomDict(paths...) を指定すると LoadVoice が LoadTextDictJSONFiles で読み、合成の前にテキストを書き換える。読み込みに失敗しても警告だけで続ける。テストは v.textDict を直接入れる部品レベルのもので、WithCustomDict を通すテストは無い"
 
-[feature.cells."Go runtime".env_missing]
-PIPER_PLUS_CUSTOM_DICT_PATH = "WithCustomDict(paths...) で渡す。env を読む phonemize.FindDefaultDicts はどこからも呼ばれない。既定の辞書ディレクトリを env で指定する手段が無い (env を読むのは Go G2P だけ)"
 
 [feature.cells."Go CLI"]
 status = "implemented"
@@ -3799,8 +3872,6 @@ tests = ["src/cpp/tests/test_custom_dictionary_contract.cpp", "src/cpp/tests/tes
 refs = ["apply_cases.json", "CustomDictionary", "piper_plus_load_custom_dict"]
 note = "JSON v1.0 / v2.0 だけで TSV は無い。CLI の --custom-dict はカンマ区切りで、指定したファイルだけを読む。C API は piper_plus_load_custom_dict / add_dict_word / piper_plus_g2p_load_custom_dict"
 
-[feature.cells."C API".env_missing]
-PIPER_PLUS_CUSTOM_DICT_PATH = "--custom-dict / piper_plus_load_custom_dict で渡す。既定の辞書ディレクトリを env で指定する手段が無い (env を読むのは Go G2P だけ)"
 
 [feature.cells."iOS SPM"]
 status = "implemented"

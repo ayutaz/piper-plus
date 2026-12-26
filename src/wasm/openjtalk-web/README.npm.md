@@ -328,14 +328,16 @@ Synthesize speech from text.
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `language` | `string` | auto-detect | `'ja'` \| `'en'` \| `'zh'` \| `'ko'` \| `'es'` \| `'fr'` \| `'pt'` \| `'sv'` |
-| `noiseScale` | `number` | config, else `0.4` | Controls voice variation. |
-| `lengthScale` | `number` | config, else `1.0` | Controls speech speed (lower = faster). |
-| `noiseW` | `number` | config, else `0.5` | Controls phoneme duration variation. |
+| `noiseScale` | `number` | config, else `0.4` | Controls voice variation. In [0, 5]; 0 is deterministic. |
+| `lengthScale` | `number` | config, else `1.0` | Controls speech speed (lower = faster). In (0, 5]. |
+| `noiseW` | `number` | config, else `0.5` | Controls phoneme duration variation. In [0, 5]; 0 is deterministic. |
 | `speakerEmbedding` | `Float32Array` | -- | Pre-computed speaker embedding for voice cloning. Its length must equal the model's `speaker_embedding` width (zs-v1: 192); any other length fails with `piper-plus: speaker_embedding: wrong-dim`. |
 
 Returns `Promise<AudioResult>`.
 
 A scale you leave out comes from the `inference` section of the model's `config.json` (`noise_scale`, `length_scale`, `noise_w`, or the legacy `noise_scale_w`), and from `0.4` / `1.0` / `0.5` when the config has none. A value you pass always wins, even when it equals the fallback. `synthesizeStreaming()`, `synthesizeSsml()` and the voice-cloning methods resolve the scales the same way.
+
+Every synthesis method checks the three scales, after those defaults are filled in and before any inference, and rejects a value outside its range (NaN and infinities included) with a `RangeError` such as `piper-plus: scales: length-scale-out-of-range (length_scale=5.01, expected (0, 5])`. The `piper-plus` Node CLI exits 2 with the same message for `--noise-scale` / `--length-scale` / `--noise-w`.
 
 `PiperPlus.initialize()` also checks two `config.json` keys when it loads the voice. `phoneme_type` must be `multilingual` (the default when absent), `bilingual` or `openjtalk` (a Japanese-only model: every text, Latin letters and digits included, is read by the Japanese phonemizer of the Rust WASM G2P whatever `language` you pass); any other value (`espeak`, `text`, another case, an empty string) fails with `piper-plus: config: unsupported-phoneme-type`. The `speaker_embedding` width is the model's; a model that declares a dynamic width needs the top-level `speaker_embedding_dim` in `config.json` (without it the load fails with `piper-plus: speaker_embedding: dim-unknown`), and a `speaker_embedding_dim` that differs from a fixed width fails with `config-dim-mismatch`.
 
@@ -352,8 +354,25 @@ Streaming synthesis that splits text into sentences and delivers audio chunks vi
 | `speakerEmbedding` | `Float32Array` | --          | Same as `synthesize()`.                                                                 |
 | `sentenceSilence`  | `number`       | `0.2`       | Seconds of silence at the end of every chunk (the Python runtime's `sentence_silence`). |
 | `onChunk`          | `function`     | --          | Callback receiving a `Float32Array` of PCM samples per sentence.                        |
+| `signal`           | `AbortSignal`  | --          | Stops the stream at the next sentence boundary (see below).                             |
 
 Returns `Promise<void>`.
+
+To stop a stream early, pass an `AbortSignal` as `signal`. It is checked between sentences, never inside one: a sentence being synthesized when the signal aborts runs to its end, but its chunk is not handed over, and no later sentence is phonemized for synthesis or synthesized. The Promise then rejects with `signal.reason`, as `fetch()` does (a `DOMException` named `"AbortError"` when `abort()` was called without a reason). A signal that is already aborted rejects before any synthesis. An SSML text is one chunk, so it is not stopped inside. A value that is not an `AbortSignal` throws a `TypeError`.
+
+```javascript
+const controller = new AbortController();
+stopButton.onclick = () => controller.abort();
+
+try {
+  await tts.synthesizeStreaming(longText, {
+    signal: controller.signal,
+    onChunk: (audioChunk) => player.enqueue(audioChunk),
+  });
+} catch (error) {
+  if (error.name !== "AbortError") throw error;
+}
+```
 
 ### `tts.dispose()`
 

@@ -11,11 +11,13 @@ name: Dev failure notifier
 #
 # workflow_dispatch is the hand-back from rerun-runner-cancels.yml (#1100).
 # A first-attempt dev push failure whose every failed job never got a runner
-# is left to that workflow; it re-runs the jobs with GITHUB_TOKEN, and a run
-# started that way fires no workflow_run event. So once the re-run finished,
-# rerun-runner-cancels-followup.yml (scheduled) dispatches this workflow with
-# the run id; the reporter then reads the run's current state from the API
-# and reports a second failure as usual.
+# is left to that workflow; it re-runs the jobs with GITHUB_TOKEN, and GitHub
+# documents no workflow_run event for a run started that way. So once the
+# re-run finished, rerun-runner-cancels-followup.yml (scheduled) dispatches
+# this workflow with the run id; the reporter then reads the run's current
+# state from the API and reports a second failure as usual. The re-run's
+# workflow_run event did arrive for run 51855416778 (attempt 2); the same run
+# is then reported twice and the table keeps one row.
 on:
   workflow_run:
     # Mirror the trusted policy inventory explicitly. The regression test

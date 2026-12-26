@@ -202,6 +202,9 @@ android/piper-plus-g2p/src/androidTest/assets/g2p_fixtures/known_divergences.jso
 android/piper-plus-g2p/src/androidTest/assets/g2p_fixtures/pua.json
 android/piper-plus-g2p/src/androidTest/assets/g2p_fixtures/input_sanitize_cases.json
 android/piper-plus-g2p/src/androidTest/assets/g2p_fixtures/pt_dialect_parity.json
+android/piper-plus-g2p/src/androidTest/assets/g2p_fixtures/cjk_punctuation_cases.json
+android/piper-plus-g2p/src/androidTest/assets/g2p_fixtures/swedish_lid_matrix.json
+android/piper-plus-g2p/src/androidTest/assets/g2p_fixtures/english_normalize_cases.json
 android/piper-plus-g2p/src/main/jniLibs/
 android/piper-plus-g2p/.cxx/
 android/piper-plus-g2p/build/
@@ -217,6 +220,8 @@ android/local.properties
 # versions for downstream consumers — they resolve their own.
 Package.resolved
 .lycheecache
+# lychee-action / the link-check retry step write their reports here.
+/lychee/
 
 # Integration test fixtures generated at CI time (build_fixture.py)
 tests/fixtures/mb_istft_speaker_embedding/model.onnx

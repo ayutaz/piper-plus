@@ -31,8 +31,10 @@ Out of scope (informational only, not gated):
   - per-runtime error-prefix conformance (toml's `implementation_status`
     already says most runtimes pass-through to ORT; gating would block
     merges on a not-yet-implemented contract).
-  - phoneme_ids range / scales range — runtimes do not currently validate
-    these (per toml `implementation_status`).
+  - phoneme_ids range — runtimes do not currently validate it (per toml
+    `implementation_status`).
+  - scales range — checked by the shared-fixture scale range gate under
+    tests/scripts (fixture + per-runtime consumer tests, Issue #1084).
 
 Usage:
     python scripts/check_inference_input_contract.py

@@ -42,6 +42,7 @@
 #include "phoneme_silence.hpp"
 #include "piper.hpp"
 #include "safe_path.hpp"
+#include "scale_range.hpp"
 #include "speaker_embedding_io.hpp"
 #include "ssml.hpp"
 #include "ssml_synth.hpp"
@@ -181,14 +182,6 @@ void rawOutputProc(vector<int16_t> &sharedAudioBuffer, mutex &mutAudio,
 void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperConfig,
                  piper::Voice &voice, piper::SynthesisResult &result,
                  bool jsonInput, std::unique_ptr<piper::CustomDictionary> &customDict);
-
-// The loader lives in speaker_embedding_io.hpp so the tests can reach it; see
-// that header for why it was extracted (issue #703). It returns the values as
-// stored (raw float32 or .npy); the length is checked against the voice's
-// speaker_embedding width below.
-std::vector<float> loadSpeakerEmbedding(const filesystem::path &path) {
-    return piper::loadSpeakerEmbeddingIn(path);
-}
 
 // Print the usage notice of the first candidate that names a model with one
 // (docs/reference/model-resolution.md §9). Goes to stderr directly — not
@@ -481,29 +474,36 @@ int main(int argc, char *argv[]) {
     return EXIT_FAILURE;
   }
   if (runConfig.speakerEmbeddingPath) {
-    try {
-        auto emb = loadSpeakerEmbedding(*runConfig.speakerEmbeddingPath);
-        spdlog::info("Loaded speaker embedding: {} dimensions from {}", emb.size(),
-                     runConfig.speakerEmbeddingPath->string());
-        if (voice.session.speakerEmbeddingDim > 0) {
-            auto expected = static_cast<size_t>(voice.session.speakerEmbeddingDim);
-            if (emb.size() != expected) {
-                spdlog::error(
-                    "piper-plus: speaker_embedding: wrong-dim (the file has {} "
-                    "values, the speaker_embedding input is {} wide)",
-                    emb.size(), expected);
-                return EXIT_FAILURE;
-            }
-        } else {
-            spdlog::warn(
-                "Model has no speaker_embedding input; --speaker-embedding "
-                "will be ignored.");
-        }
-      voice.synthesisConfig.speakerEmbedding = std::move(emb);
-    } catch (const std::exception &e) {
-      spdlog::error("Failed to load --speaker-embedding: {}", e.what());
-      return EXIT_FAILURE;
-    }
+      // Read once, as .npy or raw float32 told apart by the file's magic, like
+      // the Rust, Go and C# CLIs (speaker_embedding_io.hpp). It used to be read
+      // twice, the second time always as raw, so a .npy file reached the model
+      // with its header bytes as values (issue #1422). The values are not
+      // padded or truncated: the length must be the voice's speaker_embedding
+      // width, resolved when it was loaded (#1082).
+      try {
+          auto emb = piper::readSpeakerEmbeddingFileIn(*runConfig.speakerEmbeddingPath);
+          spdlog::info("Loaded speaker embedding: {} values from {}", emb.size(),
+                       runConfig.speakerEmbeddingPath->string());
+          if (voice.session.speakerEmbeddingDim > 0) {
+              auto expected = static_cast<size_t>(voice.session.speakerEmbeddingDim);
+              if (emb.size() != expected) {
+                  spdlog::error(
+                      "piper-plus: speaker_embedding: wrong-dim (the file has {} "
+                      "values, the speaker_embedding input is {} wide)",
+                      emb.size(), expected);
+                  return EXIT_FAILURE;
+              }
+          } else {
+              // Only a model with no speaker_embedding input ignores it.
+              spdlog::warn(
+                  "Model has no speaker_embedding input; --speaker-embedding "
+                  "will be ignored.");
+          }
+          voice.synthesisConfig.speakerEmbedding = std::move(emb);
+      } catch (const std::exception& e) {
+          spdlog::error("Failed to load --speaker-embedding: {}", e.what());
+          return EXIT_FAILURE;
+      }
   }
 
   // カスタム辞書の初期化
@@ -1488,6 +1488,22 @@ void parseArgs(int argc, char *argv[], RunConfig &runConfig) {
       cerr << "Use --help for usage information." << endl;
       exit(1);
     }
+  }
+
+  // Scale range (docs/spec/inference-input-contract.toml [scales]): stop
+  // before the model loads. Unlike the C API, the CLI has no zero-init rule,
+  // so --length-scale 0 is rejected too.
+  const std::pair<const piper::ScaleRange&, const optional<float>&> scaleArgs[] = {
+      {piper::NOISE_SCALE_RANGE, runConfig.noiseScale},
+      {piper::LENGTH_SCALE_RANGE, runConfig.lengthScale},
+      {piper::NOISE_W_RANGE, runConfig.noiseW},
+  };
+  for (const auto& [range, value] : scaleArgs) {
+      if (!value) continue;
+      if (auto err = piper::checkScale(range, *value)) {
+          cerr << *err << endl;
+          exit(1);
+      }
   }
 
   // --streaming selects raw PCM on stdout, synthesized sentence by sentence

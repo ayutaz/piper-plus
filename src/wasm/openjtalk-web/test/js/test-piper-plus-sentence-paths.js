@@ -29,6 +29,12 @@
  * - synthesizeStreaming runs one inference per sentence of the shared split
  *   cases (tests/fixtures/text_splitter/contract.json), and hands the first
  *   chunk over after one inference (Issue #1089, the #1017 shape).
+ * - synthesizeStreaming stops at a sentence boundary when `options.signal`
+ *   aborts (Issue #1416, [error_handling.cancellation] of
+ *   docs/spec/streaming-api-contract.toml): no sentence after the abort is
+ *   inferred, a running inference is not cut (mid_sentence_abort = false),
+ *   nothing more is handed over, and the Promise rejects with
+ *   `signal.reason`, as fetch() does.
  */
 
 import { readFileSync } from "node:fs";
@@ -56,7 +62,7 @@ const FRAMES_PER_ID = 4;
  * feeds and returns FRAMES_PER_ID frames per id, each frame filled with the
  * id's position so trims are visible in the samples.
  */
-function makePiper({ inputNames, inputMetadata = [], encode, config = {} }) {
+function makePiper({ inputNames, inputMetadata = [], encode, config = {}, onRun = () => {} }) {
   const runs = [];
   const piper = new PiperPlus();
   piper._ort = { Tensor: FakeTensor };
@@ -71,6 +77,7 @@ function makePiper({ inputNames, inputMetadata = [], encode, config = {} }) {
     inputMetadata,
     run: async (feeds) => {
       runs.push(feeds);
+      onRun(runs.length);
       const n = feeds.input.dims[1];
       const audio = new Float32Array(n * FRAMES_PER_ID * HOP);
       for (let i = 0; i < n; i++) {
@@ -475,4 +482,273 @@ describe("synthesizeStreaming runs one inference per sentence (Issue #1089)", ()
       }
     });
   }
+});
+
+// Issue #1422: without options.language, a sentence's phoneme ids and lid
+// come from that sentence alone, as docs/spec/streaming-api-contract.toml
+// [sentence_language] requires of every runtime. The texts and their ids come
+// from the shared tests/fixtures/g2p/text_prosody_cases.json (made by the
+// training-side Python G2P), as src/cpp/tests/test_streaming_sentence_language
+// reads them. The fake phonemizer gives a case's ids only when it is asked in
+// that case's language, so a sentence read in another language is visible.
+const PROSODY_CASES = JSON.parse(
+  readFileSync(join(REPO_ROOT, "tests", "fixtures", "g2p", "text_prosody_cases.json"), "utf8")
+).cases;
+const fixtureCase = (language, text) => {
+  const found = PROSODY_CASES.find(
+    (c) => c.config === "multilingual6" && c.language === language && c.text === text
+  );
+  assert.ok(found, `fixture case ${language} ${text}`);
+  return found;
+};
+
+describe("synthesizeStreaming takes each sentence's language from that sentence (Issue #1422)", () => {
+  const JA = fixtureCase("ja", "こんにちは。");
+  const EN = fixtureCase("en", "This is a pen.");
+  const LID = { ja: 0, en: 1 };
+
+  function makeLanguagePiper() {
+    const made = makePiper({
+      inputNames: ["input", "input_lengths", "scales", "lid", "prosody_features"],
+      encode: (text, language) => {
+        const c = [JA, EN].find((x) => x.text === text.trim() && x.language === language);
+        // Another language reads the sentence with other ids, so the test
+        // sees which language a sentence was read in.
+        const phonemeIds = c ? c.phoneme_ids : [1, 0, 99, 0, 2];
+        return { phonemeIds, prosodyFeatures: phonemeIds.map(() => [0, 0, 0]) };
+      },
+    });
+    // Detects by script as the G2P detectors do: kana is Japanese.
+    made.piper._phonemizer.detectLanguage = (text) =>
+      /[\u3040-\u30ff\u4e00-\u9fff]/.test(text) ? "ja" : "en";
+    return made;
+  }
+
+  const containsRun = (ids, run) =>
+    ids.some((_, start) => run.every((id, k) => ids[start + k] === id));
+
+  const runOf = (feeds) => ({
+    input: [...feeds.input.data].map(Number),
+    lid: Number(feeds.lid.data[0]),
+  });
+
+  async function streamRuns(text, options = {}) {
+    const { piper, runs } = makeLanguagePiper();
+    await piper.synthesizeStreaming(text, { sentenceSilence: 0, ...options });
+    return runs.map(runOf);
+  }
+
+  for (const [first, second] of [
+    [JA, EN],
+    [EN, JA],
+  ]) {
+    const text = `${first.text} ${second.text}`;
+    it(`${JSON.stringify(text)}: each sentence is read as when streamed alone`, async () => {
+      const streamed = await streamRuns(text);
+      assert.equal(streamed.length, 2, "inferences");
+      const alone = [(await streamRuns(first.text))[0], (await streamRuns(second.text))[0]];
+      assert.deepEqual(streamed, alone);
+      assert.deepEqual(
+        streamed.map((r) => r.lid),
+        [LID[first.language], LID[second.language]],
+        "lid of each sentence"
+      );
+      // The fixture's ids reach the model (the short-text padding may
+      // surround them).
+      for (const [i, c] of [first, second].entries()) {
+        assert.ok(containsRun(streamed[i].input, c.phoneme_ids), `fixture ids of sentence ${i}`);
+      }
+    });
+  }
+
+  it("a given language is the lid of every sentence", async () => {
+    const streamed = await streamRuns(`${JA.text} ${EN.text}`, { language: "ja" });
+    assert.deepEqual(
+      streamed.map((r) => r.lid),
+      [LID.ja, LID.ja]
+    );
+    // The English sentence is read in Japanese, as before.
+    assert.deepEqual(streamed[0], (await streamRuns(JA.text, { language: "ja" }))[0]);
+    assert.deepEqual(streamed[1], (await streamRuns(EN.text, { language: "ja" }))[0]);
+  });
+});
+
+// Issue #1416: options.signal stops the stream at a sentence boundary, as the
+// generator close (Python), the SentenceStream drop (Rust), the
+// CancellationToken (C#), the ctx (Go) and piper_plus_synth_cancel (C API).
+describe("synthesizeStreaming cancellation with options.signal (Issue #1416)", () => {
+  const { AbortController, AbortSignal } = globalThis;
+  const sentences = new Map([
+    ["はい。", encoded(5, 100)],
+    ["いいえ。", encoded(6, 200)],
+    ["そうです。", encoded(7, 300)],
+  ]);
+  const text = [...sentences.keys()].join("");
+
+  function setup(onRun) {
+    const phonemized = [];
+    const made = makePiper({
+      inputNames: PROSODY_INPUTS,
+      encode: (sentence) => {
+        phonemized.push(sentence);
+        return sentences.get(sentence);
+      },
+      onRun,
+    });
+    return { ...made, phonemized };
+  }
+
+  it("synthesizeStreaming stops before the next sentence when the signal aborts", async () => {
+    const { piper, runs, phonemized } = setup();
+    const controller = new AbortController();
+    const reason = new Error("stopped by the caller");
+    const chunks = [];
+    await assert.rejects(
+      piper.synthesizeStreaming(text, {
+        language: "ja",
+        signal: controller.signal,
+        onChunk: (chunk) => {
+          chunks.push(chunk);
+          controller.abort(reason);
+        },
+      }),
+      (error) => error === reason
+    );
+    assert.equal(chunks.length, 1, "chunks handed over");
+    assert.equal(runs.length, 1, "inferences");
+    // The second sentence was phonemized ahead (the pipeline phonemizes the
+    // next sentence while the current one runs) but never inferred, and the
+    // third was never phonemized.
+    assert.deepEqual(phonemized, ["はい。", "いいえ。"]);
+  });
+
+  it("rejects with an AbortError when the signal has the default reason", async () => {
+    const { piper, runs } = setup();
+    const controller = new AbortController();
+    await assert.rejects(
+      piper.synthesizeStreaming(text, {
+        language: "ja",
+        signal: controller.signal,
+        onChunk: () => controller.abort(),
+      }),
+      { name: "AbortError" }
+    );
+    assert.equal(runs.length, 1);
+  });
+
+  it("does not cut a running inference and hands nothing over after the abort", async () => {
+    const controller = new AbortController();
+    const { piper, runs } = setup((count) => {
+      if (count === 2) {
+        controller.abort();
+      }
+    });
+    const chunks = [];
+    await assert.rejects(
+      piper.synthesizeStreaming(text, {
+        language: "ja",
+        signal: controller.signal,
+        onChunk: (chunk) => chunks.push(chunk),
+      }),
+      { name: "AbortError" }
+    );
+    // The second inference ran to its end, its audio was dropped, and the
+    // third sentence never ran.
+    assert.equal(runs.length, 2, "inferences");
+    assert.equal(chunks.length, 1, "chunks handed over");
+  });
+
+  it("an abort while the next sentence is phonemized ahead stops before its inference", async () => {
+    const controller = new AbortController();
+    const phonemized = [];
+    const { piper, runs } = makePiper({
+      inputNames: PROSODY_INPUTS,
+      encode: (sentence) => {
+        phonemized.push(sentence);
+        // Phonemizing the second sentence runs while the first is inferred.
+        if (sentence === "いいえ。") {
+          controller.abort();
+        }
+        return sentences.get(sentence);
+      },
+    });
+    const chunks = [];
+    await assert.rejects(
+      piper.synthesizeStreaming(text, {
+        language: "ja",
+        signal: controller.signal,
+        onChunk: (chunk) => chunks.push(chunk),
+      }),
+      { name: "AbortError" }
+    );
+    assert.equal(runs.length, 1, "inferences");
+    assert.equal(chunks.length, 0, "chunks handed over");
+    assert.deepEqual(phonemized, ["はい。", "いいえ。"]);
+  });
+
+  it("rejects without any inference when the signal is already aborted", async () => {
+    const { piper, runs, phonemized } = setup();
+    const reason = new Error("aborted before the call");
+    const chunks = [];
+    for (const input of [text, '<speak>はい。<break time="100ms"/>いいえ。</speak>']) {
+      await assert.rejects(
+        piper.synthesizeStreaming(input, {
+          language: "ja",
+          signal: AbortSignal.abort(reason),
+          onChunk: (chunk) => chunks.push(chunk),
+        }),
+        (error) => error === reason
+      );
+    }
+    assert.equal(runs.length, 0, "inferences");
+    assert.equal(phonemized.length, 0, "phonemized sentences");
+    assert.equal(chunks.length, 0, "chunks handed over");
+  });
+
+  it("an SSML text is one chunk: an abort while it is read hands nothing over", async () => {
+    const controller = new AbortController();
+    const { piper, runs } = setup(() => controller.abort());
+    const chunks = [];
+    await assert.rejects(
+      piper.synthesizeStreaming('<speak>はい。<break time="100ms"/>いいえ。</speak>', {
+        language: "ja",
+        signal: controller.signal,
+        onChunk: (chunk) => chunks.push(chunk),
+      }),
+      { name: "AbortError" }
+    );
+    // Not cut inside the chunk: both segments ran.
+    assert.equal(runs.length, 2, "inferences");
+    assert.equal(chunks.length, 0, "chunks handed over");
+  });
+
+  it("a signal that never aborts changes nothing", async () => {
+    const plain = setup();
+    const expected = [];
+    await plain.piper.synthesizeStreaming(text, {
+      language: "ja",
+      onChunk: (chunk) => expected.push(chunk),
+    });
+    const withSignal = setup();
+    const chunks = [];
+    await withSignal.piper.synthesizeStreaming(text, {
+      language: "ja",
+      signal: new AbortController().signal,
+      onChunk: (chunk) => chunks.push(chunk),
+    });
+    assert.equal(chunks.length, sentences.size);
+    assert.deepEqual(chunks, expected);
+    assert.equal(withSignal.runs.length, plain.runs.length);
+  });
+
+  it("refuses a signal that is not an AbortSignal, as it refuses a bad speakerEmbedding", async () => {
+    const { piper, runs } = setup();
+    for (const signal of [true, "abort", {}, { aborted: "no" }]) {
+      await assert.rejects(piper.synthesizeStreaming(text, { language: "ja", signal }), {
+        name: "TypeError",
+        message: "options.signal must be an AbortSignal",
+      });
+    }
+    assert.equal(runs.length, 0);
+  });
 });

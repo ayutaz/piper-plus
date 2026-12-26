@@ -1024,6 +1024,31 @@ CUDA_VISIBLE_DEVICES="" uv run python -m piper_train.export_onnx \
     /path/to/model.onnx
 ```
 
+### Checking the PQMF bank (legacy or canonical)
+
+The MB-iSTFT PQMF filter bank was fixed in 2026-08, but a checkpoint trained
+before the fix restores its legacy coefficients, and fine-tuning from it and
+exporting it keep them. Nothing in the checkpoint or `config.json` says which
+bank a model has, so read the coefficients (CPU only, read-only):
+
+```sh
+uv run python -m piper_train.tools.detect_pqmf_variant \
+    /path/to/model.ckpt /path/to/model.onnx
+```
+
+It prints a JSON array with one `variant` per file: `legacy`, `canonical`,
+`unknown` (PQMF-shaped tensors that match neither bank, or the
+`model_g.dec.pqmf.*` and `pqmf.*` keys disagree; see `reasons`) or `absent`
+(no PQMF, e.g. HiFi-GAN). The exit status is 0 when every file is
+`legacy` / `canonical` / `absent`, 1 when any is `unknown` and 2 when a file
+cannot be read (it gets an `error` entry instead of a `variant`). Checkpoints,
+raw state dicts, `export_generator` / TorchScript files and ONNX models
+(including FP16, `--simplify` and the streaming `decoder.onnx`) are accepted. A checkpoint that pickles objects other than tensors and paths
+needs `--trust-checkpoint` (only for files you trust). The tool never replaces
+a legacy bank: the decoder was trained against it, and swapping only the
+synthesis filter makes the audio worse. The rules are in the `[pqmf_variant]`
+table of `docs/spec/checkpoint-compat-contract.toml` (issue #1444).
+
 ### ONNX Model Optimization (New Feature)
 
 Piper now includes built-in support for [onnx-simplifier](https://github.com/tsukumijima/onnx-simplifier-prebuilt) to optimize exported models:

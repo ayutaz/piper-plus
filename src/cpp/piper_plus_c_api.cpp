@@ -36,6 +36,7 @@
 #include "openjtalk_dictionary_manager.h"
 #include "piper.hpp"
 #include "piper_plus.h"
+#include "scale_range.hpp"
 #include "text_sanitize.hpp"
 
 #ifdef _WIN32
@@ -82,6 +83,12 @@ struct IteratorState {
     std::vector<std::vector<piper::ProsodyFeature>> preProsody;
     // Each sentence's EOS (PhonemizeResult::eos), for phonemesToAudioFloat.
     std::vector<piper::Phoneme> preEos;
+    // Each sentence's detected language (PhonemizeResult::detectedLanguageId),
+    // used for that sentence when the caller set no language (issue #1422).
+    std::vector<std::optional<int64_t>> preLanguageIds;
+    // The language after synth_start applied the options: the caller's, or
+    // none. Every sentence starts from it.
+    std::optional<piper::LanguageId> callerLanguageId;
     bool usePrePhonemes = false;
     int parallelism = 1;
 
@@ -97,6 +104,8 @@ struct IteratorState {
         prePhonemes.clear();
         preProsody.clear();
         preEos.clear();
+        preLanguageIds.clear();
+        callerLanguageId.reset();
         usePrePhonemes = false;
         inProgress.store(false, std::memory_order_release);
     }
@@ -182,11 +191,14 @@ static constexpr size_t MAX_TEXT_LENGTH = 1024 * 1024; // 1 MB
 // ===== Shared helper: apply synthesis options =====
 
 /// A scale option the caller set, or std::nullopt for one left to the voice:
-/// PIPER_PLUS_SCALE_FROM_CONFIG (any negative value) or NaN, and 0 for
-/// length_scale (a zero-initialised struct; 0 would silence the audio).
-/// noise_scale = 0 and noise_w = 0 are set values (deterministic inference).
+/// exactly PIPER_PLUS_SCALE_FROM_CONFIG, and 0 for length_scale (a
+/// zero-initialised struct; 0 would silence the audio). noise_scale = 0 and
+/// noise_w = 0 are set values (deterministic inference). Any other value,
+/// including another negative value, NaN or +/-Inf, is kept as set, so
+/// validateSynthScales rejects it (docs/spec/inference-input-contract.toml
+/// [scales]).
 static std::optional<float> givenScale(float value, bool zeroIsUnset) {
-    if (std::isnan(value) || value < 0.0f) return std::nullopt;
+    if (value == PIPER_PLUS_SCALE_FROM_CONFIG) return std::nullopt;
     if (zeroIsUnset && value == 0.0f) return std::nullopt;
     return value;
 }
@@ -226,6 +238,24 @@ static void applySynthOptions(piper::Voice& voice, const PiperPlusSynthOptions* 
     } else {
         synthConfig.speakerEmbedding.reset();
     }
+}
+
+// ===== Range validation for the synthesis scales =====
+
+/// Reject noise_scale / length_scale / noise_w outside the accepted range
+/// (docs/spec/inference-input-contract.toml [scales]). Runs after
+/// applySynthOptions, so the zero-init rule (length_scale == 0 -> the config,
+/// else 1.0) and the config fallback for PIPER_PLUS_SCALE_FROM_CONFIG (#1071)
+/// have already been applied. Returns PIPER_PLUS_ERR_TEXT with set_error, like
+/// the speaker_id / language_id range checks below.
+static PiperPlusStatus validateSynthScales(const PiperPlusEngine* engine) {
+    const auto& synthConfig = engine->voice.synthesisConfig;
+    if (auto err = piper::checkScales(synthConfig.noiseScale, synthConfig.lengthScale,
+                                      synthConfig.noiseW)) {
+        set_error(*err);
+        return PIPER_PLUS_ERR_TEXT;
+    }
+    return PIPER_PLUS_OK;
 }
 
 // ===== Boundary validation for speaker_id / language_id / embedding width =====
@@ -481,8 +511,9 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synthesize(
         // Apply options
         applySynthOptions(engine->voice, opts);
 
-        // Validate speaker_id / language_id bounds
-        PiperPlusStatus idCheck = validateSynthIds(engine);
+        // Validate the scale ranges and the speaker_id / language_id bounds
+        PiperPlusStatus idCheck = validateSynthScales(engine);
+        if (idCheck == PIPER_PLUS_OK) idCheck = validateSynthIds(engine);
         if (idCheck != PIPER_PLUS_OK) return idCheck;
 
         // Before the custom dictionary (docs/spec/input-sanitize-contract.toml).
@@ -628,8 +659,9 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synth_start(
         // Apply options
         applySynthOptions(engine->voice, opts);
 
-        // Validate speaker_id / language_id bounds
-        PiperPlusStatus idCheck = validateSynthIds(engine);
+        // Validate the scale ranges and the speaker_id / language_id bounds
+        PiperPlusStatus idCheck = validateSynthScales(engine);
+        if (idCheck == PIPER_PLUS_OK) idCheck = validateSynthIds(engine);
         if (idCheck != PIPER_PLUS_OK) {
             // Restore config before returning (ConfigGuard not used here)
             engine->voice.synthesisConfig = engine->iterState.configSnapshot_;
@@ -655,6 +687,8 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synth_start(
         engine->iterState.prePhonemes.clear();
         engine->iterState.preProsody.clear();
         engine->iterState.preEos.clear();
+        engine->iterState.preLanguageIds.clear();
+        engine->iterState.callerLanguageId = engine->voice.synthesisConfig.languageId;
         engine->iterState.usePrePhonemes = false;
         engine->iterState.parallelism = 1;
 
@@ -681,13 +715,12 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synth_start(
                 engine->iterState.prePhonemes.resize(nSentences);
                 engine->iterState.preProsody.resize(nSentences);
                 engine->iterState.preEos.assign(nSentences, U'$');
-                std::vector<std::optional<int64_t>> detected(nSentences);
+                engine->iterState.preLanguageIds.assign(nSentences, std::nullopt);
 
-                auto phonemizeOne = [&engine, &detected](size_t idx,
-                                                         const std::string &sentenceText) {
+                auto phonemizeOne = [&engine](size_t idx, const std::string& sentenceText) {
                     piper::PhonemizeResult res;
                     piper::phonemizeText(engine->voice, sentenceText, res, nullptr);
-                    detected[idx] = res.detectedLanguageId;
+                    engine->iterState.preLanguageIds[idx] = res.detectedLanguageId;
                     if (!res.phonemes.empty()) {
                         engine->iterState.prePhonemes[idx] = std::move(res.phonemes.front());
                     }
@@ -725,18 +758,8 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synth_start(
                     }
                 }
 
-                // Apply auto-detected language id (first non-empty wins) only
-                // if the caller did not explicitly set one — mirrors what
-                // textToAudioFloat does internally.
-                if (!engine->voice.synthesisConfig.languageId.has_value()) {
-                    for (auto &id : detected) {
-                        if (id.has_value()) {
-                            engine->voice.synthesisConfig.languageId = id;
-                            break;
-                        }
-                    }
-                }
-
+                // Each sentence's detected language is applied in synth_next,
+                // to that sentence only (issue #1422).
                 engine->iterState.usePrePhonemes = true;
             } catch (const std::exception &exc) {
                 // Best-effort: fall back to the legacy per-sentence path.
@@ -746,6 +769,7 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synth_start(
                 engine->iterState.prePhonemes.clear();
                 engine->iterState.preProsody.clear();
                 engine->iterState.preEos.clear();
+                engine->iterState.preLanguageIds.clear();
                 engine->iterState.usePrePhonemes = false;
             }
         }
@@ -810,6 +834,15 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synth_next(
         const std::string &sentence = state.sentences[state.currentIndex];
         std::vector<float> audioBuffer;
         piper::SynthesisResult synthResult;
+
+        // The sentence's language: the caller's, else the one detected from
+        // this sentence alone, never one left by an earlier sentence (issue
+        // #1422). textToAudioFloat detects it itself when none is set.
+        engine->voice.synthesisConfig.languageId = state.callerLanguageId;
+        if (!state.callerLanguageId.has_value() && state.usePrePhonemes &&
+            state.currentIndex < state.preLanguageIds.size()) {
+            engine->voice.synthesisConfig.languageId = state.preLanguageIds[state.currentIndex];
+        }
 
         if (state.usePrePhonemes &&
             state.currentIndex < state.prePhonemes.size()) {
@@ -898,6 +931,28 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synth_next(
         state.finish(engine->voice.synthesisConfig, engine->inProgress);
         return PIPER_PLUS_ERR;
     }
+}
+
+// Issue #1416: a caller that stops before the last chunk frees the engine
+// here. Only an active iterator is touched: with none (never started, already
+// finished, or cancelled before) this is a no-op, and it never releases a
+// piper_plus_synthesize() that holds inProgress without an iterator.
+PIPER_PLUS_API PiperPlusStatus piper_plus_synth_cancel(PiperPlusEngine* engine) {
+    if (!engine) {
+        set_error("engine is NULL");
+        return PIPER_PLUS_ERR;
+    }
+    auto& state = engine->iterState;
+    if (!state.active) {
+        return PIPER_PLUS_OK;
+    }
+    // Drop the sentences not yet synthesized and the last chunk's samples
+    // (their lifetime ends here, as documented in piper_plus.h).
+    state.sentences.clear();
+    state.currentIndex = 0;
+    state.currentChunkSamples.clear();
+    state.finish(engine->voice.synthesisConfig, engine->inProgress);
+    return PIPER_PLUS_OK;
 }
 
 PIPER_PLUS_API PiperPlusStatus piper_plus_synthesize_streaming(

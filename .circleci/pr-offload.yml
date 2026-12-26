@@ -376,11 +376,21 @@ jobs:
           command: |
             python -m pip install --upgrade pip
             python -m pip install -r scripts/requirements_scripts_tests.txt
+      - restore_cache:
+          # Like .github/actions/nltk-data: the script holds the pin, so a
+          # new pin is a new key, and it re-checks the sha256 of every
+          # restored zip (downloading only a missing or changed one).
+          keys:
+            - v1-nltk-data-{{ checksum "scripts/fetch_nltk_data.py" }}
       - run:
           name: Fetch pinned NLTK data (for the English G2P)
           command: |
             python scripts/fetch_nltk_data.py --dest "$HOME/nltk_data"
             echo "export NLTK_DATA=$HOME/nltk_data" >> "$BASH_ENV"
+      - save_cache:
+          key: v1-nltk-data-{{ checksum "scripts/fetch_nltk_data.py" }}
+          paths:
+            - ~/nltk_data
       - run:
           name: Run tests/scripts
           no_output_timeout: 10m

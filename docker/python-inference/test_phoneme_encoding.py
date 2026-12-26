@@ -258,3 +258,43 @@ def test_real_model_reads_a_short_text_at_full_length(monkeypatch):
     engine = inference.PiperInferenceEngine(str(MODEL), str(MODEL_CONFIG), device="cpu")
     audio = engine.synthesize("はい。", language="ja", noise_scale=0.0, noise_scale_w=0.0)
     assert len(audio) / engine.sample_rate >= 0.18
+
+
+# ---------------------------------------------------------------------------
+# CJK punctuation with one language (docs/spec/cjk-punctuation-contract.toml)
+# ---------------------------------------------------------------------------
+
+CJK_PUNCTUATION_FIXTURE = (
+    REPO_ROOT / "tests" / "fixtures" / "g2p" / "cjk_punctuation_cases.json"
+)
+
+
+def _cjk_punctuation_cases() -> list[tuple[str, str, str]]:
+    """(language, text with a CJK character, the same text in ASCII)."""
+    import json  # noqa: PLC0415
+
+    fixture = json.loads(CJK_PUNCTUATION_FIXTURE.read_text(encoding="utf-8"))
+    latin = {row["char"]: row["latin"] for row in fixture["neutral"]}
+    cases = []
+    for language in fixture["latin_languages"]:
+        for char in ("，", "！", "、", "。", "３", "「"):
+            cases.append((language, f"Hello{char}world", f"Hello{latin[char]}world"))
+    return cases
+
+
+@pytest.mark.parametrize(("language", "text", "ascii_text"), _cjk_punctuation_cases())
+def test_one_latin_language_reads_cjk_punctuation_as_ascii(language, text, ascii_text):
+    """``language="en"`` (or es / fr) used the Latin G2P directly, without the
+    rewrite ``MultilingualPhonemizer`` applies to a Latin segment, so
+    "Hello，world" was read as "helloworld". The server must feed the IDs the
+    training side writes for the ASCII text, as the Python runtime does."""
+    config = _model_config()
+
+    def run(_names, inputs):
+        n = inputs["input"].shape[1]
+        return [np.ones((1, 1, n * 256), dtype=np.float32), np.ones((1, n))]
+
+    engine = _engine_with_fake_model(config, ["output", "durations"], run)
+    engine.synthesize(text, language=language)
+    fed = engine.model.run.call_args.args[1]["input"].tolist()[0]
+    assert fed == _training_ids(ascii_text, language, config), text

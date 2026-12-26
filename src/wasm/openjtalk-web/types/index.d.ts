@@ -109,19 +109,41 @@ export interface PiperPlusOptions {
    * PIPER_PLUS_DISABLE_MODEL_NOTICE=1 also suppresses it.
    */
   showModelNotice?: boolean;
+  /**
+   * Run the ORT warmup inferences (docs/spec/ort-session-contract.toml) in
+   * the background after the model is loaded; the first synthesis waits for
+   * them. Default: true. In Node, PIPER_PLUS_DISABLE_WARMUP=1 (or true / yes)
+   * also skips them.
+   */
+  warmup?: boolean;
 }
 
 /** Options for PiperPlus.synthesize(). */
 export interface SynthesizeOptions {
   /** Target language. Omit for auto-detection. */
   language?: Language;
-  /** Controls speaker variation. Default: config.json inference.noise_scale, else 0.4. */
+  /**
+   * Controls speaker variation. Default: config.json `inference.noise_scale`,
+   * else 0.4. Must be in [0, 5] (0 is deterministic).
+   *
+   * The three scales are checked after the config.json defaults are filled
+   * in, before any inference; a value outside its range (NaN and infinities
+   * included) rejects with a `RangeError` whose message starts with
+   * `piper-plus: scales: noise-scale-out-of-range` (or
+   * `length-scale-out-of-range` / `noise-w-out-of-range`) and names the value
+   * and the range. See docs/spec/inference-input-contract.toml [scales].
+   */
   noiseScale?: number;
-  /** Controls speech speed. Default: config.json inference.length_scale, else 1.0. */
+  /**
+   * Controls speech speed. Default: config.json `inference.length_scale`,
+   * else 1.0. Must be in (0, 5]. The SSML `<prosody rate>` multiplier is
+   * applied after the check, so the product may exceed 5.
+   */
   lengthScale?: number;
   /**
-   * Controls phoneme duration variation. Default: config.json inference.noise_w
-   * (or the legacy noise_scale_w), else 0.5.
+   * Controls phoneme duration variation. Default: config.json
+   * `inference.noise_w` (or the legacy `noise_scale_w`), else 0.5. Must be in
+   * [0, 5] (0 is deterministic).
    */
   noiseW?: number;
   /**
@@ -172,6 +194,13 @@ export interface SynthesizeFromReferenceAudioParams {
 export interface StreamingSynthesizeOptions extends SynthesizeOptions {
   /** Called with each generated audio chunk. */
   onChunk?: (chunk: Float32Array) => void;
+  /**
+   * Stops the stream at the next sentence boundary (never inside a
+   * sentence): no further chunk is synthesized or handed over, and the
+   * Promise rejects with `signal.reason` ("AbortError" by default), as
+   * fetch() does. An already aborted signal rejects before any synthesis.
+   */
+  signal?: AbortSignal;
 }
 
 // ---------------------------------------------------------------------------
@@ -777,8 +806,17 @@ export interface StreamingTTSPipelineOptions<T = number[]> {
 export class StreamingTTSPipeline<T = number[]> {
   constructor(options: StreamingTTSPipelineOptions<T>);
 
-  /** Split text, then pipeline: phonemize chunk N+1 while synthesizing chunk N. */
-  synthesizeAndPlay(text: string, lang: Language | string): Promise<void>;
+  /**
+   * Split text, then pipeline: phonemize chunk N+1 while synthesizing chunk N.
+   * `options.signal` is checked at chunk boundaries; once aborted, nothing
+   * more is synthesized or handed over and the Promise rejects with
+   * `signal.reason`.
+   */
+  synthesizeAndPlay(
+    text: string,
+    lang: Language | string,
+    options?: { signal?: AbortSignal }
+  ): Promise<void>;
 }
 
 // ---------------------------------------------------------------------------

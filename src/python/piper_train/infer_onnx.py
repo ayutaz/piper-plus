@@ -955,8 +955,21 @@ def encode_text(
     language_id_map: dict[str, int] | None = None,
     phoneme_type: str | None = None,
 ) -> EncodedPhonemes:
-    """Run ``phonemizer`` on ``text`` and encode it with :func:`encode_phonemes`."""
-    tokens, prosody_list = phonemizer.phonemize_with_prosody(text)
+    """Run ``phonemizer`` on ``text`` and encode it with :func:`encode_phonemes`.
+
+    When ``language`` is one Latin-script language (``en``, ``es``, ...), the
+    phonemizer is that language's own G2P, not ``MultilingualPhonemizer``, so
+    the CJK punctuation rewrite of ``docs/spec/cjk-punctuation-contract.toml``
+    is applied here: "Hello，world" is read as "Hello,world", as the Python
+    runtime reads it, instead of "helloworld".
+    """
+    from piper_plus_g2p.multilingual import (  # noqa: PLC0415
+        normalize_cjk_punctuation_for_language,
+    )
+
+    tokens, prosody_list = phonemizer.phonemize_with_prosody(
+        normalize_cjk_punctuation_for_language(text, language)
+    )
     return encode_phonemes(
         tokens,
         prosody_list,

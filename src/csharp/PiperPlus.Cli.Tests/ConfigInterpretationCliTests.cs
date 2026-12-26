@@ -197,7 +197,7 @@ public sealed class ConfigInterpretationCliTests : IDisposable
         Buffer.BlockCopy(stored, 0, bytes, 0, bytes.Length);
         File.WriteAllBytes(path, bytes);
 
-        Assert.Equal(stored, Program.LoadSpeakerEmbedding(path));
+        Assert.Equal(stored, SpeakerEmbeddingFile.Load(path));
     }
 
     /// <summary>The <c>phoneme_type</c> cases the runtime accepts (no <c>expected_error</c>).</summary>

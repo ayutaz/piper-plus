@@ -22,15 +22,20 @@
  *   --config <path>        config.json (required for sample_rate / num_languages)
  *   --json-input           Treat stdin as JSONL with phoneme_ids (required)
  *   --output-file <path>   Output WAV path (or "-" for stdout)
- *   --noise-scale <float>  Default: config inference.noise_scale, else 0.4
- *   --length-scale <float> Default: config inference.length_scale, else 1.0
- *   --noise-w <float>      Default: config inference.noise_w, else 0.5
+ *   --noise-scale <float>  Default: config inference.noise_scale, else 0.4; in [0, 5]
+ *   --length-scale <float> Default: config inference.length_scale, else 1.0; in (0, 5]
+ *   --noise-w <float>      Default: config inference.noise_w, else 0.5; in [0, 5]
  *   --help                 Print this help
  *
  * A flag that is given always wins, even when it equals the fallback; the
  * order is resolved by src/config-contract.js (Issue #1071). config.json's
  * phoneme_type and speaker_embedding width are checked when the model is
  * loaded, as PiperPlus.initialize() checks them (Issue #1082).
+ *
+ * A scale outside its range (NaN and infinities included) exits 2 with
+ * `piper-plus: scales: <code> (...)`: a flag before the model is read, a
+ * value taken from config.json once it is read
+ * (docs/spec/inference-input-contract.toml [scales]).
  *
  * JSONL fields (per line):
  *   phoneme_ids: int[]   required
@@ -55,6 +60,7 @@ import {
   trimSilence,
 } from '../src/short-text.js';
 import { parseJsonlProsodyFeatures, prosodyFeedData } from '../src/jsonl-prosody.js';
+import { validateScales } from '../src/scales.js';
 import { emitModelNotice, getModelNotice } from '../src/model-manager.js';
 import { resolvePhonemeType, resolveScales } from '../src/config-contract.js';
 import { createSpeakerFeeds, readSpeakerInputContract } from '../src/onnx-input-contract.js';
@@ -69,9 +75,9 @@ Flags:
   --config <path>         config.json (required)
   --json-input            Treat stdin as JSONL with phoneme_ids (required)
   --output-file <path>    Output WAV path (or "-" for stdout)
-  --noise-scale <float>   Default: config inference.noise_scale, else 0.4
-  --length-scale <float>  Default: config inference.length_scale, else 1.0
-  --noise-w <float>       Default: config inference.noise_w, else 0.5
+  --noise-scale <float>   Default: config inference.noise_scale, else 0.4; in [0, 5]
+  --length-scale <float>  Default: config inference.length_scale, else 1.0; in (0, 5]
+  --noise-w <float>       Default: config inference.noise_w, else 0.5; in [0, 5]
   --help                  Print this help
 `;
 
@@ -228,6 +234,15 @@ async function main() {
     stderr.write(HELP);
     exit(2);
   }
+  // The flags as given (a flag left out is checked as its fallback here and
+  // as the config.json value below); the short-text Strategy B values
+  // derived from them are not checked.
+  try {
+    validateScales(resolveScales(null, opts));
+  } catch (err) {
+    stderr.write(`ERROR: ${err.message}\n`);
+    exit(2);
+  }
 
   // Usage notice for models with terms, on stderr (stdout may carry the WAV).
   // PIPER_PLUS_DISABLE_MODEL_NOTICE=1 hides it (docs/reference/model-resolution.md §9).
@@ -244,8 +259,15 @@ async function main() {
     stderr.write(`ERROR: ${err.message}\n`);
     exit(2);
   }
-  // Flags > config.json inference > 0.4 / 1.0 / 0.5 (Issue #1071).
-  const scales = resolveScales(config, opts);
+  // Flags > config.json inference > 0.4 / 1.0 / 0.5 (Issue #1071), checked
+  // against the [scales] ranges once the config.json defaults are filled in.
+  let scales;
+  try {
+    scales = validateScales(resolveScales(config, opts));
+  } catch (err) {
+    stderr.write(`ERROR: ${err.message}\n`);
+    exit(2);
+  }
   const sampleRate = config?.audio?.sample_rate ?? 22050;
   const numSpeakers = config?.num_speakers ?? 1;
   const numLanguages = config?.num_languages ?? 0;

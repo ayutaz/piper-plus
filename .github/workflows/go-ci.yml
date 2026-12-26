@@ -11,10 +11,13 @@ on:
       - 'src/go/**'
       # Read by the language segmentation contract test (#1095).
       - 'tests/fixtures/g2p/language_segmentation_cases.json'
+      # --speaker-embedding .npy cases (Issue #1422).
+      - 'tests/fixtures/speaker_embedding/**'
       - 'src/python/g2p/piper_plus_g2p/data/zh_en_loanword.json'
       - 'tests/fixtures/g2p/zh_en_loanword_matrix.json'
       - 'tests/fixtures/phoneme_input/jsonl_prosody_cases.json'
       - 'tests/fixtures/config/config_interpretation_cases.json'
+      - 'tests/fixtures/phoneme_input/scale_range_cases.json'
       - 'tests/fixtures/audio-corpus/parity/prosody_phoneme_ids.jsonl'
       - 'tests/fixtures/phoneme_timing/**'
       - 'tests/fixtures/dictionary/apply_cases.json'
@@ -28,6 +31,9 @@ on:
       # Read by phonemize/golden_parity_test.go.
       - 'tests/fixtures/g2p/phoneme_test_cases_golden.json'
       - 'tests/fixtures/g2p/known_divergences.json'
+      # Read by encode_training_layout_test.go in phonemize and piperplus (#1066).
+      - 'tests/fixtures/g2p/encode_training_layout.json'
+      - 'test/models/multilingual-test-medium.onnx.json'
       # Read by the CJK punctuation contract tests (#823).
       - 'tests/fixtures/g2p/cjk_punctuation_cases.json'
       # Read by the Portuguese BR / EU dialect parity test.
@@ -74,12 +80,15 @@ on:
       - 'src/go/**'
       # Read by the language segmentation contract test (#1095).
       - 'tests/fixtures/g2p/language_segmentation_cases.json'
+      # --speaker-embedding .npy cases (Issue #1422).
+      - 'tests/fixtures/speaker_embedding/**'
       # The matrix differs by event: a change to it runs the full set on dev.
       - '.github/workflows/go-ci.yml'
       - 'src/python/g2p/piper_plus_g2p/data/zh_en_loanword.json'
       - 'tests/fixtures/g2p/zh_en_loanword_matrix.json'
       - 'tests/fixtures/phoneme_input/jsonl_prosody_cases.json'
       - 'tests/fixtures/config/config_interpretation_cases.json'
+      - 'tests/fixtures/phoneme_input/scale_range_cases.json'
       - 'tests/fixtures/audio-corpus/parity/prosody_phoneme_ids.jsonl'
       - 'tests/fixtures/phoneme_timing/**'
       - 'tests/fixtures/dictionary/apply_cases.json'
@@ -93,6 +102,9 @@ on:
       # Read by phonemize/golden_parity_test.go.
       - 'tests/fixtures/g2p/phoneme_test_cases_golden.json'
       - 'tests/fixtures/g2p/known_divergences.json'
+      # Read by encode_training_layout_test.go in phonemize and piperplus (#1066).
+      - 'tests/fixtures/g2p/encode_training_layout.json'
+      - 'test/models/multilingual-test-medium.onnx.json'
       # Read by the CJK punctuation contract tests (#823).
       - 'tests/fixtures/g2p/cjk_punctuation_cases.json'
       # Read by the Portuguese BR / EU dialect parity test.
@@ -132,6 +144,9 @@ on:
       - 'scripts/download_ort_android.sh'
       - 'scripts/install_onnxruntime_nuget.sh'
   workflow_call:
+  # Runs the full matrix on any branch: gh workflow run <workflow> --ref <branch>
+  # (docs/ci/pr-vs-dev-matrix.md).
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
@@ -244,9 +259,12 @@ jobs:
           # does a full checkout.
           # phonemize/golden_parity_test.go also reads pua.json and the
           # canonical cmudict / pinyin dictionaries (see the paths filter).
+          # piperplus/encode_training_layout_test.go reads the phoneme_id_map
+          # of test/models/multilingual-test-medium.onnx.json.
           sparse-checkout: |
             src/go
             test/fixtures
+            test/models
             tests/fixtures
             src/python/g2p/piper_plus_g2p/data
             src/rust/piper-plus-g2p/data
@@ -420,9 +438,12 @@ jobs:
     steps:
       - uses: actions/checkout@v6.1.0
         with:
+          # test/models: piperplus/encode_training_layout_test.go reads the
+          # phoneme_id_map of test/models/multilingual-test-medium.onnx.json.
           sparse-checkout: |
             src/go
             test/fixtures
+            test/models
             tests/fixtures
             src/python/g2p/piper_plus_g2p/data
             src/rust/piper-plus-g2p/data

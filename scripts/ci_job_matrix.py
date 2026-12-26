@@ -2,12 +2,15 @@
 """Expand the GitHub Actions jobs one event starts, without running them.
 
 Reads ``.github/workflows/*.yml`` and lists every job (matrix entry included)
-that a ``pull_request`` to dev or a ``push`` to dev would start, with the OS
-its runner uses. Path filters are ignored, so the result is the job set of a
+that a ``pull_request`` to dev, a ``push`` to dev or a ``workflow_dispatch`` on
+a feature branch (its inputs at their defaults) would start, with the OS its
+runner uses. Path filters are ignored, so the result is the job set of a
 change that touches every runtime: the worst case one pull request can queue.
 
 Used by ``tests/scripts/test_pr_os_job_allowlist.py`` (the macOS / Windows
-jobs a pull request may start) and by hand to compare job counts::
+jobs a pull request may start), ``tests/scripts/test_workflow_dispatch_coverage.py``
+(a dispatch starts every job a pull request or a dev push starts) and by hand
+to compare job counts::
 
     python scripts/ci_job_matrix.py --event pull_request --summary
     python scripts/ci_job_matrix.py --event push --os macos
@@ -453,10 +456,16 @@ def _paths_filter_outputs(
     return None
 
 
+# ``workflow_dispatch`` is run on a pull request's branch
+# (``gh workflow run <workflow> --ref <branch>``, docs/ci/pr-vs-dev-matrix.md).
+_REF = {"push": "refs/heads/dev", "workflow_dispatch": "refs/heads/feature"}
+_REF_NAME = {"push": "dev", "workflow_dispatch": "feature"}
+
+
 def _context(
     event: str, inputs: dict, matrix: dict | None = None, vars: dict | None = None
 ) -> dict:
-    ref = "refs/heads/dev" if event == "push" else "refs/pull/1/merge"
+    ref = _REF.get(event, "refs/pull/1/merge")
     pr = {
         "number": 1,
         "draft": False,
@@ -468,7 +477,7 @@ def _context(
         "github": {
             "event_name": event,
             "ref": ref,
-            "ref_name": "dev" if event == "push" else "1/merge",
+            "ref_name": _REF_NAME.get(event, "1/merge"),
             "base_ref": "dev" if event == "pull_request" else "",
             "head_ref": "feature" if event == "pull_request" else "",
             "repository": REPOSITORY,
@@ -613,13 +622,22 @@ def expand(
             continue
         if not path_filter_passes(_triggers(doc)[event], files):
             continue
-        jobs.extend(_jobs_of(path, doc, event, {}, "", warnings, files, vars))
+        inputs = {}
+        if event == "workflow_dispatch":
+            # A dispatch from the UI or ``gh workflow run`` without ``-f``.
+            spec = _triggers(doc)[event].get("inputs") or {}
+            inputs = {k: (v or {}).get("default") for k, v in spec.items()}
+        jobs.extend(_jobs_of(path, doc, event, inputs, "", warnings, files, vars))
     return jobs, warnings
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--event", choices=("pull_request", "push"), default="pull_request")
+    ap.add_argument(
+        "--event",
+        choices=("pull_request", "push", "workflow_dispatch"),
+        default="pull_request",
+    )
     ap.add_argument("--os", choices=("linux", "macos", "windows", "unknown"))
     ap.add_argument(
         "--summary", action="store_true", help="counts per OS and workflow only"

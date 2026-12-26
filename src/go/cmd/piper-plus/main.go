@@ -128,7 +128,7 @@ func init() {
 
 	// Voice cloning flags
 	f.StringVar(&referenceAudio, "reference-audio", "", "reference audio file for voice cloning (WAV)")
-	f.StringVar(&speakerEmbedding, "speaker-embedding", "", "pre-computed speaker embedding file (raw binary float32)")
+	f.StringVar(&speakerEmbedding, "speaker-embedding", "", "pre-computed speaker embedding file (.npy, or raw float32 little-endian)")
 	f.StringVar(&speakerEncoderModel, "speaker-encoder-model", "", "speaker encoder ONNX model path")
 
 	rootCmd.AddCommand(serveCmd)
@@ -218,6 +218,12 @@ func resolveStdinMode(hasText, hasBatch, jsonInputFlag, stdinPiped bool) (bool, 
 func runSynthesize(cmd *cobra.Command, args []string) error {
 	if len(phonemeSilence) > 0 && timingOutput != "" {
 		return fmt.Errorf("--phoneme-silence cannot be combined with --output-timing: segmented synthesis has no aligned timing output")
+	}
+	// --noise-scale / --length-scale / --noise-w are checked when the flags
+	// are read, before a model is resolved or downloaded
+	// (docs/spec/inference-input-contract.toml [scales]).
+	if err := validateScaleFlags(); err != nil {
+		return err
 	}
 	if err := checkStreamingFlags(streaming, cmd.Flags().Changed); err != nil {
 		return err
@@ -352,8 +358,11 @@ func runSynthesize(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			return fmt.Errorf("failed to load speaker embedding: %w", err)
 		}
-		resolvedSpeakerEmbedding = emb
 		logger.Info("loaded speaker embedding", "path", speakerEmbedding, "dims", len(emb))
+		// The values are passed as read: the width is the model's (graph or
+		// config speaker_embedding_dim) and another count is wrong-dim at
+		// synthesis, with no padding or truncation (#1082).
+		resolvedSpeakerEmbedding = emb
 	} else if referenceAudio != "" {
 		encoderPath := speakerEncoderModel
 		if encoderPath == "" {
@@ -457,6 +466,15 @@ func scaleSynthOpts() []piperplus.SynthesisOption {
 		opts = append(opts, piperplus.WithNoiseW(noiseW.value))
 	}
 	return opts
+}
+
+// validateScaleFlags rejects out-of-range --noise-scale / --length-scale /
+// --noise-w values with the library's "piper-plus: scales: <code>" error.
+// Only the given flags are checked here; an unset flag takes the config's
+// value, which Voice.Synthesize checks once the model is loaded.
+func validateScaleFlags() error {
+	o := piperplus.ResolveSynthesisOptions(nil, scaleSynthOpts()...)
+	return o.Validate()
 }
 
 // buildSynthOpts constructs functional SynthesisOption values from CLI flags.

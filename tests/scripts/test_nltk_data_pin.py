@@ -19,6 +19,13 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FETCH = "scripts/fetch_nltk_data.py"
+# The composite every workflow fetches through: it restores the data from the
+# Actions cache (saved on dev) before the script runs, so a job does not reach
+# raw.githubusercontent.com when dev already holds the entry (an HTTP 503
+# spell failed python-tests and Public Base Runtime Verification on
+# 2026-12-25 after six attempts).
+ACTION = ".github/actions/nltk-data"
+ACTION_FILE = REPO_ROOT / ACTION / "action.yml"
 
 # Files allowed to call nltk.download, and why.
 ALLOWED_DOWNLOADS = {
@@ -82,11 +89,27 @@ def _steps(doc: dict):
             yield name, step
 
 
+def _uses_action(step: dict) -> bool:
+    return str(step.get("uses") or "") == f"./{ACTION}"
+
+
 def _workflows_running_fetch() -> list[Path]:
+    """Workflows that fill NLTK_DATA, directly or through the composite."""
     return [
         path
         for path in sorted((REPO_ROOT / ".github/workflows").glob("*.yml"))
-        if any(FETCH in (step.get("run") or "") for _, step in _steps(_load(path)))
+        if any(
+            FETCH in (step.get("run") or "") or _uses_action(step)
+            for _, step in _steps(_load(path))
+        )
+    ]
+
+
+def _workflows_using_action() -> list[Path]:
+    return [
+        path
+        for path in sorted((REPO_ROOT / ".github/workflows").glob("*.yml"))
+        if any(_uses_action(step) for _, step in _steps(_load(path)))
     ]
 
 
@@ -144,6 +167,53 @@ def test_ci_fetches_the_pinned_data_where_it_used_to_download() -> None:
         assert name in running, f"{name} no longer fetches the NLTK data"
 
 
+def _action_steps() -> list[dict]:
+    return (_load(ACTION_FILE).get("runs") or {}).get("steps") or []
+
+
+def test_workflows_fetch_through_the_cached_action() -> None:
+    """A direct call of the script skips the cache and hits the network."""
+    direct = [
+        f"{path.name} ({job}): {step.get('name')!r}"
+        for path in sorted((REPO_ROOT / ".github/workflows").glob("*.yml"))
+        for job, step in _steps(_load(path))
+        if FETCH in (step.get("run") or "")
+    ]
+    assert not direct, (
+        f"fetch the NLTK data with `uses: ./{ACTION}` (it restores the dev "
+        "cache first) instead of running the script:\n" + "\n".join(direct)
+    )
+
+
+def test_action_restores_verifies_and_saves_on_dev_only() -> None:
+    steps = _action_steps()
+    restore = [s for s in steps if str(s.get("uses", "")).startswith("actions/cache/restore@")]
+    save = [s for s in steps if str(s.get("uses", "")).startswith("actions/cache/save@")]
+    fetch = [s for s in steps if FETCH in (s.get("run") or "")]
+    assert len(restore) == len(save) == len(fetch) == 1, steps
+    restore, save, fetch = restore[0], save[0], fetch[0]
+    assert steps.index(restore) < steps.index(fetch) < steps.index(save)
+
+    key = str(restore["with"]["key"])
+    # A new pin (NLTK_DATA_COMMIT / the sha256 table) is a new entry.
+    assert f"hashFiles('{FETCH}'" in key, key
+    assert "runner.os" in key, key
+    path = str(restore["with"]["path"]).strip()
+    assert str(save["with"]["path"]).strip() == path
+    assert save["with"]["key"] == (
+        f"${{{{ steps.{restore['id']}.outputs.cache-primary-key }}}}"
+    )
+    # The script checks the sha256 of every restored zip and downloads only
+    # a missing or changed one, so it runs on a cache hit too.
+    assert "if" not in fetch, fetch.get("if")
+    assert "--dest" in fetch["run"] and "NLTK_DATA=" in fetch["run"]
+    assert fetch["env"]["DEST"] == path
+    # Saved from dev only, and only after the script verified the data.
+    condition = str(save.get("if", ""))
+    assert "github.ref == 'refs/heads/dev'" in condition and "||" not in condition
+    assert f"steps.{restore['id']}.outputs.cache-hit != 'true'" in condition
+
+
 @pytest.mark.parametrize(
     "workflow", _workflows_running_fetch(), ids=lambda p: p.name
 )
@@ -174,6 +244,18 @@ def test_fetch_script_is_in_the_trigger(workflow: Path) -> None:
         spec = on.get(event)
         if isinstance(spec, dict) and "paths" in spec:
             assert FETCH in spec["paths"], f"{workflow.name} {event}.paths lacks {FETCH}"
+
+
+@pytest.mark.parametrize("workflow", _workflows_using_action(), ids=lambda p: p.name)
+def test_action_is_in_the_trigger(workflow: Path) -> None:
+    """A change to the composite (its cache key or path) re-runs its users."""
+    on = _on(_load(workflow))
+    for event in ("push", "pull_request"):
+        spec = on.get(event)
+        if isinstance(spec, dict) and "paths" in spec:
+            assert f"{ACTION}/**" in spec["paths"], (
+                f"{workflow.name} {event}.paths lacks {ACTION}/**"
+            )
 
 
 @pytest.mark.parametrize("dockerfile", _dockerfiles_with_nltk_data(), ids=_rel)

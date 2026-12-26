@@ -14,6 +14,9 @@ on:
       - 'src/cpp/**'
       - '.clang-format'
       - '.github/workflows/cpp-lint.yml'
+  # Runs the full matrix on any branch: gh workflow run <workflow> --ref <branch>
+  # (docs/ci/pr-vs-dev-matrix.md).
+  workflow_dispatch:
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
   cancel-in-progress: true
@@ -26,10 +29,20 @@ jobs:
     steps:
       - uses: actions/checkout@v6.1.0
 
+      # A pull request checks against its base commit. A dispatch has none,
+      # so it checks against the merge base of the branch and dev.
       - name: Fetch the base commit
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: git fetch --no-tags --depth=1 origin "$BASE_SHA"
+        run: |
+          if [ -n "$BASE_SHA" ]; then
+            git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          else
+            git fetch --no-tags --unshallow origin
+            git fetch --no-tags origin dev
+            BASE_SHA=$(git merge-base HEAD FETCH_HEAD)
+          fi
+          echo "BASE_SHA=$BASE_SHA" >> "$GITHUB_ENV"
 
       - uses: actions/setup-python@v6.3.0
         with:
@@ -41,8 +54,6 @@ jobs:
         run: pip install clang-format==18.1.8
 
       - name: Check the formatting of the changed lines
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           if ! git clang-format --diff --extensions c,cc,cpp,h,hpp "$BASE_SHA" -- src/cpp > clang-format.diff; then
             cat clang-format.diff

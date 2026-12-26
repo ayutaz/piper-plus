@@ -233,6 +233,8 @@ async function servePackageFiles(input) {
   throw new Error(`unexpected fetch in G2P golden parity test: ${url.href}`);
 }
 
+// The fake session has no run(): these tests only phonemize, so they pass
+// `warmup: false` to initialize().
 const fakeOrt = {
   InferenceSession: {
     create: async () => ({
@@ -269,7 +271,7 @@ describe(`G2P golden parity: piper-plus npm (runtime "${RUNTIME}")`, () => {
     globalThis.fetch = servePackageFiles;
     console.warn = (...args) => warnings.push(args.join(" "));
     try {
-      piper = await PiperPlus.initialize({ model: MODEL_URL, ort: fakeOrt });
+      piper = await PiperPlus.initialize({ model: MODEL_URL, ort: fakeOrt, warmup: false });
     } finally {
       console.warn = origWarn;
     }
@@ -390,7 +392,7 @@ describe("training layout: piper-plus npm text -> phoneme IDs (Issue #1069)", ()
 
   before(async () => {
     globalThis.fetch = servePackageFiles;
-    piper = await PiperPlus.initialize({ model: LAYOUT_MODEL_URL, ort: fakeOrt });
+    piper = await PiperPlus.initialize({ model: LAYOUT_MODEL_URL, ort: fakeOrt, warmup: false });
   });
 
   after(() => {

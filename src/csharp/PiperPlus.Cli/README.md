@@ -52,14 +52,14 @@ piper-plus --model tsukuyomi \
 | `--output_dir`, `-d` | Output directory (default: cwd) |
 | `--output_raw` | Raw 16-bit PCM stdout (no WAV header) |
 | `--streaming` | Sentence-level streaming raw PCM to stdout (not with `-f` / `-d` / `--output-timing` / `--test-mode`) |
-| `--noise_scale` / `--length_scale` / `--noise_w` | Synthesis params. Unset: the config.json `inference` section (`noise_w` falls back to the legacy `noise_scale_w`), else `0.4 / 1.0 / 0.5` |
+| `--noise_scale` / `--length_scale` / `--noise_w` | Synthesis params. Unset: the config.json `inference` section (`noise_w` falls back to the legacy `noise_scale_w`), else `0.4 / 1.0 / 0.5`. Ranges: noise scale and noise w `[0, 5]`, length scale `(0, 5]`; out of range, NaN or infinity exits 1 with `piper-plus: scales: <code> (...)` |
 | `--sentence_silence` | Silence after each sentence (default: `0.2` s) |
 | `--phoneme_silence` | Insert silence around specific phonemes (`"<phoneme> <seconds>"`) |
 | `--custom-dict` | Comma-separated custom dictionary files (JSON v1.0/v2.0 + TSV) |
 | `--raw-phonemes` | Treat each stdin line as space-separated phonemes; BOS/EOS (and PAD for multilingual models) are added as for text |
 | `--reference-audio` | Reference WAV for voice cloning |
 | `--speaker-encoder-model` | Speaker encoder ONNX (required with `--reference-audio`) |
-| `--speaker-embedding` | Pre-computed speaker embedding (raw float32) |
+| `--speaker-embedding` | Pre-computed speaker embedding (`.npy` float32 / float64, or raw float32 little-endian) |
 | `--use-cuda` / `--gpu-device-id` | Enable CUDA execution provider |
 | `--no-warmup` | Skip ORT warmup (dummy inference at startup) |
 | `--list-models [LANG]` / `--download-model NAME` | Catalog management |
