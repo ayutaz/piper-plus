@@ -1135,8 +1135,11 @@ prosody model) and exits non-zero when it fails.
 The piper-plus runtimes do not load this pair; they load the single model from
 `export_onnx`. `python -m piper_train.infer_onnx_streaming --encoder ... --decoder ...`
 reads it: JSONL lines on stdin with the fields of `piper_train.infer_onnx`
-(`phoneme_ids`, `language_id`, `prosody_features`, `speaker_embedding`, the
-last required for multi-speaker models), raw int16 PCM on stdout, decoded in
+(`phoneme_ids`, `language_id`, `prosody_features`, `speaker_embedding`; a
+missing `speaker_embedding` is fed as zeros of the encoder's width, and
+`speaker_id` / `language_id` must be JSON integers >= 0 or the line stops
+with one `piper-plus: <key>: wrong-dtype|out-of-range` line), raw int16 PCM
+on stdout, decoded in
 chunks of `--chunk-size` frames. Samples are written with one fixed scale
 (`clip(audio * 32767)`), not peak-normalised like `infer_onnx` and the
 runtimes, which normalise each inference to its own peak: that needs the whole

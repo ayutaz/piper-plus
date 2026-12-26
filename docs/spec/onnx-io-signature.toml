@@ -249,9 +249,12 @@ overrides = { sid = { shape = [1] }, output = { shape = ["batch", "legacy_axis1"
 # ============================================================================
 # - export_onnx_streaming.py (encoder / decoder split): none of the six
 #   runtimes loads it; only piper_train/infer_onnx_streaming.py does. Its
-#   encoder input is `speaker_embeddings` (plural) and it has no lid /
-#   prosody_features, so it is a different ABI, not one of the kinds above,
-#   and its signature is not pinned yet.
+#   encoder takes input / input_lengths / scales and, when the model has
+#   them, speaker_embedding / lid / prosody_features, and returns z / y_mask
+#   (and g); the decoder takes z / y_mask (and g) and returns output. It is
+#   a different ABI, not one of the kinds above, and its signature is not
+#   pinned here. infer_onnx_streaming builds the encoder's conditioning feed
+#   with build_conditioning_feed and reads both graphs' outputs by name.
 # - v1.11 multi-speaker exports (sid + lid + prosody): no model was compared.
 # - The speaker encoder ONNX (CAM++ / ECAPA-TDNN): a separate model.
 # - Operators, opset of non-default domains, the IR version, default values
@@ -338,9 +341,17 @@ audio_missing_error = "piper-plus: output: missing"
 # durations: optional. A durations output that is not float32 (case
 # int64-durations) does not fail the synthesis: the audio is returned, the
 # durations are treated as absent (no phoneme timing, no duration-based
-# trimming, as for a graph without durations) and a warning that starts
-# with durations_dtype_warning is logged once per synthesis (a warmup may
-# skip it).
+# trimming, as for a graph without durations) and a warning whose message
+# starts with durations_dtype_warning is logged through the runtime's
+# logger. The logger may put its own prefix before the message (Python
+# logging's "WARNING:<name>:", Rust tracing's time / level / target, the
+# WASM library's "[piper-plus] " console prefix). How often it is logged is
+# not fixed: the training-side canonical (ort_utils.run_and_read_outputs)
+# logs it per session run, so a runtime may log it per inference (each
+# sentence, each SSML segment, a warmup run) or once per call, and tests
+# check that it appears, not how many times. Whether --quiet silences it is
+# the CLI's own logging rule. The one line with a fixed count and no logger
+# prefix is the --output-timing line ([runtime_feed.timing]).
 durations_dtype = "float32"
 durations_dtype_policy = "warn-and-ignore"
 durations_dtype_warning = "piper-plus: durations: wrong-dtype"
