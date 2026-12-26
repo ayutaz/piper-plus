@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798231411455,
+  "lastUpdate": 1798246011352,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -4314,6 +4314,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 231.4,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "91b557c750bb9d9fbe3eb109627799de1977236d",
+          "message": "fix: wire up documented warmup, CJK punctuation and env var behavior (#1412)\n\n* fix(c-api): name OPENJTALK_DICTIONARY_PATH instead of an unread env var\n\nThe C API header and the v2.0 migration guide pointed to PIPER_PLUS_OPENJTALK_DICT_DIR, which no code has ever read; a new test requires every env var the header names to be read by src/cpp.\n\n* fix(go): remove the uncalled FindDefaultDicts and its env var\n\nphonemize.FindDefaultDicts read PIPER_PLUS_CUSTOM_DICT_PATH but no entry point called it, so the documented variable did nothing; a new test requires every documented env var to be read by code or marked retired.\n\n* fix(wasm): run the ORT warmup again from PiperPlus.initialize()\n\nThe warmup call was lost in #301, so _runWarmup() never ran; initialize() now starts it after loading the model, and `warmup: false` or PIPER_PLUS_DISABLE_WARMUP skips it.\n\n* fix(python): rewrite CJK punctuation for one Latin language in infer_onnx\n\nWith one Latin language, infer_onnx (CLI, Docker server, Docker WebUI) used that language's G2P directly and skipped the contract's rewrite, so \"Hello，world\" was read as \"helloworld\".\n\n* docs(changelog): record the warmup, CJK punctuation and env var fixes\n\nAdds the Unreleased entries for the WASM warmup, the one-language CJK punctuation rewrite, the C API dictionary variable and the removed Go helper.\n\n* chore(spec): regenerate generated files after merging dev\n\nFiles that dev changed since this branch made the generated map and doc audit stale.\n\n* chore(skills): regenerate the cross-runtime feature table\n\n- The WASM warmup cell became implemented in the dev merge, so the\n  generated table in check-cross-runtime/SKILL.md was stale\n\n* chore(spec): regenerate generated files after merging dev\n\nFiles that dev changed since this branch made the generated map and doc audit stale.\n\n* chore(changelog): move this PR's [Unreleased] entries to changelog.d\n\n- dev now takes CHANGELOG entries as changelog.d/<name>.<category>.md fragments, so pull requests no longer conflict on CHANGELOG.md [Unreleased].\n- The entries move unchanged, one fragment per section.",
+          "timestamp": "2026-12-25T19:40:14-05:00",
+          "tree_id": "504ecaf891fe9cf63f02cba7a9fce7cc6863e7fc",
+          "url": "https://github.com/ayutaz/piper-plus/commit/91b557c750bb9d9fbe3eb109627799de1977236d"
+        },
+        "date": 1798246009626,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0441,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 11.3,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 12.1,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 377.3,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 229.8,
             "unit": "MB"
           },
           {
