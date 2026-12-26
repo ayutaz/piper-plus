@@ -30,6 +30,7 @@
 // Self-contained phoneme ID conversion
 #include "chinese_loanword.hpp"
 #include "chinese_phonemize.hpp"
+#include "config_interpretation.hpp"
 #include "dictionary_search.hpp"
 #include "english_phonemize.hpp"
 #include "french_phonemize.hpp"
@@ -590,28 +591,26 @@ void loadModel(std::string modelPath, ModelSession &session,
     }
   }
 
+  session.speakerEmbeddingGraphDim.reset();
+  session.speakerEmbeddingDim = 0;
   if (hasSpeakerEmbeddingTensor) {
-      // Width of speaker_embedding as the graph declares it, for both paths
-      // below; a symbolic axis keeps the 192 default
-      // (docs/spec/onnx-io-signature.toml [runtime_feed].speaker_embedding).
+      // The second axis as the graph declares it; loadVoice() resolves the
+      // width from it and config.json (resolveSpeakerEmbeddingDim). A
+      // symbolic (ORT: -1) or missing axis is "dynamic".
       auto type_info = session.onnx.GetInputTypeInfo(speakerEmbeddingInputIndex);
       auto tensor_info = type_info.GetTensorTypeAndShapeInfo();
       auto shape = tensor_info.GetShape();
-      if (shape.size() >= 2 && shape[1] > 0) {
-          session.speakerEmbeddingDim = shape[1];
-      }
+      session.speakerEmbeddingGraphDim = shape.size() >= 2 ? shape[1] : int64_t{-1};
   }
 
   if (hasSpeakerEmbeddingTensor && hasSpeakerEmbeddingMaskTensor) {
       // Issue #426 dual-input path: voice cloning with mask-based emb_g fallback
       session.hasSpeakerEmbeddingInput = true;
-      spdlog::debug("Model supports speaker_embedding + mask (Issue #426 path, emb_dim={})",
-                    session.speakerEmbeddingDim);
+      spdlog::debug("Model supports speaker_embedding + mask (Issue #426 path)");
   } else if (hasSpeakerEmbeddingTensor) {
       // Zero-shot CSM path (no fallback)
       session.hasSpeakerEmbedding = true;
-      spdlog::debug("Model supports zero-shot speaker embedding (emb_dim={})",
-                    session.speakerEmbeddingDim);
+      spdlog::debug("Model supports zero-shot speaker embedding");
   }
 }
 
@@ -758,6 +757,17 @@ void loadVoice(PiperConfig &config, std::string modelPath,
 
   loadModel(modelPath, voice.session, provider, gpuDeviceId, numThreads);
 
+  // The speaker_embedding width (#1082): the graph's fixed axis, checked
+  // against config.json's speaker_embedding_dim, or that key for a dynamic
+  // axis; neither throws "piper-plus: speaker_embedding: dim-unknown (...)".
+  // No 192 / 256 is assumed.
+  voice.session.speakerEmbeddingDim =
+      resolveSpeakerEmbeddingDim(voice.session.speakerEmbeddingGraphDim, voice.configRoot)
+          .value_or(0);
+  if (voice.session.speakerEmbeddingDim > 0) {
+      spdlog::debug("speaker_embedding width: {}", voice.session.speakerEmbeddingDim);
+  }
+
 } /* loadVoice */
 
 // ---------------------------------------------------------------------------
@@ -851,12 +861,13 @@ static std::optional<std::vector<float>> float32Durations(const Ort::Value& tens
     return std::vector<float>(data, data + info.GetElementCount());
 }
 
-// An embedding given by the caller must have the width the graph declares
+// An embedding given by the caller must have the width resolved at load
 // (ModelSession::speakerEmbeddingDim). A wrong length is an error rather than
 // a silent zero fallback (mask 0) or an ORT shape error; the CLI fits its
 // inputs with fitSpeakerEmbeddingForModel() (main.cpp) before they get here.
+// A model without the speaker_embedding input (width 0) ignores it.
 void checkSpeakerEmbeddingWidth(const std::vector<float>& embedding, const ModelSession& session) {
-    if (embedding.empty()) {
+    if (embedding.empty() || session.speakerEmbeddingDim <= 0) {
         return;
     }
     if (static_cast<int64_t>(embedding.size()) != session.speakerEmbeddingDim) {
@@ -940,8 +951,8 @@ buildInputTensors(
   }
 
   // speaker_embedding (zero-shot TTS, CSM path: hasSpeakerEmbedding).
-  // Distinct from the VITS Issue #426 path below (hasSpeakerEmbeddingInput),
-  // which uses session.speakerEmbeddingDim from the model's declared shape.
+  // Distinct from the VITS Issue #426 path below (hasSpeakerEmbeddingInput).
+  // Both feed vectors of session.speakerEmbeddingDim, resolved at load.
   if (session.hasSpeakerEmbedding) {
       checkSpeakerEmbeddingWidth(inputs.speakerEmbedding, session);
       if (inputs.speakerEmbedding.empty()) {

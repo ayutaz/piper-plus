@@ -94,7 +94,7 @@ struct SynthesisConfig {
   std::optional<SpeakerId> speakerId;
 
   // Speaker embedding for zero-shot TTS / voice cloning. Its length must be
-  // the width the model's graph declares (ModelSession::speakerEmbeddingDim).
+  // the width resolved at load (ModelSession::speakerEmbeddingDim).
   // Empty / unset = zero fallback (mask 0 when the model has a mask).
   std::optional<std::vector<float>> speakerEmbedding;
 
@@ -143,10 +143,18 @@ struct ModelSession {
   // (vits/models.py:1015-1037). Without this the session rejects the
   // call with "Required inputs missing".
   bool hasSpeakerEmbeddingInput = false;
-  // Width of the speaker_embedding input as the graph declares it, read for
-  // both paths above (zero-shot and mask). 192 when the axis is symbolic
-  // (docs/spec/onnx-io-signature.toml [runtime_feed].speaker_embedding).
-  int64_t speakerEmbeddingDim = 192;
+  // Second axis of the speaker_embedding input as the graph declares it, read
+  // by loadModel(): std::nullopt when the model has no such input, a value
+  // <= 0 when the axis is dynamic (symbolic).
+  std::optional<int64_t> speakerEmbeddingGraphDim;
+  // Width every embedding fed to the model has, for both paths above
+  // (zero-shot and mask), resolved by loadVoice() from the graph and
+  // config.json's speaker_embedding_dim (resolveSpeakerEmbeddingDim,
+  // config_interpretation.hpp; a dynamic axis without the key fails the load
+  // with "piper-plus: speaker_embedding: dim-unknown"). 0 = the model has no
+  // speaker_embedding input. Used for the zero vector fed when the caller
+  // gives none (synthesis and warmup) and for the wrong-dim check.
+  int64_t speakerEmbeddingDim = 0;
 
   ModelSession() : onnx(nullptr){};
 };
@@ -240,8 +248,9 @@ void loadVoice(PiperConfig &config, std::string modelPath,
 int warmupModel(ModelSession& session, int runs = DEFAULT_WARMUP_RUNS);
 
 /// Throws std::invalid_argument "piper-plus: speaker_embedding: wrong-dim
-/// (...)" when `embedding` is not empty and its length is not the width the
-/// graph declares (ModelSession::speakerEmbeddingDim, 192 when symbolic).
+/// (...)" when `embedding` is not empty and its length is not the width
+/// resolved at load (ModelSession::speakerEmbeddingDim); a model without the
+/// speaker_embedding input (width 0) accepts any.
 /// Every synthesis checks this before ORT runs; the C API and the CLI call it
 /// up front (docs/spec/onnx-io-signature.toml [runtime_feed]).
 void checkSpeakerEmbeddingWidth(const std::vector<float>& embedding, const ModelSession& session);

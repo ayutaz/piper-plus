@@ -209,6 +209,10 @@ const json* findCase(const json& fixture, const std::string& name) {
 
 bool expectsAudio(const json& c) { return c.at("expect").get<std::string>() == "audio"; }
 
+// A case whose voice does not load (no expected_feed): checked by
+// LoadErrorCasesExitWithOneLine, skipped by the feed tests.
+bool expectsLoadError(const json& c) { return c.at("expect").get<std::string>() == "load-error"; }
+
 std::string expectedError(const json& fixture, const json& c) {
     return fixture.at("errors").at(c.at("error").get<std::string>()).get<std::string>();
 }
@@ -250,7 +254,7 @@ class OnnxIoKindsCli : public ::testing::Test {
     // it has one) and `extra` fields, run with `args` at deterministic scales
     // and --debug (the feed log), warmup on.
     CliResult jsonl(const json& c, const std::string& stem, const std::vector<std::string>& args,
-                    const json& extra = json::object()) {
+                    const json& extra = json::object(), bool debug = true) {
         json line = extra;
         line["phoneme_ids"] = fixture_.at("phoneme_ids");
         if (!line.contains("language_id") && c.contains("language_id") &&
@@ -262,23 +266,27 @@ class OnnxIoKindsCli : public ::testing::Test {
         std::vector<std::string> all = modelArgs(c);
         all.push_back("--json-input");
         all.insert(all.end(), args.begin(), args.end());
-        for (const char* a : {"--noise-scale", "0", "--noise-w", "0", "--debug"}) all.push_back(a);
+        for (const char* a : {"--noise-scale", "0", "--noise-w", "0"}) all.push_back(a);
+        if (debug) all.push_back("--debug");
         return runCli(all, input, dir_ / (stem + ".stderr"));
     }
 
     // Text input (`--text`), the text / SSML / streaming path of main.cpp:
     // an inline phoneme block of the fixture's 1-character phoneme_id_map keys.
-    CliResult text(const json& c, const std::string& stem, const std::vector<std::string>& args) {
+    CliResult text(const json& c, const std::string& stem, const std::vector<std::string>& args,
+                   const std::string& input_text = "[[ a b c d e f g ]]", bool debug = true) {
         const fs::path input = dir_ / (stem + ".empty");
         std::ofstream(input, std::ios::binary) << "";
         std::vector<std::string> all = modelArgs(c);
-        for (const char* a : {"--text", "[[ a b c d e f g ]]"}) all.push_back(a);
+        all.push_back("--text");
+        all.push_back(input_text);
         if (c.contains("language_id") && !c.at("language_id").is_null()) {
             all.push_back("--language");
             all.push_back(std::to_string(c.at("language_id").get<int>()));
         }
         all.insert(all.end(), args.begin(), args.end());
-        for (const char* a : {"--noise-scale", "0", "--noise-w", "0", "--debug"}) all.push_back(a);
+        for (const char* a : {"--noise-scale", "0", "--noise-w", "0"}) all.push_back(a);
+        if (debug) all.push_back("--debug");
         return runCli(all, input, dir_ / (stem + ".stderr"));
     }
 
@@ -325,8 +333,9 @@ class OnnxIoKindsCli : public ::testing::Test {
 // Every case and scenario through JSONL phoneme_ids (--output_file): the fed
 // values, the exit code, the error line and the output file.
 TEST_F(OnnxIoKindsCli, EveryKindAndScenarioThroughJsonl) {
-    ASSERT_EQ(fixture_.at("cases").size(), 12u);
+    ASSERT_EQ(fixture_.at("cases").size(), 13u);
     for (const auto& c : fixture_.at("cases")) {
+        if (expectsLoadError(c)) continue;
         const auto& scenarios = c.at("expected_feed");
         for (auto it = scenarios.begin(); it != scenarios.end(); ++it) {
             const std::string name = c.at("name").get<std::string>();
@@ -345,6 +354,7 @@ TEST_F(OnnxIoKindsCli, EveryKindAndScenarioThroughJsonl) {
 // values; an error case ends each with its one error line and exit 1.
 TEST_F(OnnxIoKindsCli, EveryKindThroughTextOutputModes) {
     for (const auto& c : fixture_.at("cases")) {
+        if (expectsLoadError(c)) continue;
         const std::string name = c.at("name").get<std::string>();
         {
             SCOPED_TRACE(name + " output_file");
@@ -385,7 +395,7 @@ TEST_F(OnnxIoKindsCli, EveryKindThroughTextOutputModes) {
 TEST_F(OnnxIoKindsCli, FailedSynthesisKeepsAnExistingOutputFile) {
     size_t errorCases = 0;
     for (const auto& c : fixture_.at("cases")) {
-        if (expectsAudio(c)) continue;
+        if (expectsAudio(c) || expectsLoadError(c)) continue;
         ++errorCases;
         const std::string name = c.at("name").get<std::string>();
         SCOPED_TRACE(name);
@@ -406,7 +416,10 @@ TEST_F(OnnxIoKindsCli, FailedSynthesisKeepsAnExistingOutputFile) {
 //     "piper-plus: durations: missing (...); no timing written to <path>".
 // The audio is written, the timing file is not created (an existing one is
 // left as it is) and the exit code is 0; no other warning about the timing.
-// A float32 durations output writes the timing file and logs nothing.
+// With --output-timing the line is printed under --quiet too (the only notice
+// that the requested file was not written); without it --quiet hides the
+// int64 warning. A float32 durations output writes the timing file and logs
+// nothing.
 TEST_F(OnnxIoKindsCli, DurationsWarningIsOneLine) {
     const std::string kDurationsPrefix = "piper-plus: durations: ";
     size_t unusable = 0;
@@ -417,17 +430,21 @@ TEST_F(OnnxIoKindsCli, DurationsWarningIsOneLine) {
         const bool hasDurations = c.at("outputs").contains("durations");
         const bool wrongDtype = c.value("warning", "") == "durations-dtype";
         const bool usable = hasDurations && !wrongDtype;
-        for (const std::string mode : {"timing", "timing-existing", "no-timing"}) {
+        for (const std::string mode :
+             {"timing", "timing-existing", "no-timing", "timing-quiet", "no-timing-quiet"}) {
             SCOPED_TRACE(mode);
             const std::string stem = name + "-" + mode;
             const fs::path wav = dir_ / (stem + ".wav");
             const fs::path timing = dir_ / (stem + ".json");
+            const bool quiet = mode.find("-quiet") != std::string::npos;
+            const bool timingRequested = mode.rfind("no-timing", 0) != 0;
             std::vector<std::string> args = {"--output_file", wav.string()};
-            if (mode != "no-timing") args.insert(args.end(), {"--output-timing", timing.string()});
+            if (timingRequested) args.insert(args.end(), {"--output-timing", timing.string()});
+            if (quiet) args.push_back("--quiet");
             if (mode == "timing-existing") {
                 std::ofstream(timing, std::ios::binary) << "previous timing";
             }
-            const auto r = jsonl(c, stem, args);
+            const auto r = jsonl(c, stem, args, json::object(), /*debug=*/!quiet);
             EXPECT_EQ(r.status, 0) << r.err;
             EXPECT_TRUE(fs::exists(wav)) << r.err;
             std::vector<std::string> durationLines;
@@ -441,9 +458,8 @@ TEST_F(OnnxIoKindsCli, DurationsWarningIsOneLine) {
                     line.find("[warning] piper-plus: durations") != std::string::npos;
             }
             EXPECT_EQ(otherTimingWarnings, 0u) << r.err;
-            const bool timingRequested = mode != "no-timing";
             std::string want;  // the expected line's start, "" = no line
-            if (wrongDtype) {
+            if (wrongDtype && (timingRequested || !quiet)) {
                 want = kDurationsWarning;
             } else if (!hasDurations && timingRequested) {
                 want = "piper-plus: durations: missing";
@@ -509,7 +525,8 @@ void writeRawEmbedding(const fs::path& path, const std::vector<float>& values) {
 
 // --speaker-embedding: a model with a mask takes exactly its graph width
 // (another width is one wrong-dim line before any synthesis); a zero-shot
-// model pads / truncates to its width (192 when symbolic), so the run goes on
+// model pads / truncates to its width (config.json speaker_embedding_dim when
+// the graph axis is symbolic), so the run goes on
 // and the padded embedding is what is fed. An unreadable file is one
 // "piper-plus: speaker_embedding: ..." line.
 TEST_F(OnnxIoKindsCli, SpeakerEmbeddingFileWidthRule) {
@@ -545,10 +562,14 @@ TEST_F(OnnxIoKindsCli, SpeakerEmbeddingFileWidthRule) {
 // output file: "piper-plus: speaker_embedding: file-not-found" when it does
 // not exist, "piper-plus: speaker_embedding: unreadable" when it cannot be
 // read as an embedding (a directory, a raw file whose size is not a multiple
-// of 4, an .npy file of another dtype or with fewer values than its shape).
+// of 4, an .npy file of another dtype or with fewer values than its shape, a
+// file with no values: 0 bytes of raw, an .npy of shape (0,)). A file with no
+// values is never padded to zeros, for a zero-shot model or one with a mask.
 TEST_F(OnnxIoKindsCli, SpeakerEmbeddingFileErrorCodes) {
-    const json* c = findCase(fixture_, "zero-shot-multilingual-prosody");
-    ASSERT_NE(c, nullptr);
+    const json* zeroShot = findCase(fixture_, "zero-shot-multilingual-prosody");
+    const json* withMask = findCase(fixture_, "v1.12-voice-cloning-multilingual-prosody");
+    ASSERT_NE(zeroShot, nullptr);
+    ASSERT_NE(withMask, nullptr);
     const auto npy = [](const std::string& descr, const std::string& shape, size_t dataBytes) {
         std::string header =
             "{'descr': '" + descr + "', 'fortran_order': False, 'shape': (" + shape + "), }";
@@ -566,27 +587,37 @@ TEST_F(OnnxIoKindsCli, SpeakerEmbeddingFileErrorCodes) {
     struct Bad {
         std::string name;
         fs::path path;
-        std::string contents;  // written unless empty and the path is missing / a directory
+        bool write;  // write `contents` to `path` (a missing path / a directory: no)
+        std::string contents;
         std::string code;
     };
     const std::vector<Bad> bad = {
-        {"missing", dir_ / "does-not-exist.bin", "", "file-not-found"},
-        {"directory", directory, "", "unreadable"},
-        {"raw-size", dir_ / "five-bytes.bin", "12345", "unreadable"},
-        {"npy-dtype", dir_ / "int32.npy", npy("<i4", "192,", 192 * 4), "unreadable"},
-        {"npy-truncated", dir_ / "truncated.npy", npy("<f4", "192,", 10 * 4), "unreadable"},
+        {"missing", dir_ / "does-not-exist.bin", false, "", "file-not-found"},
+        {"directory", directory, false, "", "unreadable"},
+        {"raw-size", dir_ / "five-bytes.bin", true, "12345", "unreadable"},
+        {"npy-dtype", dir_ / "int32.npy", true, npy("<i4", "192,", 192 * 4), "unreadable"},
+        {"npy-truncated", dir_ / "truncated.npy", true, npy("<f4", "192,", 10 * 4), "unreadable"},
+        {"raw-empty", dir_ / "empty.bin", true, "", "unreadable"},
+        {"npy-empty", dir_ / "empty.npy", true, npy("<f4", "0,", 0), "unreadable"},
     };
-    for (const auto& b : bad) {
-        SCOPED_TRACE(b.name);
-        if (!b.contents.empty()) std::ofstream(b.path, std::ios::binary) << b.contents;
-        const fs::path wav = dir_ / (b.name + ".wav");
-        const auto r =
-            jsonl(*c, "embfile-" + b.name,
-                  {"--output_file", wav.string(), "--speaker-embedding", b.path.string()});
-        EXPECT_EQ(r.status, 1) << r.err;
-        EXPECT_EQ(linesStartingWith(r.err, kEmbeddingError + b.code), 1u) << r.err;
-        EXPECT_EQ(linesStartingWith(r.err, kEmbeddingError), 1u) << "one line only\n" << r.err;
-        EXPECT_FALSE(fs::exists(wav)) << r.err;
+    for (const json* c : {zeroShot, withMask}) {
+        for (const auto& b : bad) {
+            const std::string stem = c->at("name").get<std::string>() + "-" + b.name;
+            SCOPED_TRACE(stem);
+            if (b.write) std::ofstream(b.path, std::ios::binary) << b.contents;
+            const fs::path wav = dir_ / (stem + ".wav");
+            const auto r =
+                jsonl(*c, "embfile-" + stem,
+                      {"--output_file", wav.string(), "--speaker-embedding", b.path.string()});
+            EXPECT_EQ(r.status, 1) << r.err;
+            // "file-not-found (<path>...)" / "unreadable (<path>: <reason>)"
+            const std::string head = kEmbeddingError + b.code + " (" + b.path.string() +
+                                     (b.code == "unreadable" ? ": " : "");
+            EXPECT_EQ(linesStartingWith(r.err, head), 1u) << r.err;
+            EXPECT_EQ(linesStartingWith(r.err, kEmbeddingError), 1u) << "one line only\n" << r.err;
+            EXPECT_FALSE(fs::exists(wav)) << r.err;
+            EXPECT_TRUE(loggedFeeds(r.err, "synthesis").empty()) << "stopped before synthesis";
+        }
     }
 }
 
@@ -678,6 +709,138 @@ TEST_F(OnnxIoKindsCli, LanguageIdIsNotGatedOnConfigNumLanguages) {
             const auto feeds = loggedFeeds(r.err, "synthesis");
             ASSERT_EQ(feeds.size(), 1u) << r.err;
             EXPECT_EQ(feeds.front().at("lid").at("values"), json::array({t.lid})) << r.err;
+        }
+    }
+}
+
+namespace {
+
+// The "piper-plus: durations: " lines of a run.
+std::vector<std::string> durationLines(const std::string& err) {
+    const std::string prefix = "piper-plus: durations: ";
+    std::vector<std::string> out;
+    for (const auto& line : lines(err)) {
+        if (line.compare(0, prefix.size(), prefix) == 0) out.push_back(line);
+    }
+    return out;
+}
+
+bool endsWith(const std::string& s, const std::string& tail) {
+    return s.size() >= tail.size() && s.compare(s.size() - tail.size(), tail.size(), tail) == 0;
+}
+
+}  // namespace
+
+// SSML with --output-timing (the segment loop of ssml_synth.cpp):
+//   - float32 durations and phonemes in every text segment: the timing file is
+//     written and no durations line is printed;
+//   - float32 durations but no phoneme timing for the document (only a
+//     <break>): one "piper-plus: durations: unavailable (...); no timing
+//     written to <path>" line, also under --quiet, the audio written, exit 0;
+//   - int64 durations: one wrong-dtype line for the whole document, not one
+//     per segment; a graph without durations: one missing line.
+// No spdlog line about the timing in any of them.
+TEST_F(OnnxIoKindsCli, SsmlOutputTimingWithoutUsableDurations) {
+    const json* aligned = findCase(fixture_, "multilingual-prosody");
+    const json* int64Durations = findCase(fixture_, "int64-durations");
+    const json* noDurations = findCase(fixture_, "legacy-upstream-multispeaker");
+    ASSERT_NE(aligned, nullptr);
+    ASSERT_NE(int64Durations, nullptr);
+    ASSERT_NE(noDurations, nullptr);
+    const std::string twoSegments = "<speak>[[ a b c ]]<break time=\"50ms\"/>[[ d e f g ]]</speak>";
+    const std::string breakOnly = "<speak><break time=\"100ms\"/></speak>";
+    struct Row {
+        const char* stem;
+        const json* c;
+        std::string ssml;
+        bool quiet;
+        std::string want;  // the line's start; "" = no line and a timing file
+    };
+    const std::vector<Row> rows = {
+        {"aligned", aligned, twoSegments, false, ""},
+        {"break-only", aligned, breakOnly, false, "piper-plus: durations: unavailable ("},
+        {"break-only-quiet", aligned, breakOnly, true, "piper-plus: durations: unavailable ("},
+        {"int64", int64Durations, twoSegments, false, kDurationsWarning + " ("},
+        {"int64-quiet", int64Durations, twoSegments, true, kDurationsWarning + " ("},
+        {"no-durations", noDurations, twoSegments, false, "piper-plus: durations: missing ("},
+        {"no-durations-quiet", noDurations, twoSegments, true, "piper-plus: durations: missing ("},
+    };
+    for (const auto& row : rows) {
+        SCOPED_TRACE(row.stem);
+        const fs::path wav = dir_ / (std::string(row.stem) + ".wav");
+        const fs::path timing = dir_ / (std::string(row.stem) + ".json");
+        std::vector<std::string> args = {"--output_file", wav.string(), "--output-timing",
+                                         timing.string()};
+        if (row.quiet) args.push_back("--quiet");
+        const auto r = text(*row.c, std::string("ssml-") + row.stem, args, row.ssml, !row.quiet);
+        EXPECT_EQ(r.status, 0) << r.err;
+        EXPECT_TRUE(fs::exists(wav)) << r.err;
+        const auto found = durationLines(r.err);
+        EXPECT_EQ(r.err.find("[warning] --output-timing"), std::string::npos) << r.err;
+        EXPECT_EQ(r.err.find("] piper-plus: durations"), std::string::npos) << r.err;
+        if (row.want.empty()) {
+            EXPECT_TRUE(found.empty()) << r.err;
+            ASSERT_TRUE(fs::exists(timing)) << r.err;
+            EXPECT_GT(fs::file_size(timing), 0u);
+            continue;
+        }
+        ASSERT_EQ(found.size(), 1u) << r.err;
+        EXPECT_EQ(found.front().compare(0, row.want.size(), row.want), 0) << found.front();
+        EXPECT_TRUE(endsWith(found.front(), "; no timing written to " + timing.string()))
+            << found.front();
+        EXPECT_FALSE(fs::exists(timing)) << r.err;
+    }
+}
+
+// expect = "load-error" (symbolic-embedding-width-no-config-dim) and the other
+// load-time width codes: the CLI prints one line that starts with the code
+// ("piper-plus: speaker_embedding: dim-unknown / config-dim-mismatch /
+// invalid-config-dim"), with or without --quiet, exits 1 and writes nothing.
+TEST_F(OnnxIoKindsCli, LoadErrorCasesExitWithOneLine) {
+    struct Row {
+        std::string stem;
+        json c;
+        std::string want;
+    };
+    std::vector<Row> rows;
+    for (const auto& c : fixture_.at("cases")) {
+        if (!expectsLoadError(c)) continue;
+        rows.push_back({c.at("name").get<std::string>(), c, expectedError(fixture_, c)});
+    }
+    ASSERT_EQ(rows.size(), 1u);
+    // Copies of fixed-width / symbolic configs with a bad speaker_embedding_dim.
+    const auto withDim = [this](const json& c, const json& dim, const std::string& stem) {
+        json config = json::parse(readBytes(kRoot / c.at("config").get<std::string>()));
+        config["speaker_embedding_dim"] = dim;
+        const fs::path path = dir_ / (stem + ".onnx.json");
+        std::ofstream(path, std::ios::binary) << config.dump();
+        json out = c;
+        out["config"] = path.string();  // absolute: kRoot / absolute = absolute
+        return out;
+    };
+    const json* fixed = findCase(fixture_, "zero-shot-multilingual-prosody");
+    const json* symbolic = findCase(fixture_, "symbolic-embedding-width");
+    ASSERT_NE(fixed, nullptr);
+    ASSERT_NE(symbolic, nullptr);
+    const auto fixedWidth = fixed->at("speaker_embedding_width").get<int>();
+    rows.push_back({"mismatch", withDim(*fixed, fixedWidth + 1, "mismatch"),
+                    "piper-plus: speaker_embedding: config-dim-mismatch ("});
+    rows.push_back({"string-dim", withDim(*symbolic, "192", "string-dim"),
+                    "piper-plus: speaker_embedding: invalid-config-dim ("});
+    for (const auto& row : rows) {
+        for (const bool quiet : {false, true}) {
+            const std::string stem = row.stem + (quiet ? "-quiet" : "");
+            SCOPED_TRACE(stem);
+            const fs::path wav = dir_ / (stem + ".wav");
+            std::vector<std::string> args = {"--output_file", wav.string()};
+            if (quiet) args.push_back("--quiet");
+            const auto r = jsonl(row.c, stem, args, json::object(), /*debug=*/!quiet);
+            EXPECT_EQ(r.status, 1) << r.err;
+            EXPECT_EQ(linesStartingWith(r.err, row.want), 1u) << r.err;
+            EXPECT_EQ(linesStartingWith(r.err, kEmbeddingError), 1u) << "one line only\n" << r.err;
+            EXPECT_EQ(r.err.find("] piper-plus: speaker_embedding"), std::string::npos) << r.err;
+            EXPECT_FALSE(fs::exists(wav)) << r.err;
+            EXPECT_TRUE(loggedFeeds(r.err, "warmup").empty()) << "no warmup after a failed load";
         }
     }
 }

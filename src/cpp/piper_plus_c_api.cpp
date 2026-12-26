@@ -285,8 +285,11 @@ static PiperPlusStatus validateSynthIds(const PiperPlusEngine *engine) {
 
 // ===== Width of opts.speaker_embedding =====
 
-/// opts.speaker_embedding must have the width the graph declares (192 when
-/// symbolic); another width is refused before any phonemization or ORT run
+/// opts.speaker_embedding must have the width resolved when the voice was
+/// loaded (ModelSession::speakerEmbeddingDim: the graph's fixed axis, else
+/// config.json's speaker_embedding_dim; piper_plus_create fails with
+/// "piper-plus: speaker_embedding: dim-unknown" when neither gives it);
+/// another width is refused before any phonemization or ORT run
 /// with PIPER_PLUS_ERR and "piper-plus: speaker_embedding: wrong-dim (...)"
 /// (docs/spec/onnx-io-signature.toml [runtime_feed]). A model without a
 /// speaker_embedding input ignores the embedding, as before.
@@ -429,6 +432,15 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_create(
 
     } catch (const std::exception &e) {
         std::string msg = e.what();
+
+        // A contract error from the load (e.g. "piper-plus: speaker_embedding:
+        // dim-unknown (...)", config_interpretation.hpp) is reported as is, so
+        // piper_plus_get_last_error() starts with its code like every runtime's
+        // load error.
+        if (msg.rfind("piper-plus: ", 0) == 0) {
+            set_error(msg);
+            return PIPER_PLUS_ERR_CONFIG;
+        }
 
         // Classify exception by message content
         if (msg.find("onnxruntime") != std::string::npos ||

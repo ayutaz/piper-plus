@@ -21,6 +21,11 @@
  * with_speaker_id_1). A case with expect = "audio" must produce audio;
  * expect = "error" must fail with the message of its `error` code; a
  * non-float32 durations output (`warning`) is a warning and no timing.
+ * expect = "load-error" (symbolic-embedding-width-no-config-dim) has no feed:
+ * loadVoice() and piper_plus_create() fail with the message of its `error`
+ * code ("piper-plus: speaker_embedding: dim-unknown"), and the
+ * speaker_embedding width is resolved at load from the graph and
+ * config.json's speaker_embedding_dim (config_interpretation.hpp).
  */
 
 #include <gtest/gtest.h>
@@ -90,6 +95,10 @@ std::vector<piper::PhonemeId> fixtureIds(const json& fixture) {
 }
 
 bool expectsAudio(const json& c) { return c.at("expect").get<std::string>() == "audio"; }
+
+// A case whose voice does not load (no expected_feed): checked by
+// LoadErrorCasesFailToLoad, skipped by the feed tests.
+bool expectsLoadError(const json& c) { return c.at("expect").get<std::string>() == "load-error"; }
 
 // The message prefix of the case's expected error (cases.json `errors`).
 std::string expectedError(const json& fixture, const json& c) {
@@ -233,14 +242,16 @@ std::vector<std::string> scenarios(const json& c) {
 
 }  // namespace
 
-// The session learns the speaker_embedding width from the graph (192 when the
-// axis is symbolic) for every kind that declares it, and the outputs by name.
-// No config stops a model from loading (config_gates_load = false).
+// The session learns the speaker_embedding width at load (the graph's fixed
+// axis, else config.json's speaker_embedding_dim: 192 for
+// symbolic-embedding-width) for every kind that declares it, and the outputs
+// by name. A model without the input has width 0.
 TEST(OnnxIoKinds, SessionReadsDeclaredSignature) {
     const json fixture = loadCases();
     ASSERT_EQ(fixture.at("schema_version").get<int>(), 2);
-    ASSERT_EQ(fixture.at("cases").size(), 12u);
+    ASSERT_EQ(fixture.at("cases").size(), 13u);
     for (const auto& c : fixture.at("cases")) {
+        if (expectsLoadError(c)) continue;
         const std::string name = c.at("name").get<std::string>();
         SCOPED_TRACE(name);
         LoadedCase lc;
@@ -256,6 +267,8 @@ TEST(OnnxIoKinds, SessionReadsDeclaredSignature) {
         EXPECT_EQ(session.hasSpeakerEmbedding, hasEmb && !hasMask);
         if (auto width = embeddingWidth(c)) {
             EXPECT_EQ(session.speakerEmbeddingDim, *width);
+        } else if (!hasEmb) {
+            EXPECT_EQ(session.speakerEmbeddingDim, 0);
         }
         EXPECT_EQ(session.hasAudioOutput, c.at("outputs").contains("output"));
         EXPECT_EQ(session.hasDurationOutput, c.at("outputs").contains("durations"));
@@ -271,6 +284,7 @@ TEST(OnnxIoKinds, SessionReadsDeclaredSignature) {
 TEST(OnnxIoKinds, WarmupFeedsZerosOfTheDeclaredInputs) {
     const json fixture = loadCases();
     for (const auto& c : fixture.at("cases")) {
+        if (expectsLoadError(c)) continue;
         const std::string name = c.at("name").get<std::string>();
         SCOPED_TRACE(name);
         LoadedCase lc;
@@ -294,6 +308,7 @@ TEST(OnnxIoKinds, WarmupFeedsZerosOfTheDeclaredInputs) {
 TEST(OnnxIoKinds, PhonemeIdsToAudioInt16FeedsExpectedValues) {
     const json fixture = loadCases();
     for (const auto& c : fixture.at("cases")) {
+        if (expectsLoadError(c)) continue;
         for (const auto& scenario : scenarios(c)) {
             const std::string name = c.at("name").get<std::string>();
             SCOPED_TRACE(name + " / " + scenario);
@@ -337,6 +352,7 @@ TEST(OnnxIoKinds, PhonemesToAudioFloatFeedsExpectedValues) {
     // 1-character keys of the fixture's phoneme_id_map (a..g = ids 4..10).
     const std::vector<piper::Phoneme> phonemes = {U'a', U'b', U'c', U'd', U'e', U'f', U'g'};
     for (const auto& c : fixture.at("cases")) {
+        if (expectsLoadError(c)) continue;
         for (const auto& scenario : scenarios(c)) {
             const std::string name = c.at("name").get<std::string>();
             SCOPED_TRACE(name + " / " + scenario);
@@ -457,6 +473,7 @@ TEST(OnnxIoKinds, EmbeddingOfWrongWidthIsRejectedBeforeTheRun) {
 TEST(OnnxIoKinds, CApiCreateWarmsUpEveryKind) {
     const json fixture = loadCases();
     for (const auto& c : fixture.at("cases")) {
+        if (expectsLoadError(c)) continue;
         const std::string name = c.at("name").get<std::string>();
         SCOPED_TRACE(name);
         const std::string model = kRoot + "/" + c.at("model").get<std::string>();
@@ -536,6 +553,7 @@ const char* kInlineText = "[[ a b c d e f g ]]";
 TEST(OnnxIoKinds, CApiSynthesizeFeedsExpectedValues) {
     const json fixture = loadCases();
     for (const auto& c : fixture.at("cases")) {
+        if (expectsLoadError(c)) continue;
         CApiEngine e(c);
         ASSERT_EQ(e.status, PIPER_PLUS_OK) << piper_plus_get_last_error();
         for (const auto& scenario : scenarios(c)) {
@@ -738,6 +756,215 @@ TEST(OnnxIoKinds, LanguageIdIsNotGatedOnConfigNumLanguages) {
             piper_plus_free(engine);
         }
     }
+    std::error_code ec;
+    std::filesystem::remove_all(tmp, ec);
+}
+
+namespace {
+
+// "piper-plus: speaker_embedding: <code>" (docs/spec/inference-input-contract.toml
+// [speaker_embedding.*], the codes of resolveSpeakerEmbeddingDim).
+std::string embeddingCode(const std::string& code) {
+    return "piper-plus: speaker_embedding: " + code;
+}
+
+const json& caseNamed(const json& fixture, const std::string& name) {
+    for (const auto& c : fixture.at("cases"))
+        if (c.at("name") == name) return c;
+    throw std::runtime_error("no case " + name);
+}
+
+// What loading `model` with `config` gives through loadVoice() and through
+// piper_plus_create(): the error message ("" when it loaded) and the width.
+struct LoadOutcome {
+    std::string loadVoiceError;
+    int64_t width = -1;
+    PiperPlusStatus createStatus = PIPER_PLUS_OK;
+    std::string createError;
+    bool engineCreated = false;
+};
+
+LoadOutcome loadBothWays(const std::string& model, const std::string& config) {
+    LoadOutcome out;
+    {
+        LoadedCase lc;
+        std::optional<piper::SpeakerId> speakerId;
+        try {
+            piper::loadVoice(lc.config, model, config, lc.voice, speakerId, "cpu");
+            out.width = lc.voice.session.speakerEmbeddingDim;
+        } catch (const std::exception& e) {
+            out.loadVoiceError = e.what();
+        }
+    }
+    PiperPlusConfig cfg{};
+    cfg.model_path = model.c_str();
+    cfg.config_path = config.c_str();
+    PiperPlusEngine* engine = nullptr;
+    out.createStatus = piper_plus_create(&cfg, &engine);
+    if (out.createStatus != PIPER_PLUS_OK) {
+        const char* err = piper_plus_get_last_error();
+        out.createError = err ? err : "";
+    }
+    out.engineCreated = engine != nullptr;
+    piper_plus_free(engine);
+    return out;
+}
+
+// A copy of a case's config with speaker_embedding_dim set to `dim` (removed
+// when `dim` is a discarded json), written under `dir`.
+std::string configWithDim(const json& c, const json& dim, const std::filesystem::path& dir,
+                          const std::string& stem) {
+    std::ifstream in(kRoot + "/" + c.at("config").get<std::string>(), std::ios::binary);
+    json config = json::parse(in);
+    config.erase("speaker_embedding_dim");
+    if (!dim.is_discarded()) config["speaker_embedding_dim"] = dim;
+    std::filesystem::create_directories(dir);
+    const auto path = dir / (stem + ".onnx.json");
+    std::ofstream(path, std::ios::binary) << config.dump();
+    return path.string();
+}
+
+}  // namespace
+
+// expect = "load-error": loadVoice() throws, and piper_plus_create() fails
+// with no engine, with one message that starts with the case's error
+// (symbolic-embedding-width-no-config-dim: "piper-plus: speaker_embedding:
+// dim-unknown") -- no width is guessed, no warmup runs.
+TEST(OnnxIoKinds, LoadErrorCasesFailToLoad) {
+    const json fixture = loadCases();
+    size_t checked = 0;
+    for (const auto& c : fixture.at("cases")) {
+        if (!expectsLoadError(c)) continue;
+        const std::string name = c.at("name").get<std::string>();
+        SCOPED_TRACE(name);
+        ASSERT_FALSE(c.contains("expected_feed"));
+        const std::string want = expectedError(fixture, c);
+        const auto warmupsBefore = piper::warmupRunCount();
+        const auto r = loadBothWays(kRoot + "/" + c.at("model").get<std::string>(),
+                                    kRoot + "/" + c.at("config").get<std::string>());
+        EXPECT_TRUE(startsWith(r.loadVoiceError, want))
+            << "loadVoice: '" << r.loadVoiceError << "'";
+        EXPECT_EQ(r.loadVoiceError.find('\n'), std::string::npos) << r.loadVoiceError;
+        EXPECT_NE(r.createStatus, PIPER_PLUS_OK);
+        EXPECT_FALSE(r.engineCreated);
+        EXPECT_TRUE(startsWith(r.createError, want))
+            << "piper_plus_get_last_error: '" << r.createError << "'";
+        EXPECT_EQ(piper::warmupRunCount(), warmupsBefore);
+        ++checked;
+    }
+    EXPECT_EQ(checked, 1u);
+}
+
+// The speaker_embedding width is resolved when the voice loads
+// (resolveSpeakerEmbeddingDim, the rule of #1082), through loadVoice() and
+// piper_plus_create():
+//   - a fixed graph axis is the width; config.json's speaker_embedding_dim,
+//     when given, must equal it (else config-dim-mismatch);
+//   - a symbolic axis takes speaker_embedding_dim, and without it the load
+//     fails with dim-unknown (no 192 / 256 assumed);
+//   - speaker_embedding_dim that is not a positive JSON integer is
+//     invalid-config-dim, not a JSON type error;
+//   - a model without the input ignores the key (width 0).
+TEST(OnnxIoKinds, SpeakerEmbeddingWidthIsResolvedAtLoad) {
+    const json fixture = loadCases();
+    const json& symbolic = caseNamed(fixture, "symbolic-embedding-width");
+    const json& fixed = caseNamed(fixture, "zero-shot-multilingual-prosody");
+    const json& fixedMask = caseNamed(fixture, "v1.12-voice-cloning-multilingual-prosody");
+    const json& noInput = caseNamed(fixture, "multilingual-prosody");
+    ASSERT_EQ(symbolic.at("speaker_embedding_dim"), "embedding_dim");
+    ASSERT_FALSE(noInput.at("inputs").contains("speaker_embedding"));
+    const auto fixedWidth = fixed.at("speaker_embedding_width").get<int64_t>();
+    const auto maskWidth = fixedMask.at("speaker_embedding_width").get<int64_t>();
+    const json absent = json(json::value_t::discarded);
+
+    struct Row {
+        const json* c;
+        json dim;
+        std::string code;  // "" = loads
+        int64_t width;     // when it loads
+    };
+    const std::vector<Row> rows = {
+        {&symbolic, 192, "", 192},
+        {&symbolic, 300, "", 300},  // the config decides; the graph does not check
+        {&symbolic, absent, "dim-unknown", 0},
+        {&symbolic, nullptr, "dim-unknown", 0},  // null = not given
+        {&symbolic, 0, "invalid-config-dim", 0},
+        {&symbolic, -192, "invalid-config-dim", 0},
+        {&symbolic, 192.5, "invalid-config-dim", 0},
+        {&symbolic, 192.0, "invalid-config-dim", 0},
+        {&symbolic, "192", "invalid-config-dim", 0},
+        {&symbolic, true, "invalid-config-dim", 0},
+        {&fixed, absent, "", fixedWidth},
+        {&fixed, fixedWidth, "", fixedWidth},
+        {&fixed, fixedWidth + 1, "config-dim-mismatch", 0},
+        {&fixed, "192", "invalid-config-dim", 0},
+        {&fixedMask, maskWidth, "", maskWidth},
+        {&fixedMask, 192, maskWidth == 192 ? "" : "config-dim-mismatch", maskWidth},
+        {&noInput, absent, "", 0},
+        {&noInput, "not a width", "", 0},
+        {&noInput, 0, "", 0},
+    };
+    const auto tmp = std::filesystem::temp_directory_path() / "piper_onnx_io_kinds_width";
+    int i = 0;
+    for (const auto& row : rows) {
+        const std::string label = row.c->at("name").get<std::string>() + " speaker_embedding_dim " +
+                                  (row.dim.is_discarded() ? "absent" : row.dim.dump());
+        SCOPED_TRACE(label);
+        const std::string config = configWithDim(*row.c, row.dim, tmp, "w" + std::to_string(i++));
+        const auto r = loadBothWays(kRoot + "/" + row.c->at("model").get<std::string>(), config);
+        if (row.code.empty()) {
+            EXPECT_EQ(r.loadVoiceError, "");
+            EXPECT_EQ(r.width, row.width);
+            EXPECT_EQ(r.createStatus, PIPER_PLUS_OK) << r.createError;
+        } else {
+            EXPECT_TRUE(startsWith(r.loadVoiceError, embeddingCode(row.code) + " ("))
+                << "loadVoice: '" << r.loadVoiceError << "'";
+            EXPECT_NE(r.createStatus, PIPER_PLUS_OK);
+            EXPECT_FALSE(r.engineCreated);
+            EXPECT_TRUE(startsWith(r.createError, embeddingCode(row.code) + " ("))
+                << "piper_plus_get_last_error: '" << r.createError << "'";
+        }
+    }
+    std::error_code ec;
+    std::filesystem::remove_all(tmp, ec);
+}
+
+// The width from config.json reaches the warmup's zero vector, a synthesis
+// without an embedding and the wrong-dim check: symbolic-embedding-width with
+// speaker_embedding_dim 192 feeds 192 zeros and refuses 193 values (the
+// fixture's expected_feed, checked by the feed tests above); here a config
+// that says 300 makes the same graph get 300 zeros in the warmup and refuse
+// 192 values, so the width comes from the config, not from a constant.
+TEST(OnnxIoKinds, ConfigWidthReachesWarmupAndTheWidthCheck) {
+    const json fixture = loadCases();
+    const json& symbolic = caseNamed(fixture, "symbolic-embedding-width");
+    const auto tmp = std::filesystem::temp_directory_path() / "piper_onnx_io_kinds_width300";
+    const std::string config = configWithDim(symbolic, 300, tmp, "w300");
+    LoadedCase lc;
+    std::optional<piper::SpeakerId> speakerId;
+    ASSERT_NO_THROW(piper::loadVoice(lc.config,
+                                     kRoot + "/" + symbolic.at("model").get<std::string>(), config,
+                                     lc.voice, speakerId, "cpu"));
+    piper::initialize(lc.config);
+    FeedRecorder rec;
+    WarningCapture warnings;
+    piper::warmupModel(lc.voice.session, 1);  // the graph needs 192: ORT refuses, logged
+    const auto feeds = rec.stage("warmup");
+    ASSERT_EQ(feeds.size(), 1u);
+    ASSERT_EQ(feeds.front().count("speaker_embedding"), 1u);
+    EXPECT_EQ(feeds.front().at("speaker_embedding").shape, (std::vector<int64_t>{1, 300}));
+
+    lc.voice.synthesisConfig.speakerEmbedding = std::vector<float>(192, 0.05f);
+    auto ids = fixtureIds(fixture);
+    std::vector<int16_t> audio;
+    piper::SynthesisResult result;
+    try {
+        piper::phonemeIdsToAudio(lc.config, lc.voice, ids, audio, result);
+        ADD_FAILURE() << "192 values must be refused for a width of 300";
+    } catch (const std::exception& e) {
+        EXPECT_TRUE(startsWith(e.what(), kWrongDim)) << e.what();
+    }
+    piper::terminate(lc.config);
     std::error_code ec;
     std::filesystem::remove_all(tmp, ec);
 }

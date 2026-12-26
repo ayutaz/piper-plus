@@ -187,9 +187,11 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
 
 // The CLI rule for a speaker embedding given by --speaker-embedding
 // (docs/spec/onnx-io-signature.toml [runtime_feed]): a model with
-// speaker_embedding_mask needs exactly the width its graph declares, a
-// zero-shot model (no mask) gets the values padded or truncated to its
-// declared width (192 when symbolic), as the Rust and C# CLIs do. A wrong
+// speaker_embedding_mask needs exactly its width, a zero-shot model (no mask)
+// gets the values padded or truncated to its width, as the Rust and C# CLIs
+// do. The width is the one loadVoice() resolved (ModelSession::
+// speakerEmbeddingDim: the graph's fixed axis, else config.json's
+// speaker_embedding_dim; never an assumed 192). A wrong
 // width for a mask model throws std::invalid_argument
 // "piper-plus: speaker_embedding: wrong-dim (...)"
 // (piper::checkSpeakerEmbeddingWidth). Returns false when the model has no
@@ -245,7 +247,7 @@ static std::optional<std::int64_t> jsonlNonNegativeId(const json& lineRoot, cons
 }
 
 // A JSONL line's "speaker_embedding": an array of numbers whose length is the
-// width the graph declares (192 when symbolic), not fitted to the model
+// width resolved at load (ModelSession::speakerEmbeddingDim), not fitted to the model
 // ([runtime_feed].speaker_embedding_width_error); null is "not given".
 static std::optional<std::vector<float>> jsonlSpeakerEmbedding(const json& lineRoot,
                                                                const piper::ModelSession& session) {
@@ -288,28 +290,43 @@ static void printWarningLine(const std::string& line) {
     }
 }
 
+// The one "piper-plus: durations: <code> (...); no timing written to <path>"
+// line of an --output-timing file that was not written
+// ([runtime_feed].durations_dtype_warning). Printed under --quiet too: it is
+// the only notice that the requested output was not made.
+static void printTimingNotWrittenLine(const std::string& line) { cerr << line << endl; }
+
 // Reads a --speaker-embedding file. A file that cannot be used throws one
 // "piper-plus: speaker_embedding: <code> (...)" message ([runtime_feed.cli],
-// one line, exit 1): file-not-found when the path does not exist, unreadable
-// when it is not a regular file or cannot be read as an embedding (cannot be
-// opened, a raw size that is not a multiple of 4, an .npy file of another
-// dtype, truncated, ... : the readers' messages in speaker_embedding_io.hpp).
+// one line, exit 1): "file-not-found (<path>)" when the path does not exist,
+// "unreadable (<path>: <reason>)" when it is not a regular file or cannot be
+// read as an embedding (cannot be opened, a raw size that is not a multiple
+// of 4, an .npy file of another dtype, truncated, ... : the readers' messages
+// in speaker_embedding_io.hpp), or holds no values (0 bytes of raw, an .npy
+// of shape (0,)) -- never padded to a vector of zeros.
 static std::vector<float> readSpeakerEmbeddingFileForCli(const std::filesystem::path& path) {
     std::error_code ec;
     if (!std::filesystem::exists(path, ec)) {
         throw std::runtime_error("piper-plus: speaker_embedding: file-not-found (" + path.string() +
                                  ")");
     }
+    const auto unreadable = [&path](const std::string& reason) {
+        return std::runtime_error("piper-plus: speaker_embedding: unreadable (" + path.string() +
+                                  ": " + reason + ")");
+    };
     if (!std::filesystem::is_regular_file(path, ec)) {
-        throw std::runtime_error("piper-plus: speaker_embedding: unreadable (" + path.string() +
-                                 " is not a regular file)");
+        throw unreadable("not a regular file");
     }
+    std::vector<float> values;
     try {
-        return piper::readSpeakerEmbeddingFileIn(path);
+        values = piper::readSpeakerEmbeddingFileIn(path);
     } catch (const std::exception& e) {
-        throw std::runtime_error(std::string("piper-plus: speaker_embedding: unreadable (") +
-                                 e.what() + ")");
+        throw unreadable(e.what());
     }
+    if (values.empty()) {
+        throw unreadable("the file holds no values");
+    }
+    return values;
 }
 
 // Print the usage notice of the first candidate that names a model with one
@@ -492,7 +509,15 @@ int main(int argc, char *argv[]) {
       loadVoice(piperConfig, runConfig.modelPath.string(), runConfig.modelConfigPath.string(),
                 voice, runConfig.speakerId, provider, runConfig.gpuDeviceId);
   } catch (const std::exception& e) {
-      spdlog::error("Failed to load voice: {}", e.what());
+      // A contract error of the load (e.g. "piper-plus: speaker_embedding:
+      // dim-unknown (...)" from resolveSpeakerEmbeddingDim) is one plain
+      // stderr line, also under --quiet; anything else is logged as before.
+      const std::string message = e.what();
+      if (message.rfind("piper-plus: ", 0) == 0) {
+          cerr << message << endl;
+      } else {
+          spdlog::error("Failed to load voice: {}", message);
+      }
       return EXIT_FAILURE;
   }
   auto endTime = chrono::steady_clock::now();
@@ -1304,24 +1329,27 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
       // message, exit 0), so a user could not tell a broken build from a model
       // that simply has no `durations` output. Not an error: a model without
       // duration support is a legitimate input, and failing the run would break
-      // callers that pass --output-timing unconditionally. When the durations
-      // are unusable (not float32) or absent from the graph, that is one
-      // "piper-plus: durations: ..." line ending with where the timing was not
-      // written ([runtime_feed].durations_dtype_warning).
+      // callers that pass --output-timing unconditionally. It is one
+      // "piper-plus: durations: <code> (...)" line ending with where the
+      // timing was not written ([runtime_feed].durations_dtype_warning), also
+      // under --quiet:
+      //   wrong-dtype  the durations output is not float32
+      //   missing      the graph has no durations output
+      //   unavailable  float32 durations, but none aligned with this input
+      //                (e.g. an SSML document of <break> only, no phonemes)
       const std::string notWritten =
           "; no timing written to " + runConfig.outputTimingPath.value().string();
       if (g_lineDurationsWarning) {
-          printWarningLine(*g_lineDurationsWarning + notWritten);
+          printTimingNotWrittenLine(*g_lineDurationsWarning + notWritten);
           g_lineDurationsWarning.reset();
       } else if (!voice.session.hasDurationOutput) {
-          printWarningLine("piper-plus: durations: missing (the model has no durations output)" +
-                           notWritten);
+          printTimingNotWrittenLine(
+              "piper-plus: durations: missing (the model has no durations output)" + notWritten);
       } else {
-          spdlog::warn(
-              "--output-timing was requested but no phoneme timing is "
-              "available for this input, so {} was not written (the "
-              "input produced no phonemes)",
-              runConfig.outputTimingPath.value().string());
+          printTimingNotWrittenLine(
+              "piper-plus: durations: unavailable (no phoneme durations aligned with this "
+              "input)" +
+              notWritten);
       }
   }
   if (g_lineDurationsWarning) {
@@ -1360,9 +1388,10 @@ void printUsage(char *argv[]) {
        << endl;
   cerr << "   -s  NUM   --speaker     NUM   id of speaker (default: 0)" << endl;
   cerr << "   --speaker-embedding     FILE  path to speaker embedding file "
-          "(float32 values, raw binary or .npy). A zero-shot model takes 192 "
-          "values (fewer are padded with zeros, more truncated); a model with "
-          "speaker_embedding_mask takes them at its own width (e.g. 256)"
+          "(float32 values, raw binary or .npy). A zero-shot model takes them "
+          "at its speaker_embedding width (fewer are padded with zeros, more "
+          "truncated); a model with speaker_embedding_mask takes exactly its "
+          "width (e.g. 256)"
        << endl;
   cerr << "   -l  CODE  --language    CODE  language code or id (default: auto)" << endl;
   cerr << "   --noise_scale           NUM   generator noise (default: 0.4)"
