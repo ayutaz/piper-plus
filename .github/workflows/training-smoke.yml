@@ -20,9 +20,9 @@ name: Training Smoke
 # same stages is run by hand on a GPU machine (scripts/gpu_smoke_check.sh,
 # Issue #987).
 #
-# A pull request runs the baseline CPython (3.13); a push to dev and a manual
-# run add the newest one the runtime declares (3.14, Issue #987). See
-# docs/ci/pr-vs-dev-matrix.md.
+# A pull request runs the baseline CPython (3.13); a push to dev, the weekly
+# schedule and a manual run add the newest one the runtime declares (3.14,
+# Issue #987). See docs/ci/pr-vs-dev-matrix.md.
 
 on:
   pull_request:
@@ -50,11 +50,21 @@ on:
       - 'pyproject.toml'
       - 'uv.lock'
       - '.github/workflows/training-smoke.yml'
+  # The install resolves the train extra afresh (only torch / torchaudio are
+  # pinned), so a new Lightning / numba / onnx release can break training
+  # without any change here. Weekly, both CPythons; failures go to the dev
+  # failure issue (dev-failure-notifier.yml).
+  schedule:
+    - cron: '17 4 * * 3'  # Wednesdays 04:17 UTC (no other schedule that day)
   workflow_dispatch:
 
+# A dev run is not cancelled by the next push: the job takes about ten
+# minutes, so back-to-back merges to src/python/piper_train would otherwise
+# cancel every dev run and the dev-only 3.14 entry would never finish
+# (docs/ci/dev-push-triggers.md). Pull requests still cancel superseded runs.
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/dev' }}
 
 permissions:
   contents: read
@@ -64,15 +74,15 @@ jobs:
     name: training-smoke (ubuntu-24.04, ${{ matrix.python-version }}, CPU)
     runs-on: ubuntu-24.04
     # The test itself takes about two minutes on a laptop (train, resume,
-    # multi-speaker base, fine-tune); the install (torch CPU wheels) is most
-    # of the rest.
+    # multi-speaker base and its resume, two fine-tunes); the install (torch
+    # CPU wheels) is most of the rest.
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         python-version: ['3.13', '3.14']
-        # 3.14 on a push to dev and workflow_dispatch only. Off a pull
-        # request the expression is '' and excludes nothing.
+        # 3.14 on a push to dev, the schedule and workflow_dispatch only. Off
+        # a pull request the expression is '' and excludes nothing.
         exclude:
           - python-version: ${{ github.event_name == 'pull_request' && '3.14' || '' }}
     env:

@@ -34,11 +34,18 @@ download), trains that for two batches, and fine-tunes a single-speaker
 speaker-table mean to ``emb_lang``) applies to legacy checkpoints only: the
 current model has no ``emb_g``.
 
+The base trains with ``--seed 987`` and the fine-tune with ``--seed 1234``
+so that "loaded from the base" and "left at a fresh initialization" are
+told apart (with one seed the two coincide). The base is also resumed, and
+the fine-tune is repeated from a copy of the base without the run's
+optimizer / scheduler / loop / callback state, the shape a release ships.
+The fine-tune's EMA starts from the loaded weights, not from the base's EMA.
+
 ``PIPER_PLUS_SMOKE_DEVICE=gpu`` runs the same stages on a CUDA machine
-(``--accelerator gpu``, ``--precision`` from ``PIPER_PLUS_SMOKE_PRECISION``,
-default ``bf16-mixed``; inference with ``--device gpu``) and adds the checks
-that torch and ONNX Runtime really use the GPU. CI never sets it; see
-``scripts/gpu_smoke_check.sh``.
+(``--accelerator gpu``, ``--precision`` from ``PIPER_PLUS_SMOKE_PRECISION``:
+``bf16-mixed`` (default) or ``32-true``; inference with ``--device gpu``) and
+adds the checks that torch and ONNX Runtime really use the GPU. CI never
+sets it; see ``scripts/gpu_smoke_check.sh``.
 
 Run from the repository root (CI: ``.github/workflows/training-smoke.yml``)::
 
@@ -91,6 +98,16 @@ SPEAKERS = ("spk_a", "spk_b")
 SPEAKER_EMBEDDING_DIM = 192
 # Template B (single-speaker fine-tuning) learning rate.
 FINETUNE_LR = "2e-5"
+# The base and the fine-tune start from different random weights. With one
+# seed for both (the --seed default 1234), the fresh generator of the
+# fine-tune equals the base's own initial weights in 685 of 686 tensors, and
+# two base steps move them less than WEIGHT_TOL: a fine-tune that loaded no
+# generator weight would still look "taken from the base".
+BASE_SEED = "987"
+FINETUNE_SEED = "1234"
+# One step of FINETUNE_LR (AdamW moves a weight by about the learning rate)
+# stays far below this; independent random initializations do not.
+WEIGHT_TOL = 1e-3
 # A stage that hangs (#1010) must fail the test, not the CI job's timeout.
 STAGE_TIMEOUT_S = 900
 
@@ -99,10 +116,23 @@ DEVICE = os.environ.get("PIPER_PLUS_SMOKE_DEVICE", "cpu").strip().lower()
 if DEVICE not in ("cpu", "gpu"):
     raise ValueError(f"PIPER_PLUS_SMOKE_DEVICE must be cpu or gpu, got {DEVICE!r}")
 ON_GPU = DEVICE == "gpu"
-# bf16/16-mixed are GPU paths; CPU trains in 32-true.
+# bf16-mixed is the GPU path of the training templates; CPU trains in
+# 32-true. 16-mixed is refused: its GradScaler starts at a scale of 65536
+# and skips optimizer.step() whenever the scaled gradients overflow, which
+# is expected in the first steps. The checks below count optimizer steps
+# exactly and need the one fine-tune step to move the weights, so a skipped
+# step would fail them without anything being wrong. On a GPU without bf16
+# (sm_75 and older, e.g. T4) run the smoke test in 32-true;
+# scripts/gpu_smoke_check.sh does that and uses 16-mixed only for its
+# real-checkpoint stage.
 PRECISION = (
     os.environ.get("PIPER_PLUS_SMOKE_PRECISION", "bf16-mixed") if ON_GPU else "32-true"
 )
+if PRECISION not in ("bf16-mixed", "32-true"):
+    raise ValueError(
+        f"PIPER_PLUS_SMOKE_PRECISION={PRECISION!r}: use bf16-mixed or 32-true "
+        "(16-mixed can skip the first optimizer steps)"
+    )
 
 
 class Run(NamedTuple):
@@ -247,10 +277,29 @@ def _train(
         *extra,
         cwd=root.parent,
     )
+    log = proc.stdout + proc.stderr
+    if ON_GPU:
+        # Lightning prints the accelerator it picked; no run may train on CPU.
+        assert "GPU available: True (cuda), used: True" in log, log[-4000:]
     ckpts = sorted((root / "checkpoints").glob("*.ckpt"))
     assert ckpts, f"no checkpoint under {root / 'checkpoints'}"
     last = root / "checkpoints" / "last.ckpt"
-    return Run(last if last.is_file() else ckpts[-1], proc.stdout + proc.stderr)
+    return Run(last if last.is_file() else ckpts[-1], log)
+
+
+def _finetune(base: Path, dataset_dir: Path, root: Path) -> Run:
+    return _train(
+        dataset_dir,
+        root,
+        "--resume-from-multispeaker-checkpoint",
+        str(base),
+        "--base_lr",
+        FINETUNE_LR,
+        "--disable_auto_lr_scaling",
+        "--seed",
+        FINETUNE_SEED,
+        batches=FINETUNE_BATCHES,
+    )
 
 
 def _infer(onnx_model: Path, config: Path, out_dir: Path, language: str) -> Run:
@@ -318,12 +367,25 @@ def _adam_steps(checkpoint: dict) -> list[int]:
     return steps
 
 
+def _fresh_state_dict(hparams: dict, seed: int) -> dict:
+    """The weights a model with these hyperparameters starts from."""
+    import torch  # noqa: PLC0415
+
+    from piper_train.vits.lightning import VitsModel  # noqa: PLC0415
+
+    torch.manual_seed(seed)
+    return VitsModel(**{**hparams, "dataset": None}).state_dict()
+
+
 def _assert_finite(checkpoint: dict) -> None:
     import torch  # noqa: PLC0415
 
     tensors = dict(checkpoint["state_dict"])
-    ema = checkpoint.get("ema_generator_state") or {}
-    tensors.update({f"ema.{k}": v for k, v in ema.get("shadow_params", {}).items()})
+    for key in ("ema_generator_state", "ema_spk_proj_state"):
+        ema = checkpoint.get(key) or {}
+        tensors.update(
+            {f"{key}.{k}": v for k, v in ema.get("shadow_params", {}).items()}
+        )
     bad = [
         name
         for name, value in tensors.items()
@@ -442,8 +504,47 @@ def multispeaker_dataset_dir(multispeaker_input_dir: Path, work_dir: Path) -> Pa
 @pytest.fixture(scope="module")
 def multispeaker_run(multispeaker_dataset_dir: Path, work_dir: Path) -> Run:
     return _train(
-        multispeaker_dataset_dir, work_dir / "train_multispeaker", batches=TRAIN_BATCHES
+        multispeaker_dataset_dir,
+        work_dir / "train_multispeaker",
+        "--seed",
+        BASE_SEED,
+        batches=TRAIN_BATCHES,
     )
+
+
+@pytest.fixture(scope="module")
+def multispeaker_resumed_run(
+    multispeaker_run: Run, multispeaker_dataset_dir: Path, work_dir: Path
+) -> Run:
+    """The multi-speaker run continued for RESUME_BATCHES: its state also
+    carries spk_proj's EMA, the DINO teacher and the DINO center."""
+    return _train(
+        multispeaker_dataset_dir,
+        work_dir / "resume_multispeaker",
+        "--seed",
+        BASE_SEED,
+        "--resume_from_checkpoint",
+        str(multispeaker_run.checkpoint),
+        batches=RESUME_BATCHES,
+        max_epochs=2,
+    )
+
+
+@pytest.fixture(scope="module")
+def published_base_checkpoint(multispeaker_run: Run, work_dir: Path) -> Path:
+    """The base as a release ships it: weights, hyperparameters and EMA,
+    without the optimizer, scheduler, loop and callback state of the run.
+    (Aligning a dataset's vocabulary with a released base,
+    scripts/prepare_single_speaker_finetune.py, is not covered here.)"""
+    import torch  # noqa: PLC0415
+
+    ckpt = _load(multispeaker_run.checkpoint)
+    for key in ("optimizer_states", "lr_schedulers", "loops", "callbacks"):
+        ckpt.pop(key, None)
+    out = work_dir / "published_base" / "base.ckpt"
+    out.parent.mkdir()
+    torch.save(ckpt, out)
+    return out
 
 
 @pytest.fixture(scope="module")
@@ -465,15 +566,17 @@ def finetune_run(
     multispeaker_run: Run, finetune_dataset_dir: Path, work_dir: Path
 ) -> Run:
     """Template B (single-speaker fine-tuning) on CPU, one batch."""
-    return _train(
-        finetune_dataset_dir,
-        work_dir / "finetune",
-        "--resume-from-multispeaker-checkpoint",
-        str(multispeaker_run.checkpoint),
-        "--base_lr",
-        FINETUNE_LR,
-        "--disable_auto_lr_scaling",
-        batches=FINETUNE_BATCHES,
+    return _finetune(
+        multispeaker_run.checkpoint, finetune_dataset_dir, work_dir / "finetune"
+    )
+
+
+@pytest.fixture(scope="module")
+def published_finetune_run(
+    published_base_checkpoint: Path, finetune_dataset_dir: Path, work_dir: Path
+) -> Run:
+    return _finetune(
+        published_base_checkpoint, finetune_dataset_dir, work_dir / "finetune_published"
     )
 
 
@@ -610,28 +713,65 @@ def test_multispeaker_checkpoint_is_a_finetune_base(multispeaker_run: Run):
     _assert_finite(ckpt)
 
 
+def test_multispeaker_resume_carries_the_speaker_state(
+    multispeaker_resumed_run: Run, multispeaker_run: Run
+):
+    """Resuming a multi-speaker run also restores what a single-speaker run
+    does not have: spk_proj's EMA, the DINO teacher and center."""
+    import torch  # noqa: PLC0415
+
+    _assert_no_silent_fallback(multispeaker_resumed_run.log)
+    before = _load(multispeaker_run.checkpoint)
+    after = _load(multispeaker_resumed_run.checkpoint)
+    assert after["epoch"] == before["epoch"] + 1
+    assert (
+        after["global_step"]
+        == before["global_step"] + RESUME_BATCHES * OPTIMIZER_STEPS_PER_BATCH
+    )
+    assert _adam_steps(after) == [s + RESUME_BATCHES for s in _adam_steps(before)]
+    for key in ("ema_generator_state", "ema_spk_proj_state"):
+        assert after[key]["num_updates"] == before[key]["num_updates"] + RESUME_BATCHES
+    # training_step_g moves the DINO teacher one EMA step towards the student
+    # before the optimizer step: teacher' = 0.996 teacher + 0.004 student,
+    # both from the checkpoint. A teacher that was not restored (or was
+    # re-copied from the student) misses this by far more than float error.
+    b_sd, a_sd = before["state_dict"], after["state_dict"]
+    teacher = [k for k in b_sd if k.startswith("spk_proj_teacher.")]
+    assert teacher
+    off = [
+        k
+        for k in teacher
+        if not torch.allclose(
+            a_sd[k],
+            0.996 * b_sd[k]
+            + 0.004 * b_sd["model_g.spk_proj." + k.removeprefix("spk_proj_teacher.")],
+            atol=1e-6,
+        )
+    ]
+    assert off == [], f"DINO teacher not continued from the checkpoint: {off}"
+    # The DINO center is a buffer of the same state_dict; it moves by
+    # 0.004 x the batch's teacher mean, which the test cannot recompute (the
+    # speaker embeddings get random noise), so only check it stayed usable.
+    assert torch.isfinite(a_sd["dino_center"]).all()
+    assert a_sd["dino_center"].abs().max() > 0
+    _assert_finite(after)
+
+
 # Base weights a single-speaker model has no place for.
 SPEAKER_ONLY_PREFIXES = ("model_g.spk_proj.", "spk_proj_teacher.", "dino_center")
 
 
-def test_finetune_from_multispeaker_checkpoint(
-    finetune_run: Run, multispeaker_run: Run, finetune_dataset_dir: Path
-):
-    """``--resume-from-multispeaker-checkpoint``: freeze-dp on, the speaker
-    conditioning dropped, every other weight from the base, and a fresh run
-    (epoch 0, new optimizer)."""
+def _assert_finetuned_from(base: dict, run: Run, dataset_dir: Path) -> None:
+    """What ``--resume-from-multispeaker-checkpoint`` must leave: freeze-dp
+    on, the speaker conditioning dropped, every other weight from the base,
+    and a fresh run (epoch 0, new optimizer, EMA from the loaded weights)."""
     import torch  # noqa: PLC0415
 
-    log = finetune_run.log
-    _assert_no_silent_fallback(log)
-    assert "Auto-enabled --freeze-dp" in log, log[-4000:]
-
-    base = _load(multispeaker_run.checkpoint)
-    tuned = _load(finetune_run.checkpoint)
+    _assert_no_silent_fallback(run.log)
+    assert "Auto-enabled --freeze-dp" in run.log, run.log[-4000:]
+    tuned = _load(run.checkpoint)
     hparams = tuned["hyper_parameters"]
-    config = json.loads(
-        (finetune_dataset_dir / "config.json").read_text(encoding="utf-8")
-    )
+    config = json.loads((dataset_dir / "config.json").read_text(encoding="utf-8"))
     assert config["num_speakers"] == 1
     assert hparams["num_speakers"] == 1
     assert hparams["num_languages"] == 2
@@ -656,24 +796,75 @@ def test_finetune_from_multispeaker_checkpoint(
     changed = [k for k in dp_keys if not torch.equal(base_sd[k], tuned_sd[k])]
     assert changed == [], f"--freeze-dp did not freeze: {changed[:5]}"
 
-    # Every other weight (emb_lang included) starts from the base, not from
-    # random values: one step of FINETUNE_LR moves it far less than this.
-    step_tol = 1e-3
+    # Which tensors can tell "loaded from the base" from "left at the fresh
+    # initialization": those whose fresh value (FINETUNE_SEED) is far from
+    # the base. Deterministic initializations (LayerNorm gamma = 1 / beta =
+    # 0, zero biases) cannot, and are left out of this precondition only.
+    fresh = _fresh_state_dict(hparams, int(FINETUNE_SEED))
+    telling = {
+        k
+        for k in tuned_sd
+        if tuned_sd[k].is_floating_point()
+        and not torch.allclose(fresh[k], base_sd[k], atol=10 * WEIGHT_TOL)
+    }
+    for part in ("model_g.enc_p.", "model_g.dec.", "model_g.flow.", "model_d."):
+        n_part = sum(1 for k in tuned_sd if k.startswith(part))
+        n_telling = sum(1 for k in telling if k.startswith(part))
+        assert n_telling > n_part // 2, (
+            f"{part}: only {n_telling} of {n_part} tensors differ between the "
+            "base and a fresh model, so the check below could not see a "
+            "missing load (same seed for both runs?)"
+        )
+    # Every weight (emb_lang included) starts from the base: one step of
+    # FINETUNE_LR moves it far less than WEIGHT_TOL.
     far = [
         k
         for k in tuned_sd
         if tuned_sd[k].is_floating_point()
-        and not torch.allclose(tuned_sd[k], base_sd[k], atol=step_tol)
+        and not torch.allclose(tuned_sd[k], base_sd[k], atol=WEIGHT_TOL)
     ]
     assert far == [], f"weights not taken from the base: {far[:5]}"
-    # ...and training did move the weights that are not frozen.
+    # ...and training moved the weights that are not frozen.
     moved = [
         k
         for k in tuned_sd
         if k.startswith("model_g.dec.") and not torch.equal(tuned_sd[k], base_sd[k])
     ]
     assert moved, "no decoder weight changed: the fine-tune took no step"
+
+    # The EMA of a fine-tune starts from the loaded (raw) decoder weights,
+    # not from the base's EMA, and has counted this run's batches only.
+    ema = tuned["ema_generator_state"]
+    assert ema["num_updates"] == FINETUNE_BATCHES
+    shadow = ema["shadow_params"]
+    assert shadow
+    off = [
+        name
+        for name, value in shadow.items()
+        if not torch.allclose(value, base_sd[f"model_g.dec.{name}"], atol=WEIGHT_TOL)
+    ]
+    assert off == [], f"EMA not started from the loaded decoder: {off[:5]}"
     _assert_finite(tuned)
+
+
+def test_finetune_from_multispeaker_checkpoint(
+    finetune_run: Run, multispeaker_run: Run, finetune_dataset_dir: Path
+):
+    _assert_finetuned_from(
+        _load(multispeaker_run.checkpoint), finetune_run, finetune_dataset_dir
+    )
+
+
+def test_finetune_from_published_base(
+    published_finetune_run: Run,
+    published_base_checkpoint: Path,
+    finetune_dataset_dir: Path,
+):
+    """The same fine-tune from a base without the run's optimizer, scheduler,
+    loop and callback state (the shape a release ships)."""
+    base = _load(published_base_checkpoint)
+    assert "optimizer_states" not in base and "loops" not in base
+    _assert_finetuned_from(base, published_finetune_run, finetune_dataset_dir)
 
 
 def test_finetune_exports_and_synthesizes(
@@ -696,17 +887,3 @@ def test_finetune_exports_and_synthesizes(
         assert wav.getframerate() == SAMPLE_RATE
         assert wav.getnframes() > 0
     _assert_onnx_runs_on_device(finetune_inference_run.log)
-
-
-# ---------------------------------------------------------------------------
-# GPU only (PIPER_PLUS_SMOKE_DEVICE=gpu, scripts/gpu_smoke_check.sh)
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.skipif(not ON_GPU, reason="PIPER_PLUS_SMOKE_DEVICE=gpu only")
-def test_gpu_training_used_cuda(training_run: Run):
-    """Lightning prints the accelerator it picked; the run must not have
-    trained on CPU."""
-    assert "GPU available: True (cuda), used: True" in training_run.log, (
-        training_run.log[-4000:]
-    )
