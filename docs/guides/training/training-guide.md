@@ -785,13 +785,30 @@ The input format to `piper_train.infer_onnx` is the same as `dataset.jsonl`: one
 2. `piper_train` (`--accelerator cpu --precision 32-true --no-wavlm --max_epochs 1 --limit-train-batches 2`) — checkpoint ができ、1 step 以上進んだことを確かめます。
 3. `piper_train.export_onnx` — ONNX の入出力名を確かめます。
 4. `piper_train.infer_onnx --text` — 長さが 0 でない WAV ができることを確かめます。
+5. `piper_train --resume_from_checkpoint` (2 の checkpoint から 1 batch 続ける) — epoch、`global_step`、AdamW の step 数、LR scheduler、EMA の更新回数が、やり直しではなく続きになっていることと、loss が NaN / Inf で飛ばされた batch が無く重みが有限であることを確かめます。復元に失敗すると `__main__.main` は重みだけを読んで epoch 0 から学習し直し、exit 0 で終わるので、その警告が出ていないことも見ます。
+6. 同じ音声を 2 話者・`--language ja-en` で前処理し直し (話者ごとに固定の 192 次元 speaker embedding を付ける)、2 batch 学習して多話者 base を作ります。1 の checkpoint (1 話者、`gin_channels` 0、`emb_lang` も `spk_proj` も無い) からでは、FT で落とす重みも引き継ぐ条件づけも無く、`--resume-from-multispeaker-checkpoint` の経路を通らないためです。
+7. 同じ音声を 1 話者・`ja-en` で前処理し、6 の base から `--resume-from-multispeaker-checkpoint --base_lr 2e-5` で 1 batch FT します。`--freeze-dp` が自動で有効になり Duration Predictor が base と完全に同じこと、落ちた重みが話者の条件づけ (`spk_proj` と DINO の teacher) だけであること、ほかの重みが base から読まれていること、epoch 0・optimizer は新しく始まることを確かめ、export して `lid` 入力つきの ONNX で WAV を作ります。
 
 ```sh
 uv run --no-sync python -m pytest src/python/smoke_tests --no-cov -v -s
 ```
 
 CI では `.github/workflows/training-smoke.yml` が、`src/python/piper_train/**` などを変えたときに実行します。
+PR では Python 3.13、dev への push では 3.13 と 3.14 で回します ([docs/ci/pr-vs-dev-matrix.md](../../ci/pr-vs-dev-matrix.md))。
 音声の品質は見ていません。学習の CLI や export の経路が壊れていないかだけを確かめます。
+
+#### GPU 機での確認 (手動、Issue #987)
+
+CI の runner には GPU が無いので、CUDA での学習・FT・再開・export・推論は GPU 機で人が `scripts/gpu_smoke_check.sh` を回して確かめます。
+手順 (専用の仮想環境に cu128 の torch と `onnxruntime-gpu` だけを入れる方法) と引数はスクリプトの先頭に書いてあります。
+
+1. torch 2.11.0 / torchaudio 2.11.0 が CUDA 12.8 向けで、GPU が見えること。
+2. ONNX Runtime が `onnxruntime-gpu` だけで、`CUDAExecutionProvider` を持つこと (CPU 版と両方入っていると落とします)。
+3. 上のスモークテストを `PIPER_PLUS_SMOKE_DEVICE=gpu` で回します。Lightning が GPU を使ったこと、`infer_onnx --device gpu` の session が `CUDAExecutionProvider` で始まることを確かめます (CUDA を読めないと ORT はエラーにせず CPU で動くため)。
+4. `--model` / `--config` を渡すと、実モデルを GPU と CPU で合成します。
+5. `--base-ckpt` / `--ft-dataset` を渡すと、実 checkpoint (例: `releases/zs-v1/base.ckpt`) から Template B の設定で数 batch FT し、再開、export、GPU / CPU の推論までを回します。
+
+結果は `--out` の `report.txt` に残るので、確かめなかった範囲と一緒に issue に貼ります。
 
 ### Multilingual Inference (6言語モデル)
 
