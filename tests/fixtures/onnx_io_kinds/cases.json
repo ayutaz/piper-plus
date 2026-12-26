@@ -2,7 +2,7 @@
   "schema_version": 2,
   "generated_by": "tests/fixtures/onnx_io_kinds/build_fixtures.py",
   "spec": "docs/spec/onnx-io-signature.toml",
-  "rule": "feed exactly the inputs the graph declares, with the declared dtype and width (speaker_embedding width from the graph, 192 when symbolic; mask only when declared; lid and sid whenever declared, whatever the config says); read the outputs by name: the audio must be float32, a non-float32 durations output is treated as absent with a warning",
+  "rule": "feed exactly the inputs the graph declares, with the declared dtype and width (speaker_embedding width from the graph, else config.json speaker_embedding_dim, else the load fails with dim-unknown; mask only when declared; lid and sid whenever declared, whatever the config says); read the outputs by name: the audio must be float32, a non-float32 durations output is treated as absent with a warning",
   "phoneme_ids": [
     1,
     4,
@@ -18,7 +18,8 @@
   "errors": {
     "output-dtype": "piper-plus: output: wrong-dtype",
     "output-missing": "piper-plus: output: missing",
-    "speaker-embedding-wrong-dim": "piper-plus: speaker_embedding: wrong-dim"
+    "speaker-embedding-wrong-dim": "piper-plus: speaker_embedding: wrong-dim",
+    "speaker-embedding-dim-unknown": "piper-plus: speaker_embedding: dim-unknown"
   },
   "warnings": {
     "durations-dtype": "piper-plus: durations: wrong-dtype"
@@ -1142,7 +1143,8 @@
       "deviation": {
         "speaker_embedding": "width symbolic (embedding_dim)"
       },
-      "reason": "speaker_embedding width is symbolic: the zero fallback is 192 wide (the graph needs 192)",
+      "config_speaker_embedding_dim": 192,
+      "reason": "speaker_embedding width is symbolic: config.json's speaker_embedding_dim (192) gives the width of the zero fallback and of a caller embedding (the graph needs 192)",
       "wrong_dim_width": 193,
       "expected_feed": {
         "default": {
@@ -1180,6 +1182,88 @@
           }
         }
       }
+    },
+    {
+      "name": "symbolic-embedding-width-no-config-dim",
+      "kind": null,
+      "base_kind": "zero-shot-multilingual-prosody",
+      "model": "tests/fixtures/onnx_io_kinds/symbolic-embedding-width-no-config-dim.onnx",
+      "config": "tests/fixtures/onnx_io_kinds/symbolic-embedding-width-no-config-dim.onnx.json",
+      "config_num_speakers": 2,
+      "config_has_language_id_map": true,
+      "inputs": {
+        "input": {
+          "dtype": "int64",
+          "shape": [
+            "batch_size",
+            "phonemes"
+          ]
+        },
+        "input_lengths": {
+          "dtype": "int64",
+          "shape": [
+            "batch_size"
+          ]
+        },
+        "scales": {
+          "dtype": "float32",
+          "shape": [
+            3
+          ]
+        },
+        "speaker_embedding": {
+          "dtype": "float32",
+          "shape": [
+            "batch_size",
+            "embedding_dim"
+          ]
+        },
+        "lid": {
+          "dtype": "int64",
+          "shape": [
+            "batch_size"
+          ]
+        },
+        "prosody_features": {
+          "dtype": "int64",
+          "shape": [
+            "batch_size",
+            "phonemes",
+            3
+          ]
+        }
+      },
+      "outputs": {
+        "output": {
+          "dtype": "float32",
+          "shape": [
+            "batch_size",
+            1,
+            "time"
+          ]
+        },
+        "durations": {
+          "dtype": "float32",
+          "shape": [
+            "batch_size",
+            "phonemes"
+          ]
+        }
+      },
+      "output_order": [
+        "output",
+        "durations"
+      ],
+      "speaker_embedding_dim": "embedding_dim",
+      "speaker_embedding_width": null,
+      "language_id": 1,
+      "language": "en",
+      "expect": "load-error",
+      "deviation": {
+        "speaker_embedding": "width symbolic (embedding_dim)"
+      },
+      "error": "speaker-embedding-dim-unknown",
+      "reason": "speaker_embedding width is symbolic and config.json has no speaker_embedding_dim: loading the voice fails with dim-unknown (no runtime assumes 192)"
     },
     {
       "name": "int64-durations",

@@ -39,6 +39,7 @@ from piper_plus.text_sanitize import strip_control_chars  # noqa: E402
 from piper_train.infer_onnx import text_to_phoneme_ids_and_prosody  # noqa: E402
 from piper_train.ort_utils import (  # noqa: E402
     build_conditioning_feed,
+    resolve_session_speaker_embedding_dim,
     run_and_read_outputs,
 )
 
@@ -133,12 +134,14 @@ def _synthesize_utterance(
     noise_scale: float,
     noise_w: float,
     skip_empty: bool = False,
+    speaker_embedding_dim: int | None = None,
 ) -> np.ndarray:
     """Synthesize one utterance (plain text or one SSML segment) to int16.
 
     ``skip_empty`` (SSML segments) returns no audio when no phoneme ID can be
     made, so the segment's break and the document silence stay; plain text
-    with no ID is an error.
+    with no ID is an error. ``speaker_embedding_dim`` is the width resolved
+    when the model was loaded (``resolve_session_speaker_embedding_dim``).
     """
     # Convert text to phoneme IDs and prosody features
     phoneme_id_map = config.get("phoneme_id_map", {})
@@ -170,6 +173,7 @@ def _synthesize_utterance(
                 model,
                 speaker_id=speaker_id,
                 language_id=language_id_map.get(language, 0),
+                speaker_embedding_dim=speaker_embedding_dim,
             ),
         }
         input_names_set = {inp.name for inp in model.get_inputs()}
@@ -246,6 +250,16 @@ def synthesize_speech(
     except Exception as e:
         logger.error(f"Failed to load model: {e}")
         raise gr.Error(f"Failed to load model: {e!s}") from e
+    # Width of the speaker_embedding input, checked when the model loads
+    # (docs/spec/inference-input-contract.toml [speaker_embedding.resolution]):
+    # the graph's static width, else config.json speaker_embedding_dim;
+    # "piper-plus: speaker_embedding: dim-unknown" (no 192 is guessed) /
+    # "config-dim-mismatch" / "invalid-config-dim" otherwise.
+    try:
+        speaker_embedding_dim = resolve_session_speaker_embedding_dim(model, config)
+    except ValueError as e:
+        logger.error(str(e))
+        raise gr.Error(str(e)) from e
 
     sample_rate = config.get("audio", {}).get("sample_rate", 22050)
 
@@ -262,6 +276,7 @@ def synthesize_speech(
             noise_scale=noise_scale,
             noise_w=noise_w,
             skip_empty=skip_empty,
+            speaker_embedding_dim=speaker_embedding_dim,
         )
 
     if segments is not None:

@@ -11,6 +11,15 @@ as absent with a ``piper-plus: durations: wrong-dtype`` warning, and refuse
 an embedding of another width (``piper-plus: speaker_embedding: wrong-dim``)
 before the session runs.
 
+The width of ``speaker_embedding`` is resolved when the model loads
+(docs/spec/inference-input-contract.toml ``[speaker_embedding.resolution]``,
+the rule of PR #1418): the graph's static width, which config.json's
+``speaker_embedding_dim`` must equal when given (``config-dim-mismatch``),
+else the config value; a dynamic axis without it fails the load with
+``piper-plus: speaker_embedding: dim-unknown`` (the fixture's ``load-error``
+case), a config value that is not a positive JSON integer with
+``invalid-config-dim``. Every entry point is checked to stop at load.
+
 The values fed (``sid`` / ``lid`` / ``speaker_embedding`` / mask) are
 compared with ``expected_feed`` of the fixture, which ``build_fixtures.py``
 computed with the training-side reference
@@ -83,7 +92,6 @@ _WRONG_DTYPE = _RUNTIME_FEED["audio_dtype_error"]
 _MISSING = _RUNTIME_FEED["audio_missing_error"]
 _WRONG_DIM = _RUNTIME_FEED["speaker_embedding_width_error"]
 _DURATIONS_WARNING = _RUNTIME_FEED["durations_dtype_warning"]
-_SYMBOLIC_WIDTH = _RUNTIME_FEED["symbolic_width"]
 _CLI_PREFIX = _RUNTIME_FEED["cli"]["error_line_prefix"]
 # The fixture's error / warning codes -> message prefixes; they must be the
 # spec's.
@@ -96,6 +104,9 @@ assert _WARNINGS["durations-dtype"] == _DURATIONS_WARNING
 
 _AUDIO_CASES = [c for c in _CASES if c["expect"] == "audio"]
 _ERROR_CASES = [c for c in _CASES if c["expect"] == "error"]
+# Cases the voice refuses when it loads (no expected_feed).
+_LOAD_ERROR_CASES = [c for c in _CASES if c["expect"] == "load-error"]
+assert {c["expect"] for c in _CASES} == {"audio", "error", "load-error"}
 _EMBEDDING_CASES = [c for c in _AUDIO_CASES if "speaker_embedding" in c["inputs"]]
 _SPEAKER_ID_1_CASES = [
     c for c in _AUDIO_CASES if "with_speaker_id_1" in c["expected_feed"]
@@ -103,16 +114,50 @@ _SPEAKER_ID_1_CASES = [
 _ALL_IDS = [c["name"] for c in _CASES]
 _CONDITIONING_INPUTS = ("sid", "lid", "speaker_embedding", "speaker_embedding_mask")
 
-# The 12 cases, the six added with schema 2 among them.
-assert len(_CASES) == 12
+# The 13 cases: the six added with schema 2 and the load-error one among them.
+assert len(_CASES) == 13
 assert {
     "reversed-output-order",
     "sid-single-speaker-config",
     "lid-without-language-map",
     "symbolic-embedding-width",
+    "symbolic-embedding-width-no-config-dim",
     "int64-durations",
     "missing-output",
 } <= set(_ALL_IDS)
+assert _ERRORS["speaker-embedding-dim-unknown"] == (
+    "piper-plus: speaker_embedding: dim-unknown"
+)
+
+# The load-time width errors on every entry point: the fixture's load-error
+# case (dim-unknown) and fixture models given a config.json value that does
+# not agree with the graph or is not a positive JSON integer. A copy of the
+# config is changed; the fixture is not.
+_SPK_PREFIX = "piper-plus: speaker_embedding: "
+_LOAD_ERROR_VARIANTS = [
+    pytest.param(c["name"], None, _ERRORS[c["error"]], id=c["name"])
+    for c in _LOAD_ERROR_CASES
+] + [
+    pytest.param(
+        "zero-shot-multilingual-prosody",
+        256,
+        f"{_SPK_PREFIX}config-dim-mismatch (",
+        id="config-dim-mismatch",
+    ),
+    pytest.param(
+        "symbolic-embedding-width",
+        "192",
+        f"{_SPK_PREFIX}invalid-config-dim (",
+        id="invalid-config-dim-string",
+    ),
+    pytest.param(
+        "v1.12-voice-cloning-multilingual-prosody",
+        0,
+        f"{_SPK_PREFIX}invalid-config-dim (",
+        id="invalid-config-dim-zero",
+    ),
+]
+_KEEP = object()
 
 
 def _ids(cases: list[dict]) -> list[str]:
@@ -131,13 +176,29 @@ def _load_module(name: str, path: Path):
     return module
 
 
-def _copy_case(case: dict, tmp_path: Path) -> tuple[Path, Path]:
-    """Copy the model and its config so the ORT cache never lands in the repo."""
+def _copy_case(
+    case: dict, tmp_path: Path, *, config_dim=_KEEP
+) -> tuple[Path, Path]:
+    """Copy the model and its config so the ORT cache never lands in the repo.
+
+    ``config_dim`` (when given) is written as the copy's
+    ``speaker_embedding_dim``.
+    """
     model = tmp_path / Path(case["model"]).name
     config = tmp_path / Path(case["config"]).name
     shutil.copyfile(_REPO_ROOT / case["model"], model)
     shutil.copyfile(_REPO_ROOT / case["config"], config)
+    if config_dim is not _KEEP:
+        data = json.loads(config.read_text(encoding="utf-8"))
+        data["speaker_embedding_dim"] = config_dim
+        config.write_text(json.dumps(data), encoding="utf-8")
     return model, config
+
+
+def _variant(name: str, config_dim) -> tuple[dict, object]:
+    """A _LOAD_ERROR_VARIANTS entry: the case and the config_dim to write."""
+    case = next(c for c in _CASES if c["name"] == name)
+    return case, (_KEEP if config_dim is None else config_dim)
 
 
 class _SpySession:
@@ -502,6 +563,40 @@ class TestInferOnnxCli:
             "piper-plus: speaker_embedding: wrong-dtype"
         )
 
+    @pytest.mark.parametrize(("name", "config_dim", "prefix"), _LOAD_ERROR_VARIANTS)
+    @pytest.mark.parametrize("mode", ["jsonl", "text", "speaker-embedding"])
+    def test_load_error_stops_before_any_run(
+        self, name, config_dim, prefix, mode, tmp_path, monkeypatch
+    ):
+        """The width is resolved when the model loads: the CLI exits with
+        the error as its one-line message before the warmup or any
+        synthesis runs, and writes no WAV."""
+        monkeypatch.delenv("PIPER_PLUS_DISABLE_WARMUP", raising=False)
+        case, dim = _variant(name, config_dim)
+        model, _ = _copy_case(case, tmp_path, config_dim=dim)
+        argv: list[str] = []
+        if mode == "text":
+            argv = ["--text", "abc def", "--language", "en"]
+        elif mode == "speaker-embedding":
+            npy = tmp_path / "speaker.npy"
+            np.save(npy, np.full(192, 0.05, dtype=np.float32))
+            argv = ["--speaker-embedding", str(npy)]
+        runs: list = []
+        with pytest.raises(SystemExit) as excinfo:
+            _run_infer_onnx(
+                model,
+                tmp_path / "out",
+                stdin_text=None if mode == "text" else _jsonl(case),
+                extra_argv=argv,
+                real_warmup=True,
+                sink=runs,
+            )
+        message = str(excinfo.value.code)
+        assert message.startswith(prefix), message
+        assert "\n" not in message
+        assert not runs[0].spy.feeds, "the warmup or a synthesis ran"
+        assert not list((tmp_path / "out").glob("*.wav"))
+
     @pytest.mark.parametrize("case", _AUDIO_CASES, ids=_ids(_AUDIO_CASES))
     def test_jsonl_with_the_real_warmup(self, case, tmp_path, monkeypatch):
         monkeypatch.delenv("PIPER_PLUS_DISABLE_WARMUP", raising=False)
@@ -643,8 +738,9 @@ def _run_cli_process(
     *,
     stdin_text: str,
     extra_argv: list[str] | None = None,
+    config_dim=_KEEP,
 ) -> tuple[subprocess.CompletedProcess, Path]:
-    model, _ = _copy_case(case, tmp_path)
+    model, _ = _copy_case(case, tmp_path, config_dim=config_dim)
     out_dir = tmp_path / "out"
     env = {
         **os.environ,
@@ -732,18 +828,70 @@ class TestInferOnnxProcess:
         _assert_one_error_line(proc, "piper-plus: speaker_embedding: file-not-found")
         assert not (out_dir / "0.wav").exists()
 
-    def test_speaker_embedding_file_unreadable(self, tmp_path):
+    @pytest.mark.parametrize(
+        "kind", ["not-npy", "no-values", "empty-file", "directory", "npz", "pickle"]
+    )
+    def test_speaker_embedding_file_unreadable(self, kind, tmp_path):
+        """docs/spec/inference-input-contract.toml [speaker_embedding]: a file
+        that is not a .npy array, one that holds no values (shape (0,)), a
+        0-byte file and a directory are ``unreadable`` (not ``wrong-dim`` /
+        ``file-not-found``): one line, exit 1, no output."""
         case = next(c for c in _CASES if c["name"] == "zero-shot-multilingual-prosody")
-        junk = tmp_path / "junk.npy"
-        junk.write_bytes(b"not an npy file")
+        target = tmp_path / "speaker.npy"
+        if kind == "not-npy":
+            target.write_bytes(b"not an npy file")
+        elif kind == "no-values":
+            np.save(target, np.zeros((0,), dtype=np.float32))
+        elif kind == "empty-file":
+            target.write_bytes(b"")
+        elif kind == "directory":
+            target.mkdir()
+        elif kind == "npz":
+            target = tmp_path / "speaker.npz"
+            np.savez(target, emb=np.zeros(192, dtype=np.float32))
+        else:
+            np.save(target, np.array([{"a": 1}], dtype=object), allow_pickle=True)
         proc, out_dir = _run_cli_process(
             case,
             tmp_path,
             stdin_text=_jsonl(case),
-            extra_argv=["--speaker-embedding", str(junk)],
+            extra_argv=["--speaker-embedding", str(target)],
         )
-        _assert_one_error_line(proc, "piper-plus: speaker_embedding: unreadable")
+        _assert_one_error_line(proc, "piper-plus: speaker_embedding: unreadable (")
+        assert proc.returncode == 1
+        assert str(target) in proc.stderr
         assert not (out_dir / "0.wav").exists()
+
+    @pytest.mark.parametrize(("name", "config_dim", "prefix"), _LOAD_ERROR_VARIANTS)
+    def test_load_error(self, name, config_dim, prefix, tmp_path):
+        """[speaker_embedding.resolution]: one line, exit 1, no output."""
+        case, dim = _variant(name, config_dim)
+        proc, out_dir = _run_cli_process(
+            case, tmp_path, stdin_text=_jsonl(case), config_dim=dim
+        )
+        _assert_one_error_line(proc, prefix)
+        assert proc.returncode == 1
+        assert not (out_dir / "0.wav").exists()
+
+    @pytest.mark.parametrize("case", _LOAD_ERROR_CASES, ids=_ids(_LOAD_ERROR_CASES))
+    def test_load_error_in_text_mode(self, case, tmp_path):
+        proc, out_dir = _run_cli_process(
+            case,
+            tmp_path,
+            stdin_text="",
+            extra_argv=["--text", "abc def", "--language", "en"],
+        )
+        _assert_one_error_line(proc, _ERRORS[case["error"]])
+        assert proc.returncode == 1
+        assert not (out_dir / "output.wav").exists()
+
+    def test_config_dim_is_ignored_without_a_speaker_embedding_input(self, tmp_path):
+        case = next(c for c in _CASES if c["name"] == "multilingual-prosody")
+        proc, out_dir = _run_cli_process(
+            case, tmp_path, stdin_text=_jsonl(case), config_dim="abc"
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert (out_dir / "0.wav").stat().st_size > 44
 
     @pytest.mark.parametrize(
         ("value", "code"), [("1", "wrong-dtype"), (-1, "out-of-range")]
@@ -931,6 +1079,64 @@ class TestDockerPythonInference:
         assert "\n" not in message
         _assert_no_new_output(out_file, before)
 
+    @pytest.mark.parametrize(("name", "config_dim", "prefix"), _LOAD_ERROR_VARIANTS)
+    def test_engine_load_error(
+        self, name, config_dim, prefix, tmp_path, monkeypatch, docker_inference
+    ):
+        """The engine (what the server builds at start-up) refuses the model
+        when it loads, before the warmup runs."""
+        monkeypatch.delenv("PIPER_PLUS_DISABLE_WARMUP", raising=False)
+        case, dim = _variant(name, config_dim)
+        model, config = _copy_case(case, tmp_path, config_dim=dim)
+        spies: list[_SpySession] = []
+        real_create = docker_inference.create_session_with_cache
+
+        def create(*args, **kwargs):
+            spies.append(_SpySession(real_create(*args, **kwargs)))
+            return spies[-1]
+
+        monkeypatch.setattr(docker_inference, "create_session_with_cache", create)
+        with pytest.raises(ValueError) as excinfo:
+            docker_inference.PiperInferenceEngine(str(model), str(config), device="cpu")
+        assert str(excinfo.value).startswith(prefix), str(excinfo.value)
+        assert len(spies) == 1 and not spies[0].feeds
+
+    @pytest.mark.parametrize(("name", "config_dim", "prefix"), _LOAD_ERROR_VARIANTS)
+    @pytest.mark.parametrize("mode", ["cli", "server"])
+    def test_main_load_error_is_one_line(
+        self, name, config_dim, prefix, mode, tmp_path, monkeypatch, docker_inference
+    ):
+        """``inference.py --model ...`` (CLI and --server alike): one
+        "piper-plus: " line, exit 1, no output file, no server started."""
+        case, dim = _variant(name, config_dim)
+        model, config = _copy_case(case, tmp_path, config_dim=dim)
+        _stub_docker_text(docker_inference, monkeypatch)
+
+        def no_server(*_a, **_kw):
+            raise AssertionError("the server started")
+
+        monkeypatch.setattr(docker_inference, "_run_server", no_server)
+        out_file = tmp_path / "out.wav"
+        argv = [
+            "inference.py",
+            "--model",
+            str(model),
+            "--config",
+            str(config),
+            "--device",
+            "cpu",
+        ]
+        if mode == "server":
+            argv.append("--server")
+        else:
+            argv += ["--text", "abc", "--output", str(out_file)]
+        with patch.object(sys, "argv", argv), pytest.raises(SystemExit) as excinfo:
+            docker_inference.main()
+        message = str(excinfo.value.code)
+        assert message.startswith(prefix), message
+        assert "\n" not in message
+        assert not out_file.exists()
+
     @pytest.mark.parametrize(
         "case",
         [
@@ -970,19 +1176,50 @@ class TestDockerPythonInference:
 _HF_APP = _REPO_ROOT / "huggingface-space" / "app.py"
 
 
+def _hf_zero_shot_and_sanitize():
+    """huggingface-space/zero_shot.py (its SSML helpers) and the runtime's
+    strip_control_chars, which app.py imports; plain stand-ins when the
+    piper_plus runtime is not installed (the texts here are plain, never
+    SSML or control characters)."""
+    try:
+        from piper_plus.text_sanitize import strip_control_chars  # noqa: PLC0415
+
+        zero_shot = _load_module(
+            "piper_hf_space_zero_shot", _HF_APP.parent / "zero_shot.py"
+        )
+    except ImportError:
+
+        class _ZeroShotInputError(ValueError):
+            pass
+
+        zero_shot = SimpleNamespace(
+            parse_ssml=lambda _text: None,
+            ZeroShotInputError=_ZeroShotInputError,
+            render_ssml_segments=None,
+        )
+
+        def strip_control_chars(text):
+            return text
+
+    return zero_shot, strip_control_chars
+
+
 def _hf_synthesize_speech(case: dict, session, config: dict):
     """app.py's synthesize_speech, run with the Space-only modules faked.
 
-    Importing app.py downloads models and needs gradio, so the function is
-    taken from the source; the ONNX session and the helpers it imports from
-    ``piper_train`` are the real ones.
+    Importing app.py downloads models and needs gradio, so the functions are
+    taken from the source (``synthesize_speech`` and the
+    ``_synthesize_utterance`` it calls); the ONNX session and the helpers
+    they import from ``piper_train`` are the real ones.
     """
     tree = ast.parse(_HF_APP.read_text(encoding="utf-8"))
-    node = next(
+    nodes = [
         n
         for n in tree.body
-        if isinstance(n, ast.FunctionDef) and n.name == "synthesize_speech"
-    )
+        if isinstance(n, ast.FunctionDef)
+        and n.name in ("synthesize_speech", "_synthesize_utterance")
+    ]
+    assert len(nodes) == 2
     imported: dict = {}
     for n in tree.body:
         if (
@@ -993,8 +1230,12 @@ def _hf_synthesize_speech(case: dict, session, config: dict):
             mod = importlib.import_module(n.module)
             for alias in n.names:
                 imported[alias.asname or alias.name] = getattr(mod, alias.name)
+    zero_shot, strip_control_chars = _hf_zero_shot_and_sanitize()
     ns: dict = {
         **imported,
+        "zero_shot": zero_shot,
+        "strip_control_chars": strip_control_chars,
+        "onnxruntime": onnxruntime,
         "np": np,
         "gr": SimpleNamespace(Error=RuntimeError, Warning=lambda *_a, **_k: None),
         "logger": logging.getLogger("hf-space-test"),
@@ -1012,12 +1253,12 @@ def _hf_synthesize_speech(case: dict, session, config: dict):
             [None] * len(_PHONEME_IDS),
         ),
     }
-    exec(compile(ast.Module([node], []), str(_HF_APP), "exec"), ns)  # noqa: S102
+    exec(compile(ast.Module(nodes, []), str(_HF_APP), "exec"), ns)  # noqa: S102
     return ns["synthesize_speech"]
 
 
-def _hf_setup(case: dict, tmp_path: Path):
-    model, config_path = _copy_case(case, tmp_path)
+def _hf_setup(case: dict, tmp_path: Path, *, config_dim=_KEEP):
+    model, config_path = _copy_case(case, tmp_path, config_dim=config_dim)
     session = _SpySession(onnxruntime.InferenceSession(str(model)))
     config = json.loads(config_path.read_text(encoding="utf-8"))
     return _hf_synthesize_speech(case, session, config), session, config
@@ -1046,6 +1287,16 @@ class TestHuggingFaceSpace:
         with pytest.raises(Exception, match=_error_prefix(case)):
             synthesize_speech("abc", "case")
 
+    @pytest.mark.parametrize(("name", "config_dim", "prefix"), _LOAD_ERROR_VARIANTS)
+    def test_load_error(self, name, config_dim, prefix, tmp_path):
+        """The Gradio error carries the load error as is; nothing runs."""
+        case, dim = _variant(name, config_dim)
+        synthesize_speech, session, _config = _hf_setup(case, tmp_path, config_dim=dim)
+        with pytest.raises(RuntimeError) as excinfo:
+            synthesize_speech("abc", "case")
+        assert str(excinfo.value).startswith(prefix), str(excinfo.value)
+        assert not session.feeds
+
 
 # ---------------------------------------------------------------------------
 # tools/benchmark/generate_samples.py
@@ -1058,10 +1309,14 @@ def generate_samples():
     )
 
 
+def _case_config(case: dict) -> dict:
+    return json.loads((_REPO_ROOT / case["config"]).read_text(encoding="utf-8"))
+
+
 def _generate(generate_samples, session, case: dict, *, speaker_id: int = 0):
     return generate_samples._synthesize_piper_plus(
         session,
-        generate_samples._get_session_info(session),
+        generate_samples._get_session_info(session, _case_config(case)),
         list(_PHONEME_IDS),
         [None] * len(_PHONEME_IDS),
         speaker_id=speaker_id,
@@ -1094,6 +1349,71 @@ class TestBenchmarkGenerateSamples:
         with pytest.raises(Exception, match=f"^{_error_prefix(case)}"):
             _generate(generate_samples, session, case)
 
+    @pytest.mark.parametrize("case", _AUDIO_CASES, ids=_ids(_AUDIO_CASES))
+    def test_loaded_model_writes_a_sample(
+        self, case, tmp_path, generate_samples, monkeypatch
+    ):
+        """_generate_for_piper_model loads the model with its config (the
+        width resolved there, the real warmup) and writes the sample."""
+        monkeypatch.delenv("PIPER_PLUS_DISABLE_WARMUP", raising=False)
+        model, config = _copy_case(case, tmp_path)
+        sessions: list[_SpySession] = []
+        real_create = generate_samples._create_onnx_session
+
+        def create(*args, **kwargs):
+            session = real_create(*args, **kwargs)
+            sessions.append(_SpySession(session))
+            return sessions[-1]
+
+        monkeypatch.setattr(generate_samples, "_create_onnx_session", create)
+        monkeypatch.setattr(
+            generate_samples,
+            "_text_to_phoneme_ids",
+            lambda *_a, **_kw: (list(_PHONEME_IDS), [None] * len(_PHONEME_IDS)),
+        )
+        results = generate_samples._generate_for_piper_model(
+            {"name": "case", "path": str(model), "config": str(config)},
+            {"en": ["abc"]},
+            tmp_path / "out",
+            ["en"],
+            None,
+            "cpu",
+        )
+        assert len(results) == 1
+        assert Path(results[0]["output_path"]).stat().st_size > 44
+        feed = sessions[0].feeds[-1]
+        assert set(feed) == set(case["inputs"])
+        if "speaker_embedding" in feed:
+            assert feed["speaker_embedding"].shape == (1, _expected_width(case))
+
+    @pytest.mark.parametrize(("name", "config_dim", "prefix"), _LOAD_ERROR_VARIANTS)
+    def test_load_error(
+        self, name, config_dim, prefix, tmp_path, generate_samples, caplog
+    ):
+        """The model is not loaded (no warmup run, no sample written); the
+        error is logged like a missing model and the next model goes on."""
+        case, dim = _variant(name, config_dim)
+        model, config = _copy_case(case, tmp_path, config_dim=dim)
+        config_data = json.loads(config.read_text(encoding="utf-8"))
+        with pytest.raises(ValueError) as excinfo:
+            generate_samples._create_onnx_session(
+                str(model), device="cpu", config=config_data
+            )
+        assert str(excinfo.value).startswith(prefix), str(excinfo.value)
+        with caplog.at_level(logging.ERROR):
+            results = generate_samples._generate_for_piper_model(
+                {"name": "case", "path": str(model), "config": str(config)},
+                {"en": ["abc"]},
+                tmp_path / "out",
+                ["en"],
+                None,
+                "cpu",
+            )
+        assert results == []
+        assert not list((tmp_path / "out").rglob("*.wav"))
+        errors = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
+        assert any(m.startswith(prefix) for m in errors), errors
+
 
 # ---------------------------------------------------------------------------
 # piper_train.ort_utils.warmup_onnx_session
@@ -1106,10 +1426,14 @@ class TestWarmup:
         """No language is passed: lid 0. A non-float32 durations output is
         not reported by the warmup (each synthesis warns)."""
         monkeypatch.delenv("PIPER_PLUS_DISABLE_WARMUP", raising=False)
-        model, _ = _copy_case(case, tmp_path)
+        model, config = _copy_case(case, tmp_path)
         session = _SpySession(onnxruntime.InferenceSession(str(model)))
+        dim = ort_utils.resolve_session_speaker_embedding_dim(
+            session, json.loads(config.read_text(encoding="utf-8"))
+        )
+        assert dim == _expected_width(case)
         with caplog.at_level(logging.WARNING, logger=ort_utils.__name__):
-            ort_utils.warmup_onnx_session(session, runs=1)
+            ort_utils.warmup_onnx_session(session, runs=1, speaker_embedding_dim=dim)
         assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
         assert len(session.feeds) == 1
         _assert_feed_matches_expected(case, session.feeds[0], lid=0)
@@ -1137,6 +1461,26 @@ class TestWarmup:
             _assert_feed_matches_expected(case, session.feeds[0], lid=0)
         else:
             assert not session.feeds
+
+    @pytest.mark.parametrize("case", _LOAD_ERROR_CASES, ids=_ids(_LOAD_ERROR_CASES))
+    def test_warmup_without_a_resolved_width_does_not_guess(
+        self, case, tmp_path, monkeypatch, caplog
+    ):
+        """symbolic-embedding-width-no-config-dim: the reference refuses the
+        model at load, and a warmup given no width logs dim-unknown as a
+        non-fatal failure without running (no 192 is fed)."""
+        monkeypatch.delenv("PIPER_PLUS_DISABLE_WARMUP", raising=False)
+        model, config = _copy_case(case, tmp_path)
+        session = _SpySession(onnxruntime.InferenceSession(str(model)))
+        prefix = _ERRORS[case["error"]]
+        with pytest.raises(ValueError, match=f"^{prefix}"):
+            ort_utils.resolve_session_speaker_embedding_dim(
+                session, json.loads(config.read_text(encoding="utf-8"))
+            )
+        with caplog.at_level(logging.WARNING, logger=ort_utils.__name__):
+            ort_utils.warmup_onnx_session(session, runs=1)
+        assert f"Warmup failed (non-fatal): {prefix}" in caplog.text
+        assert not session.feeds
 
     def test_warmup_without_audio_check_runs_a_graph_without_output(
         self, tmp_path, monkeypatch, caplog

@@ -405,7 +405,13 @@ def make_missing_output(source: Path, output: Path) -> Path:
 # --------------------------------------------------------------------------
 
 
-def write_config(path: Path, *, num_speakers: int, language_map: bool = True) -> None:
+def write_config(
+    path: Path,
+    *,
+    num_speakers: int,
+    language_map: bool = True,
+    speaker_embedding_dim: int | None = None,
+) -> None:
     """Piper config with single-codepoint phoneme keys (C++ requires them).
 
     By default every config is multilingual with the same language_id_map,
@@ -413,7 +419,9 @@ def write_config(path: Path, *, num_speakers: int, language_map: bool = True) ->
     config as is, and the graph alone decides whether ``lid`` is fed
     ([runtime_feed]). ``language_map=False`` leaves out ``num_languages``,
     ``language_id_map`` and ``language``: a graph that declares ``lid`` must
-    still load and get lid 0.
+    still load and get lid 0. ``speaker_embedding_dim`` writes the optional
+    top-level key that gives the width of a dynamic ``speaker_embedding``
+    axis (inference-input-contract.toml [speaker_embedding.resolution]).
     """
     phoneme_id_map = {"_": [0], "^": [1], "$": [2], " ": [3]}
     for i in range(4, NUM_SYMBOLS):
@@ -438,6 +446,8 @@ def write_config(path: Path, *, num_speakers: int, language_map: bool = True) ->
         cfg["num_languages"] = len(LANGUAGE_ID_MAP)
         cfg["language_id_map"] = dict(LANGUAGE_ID_MAP)
         cfg["language"] = {"code": "ja-en"}
+    if speaker_embedding_dim is not None:
+        cfg["speaker_embedding_dim"] = speaker_embedding_dim
     path.write_text(
         json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
@@ -484,7 +494,9 @@ def caller_embedding(width: int) -> np.ndarray:
     return np.full((width,), 1.0 / np.sqrt(width), dtype=np.float32)
 
 
-def expected_feeds(path: Path, language_id: int | None) -> dict:
+def expected_feeds(
+    path: Path, language_id: int | None, config_dim: int | None = None
+) -> dict:
     """The conditioning inputs a runtime must feed, per scenario.
 
     Computed by the training-side reference ``piper_train.ort_utils
@@ -495,17 +507,22 @@ def expected_feeds(path: Path, language_id: int | None) -> dict:
 
     session = _session(path)
     names = ort_utils.declared_input_names(session)
-    width = ort_utils.speaker_embedding_width(session)
+    width = ort_utils.speaker_embedding_width(session, config_dim)
     scenarios: dict[str, dict] = {
-        "default": ort_utils.build_conditioning_feed(session, language_id=language_id),
+        "default": ort_utils.build_conditioning_feed(
+            session, language_id=language_id, speaker_embedding_dim=width
+        ),
     }
     if width is not None:
         scenarios["with_embedding"] = ort_utils.build_conditioning_feed(
-            session, language_id=language_id, speaker_embedding=caller_embedding(width)
+            session,
+            language_id=language_id,
+            speaker_embedding=caller_embedding(width),
+            speaker_embedding_dim=width,
         )
     if "sid" in names:
         scenarios["with_speaker_id_1"] = ort_utils.build_conditioning_feed(
-            session, speaker_id=1, language_id=language_id
+            session, speaker_id=1, language_id=language_id, speaker_embedding_dim=width
         )
     return {
         scenario: {name: _describe(value) for name, value in sorted(feed.items())}
@@ -624,9 +641,28 @@ def _plan(models: dict) -> list:
             "audio",
             {
                 "deviation": {"speaker_embedding": "width symbolic (embedding_dim)"},
+                "config_speaker_embedding_dim": 192,
                 "reason": (
-                    "speaker_embedding width is symbolic: the zero fallback is "
-                    "192 wide (the graph needs 192)"
+                    "speaker_embedding width is symbolic: config.json's "
+                    "speaker_embedding_dim (192) gives the width of the zero "
+                    "fallback and of a caller embedding (the graph needs 192)"
+                ),
+            },
+        ),
+        (
+            "symbolic-embedding-width-no-config-dim",
+            None,
+            zs_ml,
+            2,
+            True,
+            "load-error",
+            {
+                "deviation": {"speaker_embedding": "width symbolic (embedding_dim)"},
+                "error": "speaker-embedding-dim-unknown",
+                "reason": (
+                    "speaker_embedding width is symbolic and config.json has no "
+                    "speaker_embedding_dim: loading the voice fails with "
+                    "dim-unknown (no runtime assumes 192)"
                 ),
             },
         ),
@@ -670,6 +706,7 @@ ERRORS = {
     "output-dtype": "piper-plus: output: wrong-dtype",
     "output-missing": "piper-plus: output: missing",
     "speaker-embedding-wrong-dim": "piper-plus: speaker_embedding: wrong-dim",
+    "speaker-embedding-dim-unknown": "piper-plus: speaker_embedding: dim-unknown",
 }
 WARNINGS = {"durations-dtype": "piper-plus: durations: wrong-dtype"}
 
@@ -716,6 +753,11 @@ def main() -> int:
             "symbolic-embedding-width": make_symbolic_embedding_width(
                 zs_ml, HERE / "symbolic-embedding-width.onnx"
             ),
+            # Same graph as symbolic-embedding-width; its own file so that its
+            # config (without speaker_embedding_dim) sits next to it.
+            "symbolic-embedding-width-no-config-dim": make_symbolic_embedding_width(
+                zs_ml, HERE / "symbolic-embedding-width-no-config-dim.onnx"
+            ),
             "int64-durations": make_int64_durations(
                 zs_ml, HERE / "int64-durations.onnx"
             ),
@@ -734,7 +776,13 @@ def main() -> int:
         path = models[name]
         assert path.stat().st_size <= 2048 * 1024, f"{name} is over 2048 KiB"
         config = path.with_suffix(".onnx.json")
-        write_config(config, num_speakers=num_speakers, language_map=language_map)
+        config_dim = extra.get("config_speaker_embedding_dim")
+        write_config(
+            config,
+            num_speakers=num_speakers,
+            language_map=language_map,
+            speaker_embedding_dim=config_dim,
+        )
         if kind is not None:
             ok, msg = checker.check_signature(path, variant=kind)
             assert ok, msg
@@ -769,11 +817,14 @@ def main() -> int:
             "output_order": output_order,
             # The declared width (a symbolic name for symbolic-embedding-width).
             "speaker_embedding_dim": emb[1][1] if emb else None,
-            # The width a runtime feeds and checks a caller embedding against.
+            # The width a runtime feeds and checks a caller embedding against:
+            # the graph's static width, else config.json's
+            # speaker_embedding_dim; None when it cannot be resolved
+            # (load-error) or there is no speaker_embedding input.
             "speaker_embedding_width": (
                 emb[1][1]
                 if emb and isinstance(emb[1][1], int)
-                else (192 if emb else None)
+                else (config_dim if emb else None)
             ),
             # The lid fed for the text language (``language``); None = no lid.
             "language_id": language_id,
@@ -782,10 +833,26 @@ def main() -> int:
             "expect": expect,
             **extra,
         }
+        if expect == "load-error":
+            # The training-side reference refuses the model when it loads.
+            from piper_train import ort_utils
+
+            prefix = ERRORS[extra["error"]]
+            try:
+                ort_utils.resolve_session_speaker_embedding_dim(
+                    _session(path), json.loads(config.read_text(encoding="utf-8"))
+                )
+            except ValueError as exc:
+                assert str(exc).startswith(prefix), exc
+            else:
+                raise AssertionError(f"{name}: {prefix} was not raised")
+            cases.append(case)
+            print(f"{name}: {path.stat().st_size / 1024:.0f} KiB, load-error")
+            continue
         if emb:
             # A caller embedding of this width is refused with ERRORS[...].
             case["wrong_dim_width"] = case["speaker_embedding_width"] + 1
-        case["expected_feed"] = expected_feeds(path, language_id)
+        case["expected_feed"] = expected_feeds(path, language_id, config_dim)
         outputs = _run_once(path, case)
         audio_name = "audio" if name == "missing-output" else "output"
         assert outputs[audio_name].size > 0, name
@@ -800,8 +867,9 @@ def main() -> int:
         "spec": "docs/spec/onnx-io-signature.toml",
         "rule": (
             "feed exactly the inputs the graph declares, with the declared dtype "
-            "and width (speaker_embedding width from the graph, 192 when "
-            "symbolic; mask only when declared; lid and sid whenever declared, "
+            "and width (speaker_embedding width from the graph, else config.json "
+            "speaker_embedding_dim, else the load fails with dim-unknown; mask "
+            "only when declared; lid and sid whenever declared, "
             "whatever the config says); read the outputs by name: the audio must "
             "be float32, a non-float32 durations output is treated as absent "
             "with a warning"

@@ -67,6 +67,8 @@ def test_timing_keeps_tokens_ids_and_prosody(phonemizer, id_map, caplog):
     engine.phoneme_type = None
     engine.has_durations = True
     engine.has_sid = engine.has_lid = engine.has_speaker_embedding = False
+    # No speaker_embedding input: no width (resolved at load in __init__).
+    engine.speaker_emb_dim = None
     engine.has_prosody = True
     engine.hop_size = 256
     engine.sample_rate = 22050
@@ -199,6 +201,8 @@ def _engine_with_fake_model(config: dict, output_names: list[str], outputs):
     engine.phoneme_type = config["phoneme_type"]
     engine.has_durations = "durations" in output_names
     engine.has_sid = engine.has_lid = engine.has_speaker_embedding = False
+    # No speaker_embedding input: no width (resolved at load in __init__).
+    engine.speaker_emb_dim = None
     engine.has_prosody = True
     engine.hop_size = 256
     engine.sample_rate = 22050

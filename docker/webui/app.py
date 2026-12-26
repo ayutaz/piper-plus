@@ -22,6 +22,7 @@ from piper_train.model_manager import print_model_notice
 from piper_train.ort_utils import (
     build_conditioning_feed,
     create_session_with_cache,
+    resolve_session_speaker_embedding_dim,
     run_and_read_outputs,
     warmup_onnx_session,
 )
@@ -60,22 +61,43 @@ def on_language_change(language: str) -> str:
 
 
 _session_cache: dict[str, onnxruntime.InferenceSession] = {}
+_speaker_embedding_dim_cache: dict[str, int | None] = {}
 _config_cache: dict[str, dict] = {}
 _cache_lock = threading.Lock()
 
 
 def _get_session(model_path: str) -> onnxruntime.InferenceSession:
-    """Return a cached InferenceSession, creating one if needed."""
+    """Return a cached InferenceSession, creating one if needed.
+
+    The width of the ``speaker_embedding`` input is resolved here, when the
+    model loads (docs/spec/inference-input-contract.toml
+    [speaker_embedding.resolution], the rule of PR #1418): the graph's
+    static axis, checked against config.json ``speaker_embedding_dim``; a
+    dynamic axis needs that key (no 192 / 256 is assumed). Raises
+    ``ValueError`` (``piper-plus: speaker_embedding: dim-unknown`` /
+    ``config-dim-mismatch`` / ``invalid-config-dim``) and caches nothing
+    then. The warmup feeds the resolved width.
+    """
+    config = _get_config(model_path)
     with _cache_lock:
         if model_path not in _session_cache:
             session = create_session_with_cache(
                 model_path, device="cpu", intra_op_threads=1
             )
-            warmup_onnx_session(session)
+            dim = resolve_session_speaker_embedding_dim(session, config)
+            warmup_onnx_session(session, speaker_embedding_dim=dim)
             _session_cache[model_path] = session
+            _speaker_embedding_dim_cache[model_path] = dim
             # Usage notice for models with terms (docs/reference/model-resolution.md §9)
             print_model_notice(model_path)
         return _session_cache[model_path]
+
+
+def _get_speaker_embedding_dim(model_path: str) -> int | None:
+    """Width of the model's ``speaker_embedding`` input (None: no input)."""
+    _get_session(model_path)
+    with _cache_lock:
+        return _speaker_embedding_dim_cache.get(model_path)
 
 
 def _get_config(model_path: str) -> dict | None:
@@ -160,12 +182,15 @@ def _build_session_inputs(
     noise_scale: float,
     length_scale: float,
     noise_scale_w: float,
+    speaker_embedding_dim: int | None = None,
 ) -> dict:
     """Build the ONNX input feed from the inputs the graph declares.
 
     docs/spec/onnx-io-signature.toml [runtime_feed]: ``sid`` / ``lid``
     whenever declared; the WebUI takes no embedding, so ``speaker_embedding``
-    is zeros of the graph width (192 when symbolic) and
+    is zeros of ``speaker_embedding_dim`` (the width resolved when the model
+    loaded, ``_get_speaker_embedding_dim``; without it a dynamic axis is
+    ``piper-plus: speaker_embedding: dim-unknown``) and
     ``speaker_embedding_mask``, only when declared, is 0 (Issue #426 models
     then use ``emb_g(sid)``). The current zero-shot exports declare
     ``speaker_embedding`` without the mask and get no mask.
@@ -184,6 +209,7 @@ def _build_session_inputs(
             session,
             speaker_id=int(speaker_id),
             language_id=language_id_map.get(language, 0),
+            speaker_embedding_dim=speaker_embedding_dim,
         ),
     }
 
@@ -217,8 +243,12 @@ def _synthesize_utterance(
     length_scale: float,
     noise_scale_w: float,
     skip_empty: bool = False,
+    speaker_embedding_dim: int | None = None,
 ) -> np.ndarray:
     """Synthesize one utterance (plain text or one SSML segment) to int16.
+
+    ``speaker_embedding_dim`` is the width resolved when the model loaded
+    (``_get_speaker_embedding_dim``).
 
     ``skip_empty`` (SSML segments) returns no audio when no phoneme ID can be
     made, so the segment's break and the document silence stay, as a
@@ -253,6 +283,7 @@ def _synthesize_utterance(
         noise_scale=plan.noise_scale,
         length_scale=plan.length_scale,
         noise_scale_w=plan.noise_scale_w,
+        speaker_embedding_dim=speaker_embedding_dim,
     )
 
     # Outputs by name ([runtime_feed]); a non-float32 audio output raises
@@ -360,7 +391,13 @@ def synthesize(
 
     language_id_map = config.get("language_id_map", {})
 
-    session = _get_session(model_path)
+    # The speaker_embedding width is resolved when the model loads; a model
+    # whose width cannot be resolved is a Gradio error before any run.
+    try:
+        session = _get_session(model_path)
+        speaker_embedding_dim = _get_speaker_embedding_dim(model_path)
+    except ValueError as e:
+        raise gr.Error(str(e)) from e
 
     def synthesize_utterance(
         utterance: str, *, length_scale: float, skip_empty: bool = False
@@ -378,6 +415,7 @@ def synthesize(
             length_scale=length_scale,
             noise_scale_w=noise_scale_w,
             skip_empty=skip_empty,
+            speaker_embedding_dim=speaker_embedding_dim,
         )
 
     if segments is not None:

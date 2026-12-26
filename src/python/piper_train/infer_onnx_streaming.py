@@ -13,7 +13,12 @@ import numpy as np
 import onnxruntime
 
 from .infer_onnx import parse_jsonl_prosody_features
-from .ort_utils import create_session_options, warmup_onnx_session
+from .ort_utils import (
+    SPEAKER_EMBEDDING_WRONG_DIM_ERROR,
+    create_session_options,
+    resolve_session_speaker_embedding_dim,
+    warmup_onnx_session,
+)
 
 
 _LOGGER = logging.getLogger("piper_train.infer_onnx")
@@ -43,6 +48,13 @@ class SpeechStreamer:
         sample_rate: output sample rate
         chunk_size: number of mel frames to decode in each steps (time in secs = chunk_size * 256)
         chunk_padding: number of mel frames to be concatinated to the start and end of the current chunk to reduce decoding artifacts  # noqa: E501
+        config: the model's config.json (dict) or None; its optional
+            ``speaker_embedding_dim`` gives the width of a dynamic
+            ``speaker_embedding`` axis of the encoder
+
+    Raises ``ValueError`` starting with ``piper-plus: speaker_embedding:``
+    (``dim-unknown`` / ``config-dim-mismatch`` / ``invalid-config-dim``)
+    when the encoder's ``speaker_embedding`` width cannot be resolved.
     """
 
     def __init__(
@@ -52,6 +64,7 @@ class SpeechStreamer:
         sample_rate,
         chunk_size=45,
         chunk_padding=10,
+        config=None,
     ):
         sess_options = create_session_options()
         _LOGGER.debug("Loading encoder model from %s", encoder_path)
@@ -63,9 +76,20 @@ class SpeechStreamer:
             decoder_path, sess_options=sess_options
         )
 
+        # The speaker_embedding width is fixed here, at load (the rule of PR
+        # #1418): the encoder's static width, else config.json
+        # speaker_embedding_dim; no 192 is guessed.
+        self.speaker_embedding_dim = resolve_session_speaker_embedding_dim(
+            self.encoder, config
+        )
+
         # Warmup encoder only (decoder requires encoder output as input). The
         # encoder has no "output" audio tensor, so its outputs are not read.
-        warmup_onnx_session(self.encoder, read_audio_output=False)
+        warmup_onnx_session(
+            self.encoder,
+            read_audio_output=False,
+            speaker_embedding_dim=self.speaker_embedding_dim,
+        )
 
         self.sample_rate = sample_rate
         self.chunk_size = chunk_size
@@ -147,13 +171,20 @@ class SpeechStreamer:
         _LOGGER.debug("Synthesis done!")
 
 
-def build_encoder_input(utt: dict, input_names: set, scales: np.ndarray) -> dict:
+def build_encoder_input(
+    utt: dict,
+    input_names: set,
+    scales: np.ndarray,
+    speaker_embedding_dim: int | None = None,
+) -> dict:
     """Encoder feed for one JSONL utterance, for the inputs the encoder declares.
 
     Same JSONL fields as ``piper_train.infer_onnx``: ``phoneme_ids``,
     ``language_id`` (default 0) for ``lid``, ``prosody_features`` (contract
     ``[prosody_features.jsonl]``; zeros when absent) and ``speaker_embedding``
-    (192 floats, required by a multi-speaker encoder).
+    (required by a multi-speaker encoder; as many floats as
+    ``speaker_embedding_dim``, the width resolved when the encoder loaded,
+    else ``piper-plus: speaker_embedding: wrong-dim``).
     """
     phoneme_ids = utt["phoneme_ids"]
     text = np.expand_dims(np.array(phoneme_ids, dtype=np.int64), 0)
@@ -166,11 +197,18 @@ def build_encoder_input(utt: dict, input_names: set, scales: np.ndarray) -> dict
         embedding = utt.get("speaker_embedding")
         if embedding is None:
             raise ValueError(
-                "speaker_embedding (192 floats) is required for a multi-speaker encoder"
+                "speaker_embedding is required for a multi-speaker encoder"
             )
-        feed["speaker_embedding"] = np.expand_dims(
-            np.array(embedding, dtype=np.float32), 0
-        )
+        embedding = np.array(embedding, dtype=np.float32).reshape(-1)
+        if (
+            speaker_embedding_dim is not None
+            and embedding.size != speaker_embedding_dim
+        ):
+            raise ValueError(
+                f"{SPEAKER_EMBEDDING_WRONG_DIM_ERROR}: the model takes "
+                f"{speaker_embedding_dim} values, got {embedding.size}"
+            )
+        feed["speaker_embedding"] = np.expand_dims(embedding, 0)
     if "lid" in input_names:
         feed["lid"] = np.array([utt.get("language_id", 0)], dtype=np.int64)
     if "prosody_features" in input_names:
@@ -197,6 +235,12 @@ def main():
     parser.add_argument("--noise-scale-w", type=float, default=0.5)
     parser.add_argument("--length-scale", type=float, default=1.0)
     parser.add_argument(
+        "--config",
+        default=None,
+        help="config.json of the model (speaker_embedding_dim: the width of a "
+        "dynamic speaker_embedding axis)",
+    )
+    parser.add_argument(
         "--chunk-size",
         type=int,
         default=45,
@@ -211,13 +255,24 @@ def main():
 
     args = parser.parse_args()
 
-    streamer = SpeechStreamer(
-        encoder_path=os.fspath(args.encoder),
-        decoder_path=os.fspath(args.decoder),
-        sample_rate=args.sample_rate,
-        chunk_size=args.chunk_size,
-        chunk_padding=args.chunk_padding,
-    )
+    config = None
+    if args.config:
+        with open(args.config, encoding="utf-8") as f:
+            config = json.load(f)
+
+    try:
+        streamer = SpeechStreamer(
+            encoder_path=os.fspath(args.encoder),
+            decoder_path=os.fspath(args.decoder),
+            sample_rate=args.sample_rate,
+            chunk_size=args.chunk_size,
+            chunk_padding=args.chunk_padding,
+            config=config,
+        )
+    except ValueError as e:
+        if str(e).startswith("piper-plus: "):
+            raise SystemExit(str(e)) from None
+        raise
 
     output_buffer = sys.stdout.buffer
 
@@ -234,7 +289,12 @@ def main():
             dtype=np.float32,
         )
         try:
-            encoder_input = build_encoder_input(utt, encoder_input_names, scales)
+            encoder_input = build_encoder_input(
+                utt,
+                encoder_input_names,
+                scales,
+                speaker_embedding_dim=streamer.speaker_embedding_dim,
+            )
         except ValueError as e:
             raise SystemExit(f"{e} [JSONL line {line_number}]") from None
 

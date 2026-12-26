@@ -362,6 +362,59 @@ def test_infer_streaming_cli_requires_speaker_embedding(exported):
         _run_infer_streaming_cli(out_dir, _jsonl_line(feeds, with_speaker=False))
 
 
+def test_infer_streaming_cli_embedding_of_another_width_is_wrong_dim(exported):
+    """The encoder's width (192) is resolved at load; a JSONL embedding of
+    another width is refused, never fitted to the encoder."""
+    name = "prosody16-zero-shot"
+    _, out_dir = exported(name)
+    feeds = _inputs(name)
+    utt = json.loads(_jsonl_line(feeds))
+    utt["speaker_embedding"] = [0.05] * 193
+    with pytest.raises(SystemExit) as excinfo:
+        _run_infer_streaming_cli(out_dir, json.dumps(utt) + "\n")
+    message = str(excinfo.value.code)
+    assert message.startswith("piper-plus: speaker_embedding: wrong-dim"), message
+    assert "192" in message and "[JSONL line 1]" in message
+
+
+@pytest.mark.parametrize(
+    ("config_dim", "code"),
+    [
+        (256, "config-dim-mismatch"),
+        ("192", "invalid-config-dim"),
+        (0, "invalid-config-dim"),
+    ],
+)
+def test_infer_streaming_cli_config_dim_is_checked_at_load(
+    exported, tmp_path, config_dim, code
+):
+    """--config speaker_embedding_dim must agree with the encoder's static
+    width (docs/spec/inference-input-contract.toml
+    [speaker_embedding.resolution]); one line, before any synthesis."""
+    name = "prosody16-zero-shot"
+    _, out_dir = exported(name)
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"speaker_embedding_dim": config_dim}))
+    with pytest.raises(SystemExit) as excinfo:
+        _run_infer_streaming_cli(
+            out_dir, _jsonl_line(_inputs(name)), ["--config", str(config)]
+        )
+    message = str(excinfo.value.code)
+    assert message.startswith(f"piper-plus: speaker_embedding: {code} ("), message
+    assert "\n" not in message
+
+
+def test_infer_streaming_cli_matching_config_dim_synthesizes(exported, tmp_path):
+    name = "prosody16-zero-shot"
+    _, out_dir = exported(name)
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"speaker_embedding_dim": 192}))
+    samples = _run_infer_streaming_cli(
+        out_dir, _jsonl_line(_inputs(name)), ["--config", str(config)]
+    )
+    assert samples.size > 0
+
+
 def _fixed_scale_int16(audio):
     """float [-1, 1] -> int16 with one fixed scale (no per-utterance peak)."""
     return np.clip(audio * 32767.0, -32767.0, 32767.0).astype(np.int16)

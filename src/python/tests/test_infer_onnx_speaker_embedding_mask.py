@@ -33,6 +33,11 @@ from piper_train import infer_onnx  # noqa: E402
 # (conftest.py rejects tests with no unit / integration / benchmark marker).
 pytestmark = pytest.mark.unit
 
+# The width of the fake model's speaker_embedding input. The mock's axis is
+# not an int (dynamic), so config.json gives it as speaker_embedding_dim
+# (docs/spec/inference-input-contract.toml [speaker_embedding.resolution]).
+_EMBEDDING_DIM = 192
+
 
 def _make_session_mock(input_names: list[str]) -> MagicMock:
     """Return a MagicMock that quacks like an onnxruntime InferenceSession.
@@ -86,6 +91,7 @@ def _write_minimal_config(model_path: Path) -> Path:
         "language_map": {},
         "espeak": {"voice": "en-us"},
         "inference": {"noise_scale": 0.4, "length_scale": 1.0, "noise_w": 0.5},
+        "speaker_embedding_dim": _EMBEDDING_DIM,
     }
     cfg_path = model_path.with_suffix(model_path.suffix + ".json")
     cfg_path.write_text(json.dumps(cfg))
@@ -140,7 +146,7 @@ def _run_main_capturing_feeds(
 @pytest.fixture()
 def speaker_embedding_npy(tmp_path: Path) -> Path:
     """A canonical 192-dim L2-normalised CAM++ embedding on disk."""
-    emb = np.random.RandomState(0).randn(infer_onnx._SPK_EMBED_DIM).astype(np.float32)
+    emb = np.random.RandomState(0).randn(_EMBEDDING_DIM).astype(np.float32)
     emb /= np.linalg.norm(emb) + 1e-9
     path = tmp_path / "speaker.npy"
     np.save(path, emb)

@@ -82,15 +82,22 @@ def test_case_describes_its_model(case):
 
     emb = case["inputs"].get("speaker_embedding")
     assert case["speaker_embedding_dim"] == (emb["shape"][1] if emb else None)
+    config = json.loads((REPO_ROOT / case["config"]).read_text(encoding="utf-8"))
+    config_dim = config.get("speaker_embedding_dim")
+    assert case.get("config_speaker_embedding_dim") == config_dim
     if emb:
+        # [speaker_embedding.resolution] (PR #1418): the graph's static
+        # width, else config.json speaker_embedding_dim, else the load fails
+        # (dim-unknown); no width is assumed.
         declared = emb["shape"][1]
-        width = (
-            declared
-            if isinstance(declared, int)
-            else SPEC["runtime_feed"]["symbolic_width"]
-        )
+        width = declared if isinstance(declared, int) else config_dim
         assert case["speaker_embedding_width"] == width
-        assert case["wrong_dim_width"] != width
+        if width is None:
+            assert case["expect"] == "load-error"
+            assert case["error"] == "speaker-embedding-dim-unknown"
+            assert "wrong_dim_width" not in case
+        else:
+            assert case["wrong_dim_width"] != width
     else:
         assert case["speaker_embedding_width"] is None
     assert (case["language_id"] is not None) == ("lid" in case["inputs"])
@@ -106,11 +113,13 @@ def test_case_describes_its_model(case):
         assert case["deviation"]
         ok, _ = checker.check_signature(model_path, variant=case["base_kind"])
         assert not ok
-    if case["expect"] == "error":
+    if case["expect"] in ("error", "load-error"):
         assert case["error"] in CASES["errors"]
     else:
         assert case["expect"] == "audio"
         assert "error" not in case
+    # A load-error case has nothing to feed: the voice does not load.
+    assert ("expected_feed" in case) == (case["expect"] != "load-error")
 
 
 def test_error_messages_match_the_contract():
@@ -122,6 +131,10 @@ def test_error_messages_match_the_contract():
         == feed["speaker_embedding_width_error"]
     )
     assert CASES["warnings"]["durations-dtype"] == feed["durations_dtype_warning"]
+    assert (
+        CASES["errors"]["speaker-embedding-dim-unknown"]
+        == "piper-plus: speaker_embedding: dim-unknown"
+    )
     inference = tomllib.loads(
         (REPO_ROOT / "docs" / "spec" / "inference-input-contract.toml").read_text(
             encoding="utf-8"
@@ -139,7 +152,11 @@ def _fed(desc: dict):
     return np.array(desc["values"], dtype=desc["dtype"]).reshape(desc["shape"])
 
 
-@pytest.mark.parametrize("case", CASES["cases"], ids=lambda c: c["name"])
+_FEED_CASES = [c for c in CASES["cases"] if c["expect"] != "load-error"]
+_LOAD_ERROR_CASES = [c for c in CASES["cases"] if c["expect"] == "load-error"]
+
+
+@pytest.mark.parametrize("case", _FEED_CASES, ids=lambda c: c["name"])
 def test_expected_feed_follows_the_rules(case):
     """expected_feed agrees with [runtime_feed], independent of ort_utils."""
     inputs = case["inputs"]
@@ -204,6 +221,11 @@ def test_fixture_covers_the_kinds_runtimes_disagreed_on():
     assert by_name["reversed-output-order"]["output_order"] == ["durations", "output"]
     assert isinstance(by_name["symbolic-embedding-width"]["speaker_embedding_dim"], str)
     assert by_name["symbolic-embedding-width"]["speaker_embedding_width"] == 192
+    assert by_name["symbolic-embedding-width"]["config_speaker_embedding_dim"] == 192
+    no_dim = by_name["symbolic-embedding-width-no-config-dim"]
+    assert no_dim["inputs"] == by_name["symbolic-embedding-width"]["inputs"]
+    assert no_dim["speaker_embedding_width"] is None
+    assert no_dim["expect"] == "load-error"
     durations = by_name["int64-durations"]
     assert durations["outputs"]["durations"]["dtype"] == "int64"
     assert durations["expect"] == "audio" and durations["durations"] == "absent"
@@ -213,7 +235,38 @@ def test_fixture_covers_the_kinds_runtimes_disagreed_on():
 
 
 @pytest.mark.inference
-@pytest.mark.parametrize("case", CASES["cases"], ids=lambda c: c["name"])
+@pytest.mark.parametrize("case", _LOAD_ERROR_CASES, ids=lambda c: c["name"])
+def test_load_error_case_is_refused_by_the_reference(case):
+    """The training-side reference (piper_train.ort_utils, the rule every
+    runtime follows) refuses the model when it loads; the graph itself runs
+    with the width it was exported with (192), so the refusal comes from the
+    missing config.json key, not from the model."""
+    np = pytest.importorskip("numpy")
+    ort = pytest.importorskip("onnxruntime")
+    from piper_train import ort_utils  # noqa: PLC0415
+
+    session = ort.InferenceSession(
+        str(REPO_ROOT / case["model"]), providers=["CPUExecutionProvider"]
+    )
+    config = json.loads((REPO_ROOT / case["config"]).read_text(encoding="utf-8"))
+    with pytest.raises(ValueError) as excinfo:
+        ort_utils.resolve_session_speaker_embedding_dim(session, config)
+    assert str(excinfo.value).startswith(CASES["errors"][case["error"]])
+    ids = CASES["phoneme_ids"]
+    feed = {
+        "input": np.array([ids], dtype=np.int64),
+        "input_lengths": np.array([len(ids)], dtype=np.int64),
+        "scales": np.array([0.667, 1.0, 0.8], dtype=np.float32),
+        "speaker_embedding": np.zeros((1, 192), dtype=np.float32),
+        "lid": np.array([case["language_id"]], dtype=np.int64),
+        "prosody_features": np.zeros((1, len(ids), 3), dtype=np.int64),
+    }
+    assert set(feed) == set(case["inputs"])
+    assert session.run(None, feed)[0].size > 0
+
+
+@pytest.mark.inference
+@pytest.mark.parametrize("case", _FEED_CASES, ids=lambda c: c["name"])
 def test_case_runs_with_the_declared_feed(case):
     """Feeding exactly expected_feed runs; the reference for runtimes."""
     np = pytest.importorskip("numpy")

@@ -12,6 +12,7 @@ import json
 import logging
 import shutil
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -347,19 +348,17 @@ class TestBuildSessionInputs:
         assert "speaker_embedding" not in inputs
         assert "speaker_embedding_mask" not in inputs
 
-    def test_dynamic_emb_dim_falls_back_to_192(self):
-        """A symbolic embedding axis gets PiperVoice's 192 (issue #1078)."""
-        session = _FakeOnnxSession(
-            [
-                ("input", ["batch", "seq"]),
-                ("input_lengths", ["batch"]),
-                ("scales", [3]),
-                ("speaker_embedding", ["batch", "emb_dim"]),  # non-int axis
-                ("speaker_embedding_mask", ["batch", 1]),
-            ]
-        )
-        inputs = _build_session_inputs(
-            session=session,
+    _DYNAMIC_EMB_SESSION = [
+        ("input", ["batch", "seq"]),
+        ("input_lengths", ["batch"]),
+        ("scales", [3]),
+        ("speaker_embedding", ["batch", "emb_dim"]),  # non-int axis
+        ("speaker_embedding_mask", ["batch", 1]),
+    ]
+
+    def _dynamic_inputs(self, **extra):
+        return _build_session_inputs(
+            session=_FakeOnnxSession(self._DYNAMIC_EMB_SESSION),
             phoneme_ids=self._phoneme_ids(),
             prosody_features_data=[],
             speaker_id=0,
@@ -368,8 +367,23 @@ class TestBuildSessionInputs:
             noise_scale=0.4,
             length_scale=1.0,
             noise_scale_w=0.5,
+            **extra,
         )
+
+    def test_dynamic_emb_dim_takes_the_resolved_width(self):
+        """A symbolic embedding axis gets the width resolved at load
+        (config.json speaker_embedding_dim, inference-input-contract.toml
+        [speaker_embedding.resolution])."""
+        inputs = self._dynamic_inputs(speaker_embedding_dim=192)
         assert inputs["speaker_embedding"].shape == (1, 192)
+        assert inputs["speaker_embedding_mask"].tolist() == [[0]]
+
+    def test_dynamic_emb_dim_without_a_width_is_dim_unknown(self):
+        """No 192 / 256 is assumed for a symbolic axis."""
+        with pytest.raises(
+            ValueError, match=r"^piper-plus: speaker_embedding: dim-unknown"
+        ):
+            self._dynamic_inputs()
 
     def test_sid_lid_prosody_added_when_declared(self):
         session = _FakeOnnxSession(
@@ -538,6 +552,8 @@ def _load_synthesize(phoneme_ids, config, session, calls):
         "Phonemizer": _G2P_BASE.Phonemizer,
         "_get_config": lambda _path: config,
         "_get_session": lambda _path: session,
+        # The fake model declares no speaker_embedding: no width.
+        "_get_speaker_embedding_dim": lambda _path: None,
         "text_to_phoneme_ids_and_prosody": lambda *_a, **_kw: (
             list(phoneme_ids),
             [None] * len(phoneme_ids),
@@ -643,10 +659,15 @@ _KIND_ERRORS: dict[str, str] = _KINDS["errors"]
 _KIND_WARNINGS: dict[str, str] = _KINDS["warnings"]
 _AUDIO_KINDS = [c for c in _KINDS["cases"] if c["expect"] == "audio"]
 _ERROR_KINDS = [c for c in _KINDS["cases"] if c["expect"] == "error"]
+# Models whose voice does not load (symbolic-embedding-width-no-config-dim):
+# never synthesized, refused when the session is made.
+_LOAD_ERROR_KINDS = [c for c in _KINDS["cases"] if c["expect"] == "load-error"]
 _SPEAKER_ID_1_KINDS = [
     c for c in _AUDIO_KINDS if "with_speaker_id_1" in c["expected_feed"]
 ]
+_KINDS_BY_NAME = {c["name"]: c for c in _KINDS["cases"]}
 _CONDITIONING_INPUTS = ("sid", "lid", "speaker_embedding", "speaker_embedding_mask")
+_DIM_ERROR = "piper-plus: speaker_embedding: "
 
 
 class _RecordingSession:
@@ -662,12 +683,30 @@ class _RecordingSession:
         return self._session.run(output_names, feed, *args, **kwargs)
 
 
-def _synthesize_for_kind(case: dict, tmp_path: Path):
+def _synthesize_for_kind(case: dict, tmp_path: Path, config: dict | None = None):
+    """synthesize() of app.py on the fixture model, through the real load.
+
+    ``_get_session`` / ``_get_speaker_embedding_dim`` are app.py's: the
+    session (a real onnxruntime one that records its feeds) is made, the
+    speaker_embedding width resolved from the graph and the config, and the
+    real warmup run with that width. Only the file reads (model path, the
+    config) and text -> IDs / the short-text helpers (piper_train, not
+    installed here) are stand-ins. ``config`` replaces the fixture config.
+
+    Returns ``(synthesize, sessions, config, trims)``; ``sessions`` gets the
+    session once app.py makes it.
+    """
     model = tmp_path / Path(case["model"]).name
     shutil.copyfile(_REPO_ROOT / case["model"], model)
-    config = json.loads((_REPO_ROOT / case["config"]).read_text(encoding="utf-8"))
-    session = _RecordingSession(onnxruntime.InferenceSession(str(model)))
+    if config is None:
+        config = json.loads((_REPO_ROOT / case["config"]).read_text(encoding="utf-8"))
+    sessions: list[_RecordingSession] = []
     trims: list = []
+
+    def create_session_with_cache(_model_path, **_kw):
+        session = _RecordingSession(onnxruntime.InferenceSession(str(model)))
+        sessions.append(session)
+        return session
 
     def trim_short_text_output(audio, durations, *_a, **_kw):
         trims.append(durations)
@@ -675,12 +714,22 @@ def _synthesize_for_kind(case: dict, tmp_path: Path):
 
     ns: dict = {
         "np": np,
+        "onnxruntime": onnxruntime,
+        "threading": threading,
+        "_cache_lock": threading.Lock(),
+        "_session_cache": {},
+        "_speaker_embedding_dim_cache": {},
+        "create_session_with_cache": create_session_with_cache,
+        "warmup_onnx_session": _ort_utils.warmup_onnx_session,
+        "resolve_session_speaker_embedding_dim": (
+            _ort_utils.resolve_session_speaker_embedding_dim
+        ),
+        "build_conditioning_feed": _ort_utils.build_conditioning_feed,
         "run_and_read_outputs": _ort_utils.run_and_read_outputs,
-        "_build_session_inputs": _build_session_inputs,
+        "print_model_notice": lambda *_a, **_kw: None,
         "_is_short_text": _is_short_text,
-        "gr": SimpleNamespace(Warning=lambda *_a, **_kw: None, Error=RuntimeError),
+        "gr": SimpleNamespace(Warning=lambda *_a, **_kw: None, Error=_GrError),
         "_get_config": lambda _path: config,
-        "_get_session": lambda _path: session,
         "text_to_phoneme_ids_and_prosody": lambda *_a, **_kw: (
             list(_KIND_IDS),
             [None] * len(_KIND_IDS),
@@ -694,19 +743,33 @@ def _synthesize_for_kind(case: dict, tmp_path: Path):
             noise_scale_w=kw["noise_scale_w"],
         ),
         "trim_short_text_output": trim_short_text_output,
+        "SSMLParser": _G2P_SSML.SSMLParser,
+        "Phonemizer": _G2P_BASE.Phonemizer,
+        "_SSML_SENTENCE_SILENCE": 0.2,
     }
-    ns["SSMLParser"] = _G2P_SSML.SSMLParser
-    ns["Phonemizer"] = _G2P_BASE.Phonemizer
-    ns["_SSML_SENTENCE_SILENCE"] = 0.2
     for name in (
+        "_get_session",
+        "_get_speaker_embedding_dim",
+        "_build_session_inputs",
         "audio_float_to_int16",
         "_strip_control_chars",
         "_synthesize_utterance",
         "_synthesize_ssml",
         "synthesize",
     ):
-        exec(_extract_function(name), ns)  # noqa: S102
-    return ns["synthesize"], session, config, trims
+        try:
+            exec(_extract_function(name), ns)  # noqa: S102
+        except ValueError:
+            pass  # not in this app.py (a test then fails on what it checks)
+    return ns["synthesize"], sessions, config, trims
+
+
+def _kind_config(name: str, **changes) -> dict:
+    """The fixture config of ``name`` with top-level keys changed (a copy)."""
+    case = _KINDS_BY_NAME[name]
+    config = json.loads((_REPO_ROOT / case["config"]).read_text(encoding="utf-8"))
+    config.update(changes)
+    return config
 
 
 def _assert_feed_matches_expected(case: dict, feed: dict, scenario: str) -> None:
@@ -741,12 +804,26 @@ def _language(case: dict) -> str:
     return case["language"] or "ja"
 
 
+def _durations_hits(caplog) -> list[str]:
+    warning = _KIND_WARNINGS["durations-dtype"]
+    return [
+        r.getMessage() for r in caplog.records if r.getMessage().startswith(warning)
+    ]
+
+
+@pytest.fixture
+def _warmup_enabled(monkeypatch):
+    """The real warmup runs (with the width resolved at load)."""
+    monkeypatch.delenv("PIPER_PLUS_DISABLE_WARMUP", raising=False)
+
+
+@pytest.mark.usefixtures("_warmup_enabled")
 class TestSynthesizeEveryOnnxKind:
     @pytest.mark.parametrize(
         "case", _AUDIO_KINDS, ids=[c["name"] for c in _AUDIO_KINDS]
     )
     def test_audio_and_expected_feed(self, case, tmp_path, caplog):
-        synthesize, session, config, trims = _synthesize_for_kind(case, tmp_path)
+        synthesize, sessions, config, trims = _synthesize_for_kind(case, tmp_path)
         with caplog.at_level(logging.WARNING):
             sample_rate, audio = synthesize(
                 "a longer sentence", "model.onnx", 0, _language(case), 0.667, 1.0, 0.8
@@ -755,6 +832,18 @@ class TestSynthesizeEveryOnnxKind:
         assert audio.dtype == np.int16
         assert audio.ndim == 1
         assert audio.size > 0
+        (session,) = sessions
+        # The warmup's runs (lid 0, the zero embedding of the resolved width,
+        # no warning), then the utterance.
+        assert len(session.feeds) == _ort_utils.DEFAULT_WARMUP_RUNS + 1
+        assert not [m for m in caplog.messages if m.startswith("Warmup failed")]
+        for feed in session.feeds[:-1]:
+            assert set(feed) == set(case["inputs"])
+            if "speaker_embedding" in feed:
+                assert feed["speaker_embedding"].shape == (
+                    1,
+                    case["speaker_embedding_width"],
+                )
         _assert_feed_matches_expected(case, session.feeds[-1], "default")
 
         # A non-float32 durations output is treated as absent (the trim gets
@@ -763,11 +852,9 @@ class TestSynthesizeEveryOnnxKind:
             "durations" in case["outputs"] and case.get("durations") != "absent"
         )
         assert (trims[-1] is not None) == durations_usable
-        warning = _KIND_WARNINGS["durations-dtype"]
-        logged = [r.getMessage() for r in caplog.records]
-        hits = [m for m in logged if m.startswith(warning)]
+        hits = _durations_hits(caplog)
         if case.get("warning") == "durations-dtype":
-            assert hits, logged
+            assert len(hits) == 1, caplog.messages
         else:
             assert not hits, hits
 
@@ -775,32 +862,132 @@ class TestSynthesizeEveryOnnxKind:
         "case", _SPEAKER_ID_1_KINDS, ids=[c["name"] for c in _SPEAKER_ID_1_KINDS]
     )
     def test_speaker_id_1_is_fed_as_sid(self, case, tmp_path):
-        synthesize, session, _config, _trims = _synthesize_for_kind(case, tmp_path)
+        synthesize, sessions, _config, _trims = _synthesize_for_kind(case, tmp_path)
         synthesize(
             "a longer sentence", "model.onnx", 1, _language(case), 0.667, 1.0, 0.8
         )
-        _assert_feed_matches_expected(case, session.feeds[-1], "with_speaker_id_1")
+        _assert_feed_matches_expected(case, sessions[0].feeds[-1], "with_speaker_id_1")
 
     @pytest.mark.parametrize(
         "case", _ERROR_KINDS, ids=[c["name"] for c in _ERROR_KINDS]
     )
-    def test_output_error(self, case, tmp_path):
+    @pytest.mark.parametrize("ssml", [False, True], ids=["plain", "ssml"])
+    def test_output_error(self, case, ssml, tmp_path):
         """fp16-output: piper-plus: output: wrong-dtype; missing-output:
-        piper-plus: output: missing (no other output is read as the audio)."""
-        synthesize, session, _config, _trims = _synthesize_for_kind(case, tmp_path)
+        piper-plus: output: missing (no other output is read as the audio),
+        for plain text and for an SSML segment."""
+        synthesize, sessions, _config, _trims = _synthesize_for_kind(case, tmp_path)
         prefix = _KIND_ERRORS[case["error"]]
+        text = _TWO_SEGMENT_SSML if ssml else "a longer sentence"
         with pytest.raises(ValueError, match=f"^{prefix}"):
-            synthesize(
-                "a longer sentence",
-                "model.onnx",
-                0,
-                _language(case),
-                0.667,
-                1.0,
-                0.8,
-            )
+            synthesize(text, "model.onnx", 0, _language(case), 0.667, 1.0, 0.8)
         if case["error"] == "output-missing":
-            assert not session.feeds
+            # Refused before any run, the warmup's included.
+            assert not sessions[0].feeds
+
+    @pytest.mark.parametrize(
+        "case", _AUDIO_KINDS, ids=[c["name"] for c in _AUDIO_KINDS]
+    )
+    def test_ssml_segments_feed_the_expected_values(self, case, tmp_path, caplog):
+        """Each SSML segment is one run with the same feed as plain text
+        (the resolved width included), and a non-float32 durations output
+        warns once per segment."""
+        synthesize, sessions, config, trims = _synthesize_for_kind(case, tmp_path)
+        with caplog.at_level(logging.WARNING):
+            sample_rate, audio = synthesize(
+                _TWO_SEGMENT_SSML, "model.onnx", 0, _language(case), 0.667, 1.0, 0.8
+            )
+        assert sample_rate == config["audio"]["sample_rate"]
+        assert audio.dtype == np.int16
+        assert audio.size > round(sample_rate * 10 / 1000)
+        (session,) = sessions
+        assert len(session.feeds) == _ort_utils.DEFAULT_WARMUP_RUNS + 2
+        for feed in session.feeds[-2:]:
+            _assert_feed_matches_expected(case, feed, "default")
+        assert len(trims) == 2
+        hits = _durations_hits(caplog)
+        if case.get("warning") == "durations-dtype":
+            assert len(hits) == 2, caplog.messages
+            assert all(t is None for t in trims)
+        else:
+            assert not hits, hits
+
+
+_TWO_SEGMENT_SSML = '<speak>abc<break time="10ms"/>def</speak>'
+
+
+@pytest.mark.usefixtures("_warmup_enabled")
+class TestSpeakerEmbeddingWidthAtLoad:
+    """The speaker_embedding width is resolved when the session is made
+    (inference-input-contract.toml [speaker_embedding.resolution], the rule
+    of PR #1418): the graph's static width, which config.json's
+    speaker_embedding_dim must agree with; a dynamic axis takes the config
+    value and fails to load without it. synthesize() shows the error as a
+    Gradio error before anything runs."""
+
+    @pytest.mark.parametrize(
+        "case", _LOAD_ERROR_KINDS, ids=[c["name"] for c in _LOAD_ERROR_KINDS]
+    )
+    def test_fixture_load_error(self, case, tmp_path):
+        synthesize, sessions, _config, _trims = _synthesize_for_kind(case, tmp_path)
+        prefix = _KIND_ERRORS[case["error"]]
+        with pytest.raises(_GrError, match=f"^{prefix}"):
+            synthesize(
+                "a longer sentence", "model.onnx", 0, _language(case), 0.667, 1.0, 0.8
+            )
+        assert len(sessions) == 1
+        assert not sessions[0].feeds, "the session ran"
+
+    @pytest.mark.parametrize(
+        ("name", "changes", "code"),
+        [
+            (
+                "zero-shot-multilingual-prosody",
+                {"speaker_embedding_dim": 256},
+                "config-dim-mismatch",
+            ),
+            ("symbolic-embedding-width", {"speaker_embedding_dim": "192"}, None),
+            ("symbolic-embedding-width", {"speaker_embedding_dim": True}, None),
+            ("symbolic-embedding-width", {"speaker_embedding_dim": 0}, None),
+        ],
+        ids=["mismatch-256", "string-192", "true", "zero"],
+    )
+    def test_config_dim_errors(self, name, changes, code, tmp_path):
+        code = code or "invalid-config-dim"
+        case = _KINDS_BY_NAME[name]
+        synthesize, sessions, _config, _trims = _synthesize_for_kind(
+            case, tmp_path, _kind_config(name, **changes)
+        )
+        for _attempt in range(2):  # not cached: a second call fails the same
+            with pytest.raises(_GrError, match=f"^{_DIM_ERROR}{code}"):
+                synthesize(
+                    "a longer sentence",
+                    "model.onnx",
+                    0,
+                    _language(case),
+                    0.667,
+                    1.0,
+                    0.8,
+                )
+        assert sessions and not any(s.feeds for s in sessions)
+
+    def test_matching_config_dim_loads(self, tmp_path):
+        name = "zero-shot-multilingual-prosody"
+        case = _KINDS_BY_NAME[name]
+        synthesize, sessions, _config, _trims = _synthesize_for_kind(
+            case, tmp_path, _kind_config(name, speaker_embedding_dim=192)
+        )
+        synthesize("a longer sentence", "model.onnx", 0, "en", 0.667, 1.0, 0.8)
+        _assert_feed_matches_expected(case, sessions[0].feeds[-1], "default")
+
+    def test_config_dim_is_ignored_without_a_speaker_embedding_input(self, tmp_path):
+        name = "multilingual-prosody"
+        case = _KINDS_BY_NAME[name]
+        synthesize, sessions, _config, _trims = _synthesize_for_kind(
+            case, tmp_path, _kind_config(name, speaker_embedding_dim="abc")
+        )
+        synthesize("a longer sentence", "model.onnx", 0, "en", 0.667, 1.0, 0.8)
+        _assert_feed_matches_expected(case, sessions[0].feeds[-1], "default")
 
 
 # ---------------------------------------------------------------------------
@@ -917,6 +1104,7 @@ def _load_app_synthesize(
         {
             "_get_config": lambda _path: config,
             "_get_session": lambda _path: session,
+            "_get_speaker_embedding_dim": lambda _path: None,
             "text_to_phoneme_ids_and_prosody": text_to_phoneme_ids_and_prosody,
             "ids_have_bos_eos": lambda _ids, _map: True,
             "prepare_short_text_input": prepare_short_text_input,

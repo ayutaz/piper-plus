@@ -55,8 +55,8 @@ from piper_train.model_manager import print_model_notice
 from piper_train.ort_utils import (
     build_conditioning_feed,
     create_session_with_cache,
+    resolve_session_speaker_embedding_dim,
     run_and_read_outputs,
-    speaker_embedding_width,
     warmup_onnx_session,
 )
 
@@ -264,7 +264,17 @@ class PiperInferenceEngine:
 
         # Load ONNX model with optimized session options + cache
         self.model = create_session_with_cache(model_path, device=device)
-        warmup_onnx_session(self.model)
+        # Width of speaker_embedding, fixed at load (the rule of PR #1418,
+        # docs/spec/inference-input-contract.toml
+        # [speaker_embedding.resolution]): the graph's static axis, checked
+        # against config.json speaker_embedding_dim; a dynamic axis needs
+        # that key (no 192 / 256 is guessed). Raises ValueError
+        # "piper-plus: speaker_embedding: dim-unknown / config-dim-mismatch /
+        # invalid-config-dim".
+        self.speaker_emb_dim: int | None = resolve_session_speaker_embedding_dim(
+            self.model, config
+        )
+        warmup_onnx_session(self.model, speaker_embedding_dim=self.speaker_emb_dim)
 
         active_providers = self.model.get_providers()
         _LOGGER.info("ONNX Runtime providers: %s", active_providers)
@@ -278,8 +288,6 @@ class PiperInferenceEngine:
         # Issue #426 exports declare both. Each is fed only when declared
         # (docs/spec/onnx-io-signature.toml [runtime_feed]).
         self.has_speaker_embedding = "speaker_embedding" in input_names
-        # Graph width of speaker_embedding (192 when the axis is symbolic).
-        self.speaker_emb_dim: int | None = speaker_embedding_width(self.model)
         self.language_id_map = config.get("language_id_map", {})
 
         # Detect whether the ONNX graph exposes a ``durations`` output tensor.
@@ -345,6 +353,7 @@ class PiperInferenceEngine:
                 self.model,
                 speaker_id=speaker_id,
                 language_id=self.language_id_map.get(language, 0),
+                speaker_embedding_dim=self.speaker_emb_dim,
             )
         )
 
@@ -742,9 +751,18 @@ def main():
     # Usage notice for models with terms (docs/reference/model-resolution.md §9)
     print_model_notice(args.model)
 
-    engine = PiperInferenceEngine(
-        args.model, config_path, sample_rate=args.sample_rate, device=args.device
-    )
+    # A model that cannot be loaded as given (the speaker_embedding width,
+    # docs/spec/inference-input-contract.toml [speaker_embedding.resolution])
+    # is one "piper-plus: ..." line on stderr and exit 1, in CLI and server
+    # mode alike.
+    try:
+        engine = PiperInferenceEngine(
+            args.model, config_path, sample_rate=args.sample_rate, device=args.device
+        )
+    except ValueError as e:
+        if str(e).startswith("piper-plus: "):
+            raise SystemExit(str(e)) from None
+        raise
 
     if args.server:
         if not FASTAPI_AVAILABLE:

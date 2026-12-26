@@ -955,7 +955,12 @@ def engine_factory(monkeypatch, tmp_path):
     import inference as inference_mod
 
     def _factory(
-        input_specs, *, audio=None, output_names=("output",), run_outputs=None
+        input_specs,
+        *,
+        audio=None,
+        output_names=("output",),
+        run_outputs=None,
+        config_extra=None,
     ):
         session = _FakeOnnxSession(
             input_specs, output_names=output_names, run_outputs=run_outputs
@@ -983,6 +988,7 @@ def engine_factory(monkeypatch, tmp_path):
         }
         if audio is not None:
             config["audio"] = audio
+        config.update(config_extra or {})
         config_path = tmp_path / "config.json"
         config_path.write_text(json.dumps(config))
         engine = inference_mod.PiperInferenceEngine(
@@ -1064,25 +1070,53 @@ class TestSpeakerEmbeddingFeed:
         # mask=0 routes the model to emb_g(sid), not the zero vector.
         assert mask[0, 0] == 0
 
-    def test_dynamic_dim_falls_back_to_192(self, engine_factory):
-        """If emb_dim is a string (dynamic axis), fall back to PiperVoice's
-        CAM++ 192-d default (issue #1078)."""
+    _DYNAMIC_INPUTS = (
+        ("input", ["batch", "seq"]),
+        ("input_lengths", ["batch"]),
+        ("scales", [3]),
+        ("sid", ["batch"]),
+        ("speaker_embedding", ["batch", "emb_dim"]),
+        ("speaker_embedding_mask", ["batch", 1]),
+    )
+
+    def test_dynamic_dim_takes_config_speaker_embedding_dim(self, engine_factory):
+        """A dynamic axis takes config.json's speaker_embedding_dim, resolved
+        when the engine loads (docs/spec/inference-input-contract.toml
+        [speaker_embedding.resolution], the rule of PR #1418)."""
         engine, session = engine_factory(
-            [
-                ("input", ["batch", "seq"]),
-                ("input_lengths", ["batch"]),
-                ("scales", [3]),
-                ("sid", ["batch"]),
-                ("speaker_embedding", ["batch", "emb_dim"]),
-                ("speaker_embedding_mask", ["batch", 1]),
-            ]
+            list(self._DYNAMIC_INPUTS), config_extra={"speaker_embedding_dim": 7}
         )
-        # When emb_dim is non-integer, int() raises — that's a graph we
-        # haven't seen in the wild, but the fallback in synthesize keeps
-        # it from crashing. Force the scenario by clearing the cached dim.
-        engine.speaker_emb_dim = None
+        assert engine.speaker_emb_dim == 7
         engine.synthesize("a")
-        assert session.last_feed["speaker_embedding"].shape == (1, 192)
+        assert session.last_feed["speaker_embedding"].shape == (1, 7)
+
+    def test_dynamic_dim_without_config_dim_fails_to_load(self, engine_factory):
+        """No 192 is guessed: the engine refuses to load (dim-unknown)."""
+        with pytest.raises(ValueError, match=r"^piper-plus: speaker_embedding: dim-unknown"):
+            engine_factory(list(self._DYNAMIC_INPUTS))
+
+    @pytest.mark.parametrize(
+        ("shape", "config_dim", "code"),
+        [
+            (["batch", 256], 192, "config-dim-mismatch"),
+            (["batch", "emb_dim"], "192", "invalid-config-dim"),
+            (["batch", "emb_dim"], True, "invalid-config-dim"),
+            (["batch", 256], 0, "invalid-config-dim"),
+        ],
+    )
+    def test_bad_config_dim_fails_to_load(self, engine_factory, shape, config_dim, code):
+        with pytest.raises(ValueError, match=rf"^piper-plus: speaker_embedding: {code} \("):
+            engine_factory(
+                [*self._DYNAMIC_INPUTS[:4], ("speaker_embedding", shape)],
+                config_extra={"speaker_embedding_dim": config_dim},
+            )
+
+    def test_config_dim_is_ignored_without_speaker_embedding(self, engine_factory):
+        engine, _ = engine_factory(
+            list(self._DYNAMIC_INPUTS[:4]),
+            config_extra={"speaker_embedding_dim": "abc"},
+        )
+        assert engine.speaker_emb_dim is None
 
     def test_zero_shot_export_without_mask_loads_and_gets_no_mask(self, engine_factory):
         """The current zero-shot exports declare speaker_embedding without
@@ -1280,12 +1314,14 @@ class TestRuntimeFeedSchema2:
         assert session.last_feed["lid"].tolist() == [0]
 
     def test_symbolic_embedding_width_feeds_192_zeros(self, engine_factory):
-        """symbolic-embedding-width: the zero embedding is 192 wide."""
+        """symbolic-embedding-width: the zero embedding is as wide as
+        config.json's speaker_embedding_dim (192)."""
         engine, session = engine_factory(
             [
                 *_PLAIN_INPUTS_FOR_FEED,
                 ("speaker_embedding", ["batch", "embedding_dim"]),
             ],
+            config_extra={"speaker_embedding_dim": 192},
         )
         engine.synthesize("a")
         emb = session.last_feed["speaker_embedding"]

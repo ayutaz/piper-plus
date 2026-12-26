@@ -207,18 +207,92 @@ class _FeedSession:
 _BASE_INPUTS = [("input", [1, "t"]), ("input_lengths", [1]), ("scales", [3])]
 
 
-def test_build_inputs_symbolic_embedding_width_is_192_without_mask():
+def test_build_inputs_symbolic_embedding_width_takes_the_resolved_width():
+    """A symbolic axis takes the width resolved at load (config.json
+    speaker_embedding_dim); no mask unless declared."""
     import numpy as np
 
     session = _FeedSession(
         [*_BASE_INPUTS, ("speaker_embedding", ["batch", "dim"]), ("lid", ["batch"])],
         {"output": np.zeros((1, 1, 8), dtype=np.float32)},
     )
-    feeds = benchmark._build_inputs(session, [1, 8, 2])
+    dim = benchmark._resolve_speaker_embedding_dim(
+        session, {"speaker_embedding_dim": 192}
+    )
+    feeds = benchmark._build_inputs(session, [1, 8, 2], speaker_embedding_dim=dim)
     assert feeds["speaker_embedding"].shape == (1, 192)
     assert not feeds["speaker_embedding"].any()
     assert "speaker_embedding_mask" not in feeds
     assert feeds["lid"].tolist() == [0]
+
+
+def test_build_inputs_symbolic_embedding_width_without_a_width_is_dim_unknown():
+    """No 192 is guessed (docs/spec/inference-input-contract.toml
+    [speaker_embedding.resolution])."""
+    import numpy as np
+    import pytest
+
+    session = _FeedSession(
+        [*_BASE_INPUTS, ("speaker_embedding", ["batch", "dim"])],
+        {"output": np.zeros((1, 1, 8), dtype=np.float32)},
+    )
+    with pytest.raises(ValueError, match=r"^piper-plus: speaker_embedding: dim-unknown"):
+        benchmark._build_inputs(session, [1, 8, 2])
+
+
+def _parametrize(names: str, params: list):
+    import pytest
+
+    return pytest.mark.parametrize(names, params)
+
+
+def _param(*values, id: str):  # noqa: A002 - pytest.param's keyword
+    import pytest
+
+    return pytest.param(*values, id=id)
+
+
+_RESOLVE_PARAMS = [
+    _param(["b", 256], None, 256, id="static"),
+    _param(["b", 256], 256, 256, id="static-agrees"),
+    _param(["b", "dim"], 192, 192, id="dynamic-config"),
+    _param(["b", -1], 7, 7, id="minus-one-config"),
+    _param(None, "abc", None, id="no-input-ignores-config"),
+]
+_RESOLVE_ERROR_PARAMS = [
+    _param(["b", "dim"], None, "dim-unknown", id="dim-unknown"),
+    _param(["b", 256], 192, "config-dim-mismatch", id="mismatch"),
+    _param(["b", "dim"], "192", "invalid-config-dim", id="string"),
+    _param(["b", "dim"], True, "invalid-config-dim", id="bool"),
+    _param(["b", "dim"], 0, "invalid-config-dim", id="zero"),
+    _param(["b", 256], 1.5, "invalid-config-dim", id="float"),
+]
+
+
+def _resolve_session(shape):
+    inputs = list(_BASE_INPUTS)
+    if shape is not None:
+        inputs.append(("speaker_embedding", shape))
+    return _FeedSession(inputs, {})
+
+
+@_parametrize("shape,config_dim,expected", _RESOLVE_PARAMS)
+def test_resolve_speaker_embedding_dim(shape, config_dim, expected):
+    """The rule of piper_train.ort_utils.resolve_session_speaker_embedding_dim."""
+    config = {} if config_dim is None else {"speaker_embedding_dim": config_dim}
+    session = _resolve_session(shape)
+    assert benchmark._resolve_speaker_embedding_dim(session, config) == expected
+
+
+@_parametrize("shape,config_dim,code", _RESOLVE_ERROR_PARAMS)
+def test_resolve_speaker_embedding_dim_error(shape, config_dim, code):
+    import pytest
+
+    config = {} if config_dim is None else {"speaker_embedding_dim": config_dim}
+    session = _resolve_session(shape)
+    with pytest.raises(ValueError) as excinfo:
+        benchmark._resolve_speaker_embedding_dim(session, config)
+    assert str(excinfo.value).startswith(f"piper-plus: speaker_embedding: {code} (")
 
 
 def test_build_inputs_fixed_width_and_mask_zero_when_declared():
@@ -310,6 +384,27 @@ def _real_session(case: dict, tmp_path: Path):
     return onnxruntime.InferenceSession(str(model))
 
 
+def _case_config(case: dict) -> dict:
+    import json
+
+    return json.loads((REPO_ROOT / case["config"]).read_text(encoding="utf-8"))
+
+
+def _case_inputs(case: dict, tmp_path: Path, speaker_id: int):
+    """The session and the feed benchmark_model builds: the width resolved
+    from the graph and the case's config.json, then _build_inputs."""
+    session = _real_session(case, tmp_path)
+    dim = benchmark._resolve_speaker_embedding_dim(session, _case_config(case))
+    feeds = benchmark._build_inputs(
+        session,
+        _KINDS["phoneme_ids"],
+        speaker_id=speaker_id,
+        language_id=case["language_id"] or 0,
+        speaker_embedding_dim=dim,
+    )
+    return session, feeds
+
+
 def _assert_matches_expected(case: dict, feeds: dict, scenario: str) -> None:
     import numpy as np
 
@@ -349,13 +444,7 @@ def _parametrize_kinds(predicate):
 
 @_parametrize_kinds(lambda c: c["expect"] == "audio")
 def test_fixture_kind_feed_and_audio(case, tmp_path):
-    session = _real_session(case, tmp_path)
-    feeds = benchmark._build_inputs(
-        session,
-        _KINDS["phoneme_ids"],
-        speaker_id=0,
-        language_id=case["language_id"] or 0,
-    )
+    session, feeds = _case_inputs(case, tmp_path, speaker_id=0)
     _assert_matches_expected(case, feeds, "default")
     audio = benchmark._run_inference(session, feeds)
     assert audio.dtype.name == "float32"
@@ -367,13 +456,7 @@ def test_fixture_kind_feed_and_audio(case, tmp_path):
     lambda c: c["expect"] == "audio" and "with_speaker_id_1" in c["expected_feed"]
 )
 def test_fixture_kind_speaker_id_1(case, tmp_path):
-    session = _real_session(case, tmp_path)
-    feeds = benchmark._build_inputs(
-        session,
-        _KINDS["phoneme_ids"],
-        speaker_id=1,
-        language_id=case["language_id"] or 0,
-    )
+    _session, feeds = _case_inputs(case, tmp_path, speaker_id=1)
     _assert_matches_expected(case, feeds, "with_speaker_id_1")
 
 
@@ -381,13 +464,94 @@ def test_fixture_kind_speaker_id_1(case, tmp_path):
 def test_fixture_kind_output_error(case, tmp_path):
     import pytest
 
-    session = _real_session(case, tmp_path)
-    feeds = benchmark._build_inputs(
-        session,
-        _KINDS["phoneme_ids"],
-        speaker_id=0,
-        language_id=case["language_id"] or 0,
-    )
+    session, feeds = _case_inputs(case, tmp_path, speaker_id=0)
     prefix = _KINDS["errors"][case["error"]]
     with pytest.raises(ValueError, match=f"^{prefix}"):
         benchmark._run_inference(session, feeds)
+
+
+def _run_benchmark_cli(model: Path, config: Path):
+    import os
+    import subprocess
+
+    return subprocess.run(  # noqa: S603
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--model",
+            str(model),
+            "--config",
+            str(config),
+            "--n-warmup",
+            "0",
+            "--n-runs",
+            "1",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+        env={**os.environ, "PIPER_PLUS_DISABLE_CACHE": "1"},
+    )
+
+
+def _assert_one_error_line(proc, prefix: str) -> None:
+    assert proc.returncode == 1, proc.stderr
+    assert "Traceback" not in proc.stderr, proc.stderr
+    lines = [line for line in proc.stderr.splitlines() if line.strip()]
+    errors = [line for line in lines if line.startswith("piper-plus: ")]
+    assert len(errors) == 1, proc.stderr
+    assert errors[0].startswith(prefix), errors[0]
+    assert lines[-1] == errors[0], proc.stderr
+    assert proc.stdout == "", proc.stdout
+
+
+@_parametrize_kinds(lambda c: c["expect"] == "load-error")
+def test_fixture_kind_load_error_cli(case, tmp_path):
+    """symbolic-embedding-width-no-config-dim: ``benchmark.py --model
+    --config`` stops at load with one line and exit 1 (no 192 is guessed)."""
+    import shutil
+
+    model = tmp_path / Path(case["model"]).name
+    config = tmp_path / Path(case["config"]).name
+    shutil.copyfile(REPO_ROOT / case["model"], model)
+    shutil.copyfile(REPO_ROOT / case["config"], config)
+    proc = _run_benchmark_cli(model, config)
+    _assert_one_error_line(proc, _KINDS["errors"][case["error"]])
+
+
+def test_config_dim_errors_cli(tmp_path):
+    """config-dim-mismatch / invalid-config-dim at load, through the CLI."""
+    import json
+    import shutil
+
+    for name, value, code in [
+        ("zero-shot-multilingual-prosody", 256, "config-dim-mismatch"),
+        ("symbolic-embedding-width", "192", "invalid-config-dim"),
+    ]:
+        case = next(c for c in _KINDS["cases"] if c["name"] == name)
+        work = tmp_path / name
+        work.mkdir()
+        model = work / Path(case["model"]).name
+        shutil.copyfile(REPO_ROOT / case["model"], model)
+        config_data = _case_config(case)
+        config_data["speaker_embedding_dim"] = value
+        config = work / "config.json"
+        config.write_text(json.dumps(config_data), encoding="utf-8")
+        proc = _run_benchmark_cli(model, config)
+        _assert_one_error_line(proc, f"piper-plus: speaker_embedding: {code} (")
+
+
+def test_symbolic_embedding_width_with_config_dim_runs_through_the_cli(tmp_path):
+    """symbolic-embedding-width (config 192): the CLI loads and benchmarks."""
+    import json
+    import shutil
+
+    case = next(c for c in _KINDS["cases"] if c["name"] == "symbolic-embedding-width")
+    model = tmp_path / Path(case["model"]).name
+    config = tmp_path / Path(case["config"]).name
+    shutil.copyfile(REPO_ROOT / case["model"], model)
+    shutil.copyfile(REPO_ROOT / case["config"], config)
+    proc = _run_benchmark_cli(model, config)
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout)

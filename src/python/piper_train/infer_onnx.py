@@ -12,12 +12,12 @@ from pathlib import Path
 import numpy as np
 
 from .ort_utils import (
-    SPEAKER_EMBEDDING_FALLBACK_DIM,
+    SPEAKER_EMBEDDING_ERROR_PREFIX,
     SPEAKER_EMBEDDING_WRONG_DIM_ERROR,
     build_conditioning_feed,
     create_session_with_cache,
+    resolve_session_speaker_embedding_dim,
     run_and_read_outputs,
-    speaker_embedding_width,
     warmup_onnx_session,
 )
 from .vits.utils import audio_float_to_int16
@@ -170,11 +170,6 @@ TRIM_MIN_SAMPLES = 2205
 TRIM_EOS_MAX_FRAMES = 0
 # Default hop length when config.json does not declare audio.hop_size.
 DEFAULT_HOP_SIZE = 256
-
-# Speaker embedding dimension for CAM++ models (the width used when the
-# graph's embedding axis is symbolic; a graph that declares its width, e.g.
-# 256 for the v1.12 voice-cloning exports, takes that width).
-_SPK_EMBED_DIM = SPEAKER_EMBEDDING_FALLBACK_DIM
 
 
 def _pad_phoneme_ids(
@@ -638,7 +633,8 @@ def _extract_speaker_embedding_from_audio(
         encoder_path: Path to CAM++ ONNX model.
 
     Returns:
-        Speaker embedding, shape [192], float32, L2-normalized.
+        Speaker embedding (the encoder's width, 192 for CAM++), float32,
+        L2-normalized.
     """
     import onnxruntime  # noqa: PLC0415
 
@@ -684,18 +680,51 @@ def _find_speaker_encoder(model_path: Path) -> Path | None:
     return None
 
 
-_SPK_EMB_ERROR_PREFIX = "piper-plus: speaker_embedding: "
+_SPK_EMB_ERROR_PREFIX = SPEAKER_EMBEDDING_ERROR_PREFIX
 
 
-def _check_embedding_width(emb: np.ndarray, embedding_dim: int, path: Path) -> None:
+def _check_embedding_width(emb: np.ndarray, embedding_dim: int, source) -> None:
     """Exit with ``piper-plus: speaker_embedding: wrong-dim`` when ``emb`` has
-    not the model's width (docs/spec/onnx-io-signature.toml [runtime_feed]);
-    the file is never padded or cut to fit."""
+    not the model's width (resolved when the model loaded,
+    docs/spec/onnx-io-signature.toml [runtime_feed]); the embedding is never
+    padded or cut to fit."""
     if emb.size != embedding_dim:
         raise SystemExit(
             f"{SPEAKER_EMBEDDING_WRONG_DIM_ERROR}: the model takes "
-            f"{embedding_dim} values, {path} has {emb.size}"
+            f"{embedding_dim} values, {source} has {emb.size}"
         )
+
+
+def _load_speaker_embedding_file(emb_path: Path) -> np.ndarray:
+    """A ``.npy`` speaker embedding as a flat float32 array.
+
+    docs/spec/inference-input-contract.toml [speaker_embedding]: a path that
+    does not exist is ``file-not-found``; one that is not a regular file, a
+    file numpy cannot read as ``.npy`` (magic / version / header / dtype /
+    truncated, a pickled object) and a file that holds no values are
+    ``unreadable``. Each exits with one line before any synthesis.
+    """
+    if not emb_path.exists():
+        raise SystemExit(f"{_SPK_EMB_ERROR_PREFIX}file-not-found ({emb_path})")
+    if not emb_path.is_file():
+        raise SystemExit(
+            f"{_SPK_EMB_ERROR_PREFIX}unreadable ({emb_path}: not a regular file)"
+        )
+    try:
+        loaded = np.load(str(emb_path), allow_pickle=False)
+        if not isinstance(loaded, np.ndarray):
+            # An .npz archive loads as a mapping, not as one array.
+            raise ValueError(f"not a .npy array ({type(loaded).__name__})")
+        emb = np.asarray(loaded, dtype=np.float32).reshape(-1)
+    except (EOFError, OSError, TypeError, ValueError) as e:
+        raise SystemExit(
+            f"{_SPK_EMB_ERROR_PREFIX}unreadable ({emb_path}: {e})"
+        ) from None
+    if emb.size == 0:
+        raise SystemExit(
+            f"{_SPK_EMB_ERROR_PREFIX}unreadable ({emb_path}: the file holds no values)"
+        )
+    return emb
 
 
 def _resolve_speaker_embedding(
@@ -706,7 +735,7 @@ def _resolve_speaker_embedding(
     speaker_id: int | None,
     model_path: Path,
     dataset_dir: Path | None,
-    embedding_dim: int = _SPK_EMBED_DIM,
+    embedding_dim: int,
 ) -> np.ndarray | None:
     """Resolve speaker embedding from the various input sources.
 
@@ -715,8 +744,10 @@ def _resolve_speaker_embedding(
       2. --speaker-audio + --speaker-encoder (extract at runtime)
       3. --speaker-id (look up pre-computed per-speaker embedding)
 
-    ``embedding_dim`` is the width the model's ``speaker_embedding`` input
-    declares (192 when symbolic).
+    ``embedding_dim`` is the width resolved when the model was loaded
+    (``resolve_session_speaker_embedding_dim``: the graph's static width,
+    else config.json ``speaker_embedding_dim``); an embedding of another
+    width fails with ``wrong-dim``.
 
     Returns:
         np.ndarray of shape [embedding_dim] or None if no embedding can be
@@ -725,15 +756,7 @@ def _resolve_speaker_embedding(
     # 1. Direct .npy file
     if speaker_embedding_path is not None:
         emb_path = Path(speaker_embedding_path)
-        if not emb_path.is_file():
-            raise SystemExit(f"{_SPK_EMB_ERROR_PREFIX}file-not-found ({emb_path})")
-        try:
-            loaded = np.load(str(emb_path), allow_pickle=False)
-            emb = np.asarray(loaded, dtype=np.float32).reshape(-1)
-        except (OSError, TypeError, ValueError) as e:
-            raise SystemExit(
-                f"{_SPK_EMB_ERROR_PREFIX}unreadable ({emb_path}: {e})"
-            ) from None
+        emb = _load_speaker_embedding_file(emb_path)
         _check_embedding_width(emb, embedding_dim, emb_path)
         _LOGGER.info("Loaded speaker embedding from %s", emb_path)
         return emb
@@ -755,7 +778,12 @@ def _resolve_speaker_embedding(
                 "Specify --speaker-encoder or place campplus.onnx near the model."
             )
             sys.exit(1)
-        return _extract_speaker_embedding_from_audio(audio_path, encoder_path)
+        emb = np.asarray(
+            _extract_speaker_embedding_from_audio(audio_path, encoder_path),
+            dtype=np.float32,
+        ).reshape(-1)
+        _check_embedding_width(emb, embedding_dim, f"the embedding of {audio_path}")
+        return emb
 
     # 3. Look up by speaker_id in pre-computed embeddings
     if speaker_id is not None:
@@ -768,7 +796,7 @@ def _resolve_speaker_embedding(
         for search_dir in search_dirs:
             npy_path = search_dir / f"speaker_{speaker_id}.npy"
             if npy_path.exists():
-                emb = np.load(str(npy_path)).astype(np.float32).reshape(-1)
+                emb = _load_speaker_embedding_file(npy_path)
                 _check_embedding_width(emb, embedding_dim, npy_path)
                 _LOGGER.info(
                     "Loaded per-speaker embedding for speaker_id=%d from %s",
@@ -1183,9 +1211,9 @@ def main():
     parser.add_argument(
         "--speaker-embedding",
         default=None,
-        help="Path to pre-computed speaker embedding .npy file with the width the "
-        "model's speaker_embedding input takes (192 for zero-shot models, 256 for "
-        "v1.12 voice-cloning models); another width is an error.",
+        help="Path to pre-computed speaker embedding .npy file (float32) as wide "
+        "as the model's speaker_embedding input (the graph's width, else "
+        "config.json speaker_embedding_dim); another width is an error.",
     )
     parser.add_argument(
         "--dataset-dir",
@@ -1310,14 +1338,37 @@ def main():
     args.output_dir = Path(args.output_dir)
     args.output_dir.mkdir(parents=True, exist_ok=True)
 
+    # config.json: required with --text, optional for JSONL input (it then
+    # supplies speaker_embedding_dim). An explicit --config must exist.
+    config_path = resolve_config_path(args.model, args.config)
+    config: dict | None = None
+    if config_path.exists():
+        with open(config_path, encoding="utf-8") as f:
+            config = json.load(f)
+    elif args.text or args.config:
+        _LOGGER.error(
+            "config.json not found at %s. Use --config to specify path.",
+            config_path,
+        )
+        sys.exit(1)
+
     _LOGGER.debug("Loading model from %s", args.model)
     model = create_session_with_cache(args.model, device=args.device)
     _LOGGER.info(
         "Loaded model from %s (providers: %s)", args.model, model.get_providers()
     )
+    # Width of the speaker_embedding input, fixed at load (the rule of PR
+    # #1418, docs/spec/inference-input-contract.toml
+    # [speaker_embedding.resolution]): the graph's static width, checked
+    # against config.json speaker_embedding_dim; a dynamic axis needs that
+    # key (dim-unknown otherwise, no 192 / 256 is guessed).
+    try:
+        spk_emb_dim = resolve_session_speaker_embedding_dim(model, config)
+    except ValueError as e:
+        raise SystemExit(str(e)) from None
     # A non-float32 audio output only logs a warning here; the synthesis
     # below exits with "piper-plus: output: wrong-dtype".
-    warmup_onnx_session(model)
+    warmup_onnx_session(model, speaker_embedding_dim=spk_emb_dim)
 
     # Check which optional inputs the ONNX model accepts
     input_names = [inp.name for inp in model.get_inputs()]
@@ -1348,7 +1399,7 @@ def main():
             speaker_id=args.speaker_id,
             model_path=model_path,
             dataset_dir=dataset_dir,
-            embedding_dim=speaker_embedding_width(model) or _SPK_EMBED_DIM,
+            embedding_dim=spk_emb_dim,
         )
         if resolved_spk_emb is None and (
             args.speaker_audio is not None or args.speaker_embedding is not None
@@ -1378,19 +1429,7 @@ def main():
     # Handle --text mode: convert text to phoneme_ids and prosody_features
     phoneme_id_map = None
     if args.text:
-        # Load config.json for phoneme_id_map
-        config_path = resolve_config_path(args.model, args.config)
-
-        if not config_path.exists():
-            _LOGGER.error(
-                "config.json not found at %s. Use --config to specify path.",
-                config_path,
-            )
-            sys.exit(1)
-
-        with open(config_path, encoding="utf-8") as f:
-            config = json.load(f)
-
+        assert config is not None  # checked when the model loaded
         phoneme_id_map = config.get("phoneme_id_map")
         if not phoneme_id_map:
             _LOGGER.error("phoneme_id_map not found in config.json")
@@ -1521,6 +1560,7 @@ def main():
                     speaker_id=speaker_id,
                     language_id=language_id,
                     speaker_embedding=spk_emb,
+                    speaker_embedding_dim=spk_emb_dim,
                 )
             )
         except ValueError as e:
