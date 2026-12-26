@@ -102,6 +102,13 @@ on:
       # Files the tests open (scripts/check_helper_fixture_triggers.py, #1113).
       - 'scripts/check_checkpoint_compat.py'
       - 'scripts/check_onnx_inputs.py'
+      # The ONNX I/O signature tests (test_onnx_io_signature.py, Issue #1442).
+      - 'docs/spec/onnx-io-signature.toml'
+      - 'docs/spec/onnx-export-contract.toml'
+      - 'docs/spec/model-sha256-manifest.toml'
+      - 'test/models/multilingual-test-medium.onnx'
+      - 'test/models/zero-shot-test.onnx'
+      - 'tests/fixtures/mb_istft_speaker_embedding/build_fixture.py'
       - 'scripts/prepare_single_speaker_finetune.py'
       - 'tests/fixtures/audio-corpus/parity/deterministic_phoneme_ids.jsonl'
       - 'tests/fixtures/g2p/encode_training_layout.json'
@@ -204,6 +211,13 @@ on:
       # Files the tests open (scripts/check_helper_fixture_triggers.py, #1113).
       - 'scripts/check_checkpoint_compat.py'
       - 'scripts/check_onnx_inputs.py'
+      # The ONNX I/O signature tests (test_onnx_io_signature.py, Issue #1442).
+      - 'docs/spec/onnx-io-signature.toml'
+      - 'docs/spec/onnx-export-contract.toml'
+      - 'docs/spec/model-sha256-manifest.toml'
+      - 'test/models/multilingual-test-medium.onnx'
+      - 'test/models/zero-shot-test.onnx'
+      - 'tests/fixtures/mb_istft_speaker_embedding/build_fixture.py'
       - 'scripts/prepare_single_speaker_finetune.py'
       - 'tests/fixtures/audio-corpus/parity/deterministic_phoneme_ids.jsonl'
       - 'tests/fixtures/g2p/encode_training_layout.json'
