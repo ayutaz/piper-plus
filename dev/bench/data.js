@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798260386238,
+  "lastUpdate": 1798270080000,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -4584,6 +4584,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 215.1,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "ba9b635b4611536829041a6c920809ae84bf77be",
+          "message": "fix(ssml): align SSML parsing and synthesis across all runtimes (#1415)\n\n* fix(ssml): apply the shared SSML rules in the Python runtime and Docker\n\nThe runtime parser, envelope check, synthesis path and Docker server now\nfollow ssml-contract.toml and read the shared fixture in their tests.\n\n* fix(ssml): apply the shared SSML rules in the Rust crates\n\nParser, envelope, synthesis and plain sentence silence follow the\ncontract; the onnx SSML synthesis test now runs in rust-tests.yml.\n\n* fix(ssml): apply the shared SSML rules in Go\n\nThe parser, splitter envelope, synthesis path and chunk-size punctuation\nfollow the contract, and the library adds the SSML sentence silence.\n\n* fix(ssml): parse numbers culture-invariantly and synthesize SSML in C#\n\nThe CLI float flags and SSML numbers use InvariantCulture, and SSML text\ngoes through the new SsmlSynthesizer path that follows the contract.\n\n* fix(ssml): apply the shared SSML rules in C++ and the C API\n\nThe parser matches ElementTree, and --output-raw and the C API one-shot\nand streaming entries synthesize SSML instead of reading tags aloud.\n\n* fix(ssml): define one SSML contract and check every runtime against it\n\nThe canonical parser, toml and fixture (schema 2) add the number, space,\nenvelope and synthesis rules; the npm g2p parser and the gate follow.\n\n* docs(changelog): record the SSML parity fixes of #1080\n\nLists the per-runtime SSML fixes and the new Rust SynthesisParams field.\n\n* ci(g2p): run the Python g2p tests when the SSML fixture changes\n\ntest_ssml_contract_fixture.py reads tests/fixtures/ssml/contract.json.\n\n* fix(ssml): synthesize SSML in the Python PiperPlus API\n\nPiperPlus and Wyoming on top of it now share PiperVoice's SSML path\ninstead of reading tags aloud, and the gate checks this entry too.\n\n* style(go): group the ssml import and stop shadowing min in the SSML fixture test\n\n- text_splitter.go: put the module import in its own group after the\n  standard library (gofumpt / goimports)\n- contract_fixture_test.go: rename the min parameter to minCases so it\n  does not shadow the predeclared min (predeclared)\n\n* fix(ssml): bound numeric character references before the rune conversion\n\n- Go checkCharRefs converted the ParseUint result to a rune without an\n  upper bound check (CodeQL go/incorrect-integer-conversion): values of\n  2^31 or more wrapped to a negative rune. Reject anything past U+10FFFF\n  before converting; the outcome (fall back to plain text) is unchanged\n- add a test that pins the fallback for &#x110000; and for references\n  that do not fit in a rune, and that U+10FFFF is still accepted\n- C# CountCodePoints: use a discard for the unused loop variable\n  (CodeQL cs/useless-assignment-to-local)\n\n* docs(changelog): move the #1080 entries off the section heads\n\ndev adds its entries at the top of Changed and Fixed; placing ours\nlower keeps GitHub's merge, which ignores merge=union, conflict-free.\n\n* docs(spec): mark the SSML cells this PR implements in the feature matrix\n\nC# CLI and iOS SPM (via the C API) close their SSML gaps, max_gaps drops\nto 176, and the generated map and skill summary are regenerated.\n\n* fix(ssml): synthesize SSML segment by segment in the Docker images\n\nThe inference server and the WebUI apply <break> and <prosody rate> as\nPiperVoice does, and their feature-matrix SSML cells are implemented.\n\n* fix(ssml): synthesize SSML in the Hugging Face Space\n\nThe main and zero-shot tabs follow the shared SSML synthesis rules, and\nthe gate checks that every synthesis entry point reads the fixture.\n\n* fix(ssml): keep punctuation-only SSML segments in the Docker images\n\nA segment such as \".\" no longer fails the document; it follows the ID\npath as PiperVoice does, and is skipped only when it has no IDs.\n\n* ci(triggers): check the fixtures of the WebUI and Space tests\n\ntest-trigger-map.toml now lists docker/webui and huggingface-space/tests,\nso a fixture missing from their workflow paths fails the gate.\n\n* docs(changelog): add the Hugging Face Space to the #1080 SSML entry\n\nThe Space's main and zero-shot tabs now synthesize SSML too.\n\n* test(cpp): run the SSML locale test without an installed locale\n\n- SsmlParseBreakTime.LocaleIndependent skipped on stock Ubuntu runners,\n  which have no ',' decimal locale, and the skip allowlist gate failed the\n  C++ Release job\n- The C++ global locale now gets a ',' decimal separator from a numpunct\n  facet, so the test always runs; the C locale also switches when one is\n  installed\n- Removing the classic() imbue in ssml.cpp makes the test fail\n\n* test(docs): regenerate the doc examples audit after merging dev\n\n- dev's iOS guide change (#1414) moved the lines the audit records\n\n* fix(ssml): strip tags in linear time on the parse-error fallback\n\n- CodeQL py/polynomial-redos: re.sub(\"<[^>]*>\") retries at every `<` with\n  no `>` after it, so `<speak>` plus a run of `<` took seconds in Python\n  and about 5 s in V8 at the 100 000 code point limit\n- Python g2p and npm @piper-plus/g2p now scan with find/indexOf and give\n  the regex's result; tests compare against the regex and bound the time\n  at the size limit (both failed before the change)\n- C# keeps its generated regex, which stays fast; a test pins it. Go and\n  Rust use linear regex engines and C++ already scans by hand\n- The XML parse comment notes why no DTD, and so no entity expansion, can\n  reach ElementTree (CodeQL py/xml-bomb)\n\n* docs(npm): note the linear SSML fallback strip in the g2p changelog\n\n* test(csharp): raise the PiperPlus.Core bundle baseline for the SSML synthesizer\n\n- The SSML synthesizer and parser rewrite in this PR add about 600 lines to\n  PiperPlus.Core, so the package grows from 142866 to 151130 bytes (+5.78%),\n  past the 5% tolerance of the bundle size gate.\n- The new baseline is observed_bytes from the CI job's bundle-size-report.json\n  (run 51318354469). The other packages stay within tolerance and keep theirs.\n\n* fix(csharp): strip SSML fallback tags in linear time\n\n- the .NET `<[^>]*>` regex retried at every `<` with no `>` after it and\n  took 3.3 s on a macOS CI runner for `<speak>` plus a run of `<` at the\n  100 000 code point limit (LtRunAtTheSizeLimit_IsFast, 2 s budget)\n- SsmlParser.StripTags scans with IndexOf like the Python, npm and C++\n  fallbacks; tests pin the result against the contract regex on fixed and\n  2000 random inputs\n\n* test(ci): use the shared bundle size baselines of the open PRs\n\n- dev's piper-plus crate already measures about 370 KB, 5% over the\n  351988 baseline, and five open PRs each raise the crate and\n  PiperPlus.Core rows to their own measurement; different values on the\n  same JSON line would conflict as soon as one of them merges\n- every open PR now writes the same values, the largest measurement:\n  cargo::piper-plus 375170 and nuget::PiperPlus.Core 152563, both within\n  the 5% tolerance of each PR's CI measurement\n\n* test(ci): use the shared piper-plus crate size baseline here too\n\n- dev's crate already measures about 4% over the 351988 baseline and this\n  PR adds the SSML parity code to piper-core, which takes it past the 5%\n  tolerance; the other open PRs write 375170 on that row, so the same\n  value keeps the JSON line free of conflicts\n\n* chore(changelog): move this PR's [Unreleased] entries to changelog.d\n\n- dev now takes CHANGELOG entries as changelog.d/<name>.<category>.md fragments, so pull requests no longer conflict on CHANGELOG.md [Unreleased].\n- The entries move unchanged, one fragment per section.",
+          "timestamp": "2026-12-26T02:13:22-05:00",
+          "tree_id": "ac4abd774f41c7a2ddc56880a2a2b011ec251c10",
+          "url": "https://github.com/ayutaz/piper-plus/commit/ba9b635b4611536829041a6c920809ae84bf77be"
+        },
+        "date": 1798270078060,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0604,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 15.3,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 16.6,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 540.3,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 216,
             "unit": "MB"
           },
           {
