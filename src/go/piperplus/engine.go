@@ -36,6 +36,9 @@ type OnnxEngine struct {
 	// speakerEmbeddingDim is the declared width of the speaker_embedding
 	// input (0 when absent or symbolic); used by warmup.
 	speakerEmbeddingDim int64
+	// hasSpeakerEmbeddingMask is true when the model has a
+	// speaker_embedding_mask input; IsZeroShot reads it.
+	hasSpeakerEmbeddingMask bool
 }
 
 // containsName checks whether name exists in the given InputOutputInfo slice.
@@ -48,13 +51,13 @@ func containsName(infos []ort.InputOutputInfo, name string) bool {
 	return false
 }
 
-// inspectModel returns the model's capabilities and the declared width of
-// its speaker_embedding input (0 when the input is absent or its width is
-// symbolic).
-func inspectModel(modelPath string) (*ModelCapabilities, int64, error) {
+// inspectModel returns the model's capabilities, the declared width of its
+// speaker_embedding input (0 when the input is absent or its width is
+// symbolic) and whether it has a speaker_embedding_mask input.
+func inspectModel(modelPath string) (*ModelCapabilities, int64, bool, error) {
 	inputs, outputs, err := ort.GetInputOutputInfo(modelPath)
 	if err != nil {
-		return nil, 0, &ModelLoadError{
+		return nil, 0, false, &ModelLoadError{
 			Path: modelPath,
 			Err:  fmt.Errorf("failed to read model info: %w", err),
 		}
@@ -73,12 +76,12 @@ func inspectModel(modelPath string) (*ModelCapabilities, int64, error) {
 			embDim = info.Dimensions[1]
 		}
 	}
-	return caps, embDim, nil
+	return caps, embDim, containsName(inputs, "speaker_embedding_mask"), nil
 }
 
 // newOnnxEngine creates a new OnnxEngine for the given model and config.
 func newOnnxEngine(modelPath string, config *VoiceConfig, sessOpts *ort.SessionOptions, logger *slog.Logger) (*OnnxEngine, error) {
-	caps, embDim, err := inspectModel(modelPath)
+	caps, embDim, hasMask, err := inspectModel(modelPath)
 	if err != nil {
 		return nil, err
 	}
@@ -136,7 +139,8 @@ func newOnnxEngine(modelPath string, config *VoiceConfig, sessOpts *ort.SessionO
 		outputNames:  outputNames,
 		logger:       logger,
 
-		speakerEmbeddingDim: embDim,
+		speakerEmbeddingDim:     embDim,
+		hasSpeakerEmbeddingMask: hasMask,
 	}, nil
 }
 
@@ -466,6 +470,13 @@ func (e *OnnxEngine) Synthesize(ctx context.Context, req *SynthesisRequest) (*Sy
 // Capabilities returns the detected model capabilities.
 func (e *OnnxEngine) Capabilities() ModelCapabilities {
 	return e.capabilities
+}
+
+// IsZeroShot reports whether the model is zero-shot: it has a
+// speaker_embedding input and no speaker_embedding_mask input. Such a model
+// takes ZeroShotSpeakerEmbeddingDim embedding values.
+func (e *OnnxEngine) IsZeroShot() bool {
+	return e.capabilities.HasSpeakerEmbedding && !e.hasSpeakerEmbeddingMask
 }
 
 // Close destroys the ONNX session and releases resources.
