@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798270080000,
+  "lastUpdate": 1798285496998,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -4638,6 +4638,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 216,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "8005ea91d691704b3e72ac803f6bd3ae13609635",
+          "message": "fix(runtime): accept pt dialect codes and unify --language resolution (#1417)\n\n* fix(rust): route pt dialect codes and unknown --language like the contract\n\npiper-core, the CLI, the WASM crate and the Swift C FFI take pt / pt-BR / pt-br (BR) and pt-PT / pt-pt (EU) with the pt language id; an unmapped code is an error and a model without a map warns once.\n\n* fix(go): route pt dialect codes and unknown --language like the contract\n\nVoice.Synthesize, the CLI and the HTTP server take pt / pt-BR / pt-br (BR) and pt-PT / pt-pt (EU) with the pt language id; an unmapped code is an error (400 on the server) and a model without a map warns once.\n\n* fix(csharp): route pt dialect codes and unknown --language like the contract\n\nThe CLI's text mode and JSON input take pt / pt-BR / pt-br (BR) and pt-PT / pt-pt (EU) with the pt language id; an unmapped code exits non-zero and a model without a map warns once.\n\n* fix(cpp): stop on unknown --language and keep the pt dialect in the C API\n\nThe CLI (--language and JSON-input lines) and the C API resolve codes through language_code.cpp: unmapped codes and out-of-range ids are errors, a model without a map warns, and pt-PT / pt-pt reach the European phonemizer, so Kotlin reads EU too.\n\n* fix(npm): route pt dialect codes and unknown languages like the contract\n\npiper-plus synthesize / synthesizeStreaming / synthesizeSsml and @piper-plus/g2p take pt / pt-BR / pt-br (BR) and pt-PT / pt-pt (EU) with the pt id; a code the model lacks throws, and a model without a map warns once.\n\n* fix(python): route pt dialect codes and warn for map-less --language\n\nThe runtime CLI, Voice API, HTTP server, WebUI, infer_onnx, Wyoming and the Docker API / WebUI take the five pt codes with the pt id; a model without a language_id_map now warns and goes on instead of exiting 2.\n\n* ci(contracts): pin --language resolution and pt codes at every entry\n\ncli-flag-contract [language_resolution] states the #1019 rules with a test per CLI, and pt-dialect-contract [entry_point_tests] requires each TTS entry's test to read the parity fixture through all five codes.\n\n* ci(rust): key the CLI cache on the pt fixture and remeasure unwrap density\n\nThe piper-wasm tests embed tests/fixtures/g2p/pt_dialect_parity.json, so the build-cli Rust key hashes it; the unwrap budget records the new measurements and lowers the piper-wasm cap to measured + 0.2.\n\n* fix(rust): quiet the map-less warning and read an empty language as auto\n\n--quiet drops the warning for a model without a language_id_map, and an empty code is no language in the CLI, piper-core, piper-python, the WASM phonemize and the C FFI.\n\n* fix(go): read an empty language as auto and reject unknown HTTP language ids\n\nAn empty --language, WithLanguage, JSONL language or HTTP language is no language; the HTTP server answers 400 for a language id the model lacks, and --quiet keeps dropping the map-less warning.\n\n* fix(csharp): drop the map-less --language warning under --quiet\n\nThe CLI prints the warning for a model without a language_id_map only without --quiet (errors stay), and --language \"\" means no language.\n\n* feat(capi): add piper_plus_set_language for code-based synthesis language\n\nSynthesis by code keeps the pt dialect (pt-PT reads European with the pt index); the Kotlin engine exposes it, and the C++ CLI and C API read an empty code as auto and drop the map-less warning under --quiet.\n\n* feat(swift): accept the pt dialect codes and wrap piper_plus_set_language\n\nPiperPlusG2P.Language(code:) takes pt / pt-BR / pt-br and pt-PT / pt-pt, and the PiperPlus module calls piper_plus_set_language through piperPlusSetLanguage.\n\n* test(android): check the engine JNI bindings from tests/scripts\n\nNo CI job runs android/piper-plus JVM tests, so the export and set_language contract moves to a tests/scripts test that scripts-tests.yml runs on every PR.\n\n* fix(npm): initialize map-less models and keep unknown languages errors\n\npiper-plus builds the JS G2P for a model without language_id_map without Japanese, the Rust WASM adapter no longer falls back for an unknown language, and an empty language means auto; @piper-plus/g2p becomes 0.5.1.\n\n* fix(python): reject unknown HTTP language ids and read empty codes as auto\n\nThe HTTP server answers 400 for an out-of-range ?language_id=, an empty language is no language everywhere, infer_onnx JSONL lines resolve language / language_id, and docker-build mounts the pt fixture for the API test.\n\n* ci(contracts): pin --quiet, empty and combined language rules\n\ncli-flag-contract [language_resolution] adds the --quiet, empty-code, combined-code and HTTP-id rules and the Wyoming known difference, the help captures carry the new --language texts, and CHANGELOG records set_language.\n\n* ci(android): run the engine module's JVM tests in kotlin-g2p-ci\n\nRestore JniBindingContractTest with its sources declared as Gradle inputs and run :piper-plus:testReleaseUnitTest in the L1 job.\n\n* ci(contracts): record the npm map-less Japanese model as a known difference\n\nThe npm package stops Japanese text on a map-less model with a reason instead of warning, since reading it needs the 30 MB WASM G2P.\n\n* docs: document Language(code:), piperPlusSetLanguage and pt dialect codes\n\nUse Language(code:) in HelloG2P, list pt-BR / pt-PT in the open-webui guide and note the phonemize language of piper_plus_set_language.\n\n* test(docs): regenerate the doc examples audit for the new Swift examples\n\nThe Swift G2P and iOS guides gained two code blocks for Language(code:) and piperPlusSetLanguage.\n\n* fix(cpp): set policies in the cli_language_code script for CMake 3.x\n\ncmake -P leaves CMP0057 OLD on CMake 3.x, so IN_LIST failed on the Windows runner; declare the project's minimum version.\n\n* test(ci): raise the piper-plus crate size baseline to the CI measurement\n\n- the crate package measured 370259 bytes on the ubuntu-24.04 runner,\n  +5.19% over the 351988 baseline (tolerance 5%): this PR adds about 400\n  lines to piper-core for the language-code handling, on top of the\n  streaming changes dev took since the baseline was set\n- value copied from the job's bundle-size-report.json\n\n* test(ci): use the shared bundle size baselines of the open PRs\n\n- dev's piper-plus crate already measures about 370 KB, 5% over the\n  351988 baseline, and five open PRs each raise the crate and\n  PiperPlus.Core rows to their own measurement; different values on the\n  same JSON line would conflict as soon as one of them merges\n- every open PR now writes the same values, the largest measurement:\n  cargo::piper-plus 375170 and nuget::PiperPlus.Core 152563, both within\n  the 5% tolerance of each PR's CI measurement\n\n* chore(changelog): move this PR's [Unreleased] entries to changelog.d\n\n- dev now takes CHANGELOG entries as changelog.d/<name>.<category>.md fragments, so pull requests no longer conflict on CHANGELOG.md [Unreleased].\n- The entries move unchanged, one fragment per section.\n\n* test(wasm): skip the ORT warmup in the language code tests\n\n#1412 made initialize() run the warmup inferences, and these tests count the\nmodel's runs (\"the model must not run\"), so 14 of them failed after the merge.\n\n* test(docker): expect an error for a CJK punctuation case the model lacks\n\n#1412 reads the CJK punctuation fixture's Latin languages through the server,\nsv included; with this PR a language missing from the model's\nlanguage_id_map is an error (#1019), so the sv cases now check that error.\n\n* test(bundle-size): raise the piper-plus npm baseline to the measured size\n\n- The bundle size gate measured piper-plus-0.9.1.tgz at 829.7 KiB on the\n  ubuntu-24.04 runner (run 51879189235), 3.05% over the 805.2 KiB baseline\n  and outside the 3% tolerance.\n- About 2% of that is already on dev (a local pack of dev is 2.0% over the\n  baseline); the rest is the pt dialect codes and language resolution this\n  branch adds to the npm package, an intended change.",
+          "timestamp": "2026-12-26T06:28:12-05:00",
+          "tree_id": "8487930a104cb611980eccdc73c0540992876855",
+          "url": "https://github.com/ayutaz/piper-plus/commit/8005ea91d691704b3e72ac803f6bd3ae13609635"
+        },
+        "date": 1798285495177,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0766,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 19,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 23.1,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 404.3,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 218.2,
             "unit": "MB"
           },
           {
