@@ -152,6 +152,37 @@ impl VoiceConfig {
         self.is_multilingual()
     }
 
+    /// 呼び出し側が指定した言語コードの language ID (Issue #1399 / #1019)。
+    ///
+    /// - `language_id_map` が空 (単一言語モデル): `Ok(None)`。ID は渡さない。
+    /// - `pt` / `pt-BR` / `pt-br` / `pt-PT` / `pt-pt` は map の `"pt"` の ID
+    ///   (`docs/spec/pt-dialect-contract.toml` `[language_codes]`)。方言は
+    ///   phonemizer の選択にだけ効く。
+    /// - map に無いコード: [`PiperError::UnsupportedLanguage`]。メッセージに
+    ///   指定されたコードと map のコード一覧を入れる。
+    pub fn resolve_language_id(&self, code: &str) -> Result<Option<i64>, PiperError> {
+        if self.language_id_map.is_empty() {
+            return Ok(None);
+        }
+        let key = piper_plus_g2p::language_code::language_id_key(code);
+        match self.language_id_map.get(key) {
+            Some(&id) => Ok(Some(id)),
+            None => Err(PiperError::UnsupportedLanguage {
+                code: format!(
+                    "'{code}' is not in this model's language_id_map (available: {})",
+                    self.available_languages().join(", ")
+                ),
+            }),
+        }
+    }
+
+    /// `language_id_map` のコードを名前順に返す。
+    pub fn available_languages(&self) -> Vec<&str> {
+        let mut codes: Vec<&str> = self.language_id_map.keys().map(String::as_str).collect();
+        codes.sort_unstable();
+        codes
+    }
+
     /// prosody_features テンソルが必要か (phoneme_id_map に prosody 関連キーがあるか)
     pub fn needs_prosody(&self) -> bool {
         // prosody_features の有無はONNXモデルの入力ノードで判定するのが正確
@@ -430,5 +461,60 @@ mod tests {
         }"#;
         let config: VoiceConfig = serde_json::from_str(json).unwrap();
         assert!(config.validate().is_ok());
+    }
+
+    // Language codes (Issue #1399 / #1019, docs/spec/pt-dialect-contract.toml
+    // [language_codes]).
+
+    fn six_language_config() -> VoiceConfig {
+        serde_json::from_str(
+            r#"{
+                "num_languages": 6,
+                "phoneme_type": "multilingual",
+                "language_id_map": {"ja": 0, "en": 1, "zh": 2, "es": 3, "fr": 4, "pt": 5}
+            }"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn test_resolve_language_id_takes_pt_for_the_five_portuguese_codes() {
+        let config = six_language_config();
+        for code in ["pt", "pt-BR", "pt-br", "pt-PT", "pt-pt"] {
+            assert_eq!(config.resolve_language_id(code).unwrap(), Some(5), "{code}");
+        }
+        assert_eq!(config.resolve_language_id("ja").unwrap(), Some(0));
+        assert_eq!(config.resolve_language_id("fr").unwrap(), Some(4));
+    }
+
+    #[test]
+    fn test_resolve_language_id_rejects_a_code_outside_the_map() {
+        let config = six_language_config();
+        // ko / sv have phonemizers but this model has no ID for them; the
+        // Portuguese spellings outside the contract are not Portuguese.
+        // A combined code (`ja-en`, `ja-pt-PT`) is not a key of the map, so it
+        // is rejected like any other unmapped code (Issue #1399 rule 9).
+        for code in [
+            "ko", "sv", "PT-pt", "pt_PT", "PT", "xx", "ja-en", "ja-pt-PT",
+        ] {
+            match config.resolve_language_id(code) {
+                Err(PiperError::UnsupportedLanguage { code: message }) => {
+                    assert!(message.contains(&format!("'{code}'")), "{message}");
+                    assert!(
+                        message.contains("available: en, es, fr, ja, pt, zh"),
+                        "{message}"
+                    );
+                }
+                other => panic!("{code}: expected UnsupportedLanguage, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn test_resolve_language_id_without_a_map_gives_no_id() {
+        let config: VoiceConfig = serde_json::from_str(r#"{"phoneme_type": "openjtalk"}"#).unwrap();
+        for code in ["ja", "pt-PT", "xx"] {
+            assert_eq!(config.resolve_language_id(code).unwrap(), None, "{code}");
+        }
     }
 }

@@ -691,14 +691,57 @@ def test_streaming_jsonl_text_line_uses_its_language_and_speaker(
     assert seen == [{"speaker_id": 3, "language": "en", "speaker_embedding": None}]
 
 
+def test_streaming_reads_language_codes_as_the_non_streaming_path(
+    monkeypatch, model, session
+):
+    """A line's ``language`` code and ``--language ""`` follow the --language
+    rules (Issue #1019 rules 5 and 8), as the non-streaming path reads them."""
+    onnx, config = model
+    seen: list[dict] = []
+    real = PiperPlus.synthesize_stream
+
+    def _spy(self, text, **kwargs):
+        seen.append(kwargs)
+        return real(self, text, **kwargs)
+
+    monkeypatch.setattr(PiperPlus, "synthesize_stream", _spy)
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        [
+            json.dumps({"text": "Hi.", "language": "en"}) + "\n",
+            json.dumps({"text": "Hi.", "language": ""}) + "\n",
+        ],
+    )
+
+    _run(
+        monkeypatch,
+        session,
+        ["-m", str(onnx), "-c", str(config), "--streaming", "--json-input", "-l", ""],
+    )
+
+    assert seen == [
+        {"speaker_id": 0, "language": "en", "speaker_embedding": None},
+        {"speaker_id": 0, "language": None, "speaker_embedding": None},
+    ]
+
+
 @pytest.mark.parametrize(
     ("line", "message"),
     [
         ({"text": "Hi.", "output_file": "x.wav"}, "output_file"),
         ({"speaker_id": 0}, "phoneme_ids"),
         ({"text": "Hi.", "language_id": 7}, "language_id"),
+        ({"text": "Hi.", "language": "pt-PT"}, "'pt-PT'"),
+        ({"phoneme_ids": [1, 8, 2], "language_id": 7}, "language_id"),
     ],
-    ids=["output_file", "no-input", "unknown-language"],
+    ids=[
+        "output_file",
+        "no-input",
+        "unknown-language",
+        "unknown-language-code",
+        "unknown-language-phoneme-ids",
+    ],
 )
 def test_streaming_jsonl_rejects_a_line_it_cannot_stream(
     monkeypatch, model, session, capsys, line, message

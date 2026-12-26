@@ -341,6 +341,46 @@ describe('G2P.encode (non-JA)', () => {
 // dispose()
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// options.language -- "" and combined codes (Issue #1399 rules 8 / 9)
+// ---------------------------------------------------------------------------
+
+describe('G2P options.language: "" and combined codes', () => {
+    let g2p;
+
+    before(async () => {
+        g2p = await G2P.create({ languages: ['en', 'es', 'sv', 'pt', 'pt-PT'] });
+    });
+
+    after(() => {
+        g2p.dispose();
+    });
+
+    // "" is no language: the text is detected, as with the option left out.
+    for (const text of ['Hello world', 'Jag är här och det är bra', 'noite']) {
+        it(`language "" detects the language of ${JSON.stringify(text)}`, () => {
+            const auto = g2p.phonemizeWithProsody(text);
+            assert.deepEqual(g2p.phonemize(text, { language: '' }), g2p.phonemize(text));
+            assert.deepEqual(g2p.phonemizeWithProsody(text, { language: '' }), auto);
+            const map = { _: [0], '^': [1], $: [2] };
+            assert.deepEqual(g2p.encode(text, map, { language: '' }), g2p.encode(text, map));
+        });
+    }
+
+    // A combined code is not one language, even when each part is enabled.
+    for (const language of ['en-es', 'es-pt-PT', 'pt-PT-en']) {
+        it(`language ${language} is not a language code`, () => {
+            for (const call of [
+                () => g2p.phonemize('hola', { language }),
+                () => g2p.phonemizeWithProsody('hola', { language }),
+                () => g2p.encode('hola', { _: [0] }, { language }),
+            ]) {
+                assert.throws(call, /not initialised/, language);
+            }
+        });
+    }
+});
+
 describe('G2P.dispose', () => {
     it('should not throw on double dispose', async () => {
         const g2p = await G2P.create({ languages: ['en'] });

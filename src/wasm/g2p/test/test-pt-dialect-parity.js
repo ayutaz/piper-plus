@@ -57,17 +57,39 @@ for (const [dialect, g2p] of [
 }
 
 describe("pt dialect parity: G2P facade", () => {
-  for (const [dialect, language] of [
-    ["br", "pt"],
-    ["eu", "pt-PT"],
+  // Every code of the contract's [language_codes]: pt / pt-BR / pt-br read
+  // BR and pt-PT / pt-pt read EU, both in G2P.create({ languages }) and in
+  // the language option. The result names the canonical code.
+  for (const [dialect, language, canonical] of [
+    ["br", "pt", "pt"],
+    ["br", "pt-BR", "pt"],
+    ["br", "pt-br", "pt"],
+    ["eu", "pt-PT", "pt-PT"],
+    ["eu", "pt-pt", "pt-PT"],
   ]) {
     it(`phonemize / phonemizeWithProsody with language ${language}`, async () => {
       const g2p = await G2P.create({ languages: [language] });
       for (const ex of examples) {
         const want = ex[dialect].map(mapToken);
-        assert.deepEqual(g2p.phonemize(ex.word, { language }).tokens, want, ex.word);
+        const result = g2p.phonemize(ex.word, { language });
+        assert.deepEqual(result.tokens, want, ex.word);
+        assert.equal(result.language, canonical, ex.word);
         assert.deepEqual(g2p.phonemizeWithProsody(ex.word, { language }).tokens, want, ex.word);
       }
     });
   }
+
+  it("the other dialect's code reads its own dialect on a G2P with both", async () => {
+    const g2p = await G2P.create({ languages: ["pt-BR", "pt-pt"] });
+    const ex = examples[0];
+    assert.deepEqual(g2p.phonemize(ex.word, { language: "pt-br" }).tokens, ex.br.map(mapToken));
+    assert.deepEqual(g2p.phonemize(ex.word, { language: "pt-PT" }).tokens, ex.eu.map(mapToken));
+  });
+
+  it("other spellings of the region subtag are not language codes", async () => {
+    const g2p = await G2P.create({ languages: ["pt", "pt-PT"] });
+    for (const language of ["PT-pt", "Pt-Br", "pt_PT"]) {
+      assert.throws(() => g2p.phonemize("noite", { language }), /not initialised/, language);
+    }
+  });
 });

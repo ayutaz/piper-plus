@@ -234,6 +234,9 @@ pub struct WasmPhonemizer {
     phonemizer: MultilingualPhonemizer,
     phoneme_id_map: PhonemeIdMap,
     encoder: PiperEncoder,
+    /// The codes of the model's `language_id_map`, in the order
+    /// `getSupportedLanguages()` returns them.
+    languages: Vec<String>,
 }
 
 impl std::fmt::Debug for WasmPhonemizer {
@@ -404,6 +407,20 @@ impl WasmPhonemizer {
                 .unwrap_or_else(|| "en".to_string())
         };
 
+        // `pt-PT` / `pt-pt` read European Portuguese with the model's `pt`
+        // (Issue #1399). Added after `default_latin`, so auto-detection never
+        // picks it; `getSupportedLanguages()` keeps the model's codes.
+        let model_languages = languages.clone();
+        #[cfg(feature = "pt")]
+        let (languages, phonemizers) = {
+            let (mut languages, mut phonemizers) = (languages, phonemizers);
+            piper_plus_g2p::language_code::register_portuguese_dialects(
+                &mut languages,
+                &mut phonemizers,
+            );
+            (languages, phonemizers)
+        };
+
         let multilingual = MultilingualPhonemizer::new(languages, default_latin, phonemizers);
 
         let encoder = PiperEncoder::new(config.phoneme_id_map.clone(), UnknownTokenMode::Skip)
@@ -418,6 +435,7 @@ impl WasmPhonemizer {
             phonemizer: multilingual,
             phoneme_id_map: config.phoneme_id_map,
             encoder,
+            languages: model_languages,
         })
     }
 
@@ -426,12 +444,20 @@ impl WasmPhonemizer {
     /// `language` is an optional language code (e.g. `"es"`, `"zh"`). When
     /// given, the text is split by script and its Latin parts are read as
     /// that language (Japanese: the whole text goes to OpenJTalk). Without
-    /// it, the language of each part is detected from its script.
+    /// it (or with `""`), the language of each part is detected from its
+    /// script.
+    ///
+    /// Portuguese takes the codes of `docs/spec/pt-dialect-contract.toml`
+    /// `[language_codes]`: `pt` / `pt-BR` / `pt-br` read Brazilian and
+    /// `pt-PT` / `pt-pt` European Portuguese; all five need `pt` in the
+    /// model's `language_id_map` (Issue #1399).
     ///
     /// # Errors
     ///
     /// Returns a JavaScript `Error` with a `.code` property:
     /// - `EMPTY_INPUT` — text is empty or whitespace-only
+    /// - `UNSUPPORTED_LANGUAGE` — `language` is not in the model's
+    ///   `language_id_map` (Issue #1019)
     /// - `PHONEMIZE_ERROR` — the G2P pipeline failed
     pub fn phonemize(
         &self,
@@ -445,6 +471,12 @@ impl WasmPhonemizer {
                  Provide at least one non-whitespace character.",
             ));
         }
+        // An empty language is no language: auto-detection (Issue #1399).
+        let language = piper_plus_g2p::language_code::specified(language.as_deref());
+        if let Some(code) = language {
+            self.check_language(code)
+                .map_err(|message| create_wasm_error(ERROR_UNSUPPORTED_LANGUAGE, &message))?;
+        }
 
         // Step 1: phonemize → raw tokens + prosody
         // With a language hint the text is split by script and the Latin
@@ -454,7 +486,7 @@ impl WasmPhonemizer {
         // the ZH-EN loanword table. Japanese keeps the whole text, because
         // OpenJTalk reads Latin letters itself (EN here is a letter-by-letter
         // passthrough unless setEnglishDictionary() was called).
-        let result = match language.as_deref() {
+        let result = match language {
             Some("ja") => self.phonemizer.phonemize_with_language_hint(text, "ja"),
             Some(hint) => self.phonemizer.phonemize_with_language(text, hint),
             None => self.phonemizer.phonemize_with_prosody(text),
@@ -503,7 +535,7 @@ impl WasmPhonemizer {
     /// (e.g. `["ja", "en", "zh", ...]`).
     #[wasm_bindgen(js_name = getSupportedLanguages)]
     pub fn get_supported_languages(&self) -> Vec<String> {
-        self.phonemizer.languages().to_vec()
+        self.languages.clone()
     }
 
     /// Load an external Japanese dictionary from serialized bytes.
@@ -615,6 +647,23 @@ impl WasmPhonemizer {
     #[wasm_bindgen(js_name = isZhEnDispatchEnabled)]
     pub fn is_zh_en_dispatch_enabled(&self) -> bool {
         self.phonemizer.is_zh_en_dispatch_enabled()
+    }
+}
+
+impl WasmPhonemizer {
+    /// `Err(message)` when `code` (a Portuguese dialect code counts as `pt`)
+    /// is not in the model's `language_id_map` (Issue #1019 / #1399).
+    fn check_language(&self, code: &str) -> Result<(), String> {
+        let key = piper_plus_g2p::language_code::language_id_key(code);
+        if self.languages.iter().any(|l| l == key) {
+            return Ok(());
+        }
+        let mut available = self.languages.clone();
+        available.sort();
+        Err(format!(
+            "Language '{code}' is not available in this model. Available: {}",
+            available.join(", ")
+        ))
     }
 }
 
@@ -805,6 +854,107 @@ fn golden_ids(p: &WasmPhonemizer, golden: &[String]) -> Vec<i32> {
         .encode_with_prosody_and_eos(golden, &vec![None; golden.len()], Some("$"))
         .unwrap();
     ids.iter().map(|&id| id as i32).collect()
+}
+
+/// `(word, br, eu)` of `tests/fixtures/g2p/pt_dialect_parity.json`, with the
+/// fixture's IPA `tʃ` / `dʒ` written as the PUA codepoint the G2P emits.
+/// Embedded so the wasm32 tests (Node, no file system) read it too.
+#[cfg(test)]
+#[allow(dead_code)]
+fn pt_dialect_examples() -> Vec<(String, Vec<String>, Vec<String>)> {
+    use piper_plus_g2p::token_map::token_to_pua;
+
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/g2p/pt_dialect_parity.json"
+    ))
+    .unwrap();
+    let tokens = |v: &serde_json::Value| -> Vec<String> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|t| {
+                let t = t.as_str().unwrap();
+                if t.chars().count() == 1 {
+                    t.to_string()
+                } else {
+                    token_to_pua(t)
+                        .unwrap_or_else(|| panic!("{t:?} has no PUA mapping"))
+                        .to_string()
+                }
+            })
+            .collect()
+    };
+    let mut out = Vec::new();
+    for case in fixture["test_cases"].as_array().unwrap() {
+        for example in case["examples"].as_array().unwrap() {
+            out.push((
+                example["word"].as_str().unwrap().to_string(),
+                tokens(&example["br"]),
+                tokens(&example["eu"]),
+            ));
+        }
+    }
+    assert!(!out.is_empty(), "fixture has no examples");
+    out
+}
+
+/// A model with `es` / `fr` / `pt` whose `phoneme_id_map` holds every
+/// fixture token (pad / BOS / EOS 0 / 1 / 2, the tokens 10 and up).
+#[cfg(test)]
+#[allow(dead_code)]
+fn pt_dialect_config() -> String {
+    let mut symbols = std::collections::BTreeSet::new();
+    for (_, br, eu) in pt_dialect_examples() {
+        symbols.extend(br);
+        symbols.extend(eu);
+    }
+    let mut id_map = serde_json::Map::new();
+    id_map.insert("_".into(), serde_json::json!([0]));
+    id_map.insert("^".into(), serde_json::json!([1]));
+    id_map.insert("$".into(), serde_json::json!([2]));
+    for (i, s) in symbols.iter().enumerate() {
+        id_map.insert(s.clone(), serde_json::json!([10 + i as i64]));
+    }
+    serde_json::json!({
+        "audio": {"sample_rate": 22050},
+        "num_speakers": 1,
+        "num_languages": 3,
+        "phoneme_type": "espeak",
+        "phoneme_id_map": id_map,
+        "language_id_map": {"es": 0, "fr": 1, "pt": 2}
+    })
+    .to_string()
+}
+
+/// For each code of `[language_codes]`, the words whose phoneme IDs from
+/// `phonemize(word, code)` differ from the fixture's dialect.
+#[cfg(test)]
+#[allow(dead_code)]
+fn pt_dialect_failures() -> Vec<String> {
+    let config = pt_dialect_config();
+    let p = WasmPhonemizer::new(&config).unwrap();
+    let id_map: serde_json::Value =
+        serde_json::from_str::<serde_json::Value>(&config).unwrap()["phoneme_id_map"].clone();
+    let mut failures = Vec::new();
+    for code in piper_plus_g2p::language_code::PORTUGUESE_CODES {
+        let european = matches!(code, "pt-PT" | "pt-pt");
+        for (word, br, eu) in pt_dialect_examples() {
+            let want: Vec<i32> = (if european { &eu } else { &br })
+                .iter()
+                .map(|t| id_map[t][0].as_i64().unwrap() as i32)
+                .collect();
+            let result = p.phonemize(&word, Some(code.to_string())).unwrap();
+            let got: Vec<i32> = result
+                .phoneme_ids()
+                .into_iter()
+                .filter(|id| *id > 2)
+                .collect();
+            if got != want {
+                failures.push(format!("{code} {word}: got {got:?}, want {want:?}"));
+            }
+        }
+    }
+    failures
 }
 
 // ===========================================================================
@@ -1420,6 +1570,63 @@ mod tests {
             .unwrap();
         });
     }
+
+    // -------------------------------------------------------------------
+    // Language codes (Issue #1399 / #1019)
+    // -------------------------------------------------------------------
+
+    #[cfg(feature = "pt")]
+    #[test]
+    fn test_every_portuguese_code_reads_its_dialect_from_the_fixture() {
+        let failures = pt_dialect_failures();
+        assert!(failures.is_empty(), "drift:\n{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn test_check_language_takes_the_model_codes_and_portuguese_dialects() {
+        let p = WasmPhonemizer::new(&pt_dialect_config()).unwrap();
+        for code in ["es", "fr", "pt", "pt-BR", "pt-br", "pt-PT", "pt-pt"] {
+            assert_eq!(p.check_language(code), Ok(()), "{code}");
+        }
+        for code in ["ja", "ko", "PT-pt", "pt_PT"] {
+            let message = p.check_language(code).unwrap_err();
+            assert_eq!(
+                message,
+                format!("Language '{code}' is not available in this model. Available: es, fr, pt")
+            );
+        }
+    }
+
+    /// An empty language is no language: the text is auto-detected, with no
+    /// UNSUPPORTED_LANGUAGE error (Issue #1399 rule 8).
+    #[test]
+    fn test_phonemize_reads_an_empty_language_as_auto_detection() {
+        let p = WasmPhonemizer::new(&pt_dialect_config()).unwrap();
+        for text in ["altitude", "olá mundo"] {
+            let auto = p.phonemize(text, None).unwrap();
+            let empty = p.phonemize(text, Some(String::new())).unwrap();
+            assert_eq!(empty.phoneme_ids, auto.phoneme_ids, "{text}");
+            assert_eq!(empty.prosody_features, auto.prosody_features, "{text}");
+        }
+    }
+
+    /// A combined code (`ja-en`, `es-pt-PT`) is not one language of the map
+    /// (Issue #1399 rule 9).
+    #[test]
+    fn test_check_language_rejects_combined_codes() {
+        let p = WasmPhonemizer::new(&pt_dialect_config()).unwrap();
+        for code in ["es-fr", "es-pt-PT"] {
+            assert!(p.check_language(code).is_err(), "{code}");
+        }
+    }
+
+    #[test]
+    fn test_supported_languages_are_the_model_codes() {
+        let p = WasmPhonemizer::new(&pt_dialect_config()).unwrap();
+        let mut langs = p.get_supported_languages();
+        langs.sort();
+        assert_eq!(langs, ["es", "fr", "pt"]);
+    }
 }
 
 // ===========================================================================
@@ -1964,6 +2171,29 @@ mod wasm_tests {
                 "parseSsml output must be valid JSON for input: {input:?}",
             );
             assert!(v.unwrap().is_array(), "output must be a JSON array");
+        }
+    }
+
+    // Language codes (Issue #1399 / #1019)
+
+    #[wasm_bindgen_test]
+    fn test_wasm_every_portuguese_code_reads_its_dialect_from_the_fixture() {
+        let failures = pt_dialect_failures();
+        assert!(failures.is_empty(), "drift:\n{}", failures.join("\n"));
+    }
+
+    #[wasm_bindgen_test]
+    fn test_wasm_language_outside_the_model_map_is_unsupported() {
+        let p = WasmPhonemizer::new(&pt_dialect_config()).unwrap();
+        for code in ["ja", "ko", "PT-pt"] {
+            let err = p
+                .phonemize("altitude", Some(code.to_string()))
+                .expect_err(code);
+            let error_code = js_sys::Reflect::get(&err, &"code".into()).unwrap();
+            assert_eq!(
+                error_code.as_string().as_deref(),
+                Some(ERROR_UNSUPPORTED_LANGUAGE)
+            );
         }
     }
 }

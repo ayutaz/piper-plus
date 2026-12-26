@@ -8,6 +8,13 @@
 /** Supported language codes. */
 export type Language = 'ja' | 'en' | 'zh' | 'ko' | 'es' | 'fr' | 'pt' | 'sv';
 
+/**
+ * Codes accepted as `language`: the supported codes and the Portuguese codes
+ * of docs/spec/pt-dialect-contract.toml (`pt-BR` / `pt-br` = Brazilian,
+ * `pt-PT` / `pt-pt` = European; all take the language id of `pt`).
+ */
+export type LanguageCode = Language | 'pt-BR' | 'pt-br' | 'pt-PT' | 'pt-pt';
+
 // ---------------------------------------------------------------------------
 // ModelConfig
 // ---------------------------------------------------------------------------
@@ -102,8 +109,13 @@ export interface PiperPlusOptions {
 
 /** Options for PiperPlus.synthesize(). */
 export interface SynthesizeOptions {
-  /** Target language. Omit for auto-detection. */
-  language?: Language;
+  /**
+   * Target language. Omit, or pass `''`, for auto-detection. A code the
+   * model's language_id_map lacks, or a combined code such as `ja-en`, is
+   * rejected (`piper-plus: language_id: unknown-language-code`); a model
+   * without the map warns once.
+   */
+  language?: LanguageCode | '';
   /**
    * Controls speaker variation. Default: config.json `inference.noise_scale`,
    * else 0.4. Must be in [0, 5] (0 is deterministic).
@@ -386,7 +398,7 @@ export class PiperPlus {
    * phoneme ID map lacks (synthesize() leaves them out silently). Includes
    * unmapped whitespace and punctuation. Each symbol once, first-seen order.
    */
-  findDroppedSymbols(text: string, options?: { language?: string }): Promise<string[]>;
+  findDroppedSymbols(text: string, options?: { language?: LanguageCode | '' }): Promise<string[]>;
 
   /** Streaming synthesis -- splits text into sentences and invokes onChunk for each chunk. */
   synthesizeStreaming(text: string, options?: StreamingSynthesizeOptions): Promise<void>;

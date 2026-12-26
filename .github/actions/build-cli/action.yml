@@ -85,9 +85,10 @@ runs:
         RUNTIME: ${{ inputs.runtime }}
         ORT_DIR: ${{ steps.ort.outputs.dir }}
         # Every file the build reads. Rust also embeds the Python G2P PUA
-        # table (piper-plus-g2p/src/token_map.rs).
+        # table (piper-plus-g2p/src/token_map.rs), and the piper-wasm tests
+        # embed the pt dialect fixture (piper-wasm/src/lib.rs).
         SRC_HASH: >-
-          ${{ inputs.runtime == 'rust' && hashFiles('src/rust/**', '!src/rust/target/**', 'src/python/g2p/piper_plus_g2p/data/pua.json', 'VERSION', '.github/actions/build-cli/action.yml')
+          ${{ inputs.runtime == 'rust' && hashFiles('src/rust/**', '!src/rust/target/**', 'src/python/g2p/piper_plus_g2p/data/pua.json', 'tests/fixtures/g2p/pt_dialect_parity.json', 'VERSION', '.github/actions/build-cli/action.yml')
           || inputs.runtime == 'go' && hashFiles('src/go/**', 'VERSION', '.github/actions/build-cli/action.yml')
           || inputs.runtime == 'csharp' && hashFiles('src/csharp/**', '!src/csharp/**/bin/**', '!src/csharp/**/obj/**', 'global.json', 'VERSION', '.github/actions/build-cli/action.yml')
           || inputs.runtime == 'cpp' && hashFiles('src/cpp/**', 'CMakeLists.txt', 'cmake/**', 'VERSION', '.github/actions/build-cli/action.yml')

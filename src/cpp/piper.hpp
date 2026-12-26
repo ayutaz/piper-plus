@@ -102,6 +102,11 @@ struct SynthesisConfig {
   // Language id from 0 to numLanguages - 1
   std::optional<LanguageId> languageId;
 
+  // Portuguese segments use the European phonemizer (language code pt-PT /
+  // pt-pt) instead of the Brazilian one. The language id stays the one of
+  // "pt" (docs/spec/pt-dialect-contract.toml, language_code.hpp).
+  bool europeanPortuguese = false;
+
   // Extra silence
   float sentenceSilenceSeconds = 0.2f;
   std::optional<std::map<piper::Phoneme, float>> phonemeSilenceSeconds;

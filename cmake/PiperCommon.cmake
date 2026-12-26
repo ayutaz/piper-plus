@@ -35,6 +35,7 @@ set(PIPER_COMMON_SOURCES
   src/cpp/phoneme_parser.cpp
   src/cpp/custom_dictionary.cpp
   src/cpp/language_detector.cpp
+  src/cpp/language_code.cpp
   src/cpp/english_phonemize.cpp
   src/cpp/chinese_phonemize.cpp
   src/cpp/chinese_loanword.cpp

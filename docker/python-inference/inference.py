@@ -41,15 +41,16 @@ import numpy as np
 import soundfile as sf
 
 from piper_plus_g2p.base import Phonemizer
-from piper_plus_g2p.registry import get_phonemizer
 from piper_plus_g2p.ssml import SSMLParser, is_ssml_envelope
 from piper_train.infer_onnx import (
     EncodedPhonemes,
+    LanguageNotInModelError,
     encode_text,
+    get_text_phonemizer,
     ids_have_bos_eos,
-    phonemizer_language,
     prepare_short_text_input,
     resolve_hop_size,
+    resolve_language_id,
     trim_short_text_output,
 )
 from piper_train.model_manager import print_model_notice
@@ -193,7 +194,9 @@ def _encode(
     PAD between the IDs, or ``BOS, id..., EOS`` for openjtalk models), so
     the short-text padding and trims of ``synthesize`` apply.
     """
-    phonemizer = get_phonemizer(phonemizer_language(language, language_id_map))
+    # get_text_phonemizer also reads a combination with a pt dialect code
+    # (ja-pt-PT) with that dialect (Issue #1399 rule 9).
+    phonemizer = get_text_phonemizer(language, language_id_map)
     return encode_text(
         text,
         phoneme_id_map,
@@ -295,6 +298,9 @@ class PiperInferenceEngine:
                         self.speaker_emb_dim = None
                     break
         self.language_id_map = config.get("language_id_map", {})
+        # A model without a language_id_map warns once that a requested
+        # language cannot select a language id (Issue #1019).
+        self._warned_no_language_map = False
 
         # Detect whether the ONNX graph exposes a ``durations`` output tensor.
         # MB-iSTFT-VITS2 exports emit it by default (PR #320); older HiFi-GAN
@@ -317,7 +323,7 @@ class PiperInferenceEngine:
         self,
         phoneme_ids: list[int],
         prosody_features_data: list[dict | None],
-        language: str,
+        language_id: int,
         speaker_id: int,
         noise_scale: float,
         length_scale: float,
@@ -353,7 +359,6 @@ class PiperInferenceEngine:
             inputs["prosody_features"] = prosody_np
 
         if self.has_lid:
-            language_id = self.language_id_map.get(language, 0)
             inputs["lid"] = np.array([language_id], dtype=np.int64)
 
         if self.has_speaker_embedding:
@@ -373,10 +378,37 @@ class PiperInferenceEngine:
 
     ssml_sentence_silence: float = SSML_SENTENCE_SILENCE
 
+    def language_id(self, language: str | None) -> int:
+        """The ``lid`` for a requested language code (Issues #1399, #1019).
+
+        ``None`` or ``""`` (no language requested, Issue #1019 rule 8) reads
+        the text as Japanese with the id of ``ja`` (0 when the map has
+        none), as before. The five Portuguese codes of
+        ``docs/spec/pt-dialect-contract.toml`` use the id of ``pt``; a
+        multilingual combination whose languages are all in the map
+        (``ja-en``, ``ja-pt-PT``) gets 0; one with a language the map lacks,
+        or any other code the model's ``language_id_map`` lacks, raises
+        :class:`LanguageNotInModelError` naming the available codes. A model
+        with no ``language_id_map`` warns once and gets 0.
+        """
+        if not language:
+            # No language, or "" (Issue #1019 rule 8).
+            return int(self.language_id_map.get("ja", 0))
+        language_id = resolve_language_id(language, self.language_id_map)
+        if not self.language_id_map and not self._warned_no_language_map:
+            self._warned_no_language_map = True
+            _LOGGER.warning(
+                "language %r: the model config has no language_id_map, so no "
+                "language id is selected; the text is read as %r",
+                _sanitize_for_log(language),
+                _sanitize_for_log(language),
+            )
+        return 0 if language_id is None else language_id
+
     def synthesize(
         self,
         text: str,
-        language: str = "ja",
+        language: str | None = None,
         speaker_id: int = 0,
         noise_scale: float = 0.4,
         length_scale: float = 1.0,
@@ -389,6 +421,10 @@ class PiperInferenceEngine:
         :meth:`_synthesize_plain`. Raises :class:`SSMLInputError` for SSML
         over the size limit.
         """
+        if language:
+            # An unknown code fails on SSML too, even one with no text to
+            # read (Issue #1399), as on plain text.
+            self.language_id(language)
         text = _strip_control_chars(text)
         kwargs = {
             "language": language,
@@ -455,7 +491,7 @@ class PiperInferenceEngine:
     def _synthesize_plain(
         self,
         text: str,
-        language: str = "ja",
+        language: str | None = None,
         speaker_id: int = 0,
         noise_scale: float = 0.4,
         length_scale: float = 1.0,
@@ -472,11 +508,15 @@ class PiperInferenceEngine:
         always, Strategy A and the post-trims when the IDs are bracketed by
         BOS/EOS (see ``piper_train.infer_onnx.ids_have_bos_eos``), which the
         training layout always is.
+
+        ``language`` is a language code (see :meth:`language_id`); ``None``
+        reads the text as Japanese.
         """
+        language_id = self.language_id(language)
         phoneme_ids, prosody_features_data = text_to_phoneme_ids_and_prosody(
             text,
             self.phoneme_id_map,
-            language=language,
+            language=language or "ja",
             language_id_map=self.language_id_map,
             phoneme_type=self.phoneme_type,
         )
@@ -490,7 +530,7 @@ class PiperInferenceEngine:
             return self._run_model(
                 phoneme_ids,
                 prosody_features_data,
-                language,
+                language_id,
                 speaker_id,
                 noise_scale,
                 length_scale,
@@ -508,7 +548,7 @@ class PiperInferenceEngine:
         inputs = self._build_inputs(
             plan.phoneme_ids,
             plan.prosody_features,
-            language,
+            language_id,
             speaker_id,
             plan.noise_scale,
             plan.length_scale,
@@ -546,7 +586,7 @@ class PiperInferenceEngine:
         self,
         phoneme_ids: list[int],
         prosody_features,
-        language: str,
+        language_id: int,
         speaker_id: int,
         noise_scale: float,
         length_scale: float,
@@ -556,7 +596,7 @@ class PiperInferenceEngine:
         inputs = self._build_inputs(
             phoneme_ids,
             prosody_features,
-            language,
+            language_id,
             speaker_id,
             noise_scale,
             length_scale,
@@ -568,7 +608,7 @@ class PiperInferenceEngine:
     def synthesize_with_timing(
         self,
         text: str,
-        language: str = "ja",
+        language: str | None = None,
         speaker_id: int = 0,
         noise_scale: float = 0.4,
         length_scale: float = 1.0,
@@ -587,10 +627,11 @@ class PiperInferenceEngine:
         if not self.has_durations:
             return None
 
+        language_id = self.language_id(language)
         encoded = _encode(
             text,
             self.phoneme_id_map,
-            language,
+            language or "ja",
             self.language_id_map,
             self.phoneme_type,
         )
@@ -601,7 +642,7 @@ class PiperInferenceEngine:
         inputs = self._build_inputs(
             phoneme_ids,
             prosody_features,
-            language,
+            language_id,
             speaker_id,
             noise_scale,
             length_scale,
@@ -650,7 +691,7 @@ class PiperInferenceEngine:
     def synthesize_stream_pcm(
         self,
         text: str,
-        language: str = "ja",
+        language: str | None = None,
         speaker_id: int = 0,
         noise_scale: float = 0.4,
         length_scale: float = 1.0,
@@ -667,6 +708,9 @@ class PiperInferenceEngine:
         valid response, just not a low-latency one. Control characters are
         stripped before splitting (``_strip_control_chars``).
         """
+        if language:
+            # An unknown code fails before the first chunk is sent.
+            self.language_id(language)
         sentences = _split_sentences(_strip_control_chars(text))
         if not sentences:
             return
@@ -685,6 +729,11 @@ class PiperInferenceEngine:
             yield audio.astype("<i2", copy=False).tobytes()
 
 
+def _language_arg(value: str) -> str | None:
+    """``--language``: ``""`` is no language (Issue #1019 rule 8)."""
+    return value or None
+
+
 def main():
     logging.basicConfig(level=logging.INFO)
     parser = argparse.ArgumentParser(description="piper-plus Inference")
@@ -697,9 +746,34 @@ def main():
     parser.add_argument("--speaker-id", type=int, default=0, help="Speaker ID")
     parser.add_argument(
         "--language",
-        default="ja",
-        choices=["ja", "en", "zh", "es", "fr", "pt"],
-        help="Language",
+        default=None,
+        # The 6 languages of the 6lang model, plus the pt dialect codes of
+        # docs/spec/pt-dialect-contract.toml [language_codes].
+        # scripts/check_language_parity.py compares the primary subtags with
+        # the WebUI and the API test.
+        choices=[
+            "ja",
+            "en",
+            "zh",
+            "es",
+            "fr",
+            "pt",
+            "pt-BR",
+            "pt-br",
+            "pt-PT",
+            "pt-pt",
+            # --language "" is no --language (Issue #1019 rule 8): type
+            # turns it into None. Not a language code, so not a string here
+            # (scripts/check_language_parity.py reads the strings).
+            None,
+        ],
+        type=_language_arg,
+        metavar="{ja,en,zh,es,fr,pt,pt-BR,pt-br,pt-PT,pt-pt}",
+        help="Language code of the text: a code of the model's "
+        "language_id_map (pt / pt-BR / pt-br read Brazilian and pt-PT / pt-pt "
+        "European Portuguese, all with the pt language id). It is an error if "
+        "the model has no such language; a model without a language_id_map "
+        "warns and goes on (default: ja)",
     )
     parser.add_argument("--noise-scale", type=float, default=0.4)
     parser.add_argument("--length-scale", type=float, default=1.0)
@@ -778,14 +852,17 @@ def main():
         if not args.text:
             print("--text is required in CLI mode")
             sys.exit(1)
-        audio = engine.synthesize(
-            args.text,
-            language=args.language,
-            speaker_id=args.speaker_id,
-            noise_scale=args.noise_scale,
-            length_scale=args.length_scale,
-            noise_scale_w=args.noise_w,
-        )
+        try:
+            audio = engine.synthesize(
+                args.text,
+                language=args.language,
+                speaker_id=args.speaker_id,
+                noise_scale=args.noise_scale,
+                length_scale=args.length_scale,
+                noise_scale_w=args.noise_w,
+            )
+        except LanguageNotInModelError as e:
+            parser.error(f"--language: {e}")
         sf.write(args.output, audio, engine.sample_rate)
         print(f"Audio saved to: {args.output}")
 
@@ -856,7 +933,9 @@ def create_app(engine: PiperInferenceEngine, model_path: str):
         speed: float = Field(default=1.0, gt=0.0, le=4.0)
         # piper-plus extensions
         speaker_id: int = 0
-        language: str = "ja"
+        # A code of the model's language_id_map (or a pt dialect code);
+        # unset reads the text as Japanese. Unknown codes get 400.
+        language: str | None = None
         noise_scale: float = 0.4
         noise_w: float = 0.5
         # ``stream=true`` (piper-plus extension) → chunked WAV response: a
@@ -874,7 +953,7 @@ def create_app(engine: PiperInferenceEngine, model_path: str):
         """
 
         text: str
-        language: str = "ja"
+        language: str | None = None
         voice: str = "default"
         speaker_id: int = 0
         noise_scale: float = 0.4
@@ -943,6 +1022,13 @@ def create_app(engine: PiperInferenceEngine, model_path: str):
     app = FastAPI(title="piper-plus API")
     app.state.limiter = limiter
 
+    def _check_language(language: str | None) -> None:
+        """400 for a language code the model does not have (Issue #1019)."""
+        try:
+            engine.language_id(language)
+        except LanguageNotInModelError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from None
+
     def _rate_limit_handler(request: Request, exc: RateLimitExceeded):
         # slowapi's default handler returns plain text; emit JSON with a
         # Retry-After header so OpenAI-compatible clients can back off
@@ -995,11 +1081,12 @@ def create_app(engine: PiperInferenceEngine, model_path: str):
         request: Request,
         text: str = Query(...),
         speaker_id: int = Query(0),
-        language: str = Query("ja"),
+        language: str | None = Query(None),
         noise_scale: float = Query(0.4),
         length_scale: float = Query(1.0),
         noise_w: float = Query(0.5),
     ):
+        _check_language(language)
         try:
             audio = engine.synthesize(
                 text,
@@ -1040,6 +1127,7 @@ def create_app(engine: PiperInferenceEngine, model_path: str):
             )
 
         length_scale = 1.0 / req.speed
+        _check_language(req.language)
 
         headers: dict[str, str] = {}
         if _is_short_text(req.input):
@@ -1121,10 +1209,13 @@ def create_app(engine: PiperInferenceEngine, model_path: str):
     @app.get("/v1/audio/speech/languages", dependencies=[Depends(verify_api_key)])
     @limiter.limit(light_limit)
     def speech_languages(request: Request):
-        languages = (
-            sorted(engine.language_id_map.keys()) if engine.language_id_map else []
-        )
-        return {"languages": languages}
+        # The model's codes, plus the Portuguese dialect codes of
+        # docs/spec/pt-dialect-contract.toml [language_codes] a client can
+        # send for a model with pt (canonical spellings: pt-BR, pt-PT).
+        codes = set(engine.language_id_map or {})
+        if "pt" in codes:
+            codes |= {"pt-BR", "pt-PT"}
+        return {"languages": sorted(codes)}
 
     # --- Phoneme timing endpoint ---
     #
@@ -1139,6 +1230,7 @@ def create_app(engine: PiperInferenceEngine, model_path: str):
     def phoneme_timing(req: PhonemeTimingRequest):
         if not req.text or not req.text.strip():
             raise HTTPException(status_code=400, detail="text is required")
+        _check_language(req.language)
 
         try:
             result = engine.synthesize_with_timing(
