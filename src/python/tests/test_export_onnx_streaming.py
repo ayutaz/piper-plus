@@ -345,16 +345,13 @@ def test_infer_streaming_cli_feeds_every_encoder_input(exported, name):
 
 def test_infer_streaming_cli_short_utterance_is_written(exported):
     """An utterance too short to chunk is decoded whole and written."""
-    from piper_train.vits.utils import audio_float_to_int16
-
     name = "prosody16-multilingual"
     _, out_dir = exported(name)
     feeds = _inputs(name, phonemes=4)
     _enc_out, audio = _run_streaming(out_dir, feeds)
 
     samples = _run_infer_streaming_cli(out_dir, _jsonl_line(feeds))
-    expected = audio_float_to_int16(audio.squeeze())
-    np.testing.assert_array_equal(samples, expected)
+    np.testing.assert_array_equal(samples, _fixed_scale_int16(audio.squeeze()))
 
 
 def test_infer_streaming_cli_requires_speaker_embedding(exported):
@@ -363,3 +360,270 @@ def test_infer_streaming_cli_requires_speaker_embedding(exported):
     feeds = _inputs(name)
     with pytest.raises(SystemExit, match="speaker_embedding"):
         _run_infer_streaming_cli(out_dir, _jsonl_line(feeds, with_speaker=False))
+
+
+def _fixed_scale_int16(audio):
+    """float [-1, 1] -> int16 with one fixed scale (no per-utterance peak)."""
+    return np.clip(audio * 32767.0, -32767.0, 32767.0).astype(np.int16)
+
+
+@pytest.mark.parametrize("name", ["prosody16-single", "prosody16-multilingual"])
+def test_infer_streaming_cli_chunks_keep_one_amplitude(exported, name):
+    """Chunked output has the amplitude of the whole utterance decoded at once.
+
+    Each chunk used to be peak-normalised on its own, so every chunk reached
+    full scale and quiet parts of the utterance became as loud as loud ones.
+    """
+    _, out_dir = exported(name)
+    feeds = _inputs(name, lid_value=1)
+    _enc_out, whole = _run_streaming(out_dir, feeds)
+    expected = _fixed_scale_int16(whole.squeeze()).astype(np.float64)
+
+    samples = _run_infer_streaming_cli(
+        out_dir,
+        _jsonl_line(feeds),
+        ["--chunk-size", "4", "--chunk-padding", "2"],
+    ).astype(np.float64)
+
+    assert samples.size == expected.size
+    hop = 256
+    for start in range(0, expected.size, 4 * hop):
+        piece, ref = samples[start : start + 4 * hop], expected[start : start + 4 * hop]
+        ref_rms = np.sqrt(np.mean(ref**2))
+        if ref_rms < 50:  # too quiet to compare a level
+            continue
+        ratio = np.sqrt(np.mean(piece**2)) / ref_rms
+        assert 0.8 < ratio < 1.25, f"chunk at sample {start}: level ratio {ratio:.2f}"
+
+
+# ---------------------------------------------------------------------------
+# --simplify, checkpoint loading, ONNX validation, --no-stochastic
+# (both export CLIs, so the streaming export keeps export_onnx's behaviour)
+# ---------------------------------------------------------------------------
+
+
+def _run_streaming_export(ckpt, out_dir, *extra):
+    from piper_train import export_onnx_streaming
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(
+            sys,
+            "argv",
+            ["export_onnx_streaming", str(ckpt), str(out_dir), *extra],
+        )
+        export_onnx_streaming.main()
+
+
+def _run_regular_export(ckpt, out_path, *extra):
+    from piper_train import export_onnx
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(
+            sys,
+            "argv",
+            ["export_onnx", str(ckpt), str(out_path), "--no-fp16", *extra],
+        )
+        export_onnx.main()
+
+
+def _spy_simplify(monkeypatch, module):
+    """Record every simplify_onnx_model result of ``module``."""
+    results = []
+    original = module.simplify_onnx_model
+
+    def spy(*args, **kwargs):
+        result = original(*args, **kwargs)
+        results.append(result)
+        return result
+
+    monkeypatch.setattr(module, "simplify_onnx_model", spy)
+    return results
+
+
+def test_streaming_simplify_simplifies_both_graphs(exported, tmp_path, monkeypatch):
+    """--simplify really simplifies encoder and decoder (dynamic axes kept)."""
+    pytest.importorskip("onnxsim", reason="onnxsim-prebuilt (train extra) required")
+    from piper_train import export_onnx_streaming
+
+    name = "prosody0-single"
+    ckpt, plain_dir = exported(name)
+    results = _spy_simplify(monkeypatch, export_onnx_streaming)
+    out_dir = tmp_path / "simplified"
+    _run_streaming_export(ckpt, out_dir, "--simplify")
+    assert results == [True, True]
+
+    for phonemes in (7, 21):
+        feeds = _inputs(name, phonemes=phonemes)
+        plain_enc, plain_audio = _run_streaming(plain_dir, feeds)
+        simp_enc, simp_audio = _run_streaming(out_dir, feeds)
+        assert int(simp_enc["y_mask"].sum()) == int(plain_enc["y_mask"].sum())
+        np.testing.assert_allclose(simp_audio, plain_audio, rtol=1e-3, atol=1e-4)
+
+
+@pytest.mark.parametrize("cli", ["streaming", "regular"])
+def test_simplify_failure_is_not_reported_as_success(
+    exported, tmp_path, monkeypatch, cli
+):
+    """A requested --simplify that fails ends the CLI with a non-zero status."""
+    from piper_train import export_onnx, export_onnx_streaming
+
+    ckpt, _ = exported("prosody0-single")
+    module = export_onnx_streaming if cli == "streaming" else export_onnx
+    monkeypatch.setattr(module, "simplify_onnx_model", lambda *a, **k: False)
+    with pytest.raises(SystemExit) as excinfo:
+        if cli == "streaming":
+            _run_streaming_export(ckpt, tmp_path / "out", "--simplify")
+        else:
+            _run_regular_export(ckpt, tmp_path / "model.onnx", "--simplify")
+    assert excinfo.value.code not in (0, None)
+
+
+def test_regular_simplify_simplifies(exported, tmp_path, monkeypatch):
+    pytest.importorskip("onnxsim", reason="onnxsim-prebuilt (train extra) required")
+    from piper_train import export_onnx
+
+    name = "prosody0-single"
+    ckpt, _ = exported(name)
+    plain = tmp_path / "plain.onnx"
+    _run_regular_export(ckpt, plain)
+    results = _spy_simplify(monkeypatch, export_onnx)
+    simplified = tmp_path / "simplified.onnx"
+    _run_regular_export(ckpt, simplified, "--simplify")
+    assert results == [True]
+
+    feeds = _inputs(name, phonemes=21)
+    (plain_audio,) = ort.InferenceSession(str(plain)).run(["output"], feeds)
+    (simp_audio,) = ort.InferenceSession(str(simplified)).run(["output"], feeds)
+    np.testing.assert_allclose(simp_audio, plain_audio, rtol=1e-3, atol=1e-4)
+
+
+def test_regular_simplify_only(exported, tmp_path, monkeypatch):
+    """--simplify-only simplifies an existing export, and fails loudly."""
+    pytest.importorskip("onnxsim", reason="onnxsim-prebuilt (train extra) required")
+    from piper_train import export_onnx
+
+    ckpt, _ = exported("prosody0-single")
+    model = tmp_path / "model.onnx"
+    _run_regular_export(ckpt, model)
+    results = _spy_simplify(monkeypatch, export_onnx)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(
+            sys, "argv", ["export_onnx", "--simplify-only", str(model), "x", "y"]
+        )
+        export_onnx.main()
+    assert results == [True]
+
+    monkeypatch.setattr(export_onnx, "simplify_onnx_model", lambda *a, **k: False)
+    with pytest.raises(SystemExit) as excinfo:
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(
+                sys, "argv", ["export_onnx", "--simplify-only", str(model), "x", "y"]
+            )
+            export_onnx.main()
+    assert excinfo.value.code not in (0, None)
+
+
+def _edited_checkpoint(src, dst, *, drop=None, add=None):
+    ckpt = torch.load(src, map_location="cpu", weights_only=False)
+    if drop is not None:
+        del ckpt["state_dict"][drop]
+    if add is not None:
+        ckpt["state_dict"].update(add)
+    torch.save(ckpt, dst)
+    return dst
+
+
+@pytest.mark.parametrize("cli", ["streaming", "regular"])
+def test_checkpoint_extra_keys_are_ignored(exported, tmp_path, cli):
+    """Keys the model no longer has (e.g. the removed emb_g) do not stop export."""
+    ckpt, _ = exported("prosody16-single")
+    edited = _edited_checkpoint(
+        ckpt,
+        tmp_path / "extra.ckpt",
+        add={"model_g.emb_g.weight": torch.zeros(4, 8)},
+    )
+    if cli == "streaming":
+        _run_streaming_export(edited, tmp_path / "out")
+        assert (tmp_path / "out" / "decoder.onnx").exists()
+    else:
+        _run_regular_export(edited, tmp_path / "model.onnx")
+        assert (tmp_path / "model.onnx").exists()
+
+
+@pytest.mark.parametrize("cli", ["streaming", "regular"])
+def test_checkpoint_missing_generator_key_fails(exported, tmp_path, cli):
+    """A generator weight missing from the checkpoint is not left random."""
+    ckpt, _ = exported("prosody16-single")
+    state = torch.load(ckpt, map_location="cpu", weights_only=False)["state_dict"]
+    key = next(k for k in state if k.startswith("model_g.enc_p."))
+    edited = _edited_checkpoint(ckpt, tmp_path / "missing.ckpt", drop=key)
+    with pytest.raises(SystemExit, match=key.replace(".", r"\.")):
+        if cli == "streaming":
+            _run_streaming_export(edited, tmp_path / "out")
+        else:
+            _run_regular_export(edited, tmp_path / "model.onnx")
+
+
+def test_streaming_export_runs_the_onnx_checker(exported, tmp_path, monkeypatch):
+    import onnx
+
+    ckpt, _ = exported("prosody16-multilingual")
+    checked = []
+    original = onnx.checker.check_model
+
+    def spy(model, *args, **kwargs):
+        checked.append(tuple(i.name for i in model.graph.input))
+        return original(model, *args, **kwargs)
+
+    monkeypatch.setattr(onnx.checker, "check_model", spy)
+    _run_streaming_export(ckpt, tmp_path / "out")
+    assert ("input", "input_lengths", "scales", "lid", "prosody_features") in checked
+    assert ("z", "y_mask", "g") in checked
+
+    def broken(model, *args, **kwargs):
+        raise onnx.checker.ValidationError("broken graph")
+
+    monkeypatch.setattr(onnx.checker, "check_model", broken)
+    with pytest.raises(onnx.checker.ValidationError):
+        _run_streaming_export(ckpt, tmp_path / "out2")
+
+
+def _noisy_runs(cli, out, feeds, runs=3):
+    """Run one session several times with non-zero noise scales.
+
+    One session: the random ops of an exported graph are seeded per session,
+    so fresh sessions repeat the same draw and would hide the noise.
+    """
+    feeds = dict(feeds)
+    feeds["scales"] = np.array([0.667, 1.0, 0.8], dtype=np.float32)
+    if cli == "streaming":
+        session, output = ort.InferenceSession(str(out / "encoder.onnx")), "z"
+    else:
+        session, output = ort.InferenceSession(str(out)), "output"
+    return [session.run([output], feeds)[0] for _ in range(runs)]
+
+
+@pytest.mark.parametrize("cli", ["streaming", "regular"])
+@pytest.mark.parametrize("stochastic", [True, False], ids=["default", "no-stochastic"])
+def test_no_stochastic_is_deterministic(exported, tmp_path, cli, stochastic):
+    """--no-stochastic: same output for the same input whatever the scales.
+
+    Default (stochastic): noise_scale / noise_scale_w sample noise, so runs
+    differ. --no-stochastic drops the noise of both the prior (z_p = m_p) and
+    the stochastic duration predictor.
+    """
+    name = "prosody16-single"
+    ckpt, _ = exported(name)
+    extra = () if stochastic else ("--no-stochastic",)
+    if cli == "streaming":
+        out = tmp_path / "out"
+        _run_streaming_export(ckpt, out, *extra)
+    else:
+        out = tmp_path / "model.onnx"
+        _run_regular_export(ckpt, out, *extra)
+
+    outputs = _noisy_runs(cli, out, _inputs(name))
+    same = all(
+        o.shape == outputs[0].shape and np.array_equal(o, outputs[0]) for o in outputs
+    )
+    assert same is (not stochastic)

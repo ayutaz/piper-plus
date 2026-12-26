@@ -7,6 +7,7 @@ import warnings
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import numpy as np
 import torch
 
 from .tools.convert_fp16 import convert_fp16
@@ -343,13 +344,22 @@ def unify_emb_lang_weights(model_g, source: int = 0) -> None:
     )
 
 
-def simplify_onnx_model(onnx_path: Path, check_n: int = 3) -> bool:
+def simplify_onnx_model(
+    onnx_path: Path,
+    check_n: int = 3,
+    input_data: dict[str, np.ndarray] | None = None,
+) -> bool:
     """
     Simplify ONNX model using onnxsim-prebuilt with validation.
 
     Args:
         onnx_path: Path to ONNX model file
         check_n: Number of validation checks to perform
+        input_data: Sample inputs for the validation checks. The exported
+            graphs have dynamic axes, and onnxsim cannot make up values for a
+            dynamic input (it stops with "The shape of input ... has dynamic
+            size"), nor valid phoneme IDs; without this every check fails.
+            Use zero noise scales so the comparison is deterministic.
 
     Returns:
         True if simplification succeeded, False otherwise
@@ -368,6 +378,7 @@ def simplify_onnx_model(onnx_path: Path, check_n: int = 3) -> bool:
             check_n=check_n,
             perform_optimization=True,
             skip_fuse_bn=False,  # VITSには通常BatchNormがないので安全
+            input_data=input_data,
         )
 
         if not check_passed:
@@ -396,6 +407,131 @@ def simplify_onnx_model(onnx_path: Path, check_n: int = 3) -> bool:
     except Exception as e:
         _LOGGER.error("ONNX model simplification failed: %s", e)
         return False
+
+
+def sample_feeds_for_graph(
+    onnx_path: Path, phoneme_length: int = 50
+) -> dict[str, np.ndarray]:
+    """Sample inputs for an exported TTS graph, from its declared inputs.
+
+    For ``--simplify-only``, which has no dummy input of its own. Phoneme IDs
+    are BOS (1), 8 ..., EOS (2) as in the ORT warmup; scales are
+    ``[0, 1, 0]`` (no noise) so onnxsim can compare outputs. Raises
+    ``ValueError`` for an input it cannot make a value for (e.g. the
+    ``z`` / ``y_mask`` of a streaming decoder).
+    """
+    import onnxruntime  # noqa: PLC0415
+
+    session = onnxruntime.InferenceSession(
+        str(onnx_path), providers=["CPUExecutionProvider"]
+    )
+    float_dtype = {"tensor(float)": np.float32, "tensor(float16)": np.float16}
+    feeds: dict[str, np.ndarray] = {}
+    for meta in session.get_inputs():
+        name = meta.name
+        if name == "input":
+            ids = np.full((1, phoneme_length), 8, dtype=np.int64)
+            ids[0, 0], ids[0, -1] = 1, 2
+            feeds[name] = ids
+        elif name == "input_lengths":
+            feeds[name] = np.array([phoneme_length], dtype=np.int64)
+        elif name == "scales":
+            feeds[name] = np.array(
+                [0.0, 1.0, 0.0], dtype=float_dtype.get(meta.type, np.float32)
+            )
+        elif name in ("sid", "lid"):
+            feeds[name] = np.array([0], dtype=np.int64)
+        elif name == "prosody_features":
+            feeds[name] = np.zeros((1, phoneme_length, 3), dtype=np.int64)
+        elif name == "speaker_embedding":
+            dim = meta.shape[1] if isinstance(meta.shape[1], int) else 192
+            feeds[name] = np.zeros(
+                (1, dim), dtype=float_dtype.get(meta.type, np.float32)
+            )
+        elif name == "speaker_embedding_mask":
+            feeds[name] = np.zeros((1, 1), dtype=np.int64)
+        else:
+            raise ValueError(
+                f"cannot make a sample value for input {name!r} of {onnx_path}"
+            )
+    return feeds
+
+
+def check_onnx_graph(onnx_path: Path) -> None:
+    """onnx.checker + shape inference on an exported graph (export contract).
+
+    Per docs/spec/onnx-export-contract.toml:
+      1. onnx.checker.check_model() — corruption / opset / type validation
+      2. onnx.shape_inference.infer_shapes() — downstream shape mismatch detection
+    Raises ``onnx.checker.ValidationError`` on an invalid graph.
+    """
+    import onnx as _onnx_validator  # noqa: PLC0415
+
+    _LOGGER.info("Validating exported ONNX model %s...", onnx_path)
+    try:
+        _model = _onnx_validator.load(str(onnx_path))
+        _onnx_validator.checker.check_model(_model, full_check=False)
+        _LOGGER.info("✓ onnx.checker.check_model passed")
+        _inferred = _onnx_validator.shape_inference.infer_shapes(_model)
+        _LOGGER.info(
+            "✓ onnx.shape_inference.infer_shapes passed (output graph: %d nodes)",
+            len(_inferred.graph.node),
+        )
+    except _onnx_validator.checker.ValidationError as e:
+        _LOGGER.error("ONNX model validation FAILED: %s", e)
+        raise
+
+
+def load_model_for_export(checkpoint_path: Path) -> tuple[VitsModel, dict]:
+    """Load a checkpoint for export: ``(VitsModel, raw checkpoint dict)``.
+
+    ``strict=False`` so that keys the current model no longer has (the
+    removed ``emb_g``, discriminator weights of another configuration) do not
+    stop the export. Every compatibility fixup is applied
+    (``normalize_checkpoint_state_dict``). A generator (``model_g.*``)
+    weight or buffer the checkpoint has no value for would stay at its random
+    initial value and be exported silently, so that stops the export with
+    the missing keys listed. The raw dict is returned for the EMA weights.
+    """
+    model = VitsModel.load_from_checkpoint(checkpoint_path, dataset=None, strict=False)
+
+    # Load raw checkpoint for _orig_mod stripping, weight_norm remapping, and EMA.
+    # Must happen early: fixes restore weights that load_from_checkpoint silently
+    # missed, and EMA must be applied BEFORE remove_weight_norm().
+    ckpt = torch.load(checkpoint_path, map_location="cpu")
+
+    raw_sd = ckpt.get("state_dict", {})
+    model_sd = model.state_dict()
+
+    # Apply every checkpoint compatibility fixup in the one order that works
+    # (HiFi-GAN rejection, _orig_mod strip, weight_norm remap, pre-FiLM
+    # decoder migration). See `normalize_checkpoint_state_dict` for why the
+    # order matters.
+    cleaned_sd, fixup_stats = normalize_checkpoint_state_dict(
+        raw_sd, model_sd, checkpoint_path=checkpoint_path
+    )
+    if fixup_stats["stripped"] > 0 or cleaned_sd != raw_sd:
+        model.load_state_dict(cleaned_sd, strict=False)
+
+    missing = sorted(
+        k for k in model_sd if k.startswith("model_g.") and k not in cleaned_sd
+    )
+    if missing:
+        shown = ", ".join(missing[:10])
+        more = f" (and {len(missing) - 10} more)" if len(missing) > 10 else ""
+        raise SystemExit(
+            f"piper_train export: {checkpoint_path} has no value for "
+            f"{len(missing)} generator weight(s): {shown}{more}. "
+            "Exporting would leave them at random initial values."
+        )
+    unexpected = sorted(k for k in cleaned_sd if k not in model_sd)
+    if unexpected:
+        _LOGGER.info(
+            "Ignoring %d checkpoint key(s) the model does not have (e.g. %s)",
+            len(unexpected),
+            ", ".join(unexpected[:5]),
+        )
+    return model, ckpt
 
 
 def set_export_mode(model: torch.nn.Module, mode: bool = True) -> None:
@@ -487,38 +623,22 @@ def main() -> None:
         if not simplify_path.exists():
             _LOGGER.error("ONNX file not found: %s", simplify_path)
             return
-        simplify_onnx_model(simplify_path)
+        try:
+            feeds = sample_feeds_for_graph(simplify_path)
+        except ValueError as e:
+            raise SystemExit(f"piper_train.export_onnx: --simplify-only: {e}") from None
+        if not simplify_onnx_model(simplify_path, input_data=feeds):
+            raise SystemExit(
+                f"piper_train.export_onnx: --simplify-only failed for {simplify_path}"
+            )
         return
 
     args.checkpoint = Path(args.checkpoint)
     args.output = Path(args.output)
     args.output.parent.mkdir(parents=True, exist_ok=True)
 
-    model = VitsModel.load_from_checkpoint(args.checkpoint, dataset=None, strict=False)
+    model, ckpt = load_model_for_export(args.checkpoint)
     model_g = model.model_g
-
-    # Load raw checkpoint for _orig_mod stripping, weight_norm remapping, and EMA.
-    # Must happen early: fixes restore weights that load_from_checkpoint silently
-    # missed, and EMA must be applied BEFORE remove_weight_norm().
-    ckpt = torch.load(args.checkpoint, map_location="cpu")
-
-    raw_sd = ckpt.get("state_dict", {})
-
-    # Apply every checkpoint compatibility fixup in the one order that works
-    # (HiFi-GAN rejection, _orig_mod strip, weight_norm remap, pre-FiLM
-    # decoder migration). See `normalize_checkpoint_state_dict` for why the
-    # order matters.
-    cleaned_sd, fixup_stats = normalize_checkpoint_state_dict(
-        raw_sd, model.state_dict(), checkpoint_path=args.checkpoint
-    )
-    n_stripped = fixup_stats["stripped"]
-
-    if n_stripped > 0 or cleaned_sd != raw_sd:
-        missing, unexpected = model.load_state_dict(cleaned_sd, strict=False)
-        if missing:
-            _LOGGER.debug("Keys still missing after fixups: %d", len(missing))
-        if unexpected:
-            _LOGGER.debug("Unexpected keys after fixups: %d", len(unexpected))
 
     num_symbols = model_g.n_vocab
     num_speakers = model_g.n_speakers
@@ -532,6 +652,11 @@ def main() -> None:
     # ONNX-specific behaviors. The stochastic/deterministic override on
     # model and duration predictor is applied later by build_infer_forward.
     set_export_mode(model_g, True)
+    # --no-stochastic also drops the noise of the stochastic duration
+    # predictor (it reads its own onnx_export_mode, which set_export_mode
+    # leaves alone), as build_infer_forward(stochastic=False) does.
+    if not args.stochastic and hasattr(model_g, "dp"):
+        model_g.dp.onnx_export_mode = True
     _LOGGER.info("Export mode enabled (stochastic=%s)", args.stochastic)
 
     # Inference only
@@ -756,36 +881,7 @@ def main() -> None:
         "Exported model to %s (mode: %s, type: %s)", args.output, mode, export_type
     )
 
-    # ONNX validation pipeline (per docs/spec/onnx-export-contract.toml):
-    #   1. onnx.checker.check_model() — corruption / opset / type validation
-    #   2. onnx.shape_inference.infer_shapes() — downstream shape mismatch detection
-    import onnx as _onnx_validator  # noqa: PLC0415
-
-    _LOGGER.info("Validating exported ONNX model...")
-    try:
-        _model = _onnx_validator.load(str(args.output))
-        _onnx_validator.checker.check_model(_model, full_check=False)
-        _LOGGER.info("✓ onnx.checker.check_model passed")
-        _inferred = _onnx_validator.shape_inference.infer_shapes(_model)
-        _LOGGER.info(
-            "✓ onnx.shape_inference.infer_shapes passed (output graph: %d nodes)",
-            len(_inferred.graph.node),
-        )
-    except _onnx_validator.checker.ValidationError as e:
-        _LOGGER.error("ONNX model validation FAILED: %s", e)
-        raise
-    del _model, _inferred  # release memory
-
-    # Apply ONNX simplification if requested
-    # Skip simplification for prosody models to avoid numerical precision issues
-    if args.simplify:
-        if has_prosody:
-            _LOGGER.info(
-                "Prosody features enabled (prosody_dim=%d) - skipping ONNX simplification to preserve numerical accuracy",
-                model_g.prosody_dim,
-            )
-        else:
-            simplify_onnx_model(args.output)
+    check_onnx_graph(args.output)
 
     # Validate the exported artifact, not just source-code tokens. Use zero
     # stochastic scales so FP32/FP16 compare the same synthesis trajectory.
@@ -804,6 +900,20 @@ def main() -> None:
     )
     validation_feeds["scales"] = scales.detach().cpu().numpy().copy()
     validation_feeds["scales"][[0, 2]] = 0
+
+    # Apply ONNX simplification if requested
+    # Skip simplification for prosody models to avoid numerical precision issues
+    if args.simplify:
+        if has_prosody:
+            _LOGGER.info(
+                "Prosody features enabled (prosody_dim=%d) - skipping ONNX simplification to preserve numerical accuracy",
+                model_g.prosody_dim,
+            )
+        elif not simplify_onnx_model(args.output, input_data=validation_feeds):
+            raise SystemExit(
+                f"piper_train.export_onnx: --simplify failed for {args.output}"
+            )
+
     fp32_outputs = validate_export(args.output, validation_feeds)
 
     # Apply FP16 conversion (default: enabled)

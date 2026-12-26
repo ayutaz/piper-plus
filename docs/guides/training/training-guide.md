@@ -997,7 +997,7 @@ cp /path/to/training_dir/config.json \
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--no-stochastic` | stochastic ON | Disable noise_scale sampling (deterministic export, for debugging). Default is stochastic export (recommended). |
+| `--no-stochastic` | stochastic ON | Disable noise sampling, both `noise_scale` (prior) and `noise_w` (stochastic duration predictor): the same input always gives the same output (deterministic export, for debugging). Default is stochastic export (recommended). |
 | `--no-fp16` | FP16 ON | Disable FP16 conversion. Default: FP16 enabled, reducing model size by ~50%. |
 | `--unify-emb-lang` / `--no-unify-emb-lang` | auto | Unify emb_lang embeddings. Auto-enabled for single-speaker multilingual models (num_speakers <= 1 && num_languages > 1). |
 | `--unify-emb-lang-source N` | 0 | Source language index for emb_lang unification. |
@@ -1049,8 +1049,13 @@ The simplification process:
 - Reduces model size through constant folding
 - May reduce the exported graph size or runtime cost; measure the result for the
   target model and ONNX Runtime provider before making a performance claim.
-- Validates the simplified model automatically
-- Falls back gracefully if onnxsim-prebuilt is not installed
+- Validates the simplified model automatically, running both graphs on the
+  export's sample input (zero noise scales; `--simplify-only` builds one from
+  the graph's declared inputs)
+- Stops with a non-zero exit status when simplification fails or
+  onnxsim-prebuilt is not installed (the export itself is already written)
+- Is skipped for prosody models (`prosody_dim > 0`) to preserve numerical
+  accuracy
 
 Note: `onnxsim-prebuilt` is included by the workspace training dependencies;
 run `uv sync` from the repository root before using this feature.
@@ -1069,16 +1074,25 @@ or language conditioning, `g`. The decoder takes `z`, `y_mask` (and `g`) and
 outputs `output` (`[batch, 1, samples]`). Like `export_onnx`, it applies the
 checkpoint's EMA weights and unifies `emb_lang` for single-speaker multilingual
 models (`--unify-emb-lang` / `--no-unify-emb-lang` / `--unify-emb-lang-source`);
-it does not convert to FP16. Noise is sampled from `scales`; set
-`noise_scale` and `noise_w` to 0 for deterministic output. With `--simplify`,
-the encoder of a prosody model is not simplified, as in `export_onnx`.
+it does not convert to FP16. It also loads the checkpoint, validates the
+graphs (`onnx.checker`, shape inference, an ONNX Runtime run) and handles
+`--no-stochastic` and `--simplify` as `export_onnx` does: keys the model does
+not have are ignored, a generator weight missing from the checkpoint stops the
+export, `--no-stochastic` removes the noise of both `noise_scale` and
+`noise_w`, and `--simplify` simplifies both graphs (not the encoder of a
+prosody model) and exits non-zero when it fails.
 
 The piper-plus runtimes do not load this pair; they load the single model from
 `export_onnx`. `python -m piper_train.infer_onnx_streaming --encoder ... --decoder ...`
 reads it: JSONL lines on stdin with the fields of `piper_train.infer_onnx`
 (`phoneme_ids`, `language_id`, `prosody_features`, `speaker_embedding`, the
 last required for multi-speaker models), raw int16 PCM on stdout, decoded in
-chunks of `--chunk-size` frames.
+chunks of `--chunk-size` frames. Samples are written with one fixed scale
+(`clip(audio * 32767)`), not peak-normalised like `infer_onnx` and the
+runtimes, which normalise each inference to its own peak: that needs the whole
+utterance before the first sample can be written. All chunks therefore keep
+the level of the utterance decoded at once, and the output is quieter than
+the peak-normalised `infer_onnx` output by the utterance's peak.
 
 If the export is successful, you can now use your voice with Piper:
 

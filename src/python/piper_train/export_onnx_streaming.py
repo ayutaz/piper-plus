@@ -10,13 +10,15 @@ from torch import nn
 
 from .export_onnx import (
     apply_checkpoint_ema,
+    check_onnx_graph,
+    load_model_for_export,
     set_export_mode,
     should_unify_emb_lang,
     simplify_onnx_model,
     unify_emb_lang_weights,
 )
+from .onnx_validation import validate_export
 from .vits import commons
-from .vits.lightning import VitsModel
 
 
 _LOGGER = logging.getLogger("piper_train.export_onnx")
@@ -31,11 +33,15 @@ class VitsEncoder(nn.Module):
     speaker projection and the language embedding, and the duration predictor
     sees the encoder output concatenated with the projected prosody features
     when the model has ``prosody_dim > 0``.
+
+    ``stochastic=False`` (``--no-stochastic``) uses the prior mean
+    (``z_p = m_p``) instead of sampling with ``noise_scale``.
     """
 
-    def __init__(self, gen):
+    def __init__(self, gen, stochastic: bool = True):
         super().__init__()
         self.gen = gen
+        self.stochastic = stochastic
 
     def forward(
         self,
@@ -79,7 +85,10 @@ class VitsEncoder(nn.Module):
             1, 2
         )  # [b, t', t], [b, t, d] -> [b, d, t']
 
-        z_p = m_p + torch.randn_like(m_p) * torch.exp(logs_p) * noise_scale
+        if self.stochastic:
+            z_p = m_p + torch.randn_like(m_p) * torch.exp(logs_p) * noise_scale
+        else:
+            z_p = m_p
         return z_p, y_mask, g
 
 
@@ -109,6 +118,14 @@ def main() -> None:
         "--simplify",
         action="store_true",
         help="Apply ONNX model simplification after export",
+    )
+    parser.add_argument(
+        "--stochastic",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Enable stochastic sampling (z_p = m_p + noise * noise_scale, and "
+        "noise_scale_w in the duration predictor), as export_onnx. "
+        "Use --no-stochastic for deterministic output (debugging).",
     )
     # Same flags and defaults as export_onnx, so both exports give a
     # single-speaker multilingual model the same voice in every language.
@@ -141,13 +158,19 @@ def main() -> None:
     args.output_dir = Path(args.output_dir)
     args.output_dir.mkdir(parents=True, exist_ok=True)
 
-    model = VitsModel.load_from_checkpoint(args.checkpoint, dataset=None)
+    # Same loading as export_onnx: strict=False with every compatibility
+    # fixup, stopping when a generator weight is missing from the checkpoint.
+    model, ckpt = load_model_for_export(args.checkpoint)
     model_g = model.model_g
 
     # Same switch as export_onnx: the decoder returns the fullband audio only,
     # not the training-time (fullband, subbands) tuple. Noise in the encoder
     # graph stays controlled by scales (noise_scale, noise_scale_w).
     set_export_mode(model_g, True)
+    # --no-stochastic: the stochastic duration predictor starts from zeros
+    # (it reads its own onnx_export_mode), as in export_onnx.
+    if not args.stochastic and hasattr(model_g, "dp"):
+        model_g.dp.onnx_export_mode = True
     model_g.eval()
 
     num_speakers = model_g.n_speakers
@@ -162,7 +185,6 @@ def main() -> None:
             parser.error(str(e))
 
     # EMA weights, as export_onnx applies them (before remove_weight_norm()).
-    ckpt = torch.load(args.checkpoint, map_location="cpu")
     apply_checkpoint_ema(model_g, ckpt)
     del ckpt
 
@@ -170,16 +192,25 @@ def main() -> None:
         model_g.dec.remove_weight_norm()
 
     _LOGGER.info("Exporting encoder...")
-    decoder_input = export_encoder(args, model_g)
+    decoder_input, encoder_feeds = export_encoder(args, model_g)
     _LOGGER.info("Exporting decoder...")
     export_decoder(args, model_g, decoder_input)
     _LOGGER.info("Exported model to  %s", str(args.output_dir))
 
-    # Apply ONNX simplification if requested
-    if args.simplify:
-        encoder_path = args.output_dir / "encoder.onnx"
-        decoder_path = args.output_dir / "decoder.onnx"
+    encoder_path = args.output_dir / "encoder.onnx"
+    decoder_path = args.output_dir / "decoder.onnx"
 
+    # Validation, as export_onnx: onnx.checker + shape inference on both
+    # graphs, then (after any simplification) a checked ORT run of each.
+    check_onnx_graph(encoder_path)
+    check_onnx_graph(decoder_path)
+
+    # Sample decoder inputs: the encoder's outputs for the sample encoder
+    # inputs (zero noise scales, so simplification checks are deterministic).
+    encoder_outputs = validate_export(encoder_path, encoder_feeds)
+    decoder_feeds = dict(zip(["z", "y_mask", "g"], encoder_outputs, strict=False))
+
+    if args.simplify:
         # export_onnx skips simplification for prosody models (numerical
         # accuracy); do the same for the encoder, which holds the prosody path.
         if getattr(model_g, "prosody_dim", 0) > 0:
@@ -188,13 +219,23 @@ def main() -> None:
                 "simplification to preserve numerical accuracy",
                 model_g.prosody_dim,
             )
-        elif encoder_path.exists():
+        else:
             _LOGGER.info("Simplifying encoder...")
-            simplify_onnx_model(encoder_path)
+            _simplify_or_exit(encoder_path, encoder_feeds)
 
-        if decoder_path.exists():
-            _LOGGER.info("Simplifying decoder...")
-            simplify_onnx_model(decoder_path)
+        _LOGGER.info("Simplifying decoder...")
+        _simplify_or_exit(decoder_path, decoder_feeds)
+
+    validate_export(encoder_path, encoder_feeds)
+    validate_export(decoder_path, decoder_feeds)
+
+
+def _simplify_or_exit(onnx_path, feeds) -> None:
+    """A requested --simplify that fails stops the CLI (non-zero status)."""
+    if not simplify_onnx_model(onnx_path, input_data=feeds):
+        raise SystemExit(
+            f"piper_train.export_onnx_streaming: --simplify failed for {onnx_path}"
+        )
 
 
 def _has_global_conditioning(model_g) -> bool:
@@ -203,7 +244,8 @@ def _has_global_conditioning(model_g) -> bool:
 
 
 def export_encoder(args, model_g):
-    model = VitsEncoder(model_g)
+    """Export encoder.onnx: ``(decoder dummy input, sample encoder feeds)``."""
+    model = VitsEncoder(model_g, stochastic=getattr(args, "stochastic", True))
     model.eval()
 
     num_symbols = model_g.n_vocab
@@ -288,8 +330,20 @@ def export_encoder(args, model_g):
     )
     _LOGGER.info("Exported encoder to %s", onnx_path)
 
+    # Sample inputs for validation / simplification: the dummy input with zero
+    # noise scales, so outputs can be compared run to run.
+    feeds = dict(
+        zip(
+            input_names,
+            [value.numpy() for value in dummy_input if value is not None],
+            strict=True,
+        )
+    )
+    feeds["scales"] = feeds["scales"].copy()
+    feeds["scales"][[0, 2]] = 0
+
     with torch.no_grad():
-        return model(*dummy_input)
+        return model(*dummy_input), feeds
 
 
 def export_decoder(args, model_g, decoder_input):

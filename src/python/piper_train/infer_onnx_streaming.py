@@ -14,10 +14,23 @@ import onnxruntime
 
 from .infer_onnx import parse_jsonl_prosody_features
 from .ort_utils import create_session_options, warmup_onnx_session
-from .vits.utils import audio_float_to_int16
 
 
 _LOGGER = logging.getLogger("piper_train.infer_onnx")
+
+
+# One fixed scale for every chunk. The batch tools (infer_onnx, the runtimes)
+# peak-normalise each inference, which needs the whole utterance before the
+# first sample is written; here the decoder output is written chunk by chunk,
+# and normalising each chunk to its own peak made every chunk full scale.
+MAX_WAV_VALUE = 32767.0
+
+
+def float_to_int16_fixed_scale(audio: np.ndarray) -> np.ndarray:
+    """float audio (trained on [-1, 1]) -> int16 with a fixed scale and clip."""
+    return np.clip(audio * MAX_WAV_VALUE, -MAX_WAV_VALUE, MAX_WAV_VALUE).astype(
+        np.int16
+    )
 
 
 class SpeechStreamer:
@@ -129,8 +142,7 @@ class SpeechStreamer:
                 LATENCY = round((time.perf_counter() - start_time) * 1000)
                 _LOGGER.debug(f"Latency {LATENCY}")
                 has_shown_latency = True
-            audio = audio_float_to_int16(wav)
-            yield audio.tobytes()
+            yield float_to_int16_fixed_scale(wav).tobytes()
         _LOGGER.debug("Synthesis done!")
 
 
