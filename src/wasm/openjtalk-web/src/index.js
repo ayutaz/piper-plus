@@ -20,11 +20,15 @@ export { AudioResult } from "./audio-result.js";
 export { SpeakerEncoder } from "./speaker-encoder.js";
 
 import {
+  checkSpeakerEmbeddingType,
   createIdFeeds,
   createSpeakerFeeds,
   readInputContract,
   readSynthesisOutputs,
 } from "./onnx-input-contract.js";
+
+// The speaker_embedding width rule every runtime shares (Issue #1082).
+export { resolveSpeakerEmbeddingDim } from "./config-contract.js";
 
 // Re-export the SSML parser from `@piper-plus/g2p` at the top-level so that
 // `piper-plus` consumers do not need a second package dependency to detect /
@@ -292,8 +296,10 @@ export class PiperPlus {
    *   embedding (dimension must match the loaded model) for voice cloning. It
    *   is fed as `speaker_embedding` (with `speaker_embedding_mask` = 1 when the
    *   model declares a mask). Without it, a model that declares
-   *   `speaker_embedding` gets zeros of the declared width (192 when the
-   *   width is symbolic) and mask 0. This is the
+   *   `speaker_embedding` gets zeros of the width resolved at load (the
+   *   model's, or config.json `speaker_embedding_dim` when it is dynamic)
+   *   and mask 0. A value that is not a Float32Array is refused with
+   *   `piper-plus: speaker_embedding: wrong-dtype`. This is the
    *   unified entry point — backward compatible with the older
    *   `synthesizeWithVoiceCloning()` method.
    * @returns {Promise<AudioResult>}
@@ -308,13 +314,7 @@ export class PiperPlus {
     if (!text) {
       throw new Error("text is required");
     }
-    if (
-      options.speakerEmbedding !== undefined &&
-      options.speakerEmbedding !== null &&
-      !(options.speakerEmbedding instanceof Float32Array)
-    ) {
-      throw new TypeError("options.speakerEmbedding must be a Float32Array");
-    }
+    checkSpeakerEmbeddingType(options.speakerEmbedding);
     // Before any phonemizing or inference (docs/spec/inference-input-contract.toml [scales]).
     const scales = this._resolveScales(options);
 
@@ -461,6 +461,7 @@ export class PiperPlus {
     if (typeof ssmlText !== "string" || ssmlText.length === 0) {
       throw new Error("ssmlText is required");
     }
+    checkSpeakerEmbeddingType(options.speakerEmbedding);
     resolveSentenceSilence(options);
     this._resolveScales(options);
 
@@ -570,13 +571,12 @@ export class PiperPlus {
     if (!text) {
       throw new Error("text is required");
     }
-    if (!speakerEmbedding || !(speakerEmbedding instanceof Float32Array)) {
-      throw new Error("speakerEmbedding must be a Float32Array");
-    }
+    checkSpeakerEmbeddingType(speakerEmbedding, true);
     // PR #222 split-by-export-mode: 192 (CAM++ canonical) and 256
     // (ECAPA-TDNN legacy) are both valid. createSpeakerFeeds checks the
-    // length against the model's declared input (192 when symbolic) before
-    // the session runs, an empty embedding included
+    // length against the width resolved when the voice was loaded (the
+    // model's, or config.json speaker_embedding_dim for a dynamic one)
+    // before the session runs, an empty embedding included
     // (`piper-plus: speaker_embedding: wrong-dim`), so we don't hard-code a
     // value here. See docs/spec/onnx-io-signature.toml [runtime_feed].
     const scales = this._resolveScales(options);
@@ -714,13 +714,7 @@ export class PiperPlus {
     if (!text) {
       throw new Error("text is required");
     }
-    if (
-      options.speakerEmbedding !== undefined &&
-      options.speakerEmbedding !== null &&
-      !(options.speakerEmbedding instanceof Float32Array)
-    ) {
-      throw new TypeError("options.speakerEmbedding must be a Float32Array");
-    }
+    checkSpeakerEmbeddingType(options.speakerEmbedding);
     const sentenceSilence = resolveSentenceSilence(options);
     const scales = this._resolveScales(options);
     const onChunk = options.onChunk || (() => {});
@@ -1310,7 +1304,10 @@ export class PiperPlus {
   _refreshInputContract() {
     // speaker_embedding / mask / sid / lid / prosody_features as the graph
     // declares them (docs/spec/onnx-io-signature.toml [runtime_feed]).
-    const contract = readInputContract(this._session);
+    // The speaker_embedding width is resolved here, from the graph and
+    // config.json: a dynamic width without speaker_embedding_dim fails the
+    // load with `piper-plus: speaker_embedding: dim-unknown` (Issue #1082).
+    const contract = readInputContract(this._session, this._config);
     this._speakerInputContract = contract;
     this._speakerInputSession = this._session;
     this._hasSpeakerEmbedding = contract.embedding !== null;

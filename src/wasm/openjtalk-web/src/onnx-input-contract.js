@@ -3,9 +3,7 @@
  * [runtime_feed]): an input is fed if and only if the graph declares it,
  * with the declared dtype and width, and outputs are read by name.
  */
-
-/** speaker_embedding width when the graph leaves the axis symbolic. */
-export const DEFAULT_SPEAKER_EMBEDDING_DIM = 192;
+import { resolveSpeakerEmbeddingDim, speakerEmbeddingError } from "./config-contract.js";
 
 /** Message prefix when the audio output is not float32 ([runtime_feed] audio_dtype_error). */
 export const OUTPUT_DTYPE_ERROR = "piper-plus: output: wrong-dtype";
@@ -20,14 +18,19 @@ export const OUTPUT_MISSING_ERROR = "piper-plus: output: missing";
 export const DURATIONS_DTYPE_WARNING = "piper-plus: durations: wrong-dtype";
 
 /**
- * Message prefix when a caller embedding is not as wide as the graph input
- * (192 when the axis is symbolic): docs/spec/onnx-io-signature.toml
- * [runtime_feed] speaker_embedding_width_error.
+ * Speaker feeds follow the loaded ONNX graph, including legacy exports.
+ *
+ * The width of `speaker_embedding` is resolved here, when the voice is
+ * loaded (docs/spec/inference-input-contract.toml, Issue #1082): the graph's
+ * static width, checked against config.json's optional
+ * `speaker_embedding_dim`; a dynamic width takes the config value, and with
+ * neither the load fails with `piper-plus: speaker_embedding: dim-unknown`.
+ *
+ * @param {object} session - ORT session (inputNames / inputMetadata).
+ * @param {object|null} [config] - config.json contents.
+ * @returns {{embedding: {shape: Array, dim: number}|null, mask: {shape: Array}|null}}
  */
-export const SPEAKER_EMBEDDING_WRONG_DIM = "piper-plus: speaker_embedding: wrong-dim";
-
-/** Speaker feeds follow the loaded ONNX graph, including legacy exports. */
-export function readSpeakerInputContract(session) {
+export function readSpeakerInputContract(session, config = null) {
   const names = new Set(session.inputNames || []);
   const read = (name, type, ranks) => {
     if (!names.has(name)) {
@@ -58,10 +61,7 @@ export function readSpeakerInputContract(session) {
   };
   const embedding = read("speaker_embedding", "float32", [2]);
   if (embedding) {
-    const dim = embedding.shape[1];
-    if (typeof dim !== "string" && (!Number.isSafeInteger(dim) || dim <= 0)) {
-      throw new Error(`speaker_embedding: invalid declared dimension ${dim}.`);
-    }
+    embedding.dim = resolveSpeakerEmbeddingDim(embedding.shape[1], config, { hasInput: true });
   }
   const mask = read("speaker_embedding_mask", "int64", [1, 2]);
   if (mask && mask.shape.length === 2 && mask.shape[1] !== 1) {
@@ -71,38 +71,40 @@ export function readSpeakerInputContract(session) {
 }
 
 /**
- * The width a speaker_embedding feed must have: the graph's declared width,
- * or DEFAULT_SPEAKER_EMBEDDING_DIM when the axis is symbolic. null when the
- * graph does not declare speaker_embedding.
+ * Refuse a caller embedding that is not a Float32Array with
+ * `piper-plus: speaker_embedding: wrong-dtype` (a TypeError). undefined /
+ * null pass unless `required` is set.
  */
-export function speakerEmbeddingWidth(contract) {
-  if (!contract?.embedding) {
-    return null;
+export function checkSpeakerEmbeddingType(speakerEmbedding, required = false) {
+  if (!required && (speakerEmbedding === undefined || speakerEmbedding === null)) {
+    return;
   }
-  const declared = contract.embedding.shape[1];
-  return typeof declared === "string" ? DEFAULT_SPEAKER_EMBEDDING_DIM : declared;
+  if (!(speakerEmbedding instanceof Float32Array)) {
+    const error = new TypeError(
+      "piper-plus: speaker_embedding: wrong-dtype (speaker_embedding must be a Float32Array)"
+    );
+    error.code = "wrong-dtype";
+    throw error;
+  }
 }
 
 export function createSpeakerFeeds(ort, contract, speakerEmbedding) {
   const provided = speakerEmbedding !== undefined && speakerEmbedding !== null;
   const { embedding, mask } = contract;
-  if (provided && !(speakerEmbedding instanceof Float32Array)) {
-    throw new TypeError(
-      "piper-plus: speaker_embedding: wrong-dtype (speaker_embedding must be a Float32Array)"
-    );
-  }
+  checkSpeakerEmbeddingType(speakerEmbedding);
   if (provided && !embedding) {
     throw new Error("speaker_embedding is not an input of the loaded model.");
   }
   const feeds = {};
   if (embedding) {
-    const dim = speakerEmbeddingWidth(contract);
-    // Checked here, before the session runs, so a wrong width is never left
-    // to onnxruntime's own error. A symbolic axis takes 192 values, as the
-    // zero fallback does.
+    // Resolved by readSpeakerInputContract when the voice was loaded. Checked
+    // here, before the session runs, so a wrong width is never left to
+    // onnxruntime's own error.
+    const dim = embedding.dim;
     if (provided && speakerEmbedding.length !== dim) {
-      throw new RangeError(
-        `${SPEAKER_EMBEDDING_WRONG_DIM} (expected ${dim} values, got ${speakerEmbedding.length})`
+      throw speakerEmbeddingError(
+        "wrong-dim",
+        `expected ${dim} values, got ${speakerEmbedding.length}`
       );
     }
     if (provided && !speakerEmbedding.every(Number.isFinite)) {
@@ -146,11 +148,11 @@ function readIdInput(session, name) {
 
 /**
  * Every graph-dependent feed of a session: speaker_embedding /
- * speaker_embedding_mask (see readSpeakerInputContract), sid, lid and
- * prosody_features.
+ * speaker_embedding_mask (see readSpeakerInputContract; `config` gives the
+ * width of a dynamic axis), sid, lid and prosody_features.
  */
-export function readInputContract(session) {
-  const { embedding, mask } = readSpeakerInputContract(session);
+export function readInputContract(session, config = null) {
+  const { embedding, mask } = readSpeakerInputContract(session, config);
   return {
     embedding,
     mask,

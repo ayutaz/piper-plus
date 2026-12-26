@@ -92,7 +92,12 @@ describe("PiperPlus speaker feeds accepted by real ORT Web WASM", () => {
         const session = await ort.InferenceSession.create(bytes, { executionProviders: ["wasm"] });
         const piper = new PiperPlus();
         piper._ort = ort;
-        piper._config = { language_id_map: { en: 0 } };
+        // A dynamic width comes from config.json speaker_embedding_dim
+        // (Issue #1082): this fixture's graph computes with 192 values.
+        piper._config = {
+          language_id_map: { en: 0 },
+          ...(typeof fixture.dimension === "string" ? { speaker_embedding_dim: 192 } : {}),
+        };
         piper._session = session;
         piper._hasSpeakerEmbedding = session.inputNames.includes("speaker_embedding");
         try {
@@ -109,9 +114,8 @@ describe("PiperPlus speaker feeds accepted by real ORT Web WASM", () => {
               speakerEmbedding: emb,
               language: "en",
             });
-          // A symbolic width takes 192 values: the caller's embedding, or
-          // 192 zeros without one (docs/spec/onnx-io-signature.toml
-          // [runtime_feed] symbolic_width).
+          // A symbolic width takes speaker_embedding_dim values: the
+          // caller's embedding, or that many zeros without one.
           const { audio } = await infer();
           const expected = supplied ? 0.35 : 0.25;
           assert.equal(audio.length, 16);

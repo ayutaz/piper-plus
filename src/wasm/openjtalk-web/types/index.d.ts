@@ -31,6 +31,12 @@ export interface ModelConfig {
   inference: ModelConfigInference;
   phoneme_id_map: Record<string, number[]>;
   phoneme_type?: string;
+  /**
+   * Width of the speaker_embedding input. Checked against a static width in
+   * the model (`config-dim-mismatch` when different); required when the
+   * model declares a dynamic width (`dim-unknown` without it).
+   */
+  speaker_embedding_dim?: number;
   phoneme_map?: Record<string, string>;
   num_symbols: number;
   num_speakers: number;
@@ -131,10 +137,13 @@ export interface SynthesizeOptions {
    * Optional speaker embedding for voice cloning (dimension must match the model,
    * L2-normalized). It is fed as the VITS `speaker_embedding` tensor, with
    * `speaker_embedding_mask` = 1 when the model declares a mask. Without it,
-   * a model that declares `speaker_embedding` gets zeros of the declared
-   * width (192 when symbolic) and mask 0. A length other than that width
-   * (192 for a symbolic width) is refused before inference with an Error
-   * whose message starts with `piper-plus: speaker_embedding: wrong-dim`.
+   * a model that declares `speaker_embedding` gets zeros of the width
+   * resolved when the voice was loaded (the model's static width, or
+   * config.json `speaker_embedding_dim` for a dynamic one) and mask 0. A
+   * length other than that width is refused before inference with an Error
+   * whose message starts with `piper-plus: speaker_embedding: wrong-dim`, and
+   * a value that is not a Float32Array with a TypeError starting with
+   * `piper-plus: speaker_embedding: wrong-dtype`.
    * Mirrors the `--speaker-embedding` flag in Python / Rust / Go / C# /
    * C++ runtimes.
    */
@@ -353,6 +362,24 @@ export class PiperPlus {
   /** Model configuration (config.json contents), or null before initialization. */
   readonly config: ModelConfig | null;
 }
+
+// ---------------------------------------------------------------------------
+// config.json interpretation (docs/spec/inference-input-contract.toml)
+// ---------------------------------------------------------------------------
+
+/**
+ * Width of the speaker_embedding input: the static `graphDim`, checked against
+ * config.json `speaker_embedding_dim`, or the config value when `graphDim` is
+ * dynamic (a string, -1 or 0). Null when the model has no such input
+ * (`graphDim` null, or `options.hasInput` false). Throws
+ * `piper-plus: speaker_embedding: <code> (...)` with code
+ * `invalid-config-dim`, `config-dim-mismatch` or `dim-unknown`.
+ */
+export function resolveSpeakerEmbeddingDim(
+  graphDim: number | string | null | undefined,
+  config: Partial<ModelConfig> | null | undefined,
+  options?: { hasInput?: boolean },
+): number | null;
 
 // ---------------------------------------------------------------------------
 // Phoneme timing

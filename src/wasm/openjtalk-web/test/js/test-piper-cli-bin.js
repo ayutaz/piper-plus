@@ -316,7 +316,7 @@ describe("piper-plus bin: bin source structural contract", () => {
   it("multi-speaker / multilingual / prosody_features / speaker_embedding の optional inputs を条件付きで feed する", () => {
     const content = readFileSync(BIN, "utf8");
     // グラフの宣言 (readInputContract) で分岐し、 src/index.js と同じ関数で feed すること
-    assert.match(content, /readInputContract\(session\)/);
+    assert.match(content, /readInputContract\(session, config\)/);
     assert.match(content, /createIdFeeds\(ort, contract/);
     assert.match(content, /contract\.prosody/);
     assert.match(content, /createSpeakerFeeds\(ort, contract\)/);

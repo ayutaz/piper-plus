@@ -1,7 +1,9 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { resolveSpeakerEmbeddingDim } from "../../src/index.js";
 import {
   checkIdValue,
+  checkSpeakerEmbeddingType,
   createIdFeeds,
   createSpeakerFeeds,
   readInputContract,
@@ -91,26 +93,114 @@ describe("ONNX speaker input contract", () => {
         err instanceof TypeError && /^piper-plus: speaker_embedding: wrong-dtype/.test(err.message)
     );
   });
-  it("a symbolic dimension is 192 wide: 192 zeros without an embedding, 192 values with one", () => {
-    // docs/spec/onnx-io-signature.toml [runtime_feed] speaker_embedding /
-    // symbolic_width: zeros of the graph width, 192 when the axis is
-    // symbolic, and a caller embedding of another width is wrong-dim.
-    const contract = readSpeakerInputContract(session("embedding_dim"));
-    const fallback = createSpeakerFeeds(ort, contract);
-    assert.deepEqual(fallback.speaker_embedding.dims, [1, 192]);
-    assert.ok(fallback.speaker_embedding.data.every((x) => x === 0));
-    assert.equal(fallback.speaker_embedding_mask.data[0], 0n);
-    const emb = new Float32Array(192).fill(0.1);
-    const given = createSpeakerFeeds(ort, contract, emb);
-    assert.deepEqual(given.speaker_embedding.dims, [1, 192]);
-    assert.strictEqual(given.speaker_embedding.data, emb);
-    assert.equal(given.speaker_embedding_mask.data[0], 1n);
-    for (const width of [0, 191, 193, 256, 320]) {
+  it("a dynamic dimension takes config.json speaker_embedding_dim for the zeros and the caller embedding", () => {
+    // Issue #1082 (docs/spec/inference-input-contract.toml): the width is
+    // resolved when the voice is loaded; no width (192, 256) is assumed.
+    for (const dim of [192, 256]) {
+      const contract = readSpeakerInputContract(session("embedding_dim"), {
+        speaker_embedding_dim: dim,
+      });
+      assert.equal(contract.embedding.dim, dim);
+      const fallback = createSpeakerFeeds(ort, contract);
+      assert.deepEqual(fallback.speaker_embedding.dims, [1, dim]);
+      assert.equal(fallback.speaker_embedding.data.length, dim);
+      assert.ok(fallback.speaker_embedding.data.every((x) => x === 0));
+      assert.equal(fallback.speaker_embedding_mask.data[0], 0n);
+      const emb = new Float32Array(dim).fill(0.1);
+      const given = createSpeakerFeeds(ort, contract, emb);
+      assert.deepEqual(given.speaker_embedding.dims, [1, dim]);
+      assert.strictEqual(given.speaker_embedding.data, emb);
+      assert.equal(given.speaker_embedding_mask.data[0], 1n);
+      for (const width of [0, dim - 1, dim + 1, dim === 192 ? 256 : 192]) {
+        assert.throws(
+          () => createSpeakerFeeds(ort, contract, new Float32Array(width)),
+          (err) => WRONG_DIM(err) && err.message.includes(`expected ${dim} values, got ${width}`),
+          `width ${width}`
+        );
+      }
+    }
+  });
+  for (const dynamic of ["embedding_dim", -1, 0]) {
+    it(`a dynamic dimension ${JSON.stringify(dynamic)} without speaker_embedding_dim fails with dim-unknown`, () => {
+      for (const config of [undefined, null, {}, { speaker_embedding_dim: null }]) {
+        assert.throws(
+          () => readSpeakerInputContract(session(dynamic), config),
+          (err) =>
+            err.message.startsWith("piper-plus: speaker_embedding: dim-unknown (") &&
+            err.code === "dim-unknown",
+          JSON.stringify(config)
+        );
+      }
+      assert.throws(() => readInputContract(session(dynamic), {}), {
+        message: /^piper-plus: speaker_embedding: dim-unknown/,
+      });
+    });
+  }
+  it("a static dimension is checked against speaker_embedding_dim (config-dim-mismatch)", () => {
+    assert.equal(
+      readSpeakerInputContract(session(192), { speaker_embedding_dim: 192 }).embedding.dim,
+      192
+    );
+    assert.equal(readSpeakerInputContract(session(256), {}).embedding.dim, 256);
+    assert.throws(
+      () => readSpeakerInputContract(session(192), { speaker_embedding_dim: 256 }),
+      (err) =>
+        err.message ===
+          "piper-plus: speaker_embedding: config-dim-mismatch (model declares 192, config speaker_embedding_dim is 256)" &&
+        err.code === "config-dim-mismatch"
+    );
+  });
+  for (const value of [0, -1, 1.5, "192", true, false, [192], { dim: 192 }]) {
+    it(`speaker_embedding_dim ${JSON.stringify(value)} is invalid-config-dim`, () => {
+      for (const dim of [192, "embedding_dim"]) {
+        assert.throws(
+          () => readSpeakerInputContract(session(dim), { speaker_embedding_dim: value }),
+          (err) =>
+            err.message.startsWith("piper-plus: speaker_embedding: invalid-config-dim (") &&
+            err.code === "invalid-config-dim" &&
+            !(err instanceof TypeError),
+          `graph ${dim}`
+        );
+      }
+    });
+  }
+  it("a model without speaker_embedding ignores speaker_embedding_dim", () => {
+    const contract = readSpeakerInputContract(
+      { inputNames: ["input"] },
+      { speaker_embedding_dim: "x" }
+    );
+    assert.equal(contract.embedding, null);
+    assert.equal(resolveSpeakerEmbeddingDim(null, { speaker_embedding_dim: 0 }), null);
+    assert.equal(
+      resolveSpeakerEmbeddingDim("d", { speaker_embedding_dim: -1 }, { hasInput: false }),
+      null
+    );
+  });
+  it("resolveSpeakerEmbeddingDim is exported from the package entry", () => {
+    assert.equal(resolveSpeakerEmbeddingDim(192, null), 192);
+    assert.equal(resolveSpeakerEmbeddingDim("embedding_dim", { speaker_embedding_dim: 256 }), 256);
+    assert.equal(resolveSpeakerEmbeddingDim(-1, { speaker_embedding_dim: 192 }), 192);
+  });
+  for (const value of [[1], new Float64Array(256), "abc", 1, {}]) {
+    it(`checkSpeakerEmbeddingType refuses ${Object.prototype.toString.call(value)} with wrong-dtype`, () => {
       assert.throws(
-        () => createSpeakerFeeds(ort, contract, new Float32Array(width)),
-        WRONG_DIM,
-        `width ${width}`
+        () => checkSpeakerEmbeddingType(value),
+        (err) =>
+          err instanceof TypeError &&
+          err.code === "wrong-dtype" &&
+          err.message.startsWith("piper-plus: speaker_embedding: wrong-dtype (")
       );
+    });
+  }
+  it("checkSpeakerEmbeddingType lets undefined / null through unless required", () => {
+    checkSpeakerEmbeddingType(undefined);
+    checkSpeakerEmbeddingType(null);
+    checkSpeakerEmbeddingType(new Float32Array(1));
+    for (const value of [undefined, null]) {
+      assert.throws(() => checkSpeakerEmbeddingType(value, true), {
+        name: "TypeError",
+        message: /^piper-plus: speaker_embedding: wrong-dtype /,
+      });
     }
   });
   it("explains missing metadata on older runtimes", () => {

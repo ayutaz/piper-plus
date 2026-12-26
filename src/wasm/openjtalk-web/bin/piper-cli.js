@@ -49,8 +49,10 @@
  *
  * Feeds follow the graph, not config.json (docs/spec/onnx-io-signature.toml
  * [runtime_feed]): sid / lid whenever declared, speaker_embedding as zeros
- * of the declared width (192 when symbolic), speaker_embedding_mask = 0 only
- * when declared. The audio is read from the "output" tensor and must be
+ * of the width resolved when the model is loaded (the graph's, or config.json
+ * speaker_embedding_dim when the axis is dynamic; with neither the load exits
+ * 1 with `piper-plus: speaker_embedding: dim-unknown`, Issue #1082),
+ * speaker_embedding_mask = 0 only when declared. The audio is read from the "output" tensor and must be
  * float32 (`piper-plus: output: missing` / `piper-plus: output: wrong-dtype`,
  * exit 1). A "durations" output that is not float32 is ignored with a
  * `piper-plus: durations: wrong-dtype` warning (no duration-based trim).
@@ -352,12 +354,22 @@ async function main() {
 
   const ort = await loadOrt();
   let session;
-  let contract;
   try {
     session = await ort.InferenceSession.create(opts.model);
-    contract = readInputContract(session);
   } catch (err) {
     throw new CliError(`model: cannot load ${opts.model} (${err.message})`);
+  }
+  let contract;
+  try {
+    contract = readInputContract(session, config);
+  } catch (err) {
+    // The speaker_embedding width (dim-unknown, config-dim-mismatch,
+    // invalid-config-dim) is reported as is: model / config errors exit 1.
+    throw new CliError(
+      err.message.startsWith(ERROR_PREFIX)
+        ? err.message
+        : `model: cannot load ${opts.model} (${err.message})`,
+    );
   }
 
   const lines = await readJsonlLines(stdin);

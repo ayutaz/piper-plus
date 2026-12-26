@@ -62,7 +62,7 @@ const FRAMES_PER_ID = 4;
  * feeds and returns FRAMES_PER_ID frames per id, each frame filled with the
  * id's position so trims are visible in the samples.
  */
-function makePiper({ inputNames, inputMetadata = [], encode, onRun = () => {} }) {
+function makePiper({ inputNames, inputMetadata = [], encode, onRun = () => {}, config = {} }) {
   const runs = [];
   const piper = new PiperPlus();
   piper._ort = { Tensor: FakeTensor };
@@ -70,6 +70,7 @@ function makePiper({ inputNames, inputMetadata = [], encode, onRun = () => {} })
     audio: { sample_rate: 22050, hop_size: HOP },
     language_id_map: { ja: 0, en: 1 },
     inference: { noise_scale: 0.667, length_scale: 1, noise_w: 0.8 },
+    ...config,
   };
   piper._session = {
     inputNames,
@@ -178,8 +179,9 @@ describe("synthesizeSsml passes speakerEmbedding to every segment", () => {
     }
   });
 
-  it("a model with a dynamic dimension takes a 192-wide embedding", async () => {
+  it("a model with a dynamic dimension takes config.json speaker_embedding_dim", async () => {
     const { piper, runs } = makePiper({
+      config: { speaker_embedding_dim: 256 },
       inputNames: ["input", "input_lengths", "scales", "speaker_embedding"],
       inputMetadata: [
         {
@@ -191,21 +193,26 @@ describe("synthesizeSsml passes speakerEmbedding to every segment", () => {
       ],
       encode,
     });
-    // A symbolic width is 192 (docs/spec/onnx-io-signature.toml
-    // [runtime_feed] symbolic_width); another width is wrong-dim before any
-    // inference.
-    const speakerEmbedding = new Float32Array(192).fill(0.1);
+    // A symbolic width is config.json's speaker_embedding_dim (Issue #1082;
+    // no width is assumed); another width, 192 included, is wrong-dim before
+    // any inference.
+    const speakerEmbedding = new Float32Array(256).fill(0.1);
     await piper.synthesizeSsml(ssml, { speakerEmbedding });
     assert.equal(runs.length, 2);
     for (const feeds of runs) {
-      assert.deepEqual(feeds.speaker_embedding.dims, [1, 192]);
+      assert.deepEqual(feeds.speaker_embedding.dims, [1, 256]);
       assert.deepEqual([...feeds.speaker_embedding.data], [...speakerEmbedding]);
     }
     runs.length = 0;
-    await assert.rejects(
-      piper.synthesizeSsml(ssml, { speakerEmbedding: new Float32Array([0.1, 0.2, 0.3]) }),
-      (err) => err.message.startsWith("piper-plus: speaker_embedding: wrong-dim")
-    );
+    for (const width of [3, 192]) {
+      await assert.rejects(
+        piper.synthesizeSsml(ssml, { speakerEmbedding: new Float32Array(width).fill(0.1) }),
+        (err) =>
+          err.message.startsWith(
+            `piper-plus: speaker_embedding: wrong-dim (expected 256 values, got ${width})`
+          )
+      );
+    }
     assert.equal(runs.length, 0);
   });
 });
@@ -286,7 +293,7 @@ describe("synthesizeStreaming sentence silence, warm-up and option checks", () =
     });
     await assert.rejects(stream(piper, { speakerEmbedding: [0.5, 0.5, 0.5, 0.5] }), {
       name: "TypeError",
-      message: "options.speakerEmbedding must be a Float32Array",
+      message: /^piper-plus: speaker_embedding: wrong-dtype /,
     });
     assert.equal(runs.length, 0);
   });

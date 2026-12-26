@@ -18,7 +18,10 @@
  * inputs, sid / lid values, the speaker_embedding width and contents, and
  * the mask's 1 / 0. Error cases must fail with the contract prefix
  * (`cases.json` `errors` / `warnings`), the CLI as one stderr line and
- * without leaving an output file.
+ * without leaving an output file. `load-error` cases (a dynamic
+ * speaker_embedding width without config.json speaker_embedding_dim) must
+ * fail PiperPlus.initialize() and the CLI's model load (exit 1) before any
+ * session.run.
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -41,10 +44,18 @@ const FEED_RECORDER = fileURLToPath(
 );
 const CONDITIONING_INPUTS = ["sid", "lid", "speaker_embedding", "speaker_embedding_mask"];
 const WRONG_DIM_PREFIX = FIXTURE.errors["speaker-embedding-wrong-dim"];
+const WRONG_DTYPE_PREFIX = "piper-plus: speaker_embedding: wrong-dtype";
 const DURATIONS_WARNING_PREFIX = FIXTURE.warnings["durations-dtype"];
 
 assert.equal(FIXTURE.schema_version, 2, "cases.json schema_version");
-assert.equal(FIXTURE.cases.length, 12, "cases.json lists 12 cases");
+assert.equal(FIXTURE.cases.length, 13, "cases.json lists 13 cases");
+assert.ok(
+  FIXTURE.cases.some((c) => c.expect === "load-error"),
+  "cases.json has a load-error case"
+);
+/** Cases that load: load-error cases are checked by their own tests. */
+const LOADING_CASES = FIXTURE.cases.filter((c) => c.expect !== "load-error");
+const LOAD_ERROR_CASES = FIXTURE.cases.filter((c) => c.expect === "load-error");
 
 /** Matcher: an Error whose message starts with `prefix`. */
 function startsWith(prefix) {
@@ -138,15 +149,23 @@ function noLanguageOverrides(testCase) {
   return testCase.expected_feed.default.lid ? { lid: 0 } : {};
 }
 
+/** The case's config.json, with `configOverride` keys replaced. */
+function caseConfig(testCase, configOverride = {}) {
+  return {
+    ...JSON.parse(readFileSync(join(REPO_ROOT, testCase.config), "utf8")),
+    ...configOverride,
+  };
+}
+
 /**
  * Initialize PiperPlus on the case's model through the public entry point,
- * recording every feed and every console.warn (warmup failures are warned).
+ * recording every feed (into `runs`) and every console.warn (warmup failures
+ * are warned). `configOverride` replaces keys of the case's config.json.
  */
-async function initializeCase(testCase) {
+async function initializeCase(testCase, { configOverride, runs = [] } = {}) {
   const bytes = readFileSync(join(REPO_ROOT, testCase.model));
-  const config = JSON.parse(readFileSync(join(REPO_ROOT, testCase.config), "utf8"));
+  const config = caseConfig(testCase, configOverride);
   const session = await ort.InferenceSession.create(bytes, { executionProviders: ["wasm"] });
-  const runs = [];
   const tracked = {
     inputNames: session.inputNames,
     outputNames: session.outputNames,
@@ -228,7 +247,14 @@ function assertDurationsWarnings(testCase, warnings) {
 }
 
 describe("onnx_io_kinds: PiperPlus public API on real ORT Web", () => {
-  for (const testCase of FIXTURE.cases) {
+  for (const testCase of LOAD_ERROR_CASES) {
+    it(`${testCase.name}: initialize() fails with ${testCase.error} before any session.run`, async () => {
+      const runs = [];
+      await assert.rejects(initializeCase(testCase, { runs }), startsWith(errorPrefix(testCase)));
+      assert.equal(runs.length, 0, "no warmup run");
+    });
+  }
+  for (const testCase of LOADING_CASES) {
     const options = testCase.language ? { language: testCase.language } : {};
     const width = testCase.speaker_embedding_width;
 
@@ -396,7 +422,7 @@ describe("onnx_io_kinds: PiperPlus public API on real ORT Web", () => {
  * Run bin/piper-cli.js as shipped, with the feed recorder preloaded.
  * @returns {{ status: number|null, stderr: string, feeds: object[] }}
  */
-function runCli(testCase, jsonlLines, outputFile) {
+function runCli(testCase, jsonlLines, outputFile, configPath = join(REPO_ROOT, testCase.config)) {
   const dir = mkdtempSync(join(tmpdir(), "onnx-io-kinds-feeds-"));
   const feedLog = join(dir, "feeds.jsonl");
   try {
@@ -409,7 +435,7 @@ function runCli(testCase, jsonlLines, outputFile) {
         "--model",
         join(REPO_ROOT, testCase.model),
         "--config",
-        join(REPO_ROOT, testCase.config),
+        configPath,
         "--json-input",
         "--output-file",
         outputFile,
@@ -443,7 +469,28 @@ function assertCliErrorLine(result, prefix) {
 }
 
 describe("onnx_io_kinds: bin/piper-cli.js JSONL phoneme_ids on onnxruntime-node", () => {
-  for (const testCase of FIXTURE.cases) {
+  for (const testCase of LOAD_ERROR_CASES) {
+    it(`${testCase.name}: the model load exits 1 with ${testCase.error}`, () => {
+      const dir = mkdtempSync(join(tmpdir(), "onnx-io-kinds-"));
+      const out = join(dir, "out.wav");
+      const existing = join(dir, "existing.wav");
+      const before = Buffer.from("existing contents");
+      writeFileSync(existing, before);
+      try {
+        for (const target of [out, existing]) {
+          const result = runCli(testCase, [{ phoneme_ids: FIXTURE.phoneme_ids }], target);
+          assertCliErrorLine(result, errorPrefix(testCase));
+          assert.equal(result.status, 1, "a model / config error exits 1");
+          assert.equal(result.feeds.length, 0, "no session.run");
+        }
+        assert.equal(existsSync(out), false, "no output file");
+        assert.deepEqual(readFileSync(existing), before, "the existing file is unchanged");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
+  for (const testCase of LOADING_CASES) {
     const config = JSON.parse(readFileSync(join(REPO_ROOT, testCase.config), "utf8"));
     // The language's id. Kinds whose graph declares no lid get the config's
     // id for cases.json "language" too: it must not be fed.
@@ -612,6 +659,139 @@ describe("bin/piper-cli.js JSONL speaker_id / language_id ([runtime_feed.jsonl_i
       assert.equal(result.feeds.length, 1, "the refused line runs no session");
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("speaker_embedding width resolved at load from the graph and config.json (Issue #1082)", () => {
+  const symbolicCase = FIXTURE.cases.find((c) => c.name === "symbolic-embedding-width");
+  const staticCase = FIXTURE.cases.find((c) => c.name === "zero-shot-multilingual-prosody");
+  const options = { language: symbolicCase.language };
+
+  it("PiperPlus: a dynamic width takes speaker_embedding_dim, not 192", async () => {
+    // The graph computes with 192 values, so a 256-wide feed fails inside
+    // onnxruntime; what is checked is the width fed and refused.
+    const { piper, runs } = await initializeCase(symbolicCase, {
+      configOverride: { speaker_embedding_dim: 256 },
+    });
+    try {
+      assert.ok(runs.length > 0, "warmup ran");
+      assert.deepEqual(Array.from(runs[0].speaker_embedding.dims), [1, 256]);
+      assert.equal(runs[0].speaker_embedding.data.length, 256);
+      runs.length = 0;
+      await assert.rejects(
+        piper.synthesize("abc", { ...options, speakerEmbedding: callerEmbedding(192) }),
+        startsWith(`${WRONG_DIM_PREFIX} (expected 256 values, got 192)`)
+      );
+      assert.equal(runs.length, 0);
+    } finally {
+      piper.dispose();
+    }
+  });
+
+  for (const [testCase, value, code] of [
+    [staticCase, 256, "config-dim-mismatch"],
+    [staticCase, "192", "invalid-config-dim"],
+    [symbolicCase, 0, "invalid-config-dim"],
+    [symbolicCase, 192.5, "invalid-config-dim"],
+  ]) {
+    const prefix = `piper-plus: speaker_embedding: ${code}`;
+    it(`PiperPlus: ${testCase.name} with speaker_embedding_dim ${JSON.stringify(value)} fails the load with ${code}`, async () => {
+      const runs = [];
+      await assert.rejects(
+        initializeCase(testCase, { configOverride: { speaker_embedding_dim: value }, runs }),
+        startsWith(prefix)
+      );
+      assert.equal(runs.length, 0, "no warmup run");
+    });
+
+    it(`CLI: ${testCase.name} with speaker_embedding_dim ${JSON.stringify(value)} exits 1 with ${code}`, () => {
+      const dir = mkdtempSync(join(tmpdir(), "onnx-io-kinds-dim-"));
+      const out = join(dir, "out.wav");
+      const configPath = join(dir, "config.json");
+      writeFileSync(
+        configPath,
+        JSON.stringify(caseConfig(testCase, { speaker_embedding_dim: value }))
+      );
+      try {
+        const result = runCli(testCase, [{ phoneme_ids: FIXTURE.phoneme_ids }], out, configPath);
+        assertCliErrorLine(result, prefix);
+        assert.equal(result.status, 1);
+        assert.equal(result.feeds.length, 0, "no session.run");
+        assert.equal(existsSync(out), false);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
+
+  it("CLI: a dynamic width feeds speaker_embedding_dim zeros, not 192", () => {
+    const dir = mkdtempSync(join(tmpdir(), "onnx-io-kinds-dim-"));
+    const out = join(dir, "out.wav");
+    const configPath = join(dir, "config.json");
+    writeFileSync(
+      configPath,
+      JSON.stringify(caseConfig(symbolicCase, { speaker_embedding_dim: 256 }))
+    );
+    try {
+      const result = runCli(symbolicCase, [{ phoneme_ids: FIXTURE.phoneme_ids }], out, configPath);
+      assert.equal(result.feeds.length, 1, result.stderr);
+      assert.deepEqual(result.feeds[0].speaker_embedding.dims, [1, 256]);
+      assert.equal(result.feeds[0].speaker_embedding.data.length, 256);
+      // The 192-wide graph refuses it inside onnxruntime (whose native
+      // logger also writes its own line): exit 1.
+      assert.equal(result.status, 1, result.stderr);
+      assert.match(result.stderr, /^piper-plus: .*Dimension mismatch/m);
+      assert.equal(existsSync(out), false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("a speakerEmbedding that is not a Float32Array is wrong-dtype at every entry", () => {
+  const testCase = FIXTURE.cases.find((c) => c.name === "zero-shot-multilingual-prosody");
+  const options = { language: testCase.language };
+  for (const [label, value] of [
+    ["an Array", Array.from(callerEmbedding(192))],
+    ["a Float64Array", Float64Array.from(callerEmbedding(192))],
+  ]) {
+    it(`${label} is refused before the session runs`, async () => {
+      const { piper, runs } = await initializeCase(testCase);
+      try {
+        runs.length = 0;
+        const calls = [
+          () => piper.synthesize("abc", { ...options, speakerEmbedding: value }),
+          () => piper.synthesizeStreaming("abc.", { ...options, speakerEmbedding: value }),
+          () => piper.synthesizeSsml("<speak>abc</speak>", { ...options, speakerEmbedding: value }),
+          () => piper.synthesizeWithVoiceCloning("abc", value, options),
+        ];
+        for (const call of calls) {
+          await assert.rejects(call, (err) => {
+            assert.ok(err instanceof TypeError, `TypeError, got ${err}`);
+            return startsWith(WRONG_DTYPE_PREFIX)(err);
+          });
+        }
+        assert.equal(runs.length, 0, "no session.run");
+      } finally {
+        piper.dispose();
+      }
+    });
+  }
+
+  it("synthesizeWithVoiceCloning() without an embedding is wrong-dtype", async () => {
+    const { piper, runs } = await initializeCase(testCase);
+    try {
+      runs.length = 0;
+      for (const value of [undefined, null]) {
+        await assert.rejects(
+          piper.synthesizeWithVoiceCloning("abc", value, options),
+          startsWith(WRONG_DTYPE_PREFIX)
+        );
+      }
+      assert.equal(runs.length, 0);
+    } finally {
+      piper.dispose();
     }
   });
 });
