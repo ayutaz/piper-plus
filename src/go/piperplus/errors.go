@@ -13,6 +13,11 @@ var (
 	_ error = (*PhonemeError)(nil)
 	_ error = (*PhonemeIDNotFoundError)(nil)
 	_ error = (*OutputDtypeError)(nil)
+	_ error = (*OutputMissingError)(nil)
+	_ error = (*SpeakerEmbeddingDimError)(nil)
+	_ error = (*JSONLIDError)(nil)
+	_ error = (*DurationsError)(nil)
+	_ error = (*SpeakerEmbeddingFileError)(nil)
 )
 
 // Sentinel errors.
@@ -101,4 +106,56 @@ type OutputDtypeError struct {
 
 func (e *OutputDtypeError) Error() string {
 	return fmt.Sprintf("piper-plus: output: wrong-dtype (%q is %s, want float32)", e.Output, e.Dtype)
+}
+
+// OutputMissingError reports a model with no output named "output" (the
+// audio; docs/spec/onnx-io-signature.toml [runtime_feed]
+// audio_missing_error). No other output is read as the audio. Its message
+// starts with "piper-plus: output: missing".
+type OutputMissingError struct {
+	Outputs []string // the outputs the graph declares
+}
+
+func (e *OutputMissingError) Error() string {
+	return fmt.Sprintf("piper-plus: output: missing (no output named %q; the model declares %v)",
+		audioOutputName, e.Outputs)
+}
+
+// SpeakerEmbeddingDimError reports a caller speaker embedding whose size is
+// not the width the model's speaker_embedding input takes (the declared
+// width, symbolicSpeakerEmbeddingDim when the axis is symbolic). It is
+// returned before the session runs (docs/spec/inference-input-contract.toml
+// [speaker_embedding.error_codes]). Its message starts with
+// "piper-plus: speaker_embedding: wrong-dim".
+type SpeakerEmbeddingDimError struct {
+	Got  int // values given
+	Want int // values the model takes
+}
+
+func (e *SpeakerEmbeddingDimError) Error() string {
+	return fmt.Sprintf("piper-plus: speaker_embedding: wrong-dim (got %d values, the model takes %d)", e.Got, e.Want)
+}
+
+// durationsDtypeWarning starts the warning logged when the durations output
+// is not float32: the synthesis goes on and the durations are treated as
+// absent (docs/spec/onnx-io-signature.toml [runtime_feed]
+// durations_dtype_warning).
+const durationsDtypeWarning = "piper-plus: durations: wrong-dtype"
+
+// Codes of a *DurationsError.
+const (
+	DurationsErrWrongDtype  = "wrong-dtype" // the durations output is not float32
+	DurationsErrMissing     = "missing"     // the model has no durations output
+	DurationsErrUnavailable = "unavailable" // this synthesis has no aligned durations
+)
+
+// DurationsError says why no durations (and so no phoneme timing) are
+// available. Its message starts with "piper-plus: durations: <code>".
+type DurationsError struct {
+	Code   string
+	Detail string
+}
+
+func (e *DurationsError) Error() string {
+	return fmt.Sprintf("piper-plus: durations: %s (%s)", e.Code, e.Detail)
 }

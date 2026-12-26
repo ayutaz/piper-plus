@@ -189,7 +189,7 @@ func (e *OnnxEngine) warmup(runs int) error {
 	if runs <= 0 {
 		return nil
 	}
-	if err := e.checkAudioDtype(); err != nil {
+	if err := e.checkAudioOutput(); err != nil {
 		return err
 	}
 	d := newWarmupInputData(e.capabilities, e.speakerEmbeddingDim)
@@ -206,6 +206,7 @@ func (e *OnnxEngine) warmup(runs int) error {
 		return err
 	}
 	defer destroyValues(tensors)
+	e.observeFeed("warmup", tensors)
 
 	for i := 0; i < runs; i++ {
 		outputs := make([]ort.Value, len(e.outputNames))

@@ -78,12 +78,15 @@ func LoadVoice(ctx context.Context, modelPath string, opts ...LoadOption) (*Voic
 	dicts := loadDictionaries(dictSearchDir, dictionaryLanguages(config), logger)
 
 	// Try to create a phonemizer. For "text" phoneme type, failure is non-fatal
-	// since the user provides pre-computed phoneme IDs. For all other types,
-	// a working phonemizer is required.
+	// since the user provides pre-computed phoneme IDs. Nor is it for a config
+	// that names no language at all (no language_id_map, no language code):
+	// the model still loads and synthesizes phoneme IDs
+	// (docs/spec/onnx-io-signature.toml [runtime_feed] config_gates_load).
+	// For all other types, a working phonemizer is required.
 	var ph phonemize.Phonemizer
 	ph, err = createPhonemizer(config, dicts)
 	if err != nil {
-		if config.PhonemeType != PhonemeTypeText {
+		if config.PhonemeType != PhonemeTypeText && !configNamesNoLanguage(config) {
 			return nil, fmt.Errorf("piperplus: phonemizer required for phoneme_type %q: %w", config.PhonemeType, err)
 		}
 		logger.Warn("phonemizer not available; use SynthesizeFromIDs for direct phoneme input",
@@ -194,4 +197,38 @@ func (v *Voice) Capabilities() ModelCapabilities {
 // OnnxEngine.IsZeroShot).
 func (v *Voice) IsZeroShot() bool {
 	return v.engine.IsZeroShot()
+}
+
+// DurationsUnavailable returns nil when the model has a float32 durations
+// output (results carry durations, and phoneme timing can be computed).
+// Otherwise it returns a *DurationsError: DurationsErrWrongDtype when the
+// durations output has another dtype (it is ignored), DurationsErrMissing
+// when the model has none.
+func (v *Voice) DurationsUnavailable() error {
+	e := v.engine
+	if e.durationsDtype != 0 {
+		return &DurationsError{
+			Code:   DurationsErrWrongDtype,
+			Detail: "the durations output is " + dtypeName(e.durationsDtype) + ", want float32",
+		}
+	}
+	if !e.capabilities.HasDurationOutput {
+		return &DurationsError{Code: DurationsErrMissing, Detail: "the model has no durations output"}
+	}
+	return nil
+}
+
+// SpeakerEmbeddingDim returns the number of values the model's
+// speaker_embedding input takes: the width the graph declares, or 192 when
+// the axis is symbolic. It is 0 for a model without speaker_embedding. A
+// caller embedding of any other size is refused before inference with a
+// *SpeakerEmbeddingDimError ("piper-plus: speaker_embedding: wrong-dim").
+func (v *Voice) SpeakerEmbeddingDim() int {
+	return v.engine.SpeakerEmbeddingDim()
+}
+
+// configNamesNoLanguage reports whether config gives no language to read
+// text in: no language_id_map and no language code for its phoneme type.
+func configNamesNoLanguage(config *VoiceConfig) bool {
+	return len(config.LanguageIDMap) == 0 && singleLanguageCode(config) == ""
 }

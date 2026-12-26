@@ -188,6 +188,10 @@ func WithPhonemeSilence(m map[string]float64) SynthesisOption {
 
 // WithSpeakerEmbedding sets a pre-computed speaker embedding for zero-shot
 // voice cloning. When set, it takes priority over SpeakerID.
+// It must have the width the model's speaker_embedding input takes
+// (Voice.SpeakerEmbeddingDim); any other size is refused before inference
+// with a *SpeakerEmbeddingDimError ("piper-plus: speaker_embedding:
+// wrong-dim").
 func WithSpeakerEmbedding(emb []float32) SynthesisOption {
 	return func(o *SynthesisOptions) { o.SpeakerEmbedding = emb }
 }

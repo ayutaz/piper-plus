@@ -439,7 +439,27 @@ func (v *Voice) Synthesize(ctx context.Context, text string, opts ...SynthesisOp
 	if err := so.Validate(); err != nil {
 		return nil, err
 	}
+	if err := v.checkModelInput(so.SpeakerEmbedding); err != nil {
+		return nil, err
+	}
 	return v.synthesizeResolved(ctx, text, so)
+}
+
+// checkModelInput returns, before any G2P or inference, the errors the
+// engine would return for every request of this synthesis: a model without
+// a float32 "output" output (*OutputMissingError / *OutputDtypeError) and a
+// caller embedding of the wrong width (*SpeakerEmbeddingDimError). The
+// engine checks the same again for each request.
+func (v *Voice) checkModelInput(embedding []float32) error {
+	if v.engine == nil || v.engine.session == nil {
+		// No model to check (closed, or a G2P-only Voice): the engine
+		// reports ErrModelClosed when a request reaches it.
+		return nil
+	}
+	if err := v.engine.checkAudioOutput(); err != nil {
+		return err
+	}
+	return v.engine.checkSpeakerEmbeddingDim(embedding)
 }
 
 // resolveSynthesisOptions starts from the defaults, fills the scales from

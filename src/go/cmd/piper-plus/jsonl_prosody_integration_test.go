@@ -17,6 +17,7 @@ import (
 // write identical audio, and that audio must differ from the same
 // phoneme_ids without prosody (the model's prosody_features input is used).
 func TestCLI_ProsodyJSONLEndToEnd(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("ONNX_RUNTIME_SHARED_LIBRARY_PATH") == "" {
 		t.Skip("ONNX_RUNTIME_SHARED_LIBRARY_PATH not set")
 	}
@@ -43,22 +44,13 @@ func TestCLI_ProsodyJSONLEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	saved := []any{modelPath, batchFile, outputDir, noiseScale, noiseW, lengthScale}
-	t.Cleanup(func() {
-		modelPath = saved[0].(string)
-		batchFile = saved[1].(string)
-		outputDir = saved[2].(string)
-		noiseScale = saved[3].(float32)
-		noiseW = saved[4].(float32)
-		lengthScale = saved[5].(float32)
-		rootCmd.SetArgs(nil)
-	})
-	rootCmd.SetArgs([]string{
+	res := runCLI(
+		t, nil,
 		"--model", model, "--batch", batch, "--output-dir", outDir,
 		"--noise-scale", "0", "--noise-w", "0", "--length-scale", "1",
-	})
-	if err := rootCmd.Execute(); err != nil {
-		t.Fatalf("piper-plus --batch: %v", err)
+	)
+	if res.code != 0 {
+		t.Fatalf("piper-plus --batch: exit %d:\n%s", res.code, res.stderr)
 	}
 
 	read := func(n int) []byte {

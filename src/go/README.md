@@ -183,7 +183,7 @@ before loading the model with `--streaming cannot be combined with --<flag>`
 | `--output-timing` | | Write phoneme timing to file |
 | `--timing-format` | `json` | Timing output format (json / tsv / srt) |
 | `--reference-audio` | | Voice cloning input WAV; use with a compatible encoder model and the published zs-v1 preprocessing flow |
-| `--speaker-embedding` | | Voice cloning: load a pre-computed model-compatible embedding (NumPy `.npy` or raw little-endian float32 `.bin`) |
+| `--speaker-embedding` | | Voice cloning: load a pre-computed model-compatible embedding (NumPy `.npy` or raw little-endian float32 `.bin`). A zero-shot model (no `speaker_embedding_mask`) gets it padded / truncated to the width its graph declares (192 when symbolic), with a warning; any other model refuses a different size with `piper-plus: speaker_embedding: wrong-dim` before inference, as does a JSONL `speaker_embedding` of the wrong size |
 | `--speaker-encoder-model` | | Speaker encoder ONNX used with `--reference-audio`; its output dimension must match the loaded TTS model |
 | `--model-dir` | `$PIPER_PLUS_MODEL_DIR`, else `DefaultCacheDir()` | Model cache directory. The OS-specific default is described under [Model Manager](#model-manager--モデル管理) |
 | `--list-models` | | List models already downloaded in the cache |
@@ -228,6 +228,20 @@ L2 normalization) and matches the Python embedding (cosine ≥ 0.9999 in CI).
 Releases up to `src/go/v0.2.0` used the legacy mel front end for every
 encoder, which gives a different embedding for `campplus.onnx` (cosine 0.18);
 with those, pass a precomputed `--speaker-embedding` instead.
+
+### Errors / エラー
+
+A failed run exits with status 1 and prints one line on stderr that starts
+with `piper-plus: ` (no stack trace), e.g.
+`piper-plus: output: missing (...) [synthesis failed on line 1]`; a
+contract error comes first and the CLI's context follows in brackets
+(`docs/spec/onnx-io-signature.toml` `[runtime_feed.cli]`). Output files are
+written through a temporary file and renamed, so a failed synthesis leaves
+no file and does not truncate an existing one (files of earlier `--batch`
+lines stay). In JSONL input, `speaker_id` / `language_id` must be JSON
+integers >= 0: a string, float or boolean is
+`piper-plus: speaker_id: wrong-dtype` (or `language_id`), a negative
+integer `...: out-of-range`, and `null` means not given.
 
 ## API Reference / APIリファレンス
 
@@ -543,6 +557,10 @@ flags such as `--text`, `--language`, or `--noise-scale` are not available to `s
 | `PhonemeError` | Phonemization error for a specific language/phoneme. |
 | `PhonemeIDNotFoundError` | Missing phoneme in the ID map. |
 | `ProsodyFeaturesError` | Malformed `prosody_features` in a JSONL line; `Code` is one of the `ProsodyErr*` constants. |
+| `JSONLIDError` | `speaker_id` / `language_id` in a JSONL line that is not a JSON integer >= 0 (`piper-plus: speaker_id: wrong-dtype` / `out-of-range`). |
+| `SpeakerEmbeddingDimError` | Caller embedding whose size is not the model's `speaker_embedding` width (`Voice.SpeakerEmbeddingDim()`, 192 when symbolic); returned before inference (`piper-plus: speaker_embedding: wrong-dim`). |
+| `OutputDtypeError` | The model's `output` (audio) is not float32 (`piper-plus: output: wrong-dtype`). |
+| `OutputMissingError` | The model has no output named `output` (`piper-plus: output: missing`); no other output is read as the audio. |
 
 **Sentinel errors:**
 

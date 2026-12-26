@@ -1,8 +1,11 @@
 package piperplus
 
 import (
+	"context"
 	"fmt"
+	"log/slog"
 	"reflect"
+	"strconv"
 	"strings"
 
 	ort "github.com/yalue/onnxruntime_go"
@@ -80,13 +83,100 @@ func (e *OnnxEngine) buildFeed(f feedInputs) ([]ort.Value, error) {
 	return values, nil
 }
 
-// checkAudioDtype returns an *OutputDtypeError when the graph declares the
-// audio output with an element type other than float32.
-func (e *OnnxEngine) checkAudioDtype() error {
+// checkAudioOutput returns an *OutputMissingError when the graph has no
+// output named "output", and an *OutputDtypeError when it declares it with
+// an element type other than float32.
+func (e *OnnxEngine) checkAudioOutput() error {
+	if !e.hasAudioOutput {
+		return &OutputMissingError{Outputs: append([]string(nil), e.graphOutputs...)}
+	}
 	if e.audioDtype == ort.TensorElementDataTypeFloat {
 		return nil
 	}
 	return &OutputDtypeError{Output: audioOutputName, Dtype: dtypeName(e.audioDtype)}
+}
+
+// checkSpeakerEmbeddingDim returns a *SpeakerEmbeddingDimError when a caller
+// embedding (non-empty emb) does not have the width the graph's
+// speaker_embedding input takes (symbolicSpeakerEmbeddingDim when the axis
+// is symbolic). A graph without speaker_embedding does not read emb.
+func (e *OnnxEngine) checkSpeakerEmbeddingDim(emb []float32) error {
+	if len(emb) == 0 || !e.capabilities.HasSpeakerEmbedding {
+		return nil
+	}
+	want := speakerEmbeddingFeedDim(e.speakerEmbeddingDim)
+	if int64(len(emb)) != want {
+		return &SpeakerEmbeddingDimError{Got: len(emb), Want: int(want)}
+	}
+	return nil
+}
+
+// SpeakerEmbeddingDim returns the number of values the model's
+// speaker_embedding input takes: the declared width, or 192 when the axis is
+// symbolic. It returns 0 when the model has no speaker_embedding input.
+func (e *OnnxEngine) SpeakerEmbeddingDim() int {
+	if !e.capabilities.HasSpeakerEmbedding {
+		return 0
+	}
+	return int(speakerEmbeddingFeedDim(e.speakerEmbeddingDim))
+}
+
+// observeFeed hands the feed to feedObserver (tests) and, at debug level,
+// logs the conditioning inputs (sid / lid / speaker_embedding /
+// speaker_embedding_mask) as one "onnx feed" record per input: the run
+// ("synthesis" or "warmup"), name, shape and either the one value every
+// element has (fill) or the values.
+func (e *OnnxEngine) observeFeed(run string, values []ort.Value) {
+	if e.feedObserver != nil {
+		e.feedObserver(run, e.inputNames, values)
+	}
+	if e.logger == nil || !e.logger.Enabled(context.Background(), slog.LevelDebug) {
+		return
+	}
+	for i, name := range e.inputNames {
+		switch name {
+		case "sid", "lid", "speaker_embedding", "speaker_embedding_mask":
+		default:
+			continue
+		}
+		var shape ort.Shape
+		var data []string
+		switch t := values[i].(type) {
+		case *ort.Tensor[int64]:
+			shape = t.GetShape()
+			for _, x := range t.GetData() {
+				data = append(data, strconv.FormatInt(x, 10))
+			}
+		case *ort.Tensor[float32]:
+			shape = t.GetShape()
+			for _, x := range t.GetData() {
+				data = append(data, strconv.FormatFloat(float64(x), 'g', -1, 32))
+			}
+		default:
+			continue
+		}
+		attrs := []any{"run", run, "input", name, "shape", []int64(shape)}
+		if fill, uniform := uniformValue(data); uniform {
+			attrs = append(attrs, "fill", fill)
+		} else {
+			attrs = append(attrs, "values", strings.Join(data, ","))
+		}
+		e.logger.Debug("onnx feed", attrs...)
+	}
+}
+
+// uniformValue returns the value every element of data has, if they all
+// have the same one.
+func uniformValue(data []string) (string, bool) {
+	if len(data) == 0 {
+		return "", false
+	}
+	for _, x := range data[1:] {
+		if x != data[0] {
+			return "", false
+		}
+	}
+	return data[0], true
 }
 
 // dtypeName returns "float16" for ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16.

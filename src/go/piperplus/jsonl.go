@@ -69,12 +69,21 @@ func (j *JSONLInput) UnmarshalJSON(data []byte) error {
 	var aux struct {
 		plain
 		ProsodyFeatures json.RawMessage `json:"prosody_features,omitempty"`
+		SpeakerID       json.RawMessage `json:"speaker_id,omitempty"`
+		LanguageID      json.RawMessage `json:"language_id,omitempty"`
 	}
 	if err := json.Unmarshal(data, &aux); err != nil {
 		return err
 	}
 	*j = JSONLInput(aux.plain)
 	j.ProsodyFeatures = nil
+	var err error
+	if j.SpeakerID, err = parseJSONLID("speaker_id", aux.SpeakerID); err != nil {
+		return err
+	}
+	if j.LanguageID, err = parseJSONLID("language_id", aux.LanguageID); err != nil {
+		return err
+	}
 	if len(j.PhonemeIDs) == 0 {
 		return nil
 	}
@@ -84,6 +93,55 @@ func (j *JSONLInput) UnmarshalJSON(data []byte) error {
 	}
 	j.ProsodyFeatures = prosody
 	return nil
+}
+
+// Error codes for speaker_id / language_id in JSONL input
+// (docs/spec/onnx-io-signature.toml [runtime_feed.jsonl_ids]).
+const (
+	JSONLIDErrWrongDtype = "wrong-dtype"
+	JSONLIDErrOutOfRange = "out-of-range"
+)
+
+// JSONLIDError reports a speaker_id or language_id in a JSONL line that is
+// not a JSON integer >= 0: a string ("1"), a float, a boolean or another
+// type (JSONLIDErrWrongDtype), or a negative integer (JSONLIDErrOutOfRange).
+// Its message starts with "piper-plus: <field>: <code>".
+type JSONLIDError struct {
+	Field string // "speaker_id" or "language_id"
+	Code  string // JSONLIDErrWrongDtype or JSONLIDErrOutOfRange
+	Value string // the JSON value as written
+}
+
+func (e *JSONLIDError) Error() string {
+	return fmt.Sprintf("piper-plus: %s: %s (%s; want a JSON integer >= 0)", e.Field, e.Code, e.Value)
+}
+
+// parseJSONLID reads a JSONL speaker_id / language_id: a JSON integer >= 0.
+// A missing key or null means "not given" (nil).
+func parseJSONLID(field string, raw json.RawMessage) (*int64, error) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, nil
+	}
+	text := string(raw)
+	digits := strings.TrimPrefix(text, "-")
+	if digits == "" || strings.Trim(digits, "0123456789") != "" {
+		// A string, a float (1.0, 1e3), a boolean, an array or an object.
+		return nil, &JSONLIDError{Field: field, Code: JSONLIDErrWrongDtype, Value: text}
+	}
+	if strings.HasPrefix(text, "-") {
+		if strings.Trim(digits, "0") == "" {
+			zero := int64(0) // -0 is the integer 0
+			return &zero, nil
+		}
+		return nil, &JSONLIDError{Field: field, Code: JSONLIDErrOutOfRange, Value: text}
+	}
+	n, err := strconv.ParseInt(digits, 10, 64)
+	if err != nil {
+		// Larger than int64: an integer, but no id can be that large.
+		return nil, &JSONLIDError{Field: field, Code: JSONLIDErrOutOfRange, Value: text}
+	}
+	return &n, nil
 }
 
 // parseJSONLProsody decodes the raw prosody_features value of a phoneme_ids
@@ -191,7 +249,8 @@ func ParseJSONLLine(line []byte) (*JSONLInput, error) {
 	var input JSONLInput
 	if err := json.Unmarshal(line, &input); err != nil {
 		var perr *ProsodyFeaturesError
-		if errors.As(err, &perr) {
+		var iderr *JSONLIDError
+		if errors.As(err, &perr) || errors.As(err, &iderr) {
 			return nil, err
 		}
 		return nil, fmt.Errorf("piperplus: invalid JSON: %w", err)

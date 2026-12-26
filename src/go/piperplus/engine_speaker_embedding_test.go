@@ -9,6 +9,7 @@
 package piperplus
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -146,9 +147,9 @@ func TestSpeakerEmbeddingFeedDim(t *testing.T) {
 }
 
 func TestOutputDtypeErrorPrefix(t *testing.T) {
-	err := (&OnnxEngine{audioDtype: 10}).checkAudioDtype() // 10 = FLOAT16
+	err := (&OnnxEngine{hasAudioOutput: true, audioDtype: 10}).checkAudioOutput() // 10 = FLOAT16
 	if err == nil {
-		t.Fatal("checkAudioDtype accepted a float16 audio output")
+		t.Fatal("checkAudioOutput accepted a float16 audio output")
 	}
 	const prefix = "piper-plus: output: wrong-dtype"
 	if !strings.HasPrefix(err.Error(), prefix) {
@@ -157,8 +158,52 @@ func TestOutputDtypeErrorPrefix(t *testing.T) {
 	if !strings.Contains(err.Error(), "float16") {
 		t.Errorf("error %q does not name the dtype", err)
 	}
-	if err := (&OnnxEngine{audioDtype: 1}).checkAudioDtype(); err != nil { // 1 = FLOAT
-		t.Errorf("checkAudioDtype rejected float32: %v", err)
+	if err := (&OnnxEngine{hasAudioOutput: true, audioDtype: 1}).checkAudioOutput(); err != nil { // 1 = FLOAT
+		t.Errorf("checkAudioOutput rejected float32: %v", err)
+	}
+}
+
+func TestOutputMissingErrorPrefix(t *testing.T) {
+	err := (&OnnxEngine{audioDtype: 1, graphOutputs: []string{"audio", "durations"}}).checkAudioOutput()
+	var missing *OutputMissingError
+	if !errors.As(err, &missing) {
+		t.Fatalf("checkAudioOutput without an \"output\" output = %v, want *OutputMissingError", err)
+	}
+	const prefix = "piper-plus: output: missing"
+	if !strings.HasPrefix(err.Error(), prefix) {
+		t.Errorf("error %q does not start with %q", err, prefix)
+	}
+}
+
+func TestCheckSpeakerEmbeddingDim(t *testing.T) {
+	const prefix = "piper-plus: speaker_embedding: wrong-dim"
+	for _, tc := range []struct {
+		name     string
+		declared int64
+		hasInput bool
+		got      int
+		wantErr  bool
+	}{
+		{"declared 192, 192 given", 192, true, 192, false},
+		{"declared 192, 193 given", 192, true, 193, true},
+		{"declared 256, 192 given", 256, true, 192, true},
+		{"symbolic, 192 given", 0, true, 192, false},
+		{"symbolic, 256 given", 0, true, 256, true},
+		{"no embedding given", 192, true, 0, false},
+		{"graph without speaker_embedding", 0, false, 7, false},
+	} {
+		e := &OnnxEngine{
+			capabilities:        ModelCapabilities{HasSpeakerEmbedding: tc.hasInput},
+			speakerEmbeddingDim: tc.declared,
+		}
+		err := e.checkSpeakerEmbeddingDim(make([]float32, tc.got))
+		if (err != nil) != tc.wantErr {
+			t.Errorf("%s: err = %v, want error %v", tc.name, err, tc.wantErr)
+			continue
+		}
+		if err != nil && !strings.HasPrefix(err.Error(), prefix) {
+			t.Errorf("%s: error %q does not start with %q", tc.name, err, prefix)
+		}
 	}
 }
 

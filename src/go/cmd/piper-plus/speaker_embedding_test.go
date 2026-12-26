@@ -10,7 +10,7 @@ import (
 
 // Issue #1422: on a zero-shot model (speaker_embedding input, no
 // speaker_embedding_mask) a --speaker-embedding file is padded with zeros or
-// truncated to 192 values with a warning, as the Rust / C# / C++ CLIs do.
+// truncated to the graph's width (192 when symbolic) with a warning, as the Rust / C# / C++ CLIs do.
 // Other models get the values as read.
 func TestFitSpeakerEmbeddingForModel(t *testing.T) {
 	seq := func(n int) []float32 {
@@ -25,21 +25,23 @@ func TestFitSpeakerEmbeddingForModel(t *testing.T) {
 		name     string
 		in       []float32
 		zeroShot bool
+		dim      int // Voice.SpeakerEmbeddingDim: graph width, 192 if symbolic
 		wantLen  int
 		wantWarn bool
 	}{
-		{"zero-shot shorter is padded", seq(4), true, 192, true},
-		{"zero-shot longer is truncated", seq(256), true, 192, true},
-		{"zero-shot exact is unchanged", seq(192), true, 192, false},
-		{"not zero-shot shorter is unchanged", seq(4), false, 4, false},
-		{"not zero-shot longer is unchanged", seq(256), false, 256, false},
+		{"zero-shot shorter is padded", seq(4), true, 192, 192, true},
+		{"zero-shot longer is truncated", seq(256), true, 192, 192, true},
+		{"zero-shot exact is unchanged", seq(192), true, 192, 192, false},
+		{"zero-shot 256-wide graph pads to 256", seq(192), true, 256, 256, true},
+		{"not zero-shot shorter is unchanged", seq(4), false, 192, 4, false},
+		{"not zero-shot longer is unchanged", seq(256), false, 192, 256, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var buf bytes.Buffer
 			logger := slog.New(slog.NewTextHandler(&buf, nil))
 
-			got := fitSpeakerEmbeddingForModel(tc.in, tc.zeroShot, logger)
+			got := fitSpeakerEmbeddingForModel(tc.in, tc.zeroShot, tc.dim, logger)
 
 			if len(got) != tc.wantLen {
 				t.Fatalf("len = %d, want %d", len(got), tc.wantLen)
@@ -56,7 +58,7 @@ func TestFitSpeakerEmbeddingForModel(t *testing.T) {
 				}
 			}
 
-			wantMsg := fmt.Sprintf("Speaker embedding has %d values, expected 192; padding/truncating", len(tc.in))
+			wantMsg := fmt.Sprintf("Speaker embedding has %d values, expected %d; padding/truncating", len(tc.in), tc.dim)
 			logged := buf.String()
 			if tc.wantWarn {
 				if !strings.Contains(logged, "level=WARN") || !strings.Contains(logged, wantMsg) {

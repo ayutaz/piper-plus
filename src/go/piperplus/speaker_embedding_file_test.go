@@ -8,6 +8,7 @@ package piperplus
 import (
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
@@ -227,5 +228,41 @@ func TestIsZeroShotInputs(t *testing.T) {
 				t.Fatalf("Voice.IsZeroShot() = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// A file that does not exist is "piper-plus: speaker_embedding:
+// file-not-found"; one that cannot be read or parsed is "...: unreadable"
+// (*SpeakerEmbeddingFileError), as the CLI's --speaker-embedding reports.
+func TestLoadSpeakerEmbeddingFile_ErrorCodes(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name string, data []byte) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	fixtures := findSpeakerEmbeddingFixtureDir(t)
+	for _, tc := range []struct {
+		name, path, code string
+	}{
+		{"missing", filepath.Join(dir, "missing.npy"), SpeakerEmbeddingFileNotFound},
+		{"directory", dir, SpeakerEmbeddingFileUnreadable},
+		{"empty", write("empty.bin", nil), SpeakerEmbeddingFileUnreadable},
+		{"raw not a multiple of 4", write("five.bin", []byte{1, 2, 3, 4, 5}), SpeakerEmbeddingFileUnreadable},
+		{"npy dtype", filepath.Join(fixtures, "i4.npy"), SpeakerEmbeddingFileUnreadable},
+		{"npy truncated", filepath.Join(fixtures, "f4_short.npy"), SpeakerEmbeddingFileUnreadable},
+		{"npy bad header", write("bad.npy", append([]byte("\x93NUMPY\x01\x00\x04\x00"), []byte("{}  ")...)), SpeakerEmbeddingFileUnreadable},
+	} {
+		_, err := LoadSpeakerEmbeddingFile(tc.path)
+		var ferr *SpeakerEmbeddingFileError
+		if !errors.As(err, &ferr) || ferr.Code != tc.code {
+			t.Errorf("%s: err = %v, want *SpeakerEmbeddingFileError with code %s", tc.name, err, tc.code)
+			continue
+		}
+		if prefix := "piper-plus: speaker_embedding: " + tc.code; !strings.HasPrefix(err.Error(), prefix) {
+			t.Errorf("%s: error %q does not start with %q", tc.name, err, prefix)
+		}
 	}
 }

@@ -2,7 +2,9 @@ package piperplus
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"io/fs"
 	"math"
 	"os"
 	"strconv"
@@ -34,12 +36,55 @@ func FitSpeakerEmbedding(emb []float32, dim int) []float32 {
 // dimension above 1); fewer data bytes than the shape needs is an error,
 // bytes after them are ignored. Any other file is raw little-endian float32
 // values with no header.
+//
+// Errors are *SpeakerEmbeddingFileError: a path that does not exist is
+// "piper-plus: speaker_embedding: file-not-found"; a file that cannot be
+// read or parsed (a directory, no permission, a file with no values, a raw file
+// whose size is not a multiple of 4, an .npy of another dtype or truncated)
+// is "piper-plus: speaker_embedding: unreadable".
 func LoadSpeakerEmbeddingFile(path string) ([]float32, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("read speaker embedding %s: %w", path, err)
+		code := SpeakerEmbeddingFileUnreadable
+		if errors.Is(err, fs.ErrNotExist) {
+			code = SpeakerEmbeddingFileNotFound
+		}
+		return nil, &SpeakerEmbeddingFileError{Code: code, Path: path, Err: err}
 	}
+	emb, err := parseSpeakerEmbeddingFile(data, path)
+	if err == nil && len(emb) == 0 {
+		err = fmt.Errorf("the file holds no values")
+	}
+	if err != nil {
+		return nil, &SpeakerEmbeddingFileError{Code: SpeakerEmbeddingFileUnreadable, Path: path, Err: err}
+	}
+	return emb, nil
+}
 
+// Codes of a *SpeakerEmbeddingFileError.
+const (
+	SpeakerEmbeddingFileNotFound   = "file-not-found"
+	SpeakerEmbeddingFileUnreadable = "unreadable"
+)
+
+// SpeakerEmbeddingFileError reports a speaker embedding file that does not
+// exist (SpeakerEmbeddingFileNotFound) or cannot be read or parsed
+// (SpeakerEmbeddingFileUnreadable). Its message starts with
+// "piper-plus: speaker_embedding: <code>".
+type SpeakerEmbeddingFileError struct {
+	Code string
+	Path string
+	Err  error
+}
+
+func (e *SpeakerEmbeddingFileError) Error() string {
+	return fmt.Sprintf("piper-plus: speaker_embedding: %s (%s: %v)", e.Code, e.Path, e.Err)
+}
+
+func (e *SpeakerEmbeddingFileError) Unwrap() error { return e.Err }
+
+// parseSpeakerEmbeddingFile reads the bytes of an .npy or raw float32 file.
+func parseSpeakerEmbeddingFile(data []byte, path string) ([]float32, error) {
 	if len(data) >= 6 && data[0] == 0x93 && string(data[1:6]) == "NUMPY" {
 		return loadNpyFloat32(data, path)
 	}

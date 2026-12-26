@@ -210,8 +210,10 @@
 //     mirrors. See `docs/spec/ssml-contract.toml` for the contract.
 //
 // Voice cloning:
-//   - [WithSpeakerEmbedding]: inject a 256-dim ECAPA-TDNN embedding into the
-//     ONNX `speaker_embedding` input.
+//   - [WithSpeakerEmbedding]: inject an embedding into the ONNX
+//     `speaker_embedding` input. It must have the width the graph declares
+//     ([Voice.SpeakerEmbeddingDim]; 192 when symbolic), otherwise synthesis
+//     returns a [SpeakerEmbeddingDimError] before inference.
 //   - [LoadSpeakerEncoder], [SpeakerEncoder.EmbedWAV]: extract an embedding
 //     from a reference WAV (matches Python / Rust / C# behavior).
 //
@@ -246,4 +248,7 @@
 //     sentinel errors.
 //   - [ModelLoadError], [ConfigError], [InferenceError], [PhonemeError],
 //     [PhonemeIDNotFoundError]: structured error types.
+//   - [SpeakerEmbeddingDimError], [OutputDtypeError], [OutputMissingError],
+//     [JSONLIDError], [ProsodyFeaturesError]: contract errors whose message
+//     starts with "piper-plus: <field>: <code>".
 package piperplus

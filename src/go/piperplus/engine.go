@@ -3,7 +3,6 @@ package piperplus
 import (
 	"context"
 	"fmt"
-	"log"
 	"log/slog"
 	"math"
 	"time"
@@ -58,6 +57,19 @@ type OnnxEngine struct {
 	// audioDtype is the declared element type of the "output" (audio)
 	// output; anything but float32 is rejected with an *OutputDtypeError.
 	audioDtype ort.TensorElementDataType
+	// hasAudioOutput is false when the graph has no output named "output";
+	// synthesis and warmup then return an *OutputMissingError.
+	hasAudioOutput bool
+	// graphOutputs lists the outputs the graph declares, in order.
+	graphOutputs []string
+	// durationsDtype is the element type of a declared "durations" output
+	// that is not float32 (0 otherwise). Such durations are treated as
+	// absent: HasDurationOutput is false and each synthesis logs
+	// durationsDtypeWarning.
+	durationsDtype ort.TensorElementDataType
+	// feedObserver, when set (tests only), sees every feed right before the
+	// session runs it ("synthesis" or "warmup"), in inputNames order.
+	feedObserver func(run string, names []string, values []ort.Value)
 }
 
 // modelIO is what inspectModel reads from the ONNX graph.
@@ -69,6 +81,13 @@ type modelIO struct {
 	hasSpeakerEmbeddingMask bool
 	// audioDtype is the element type of the "output" output.
 	audioDtype ort.TensorElementDataType
+	// hasAudioOutput reports whether the graph has an output named "output".
+	hasAudioOutput bool
+	// outputs lists the graph's output names in declaration order.
+	outputs []string
+	// durationsDtype is the element type of a "durations" output that is
+	// not float32 (0 when float32 or absent).
+	durationsDtype ort.TensorElementDataType
 }
 
 // containsName checks whether name exists in the given InputOutputInfo slice.
@@ -110,8 +129,18 @@ func inspectModel(modelPath string) (*modelIO, error) {
 		}
 	}
 	for _, info := range outputs {
-		if info.Name == audioOutputName {
+		mio.outputs = append(mio.outputs, info.Name)
+		switch info.Name {
+		case audioOutputName:
+			mio.hasAudioOutput = true
 			mio.audioDtype = info.DataType
+		case durationOutputName:
+			if info.DataType != ort.TensorElementDataTypeFloat {
+				// Treated as absent (warn-and-ignore): not requested from
+				// the session, no timing, no duration-based trim.
+				mio.durationsDtype = info.DataType
+				mio.caps.HasDurationOutput = false
+			}
 		}
 	}
 	return mio, nil
@@ -156,10 +185,16 @@ func newOnnxEngine(modelPath string, config *VoiceConfig, sessOpts *ort.SessionO
 
 	inputNames := buildInputNames(*caps, mio.hasSpeakerEmbeddingMask)
 
-	// Build output names: always include audio output, conditionally add durations.
+	// Outputs are requested by name: the audio, and the durations when the
+	// graph declares them as float32. A graph without an "output" output
+	// still loads (the session needs one output, so it gets the graph's
+	// own); synthesis and warmup then return an *OutputMissingError.
 	outputNames := []string{audioOutputName}
 	if caps.HasDurationOutput {
 		outputNames = append(outputNames, durationOutputName)
+	}
+	if !mio.hasAudioOutput {
+		outputNames = append([]string(nil), mio.outputs...)
 	}
 
 	session, err := ort.NewDynamicAdvancedSession(modelPath, inputNames, outputNames, sessOpts)
@@ -198,6 +233,9 @@ func newOnnxEngine(modelPath string, config *VoiceConfig, sessOpts *ort.SessionO
 		speakerEmbeddingDim:     mio.speakerEmbeddingDim,
 		hasSpeakerEmbeddingMask: mio.hasSpeakerEmbeddingMask,
 		audioDtype:              mio.audioDtype,
+		hasAudioOutput:          mio.hasAudioOutput,
+		graphOutputs:            mio.outputs,
+		durationsDtype:          mio.durationsDtype,
 	}, nil
 }
 
@@ -218,10 +256,19 @@ func (e *OnnxEngine) Synthesize(ctx context.Context, req *SynthesisRequest) (*Sy
 		return nil, err
 	}
 
-	// The audio output must be float32; reject any other declared dtype
-	// before running instead of reinterpreting its bytes.
-	if err := e.checkAudioDtype(); err != nil {
+	// The audio output must exist and be float32; reject the model before
+	// running instead of reading another output or reinterpreting bytes.
+	if err := e.checkAudioOutput(); err != nil {
 		return nil, err
+	}
+	// A caller embedding must have the width the graph takes; refuse it
+	// before the session runs instead of leaving it to onnxruntime.
+	if err := e.checkSpeakerEmbeddingDim(req.SpeakerEmbedding); err != nil {
+		return nil, err
+	}
+	if e.durationsDtype != 0 {
+		e.logger.Warn(durationsDtypeWarning + " (durations output is " + dtypeName(e.durationsDtype) +
+			", want float32; durations ignored)")
 	}
 
 	// Check for pre-canceled context.
@@ -265,7 +312,7 @@ func (e *OnnxEngine) Synthesize(ctx context.Context, req *SynthesisRequest) (*Sy
 	} else if e.capabilities.HasSpeakerEmbedding && !e.hasSpeakerEmbeddingMask {
 		// A zero-shot graph has no mask to fall back to emb_g(sid); the
 		// zero vector is a placeholder, not a speaker.
-		log.Println("WARNING: Model expects 'speaker_embedding' but none was provided; using zero vector")
+		e.logger.Warn("model expects 'speaker_embedding' but none was provided; using zero vector")
 	}
 	var prosodyData []int64
 	if e.capabilities.HasProsody {
@@ -318,6 +365,8 @@ func (e *OnnxEngine) Synthesize(ctx context.Context, req *SynthesisRequest) (*Sy
 		case <-done:
 		}
 	}()
+
+	e.observeFeed("synthesis", inputs)
 
 	// Run inference.
 	start := time.Now()
