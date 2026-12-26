@@ -348,8 +348,10 @@ describe("piper-plus bin: bin source structural contract", () => {
 
   it("output sink `-` を stdout として扱う", () => {
     const content = readFileSync(BIN, "utf8");
-    assert.match(content, /sink === ['"]-['"]/);
-    assert.match(content, /writeWav\(audio, sampleRate, stdout\)/);
+    // `-` (and no output) is one of the stdout sinks, written to the stream
+    // (the behavior is run in "--output-file that is not a regular file").
+    assert.match(content, /STDOUT_PATHS = new Set\(\[['"]-['"]/);
+    assert.match(content, /await writeStream\(stream, wav\)/);
   });
 
   it("空 stdin → exit 2 (no JSONL input)", () => {
@@ -506,6 +508,38 @@ describe("piper-plus bin: --output-file that is not a regular file", () => {
     assertWav(out.stdout);
   });
 
+  // Linux opens /dev/stdout (/proc/self/fd/1) anew, and that fails with ENXIO
+  // when fd 1 is a Unix socket, which Node's spawn stdio 'pipe' is; macOS
+  // duplicates the descriptor instead. The preload makes the open fail as on
+  // Linux, so these run the Linux case everywhere: the CLI must write to fd 1
+  // / fd 2 without opening the path.
+  const ENXIO_PRELOAD = resolve(__dirname, "helpers/enxio-on-std-device-paths.mjs");
+  for (const device of ["-", "/dev/stdout", "/dev/fd/1", "/proc/self/fd/1"]) {
+    it(`--output-file ${device} writes the WAV to fd 1 without opening the path`, { skip }, () => {
+      const out = spawnSync(
+        process.execPath,
+        ["--import", ENXIO_PRELOAD, BIN, "--model", MODEL, "--config", CONFIG, "--json-input", "--output-file", device],
+        { input: Buffer.from(LINE), timeout: 30_000 },
+      );
+      assert.equal(out.status, 0, `stderr:\n${out.stderr}`);
+      assert.doesNotMatch(out.stderr.toString(), /piper-plus: /);
+      assertWav(out.stdout);
+    });
+  }
+  for (const device of ["/dev/stderr", "/dev/fd/2", "/proc/self/fd/2"]) {
+    it(`--output-file ${device} writes the WAV to fd 2 without opening the path`, { skip }, () => {
+      const out = spawnSync(
+        process.execPath,
+        ["--import", ENXIO_PRELOAD, BIN, "--model", MODEL, "--config", CONFIG, "--json-input", "--output-file", device],
+        { input: Buffer.from(LINE), timeout: 30_000 },
+      );
+      assert.equal(out.status, 0, `stderr:\n${out.stderr}`);
+      assert.equal(out.stdout.length, 0, "nothing on stdout");
+      // Only the WAV: no "Wrote ..." line appended to it.
+      assertWav(out.stderr);
+    });
+  }
+
   it("--output-file <fifo> writes the WAV into the FIFO", { skip }, async () => {
     const dir = mkdtempSync(join(tmpdir(), "piper-cli-fifo-"));
     const fifo = join(dir, "out.fifo");
@@ -553,6 +587,46 @@ describe("piper-plus bin: --output-file that is not a regular file", () => {
       assertOneErrorLine(result);
       assert.equal(existsSync(out), false);
       assert.deepEqual(readdirSync(dir), [], "no temporary file left");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("piper-plus bin: onnxruntime-node log level", () => {
+  // The CLI's stderr carries one `piper-plus: ` line per error
+  // ([runtime_feed.cli]). onnxruntime-node writes its own warnings there too:
+  // on some cloud VMs (GitHub's Azure runners) the ORT environment warns
+  // `[W:onnxruntime:onnxruntime-node, device_discovery.cc:95 GetPciBusId]
+  // Skipping pci_bus_id ...` while it is created, in the first
+  // InferenceSession.create(), at the level env.logLevel has then. So the
+  // CLI sets env.logLevel = "error" before its first session, and passes
+  // logSeverityLevel 3 (error) to the session for the session's own logger.
+  // The warning does not show on every machine, so the settings are checked.
+  const MODEL = join(REPO_ROOT, "tests/fixtures/onnx_io_kinds/multilingual-prosody.onnx");
+  const CONFIG = `${MODEL}.json`;
+  const PRELOAD = resolve(__dirname, "helpers/record-ort-node-session-create.mjs");
+  const LINE = `${JSON.stringify({
+    phoneme_ids: JSON.parse(
+      readFileSync(join(REPO_ROOT, "tests/fixtures/onnx_io_kinds/cases.json"), "utf8"),
+    ).phoneme_ids,
+  })}\n`;
+
+  it("env.logLevel is \"error\" before the first session and the session gets logSeverityLevel 3", () => {
+    const dir = mkdtempSync(join(tmpdir(), "piper-cli-ort-log-"));
+    const log = join(dir, "sessions.jsonl");
+    try {
+      const out = spawnSync(
+        process.execPath,
+        ["--import", PRELOAD, BIN, "--model", MODEL, "--config", CONFIG, "--json-input", "--output-file", join(dir, "out.wav")],
+        { input: Buffer.from(LINE), timeout: 30_000, env: { ...process.env, PIPER_PLUS_SESSION_LOG: log } },
+      );
+      assert.equal(out.status, 0, `stderr:\n${out.stderr}`);
+      const calls = readFileSync(log, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+      assert.equal(calls.length, 1, "one session");
+      assert.equal(calls[0].envLogLevel, "error", "env.logLevel when the first session is created");
+      assert.equal(calls[0].options?.logSeverityLevel, 3, "session logSeverityLevel");
+      assert.doesNotMatch(out.stderr.toString(), /^\S*\s*\[[WI]:onnxruntime/m, "no ORT warning on stderr");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

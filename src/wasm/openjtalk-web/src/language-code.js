@@ -92,10 +92,12 @@ export function resolveLanguageCode(code, languageIdMap) {
  * - With language_id_map: an id outside [0, N) throws
  *   `piper-plus: language_id: out-of-range`; N is config num_languages,
  *   else the map's size.
+ * - Without it and with num_languages > 1: an id outside [0, num_languages)
+ *   throws the same error ("a numeric id outside the model's languages is
+ *   the same error"); an id inside is kept as given.
  * - Without it and with num_languages <= 1 (or none): the id is dropped
  *   (`languageId` undefined, so a declared lid is fed 0) and `warning` says
  *   so.
- * - Without it and with num_languages > 1: the id is kept as given.
  *
  * Only entries check: the feed layer (createIdFeeds) feeds any id it gets.
  *
@@ -110,8 +112,7 @@ export function resolveEntryLanguageId(id, config) {
   const map = config?.language_id_map;
   const declared = config?.num_languages;
   const count = Number.isInteger(declared) && declared >= 1 ? declared : null;
-  if (map && typeof map === "object") {
-    const n = count ?? Object.keys(map).length;
+  const checkRange = (n) => {
     if (id >= n) {
       throw new RangeError(
         `piper-plus: language_id: out-of-range (got ${id}; the model has ${n} ` +
@@ -119,9 +120,12 @@ export function resolveEntryLanguageId(id, config) {
       );
     }
     return { languageId: id, warning: null };
+  };
+  if (map && typeof map === "object") {
+    return checkRange(count ?? Object.keys(map).length);
   }
   if (count !== null && count > 1) {
-    return { languageId: id, warning: null };
+    return checkRange(count);
   }
   return {
     languageId: undefined,

@@ -1412,7 +1412,9 @@ fn language_warnings(stderr: &str) -> Vec<&str> {
 ///   (`lid-without-language-map`): the id is dropped with one warning line
 ///   (none with `--quiet`, and one per run for several lines) and the
 ///   graph's lid gets 0;
-/// - no map and `num_languages` > 1: unchanged, the id is fed as it is.
+/// - no map and `num_languages` > 1: an id in [0, num_languages) is fed as it
+///   is (an id outside it is the same error; see
+///   [`jsonl_language_id_cases_every_case`]).
 ///
 /// The engine layer (`OnnxEngine::synthesize` with a `SynthesisRequest`) does
 /// not check the id (`[runtime_feed]` lid, #1471): piper-core's tests feed it
@@ -1613,5 +1615,158 @@ fn engine_layer_feeds_the_language_id_as_it_is() {
             Some(vec![lid]),
             "[{name}] WasmVoice"
         );
+    }
+}
+
+/// The shared JSONL `language_id` cases
+/// (`tests/fixtures/onnx_io_kinds/jsonl_language_id_cases.json`, built from
+/// the training side `piper_train.infer_onnx._resolve_jsonl_languages`;
+/// `docs/spec/cli-flag-contract.toml`
+/// `[language_resolution.jsonl_language_id]`) on the CLI's JSONL entry,
+/// non-streaming and `--streaming`. Each case runs a temp copy of
+/// `<model>.onnx` with `<model>.onnx.json` after `config_patch` (null removes
+/// the key):
+///
+/// - `warn`: one map-less warning line (none with `--quiet`), exit 0, audio,
+///   and the graph's lid gets `expect.lid`;
+/// - `pass`: no warning, exit 0, audio, lid gets `expect.lid`;
+/// - `error`: exit non-zero with one stderr line
+///   `piper-plus: language_id: out-of-range ...` (the only line with
+///   `--quiet` and no `RUST_LOG`), no inference (no `onnx feed:` line), no
+///   output file and an existing one left as it was, no PCM on `--streaming`.
+#[test]
+fn jsonl_language_id_cases_every_case() {
+    let root = repo_root();
+    let fixtures = root.join("tests/fixtures/onnx_io_kinds");
+    let doc: Value = serde_json::from_str(
+        &std::fs::read_to_string(fixtures.join("jsonl_language_id_cases.json"))
+            .expect("read jsonl_language_id_cases.json"),
+    )
+    .expect("jsonl_language_id_cases.json parses");
+    let cases = doc["cases"].as_array().expect("cases");
+    assert!(!cases.is_empty(), "no cases");
+    let tmp = tempfile::tempdir().unwrap();
+    let prefix = "piper-plus: language_id: out-of-range";
+    for case in cases {
+        let id = case["id"].as_str().expect("id");
+        let model_name = case["model"].as_str().expect("model");
+        let dir = tmp.path().join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        let model = dir.join("model.onnx");
+        std::fs::copy(fixtures.join(format!("{model_name}.onnx")), &model).expect("copy model");
+        let mut config: Value = serde_json::from_str(
+            &std::fs::read_to_string(fixtures.join(format!("{model_name}.onnx.json")))
+                .expect("read config"),
+        )
+        .expect("config json");
+        for (key, value) in case["config_patch"].as_object().expect("config_patch") {
+            let object = config.as_object_mut().expect("config object");
+            if value.is_null() {
+                object.remove(key);
+            } else {
+                object.insert(key.clone(), value.clone());
+            }
+        }
+        let config_path = dir.join("model.onnx.json");
+        std::fs::write(&config_path, serde_json::to_string(&config).unwrap()).unwrap();
+        let stdin = format!("{}\n", serde_json::to_string(&case["jsonl"]).unwrap());
+        let result = case["expect"]["result"].as_str().expect("expect.result");
+        match result {
+            "warn" | "pass" => {
+                let lid = case["expect"]["lid"].as_i64().expect("expect.lid");
+                for streaming in [false, true] {
+                    for quiet in [false, true] {
+                        let label = format!("{id} streaming={streaming} quiet={quiet}");
+                        let out = dir.join("out.wav");
+                        let _ = std::fs::remove_file(&out);
+                        let out_arg = out.display().to_string();
+                        let mut extra = vec!["--no-warmup"];
+                        if streaming {
+                            extra.push("--streaming");
+                        } else {
+                            extra.extend(["--output-file", out_arg.as_str()]);
+                        }
+                        if quiet {
+                            extra.push("--quiet");
+                        }
+                        let output = run_model(&model, &config_path, &extra, Some(stdin.clone()));
+                        let stderr = String::from_utf8_lossy(&output.stderr);
+                        assert!(output.status.success(), "{label}: {stderr}");
+                        if streaming {
+                            assert!(!output.stdout.is_empty(), "{label}: no PCM");
+                        } else {
+                            let bytes = std::fs::read(&out).expect("output wav");
+                            assert!(bytes.len() > 44 && &bytes[0..4] == b"RIFF", "{label}");
+                        }
+                        let feeds = logged_feeds(&stderr);
+                        assert!(!feeds.is_empty(), "{label}: no feed: {stderr}");
+                        for feed in &feeds {
+                            assert_feed_matches(&label, "lid", feed, &lid_feed(lid));
+                        }
+                        let want = usize::from(result == "warn" && !quiet);
+                        let got = language_warnings(&stderr);
+                        assert_eq!(got.len(), want, "{label}: warnings {got:?}\n{stderr}");
+                    }
+                }
+            }
+            "error" => {
+                let out = dir.join("out.wav");
+                let out_arg = out.display().to_string();
+                let file_args = ["--no-warmup", "--output-file", out_arg.as_str()];
+                let output = run_model(&model, &config_path, &file_args, Some(stdin.clone()));
+                assert_error_line(id, "lid", &output, prefix);
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                assert!(logged_feeds(&stderr).is_empty(), "{id}: ran: {stderr}");
+                assert!(
+                    !out.exists(),
+                    "{id}: a failed run must not leave the output"
+                );
+
+                std::fs::write(&out, b"keep").unwrap();
+                let output = run_model(&model, &config_path, &file_args, Some(stdin.clone()));
+                assert_error_line(id, "lid", &output, prefix);
+                assert_eq!(std::fs::read(&out).unwrap(), b"keep", "{id}: kept");
+
+                let label = format!("--streaming {id}");
+                let output = run_model(
+                    &model,
+                    &config_path,
+                    &["--no-warmup", "--streaming"],
+                    Some(stdin.clone()),
+                );
+                assert_error_line(&label, "lid", &output, prefix);
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                assert!(logged_feeds(&stderr).is_empty(), "{label}: ran: {stderr}");
+                assert!(output.stdout.is_empty(), "{label}: PCM written");
+
+                // Without any log, the error is the only stderr line.
+                for streaming in [false, true] {
+                    let label = format!("{id} streaming={streaming} quiet, no RUST_LOG");
+                    let _ = std::fs::remove_file(&out);
+                    let mut cmd = cli();
+                    cmd.env_remove("RUST_LOG")
+                        .args(["--model", model.to_str().unwrap()])
+                        .args(["--config", config_path.to_str().unwrap()])
+                        .args(["--no-warmup", "--quiet"]);
+                    if streaming {
+                        cmd.arg("--streaming");
+                    } else {
+                        cmd.args(["--output-file", out_arg.as_str()]);
+                    }
+                    let output = cmd
+                        .write_stdin(stdin.clone())
+                        .output()
+                        .expect("run piper-plus-cli");
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    let lines: Vec<&str> = stderr.lines().filter(|l| !l.is_empty()).collect();
+                    assert!(!output.status.success(), "{label}: {stderr}");
+                    assert_eq!(lines.len(), 1, "{label}: {stderr}");
+                    assert!(lines[0].starts_with(prefix), "{label}: {stderr}");
+                    assert!(!out.exists(), "{label}: output written");
+                    assert!(output.stdout.is_empty(), "{label}: PCM written");
+                }
+            }
+            other => panic!("{id}: unknown expect.result {other:?}"),
+        }
     }
 }

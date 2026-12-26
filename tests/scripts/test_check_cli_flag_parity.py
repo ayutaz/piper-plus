@@ -829,6 +829,63 @@ def test_language_resolution_drift_fails(mutate, expected):
     assert any(expected in failure for failure in failures), failures
 
 
+def _jsonl_consumers(contract: dict) -> list[dict]:
+    return contract["language_resolution"]["jsonl_language_id"]["consumers"]
+
+
+@pytest.mark.parametrize(
+    ("mutate", "expected"),
+    [
+        (
+            lambda c: c["language_resolution"].pop("jsonl_language_id"),
+            "[language_resolution.jsonl_language_id] is missing",
+        ),
+        (
+            lambda c: c["language_resolution"]["jsonl_language_id"].update(
+                no_map_multi="feed-as-given"
+            ),
+            "no_map_multi must be 'feed-in-range-else-error'",
+        ),
+        (
+            lambda c: c["language_resolution"]["jsonl_language_id"].update(
+                fixture="tests/fixtures/onnx_io_kinds/no_such.json"
+            ),
+            "fixture missing",
+        ),
+        (
+            lambda c: c["language_resolution"]["jsonl_language_id"].update(
+                consumers=[r for r in _jsonl_consumers(c) if r["runtime"] != "wasm_npm"]
+            ),
+            "has no test for 'wasm_npm'",
+        ),
+        (
+            lambda c: _jsonl_consumers(c).append(
+                {"runtime": "go", "path": "src/go/no_such_test.go"}
+            ),
+            "go: missing 'src/go/no_such_test.go'",
+        ),
+        (
+            lambda c: c["language_resolution"]["jsonl_language_id"].update(
+                consumers=[
+                    {**r, "path": "src/go/go.mod"} if r["runtime"] == "go" else r
+                    for r in _jsonl_consumers(c)
+                ]
+            ),
+            "go: src/go/go.mod does not read jsonl_language_id_cases.json",
+        ),
+    ],
+)
+def test_jsonl_language_id_drift_fails(mutate, expected):
+    """[language_resolution.jsonl_language_id]: the rules, the shared cases and a
+    test per CLI that runs them stay in the contract."""
+    gate = _load()
+    contract = copy.deepcopy(gate._load_contract())
+    mutate(contract)
+
+    failures = gate._language_resolution_failures(contract)
+    assert any(expected in failure for failure in failures), failures
+
+
 @pytest.mark.parametrize(
     ("key", "value"),
     [

@@ -97,15 +97,8 @@ model_catalog = ["python_runtime", "python_train", "rust", "go", "csharp", "cpp"
 #   language id (a graph that declares lid is fed 0:
 #   onnx-io-signature.toml [runtime_feed] lid, case
 #   lid-without-language-map); the phonemizer still uses the given code. No
-#   --language, no warning. A JSON-input line's integer `language_id` on such
-#   a model (num_languages absent or <= 1) is read the same way: one warning
-#   per run, lid 0. A line's `language_id` outside the languages of a model
-#   that has a map is the unknown_code error (one line, no audio written, no
-#   inference); its type and sign are checked first by
-#   inference-input-contract.toml [language_id.error_codes] (wrong-dtype /
-#   out-of-range). The engine layer under the entry points (the tensor feed,
-#   the C API's language_id) does not narrow the id it is given
-#   (onnx-io-signature.toml [runtime_feed] lid).
+#   --language, no warning. A JSON-input line's integer `language_id` is
+#   read by [language_resolution.jsonl_language_id] below.
 # - pt_dialects: pt / pt-BR / pt-br read Brazilian, pt-PT / pt-pt European
 #   Portuguese; all five use the map's "pt" id
 #   (docs/spec/pt-dialect-contract.toml [language_codes]).
@@ -143,6 +136,42 @@ id = "npm-map-less-japanese"
 runtime = "WASM npm (TTS)"
 what = "The npm package piper-plus (src/wasm/openjtalk-web) initializes a model without a language_id_map and reads the languages its JS G2P covers (en/zh/ko/es/fr/pt/pt-PT/sv), but stops Japanese text or `language: \"ja\"` with an error naming the reason instead of warning and going on (no_map)."
 reason = "Japanese is read by the Rust WASM G2P (multilingual build, about 30 MB with the dictionary), which the package loads only for a model whose language_id_map holds ja or zh; loading it for every map-less model would cost that download for single-language models of any language."
+
+# A JSON-input line's integer `language_id` (every CLI with JSON input, and
+# python -m piper_train.infer_onnx / infer_onnx_streaming with --config).
+# Its type and sign are checked first (inference-input-contract.toml
+# [language_id.error_codes]: wrong-dtype / out-of-range); then:
+# - with_map: an id the language_id_map lacks (outside [0, N)) is the
+#   unknown_code error: one line, non-zero exit, no audio written (an
+#   existing file is left as it was), no inference.
+# - no_map_single: no map and num_languages absent or <= 1: no_map, one
+#   warning per run (none with --quiet), the graph's lid gets 0.
+# - no_map_multi: no map and num_languages N > 1: an id in [0, N) is fed as
+#   given with no warning; one outside it is the unknown_code error, as for
+#   with_map ("a numeric id outside the model's languages").
+# The engine layer under the entry points (the tensor feed, the C API's
+# language_id, a library call given a numeric id) does not narrow the id it
+# is given (onnx-io-signature.toml [runtime_feed] lid). `fixture` holds the
+# cases, generated from the training-side Python by `generator`; each
+# `consumers` row is a test that runs every case through that CLI's JSONL
+# entry point (scripts/check_cli_flag_parity.py checks each file exists and
+# names the fixture). The error wording is each runtime's own.
+[language_resolution.jsonl_language_id]
+with_map = "error-outside-the-map"
+no_map_single = "warn-and-feed-0"
+no_map_multi = "feed-in-range-else-error"
+fixture = "tests/fixtures/onnx_io_kinds/jsonl_language_id_cases.json"
+generator = "tests/fixtures/onnx_io_kinds/build_jsonl_language_id_cases.py"
+consumers = [
+    { runtime = "python_train", path = "src/python/tests/test_onnx_runtime_feed_kinds.py" },
+    { runtime = "python_train", path = "src/python/tests/test_export_onnx_streaming.py" },
+    { runtime = "python_runtime", path = "src/python_run/tests/test_jsonl_language_id_cases.py" },
+    { runtime = "rust", path = "src/rust/piper-cli/tests/test_onnx_io_kinds.rs" },
+    { runtime = "go", path = "src/go/cmd/piper-plus/jsonl_language_id_cases_integration_test.go" },
+    { runtime = "csharp", path = "src/csharp/PiperPlus.Cli.Tests/OnnxIoKindsLanguageIdCliTests.cs" },
+    { runtime = "cpp", path = "src/cpp/tests/test_onnx_io_kinds_cli.cpp" },
+    { runtime = "wasm_npm", path = "src/wasm/openjtalk-web/test/js/test-onnx-io-kinds.js" },
+]
 
 [language_resolution.tests]
 python_runtime = "src/python_run/tests/test_cli_language.py"

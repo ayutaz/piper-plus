@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Xunit;
 
 namespace PiperPlus.Cli.Tests;
@@ -30,6 +32,10 @@ public sealed partial class OnnxIoKindsCliTests
 {
     private const string NoMapCase = "lid-without-language-map";
     private const string MapCase = "multilingual-prosody";
+    private const string JsonlLanguageIdFixture = "tests/fixtures/onnx_io_kinds/jsonl_language_id_cases.json";
+
+    private static readonly Lazy<JsonDocument> S_jsonlLanguageIdCases = new(
+        () => JsonDocument.Parse(File.ReadAllText(CliRunner.RepoPath(JsonlLanguageIdFixture))));
 
     /// <summary>
     /// A model without a <c>language_id_map</c> (and no
@@ -162,6 +168,182 @@ public sealed partial class OnnxIoKindsCliTests
 
         (exit, stderr) = CliRunner.Run([line], [.. dir.BaseArgs, "--json-input", "--test-mode"]);
         AssertContractFailure(exit, stderr, prefix, dir);
+    }
+
+    /// <summary>
+    /// The shared cases of <c>tests/fixtures/onnx_io_kinds/jsonl_language_id_cases.json</c>
+    /// (<c>docs/spec/cli-flag-contract.toml</c>
+    /// <c>[language_resolution.jsonl_language_id]</c>), one row per case id.
+    /// </summary>
+    public static TheoryData<string> JsonlLanguageIdCases()
+    {
+        var data = new TheoryData<string>();
+        foreach (JsonElement c in S_jsonlLanguageIdCases.Value.RootElement.GetProperty("cases").EnumerateArray())
+        {
+            data.Add(c.GetProperty("id").GetString()!);
+        }
+
+        return data;
+    }
+
+    /// <summary>
+    /// Each case of <c>jsonl_language_id_cases.json</c> through the JSONL
+    /// entry points of the CLI: <c>--json-input</c> to a file, with
+    /// <c>--streaming</c> to stdout, and <c>--test-mode</c>. The model is the
+    /// case's <c>&lt;model&gt;.onnx</c> with its config after
+    /// <c>config_patch</c> (a <c>null</c> value removes the key), copied to a
+    /// temporary directory.
+    /// <list type="bullet">
+    ///   <item><c>warn</c>: one <c>[WRN]</c> line (none with <c>--quiet</c>),
+    ///         exit 0, audio, and lid <c>expect.lid</c> fed (read from the
+    ///         <c>--debug</c> feed lines, which <c>--quiet</c> also hides).</item>
+    ///   <item><c>pass</c>: no warning, exit 0, audio, lid <c>expect.lid</c> fed.</item>
+    ///   <item><c>error</c>: one error line that names the id (and, without a
+    ///         map, the range <c>[0, num_languages)</c>), exit 1, no audio (an
+    ///         existing file is left as it was), no synthesis run.</item>
+    /// </list>
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(JsonlLanguageIdCases))]
+    public void JsonlLanguageId_SharedCases(string id)
+    {
+        JsonElement c = S_jsonlLanguageIdCases.Value.RootElement.GetProperty("cases").EnumerateArray()
+            .Single(e => e.GetProperty("id").GetString() == id);
+        string modelName = c.GetProperty("model").GetString()!;
+        using var dir = new CaseDir(Case(modelName));
+        JsonObject config = PatchedConfig(modelName, c.GetProperty("config_patch"));
+        File.WriteAllText(Path.Join(dir.Root, "model.onnx.json"), config.ToJsonString());
+        string[] baseArgs = WithoutLanguage(dir.BaseArgs);
+        string line = JsonNode.Parse(c.GetProperty("jsonl").GetRawText())!.ToJsonString();
+        long languageId = c.GetProperty("jsonl").GetProperty("language_id").GetInt64();
+        JsonElement expect = c.GetProperty("expect");
+        string result = expect.GetProperty("result").GetString()!;
+
+        (int exit, string stderr) = CliRunner.Run([line], [.. baseArgs, "--json-input", "--output-dir", dir.OutDir]);
+        (int testExit, string testStderr) = CliRunner.Run([line], [.. baseArgs, "--json-input", "--test-mode"]);
+        (int streamExit, byte[] stdout, string streamStderr) =
+            CliRunner.RunCapturingStdout([line], [.. baseArgs, "--json-input", "--streaming"]);
+
+        if (result == "error")
+        {
+            string? range = config.ContainsKey("language_id_map")
+                ? null
+                : $"[0, {config["num_languages"]!.GetValue<long>().ToString(CultureInfo.InvariantCulture)})";
+            AssertSharedLanguageIdError(exit, stderr, languageId, range, $"{id} --json-input");
+            Assert.Empty(Directory.GetFiles(dir.OutDir, "*", SearchOption.AllDirectories));
+            Assert.Empty(FeedLines(stderr, warmup: false));
+
+            AssertSharedLanguageIdError(streamExit, streamStderr, languageId, range, $"{id} --streaming");
+            Assert.Empty(stdout);
+            Assert.Empty(FeedLines(streamStderr, warmup: false));
+
+            AssertSharedLanguageIdError(testExit, testStderr, languageId, range, $"{id} --test-mode");
+
+            string existing = Path.Join(dir.Root, "keep.wav");
+            File.WriteAllBytes(existing, [1, 2, 3]);
+            (exit, stderr) = CliRunner.Run([line], [.. baseArgs, "--json-input", "--output-file", existing]);
+            AssertSharedLanguageIdError(exit, stderr, languageId, range, $"{id} --output-file");
+            Assert.Equal([1, 2, 3], File.ReadAllBytes(existing));
+            Assert.Empty(FeedLines(stderr, warmup: false));
+            return;
+        }
+
+        Assert.True(result is "warn" or "pass", $"{id}: unknown expect.result {result}");
+        double lid = expect.GetProperty("lid").GetDouble();
+        int warnings = result == "warn" ? 1 : 0;
+
+        Assert.True(exit == 0, $"{id}: CLI exited {exit}: {stderr}");
+        AssertWav(Path.Join(dir.OutDir, "0.wav"), stderr);
+        AssertLanguageIdWarnings(stderr, warnings, $"{id} --json-input");
+        AssertFedLid(stderr, lid, $"{id} --json-input");
+
+        Assert.True(streamExit == 0, $"{id}: CLI --streaming exited {streamExit}: {streamStderr}");
+        Assert.NotEmpty(stdout);
+        AssertLanguageIdWarnings(streamStderr, warnings, $"{id} --streaming");
+        AssertFedLid(streamStderr, lid, $"{id} --streaming");
+
+        Assert.True(testExit == 0, $"{id}: CLI --test-mode exited {testExit}: {testStderr}");
+        AssertLanguageIdWarnings(testStderr, warnings, $"{id} --test-mode");
+
+        if (result == "warn")
+        {
+            (exit, stderr) = CliRunner.Run([line], [.. baseArgs, "--json-input", "--output-dir", dir.OutDir, "--quiet"]);
+            Assert.True(exit == 0, $"{id}: CLI --quiet exited {exit}: {stderr}");
+            AssertWav(Path.Join(dir.OutDir, "0.wav"), stderr);
+            AssertLanguageIdWarnings(stderr, 0, $"{id} --quiet");
+
+            (exit, stdout, stderr) = CliRunner.RunCapturingStdout([line], [.. baseArgs, "--json-input", "--streaming", "--quiet"]);
+            Assert.True(exit == 0, $"{id}: CLI --streaming --quiet exited {exit}: {stderr}");
+            Assert.NotEmpty(stdout);
+            AssertLanguageIdWarnings(stderr, 0, $"{id} --streaming --quiet");
+
+            (exit, stderr) = CliRunner.Run([line], [.. baseArgs, "--json-input", "--test-mode", "--quiet"]);
+            Assert.True(exit == 0, $"{id}: CLI --test-mode --quiet exited {exit}: {stderr}");
+            AssertLanguageIdWarnings(stderr, 0, $"{id} --test-mode --quiet");
+        }
+    }
+
+    /// <summary>The model's <c>&lt;model&gt;.onnx.json</c> with <paramref name="patch"/> applied (a null value removes the key).</summary>
+    private static JsonObject PatchedConfig(string modelName, JsonElement patch)
+    {
+        var config = (JsonObject)JsonNode.Parse(File.ReadAllText(
+            CliRunner.RepoPath($"tests/fixtures/onnx_io_kinds/{modelName}.onnx.json")))!;
+        foreach (JsonProperty p in patch.EnumerateObject())
+        {
+            if (p.Value.ValueKind == JsonValueKind.Null)
+            {
+                config.Remove(p.Name);
+            }
+            else
+            {
+                config[p.Name] = JsonNode.Parse(p.Value.GetRawText());
+            }
+        }
+
+        return config;
+    }
+
+    /// <summary><paramref name="count"/> <c>[WRN]</c> lines about the language id, and no error.</summary>
+    private static void AssertLanguageIdWarnings(string stderr, int count, string label)
+    {
+        string[] warnings = Lines(stderr).Where(l => l.StartsWith("[WRN]", StringComparison.Ordinal)).ToArray();
+        Assert.True(warnings.Length == count, $"{label}: {warnings.Length} warning lines, expected {count}: {stderr}");
+        Assert.All(warnings, w => Assert.Contains("language_id", w, StringComparison.Ordinal));
+        Assert.DoesNotContain(Lines(stderr), l => l.StartsWith("[ERR]", StringComparison.Ordinal));
+    }
+
+    /// <summary>Every synthesis run fed the int64 <c>lid</c> <paramref name="lid"/>.</summary>
+    private static void AssertFedLid(string stderr, double lid, string label)
+    {
+        List<Dictionary<string, Fed>> runs = FeedLines(stderr, warmup: false);
+        Assert.True(runs.Count > 0, $"{label}: no synthesis run: {stderr}");
+        foreach (Dictionary<string, Fed> feed in runs)
+        {
+            Assert.True(feed.ContainsKey("lid"), $"{label}: no lid fed");
+            Assert.Equal("int64", feed["lid"].Dtype);
+            Assert.Equal([1L], feed["lid"].Shape);
+            Assert.True(feed["lid"].Values.SequenceEqual([lid]), $"{label}: lid {string.Join(",", feed["lid"].Values)}, expected {lid}");
+        }
+    }
+
+    /// <summary>
+    /// Exit 1 and one error line that names the id (and <paramref name="range"/>
+    /// when given), no stack trace.
+    /// </summary>
+    private static void AssertSharedLanguageIdError(int exit, string stderr, long id, string? range, string label)
+    {
+        Assert.True(exit == 1, $"{label}: CLI exited {exit}: {stderr}");
+        string[] errors = Lines(stderr).Where(l => !l.StartsWith("[DBG]", StringComparison.Ordinal)
+            && !l.StartsWith("[INF]", StringComparison.Ordinal)
+            && !l.Contains("[W:onnxruntime", StringComparison.Ordinal)).ToArray();
+        Assert.True(errors.Length == 1, $"{label}: expected one error line: {stderr}");
+        Assert.Contains($"language_id {id.ToString(CultureInfo.InvariantCulture)}", errors[0], StringComparison.Ordinal);
+        if (range is not null)
+        {
+            Assert.Contains(range, errors[0], StringComparison.Ordinal);
+        }
+
+        Assert.DoesNotContain("Stack trace", stderr, StringComparison.Ordinal);
     }
 
     /// <summary>The CLI arguments without <c>--language &lt;code&gt;</c>.</summary>

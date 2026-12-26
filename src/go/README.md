@@ -232,7 +232,7 @@ with those, pass a precomputed `--speaker-embedding` instead.
 ### Errors / エラー
 
 A failed run exits with status 1 and prints one line on stderr that starts
-with `piper-plus: ` (no stack trace), e.g.
+with `piper-plus:` and a space (no stack trace), e.g.
 `piper-plus: output: missing (...) [synthesis failed on line 1]`; a
 contract error comes first and the CLI's context follows in brackets
 (`docs/spec/onnx-io-signature.toml` `[runtime_feed.cli]`). Output files are

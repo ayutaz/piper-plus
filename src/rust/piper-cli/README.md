@@ -141,7 +141,7 @@ as `"1"`, a float or a boolean stops the CLI with
 `piper-plus: speaker_embedding: wrong-dim`.
 
 A run that fails exits non-zero with one stderr line starting with
-`piper-plus: ` (no backtrace), for example
+`piper-plus:` and a space (no backtrace), for example
 `piper-plus: output: wrong-dtype` for a model whose audio output is not
 float32 or `piper-plus: output: missing` for one without an output named
 `output`. The failed synthesis writes no output file and does not truncate an

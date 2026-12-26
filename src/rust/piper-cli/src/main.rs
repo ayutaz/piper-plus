@@ -76,11 +76,10 @@ fn cli_language(cli: &Cli) -> Option<&str> {
 /// (`docs/spec/cli-flag-contract.toml` `[language_resolution]`、
 /// [`VoiceConfig::check_language_id`])。推論の前に呼ぶ。
 ///
-/// - map のあるモデルで `[0, N)` の外: `piper-plus: language_id:
-///   out-of-range` のエラー。
 /// - map が無く `num_languages <= 1`: ID を外し (グラフが lid を宣言して
 ///   いれば 0)、警告を 1 回だけ出す (`warned`。`--quiet` では出さない)。
-/// - それ以外: 行の ID をそのまま渡す。
+/// - それ以外 (map がある、または `num_languages > 1`): `[0, N)` の ID は
+///   そのまま渡し、外は `piper-plus: language_id: out-of-range` のエラー。
 fn check_jsonl_language_id(
     request: &mut SynthesisRequest,
     config: &VoiceConfig,

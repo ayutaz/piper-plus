@@ -241,20 +241,38 @@ public sealed class LanguageCodeTests
     }
 
     /// <summary>
-    /// No <c>language_id_map</c> but <c>num_languages</c> above 1: the ID is
-    /// fed as it is, unchecked (the behaviour before the no_map rule).
+    /// No <c>language_id_map</c> but <c>num_languages</c> N above 1: an ID in
+    /// [0, N) is fed as it is.
     /// </summary>
     [Theory]
     [InlineData(0)]
     [InlineData(1)]
-    [InlineData(4)]
-    public void JsonlLanguageId_NoMap_SeveralLanguages_IsPassedUnchecked(int id)
+    public void JsonlLanguageId_NoMap_SeveralLanguages_InRange_IsPassed(int id)
     {
         Program.JsonlLanguage resolved = Program.ResolveJsonlLanguageId(new PiperConfig { NumLanguages = 2 }, id);
 
         Assert.Null(resolved.Error);
         Assert.Null(resolved.Warning);
         Assert.Equal(id, resolved.LanguageId);
+    }
+
+    /// <summary>
+    /// No <c>language_id_map</c> but <c>num_languages</c> N above 1: an ID
+    /// outside [0, N) is the same error as an ID a map does not have, and
+    /// the message names the range.
+    /// </summary>
+    [Theory]
+    [InlineData(2)]
+    [InlineData(4)]
+    public void JsonlLanguageId_NoMap_SeveralLanguages_OutOfRange_IsError(int id)
+    {
+        Program.JsonlLanguage resolved = Program.ResolveJsonlLanguageId(new PiperConfig { NumLanguages = 2 }, id);
+
+        Assert.Null(resolved.LanguageId);
+        Assert.Null(resolved.Warning);
+        Assert.NotNull(resolved.Error);
+        Assert.Contains($"language_id {id.ToString(System.Globalization.CultureInfo.InvariantCulture)}", resolved.Error, StringComparison.Ordinal);
+        Assert.Contains("[0, 2)", resolved.Error, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -57,10 +57,10 @@
  *   --language (docs/spec/cli-flag-contract.toml [language_resolution]): with
  *   language_id_map, an id outside [0, num_languages) (the map's size when
  *   num_languages is absent) exits 2 with `piper-plus: language_id:
- *   out-of-range` before anything runs; without the map and with at most one
- *   language, one `piper-plus: warning: language_id ...` line per run and no
- *   id (a declared lid is 0); without the map and with more languages the id
- *   is fed as given.
+ *   out-of-range` before anything runs, and so does an id outside
+ *   [0, num_languages) without the map when num_languages > 1; without the
+ *   map and with at most one language, one `piper-plus: warning:
+ *   language_id ...` line per run and no id (a declared lid is 0).
  *
  * Feeds follow the graph, not config.json (docs/spec/onnx-io-signature.toml
  * [runtime_feed]): sid / lid whenever declared, speaker_embedding as zeros
@@ -73,11 +73,19 @@
  * `piper-plus: durations: wrong-dtype` warning (no duration-based trim).
  *
  * Errors ([runtime_feed.cli]): one line on stderr that starts with
- * `piper-plus: `, no stack trace, non-zero exit. A WAV file is written only
- * after its line synthesized (through a temporary file renamed into place;
- * a device or a pipe such as /dev/stdout or a FIFO is written directly), so a
- * failing line leaves no file behind and does not truncate an existing one;
- * the files of the lines before it stay.
+ * `piper-plus: `, no stack trace, non-zero exit. onnxruntime-node logs at
+ * the error level (env.logLevel = "error" before the first session, and
+ * logSeverityLevel 3 for the session), so its warnings, such as the device
+ * discovery warning of some cloud VMs, do not add lines to stderr. A WAV file
+ * is written only after its line synthesized (through a temporary file
+ * renamed into place; a device or a pipe such as a FIFO is written
+ * directly), so a failing line leaves no file behind and does not truncate
+ * an existing one; the files of the lines before it stay. `-`,
+ * /dev/stdout, /dev/fd/1 and /proc/self/fd/1 write to the process's stdout
+ * (fd 1), and /dev/stderr, /dev/fd/2 and /proc/self/fd/2 to its stderr (fd 2),
+ * without opening the path: on Linux, opening them fails with ENXIO when the
+ * stream is a socket (Node's spawn stdio 'pipe'). The CLI exits only after
+ * such a write has been handed to the stream.
  */
 
 import process, { argv, exit, stdin, stdout, stderr } from 'node:process';
@@ -242,10 +250,49 @@ function readJsonlId(entry, key, source, lineNo) {
 }
 
 /**
+ * The paths of the process's own stdout / stderr. They are written to the
+ * stream, not opened: on Linux /dev/stdout is /proc/self/fd/1, and opening
+ * that fails with ENXIO when fd 1 is a socket. Windows has none of them.
+ */
+const STDOUT_PATHS = new Set(['-', '/dev/stdout', '/dev/fd/1', '/proc/self/fd/1']);
+const STDERR_PATHS = new Set(['/dev/stderr', '/dev/fd/2', '/proc/self/fd/2']);
+
+/** process.stdout / process.stderr for a sink naming one of them, else null. */
+function standardStream(sink) {
+  if (STDOUT_PATHS.has(sink) && (sink === '-' || process.platform !== 'win32')) {
+    return stdout;
+  }
+  if (STDERR_PATHS.has(sink) && process.platform !== 'win32') {
+    return stderr;
+  }
+  return null;
+}
+
+/**
+ * Write `data` to a stream and wait until it is handed over, so that the
+ * exit that follows does not cut a large WAV short (a pipe or a socket may
+ * be written asynchronously, depending on the platform).
+ */
+function writeStream(stream, data) {
+  return new Promise((resolveWrite, rejectWrite) => {
+    const onError = (err) => rejectWrite(err);
+    stream.once('error', onError);
+    stream.write(data, (err) => {
+      stream.off('error', onError);
+      if (err) {
+        rejectWrite(err);
+      } else {
+        resolveWrite();
+      }
+    });
+  });
+}
+
+/**
  * Write a file whole: a temporary file in the same directory, renamed into
- * place. A device or a pipe (/dev/stdout, a FIFO) cannot be replaced by a
- * rename, so it is written directly, as the Go and Python CLIs do; the data
- * is already complete, so a failed synthesis still never opens it.
+ * place. A device or a pipe (a FIFO) cannot be replaced by a rename, so it
+ * is written directly, as the Go and Python CLIs do; the data is already
+ * complete, so a failed synthesis still never opens it.
  */
 function writeFileAtomic(path, data) {
   const stat = statSync(path, { throwIfNoEntry: false });
@@ -263,7 +310,8 @@ function writeFileAtomic(path, data) {
   }
 }
 
-function writeWav(samples, sampleRate, sink) {
+/** The bytes of a mono 16-bit PCM WAV. */
+function wavBytes(samples, sampleRate) {
   const numChannels = 1;
   const bitsPerSample = 16;
   const blockAlign = numChannels * (bitsPerSample / 8);
@@ -301,12 +349,7 @@ function writeWav(samples, sampleRate, sink) {
   for (let i = 0; i < samples.length; i++) {
     pcm.writeInt16LE(samples[i], i * 2);
   }
-  if (typeof sink === 'string') {
-    writeFileAtomic(sink, Buffer.concat([header, pcm]));
-  } else {
-    sink.write(header);
-    sink.write(pcm);
-  }
+  return Buffer.concat([header, pcm]);
 }
 
 async function loadOrt() {
@@ -387,9 +430,15 @@ async function main() {
   const sampleRate = config?.audio?.sample_rate ?? 22050;
 
   const ort = await loadOrt();
+  // Before the first session: onnxruntime-node creates its ORT environment
+  // in the first InferenceSession.create() at this level, and the
+  // environment's own warnings (device discovery on some cloud VMs) come
+  // before any session option applies. The session's logger takes
+  // logSeverityLevel. Errors still reach the user as one `piper-plus: ` line.
+  ort.env.logLevel = 'error';
   let session;
   try {
-    session = await ort.InferenceSession.create(opts.model);
+    session = await ort.InferenceSession.create(opts.model, { logSeverityLevel: 3 });
   } catch (err) {
     throw new CliError(`model: cannot load ${opts.model} (${err.message})`);
   }
@@ -425,8 +474,9 @@ async function main() {
     // [runtime_feed.jsonl_ids]).
     const speakerId = readJsonlId(entry, 'speaker_id', idSources.speaker_id, lineNo);
     // The id against the config's languages ([language_resolution]): out of
-    // [0, N) is an error for a model with language_id_map; a single-language
-    // model without the map warns once and feeds no id (lid 0).
+    // [0, N) is an error for a model with language_id_map or with
+    // num_languages > 1; a single-language model without the map warns once
+    // and feeds no id (lid 0).
     let languageId;
     try {
       const resolved = resolveEntryLanguageId(
@@ -499,15 +549,20 @@ async function main() {
     });
     const audio = floatToPcm16(trimmed.audio, trimmed.peak);
 
-    const sink = entry.output_file ?? opts.outputFile;
-    if (!sink || sink === '-') {
-      writeWav(audio, sampleRate, stdout);
-    } else {
-      try {
-        writeWav(audio, sampleRate, sink);
-      } catch (err) {
-        throw new CliError(`output: cannot write ${sink} (${err.message})`);
+    const sink = (entry.output_file ?? opts.outputFile) || '-';
+    const wav = wavBytes(audio, sampleRate);
+    const stream = standardStream(sink);
+    try {
+      if (stream) {
+        await writeStream(stream, wav);
+      } else {
+        writeFileAtomic(sink, wav);
       }
+    } catch (err) {
+      throw new CliError(`output: cannot write ${sink} (${err.message})`);
+    }
+    // Not on a WAV written to stdout or stderr itself.
+    if (!stream) {
       stderr.write(`Wrote ${sink}\n`);
     }
     wroteAny = true;

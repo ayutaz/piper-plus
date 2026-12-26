@@ -247,20 +247,38 @@ def _write_file_replacing(path: Path, data: bytes) -> None:
 
 def _takes_unmapped_language_ids(num_languages: Any) -> bool:
     """Whether a model without a ``language_id_map`` takes a JSONL line's
-    ``language_id`` unchecked.
+    ``language_id`` as an id in ``[0, num_languages)``.
 
     docs/spec/cli-flag-contract.toml ``[language_resolution]``: a model
     without a map and ``num_languages`` <= 1 (or none) treats an explicit
     language, a code or a numeric id, as ``no_map``: one warning, no id (the
-    graph's ``lid`` gets 0). One without a map but ``num_languages`` > 1 has
-    ids the CLI cannot check against a map, so a line's id goes to the model
-    as given, as it did before.
+    graph's ``lid`` gets 0). One without a map but ``num_languages`` > 1
+    takes a line's id in ``[0, num_languages)`` as given; an id outside it
+    stops the run (:func:`_check_unmapped_language_id`).
     """
     return (
         isinstance(num_languages, int)
         and not isinstance(num_languages, bool)
         and num_languages > 1
     )
+
+
+def _check_unmapped_language_id(num_languages: int, language_id: int) -> int:
+    """A JSONL line's ``language_id`` on a model without a ``language_id_map``
+    whose ``num_languages`` is > 1 (:func:`_takes_unmapped_language_ids`).
+
+    The id when it is in ``[0, num_languages)``; outside it raises
+    :class:`LanguageNotInModelError` (``[language_resolution]`` unknown_code:
+    "a numeric id outside the model's languages is the same error"), before
+    any inference. The id is already an integer >= 0 (``parse_jsonl_id``).
+    Cases: ``tests/fixtures/onnx_io_kinds/jsonl_language_id_cases.json``.
+    """
+    if language_id >= num_languages:
+        raise LanguageNotInModelError(
+            f"language id {language_id} is not in this model's languages "
+            f"[0, {num_languages}) (no language_id_map in the config)"
+        )
+    return language_id
 
 
 def _run_streaming(
@@ -390,11 +408,15 @@ def _run_streaming(
         """
         nonlocal warned_no_language_map
         if line_language_id is not None:
-            if not language_id_map and _takes_unmapped_language_ids(
-                tts.config.get("num_languages", 1)
-            ):
-                # No map but several languages: the id goes unchecked.
-                return line_language_id, None
+            num_languages = tts.config.get("num_languages", 1)
+            if not language_id_map and _takes_unmapped_language_ids(num_languages):
+                # No map but several languages: an id in [0, num_languages).
+                try:
+                    return _check_unmapped_language_id(
+                        num_languages, line_language_id
+                    ), None
+                except LanguageNotInModelError as e:
+                    fail(f"{e} {where}")
             # A map checks the id; without one (num_languages <= 1) it
             # warns once and gets no id.
             language = str(line_language_id)
@@ -919,13 +941,22 @@ def _main() -> None:
             # parse_jsonl_id (an integer >= 0, None when absent or null).
             nonlocal warned_no_language_map
             if line_language_id is not None:
+                num_languages = getattr(voice.config, "num_languages", 1)
                 if not voice.config.language_id_map and (
-                    _takes_unmapped_language_ids(
-                        getattr(voice.config, "num_languages", 1)
-                    )
+                    _takes_unmapped_language_ids(num_languages)
                 ):
-                    # No map but several languages: the id goes unchecked.
-                    return line_language_id
+                    # No map but several languages: an id in
+                    # [0, num_languages).
+                    try:
+                        return _check_unmapped_language_id(
+                            num_languages, line_language_id
+                        )
+                    except LanguageNotInModelError as e:
+                        print(
+                            f"piper-plus: JSON input line {line_number}: {e}",
+                            file=sys.stderr,
+                        )
+                        sys.exit(1)
                 # A map checks the id; without one (num_languages <= 1) it
                 # warns once and gets no id.
                 language = str(line_language_id)

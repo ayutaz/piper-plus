@@ -935,9 +935,32 @@ class TestInferOnnxProcess:
 # A config with a language_id_map: an id the map lacks stops the run with one
 # line before any inference. A config without a map and num_languages <= 1
 # (lid-without-language-map): the id warns once and lid gets 0. Without a
-# map but num_languages > 1 the id goes to the model unchecked.
+# map but num_languages N > 1: an id in [0, N) is fed, one outside stops the
+# run like an id the map lacks. The shared case table is
+# tests/fixtures/onnx_io_kinds/jsonl_language_id_cases.json (generated from
+# this entry point by build_jsonl_language_id_cases.py).
 # ---------------------------------------------------------------------------
 _NO_MAP_WARNING = "has no language_id_map"
+_JSONL_LANGUAGE_ID_CASES = json.loads(
+    (_FIXTURE_DIR / "jsonl_language_id_cases.json").read_text(encoding="utf-8")
+)["cases"]
+
+
+def _copy_patched_case(case: dict, tmp_path: Path) -> Path:
+    """The case's model and its config with ``config_patch`` applied (a null
+    value removes the key), copied to ``tmp_path``."""
+    model = tmp_path / f"{case['model']}.onnx"
+    shutil.copyfile(_FIXTURE_DIR / model.name, model)
+    config = json.loads(
+        (_FIXTURE_DIR / f"{case['model']}.onnx.json").read_text(encoding="utf-8")
+    )
+    for key, value in case["config_patch"].items():
+        if value is None:
+            config.pop(key, None)
+        else:
+            config[key] = value
+    (tmp_path / f"{model.name}.json").write_text(json.dumps(config), encoding="utf-8")
+    return model
 
 
 def _case(name: str) -> dict:
@@ -954,6 +977,20 @@ def _no_map_warnings(caplog) -> list[str]:
         for r in caplog.records
         if r.levelno >= logging.WARNING and _NO_MAP_WARNING in r.getMessage()
     ]
+
+
+def test_jsonl_language_id_cases_are_generated_from_infer_onnx():
+    """jsonl_language_id_cases.json is what its generator writes today."""
+    generator = _load_module(
+        "build_jsonl_language_id_cases",
+        _FIXTURE_DIR / "build_jsonl_language_id_cases.py",
+    )
+    written = json.loads(
+        (_FIXTURE_DIR / "jsonl_language_id_cases.json").read_text(encoding="utf-8")
+    )
+    assert generator.build() == written, (
+        "rerun tests/fixtures/onnx_io_kinds/build_jsonl_language_id_cases.py"
+    )
 
 
 class TestInferOnnxJsonlLanguageId:
@@ -990,7 +1027,7 @@ class TestInferOnnxJsonlLanguageId:
         assert (out_dir / "0.wav").stat().st_size > 44
 
     def test_without_map_and_many_languages_feeds_the_id(self, tmp_path, caplog):
-        """No map but ``num_languages: 2``: the id goes unchecked (as before)."""
+        """No map but ``num_languages: 2``: an id in [0, 2) is fed."""
         model, config = _copy_case(_case("lid-without-language-map"), tmp_path)
         data = json.loads(config.read_text(encoding="utf-8"))
         data["num_languages"] = 2
@@ -1009,6 +1046,32 @@ class TestInferOnnxJsonlLanguageId:
             model, tmp_path / "out", stdin_text=_jsonl_lines({"language_id": 1})
         )
         assert [f["lid"].tolist() for f in run.spy.feeds] == [[1]]
+
+    @pytest.mark.parametrize(
+        "case", _JSONL_LANGUAGE_ID_CASES, ids=[c["id"] for c in _JSONL_LANGUAGE_ID_CASES]
+    )
+    def test_jsonl_language_id_cases(self, case, tmp_path, caplog):
+        """Every case of jsonl_language_id_cases.json through ``main()``."""
+        model = _copy_patched_case(case, tmp_path)
+        out_dir = tmp_path / "out"
+        expect = case["expect"]
+        stdin_text = json.dumps(case["jsonl"]) + "\n"
+        if expect["result"] == "error":
+            sink: list = []
+            with pytest.raises(SystemExit) as excinfo:
+                _run_infer_onnx(model, out_dir, stdin_text=stdin_text, sink=sink)
+            message = str(excinfo.value.code)
+            assert "\n" not in message
+            assert f"language_id {case['jsonl']['language_id']}" in message
+            assert sink[0].spy.feeds == [], "the session ran"
+            assert not out_dir.exists() or not list(out_dir.glob("*.wav"))
+            return
+        with caplog.at_level(logging.WARNING):
+            run = _run_infer_onnx(model, out_dir, stdin_text=stdin_text)
+        assert [f["lid"].tolist() for f in run.spy.feeds] == [[expect["lid"]]]
+        warnings = _no_map_warnings(caplog)
+        assert len(warnings) == (1 if expect["result"] == "warn" else 0), warnings
+        assert (out_dir / "0.wav").stat().st_size > 44
 
     def test_outside_the_map_runs_nothing(self, tmp_path):
         """Row C in process: SystemExit before the session runs."""
@@ -1082,10 +1145,35 @@ class TestInferOnnxJsonlLanguageId:
 # ---------------------------------------------------------------------------
 @pytest.fixture(scope="module")
 def docker_inference():
-    return _load_module(
-        "piper_docker_inference",
-        _REPO_ROOT / "docker" / "python-inference" / "inference.py",
+    """Load inference.py as the image does: without the piper_plus runtime.
+
+    The image installs piper_train + piper_plus_g2p only, so inference.py
+    falls back to ``piper_plus_text_splitter``, the Dockerfiles' copy of the
+    runtime's text_splitter.py. ``piper_plus`` is blocked while it loads, so
+    this test takes that fallback whether or not this environment has the
+    runtime (python-tests has not), and the copy is registered under that
+    name; both are restored afterwards.
+    """
+    blocked = ("piper_plus", "piper_plus.text_splitter")
+    copied = "piper_plus_text_splitter"
+    saved = {name: sys.modules.get(name, _KEEP) for name in (*blocked, copied)}
+    sys.modules.update(dict.fromkeys(blocked))
+    # The Dockerfiles' COPY of src/python_run/piper_plus/text_splitter.py to
+    # /app/piper_plus_text_splitter.py.
+    sys.modules[copied] = _load_module(
+        copied, _REPO_ROOT / "src" / "python_run" / "piper_plus" / "text_splitter.py"
     )
+    try:
+        return _load_module(
+            "piper_docker_inference",
+            _REPO_ROOT / "docker" / "python-inference" / "inference.py",
+        )
+    finally:
+        for name, module in saved.items():
+            if module is _KEEP:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = module
 
 
 def _stub_docker_text(module, monkeypatch) -> None:

@@ -895,8 +895,10 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
     }
 
     // The line's language_id / language follow the --language rules: an
-    // unknown code or an out-of-range id ends the run, a model without a
-    // language_id_map warns once (Issue #1019 / #1399, language_code.hpp).
+    // unknown code or an out-of-range id ends the run (an id is out of range
+    // outside [0, num_languages) also without a language_id_map when
+    // num_languages >= 2), a model without a language_id_map and with
+    // num_languages <= 1 warns once (Issue #1019 / #1399, language_code.hpp).
     // Before that, language_id must be a JSON integer >= 0 (else one
     // wrong-dtype / out-of-range line, [runtime_feed.jsonl_ids]); null is
     // "not given", as is "language": "". The id resolved here is fed as is:

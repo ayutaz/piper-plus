@@ -1160,7 +1160,8 @@ def test_cli_jsonl_null_ids_mean_not_given(
 # line before any inference. A model without a map and num_languages <= 1
 # (lid-without-language-map): an explicit language (code or numeric id, from
 # --language or a JSONL line) warns once and the graph's lid gets 0. A model
-# without a map and num_languages > 1 takes a line's id unchecked.
+# without a map and num_languages N > 1 takes a line's id in [0, N) and stops
+# on one outside it (every case: test_jsonl_language_id_cases.py).
 # ---------------------------------------------------------------------------
 
 NO_MAP_CASE = "lid-without-language-map"
@@ -1290,11 +1291,11 @@ def test_cli_jsonl_language_id_types_without_map(
 
 
 @pytest.mark.parametrize("streaming", [False, True], ids=["json-input", "streaming"])
-def test_cli_jsonl_language_id_without_map_and_many_languages_is_unchecked(
+def test_cli_jsonl_language_id_without_map_and_many_languages_is_fed_in_range(
     streaming, feed_spy, monkeypatch, tmp_path, capsysbinary
 ):
-    """No map but ``num_languages: 2``: a line's id goes to the model as
-    given, with no warning (the rule before the map-less policy)."""
+    """No map but ``num_languages: 2``: a line's id in [0, 2) goes to the
+    model with no warning."""
     _, fixture_config = _fixture_paths(NO_MAP_CASE)
     config = json.loads(fixture_config.read_text(encoding="utf-8"))
     config["num_languages"] = 2

@@ -52,6 +52,9 @@ on:
       # Help texts and the shared fixture cli-flag-contract.toml names (#1053)
       - 'docs/reference/cli-help/*.txt'
       - 'tests/fixtures/cli/phoneme_silence_args.json'
+      # [language_resolution.jsonl_language_id] cases and their generator
+      - 'tests/fixtures/onnx_io_kinds/jsonl_language_id_cases.json'
+      - 'tests/fixtures/onnx_io_kinds/build_jsonl_language_id_cases.py'
       # language-id-map runtime sources
       - 'src/**'
       # ort-session canonical
@@ -182,6 +185,9 @@ on:
       # Help texts and the shared fixture cli-flag-contract.toml names (#1053)
       - 'docs/reference/cli-help/*.txt'
       - 'tests/fixtures/cli/phoneme_silence_args.json'
+      # [language_resolution.jsonl_language_id] cases and their generator
+      - 'tests/fixtures/onnx_io_kinds/jsonl_language_id_cases.json'
+      - 'tests/fixtures/onnx_io_kinds/build_jsonl_language_id_cases.py'
       - 'src/**'
       - 'src/python/piper_train/ort_utils.py'
       - 'src/python/g2p/piper_plus_g2p/ssml.py'

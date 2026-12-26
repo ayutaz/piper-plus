@@ -565,9 +565,13 @@ forbid = [
 # Python PiperVoice does (before this, Go used the multilingual phonemizer and
 # the padded layout for such a config). The lid given to the model is outside
 # this rule (see [language_id]). Fixture case: openjtalk_multi_language.
-# language_id_map is required only when num_languages > 1; a single-language
-# config without it loads (the warning for a missing map is #1019's rule), so
-# an absent phoneme_type (= multilingual) does not by itself demand the map.
+# No config needs a language_id_map to load: a single-language config without
+# it loads (the warning for a missing map is #1019's rule), so an absent
+# phoneme_type (= multilingual) does not by itself demand the map, and a
+# config with num_languages > 1 and no map loads too (it takes no language
+# code, only the numeric ids [0, num_languages):
+# cli-flag-contract.toml [language_resolution.jsonl_language_id]). Go refused
+# that last config at load until #1471, alone among the runtimes.
 [phoneme_type]
 config_key = "phoneme_type"
 default = "multilingual"
@@ -577,7 +581,7 @@ matching = "exact"
 checked_when = "voice-load"
 non_string_value = "error"
 phonemizer = { openjtalk = "japanese", multilingual = "multilingual" }
-language_id_map_required_when = "num_languages > 1"
+language_id_map_required_when = "never"
 phonemizer_depends_on = "phoneme_type"    # not num_languages / language_id_map
 fixture = "tests/fixtures/config/config_interpretation_cases.json"
 consumers = [
@@ -663,10 +667,12 @@ codes = [
 # an integer still falls back to None ("unspecified"; the synthesis path
 # then defaults to lid=0 for declared-multilingual models). An empty
 # language code (?language=, --language "") is no language (rule 8). A
-# model without a language_id_map has no map to check an integer id
-# against; a CLI's --language on such a model follows
+# CLI's --language on a model without a language_id_map follows
 # cli-flag-contract.toml [language_resolution] no_map (a warning, and a
-# graph that declares lid is fed 0).
+# graph that declares lid is fed 0); a JSON-input line's integer
+# language_id follows [language_resolution.jsonl_language_id] there (no map
+# and num_languages <= 1: warn, lid 0; no map and num_languages N > 1: the
+# ids [0, N); outside the model's languages: an error before inference).
 
 [language_id]
 dtype = "int64"

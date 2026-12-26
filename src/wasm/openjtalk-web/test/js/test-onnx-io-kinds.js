@@ -25,7 +25,15 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -425,7 +433,8 @@ describe("onnx_io_kinds: PiperPlus public API on real ORT Web", () => {
 
 /**
  * Run bin/piper-cli.js as shipped, with the feed recorder preloaded.
- * `raw` replaces the JSONL lines with stdin text as is.
+ * `raw` replaces the JSONL lines with stdin text as is; `modelPath` replaces
+ * the case's model (a copy in a temporary directory).
  * @returns {{ status: number|null, stderr: string, feeds: object[] }}
  */
 function runCli(
@@ -433,7 +442,7 @@ function runCli(
   jsonlLines,
   outputFile,
   configPath = join(REPO_ROOT, testCase.config),
-  { raw } = {}
+  { raw, modelPath = join(REPO_ROOT, testCase.model) } = {}
 ) {
   const dir = mkdtempSync(join(tmpdir(), "onnx-io-kinds-feeds-"));
   const feedLog = join(dir, "feeds.jsonl");
@@ -445,7 +454,7 @@ function runCli(
         FEED_RECORDER,
         BIN,
         "--model",
-        join(REPO_ROOT, testCase.model),
+        modelPath,
         "--config",
         configPath,
         "--json-input",
@@ -679,10 +688,12 @@ describe("bin/piper-cli.js JSONL speaker_id / language_id ([runtime_feed.jsonl_i
 describe("bin/piper-cli.js JSONL language_id against the config's languages ([language_resolution])", () => {
   // docs/spec/cli-flag-contract.toml [language_resolution], as the other
   // CLIs read a language: a model with language_id_map refuses an id outside
-  // [0, N) (N = num_languages, else the map's size) before anything runs; a
-  // model without the map and with at most one language warns once and feeds
-  // no id (a declared lid is 0). Otherwise the id is fed as given: the feed
-  // layer never clamps it (createIdFeeds, test-onnx-input-contract.js).
+  // [0, N) (N = num_languages, else the map's size) before anything runs, and
+  // so does a model without the map and with num_languages > 1 (N =
+  // num_languages); a model without the map and with at most one language
+  // warns once and feeds no id (a declared lid is 0). An id inside [0, N) is
+  // fed as given: the feed layer never clamps it (createIdFeeds,
+  // test-onnx-input-contract.js).
   const mapCase = FIXTURE.cases.find((c) => c.name === "multilingual-prosody"); // M2
   const mapLessCase = FIXTURE.cases.find((c) => c.name === "lid-without-language-map"); // M0
   const ids = FIXTURE.phoneme_ids;
@@ -816,7 +827,7 @@ describe("bin/piper-cli.js JSONL language_id against the config's languages ([la
     }
   });
 
-  it("no map and num_languages 3 keeps the dev behavior: language_id 1 is fed as 1, no warning", () => {
+  it("no map and num_languages 3: language_id 1 (inside [0, 3)) is fed as 1, no warning", () => {
     const dir = mkdtempSync(join(tmpdir(), "onnx-io-kinds-lang-"));
     try {
       const config = join(dir, "config.json");
@@ -859,6 +870,85 @@ describe("bin/piper-cli.js JSONL language_id against the config's languages ([la
         }
       });
     }
+  }
+});
+
+describe("bin/piper-cli.js JSONL language_id: jsonl_language_id_cases.json ([language_resolution.jsonl_language_id])", () => {
+  // The shared cases (built from the training-side reference
+  // piper_train.infer_onnx._resolve_jsonl_languages): each runs a copy of
+  // <model>.onnx with <model>.onnx.json after config_patch (null removes the
+  // key) in a temporary directory, so nothing is written next to the
+  // fixtures. This CLI has neither --quiet nor --streaming: only the plain
+  // JSONL entry is run.
+  const LID_CASES_PATH = join(
+    REPO_ROOT,
+    "tests/fixtures/onnx_io_kinds/jsonl_language_id_cases.json"
+  );
+  const LID_CASES = JSON.parse(readFileSync(LID_CASES_PATH, "utf8"));
+  assert.equal(LID_CASES.schema_version, 1, "jsonl_language_id_cases.json schema_version");
+  assert.ok(LID_CASES.cases.length > 0, "jsonl_language_id_cases.json lists cases");
+  const FIXTURE_DIR = join(REPO_ROOT, "tests/fixtures/onnx_io_kinds");
+  const piperLines = (stderr) => stderr.split("\n").filter((l) => l.startsWith("piper-plus: "));
+
+  /** Copy the case's model and its patched config into `dir`. */
+  function stageModel(lidCase, dir) {
+    const modelPath = join(dir, `${lidCase.model}.onnx`);
+    copyFileSync(join(FIXTURE_DIR, `${lidCase.model}.onnx`), modelPath);
+    const config = JSON.parse(
+      readFileSync(join(FIXTURE_DIR, `${lidCase.model}.onnx.json`), "utf8")
+    );
+    for (const [key, value] of Object.entries(lidCase.config_patch)) {
+      if (value === null) {
+        delete config[key];
+      } else {
+        config[key] = value;
+      }
+    }
+    const configPath = `${modelPath}.json`;
+    writeFileSync(configPath, JSON.stringify(config));
+    return { modelPath, configPath };
+  }
+
+  for (const lidCase of LID_CASES.cases) {
+    const { result: want, lid } = lidCase.expect;
+    it(`${lidCase.id}: ${want}${want === "error" ? "" : ` (lid ${lid})`}`, () => {
+      const dir = mkdtempSync(join(tmpdir(), "onnx-io-kinds-lid-"));
+      try {
+        const { modelPath, configPath } = stageModel(lidCase, dir);
+        const out = join(dir, "out.wav");
+        const existing = join(dir, "existing.wav");
+        const before = Buffer.from("existing contents");
+        writeFileSync(existing, before);
+        const targets = want === "error" ? [out, existing] : [out];
+        for (const target of targets) {
+          const result = runCli(null, [lidCase.jsonl], target, configPath, { modelPath });
+          if (want === "error") {
+            assertCliErrorLine(result, "piper-plus: language_id: out-of-range");
+            assert.equal(result.status, 2, "an input error exits 2");
+            assert.equal(result.feeds.length, 0, "no session.run");
+            continue;
+          }
+          assert.equal(result.status, 0, `stderr:\n${result.stderr}`);
+          const lines = piperLines(result.stderr);
+          if (want === "warn") {
+            assert.equal(lines.length, 1, `one warning line:\n${result.stderr}`);
+            assert.ok(lines[0].startsWith("piper-plus: warning: language_id "), lines[0]);
+          } else {
+            assert.deepEqual(lines, [], "no warning");
+          }
+          assert.equal(result.feeds.length, 1, "one session.run");
+          assert.ok("lid" in result.feeds[0], "the graph declares lid");
+          assert.deepEqual(result.feeds[0].lid.data, [String(lid)], "lid value");
+          assert.ok(statSync(target).size > 44, "audio written");
+        }
+        if (want === "error") {
+          assert.equal(existsSync(out), false, "no output file");
+          assert.deepEqual(readFileSync(existing), before, "the existing file is unchanged");
+        }
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
   }
 });
 

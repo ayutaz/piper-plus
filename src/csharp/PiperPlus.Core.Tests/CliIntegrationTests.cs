@@ -335,7 +335,11 @@ public sealed class CliIntegrationTests
         }
 
         using var process = new Process { StartInfo = psi };
-        process.Start();
+
+        // Not while a model test has an ORT file open: the child would
+        // inherit the handle and, on Windows, keep that test from deleting
+        // its directory (ChildProcessGate).
+        ChildProcessGate.Start(process);
 
         if (stdin is not null)
         {
@@ -365,6 +369,7 @@ public sealed class CliIntegrationTests
         catch (OperationCanceledException)
         {
             process.Kill(entireProcessTree: true);
+            await process.WaitForExitAsync(CancellationToken.None);
             throw new TimeoutException(
                 $"CLI process did not exit within {ProcessTimeoutMs}ms. " +
                 $"Args: {string.Join(' ', args)}");

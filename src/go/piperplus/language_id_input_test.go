@@ -3,8 +3,9 @@ package piperplus
 // A numeric language ID given at an entry point (a JSONL language_id),
 // docs/spec/cli-flag-contract.toml [language_resolution]: a model with a
 // language_id_map takes 0..N-1 (N = num_languages, or the size of the map
-// when that is larger) and refuses any other ID; a model without one drops
-// the ID (lid 0) with one warning per Voice. The engine does not clamp:
+// when that is larger) and refuses any other ID, as does a model with
+// num_languages N > 1 and no map; a model with neither drops the ID (lid 0)
+// with one warning per Voice. The engine does not clamp:
 // SynthesizeFromIDs feeds LanguageID as it is (checked with the fixture
 // models in onnx_io_kinds_integration_test.go).
 
@@ -21,6 +22,8 @@ func TestCheckLanguageID(t *testing.T) {
 	// LoadConfig reads an absent num_languages as 1: the map's size counts.
 	mapNoCount := &VoiceConfig{NumLanguages: 1, LanguageIDMap: map[string]int64{"ja": 0, "en": 1, "zh": 2}}
 	noMap := &VoiceConfig{NumLanguages: 1}
+	// No map, num_languages 2: 0..1 are sent, others are out-of-range.
+	noMapTwo := &VoiceConfig{NumLanguages: 2}
 	for _, tc := range []struct {
 		name    string
 		cfg     *VoiceConfig
@@ -39,6 +42,11 @@ func TestCheckLanguageID(t *testing.T) {
 		{"no-map/1", noMap, 1, false, false},
 		{"no-map/4", noMap, 4, false, false},
 		{"no-map/-1", noMap, -1, false, true},
+		{"no-map-two/0", noMapTwo, 0, true, false},
+		{"no-map-two/1", noMapTwo, 1, true, false},
+		{"no-map-two/2", noMapTwo, 2, false, true},
+		{"no-map-two/5", noMapTwo, 5, false, true},
+		{"no-map-two/-1", noMapTwo, -1, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			send, err := tc.cfg.CheckLanguageID(tc.id)
@@ -60,6 +68,10 @@ func TestCheckLanguageID(t *testing.T) {
 	_, err := withMap.CheckLanguageID(4)
 	if want := "piper-plus: language_id: out-of-range (4; the model takes 0 to 1)"; err == nil || err.Error() != want {
 		t.Errorf("error = %v, want %q", err, want)
+	}
+	_, err = noMapTwo.CheckLanguageID(5)
+	if want := "piper-plus: language_id: out-of-range (5; the model takes 0 to 1)"; err == nil || err.Error() != want {
+		t.Errorf("no map, num_languages 2: error = %v, want %q", err, want)
 	}
 }
 
@@ -89,5 +101,17 @@ func TestResolveInputLanguageID(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "language_id_map") || !strings.Contains(buf.String(), "language_id=1") {
 		t.Errorf("no map: warning does not say language_id_map / language_id=1:\n%s", buf.String())
+	}
+
+	buf.Reset()
+	noMapTwo := &Voice{config: &VoiceConfig{NumLanguages: 2}, logger: logger}
+	if id, err := noMapTwo.ResolveInputLanguageID(1); err != nil || id != 1 {
+		t.Errorf("no map, num_languages 2: ResolveInputLanguageID(1) = %d, %v; want 1", id, err)
+	}
+	if _, err := noMapTwo.ResolveInputLanguageID(5); err == nil {
+		t.Error("no map, num_languages 2: ResolveInputLanguageID(5) did not fail")
+	}
+	if strings.Contains(buf.String(), "level=WARN") {
+		t.Errorf("no map, num_languages 2: warned:\n%s", buf.String())
 	}
 }

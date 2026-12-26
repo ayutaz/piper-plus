@@ -14,8 +14,11 @@
 //     phonemizer. No other spelling (e.g. "PT-pt") is accepted.
 //   - A model with a language_id_map: a code that is not in the map, or a
 //     numeric id outside [0, numLanguages), is an error.
-//   - A model without a language_id_map: the code passes no language id and
-//     the caller warns once.
+//   - A model without a language_id_map: a code passes no language id and
+//     the caller warns once. A numeric id does the same when num_languages is
+//     absent or 1; with num_languages >= 2 it is fed when inside
+//     [0, numLanguages) and an error outside it
+//     (tests/fixtures/onnx_io_kinds/jsonl_language_id_cases.json).
 
 #include <cstdint>
 #include <optional>

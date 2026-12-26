@@ -162,8 +162,9 @@ internal static partial class Program
     ///   <item>Without a map and with <c>num_languages</c> at most 1 (or
     ///         none), the model takes no language ID: a warning, and the
     ///         CLI default (0) is fed, as for <c>--language</c>.</item>
-    ///   <item>Without a map and with <c>num_languages</c> above 1, the ID
-    ///         is fed as it is, unchecked.</item>
+    ///   <item>Without a map and with <c>num_languages</c> N above 1, an ID
+    ///         in [0, N) is fed as it is; one outside is an error, as an ID
+    ///         a map does not have is.</item>
     ///   <item>Without a config or without an ID, nothing is checked.</item>
     /// </list>
     /// </summary>
@@ -179,9 +180,19 @@ internal static partial class Program
 
         if (config.LanguageIdMap is not { Count: > 0 } map)
         {
-            if (config.NumLanguages is > 1)
+            if (config.NumLanguages is > 1 and int languages)
             {
-                return new JsonlLanguage(id, null, null);
+                // A numeric id outside the model's languages is the same
+                // error as with a map ([language_resolution] unknown_code).
+                return id < languages
+                    ? new JsonlLanguage(id, null, null)
+                    : new JsonlLanguage(
+                        null,
+                        null,
+                        string.Create(
+                            CultureInfo.InvariantCulture,
+                            $"Unknown language_id {id}: the model has no language_id_map and " +
+                            $"num_languages is {languages}, so the ID must be in [0, {languages})."));
             }
 
             return new JsonlLanguage(

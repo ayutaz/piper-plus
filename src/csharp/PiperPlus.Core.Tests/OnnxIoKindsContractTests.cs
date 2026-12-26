@@ -155,6 +155,8 @@ public sealed class OnnxIoKindsContractTests
         }
         finally
         {
+            // Before the delete: the using above disposes only after this finally.
+            model.Dispose();
             Directory.Delete(dir, recursive: true);
         }
     }
@@ -175,7 +177,7 @@ public sealed class OnnxIoKindsContractTests
         try
         {
             PiperConfig config = PiperConfig.LoadFromFile(configPath);
-            using InferenceSession session = SessionFactory.Create(modelPath);
+            using InferenceSession session = CreateSession(modelPath);
             InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => new PiperModel(session, config));
             Assert.StartsWith(prefix, ex.Message, StringComparison.Ordinal);
         }
@@ -200,7 +202,7 @@ public sealed class OnnxIoKindsContractTests
         string dir = CopyCase(c, out string modelPath, out string configPath, dim: "193");
         try
         {
-            using var model = new PiperModel(SessionFactory.Create(modelPath), PiperConfig.LoadFromFile(configPath));
+            using var model = new PiperModel(CreateSession(modelPath), PiperConfig.LoadFromFile(configPath));
             Assert.Equal(193, model.SpeakerEmbeddingDim);
 
             var feeds = new List<Dictionary<string, Captured>>();
@@ -248,7 +250,7 @@ public sealed class OnnxIoKindsContractTests
         try
         {
             PiperConfig config = PiperConfig.LoadFromFile(configPath);
-            using InferenceSession session = SessionFactory.Create(modelPath);
+            using InferenceSession session = CreateSession(modelPath);
             if (code is null)
             {
                 using var model = new PiperModel(session, config);
@@ -306,6 +308,8 @@ public sealed class OnnxIoKindsContractTests
         }
         finally
         {
+            // Before the delete: the using above disposes only after this finally.
+            model.Dispose();
             Directory.Delete(dir, recursive: true);
         }
     }
@@ -374,6 +378,8 @@ public sealed class OnnxIoKindsContractTests
         }
         finally
         {
+            // Before the delete: the using above disposes only after this finally.
+            model.Dispose();
             Directory.Delete(dir, recursive: true);
         }
     }
@@ -421,6 +427,8 @@ public sealed class OnnxIoKindsContractTests
         }
         finally
         {
+            // Before the delete: the using above disposes only after this finally.
+            model.Dispose();
             Directory.Delete(dir, recursive: true);
         }
     }
@@ -456,6 +464,8 @@ public sealed class OnnxIoKindsContractTests
         }
         finally
         {
+            // Before the delete: the using above disposes only after this finally.
+            model.Dispose();
             Directory.Delete(dir, recursive: true);
         }
     }
@@ -494,6 +504,8 @@ public sealed class OnnxIoKindsContractTests
             }
             finally
             {
+                // Before the delete: the using above disposes only after this finally.
+                model.Dispose();
                 Directory.Delete(dir, recursive: true);
             }
         }
@@ -510,6 +522,8 @@ public sealed class OnnxIoKindsContractTests
         }
         finally
         {
+            // Before the delete: the using above disposes only after this finally.
+            baseModel.Dispose();
             Directory.Delete(baseDir, recursive: true);
         }
     }
@@ -537,6 +551,8 @@ public sealed class OnnxIoKindsContractTests
         }
         finally
         {
+            // Before the delete: the using above disposes only after this finally.
+            model.Dispose();
             Directory.Delete(dir, recursive: true);
         }
     }
@@ -559,6 +575,8 @@ public sealed class OnnxIoKindsContractTests
         }
         finally
         {
+            // Before the delete: the using above disposes only after this finally.
+            model.Dispose();
             Directory.Delete(dir, recursive: true);
         }
     }
@@ -600,6 +618,8 @@ public sealed class OnnxIoKindsContractTests
         }
         finally
         {
+            // Before the delete: the using above disposes only after this finally.
+            model.Dispose();
             Directory.Delete(dir, recursive: true);
         }
     }
@@ -640,9 +660,27 @@ public sealed class OnnxIoKindsContractTests
     {
         c = Case(name);
         dir = CopyCase(c, out string modelPath, out string configPath);
-        InferenceSession session = SessionFactory.Create(modelPath);
-        return new PiperModel(session, PiperConfig.LoadFromFile(configPath));
+        InferenceSession session = CreateSession(modelPath);
+        try
+        {
+            return new PiperModel(session, PiperConfig.LoadFromFile(configPath));
+        }
+        catch
+        {
+            // A failed PiperModel leaves the session to its caller.
+            session.Dispose();
+            throw;
+        }
     }
+
+    /// <summary>
+    /// <see cref="SessionFactory.Create"/> through <see cref="ChildProcessGate"/>:
+    /// a CLI test that starts a child meanwhile would hand it ORT's open
+    /// handle to the model (or to the cache temp), and on Windows the
+    /// directory then cannot be deleted.
+    /// </summary>
+    private static InferenceSession CreateSession(string modelPath) =>
+        ChildProcessGate.Open(() => SessionFactory.Create(modelPath));
 
     /// <summary>
     /// Copies the case's model and config into a fresh directory; with

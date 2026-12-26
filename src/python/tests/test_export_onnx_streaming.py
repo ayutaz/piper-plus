@@ -18,6 +18,7 @@ checkpoint and runs the exported graphs with onnxruntime.
 import io
 import json
 import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -569,7 +570,8 @@ def test_infer_streaming_cli_bad_id_exits_1_with_one_stderr_line(exported, tmp_p
 # the runtime CLIs read a JSONL line's language_id when --config is given:
 # an id the config's language_id_map lacks stops the run; a config without a
 # map and num_languages <= 1 warns once and lid gets 0; without a map but
-# num_languages > 1 (or without --config) the id goes unchecked.
+# num_languages N > 1 an id in [0, N) is fed and one outside it stops the run;
+# without --config the id goes unchecked.
 @pytest.fixture
 def lid_spy(monkeypatch):
     """The ``lid`` of every feed passed to ``onnxruntime.InferenceSession.run``
@@ -659,6 +661,77 @@ def test_infer_streaming_cli_language_id_outside_the_map_stops(
     assert "\n" not in message
     assert samples.size == 0
     assert lid_spy == []
+
+
+# The shared cases (docs/spec/cli-flag-contract.toml [language_resolution]
+# .jsonl_language_id): each case's config is <model>.onnx.json of the fixture
+# after config_patch (a null value removes the key), its JSONL line goes to
+# this CLI with --config, and the exported multilingual pair (emb_lang of 2,
+# as the fixture models) stands in for the fixture's single-graph model.
+_LID_CASES_FILE = (
+    Path(__file__).resolve().parents[3]
+    / "tests"
+    / "fixtures"
+    / "onnx_io_kinds"
+    / "jsonl_language_id_cases.json"
+)
+_LID_CASES = (
+    json.loads(_LID_CASES_FILE.read_text(encoding="utf-8"))["cases"]
+    if _LID_CASES_FILE.exists()
+    else []
+)
+
+
+def _lid_case_config(case, tmp_path):
+    fixture_config = _LID_CASES_FILE.parent / f"{case['model']}.onnx.json"
+    config = json.loads(fixture_config.read_text(encoding="utf-8"))
+    for key, value in case["config_patch"].items():
+        if value is None:
+            config.pop(key, None)
+        else:
+            config[key] = value
+    path = tmp_path / f"{case['model']}.onnx.json"
+    path.write_text(json.dumps(config), encoding="utf-8")
+    return ["--config", str(path)]
+
+
+@pytest.mark.skipif(not _LID_CASES, reason=f"no fixture at {_LID_CASES_FILE}")
+@pytest.mark.parametrize("case", _LID_CASES, ids=[c["id"] for c in _LID_CASES])
+def test_infer_streaming_cli_jsonl_language_id_case(
+    exported, tmp_path, caplog, lid_spy, case
+):
+    """warn: one warning, lid gets expect.lid (0); pass: no warning, lid gets
+    expect.lid; error: one line (the SystemExit message), no PCM, no
+    inference. This CLI has no --quiet."""
+    _, out_dir = exported("prosody16-multilingual")
+    lid_spy.clear()  # the export checks its graphs with lid 0
+    expect = case["expect"]
+    with caplog.at_level("WARNING"):
+        exc, samples = _run_infer_streaming_cli_capturing(
+            out_dir,
+            json.dumps(case["jsonl"]) + "\n",
+            _lid_case_config(case, tmp_path),
+        )
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    if expect["result"] == "error":
+        assert exc is not None, f"{case['id']} was accepted"
+        message = str(exc.code)
+        assert exc.code != 0 and isinstance(exc.code, str), exc.code
+        assert "\n" not in message
+        assert f"language_id {case['jsonl']['language_id']} " in message, message
+        assert message.endswith("[JSONL line 1]"), message
+        assert samples.size == 0
+        assert lid_spy == []
+        assert warnings == []
+        return
+    assert exc is None, exc
+    assert samples.size > 0
+    assert lid_spy == [[expect["lid"]]]
+    if expect["result"] == "warn":
+        assert len(warnings) == 1, warnings
+        assert "has no language_id_map" in warnings[0]
+    else:
+        assert warnings == [], warnings
 
 
 class _ProxySession:

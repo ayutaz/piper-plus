@@ -549,8 +549,11 @@ impl VoiceConfig {
     /// - map が無く `num_languages <= 1`: [`CallerLanguageId::NoMap`]。
     ///   呼び出し側は警告を 1 行出し、ID は渡さない (グラフが lid を宣言
     ///   していれば 0 が渡る)。
-    /// - map が無く `num_languages > 1`: 従来どおり
-    ///   [`CallerLanguageId::Pass`] (照らす map が無いので ID をそのまま渡す)。
+    /// - map が無く `num_languages > 1`: `[0, num_languages)` の ID は
+    ///   [`CallerLanguageId::Pass`]、それ以外は map のあるモデルと同じ
+    ///   `piper-plus: language_id: out-of-range (...)` のエラー (`[language_resolution]`
+    ///   unknown_code の「A numeric id outside the model's languages is the
+    ///   same error」。正本は学習側 `check_unmapped_language_id`)。
     ///
     /// エンジンの層 ([`crate::engine::OnnxEngine::synthesize`] に
     /// `SynthesisRequest::language_id` を直接渡す経路) はこれを通さず、ID を
@@ -558,10 +561,18 @@ impl VoiceConfig {
     /// #1471)。
     pub fn check_language_id(&self, id: i64) -> Result<CallerLanguageId, PiperError> {
         if self.language_id_map.is_empty() {
-            return Ok(if self.num_languages <= 1 {
-                CallerLanguageId::NoMap
-            } else {
-                CallerLanguageId::Pass(id)
+            if self.num_languages <= 1 {
+                return Ok(CallerLanguageId::NoMap);
+            }
+            let count = self.num_languages;
+            if usize::try_from(id).is_ok_and(|i| i < count) {
+                return Ok(CallerLanguageId::Pass(id));
+            }
+            return Err(PiperError::InvalidArgument {
+                reason: format!(
+                    "piper-plus: language_id: out-of-range (language_id {id} is not in [0, {count}) \
+                     for this model; it has no language_id_map)"
+                ),
             });
         }
         let count = self.num_languages.max(self.language_id_map.len());
@@ -957,7 +968,7 @@ mod tests {
 
     /// `[language_resolution]` for a numeric id: [0, N) with a map (N is
     /// num_languages, or the map's size without it), dropped without a map
-    /// and num_languages <= 1, passed as it is without a map otherwise.
+    /// and num_languages <= 1, [0, num_languages) without a map otherwise.
     #[test]
     fn check_language_id_follows_the_language_map() {
         let load = |json: &str| VoiceConfig::from_json_str(json).unwrap();
@@ -987,8 +998,18 @@ mod tests {
         );
         let many = load(r#"{"num_languages": 3}"#);
         assert_eq!(
-            many.check_language_id(1).unwrap(),
-            CallerLanguageId::Pass(1)
+            many.check_language_id(2).unwrap(),
+            CallerLanguageId::Pass(2)
         );
+        for id in [3, 5, -1] {
+            let Err(PiperError::InvalidArgument { reason }) = many.check_language_id(id) else {
+                panic!("{id} must be refused without a map too");
+            };
+            assert!(
+                reason.starts_with("piper-plus: language_id: out-of-range (")
+                    && reason.contains("[0, 3)"),
+                "{reason}"
+            );
+        }
     }
 }

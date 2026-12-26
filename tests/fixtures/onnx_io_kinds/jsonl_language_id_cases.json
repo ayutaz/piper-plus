@@ -1,0 +1,253 @@
+{
+  "schema_version": 1,
+  "description": "A CLI's JSONL line with an integer language_id, read against the model's config.json. Each case runs <model>.onnx with <model>.onnx.json after config_patch (a null value removes the key). expect.result: 'warn' = one warning line on stderr (none with --quiet), exit 0, the graph's lid is fed expect.lid (0); 'pass' = no warning, exit 0, lid is fed expect.lid; 'error' = one stderr line, non-zero exit, no audio written (an existing file is left as it was) and no inference. The error wording is each runtime's own.",
+  "spec": "docs/spec/cli-flag-contract.toml [language_resolution.jsonl_language_id]",
+  "generator": "tests/fixtures/onnx_io_kinds/build_jsonl_language_id_cases.py",
+  "source": "piper_train.infer_onnx._resolve_jsonl_languages",
+  "cases": [
+    {
+      "id": "no-map-no-num-languages-id-0",
+      "model": "lid-without-language-map",
+      "config_patch": {
+        "num_languages": null
+      },
+      "jsonl": {
+        "phoneme_ids": [
+          1,
+          8,
+          9,
+          10,
+          2
+        ],
+        "language_id": 0
+      },
+      "expect": {
+        "result": "warn",
+        "lid": 0
+      }
+    },
+    {
+      "id": "no-map-no-num-languages-id-1",
+      "model": "lid-without-language-map",
+      "config_patch": {
+        "num_languages": null
+      },
+      "jsonl": {
+        "phoneme_ids": [
+          1,
+          8,
+          9,
+          10,
+          2
+        ],
+        "language_id": 1
+      },
+      "expect": {
+        "result": "warn",
+        "lid": 0
+      }
+    },
+    {
+      "id": "no-map-no-num-languages-id-5",
+      "model": "lid-without-language-map",
+      "config_patch": {
+        "num_languages": null
+      },
+      "jsonl": {
+        "phoneme_ids": [
+          1,
+          8,
+          9,
+          10,
+          2
+        ],
+        "language_id": 5
+      },
+      "expect": {
+        "result": "warn",
+        "lid": 0
+      }
+    },
+    {
+      "id": "no-map-one-language-id-0",
+      "model": "lid-without-language-map",
+      "config_patch": {
+        "num_languages": 1
+      },
+      "jsonl": {
+        "phoneme_ids": [
+          1,
+          8,
+          9,
+          10,
+          2
+        ],
+        "language_id": 0
+      },
+      "expect": {
+        "result": "warn",
+        "lid": 0
+      }
+    },
+    {
+      "id": "no-map-one-language-id-1",
+      "model": "lid-without-language-map",
+      "config_patch": {
+        "num_languages": 1
+      },
+      "jsonl": {
+        "phoneme_ids": [
+          1,
+          8,
+          9,
+          10,
+          2
+        ],
+        "language_id": 1
+      },
+      "expect": {
+        "result": "warn",
+        "lid": 0
+      }
+    },
+    {
+      "id": "no-map-one-language-id-5",
+      "model": "lid-without-language-map",
+      "config_patch": {
+        "num_languages": 1
+      },
+      "jsonl": {
+        "phoneme_ids": [
+          1,
+          8,
+          9,
+          10,
+          2
+        ],
+        "language_id": 5
+      },
+      "expect": {
+        "result": "warn",
+        "lid": 0
+      }
+    },
+    {
+      "id": "no-map-two-languages-id-0",
+      "model": "lid-without-language-map",
+      "config_patch": {
+        "num_languages": 2
+      },
+      "jsonl": {
+        "phoneme_ids": [
+          1,
+          8,
+          9,
+          10,
+          2
+        ],
+        "language_id": 0
+      },
+      "expect": {
+        "result": "pass",
+        "lid": 0
+      }
+    },
+    {
+      "id": "no-map-two-languages-id-1",
+      "model": "lid-without-language-map",
+      "config_patch": {
+        "num_languages": 2
+      },
+      "jsonl": {
+        "phoneme_ids": [
+          1,
+          8,
+          9,
+          10,
+          2
+        ],
+        "language_id": 1
+      },
+      "expect": {
+        "result": "pass",
+        "lid": 1
+      }
+    },
+    {
+      "id": "no-map-two-languages-id-5",
+      "model": "lid-without-language-map",
+      "config_patch": {
+        "num_languages": 2
+      },
+      "jsonl": {
+        "phoneme_ids": [
+          1,
+          8,
+          9,
+          10,
+          2
+        ],
+        "language_id": 5
+      },
+      "expect": {
+        "result": "error"
+      }
+    },
+    {
+      "id": "map-two-languages-id-0",
+      "model": "multilingual-prosody",
+      "config_patch": {},
+      "jsonl": {
+        "phoneme_ids": [
+          1,
+          8,
+          9,
+          10,
+          2
+        ],
+        "language_id": 0
+      },
+      "expect": {
+        "result": "pass",
+        "lid": 0
+      }
+    },
+    {
+      "id": "map-two-languages-id-1",
+      "model": "multilingual-prosody",
+      "config_patch": {},
+      "jsonl": {
+        "phoneme_ids": [
+          1,
+          8,
+          9,
+          10,
+          2
+        ],
+        "language_id": 1
+      },
+      "expect": {
+        "result": "pass",
+        "lid": 1
+      }
+    },
+    {
+      "id": "map-two-languages-id-5",
+      "model": "multilingual-prosody",
+      "config_patch": {},
+      "jsonl": {
+        "phoneme_ids": [
+          1,
+          8,
+          9,
+          10,
+          2
+        ],
+        "language_id": 5
+      },
+      "expect": {
+        "result": "error"
+      }
+    }
+  ]
+}

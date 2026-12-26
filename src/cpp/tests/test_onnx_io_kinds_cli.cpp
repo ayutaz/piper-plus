@@ -986,3 +986,140 @@ TEST_F(OnnxIoKindsCli, LoadErrorCasesExitWithOneLine) {
         }
     }
 }
+
+namespace {
+
+json loadJsonlLanguageIdCases() {
+    const fs::path file = kRoot / "tests/fixtures/onnx_io_kinds/jsonl_language_id_cases.json";
+    std::ifstream in(file, std::ios::binary);
+    if (!in) throw std::runtime_error("cannot open " + file.string());
+    std::stringstream buf;
+    buf << in.rdbuf();
+    return json::parse(buf.str());
+}
+
+size_t linesContaining(const std::string& text, const std::string& needle) {
+    size_t n = 0;
+    for (const auto& line : lines(text)) n += line.find(needle) != std::string::npos;
+    return n;
+}
+
+}  // namespace
+
+// A JSONL language_id read against the model's config, every case of
+// tests/fixtures/onnx_io_kinds/jsonl_language_id_cases.json
+// (docs/spec/cli-flag-contract.toml [language_resolution.jsonl_language_id]),
+// through the JSONL entry with --output_file and with --streaming. Each case's
+// <model>.onnx and <model>.onnx.json (after config_patch; a null value removes
+// the key) are copied into the test's temporary directory:
+//   - warn: one "no language_id_map" warning line (none with --quiet), exit 0,
+//     audio, lid expect.lid (0) fed;
+//   - pass: no such warning, exit 0, audio, lid expect.lid fed;
+//   - error: one "piper-plus: JSON input: Language id N out of range [0, M)"
+//     line, a non-zero exit, no audio (an existing --output_file untouched,
+//     nothing on stdout under --streaming) and no synthesis run.
+TEST_F(OnnxIoKindsCli, JsonlLanguageIdCasesOfTheSharedFixture) {
+    const json cases = loadJsonlLanguageIdCases();
+    ASSERT_FALSE(cases.at("cases").empty());
+    const fs::path fixtureDir = kRoot / "tests/fixtures/onnx_io_kinds";
+    for (const auto& c : cases.at("cases")) {
+        const std::string id = c.at("id").get<std::string>();
+        const std::string model = c.at("model").get<std::string>();
+        const std::string result = c.at("expect").at("result").get<std::string>();
+        SCOPED_TRACE(id);
+
+        const fs::path caseDir = dir_ / id;
+        fs::create_directories(caseDir);
+        const fs::path modelPath = caseDir / (model + ".onnx");
+        const fs::path configPath = caseDir / (model + ".onnx.json");
+        fs::copy_file(fixtureDir / (model + ".onnx"), modelPath);
+        json config = json::parse(readBytes(fixtureDir / (model + ".onnx.json")));
+        for (auto it = c.at("config_patch").begin(); it != c.at("config_patch").end(); ++it) {
+            if (it.value().is_null()) {
+                config.erase(it.key());
+            } else {
+                config[it.key()] = it.value();
+            }
+        }
+        std::ofstream(configPath, std::ios::binary) << config.dump();
+        const fs::path input = caseDir / "line.jsonl";
+        std::ofstream(input, std::ios::binary) << c.at("jsonl").dump() << "\n";
+
+        struct Mode {
+            std::string stem;
+            bool streaming;
+            bool quiet;
+            bool existing;  // an --output_file that is already there
+        };
+        std::vector<Mode> modes;
+        for (const bool streaming : {false, true}) {
+            const std::string base = streaming ? "streaming" : "output-file";
+            modes.push_back({base, streaming, false, false});
+            if (result == "warn") modes.push_back({base + "-quiet", streaming, true, false});
+            if (result == "error" && !streaming) {
+                modes.push_back({base + "-existing", streaming, false, true});
+            }
+        }
+        for (const auto& mode : modes) {
+            SCOPED_TRACE(mode.stem);
+            const fs::path wav = caseDir / (mode.stem + ".wav");
+            const std::string kept = "not a wav: must stay as it is";
+            if (mode.existing) std::ofstream(wav, std::ios::binary) << kept;
+            std::vector<std::string> args = {"--model", modelPath.string(), "--config",
+                                             configPath.string(), "--json-input"};
+            if (mode.streaming) {
+                args.push_back("--streaming");
+            } else {
+                args.insert(args.end(), {"--output_file", wav.string()});
+            }
+            for (const char* a : {"--noise-scale", "0", "--noise-w", "0"}) args.push_back(a);
+            if (mode.quiet) args.push_back("--quiet");
+            // --debug turns logging back on, so the --quiet runs go without it.
+            if (!mode.quiet) args.push_back("--debug");
+            const auto r = runCli(args, input, caseDir / (mode.stem + ".stderr"));
+
+            if (result == "error") {
+                const int64_t lid = c.at("jsonl").at("language_id").get<int64_t>();
+                const int numLanguages = config.value("num_languages", 1);
+                const std::string line = "piper-plus: JSON input: Language id " +
+                                         std::to_string(lid) + " out of range [0, " +
+                                         std::to_string(numLanguages) + ")";
+                EXPECT_NE(r.status, 0) << r.err;
+                EXPECT_EQ(linesStartingWith(r.err, "piper-plus: "), 1u) << r.err;
+                EXPECT_EQ(linesStartingWith(r.err, line), 1u) << r.err;
+                if (mode.streaming) {
+                    EXPECT_TRUE(r.out.empty()) << r.err;
+                } else if (mode.existing) {
+                    EXPECT_EQ(readBytes(wav), kept) << r.err;
+                } else {
+                    EXPECT_FALSE(fs::exists(wav)) << r.err;
+                }
+                EXPECT_EQ(loggedFeeds(r.err, "warmup").size(), 2u) << r.err;
+                EXPECT_TRUE(loggedFeeds(r.err, "synthesis").empty()) << r.err;
+                continue;
+            }
+
+            ASSERT_TRUE(result == "warn" || result == "pass") << result;
+            EXPECT_EQ(r.status, 0) << r.err;
+            EXPECT_EQ(linesStartingWith(r.err, "piper-plus: "), 0u) << r.err;
+            if (mode.streaming) {
+                EXPECT_FALSE(r.out.empty()) << r.err;
+            } else {
+                ASSERT_TRUE(fs::exists(wav)) << r.err;
+                EXPECT_GT(fs::file_size(wav), 44u) << r.err;
+            }
+            const size_t wantWarnings = (result == "warn" && !mode.quiet) ? 1u : 0u;
+            // The line's warning only: the load-time "Multilingual model missing
+            // language_id_map, defaulting to ja+en" (the G2P languages of a
+            // multilingual config without a map) is about the voice, not the line.
+            EXPECT_EQ(linesContaining(r.err, "no language_id_map"), wantWarnings) << r.err;
+            if (!mode.quiet) {
+                const auto feeds = loggedFeeds(r.err, "synthesis");
+                ASSERT_EQ(feeds.size(), 1u) << r.err;
+                EXPECT_EQ(feeds.front().at("lid").at("values"),
+                          json::array({c.at("expect").at("lid")}))
+                    << r.err;
+            }
+        }
+    }
+}

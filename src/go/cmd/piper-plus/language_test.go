@@ -218,6 +218,7 @@ func (f fakeLanguageIDRequester) ResolveInputLanguageID(id int64) (int64, error)
 func TestBuildJSONLRequest_LanguageID(t *testing.T) {
 	two := &piperplus.VoiceConfig{NumLanguages: 2, LanguageIDMap: map[string]int64{"ja": 0, "en": 1}}
 	noMap := &piperplus.VoiceConfig{NumLanguages: 1}
+	noMapTwo := &piperplus.VoiceConfig{NumLanguages: 2}
 	id := func(v int64) *int64 { return &v }
 	for _, tc := range []struct {
 		name    string
@@ -230,6 +231,8 @@ func TestBuildJSONLRequest_LanguageID(t *testing.T) {
 		{"map/absent", two, nil, 0, ""},
 		{"map/4", two, id(4), 0, "piper-plus: language_id: out-of-range"},
 		{"no-map/1", noMap, id(1), 0, ""},
+		{"no-map-two/1", noMapTwo, id(1), 1, ""},
+		{"no-map-two/5", noMapTwo, id(5), 0, "piper-plus: language_id: out-of-range"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := &jsonlInput{PhonemeIDs: []int64{1, 4, 2}, LanguageID: tc.lid}
