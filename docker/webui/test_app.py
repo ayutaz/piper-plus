@@ -692,6 +692,9 @@ def _load_app_synthesize(
             "_get_session": lambda _path: session,
             "text_to_phoneme_ids_and_prosody": text_to_phoneme_ids_and_prosody,
             "ids_have_bos_eos": lambda _ids, _map: True,
+            # piper_train.infer_onnx.resolve_hop_size (piper_train is not in
+            # the WebUI test environment).
+            "resolve_hop_size": lambda cfg: cfg["audio"]["hop_size"],
             "prepare_short_text_input": prepare_short_text_input,
             "trim_short_text_output": lambda audio, *_a, **_kw: audio,
         }
