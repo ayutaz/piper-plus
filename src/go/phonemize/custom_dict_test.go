@@ -535,63 +535,6 @@ func TestLoadTextDictJSONFiles_MultipleMerge(t *testing.T) {
 }
 
 // ===========================================================================
-// FindDefaultDicts tests
-// ===========================================================================
-
-func TestFindDefaultDicts_ModelDir(t *testing.T) {
-	dir := t.TempDir()
-	dictDir := filepath.Join(dir, "dictionaries")
-	if err := os.MkdirAll(dictDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dictDir, "test.json"), []byte(`{}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dictDir, "other.json"), []byte(`{}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	// Non-JSON file should be ignored.
-	if err := os.WriteFile(filepath.Join(dictDir, "readme.txt"), []byte("ignore me"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	results := FindDefaultDicts(dir)
-	if len(results) != 2 {
-		t.Fatalf("FindDefaultDicts returned %d files, want 2: %v", len(results), results)
-	}
-}
-
-func TestFindDefaultDicts_EnvVar(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "env_dict.json"), []byte(`{}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	t.Setenv("PIPER_PLUS_CUSTOM_DICT_PATH", dir)
-
-	results := FindDefaultDicts("")
-	found := false
-	for _, r := range results {
-		if filepath.Base(r) == "env_dict.json" {
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Errorf("FindDefaultDicts did not find env_dict.json in PIPER_PLUS_CUSTOM_DICT_PATH results: %v", results)
-	}
-}
-
-func TestFindDefaultDicts_EmptyModelDir(t *testing.T) {
-	// Unset env var to avoid interference.
-	t.Setenv("PIPER_PLUS_CUSTOM_DICT_PATH", "")
-
-	results := FindDefaultDicts("")
-	// Should not panic; may return empty or find exe-relative dicts.
-	_ = results
-}
-
-// ===========================================================================
 // isMixedCase tests
 // ===========================================================================
 

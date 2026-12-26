@@ -31,7 +31,7 @@
 # max_gaps. A new gap fails; closing a gap fails until max_gaps is lowered.
 
 schema_version = 1
-max_gaps = 178
+max_gaps = 173
 
 [meta]
 spec_version = "1.0"
@@ -2533,7 +2533,7 @@ cli_flags = ["no-warmup"]
 "WASM npm (G2P)" = { status = "n/a", reason = "G2P だけのパッケージで ORT セッションを作らない" }
 "Swift G2P" = { status = "n/a", reason = "Rust G2P の FFI ラッパーで合成・ORT の入口が無い" }
 "Kotlin Android" = { status = "n/a", reason = "G2P だけのパッケージで合成・ORT の入口が無い" }
-"WASM npm (TTS)" = { status = "gap", reason = "契約の値は WARMUP_* 定数として出し test-ort-session-contract.js で照合するが、_runWarmup() は定義だけで initialize() からも合成からも呼ばれず warmup が走らない (_warmupPromise は null のまま)。セッションは graphOptimizationLevel=\"extended\" (契約は ORT_ENABLE_ALL) で、.opt.onnx キャッシュも無い。Node bin (bin/piper-cli.js) も InferenceSession.create(model) を既定設定で呼ぶだけで warmup も --no-warmup も無い" }
+"WASM npm (TTS)" = { status = "implemented", files = ["src/wasm/openjtalk-web/src/index.js"], tests = ["src/wasm/openjtalk-web/test/js/test-piper-plus-init-integration.js", "src/wasm/openjtalk-web/test/js/test-ort-session-contract.js"], refs = ["ort_session/contract.json", "_runWarmup"], note = "PiperPlus.initialize() がモデルを読んだあとに契約の warmup を回し、Node では PIPER_PLUS_DISABLE_WARMUP で止められる (#1412)。残りの差は ort-session-contract.toml の [implementation_status.wasm] / [implementation_status.npm_cli] に理由つきで書く: graphOptimizationLevel は \"extended\"、.opt.onnx キャッシュはブラウザでは n/a、Node bin (bin/piper-cli.js) は warmup を持たない", env_missing = { PIPER_PLUS_DISABLE_CACHE = "ブラウザにはモデルの隣に書ける場所が無く .opt.onnx キャッシュを作らないので、止める env も無い (契約の [cache.exceptions] wasm = not_applicable)", PIPER_PLUS_INTRA_THREADS = "onnxruntime-web は env.wasm.numThreads を自分で決め、cross-origin isolated でないページでは 1 スレッドで動く。SessionOptions の intraOpNumThreads を渡していない (契約の [implementation_status.wasm.reasons] intra_threads)" } }
 
 [feature.cells."Python runtime"]
 status = "implemented"
@@ -3420,7 +3420,6 @@ key = "custom_dict"
 label = "カスタム辞書 (JSON v1/v2 / TSV)"
 gates = ["check_dictionary_consistency.py"]
 test_pattern = "custom_?dict|customdictionary|cli_runtime_flags"
-env = ["PIPER_PLUS_CUSTOM_DICT_PATH"]
 cli_flags = ["custom-dict"]
 
 [feature.cells."Python G2P"]
@@ -3428,20 +3427,16 @@ status = "implemented"
 files = ["src/python/g2p/piper_plus_g2p/custom_dict.py", "src/python/g2p/piper_plus_g2p/japanese.py"]
 tests = ["src/python/g2p/tests/test_custom_dict_contract.py", "src/python/g2p/tests/test_custom_dict.py"]
 refs = ["apply_cases.json", "CustomDictionary"]
-note = "JapanesePhonemizer(custom_dict=...) で読みのテキストを置換する。JSON v1.0 / v2.0 だけで TSV は無い。PIPER_PLUS_CUSTOM_DICT_PATH は読まない"
+note = "JapanesePhonemizer(custom_dict=...) で読みのテキストを置換する。JSON v1.0 / v2.0 だけで TSV は無い"
 
-[feature.cells."Python G2P".env_missing]
-PIPER_PLUS_CUSTOM_DICT_PATH = "JapanesePhonemizer(custom_dict=...) の引数で渡す。既定の辞書ディレクトリを env で指定する手段が無い (env を読むのは Go G2P だけ)"
 
 [feature.cells."Python runtime"]
 status = "implemented"
 files = ["src/python_run/piper_plus/__main__.py", "src/python_run/piper_plus/phonemize/japanese.py"]
 tests = ["src/python_run/tests/test_custom_dictionary_runtime.py", "src/python_run/tests/test_cli_runtime_flags.py"]
 refs = ["apply_cases.json", "--custom-dict"]
-note = "CLI の --custom-dict (繰り返し指定)。JSON v1.0 / v2.0 だけで TSV は無い。読めないファイルは例外で止まる。PIPER_PLUS_CUSTOM_DICT_PATH は読まない。http_server.py に --custom-dict は無い。data/dictionaries/user_custom_dict.json を上方探索で見つけたときは既定辞書として自動で当てる"
+note = "CLI の --custom-dict (繰り返し指定)。JSON v1.0 / v2.0 だけで TSV は無い。読めないファイルは例外で止まる。http_server.py に --custom-dict は無い。data/dictionaries/user_custom_dict.json を上方探索で見つけたときは既定辞書として自動で当てる"
 
-[feature.cells."Python runtime".env_missing]
-PIPER_PLUS_CUSTOM_DICT_PATH = "--custom-dict で渡す。既定の辞書ディレクトリを env で指定する手段が無い (env を読むのは Go G2P だけ)"
 
 [feature.cells."C# Core"]
 status = "implemented"
@@ -3450,8 +3445,6 @@ tests = ["src/csharp/PiperPlus.Core.Tests/CustomDictionaryContractTests.cs", "sr
 refs = ["apply_cases.json", "LoadDictionary"]
 note = "JSON v1.0 / v2.0 と TSV に対応 (.json 以外の拡張子は TSV として読む)。TSV を読むのは全ランタイムでここだけ"
 
-[feature.cells."C# Core".env_missing]
-PIPER_PLUS_CUSTOM_DICT_PATH = "--custom-dict / API の引数で渡す。既定の辞書ディレクトリを env で指定する手段が無い (env を読むのは Go G2P だけ)"
 
 [feature.cells."C# CLI"]
 status = "implemented"
@@ -3464,10 +3457,8 @@ status = "implemented"
 files = ["src/rust/piper-plus-g2p/src/custom_dict.rs"]
 tests = ["src/rust/piper-plus-g2p/tests/custom_dict_contract.rs"]
 refs = ["apply_cases.json", "CustomDictionary"]
-note = "JSON v1.0 / v2.0 に対応し、TSV は読まない。PIPER_PLUS_CUSTOM_DICT_PATH は読まない"
+note = "JSON v1.0 / v2.0 に対応し、TSV は読まない"
 
-[feature.cells."Rust G2P".env_missing]
-PIPER_PLUS_CUSTOM_DICT_PATH = "API の引数で渡す。既定の辞書ディレクトリを env で指定する手段が無い (env を読むのは Go G2P だけ)"
 
 [feature.cells."Rust core"]
 status = "implemented"
@@ -3487,8 +3478,8 @@ note = "--custom-dict (繰り返し指定) を --text、--stream、--batch の�
 status = "implemented"
 files = ["src/go/phonemize/custom_dict.go"]
 tests = ["src/go/phonemize/custom_dict_contract_test.go", "src/go/phonemize/custom_dict_test.go"]
-refs = ["apply_cases.json", "LoadTextDictJSON", "LoadTextDictJSONFiles", "PIPER_PLUS_CUSTOM_DICT_PATH"]
-note = "JSON v1.0 / v2.0 に対応し、TSV は読まない。PIPER_PLUS_CUSTOM_DICT_PATH は FindDefaultDicts (modelDir/dictionaries → exe/../share/piper-plus/dictionaries → env/*.json) が読むが、Go runtime と Go CLI はこの関数を呼ばないので CLI には効かない"
+refs = ["apply_cases.json", "LoadTextDictJSON", "LoadTextDictJSONFiles"]
+note = "JSON v1.0 / v2.0 に対応し、TSV は読まない。どこからも呼ばれていなかった FindDefaultDicts と、それだけが読んでいた PIPER_PLUS_CUSTOM_DICT_PATH は削除した (#1412)。辞書のパスは呼び出し側が渡す"
 
 [feature.cells."Go runtime"]
 status = "implemented"
@@ -3497,8 +3488,6 @@ tests = ["src/go/piperplus/input_sanitize_test.go"]
 refs = ["LoadTextDictJSON", "textDict"]
 note = "WithCustomDict(paths...) を指定すると LoadVoice が LoadTextDictJSONFiles で読み、合成の前にテキストを書き換える。読み込みに失敗しても警告だけで続ける。テストは v.textDict を直接入れる部品レベルのもので、WithCustomDict を通すテストは無い"
 
-[feature.cells."Go runtime".env_missing]
-PIPER_PLUS_CUSTOM_DICT_PATH = "WithCustomDict(paths...) で渡す。env を読む phonemize.FindDefaultDicts はどこからも呼ばれない。既定の辞書ディレクトリを env で指定する手段が無い (env を読むのは Go G2P だけ)"
 
 [feature.cells."Go CLI"]
 status = "implemented"
@@ -3513,8 +3502,6 @@ tests = ["src/cpp/tests/test_custom_dictionary_contract.cpp", "src/cpp/tests/tes
 refs = ["apply_cases.json", "CustomDictionary", "piper_plus_load_custom_dict"]
 note = "JSON v1.0 / v2.0 だけで TSV は無い。CLI の --custom-dict はカンマ区切りで、指定したファイルだけを読む。C API は piper_plus_load_custom_dict / add_dict_word / piper_plus_g2p_load_custom_dict"
 
-[feature.cells."C API".env_missing]
-PIPER_PLUS_CUSTOM_DICT_PATH = "--custom-dict / piper_plus_load_custom_dict で渡す。既定の辞書ディレクトリを env で指定する手段が無い (env を読むのは Go G2P だけ)"
 
 [feature.cells."iOS SPM"]
 status = "implemented"

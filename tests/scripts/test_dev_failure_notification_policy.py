@@ -890,3 +890,79 @@ def test_broken_state_comment_reads_as_empty():
     assert policy.parse_state(
         '<!-- dev-failure-state: {"version": 1, "workflows": {"A": {"run_id": "x"}}} -->'
     ) == {}
+
+
+def test_a_superseded_run_does_not_hide_an_older_success(tmp_path):
+    """#1397: a newer dev push cancels the waiting run of the same workflow.
+    That cancelled run is not a result, so the success before it still drops
+    the row (G2P WASM CI stayed in the table after a dev run passed)."""
+    _write_inventory(tmp_path, "Dev Build", "Go CI")
+    gh = _FakeGitHub(
+        issues=[_tracking_issue({"Go CI": _row(400)})],
+        runs=[
+            _dev_run(450, "Go CI", "success"),
+            _dev_run(460, "Go CI", "cancelled"),
+        ],
+    )
+    _report(tmp_path, gh)
+    assert set(_state_of(gh, 7)) == {"Dev Build"}
+
+
+def test_a_cancelled_newest_run_alone_keeps_the_row(tmp_path):
+    _write_inventory(tmp_path, "Dev Build", "Go CI")
+    gh = _FakeGitHub(
+        issues=[_tracking_issue({"Go CI": _row(400)})],
+        runs=[_dev_run(460, "Go CI", "cancelled"), _dev_run(470, "Go CI", "skipped")],
+    )
+    _report(tmp_path, gh)
+    assert _state_of(gh, 7)["Go CI"] == _row(400)
+
+
+def test_latest_dev_runs_skips_cancelled_and_skipped_runs():
+    policy = _load()
+    runs = [
+        _dev_run(450, "Go CI", "failure"),
+        _dev_run(460, "Go CI", "cancelled"),
+        _dev_run(470, "Go CI", "skipped"),
+    ]
+    assert policy.latest_dev_runs(runs, {"Go CI"})["Go CI"]["id"] == 450
+
+
+def test_a_row_with_no_runner_says_so_and_survives_a_round_trip():
+    """#1397: a re-run whose failed jobs again never got a runner is GitHub's
+    macOS capacity, not a test failure; the table says so in the attempt cell."""
+    policy = _load()
+    row = {**_row(400, attempt=2), "no_runner": True}
+    body = policy.issue_body({"C# CI": row})
+    line = next(line for line in body.splitlines() if line.startswith("| C# CI |"))
+    assert "no runner was assigned" in line.split("|")[3]
+    assert policy.parse_state(body)["C# CI"]["no_runner"] is True
+    # A row without the mark keeps the stored shape.
+    assert "no_runner" not in policy.parse_state(policy.issue_body({"Go CI": _row(401)}))["Go CI"]
+
+
+def test_dispatched_run_whose_jobs_never_got_a_runner_is_marked(tmp_path):
+    policy = _load()
+    reporter = _load_reporter()
+    _write_dev_and_rerun(tmp_path)
+    bodies = []
+    calls = []
+    fake = _fake_gh(calls)
+
+    def capture(args):
+        result = fake(args)
+        if "--body-file" in args:
+            bodies.append(Path(args[args.index("--body-file") + 1]).read_text())
+        return result
+
+    assert reporter.report_failure(
+        _push_run(run_attempt=2),
+        tmp_path,
+        repository=policy.REPOSITORY,
+        run_url="https://example/run",
+        dispatched=True,
+        no_runner=True,
+        runner=capture,
+    ) == "create"
+    assert "no runner was assigned" in bodies[0]
+    assert policy.parse_state(bodies[0])["Dev Build"]["no_runner"] is True
