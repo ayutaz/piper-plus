@@ -28,6 +28,7 @@ on:
       - 'src/python/g2p/piper_plus_g2p/japanese.py'
       - '.github/workflows/python-doctest.yml'
       - 'scripts/fetch_nltk_data.py'
+      - '.github/actions/nltk-data/**'
   push:
     branches: [ dev ]
     paths:
@@ -38,6 +39,7 @@ on:
       - 'src/python/g2p/piper_plus_g2p/japanese.py'
       - '.github/workflows/python-doctest.yml'
       - 'scripts/fetch_nltk_data.py'
+      - '.github/actions/nltk-data/**'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
@@ -93,9 +95,7 @@ jobs:
       # nltk corpora は g2p_en (english phonemizer) の import で要求される。
       # 固定した nltk_data の commit から sha256 を確かめて取る (#1076)。
       - name: Fetch pinned NLTK data (for the English G2P)
-        run: |
-          python scripts/fetch_nltk_data.py --dest "$RUNNER_TEMP/nltk_data"
-          echo "NLTK_DATA=$RUNNER_TEMP/nltk_data" >> "$GITHUB_ENV"
+        uses: ./.github/actions/nltk-data
 
       - name: Run doctests
         # --override-ini="addopts=" で pyproject.toml の --cov-fail-under=*

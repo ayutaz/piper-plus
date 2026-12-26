@@ -30,7 +30,6 @@ G2P_PYPROJECT = REPO_ROOT / "src/python/g2p/pyproject.toml"
 
 # What the golden job must run on every pull request and push.
 GOLDEN_COMMANDS = (
-    "scripts/fetch_nltk_data.py",
     "tools/generate_g2p_golden.py",
     "tools/compare_g2p_golden.py",
     "scripts/regenerate_g2p_golden_fixtures.py --check",
@@ -113,6 +112,13 @@ def test_golden_job_runs_unconditionally(golden_job: dict) -> None:
 @pytest.mark.parametrize("command", GOLDEN_COMMANDS)
 def test_golden_job_runs_each_check(golden_job: dict, command: str) -> None:
     assert command in _run_text(golden_job)
+
+
+def test_golden_job_fetches_the_pinned_nltk_data(golden_job: dict) -> None:
+    # The composite runs scripts/fetch_nltk_data.py (fixed commit, sha256)
+    # after restoring dev's cached copy, and exports NLTK_DATA.
+    uses = [str(step.get("uses", "")) for step in golden_job["steps"]]
+    assert "./.github/actions/nltk-data" in uses
 
 
 def test_golden_job_uses_python_312(golden_job: dict) -> None:

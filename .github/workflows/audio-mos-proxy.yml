@@ -11,6 +11,7 @@ on:
     paths:
       - '.github/workflows/audio-mos-proxy.yml'
       - 'scripts/fetch_nltk_data.py'
+      - '.github/actions/nltk-data/**'
       - 'docs/benchmark-mos.md'
       - 'docs/spec/continue-on-error-allowlist.toml'
       - 'docs/spec/model-sha256-manifest.toml'
@@ -23,6 +24,7 @@ on:
     paths:
       - '.github/workflows/audio-mos-proxy.yml'
       - 'scripts/fetch_nltk_data.py'
+      - '.github/actions/nltk-data/**'
       - 'docs/benchmark-mos.md'
       - 'docs/spec/continue-on-error-allowlist.toml'
       - 'docs/spec/model-sha256-manifest.toml'
@@ -107,10 +109,10 @@ jobs:
           uv venv /tmp/audio-mos-env
           uv pip install --python /tmp/audio-mos-env/bin/python \
             -e 'src/python_run[cpu]' soundfile
-          # Pinned nltk_data commit with sha256 checks (#1076), not
-          # whatever nltk.download serves today.
-          /tmp/audio-mos-env/bin/python scripts/fetch_nltk_data.py --dest "$RUNNER_TEMP/nltk_data"
-          echo "NLTK_DATA=$RUNNER_TEMP/nltk_data" >> "$GITHUB_ENV"
+      # Pinned nltk_data commit with sha256 checks (#1076), not whatever
+      # nltk.download serves today; exports NLTK_DATA.
+      - name: Fetch pinned NLTK data
+        uses: ./.github/actions/nltk-data
 
       - name: Download pinned fixed-voice model
         env:

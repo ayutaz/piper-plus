@@ -75,6 +75,7 @@ on:
       - 'docker/wyoming/**'
       - '.github/workflows/python-tests.yml'
       - 'scripts/fetch_nltk_data.py'
+      - '.github/actions/nltk-data/**'
       - 'scripts/check_python_run_test_coverage.py'
       - 'scripts/check_python_test_selection.py'
       - 'scripts/pytest_workflow.py'
@@ -174,6 +175,7 @@ on:
       - 'docker/wyoming/**'
       - '.github/workflows/python-tests.yml'
       - 'scripts/fetch_nltk_data.py'
+      - '.github/actions/nltk-data/**'
       - 'scripts/check_python_run_test_coverage.py'
       - 'scripts/check_python_test_selection.py'
       - 'scripts/pytest_workflow.py'
@@ -257,6 +259,7 @@ jobs:
               - 'src/python_run/requirements*.txt'
               - 'scripts/read_pyopenjtalk_locked_version.py'
               - 'scripts/fetch_nltk_data.py'
+              - '.github/actions/nltk-data/**'
               - 'src/python/piper_train/vits/monotonic_align/**'
               - 'src/python/piper_train/model_manager.py'
               - 'src/python/piper_train/ort_utils.py'
@@ -281,6 +284,7 @@ jobs:
               - 'src/python_run/requirements*.txt'
               - 'scripts/read_pyopenjtalk_locked_version.py'
               - 'scripts/fetch_nltk_data.py'
+              - '.github/actions/nltk-data/**'
               - 'scripts/check_test_skips.py'
               - 'scripts/pytest_plugins/**'
               # g2pk2 loads eunjeon on Windows (the ko extra).
@@ -507,12 +511,10 @@ jobs:
 
     # Pinned nltk_data commit with sha256 checks (#1076): nltk.download took
     # whatever the gh-pages branch held that day, and the English phonemes
-    # with it. The runtime package steps below read the same NLTK_DATA.
+    # with it. The runtime package steps below read the same NLTK_DATA. The
+    # composite restores dev's cached copy before it reaches the network.
     - name: Fetch pinned NLTK data (for the English G2P)
-      shell: bash
-      run: |
-        python scripts/fetch_nltk_data.py --dest "$RUNNER_TEMP/nltk_data"
-        echo "NLTK_DATA=$RUNNER_TEMP/nltk_data" >> "$GITHUB_ENV"
+      uses: ./.github/actions/nltk-data
 
     - name: Run unit tests (Windows)
       if: runner.os == 'Windows'

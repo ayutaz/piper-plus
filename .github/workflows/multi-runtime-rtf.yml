@@ -69,6 +69,7 @@ on:
       - 'test/models/multilingual-test-medium.onnx*'
       - '.github/workflows/multi-runtime-rtf.yml'
       - 'scripts/fetch_nltk_data.py'
+      - '.github/actions/nltk-data/**'
       # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
       - '.github/actions/npm-cache/**'
       - '.github/actions/ort-cache/**'
@@ -123,10 +124,9 @@ jobs:
       # nltk.download serves today.
       - name: Fetch pinned NLTK data
         if: matrix.runtime == 'python' || matrix.runtime == 'wasm'
-        shell: bash
-        run: |
-          uv run --no-project python scripts/fetch_nltk_data.py --dest "$RUNNER_TEMP/nltk_data"
-          echo "NLTK_DATA=$RUNNER_TEMP/nltk_data" >> "$GITHUB_ENV"
+        uses: ./.github/actions/nltk-data
+        with:
+          python: uv run --no-project python
 
       # ---- Runtime-specific build ----
 
