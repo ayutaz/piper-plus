@@ -5,11 +5,16 @@
 // src/python/g2p/piper_plus_g2p/ssml.py) and checks that the Go parser
 // agrees with it:
 //   - the constants (break strength map, default / unknown-strength ms,
-//     named prosody rates, break time parsing, detection) match, and
-//   - every entry of "cases" parses to the same segments.
+//     named prosody rates, break time parsing and ceiling, rate ceiling,
+//     number grammar, whitespace set, detection, size limit, segment
+//     defaults, walk semantics) match,
+//   - every entry of "cases" and "xml_cases" (XML well-formedness, comments,
+//     CDATA, entities, namespaces, ... judged as ElementTree does) parses to
+//     the same segments, and
+//   - every entry of "size_cases" is accepted or rejected by ParseChecked.
 //
-// "divergent_cases" lists inputs on which runtimes still differ; they are
-// not asserted here.
+// Every runtime agrees on every case (#1080). "envelope_cases" is checked
+// against the sentence splitter in ../ssml_envelope_contract_test.go.
 
 package ssml
 
@@ -21,8 +26,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 type contractSegment struct {
@@ -37,6 +44,17 @@ type contractCase struct {
 	Expected []contractSegment `json:"expected"`
 }
 
+type contractSizeCase struct {
+	ID        string `json:"id"`
+	SSMLParts struct {
+		Prefix string `json:"prefix"`
+		Repeat string `json:"repeat"`
+		Count  int    `json:"count"`
+		Suffix string `json:"suffix"`
+	} `json:"ssml_parts"`
+	Error bool `json:"error"`
+}
+
 type ssmlContract struct {
 	BreakStrength struct {
 		CaseInsensitive           bool           `json:"case_insensitive"`
@@ -48,6 +66,7 @@ type ssmlContract struct {
 	ProsodyRate struct {
 		DefaultRate          float64            `json:"default_rate"`
 		CaseInsensitiveNamed bool               `json:"case_insensitive_named"`
+		MaxRate              float64            `json:"max_rate"`
 		NamedMap             map[string]float64 `json:"named_map"`
 		Parsing              struct {
 			FallbackRate float64 `json:"fallback_rate"`
@@ -55,14 +74,38 @@ type ssmlContract struct {
 	} `json:"prosody_rate"`
 	BreakTime struct {
 		UnparseableFallbackMs int `json:"unparseable_fallback_ms"`
+		EmptyValueMs          int `json:"empty_value_ms"`
+		MaxMs                 int `json:"max_ms"`
 	} `json:"break_time"`
+	Number struct {
+		Grammar string `json:"grammar"`
+	} `json:"number"`
+	Whitespace struct {
+		CodePoints []rune `json:"code_points"`
+	} `json:"whitespace"`
+	SizeLimit struct {
+		MaxCodePoints int `json:"max_code_points"`
+	} `json:"size_limit"`
+	WalkSemantics struct {
+		TailInheritsParentRate       bool   `json:"tail_inherits_parent_rate"`
+		MergeDropsEmptyZeroBreak     bool   `json:"merge_drops_empty_zero_break"`
+		EmptyResultReplacement       string `json:"empty_result_replacement"`
+		StripXMLNamespaceForTagMatch bool   `json:"strip_xml_namespace_for_tag_match"`
+	} `json:"walk_semantics"`
 	Detection struct {
 		Regex         string `json:"regex"`
 		Flags         string `json:"flags"`
 		CaseSensitive bool   `json:"case_sensitive"`
 	} `json:"detection"`
-	SegmentDefaults contractSegment `json:"segment_defaults"`
-	Cases           []contractCase  `json:"cases"`
+	SSMLEnvelope struct {
+		Prefix                  string `json:"prefix"`
+		CaseSensitive           bool   `json:"case_sensitive"`
+		TagNameBoundaryRequired bool   `json:"tag_name_boundary_required"`
+	} `json:"ssml_envelope"`
+	SegmentDefaults contractSegment    `json:"segment_defaults"`
+	Cases           []contractCase     `json:"cases"`
+	XMLCases        []contractCase     `json:"xml_cases"`
+	SizeCases       []contractSizeCase `json:"size_cases"`
 }
 
 const minContractCases = 20
@@ -87,8 +130,10 @@ func loadSSMLContract(t *testing.T) ssmlContract {
 	if err := json.Unmarshal(data, &raw); err != nil {
 		t.Fatalf("decode SSML contract fixture %s: %v", path, err)
 	}
-	if _, ok := raw["cases"]; !ok {
-		t.Fatalf("SSML contract fixture %s has no \"cases\" key", path)
+	for _, key := range []string{"cases", "xml_cases", "ssml_envelope", "size_cases", "envelope_cases", "number", "whitespace", "size_limit", "segment_defaults", "walk_semantics"} {
+		if _, ok := raw[key]; !ok {
+			t.Fatalf("SSML contract fixture %s has no %q key", path, key)
+		}
 	}
 	return c
 }
@@ -211,7 +256,7 @@ func TestSSMLContract_Detection(t *testing.T) {
 	if !d.CaseSensitive {
 		prefix += "i"
 	}
-	pattern := d.Regex
+	pattern := goRegex(d.Regex)
 	if prefix != "" {
 		pattern = "(?" + prefix + ")" + pattern
 	}
@@ -230,6 +275,20 @@ func TestSSMLContract_Detection(t *testing.T) {
 		"<?xml version=\"1.0\"?><speak>x</speak>",
 		"plain text",
 		"",
+		"<speak",
+		"<speak/>",
+		"<speak/>x",
+		"<speaker>x</speak>",
+	}
+	// Every whitespace code point, plus look-alikes that are not whitespace
+	// (U+FEFF BOM, U+001C..U+001F, U+200B), before and after "<speak".
+	leading := append([]rune{0xFEFF, 0x1C, 0x1D, 0x1E, 0x1F, 0x200B}, c.Whitespace.CodePoints...)
+	for _, r := range leading {
+		probes = append(probes,
+			string(r)+"<speak>x</speak>",
+			string(r)+string(r)+"<speak>x</speak>",
+			"<speak"+string(r)+">x</speak>",
+		)
 	}
 	for _, p := range probes {
 		if got, want := IsSSML(p), re.MatchString(p); got != want {
@@ -266,13 +325,12 @@ func formatExpected(segs []contractSegment) string {
 	return "[" + strings.Join(parts, ", ") + "]"
 }
 
-func TestSSMLContract_Cases(t *testing.T) {
-	c := loadSSMLContract(t)
-	if len(c.Cases) < minContractCases {
-		t.Fatalf("fixture \"cases\" has %d entries, want at least %d", len(c.Cases), minContractCases)
+func runContractCases(t *testing.T, key string, cases []contractCase, minCases int) {
+	t.Helper()
+	if len(cases) < minCases {
+		t.Fatalf("fixture %q has %d entries, want at least %d", key, len(cases), minCases)
 	}
-
-	for _, tc := range c.Cases {
+	for _, tc := range cases {
 		tc := tc
 		t.Run(tc.ID, func(t *testing.T) {
 			got := Parse(tc.SSML)
@@ -287,9 +345,206 @@ func TestSSMLContract_Cases(t *testing.T) {
 				}
 			}
 			if mismatch {
-				t.Errorf("case %s: ssml=%q\n  expected %s\n  actual   %s",
-					tc.ID, tc.SSML, formatExpected(tc.Expected), formatSegments(got))
+				t.Errorf("%s %s: ssml=%q\n  expected %s\n  actual   %s",
+					key, tc.ID, tc.SSML, formatExpected(tc.Expected), formatSegments(got))
 			}
 		})
+	}
+}
+
+func TestSSMLContract_Cases(t *testing.T) {
+	c := loadSSMLContract(t)
+	runContractCases(t, "cases", c.Cases, minContractCases)
+}
+
+// TestSSMLContract_XMLCases checks the XML layer against ElementTree: what is
+// well-formed (otherwise the tag-stripping fallback), how comments, CDATA,
+// processing instructions, entities and namespaces are read.
+func TestSSMLContract_XMLCases(t *testing.T) {
+	c := loadSSMLContract(t)
+	runContractCases(t, "xml_cases", c.XMLCases, 1)
+}
+
+func TestSSMLContract_EnvelopeRule(t *testing.T) {
+	c := loadSSMLContract(t)
+	e := c.SSMLEnvelope
+	if e.Prefix != "<speak" || !e.CaseSensitive {
+		t.Fatalf("ssml_envelope = %+v, the Go helper knows only a case-sensitive \"<speak\"", e)
+	}
+	// With the boundary, "<speak" must be followed by White_Space, ">" or "/".
+	if got := IsEnvelope("<speaker>A. B.</speak>"); got == e.TagNameBoundaryRequired {
+		t.Errorf("IsEnvelope(<speaker>) = %v, fixture tag_name_boundary_required %v", got, e.TagNameBoundaryRequired)
+	}
+	if got := IsEnvelope("<speak"); got == e.TagNameBoundaryRequired {
+		t.Errorf("IsEnvelope(<speak) = %v, fixture tag_name_boundary_required %v", got, e.TagNameBoundaryRequired)
+	}
+	for _, next := range append([]rune{'>', '/'}, c.Whitespace.CodePoints...) {
+		in := "<speak" + string(next) + "A</speak>"
+		if !IsEnvelope(in) {
+			t.Errorf("IsEnvelope(%q) = false, want true", in)
+		}
+	}
+	for _, lead := range c.Whitespace.CodePoints {
+		in := string(lead) + "<speak>A</speak>"
+		if !IsEnvelope(in) {
+			t.Errorf("IsEnvelope(%q) = false, want true (leading White_Space)", in)
+		}
+	}
+	for _, in := range []string{"\ufeff<speak>A</speak>", "\x1c<speak>A</speak>", "<SPEAK>A</SPEAK>", "x<speak>A</speak>", "<speak-x>A</speak>"} {
+		if IsEnvelope(in) {
+			t.Errorf("IsEnvelope(%q) = true, want false", in)
+		}
+	}
+}
+
+// goRegex rewrites the Python-style \uXXXX escapes of a fixture regex into
+// the \x{XXXX} form that Go's RE2 syntax accepts.
+func goRegex(pattern string) string {
+	re := regexp.MustCompile(`\\u([0-9a-fA-F]{4})`)
+	return re.ReplaceAllString(pattern, `\x{$1}`)
+}
+
+func TestSSMLContract_BreakTimeLimits(t *testing.T) {
+	c := loadSSMLContract(t)
+	bt := c.BreakTime
+	if MaxBreakMs != bt.MaxMs {
+		t.Errorf("MaxBreakMs = %d, fixture break_time.max_ms %d", MaxBreakMs, bt.MaxMs)
+	}
+	// A present but empty time wins over strength and gives empty_value_ms.
+	for _, attrs := range []string{`time=""`, `time="" strength="x-strong"`, `time=" "`} {
+		if got := breakMsOf(t, attrs); got != bt.EmptyValueMs {
+			t.Errorf("<break %s/> = %d ms, fixture empty_value_ms %d", attrs, got, bt.EmptyValueMs)
+		}
+	}
+	// The ceiling is per break; several long breaks are not an error.
+	over := strconv.Itoa(bt.MaxMs + 1)
+	segs, err := ParseChecked(`<speak>a<break time="` + over + `ms"/><break time="` + over + `ms"/>b</speak>`)
+	if err != nil {
+		t.Fatalf("ParseChecked with two long breaks: %v", err)
+	}
+	if len(segs) != 4 || segs[1].BreakMs != bt.MaxMs || segs[2].BreakMs != bt.MaxMs {
+		t.Errorf("two long breaks = %s, want both clamped to %d", formatSegments(segs), bt.MaxMs)
+	}
+	if got := parseBreakTime(strings.Repeat("9", 400) + "s"); got != bt.MaxMs {
+		t.Errorf("break time overflowing binary64 = %d, want %d", got, bt.MaxMs)
+	}
+}
+
+func TestSSMLContract_RateLimit(t *testing.T) {
+	c := loadSSMLContract(t)
+	pr := c.ProsodyRate
+	if math.Abs(MaxRate-pr.MaxRate) > rateTolerance {
+		t.Errorf("MaxRate = %v, fixture prosody_rate.max_rate %v", MaxRate, pr.MaxRate)
+	}
+	if got := rateOf(t, "1000"); math.Abs(float64(got)-pr.MaxRate) > rateTolerance {
+		t.Errorf(`rate="1000" -> %v, fixture max_rate %v`, got, pr.MaxRate)
+	}
+	// A number too long for binary64 is +inf, which is not finite.
+	if got := rateOf(t, strings.Repeat("9", 400)); math.Abs(float64(got)-pr.Parsing.FallbackRate) > rateTolerance {
+		t.Errorf("rate overflowing binary64 -> %v, fixture fallback_rate %v", got, pr.Parsing.FallbackRate)
+	}
+}
+
+func TestSSMLContract_NumberGrammar(t *testing.T) {
+	c := loadSSMLContract(t)
+	re, err := regexp.Compile(c.Number.Grammar)
+	if err != nil {
+		t.Fatalf("compile fixture number grammar %q: %v", c.Number.Grammar, err)
+	}
+	probes := []string{
+		"0", "1", "+1", "-1", "1.", ".5", "1.5", "007", "-.5",
+		"", ".", "+", "-", "1e3", "1E3", "inf", "nan", "Infinity", "1_000",
+		"１", "1 0", " 1", "1 ", "0x10", "1.2.3", "--1", "5O0",
+	}
+	for _, p := range probes {
+		_, ok := parseNumber(p)
+		if want := re.MatchString(p); ok != want {
+			t.Errorf("parseNumber(%q) ok = %v, fixture grammar says %v", p, ok, want)
+		}
+	}
+}
+
+func TestSSMLContract_Whitespace(t *testing.T) {
+	c := loadSSMLContract(t)
+	want := make(map[rune]bool, len(c.Whitespace.CodePoints))
+	for _, r := range c.Whitespace.CodePoints {
+		want[r] = true
+	}
+	if len(want) != 25 {
+		t.Errorf("fixture whitespace.code_points has %d entries, want 25", len(want))
+	}
+	for r := rune(0); r <= utf8.MaxRune; r++ {
+		if got := isWhiteSpace(r); got != want[r] {
+			t.Errorf("isWhiteSpace(U+%04X) = %v, fixture says %v", r, got, want[r])
+		}
+	}
+}
+
+func TestSSMLContract_SizeLimitConstant(t *testing.T) {
+	c := loadSSMLContract(t)
+	if MaxInputCodePoints != c.SizeLimit.MaxCodePoints {
+		t.Errorf("MaxInputCodePoints = %d, fixture size_limit.max_code_points %d", MaxInputCodePoints, c.SizeLimit.MaxCodePoints)
+	}
+}
+
+func TestSSMLContract_SizeCases(t *testing.T) {
+	c := loadSSMLContract(t)
+	if len(c.SizeCases) == 0 {
+		t.Fatal(`fixture "size_cases" is empty`)
+	}
+	for _, tc := range c.SizeCases {
+		tc := tc
+		t.Run(tc.ID, func(t *testing.T) {
+			p := tc.SSMLParts
+			body := strings.Repeat(p.Repeat, p.Count)
+			segs, err := ParseChecked(p.Prefix + body + p.Suffix)
+			if tc.Error {
+				if err == nil {
+					t.Fatalf("ParseChecked accepted %d code points, want an error", utf8.RuneCountInString(p.Prefix+body+p.Suffix))
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ParseChecked: %v", err)
+			}
+			if len(segs) != 1 || segs[0].Text != body || segs[0].BreakMs != 0 || segs[0].Rate != 1.0 {
+				t.Fatalf("got %d segments (first text %d code points), want one segment of %d code points, break 0, rate 1.0",
+					len(segs), utf8.RuneCountInString(segs[0].Text), p.Count)
+			}
+		})
+	}
+}
+
+func TestSSMLContract_WalkSemantics(t *testing.T) {
+	c := loadSSMLContract(t)
+	ws := c.WalkSemantics
+
+	tail := Parse(`<speak><prosody rate="slow"><prosody rate="fast">a</prosody>b</prosody></speak>`)
+	gotTail := len(tail) == 2 && math.Abs(float64(tail[1].Rate)-1.25) < rateTolerance
+	if gotTail != ws.TailInheritsParentRate {
+		t.Errorf("tail_inherits_parent_rate: fixture %v, Go %s", ws.TailInheritsParentRate, formatSegments(tail))
+	}
+
+	merged := Parse(`<speak>a<break time="0ms"/>b<break time="5ms"/></speak>`)
+	gotMerge := len(merged) == 3 && merged[2].Text == "" && merged[2].BreakMs == 5
+	if gotMerge != ws.MergeDropsEmptyZeroBreak {
+		t.Errorf("merge_drops_empty_zero_break: fixture %v, Go %s", ws.MergeDropsEmptyZeroBreak, formatSegments(merged))
+	}
+
+	if ws.EmptyResultReplacement != "single empty segment" {
+		t.Errorf("walk_semantics.empty_result_replacement = %q, the Go test knows only %q", ws.EmptyResultReplacement, "single empty segment")
+	}
+	def := c.SegmentDefaults
+	for _, in := range []string{"<speak></speak>", "<speak>  </speak>", `<speak><break time="0ms"/></speak>`} {
+		got := Parse(in)
+		if len(got) != 1 || got[0].Text != def.Text || got[0].BreakMs != def.BreakMs || math.Abs(float64(got[0].Rate)-def.Rate) > rateTolerance {
+			t.Errorf("Parse(%q) = %s, want one segment_defaults segment", in, formatSegments(got))
+		}
+	}
+
+	ns := Parse(`<speak xmlns="http://www.w3.org/2001/10/synthesis"><prosody rate="slow">a</prosody><break time="100ms"/></speak>`)
+	gotNS := len(ns) == 2 && math.Abs(float64(ns[0].Rate)-1.25) < rateTolerance && ns[1].BreakMs == 100
+	if gotNS != ws.StripXMLNamespaceForTagMatch {
+		t.Errorf("strip_xml_namespace_for_tag_match: fixture %v, Go %s", ws.StripXMLNamespaceForTagMatch, formatSegments(ns))
 	}
 }

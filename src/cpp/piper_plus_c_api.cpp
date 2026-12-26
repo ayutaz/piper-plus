@@ -36,6 +36,8 @@
 #include "piper.hpp"
 #include "piper_plus.h"
 #include "scale_range.hpp"
+#include "ssml.hpp"
+#include "ssml_synth.hpp"
 #include "text_sanitize.hpp"
 
 #ifdef _WIN32
@@ -90,6 +92,9 @@ struct IteratorState {
     std::optional<piper::LanguageId> callerLanguageId;
     bool usePrePhonemes = false;
     int parallelism = 1;
+    // True when the only unit is an SSML envelope (#1080): synth_next
+    // synthesizes it as SSML instead of as one sentence of plain text.
+    bool ssmlUnit = false;
 
     // M5-3: crossfade between sentence chunks
     static constexpr size_t CROSSFADE_SAMPLES = 220; // 10ms @ 22050Hz
@@ -106,6 +111,7 @@ struct IteratorState {
         preLanguageIds.clear();
         callerLanguageId.reset();
         usePrePhonemes = false;
+        ssmlUnit = false;
         inProgress.store(false, std::memory_order_release);
     }
 };
@@ -501,11 +507,25 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synthesize(
             processedText = engine->customDict->applyToText(processedText);
         }
 
-        // Synthesize directly to float32 (avoids int16 intermediate conversion)
+        // Synthesize directly to float32 (avoids int16 intermediate conversion).
+        // An SSML document is synthesized as SSML, per segment (rate /
+        // <break>); one over the size limit is rejected before any work
+        // (docs/spec/ssml-contract.toml [detection] / [size_limit], #1080).
         std::vector<float> audioBuffer;
         piper::SynthesisResult result;
-        piper::textToAudioFloat(engine->config, engine->voice, processedText,
-                                audioBuffer, result, nullptr);
+        if (piper::ssml::isSsml(processedText)) {
+            try {
+                piper::ssml::checkInputSize(processedText);
+            } catch (const std::length_error& e) {
+                set_error(e.what());
+                return PIPER_PLUS_ERR_TEXT;
+            }
+            piper::synthesizeSsmlToFloatBuffer(processedText, engine->config, engine->voice, result,
+                                               audioBuffer);
+        } else {
+            piper::textToAudioFloat(engine->config, engine->voice, processedText, audioBuffer,
+                                    result, nullptr);
+        }
 
         // M4-2: Cache timing info from last synthesis
         engine->lastSynthResult = result;
@@ -685,11 +705,27 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synth_start(
             processedText = engine->customDict->applyToText(processedText);
         }
 
-        // Split text into sentences
-        engine->iterState.sentences = piper::splitTextToSentences(
-            processedText,
-            engine->voice.phonemizeConfig.phonemeType,
-            0);
+        // An SSML document over the size limit is rejected here, before any
+        // work, with the parser's message (docs/spec/ssml-contract.toml
+        // [size_limit], #1080).
+        try {
+            piper::ssml::checkInputSize(processedText);
+        } catch (const std::length_error& e) {
+            engine->voice.synthesisConfig = engine->iterState.configSnapshot_;
+            set_error(e.what());
+            return PIPER_PLUS_ERR_TEXT;
+        }
+
+        // Split text into sentences. An SSML envelope stays one unit and is
+        // synthesized as SSML by synth_next; it is never cut at a sentence end
+        // inside the document (docs/spec/ssml-contract.toml [ssml_envelope]).
+        engine->iterState.sentences =
+            piper::ssml::splitKeepingSsml(processedText, [engine](const std::string& t) {
+                return piper::splitTextToSentences(t, engine->voice.phonemizeConfig.phonemeType, 0);
+            });
+        engine->iterState.ssmlUnit =
+            engine->iterState.sentences.size() == 1 &&
+            piper::ssml::isSsmlEnvelope(engine->iterState.sentences.front());
 
         engine->iterState.currentIndex = 0;
         engine->iterState.currentChunkSamples.clear();
@@ -708,7 +744,7 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synth_start(
         // the first synth_next returns PIPER_PLUS_DONE with an empty last
         // chunk and finish() restores the options, as after the last chunk of
         // any text (docs/spec/streaming-api-contract.toml [empty_input]).
-        if (!engine->iterState.sentences.empty()) {
+        if (!engine->iterState.sentences.empty() && !engine->iterState.ssmlUnit) {
             // Phase 1 (issue #383): phonemize all sentences in parallel
             // before yielding any audio. Each sentence is fed through
             // piper::phonemizeText, which is "pure" w.r.t. voice (per its
@@ -855,8 +891,12 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synth_next(
             engine->voice.synthesisConfig.languageId = state.preLanguageIds[state.currentIndex];
         }
 
-        if (state.usePrePhonemes &&
-            state.currentIndex < state.prePhonemes.size()) {
+        if (state.ssmlUnit) {
+            // The whole SSML document, per segment (rate / <break>), in one
+            // chunk (#1080).
+            piper::synthesizeSsmlToFloatBuffer(sentence, engine->config, engine->voice, synthResult,
+                                               audioBuffer);
+        } else if (state.usePrePhonemes && state.currentIndex < state.prePhonemes.size()) {
             const auto &phonemes = state.prePhonemes[state.currentIndex];
             const std::vector<piper::ProsodyFeature> *prosodyPtr = nullptr;
             if (state.currentIndex < state.preProsody.size() &&

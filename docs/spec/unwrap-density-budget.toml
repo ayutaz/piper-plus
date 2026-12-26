@@ -45,8 +45,8 @@ max_pct = 0.32
 description = "PyO3 binding — Python 側に Result/PyErr で伝播するべき"
 
 [crates.piper-wasm]
-current_pct = 7.90  # 170 / 2152
-max_pct = 8.10
+current_pct = 7.91  # 174 / 2200
+max_pct = 8.11
 description = "WASM binding — wasm_bindgen の constraint で panic relaxed"
 
 [crates.piper-plus-g2p]

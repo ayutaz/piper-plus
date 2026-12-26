@@ -520,5 +520,5 @@ export { PUA_COMPAT_VERSION, checkPuaCompat, PUA_MAP, mapToken, unmapToken } fro
 export { extractPhonemesFromLabels, applyNPhonemeRules, mapToPUA } from "./ja/phoneme-extract.js";
 
 // SSML support — see ./ssml.js for the parser. Mirrors Python/Rust/C#/Go.
-export { isSsml, parseSsml, SsmlParser } from "./ssml.js";
+export { isSsml, isSsmlEnvelope, parseSsml, SsmlParser } from "./ssml.js";
 export { stripControlChars } from "./sanitize.js";

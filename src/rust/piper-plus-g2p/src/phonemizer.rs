@@ -127,8 +127,10 @@ pub trait Phonemizer: Send + Sync {
 /// around them. Every other Cc is removed. Format characters (U+200D,
 /// U+FEFF), separators (U+2028) and NBSP are kept. Every phonemizer of this
 /// crate calls it first. Returns the input unchanged, without allocating,
-/// when there is nothing to change.
-pub(crate) fn strip_control_chars(text: &str) -> Cow<'_, str> {
+/// when there is nothing to change. Public so that callers which look at the
+/// text before a phonemizer does (SSML detection, sentence splitting in
+/// piper-plus) can apply the same rule first (#1080).
+pub fn strip_control_chars(text: &str) -> Cow<'_, str> {
     let changed = |c: char| c.is_control() && !matches!(c, '\n' | '\t' | '\r');
     if text.chars().any(changed) {
         Cow::Owned(

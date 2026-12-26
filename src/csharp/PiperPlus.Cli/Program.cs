@@ -1,7 +1,6 @@
 using System.CommandLine;
 using System.CommandLine.Parsing;
 using System.Diagnostics.CodeAnalysis;
-using System.Globalization;
 using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -11,6 +10,7 @@ using Microsoft.ML.OnnxRuntime;
 using PiperPlus.Core.Config;
 using PiperPlus.Core.Inference;
 using PiperPlus.Core.Phonemize;
+using PiperPlus.Core.Ssml;
 
 namespace PiperPlus.Cli;
 
@@ -103,6 +103,40 @@ internal static partial class Program
     {
         string? value = Environment.GetEnvironmentVariable(ModelDirEnvVar);
         return string.IsNullOrEmpty(value) ? null : value;
+    }
+
+    /// <summary>
+    /// Parser of the float options (<c>--length-scale</c>, <c>--noise-scale</c>,
+    /// <c>--noise-w</c>, <c>--sentence-silence</c>). System.CommandLine's
+    /// built-in parser reads numbers in <see cref="System.Globalization.CultureInfo.CurrentCulture"/>,
+    /// so under de-DE <c>0.8</c> became 8 and <c>0,8</c> was 0.8; under fr-FR
+    /// <c>0.8</c> was an error (Issue #1080). The value is read with
+    /// <see cref="System.Globalization.CultureInfo.InvariantCulture"/> and
+    /// <see cref="System.Globalization.NumberStyles.Float"/> (no group
+    /// separator), so a script means the same thing on every machine.
+    /// </summary>
+    /// <param name="result">The option's argument.</param>
+    /// <returns>The value, or 0 with an error added to <paramref name="result"/>.</returns>
+    internal static float ParseInvariantFloat(ArgumentResult result)
+    {
+        if (result.Tokens.Count == 0)
+        {
+            return 0f;
+        }
+
+        string token = result.Tokens[^1].Value;
+        if (float.TryParse(
+                token,
+                System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture,
+                out float value))
+        {
+            return value;
+        }
+
+        string optionName = result.Parent is OptionResult option ? option.Option.Name : "option";
+        result.AddError($"Cannot parse argument '{token}' for option '{optionName}' as a number (use '.' as the decimal separator).");
+        return 0f;
     }
 
     internal static RootCommand BuildRootCommand()
@@ -464,7 +498,11 @@ internal static partial class Program
                 if (gpuDeviceId == 0)
                 {
                     var envGpu = Environment.GetEnvironmentVariable("PIPER_PLUS_GPU_DEVICE_ID");
-                    if (!string.IsNullOrEmpty(envGpu) && int.TryParse(envGpu, out int envGpuId))
+                    if (!string.IsNullOrEmpty(envGpu) && int.TryParse(
+                            envGpu,
+                            System.Globalization.NumberStyles.Integer,
+                            System.Globalization.CultureInfo.InvariantCulture,
+                            out int envGpuId))
                     {
                         gpuDeviceId = envGpuId;
                         LogDebug(debug, quiet, $"PIPER_PLUS_GPU_DEVICE_ID: {envGpuId}");
@@ -1098,8 +1136,9 @@ internal static partial class Program
                     // Strategy C: detect short plain text for post-synthesis
                     // silence padding. WrapShortTextWithBreaks determines whether
                     // the text qualifies; if it does, we apply audio-level silence
-                    // padding after synthesis instead of SSML wrapping (the C# runtime
-                    // does not yet have an SSML parser).
+                    // padding after synthesis instead of SSML wrapping. SSML input
+                    // is never short text (docs/spec/short-text-contract.toml
+                    // skip_if_ssml) and is synthesized by its own path below.
                     bool isShortText = TextStreaming.IsShortText(textInput);
                     if (isShortText)
                     {
@@ -1128,15 +1167,21 @@ internal static partial class Program
                     // Use the phonemizer's own ID map if available, else fall back to config
                     Dictionary<string, int[]> phonemeIdMap = phonemizer.GetPhonemeIdMap() ?? config.PhonemeIdMap;
 
-                    if (streaming)
+                    // An SSML input is one unit (Issue #1089) synthesized by the
+                    // SSML path below, which --streaming reaches too: its output
+                    // mode is raw stdout, so the document is written as one
+                    // chunk that already ends with the sentence silence
+                    // (docs/spec/ssml-contract.toml [synthesis], #1080). The
+                    // sentence loop would phonemize the markup as plain text.
+                    if (streaming && !SsmlParser.IsSsml(textInput))
                     {
                         // Sentence-level streaming: synthesize one sentence at a
                         // time and write each to stdout as raw PCM. The whole
                         // input is not synthesized first (issue #1017). Each
                         // chunk ends with --sentence-silence (PiperSession.
                         // Synthesize appends it); whitespace-only input is no
-                        // chunk and an SSML input is one (Issue #1089). The
-                        // custom dictionary was applied to the input above, once.
+                        // chunk. The custom dictionary was applied to the input
+                        // above, once.
                         using Stream stdout = Console.OpenStandardOutput();
                         IEnumerable<SentenceAudio> chunks = TextStreaming.SynthesizeSentences(
                             textInput,
@@ -1178,6 +1223,52 @@ internal static partial class Program
                         }
 
                         LogInfo(quiet, $"Streamed {streamedCount} sentence(s).");
+                        return Environment.ExitCode;
+                    }
+
+                    // SSML (Issue #1080): synthesized segment by segment, as
+                    // the Go and Rust CLIs do for --text. Detection is
+                    // automatic (docs/spec/ssml-contract.toml [detection]).
+                    if (SsmlParser.IsSsml(textInput))
+                    {
+                        if (!string.IsNullOrEmpty(outputTimingPath))
+                        {
+                            LogError(SsmlTimingError);
+                            Environment.ExitCode = 1;
+                            return Environment.ExitCode;
+                        }
+
+                        short[] ssmlAudio;
+                        try
+                        {
+                            ssmlAudio = SynthesizeSsml(
+                                model, textInput,
+                                segment => InlinePhonemeAssembler.EncodeText(segment, phonemizer, phonemeIdMap),
+                                speaker, languageId, noiseScale, lengthScale, noiseW,
+                                phonemeSilenceMap, config.PhonemeIdMap, sentenceSilence,
+                                speakerEmbedding);
+                        }
+                        catch (Exception ex)
+                        {
+                            LogError($"Synthesis failed: {ex.Message}");
+                            Environment.ExitCode = 1;
+                            return Environment.ExitCode;
+                        }
+
+                        WriteTextModeOutput(
+                            outputMode, outputFile, outputDir,
+                            ssmlAudio, sampleRate, quiet);
+                        if (streaming)
+                        {
+                            LogDebug(debug, quiet,
+                                $"Streamed sentence: \"{textInput}\" ({ssmlAudio.Length} samples)");
+                            LogInfo(quiet, "Streamed 1 sentence(s).");
+                        }
+                        else
+                        {
+                            LogInfo(quiet, "Synthesized 1 utterance(s).");
+                        }
+
                         return Environment.ExitCode;
                     }
 
@@ -1448,6 +1539,10 @@ internal static partial class Program
                             long[]? prosodyFlat = null;
                             bool uttIsShortText = false;
 
+                            // An SSML text (Issue #1080), synthesized segment by
+                            // segment below instead of encoded here.
+                            string? uttSsml = null;
+
                             // Before the emptiness check, the custom dictionary and
                             // the short-text check (docs/spec/input-sanitize-contract.toml):
                             // a text of only control characters is an empty text.
@@ -1486,7 +1581,9 @@ internal static partial class Program
                                 // sentence at a time and each sentence is written to
                                 // stdout before the next, as --text --streaming does
                                 // (Issue #1089). Before, the entry was synthesized whole.
-                                if (streaming && stdoutStream is not null)
+                                // An SSML entry is one unit and takes the SSML path
+                                // below, as without --streaming (#1080).
+                                if (streaming && stdoutStream is not null && !SsmlParser.IsSsml(textToPhon))
                                 {
                                     IPhonemizer entryPhonemizer = jsonlPhonemizer;
                                     Dictionary<string, int[]> entryIdMap = entryPhonemizer.GetPhonemeIdMap()
@@ -1531,16 +1628,32 @@ internal static partial class Program
                                 uttIsShortText = !ReferenceEquals(uttWrapped, textToPhon)
                                     && !string.Equals(uttWrapped, textToPhon, StringComparison.Ordinal);
 
-                                Dictionary<string, int[]> phonemeIdMap = jsonlPhonemizer.GetPhonemeIdMap()
-                                                  ?? config.PhonemeIdMap;
-                                (long[] PhonemeIds, long[]? ProsodyFlat) encoded = PhonemeEncoder.EncodeDirect(
-                                    jsonlPhonemizer, textToPhon, phonemeIdMap);
-                                phonemeIdsLong = encoded.PhonemeIds;
-                                prosodyFlat = model.HasProsody ? encoded.ProsodyFlat : null;
+                                if (SsmlParser.IsSsml(textToPhon))
+                                {
+                                    if (!string.IsNullOrEmpty(outputTimingPath))
+                                    {
+                                        LogError($"{SsmlTimingError} (line {utteranceIndex + 1})");
+                                        Environment.ExitCode = 1;
+                                        return Environment.ExitCode;
+                                    }
 
-                                LogDebug(debug, quiet,
-                                    $"JSONL text line {utteranceIndex}: \"{textToPhon}\" -> " +
-                                    $"{phonemeIdsLong.Length} IDs");
+                                    uttSsml = textToPhon;
+                                    phonemeIdsLong = [];
+                                    LogDebug(debug, quiet, $"JSONL text line {utteranceIndex}: SSML input");
+                                }
+                                else
+                                {
+                                    Dictionary<string, int[]> phonemeIdMap = jsonlPhonemizer.GetPhonemeIdMap()
+                                                      ?? config.PhonemeIdMap;
+                                    (long[] PhonemeIds, long[]? ProsodyFlat) encoded = PhonemeEncoder.EncodeDirect(
+                                        jsonlPhonemizer, textToPhon, phonemeIdMap);
+                                    phonemeIdsLong = encoded.PhonemeIds;
+                                    prosodyFlat = model.HasProsody ? encoded.ProsodyFlat : null;
+
+                                    LogDebug(debug, quiet,
+                                        $"JSONL text line {utteranceIndex}: \"{textToPhon}\" -> " +
+                                        $"{phonemeIdsLong.Length} IDs");
+                                }
                             }
                             else
                             {
@@ -1579,11 +1692,25 @@ internal static partial class Program
                             short[] audio;
                             try
                             {
-                                audio = SynthesizeWithPhonemeSilence(
-                                    piperSession, phonemeIdsLong, prosodyFlat,
-                                    uttSpeaker, uttLanguageId, noiseScale, lengthScale, noiseW,
-                                    phonemeSilenceMap, config.PhonemeIdMap, sampleRate,
-                                    uttSpeakerEmbedding, string.IsNullOrEmpty(outputTimingPath) ? null : timingEntries.AddRange, model.HopSize);
+                                if (uttSsml is not null)
+                                {
+                                    audio = SynthesizeSsml(
+                                        model, uttSsml,
+                                        segment => PhonemeEncoder.EncodeDirect(
+                                            jsonlPhonemizer!, segment,
+                                            jsonlPhonemizer!.GetPhonemeIdMap() ?? config.PhonemeIdMap),
+                                        uttSpeaker, uttLanguageId, noiseScale, lengthScale, noiseW,
+                                        phonemeSilenceMap, config.PhonemeIdMap, sentenceSilence,
+                                        uttSpeakerEmbedding);
+                                }
+                                else
+                                {
+                                    audio = SynthesizeWithPhonemeSilence(
+                                        piperSession, phonemeIdsLong, prosodyFlat,
+                                        uttSpeaker, uttLanguageId, noiseScale, lengthScale, noiseW,
+                                        phonemeSilenceMap, config.PhonemeIdMap, sampleRate,
+                                        uttSpeakerEmbedding, string.IsNullOrEmpty(outputTimingPath) ? null : timingEntries.AddRange, model.HopSize);
+                                }
                             }
                             catch (Exception ex)
                             {
@@ -1652,6 +1779,60 @@ internal static partial class Program
     // ----------------------------------------------------------------
     // Synthesis helpers
     // ----------------------------------------------------------------
+
+    /// <summary>
+    /// The error of <c>--output-timing</c> with SSML input: the joined audio
+    /// of the segments and breaks has no single duration tensor (as in the Go
+    /// and Rust CLIs).
+    /// </summary>
+    private const string SsmlTimingError =
+        "--output-timing is not available for SSML input: segmented synthesis has no aligned phoneme timing";
+
+    /// <summary>
+    /// Synthesize an SSML document (Issue #1080) with
+    /// <see cref="SsmlSynthesizer.Synthesize"/>, the loop behind
+    /// <see cref="PiperSession.SynthesizeText"/>: each segment is encoded
+    /// with <paramref name="encode"/> and synthesized at
+    /// <paramref name="lengthScale"/> × its rate, a <c>&lt;break&gt;</c> is
+    /// silence, and <paramref name="sentenceSilence"/> ends the document once.
+    /// </summary>
+    /// <remarks>
+    /// Each segment goes through <see cref="SynthesizeWithPhonemeSilence"/>,
+    /// so <c>--phoneme-silence</c> applies inside a segment, as in the Go and
+    /// Rust CLIs. The segments are synthesized by a session with no sentence
+    /// silence of its own.
+    /// </remarks>
+    /// <returns>Mono int16 PCM audio.</returns>
+    /// <exception cref="ArgumentException">The document is over the SSML size limit.</exception>
+    private static short[] SynthesizeSsml(
+        PiperModel model,
+        string ssml,
+        Func<string, (long[] PhonemeIds, long[]? ProsodyFlat)> encode,
+        int speaker,
+        int languageId,
+        float noiseScale,
+        float lengthScale,
+        float noiseW,
+        Dictionary<string, float>? phonemeSilenceMap,
+        Dictionary<string, int[]> phonemeIdMap,
+        float sentenceSilence,
+        float[]? speakerEmbedding)
+    {
+        var segmentSession = new PiperSession(model) { SentenceSilenceSeconds = 0f };
+        return SsmlSynthesizer.Synthesize(
+            ssml,
+            model.SampleRate,
+            sentenceSilence,
+            (segment, rate) =>
+            {
+                (long[] ids, long[]? prosody) = encode(segment);
+                return SynthesizeWithPhonemeSilence(
+                    segmentSession, ids, model.HasProsody ? prosody : null,
+                    speaker, languageId, noiseScale, lengthScale * rate, noiseW,
+                    phonemeSilenceMap, phonemeIdMap, model.SampleRate,
+                    speakerEmbedding);
+            });
+    }
 
     /// <summary>
     /// Synthesize audio, optionally splitting at phoneme silence boundaries.
@@ -1980,25 +2161,6 @@ internal static partial class Program
         }
 
         stream.Flush();
-    }
-
-    /// <summary>
-    /// Reads a float flag with the invariant culture, as every other runtime
-    /// does. System.CommandLine's own parser follows the current culture, so
-    /// under de-DE "2.5" became 25 and "0.5" became 5 (the "." is a group
-    /// separator there), the same class of bug as #1236.
-    /// </summary>
-    private static float ParseInvariantFloat(ArgumentResult result)
-    {
-        string token = result.Tokens.Count > 0 ? result.Tokens[^1].Value : string.Empty;
-        if (float.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out float value))
-        {
-            return value;
-        }
-
-        string name = result.Parent is OptionResult option ? option.Option.Name : "option";
-        result.AddError($"Cannot parse argument '{token}' for option '{name}' as expected type 'System.Single'.");
-        return default;
     }
 
     // ----------------------------------------------------------------

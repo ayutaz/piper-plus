@@ -4,7 +4,9 @@ Speaker embedding extraction and phonemization follow the recipe verified in
 CI by ``scripts/public_base_runtime.py`` and shipped as the zs-v1 bundle's
 ``examples/``: Kaldi fbank -> mean subtraction -> CAM++ -> L2 normalization,
 and ``MultilingualPhonemizer`` + ``PiperVoice`` with untrained phonemes
-rejected instead of dropped. This module does not import gradio.
+rejected instead of dropped. It also holds the SSML rendering both tabs of
+the Space share (``parse_ssml`` / ``render_ssml_segments``). This module does
+not import gradio.
 """
 
 import hashlib
@@ -18,7 +20,9 @@ import numpy as np
 import onnxruntime
 
 from piper_plus.phonemize.multilingual import MultilingualPhonemizer
+from piper_plus.text_sanitize import strip_control_chars
 from piper_plus.voice import PiperVoice
+from piper_plus_g2p.ssml import SSMLParser, SSMLSegment
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -68,8 +72,69 @@ SILENCE_PEAK = 1e-4
 EMBEDDING_DIM = 192
 
 
+# Silence after an SSML document: PiperVoice's default sentence_silence
+# (DEFAULT_SENTENCE_SILENCE, docs/spec/ssml-contract.toml [synthesis]). The
+# Space has no sentence_silence setting; tests replace this value.
+SSML_SENTENCE_SILENCE = 0.2
+
+
 class ZeroShotInputError(ValueError):
     """The user's reference audio or text cannot be used as given."""
+
+
+def parse_ssml(text: str) -> list[SSMLSegment] | None:
+    """Return the segments of *text* if it is SSML, else ``None``.
+
+    *text* must already be stripped of control characters
+    (``strip_control_chars``, docs/spec/input-sanitize-contract.toml).
+    Detection and parsing are ``piper_plus_g2p.ssml.SSMLParser``
+    (docs/spec/ssml-contract.toml [detection]). SSML over the size limit
+    ([size_limit]) raises :class:`ZeroShotInputError`, which the app shows as
+    a Gradio error.
+    """
+    if not SSMLParser.is_ssml(text):
+        return None
+    try:
+        return SSMLParser.parse(text)
+    except ValueError as exc:
+        raise ZeroShotInputError(str(exc)) from exc
+
+
+def render_ssml_segments(
+    segments: list[SSMLSegment],
+    *,
+    sample_rate: int,
+    length_scale: float,
+    synthesize_segment: Callable[[str, float], np.ndarray],
+) -> np.ndarray:
+    """Render parsed SSML by the rules of ``PiperVoice._render_ssml`` (#1080).
+
+    docs/spec/ssml-contract.toml ``[synthesis]``: each segment's text is
+    synthesized by ``synthesize_segment(text, length_scale * rate)`` (no
+    short-text Strategy C per segment); a ``<break>`` adds
+    ``round(sample_rate * break_ms / 1000)`` zero samples (Python's round,
+    half to even); when anything was output and ``SSML_SENTENCE_SILENCE > 0``,
+    ``round(SSML_SENTENCE_SILENCE * sample_rate)`` zero samples end the
+    document. Returns int16 audio (empty when nothing was rendered).
+    """
+    parts: list[np.ndarray] = []
+    for segment in segments:
+        if segment.text:
+            parts.append(
+                np.asarray(
+                    synthesize_segment(segment.text, length_scale * segment.rate),
+                    dtype=np.int16,
+                )
+            )
+        if segment.break_ms > 0:
+            parts.append(
+                np.zeros(round(sample_rate * segment.break_ms / 1000), dtype=np.int16)
+            )
+    if parts and SSML_SENTENCE_SILENCE > 0:
+        parts.append(
+            np.zeros(round(SSML_SENTENCE_SILENCE * sample_rate), dtype=np.int16)
+        )
+    return np.concatenate(parts) if parts else np.zeros(0, dtype=np.int16)
 
 
 def to_mono_float(sample_rate: int, audio: np.ndarray) -> tuple[int, np.ndarray]:
@@ -151,8 +216,16 @@ def unsupported_characters(text: str) -> list[str]:
     )
 
 
-def phoneme_ids_for_base(text: str, language: str, voice: PiperVoice) -> list[int]:
-    """Phonemize ``text`` for the zs-v1 base, rejecting untrained phonemes."""
+def phoneme_ids_for_base(
+    text: str, language: str, voice: PiperVoice, *, allow_no_speech: bool = False
+) -> list[int]:
+    """Phonemize ``text`` for the zs-v1 base, rejecting untrained phonemes.
+
+    Text with no speech (punctuation only) is rejected, unless
+    ``allow_no_speech``: an SSML segment such as the ``.`` of
+    ``<speak>Hello<break/>.</speak>`` is synthesized from its IDs, as
+    ``PiperVoice._render_ssml`` does.
+    """
     if language not in LANGUAGES:
         raise ZeroShotInputError(f"Unsupported language: {language}")
     unsupported = unsupported_characters(text)
@@ -178,7 +251,9 @@ def phoneme_ids_for_base(text: str, language: str, voice: PiperVoice) -> list[in
         )
     # A kept "?" alone is not speech: punctuation-only text has no language
     # (#823) and is read as ASCII punctuation.
-    if all(unicodedata.category(p).startswith("P") for p in phones):
+    if not allow_no_speech and all(
+        unicodedata.category(p).startswith("P") for p in phones
+    ):
         raise ZeroShotInputError("Text produced no phonemes.")
     return voice.phonemes_to_ids(phones)
 
@@ -263,20 +338,47 @@ class ZeroShotEngine:
         noise_scale: float = 0.667,
         noise_w: float = 0.8,
     ) -> tuple[int, np.ndarray]:
-        """Return ``(sample_rate, int16 audio)`` spoken in the reference voice."""
+        """Return ``(sample_rate, int16 audio)`` spoken in the reference voice.
+
+        Control characters are stripped first. SSML is rendered segment by
+        segment (:func:`render_ssml_segments`), so ``<break>`` and
+        ``<prosody rate>`` take effect; plain text is one utterance.
+        """
+        text = strip_control_chars(text)
+        segments = parse_ssml(text)
         self.load()
         sample_rate, audio = reference
         embedding = extract_speaker_embedding(sample_rate, audio, self.encoder)
-        ids = phoneme_ids_for_base(text, language, self.voice)
-        raw = self.voice.synthesize_ids_to_raw(
-            ids,
-            language_id=self.voice.config.language_id_map[language],
-            speaker_embedding=embedding,
-            length_scale=length_scale,
-            noise_scale=noise_scale,
-            noise_w=noise_w,
+        voice = self.voice
+
+        def synthesize_segment(
+            segment_text: str, scale: float, *, allow_no_speech: bool = True
+        ) -> np.ndarray:
+            ids = phoneme_ids_for_base(
+                segment_text, language, voice, allow_no_speech=allow_no_speech
+            )
+            if not ids:
+                return np.zeros(0, dtype=np.int16)
+            raw = voice.synthesize_ids_to_raw(
+                ids,
+                language_id=voice.config.language_id_map[language],
+                speaker_embedding=embedding,
+                length_scale=scale,
+                noise_scale=noise_scale,
+                noise_w=noise_w,
+            )
+            return np.frombuffer(raw, dtype=np.int16)
+
+        if segments is not None:
+            return voice.config.sample_rate, render_ssml_segments(
+                segments,
+                sample_rate=voice.config.sample_rate,
+                length_scale=length_scale,
+                synthesize_segment=synthesize_segment,
+            )
+        return voice.config.sample_rate, synthesize_segment(
+            text, length_scale, allow_no_speech=False
         )
-        return self.voice.config.sample_rate, np.frombuffer(raw, dtype=np.int16)
 
 
 # Construction does no I/O; downloads happen on the first load().

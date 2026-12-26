@@ -35,6 +35,7 @@ import zero_shot  # noqa: E402
 # Download models if not present
 from download_models import download_models  # noqa: E402
 
+from piper_plus.text_sanitize import strip_control_chars  # noqa: E402
 from piper_train.infer_onnx import text_to_phoneme_ids_and_prosody  # noqa: E402
 
 
@@ -117,26 +118,24 @@ def load_model_config(config_path: str) -> dict:
         return json.load(f)
 
 
-def synthesize_speech(
+def _synthesize_utterance(
     text: str,
-    model_name: str,
-    speaker_id: int = 0,
-    length_scale: float = 1.0,
-    noise_scale: float = 0.4,
-    noise_w: float = 0.5,
-) -> tuple[int, np.ndarray]:
-    """Generate speech from text using selected model"""
+    *,
+    model: onnxruntime.InferenceSession,
+    config: dict,
+    language: str,
+    speaker_id: int,
+    length_scale: float,
+    noise_scale: float,
+    noise_w: float,
+    skip_empty: bool = False,
+) -> np.ndarray:
+    """Synthesize one utterance (plain text or one SSML segment) to int16.
 
-    if not text.strip():
-        raise gr.Error("Please enter some text")
-
-    if model_name not in MODELS:
-        raise gr.Error("Invalid model selected")
-
-    model_info = MODELS[model_name]
-    language = model_info["language"]
-    config = load_model_config(model_info["config"])
-
+    ``skip_empty`` (SSML segments) returns no audio when no phoneme ID can be
+    made, so the segment's break and the document silence stay; plain text
+    with no ID is an error.
+    """
     # Convert text to phoneme IDs and prosody features
     phoneme_id_map = config.get("phoneme_id_map", {})
     language_id_map = config.get("language_id_map", {})
@@ -145,14 +144,9 @@ def synthesize_speech(
     )
 
     if not phoneme_ids:
+        if skip_empty:
+            return np.zeros(0, dtype=np.int16)
         raise gr.Error("Failed to convert text to phonemes")
-
-    # Get cached ONNX session
-    try:
-        model = _get_session(model_info["path"])
-    except Exception as e:
-        logger.error(f"Failed to load model: {e}")
-        raise gr.Error(f"Failed to load model: {e!s}") from e
 
     # Prepare inputs
     text_array = np.expand_dims(np.array(phoneme_ids, dtype=np.int64), 0)
@@ -206,15 +200,77 @@ def synthesize_speech(
         audio = audio.squeeze()
 
         # Convert to int16
-        audio = np.clip(audio * 32767, -32768, 32767).astype(np.int16)
-
-        sample_rate = config.get("audio", {}).get("sample_rate", 22050)
-
-        return sample_rate, audio
+        return np.clip(audio * 32767, -32768, 32767).astype(np.int16)
 
     except Exception as e:
         logger.error(f"Inference failed: {e}")
         raise gr.Error(f"Failed to generate speech: {e!s}") from e
+
+
+def synthesize_speech(
+    text: str,
+    model_name: str,
+    speaker_id: int = 0,
+    length_scale: float = 1.0,
+    noise_scale: float = 0.4,
+    noise_w: float = 0.5,
+) -> tuple[int, np.ndarray]:
+    """Generate speech from text (plain or SSML) using the selected model.
+
+    Control characters are stripped first (docs/spec/input-sanitize-contract.toml).
+    SSML (``<speak>``, docs/spec/ssml-contract.toml) is rendered segment by
+    segment by ``zero_shot.render_ssml_segments``, so ``<break>`` and
+    ``<prosody rate>`` take effect; plain text is one utterance.
+    """
+
+    text = strip_control_chars(text)
+    if not text.strip():
+        raise gr.Error("Please enter some text")
+
+    if model_name not in MODELS:
+        raise gr.Error("Invalid model selected")
+
+    try:
+        segments = zero_shot.parse_ssml(text)
+    except zero_shot.ZeroShotInputError as e:
+        raise gr.Error(str(e)) from e
+
+    model_info = MODELS[model_name]
+    language = model_info["language"]
+    config = load_model_config(model_info["config"])
+
+    # Get cached ONNX session
+    try:
+        model = _get_session(model_info["path"])
+    except Exception as e:
+        logger.error(f"Failed to load model: {e}")
+        raise gr.Error(f"Failed to load model: {e!s}") from e
+
+    sample_rate = config.get("audio", {}).get("sample_rate", 22050)
+
+    def synthesize_segment(
+        segment_text: str, scale: float, *, skip_empty: bool = True
+    ) -> np.ndarray:
+        return _synthesize_utterance(
+            segment_text,
+            model=model,
+            config=config,
+            language=language,
+            speaker_id=speaker_id,
+            length_scale=scale,
+            noise_scale=noise_scale,
+            noise_w=noise_w,
+            skip_empty=skip_empty,
+        )
+
+    if segments is not None:
+        return sample_rate, zero_shot.render_ssml_segments(
+            segments,
+            sample_rate=sample_rate,
+            length_scale=length_scale,
+            synthesize_segment=synthesize_segment,
+        )
+    return sample_rate, synthesize_segment(text, length_scale, skip_empty=False)
 
 
 def synthesize_zero_shot_ui(

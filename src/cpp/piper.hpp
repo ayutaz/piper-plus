@@ -236,6 +236,18 @@ std::uint64_t warmupRunCount();
 /// that each sentence is inferred once, when it is reached (issue #1089).
 std::uint64_t synthesisRunCount();
 
+// The float as the decimal it was written as (its shortest round-trip form):
+// 0.03f is 0.0299999993..., and this returns the double 0.03. Locale
+// independent. Used for the sentence silence, which the other runtimes hold
+// as a binary64 (docs/spec/ssml-contract.toml [synthesis], #1080).
+double floatAsShortestDecimal(float f);
+
+// Samples of silence after each plain-text sentence:
+// trunc(seconds * sampleRate) frames, the product in binary64 with `seconds`
+// read by floatAsShortestDecimal, times `channels`. 0 when seconds <= 0
+// (contract [synthesis] plain_sentence_silence_samples, #1080).
+std::size_t plainSentenceSilenceSamples(float seconds, int sampleRate, int channels);
+
 /// What one synthesis ORT Run() was given: the phoneme ids before the
 /// short-text padding and the language id fed to the model.
 struct SynthesisRunInputs {

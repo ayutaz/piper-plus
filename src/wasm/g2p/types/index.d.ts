@@ -916,6 +916,54 @@ export class UnicodeLanguageDetector {
  */
 export function normalizeCjkPunctuationForLatin(text: string): string;
 
+// ---------------------------------------------------------------------------
+// SSML (docs/spec/ssml-contract.toml)
+// ---------------------------------------------------------------------------
+
+/**
+ * One segment produced by SSML parsing (text + post-segment silence +
+ * length_scale). Mirrors `SSMLSegment` of the Python canonical parser.
+ */
+export interface SsmlSegment {
+    /** Text to phonemize; empty for silence-only segments. */
+    text: string;
+    /** Silence (ms) to insert AFTER this segment; at most 60000 per break. */
+    breakMs: number;
+    /** `length_scale` multiplier (`>1.0` = slower, `<1.0` = faster), at most 5.0. */
+    rate: number;
+}
+
+/**
+ * Whether `text` is an SSML document: after any leading Unicode White_Space,
+ * `<speak` followed by a Unicode White_Space character or `>`
+ * (case-sensitive; `<speak/>` is not SSML).
+ */
+export function isSsml(text: string): boolean;
+
+/**
+ * Whether sentence splitters hand `text` on as one SSML unit: after any
+ * leading Unicode White_Space, the lowercase `<speak` followed by Unicode
+ * White_Space, `>` or `/` (unlike {@link isSsml}, `<speak/>` counts).
+ * Mirrors the Python canonical `is_ssml_envelope`.
+ */
+export function isSsmlEnvelope(text: string): boolean;
+
+/**
+ * Parse an SSML string into a list of {@link SsmlSegment}.
+ *
+ * Non-SSML input gives one segment with the input text. A document that is
+ * not well-formed XML falls back to its tag-stripped text.
+ *
+ * @throws {RangeError} when an SSML input has more than 100000 Unicode code points.
+ */
+export function parseSsml(ssmlText: string): SsmlSegment[];
+
+/** Static wrapper around {@link isSsml} and {@link parseSsml}. */
+export class SsmlParser {
+    static isSsml(text: string): boolean;
+    static parse(text: string): SsmlSegment[];
+}
+
 /**
  * Strip control characters from a text before it is read, by the rule every
  * runtime shares (`docs/spec/input-sanitize-contract.toml`).

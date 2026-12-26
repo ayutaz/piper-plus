@@ -155,6 +155,26 @@ def test_voice_stream_passes_the_pt_id_and_dialect(monkeypatch, code):
     assert calls == [(map_sequence(ex[_PT_CODES[code]]), 5)]
 
 
+@pytest.mark.parametrize("code", sorted(_PT_CODES))
+def test_voice_ssml_passes_the_pt_id_and_dialect(monkeypatch, code):
+    """SSML (one chunk, rendered by ``_render_ssml``) reads every segment in
+    the code's dialect with the id of ``pt``, as plain text does."""
+    voice = _voice(_SIX_LANGS)
+    calls: list[tuple[list[str], int | None]] = []
+    monkeypatch.setattr(voice, "phonemes_to_ids", lambda p: (calls.append(p), [1])[1])
+
+    def _ids_to_raw(ids, **kwargs):
+        calls[-1] = (list(calls[-1]), kwargs.get("language_id"))
+        return b"\x00\x00"
+
+    monkeypatch.setattr(voice, "synthesize_ids_to_raw", _ids_to_raw)
+    ex = _examples()[0]
+    ssml = f'<speak>{ex["word"]}<break time="10ms"/>{ex["word"]}</speak>'
+    list(voice.synthesize_stream_raw(ssml, language=code))
+    want = (map_sequence(ex[_PT_CODES[code]]), 5)
+    assert calls == [want, want]
+
+
 def test_explicit_language_id_wins_over_the_code_id():
     voice = _voice(_SIX_LANGS)
     seen: list[int | None] = []
@@ -220,6 +240,36 @@ def test_piper_plus_pt_codes(tmp_path, monkeypatch, code):
         tts.synthesize(ex["word"], language=code)
         want = voice.phonemes_to_ids(map_sequence(ex[column]))
         assert fed[-1] == (want, config["language_id_map"]["pt"]), ex["word"]
+
+
+@pytest.mark.parametrize("code", sorted(_PT_CODES))
+@pytest.mark.parametrize("entry", ["synthesize", "synthesize_stream"])
+def test_piper_plus_ssml_pt_codes(tmp_path, monkeypatch, code, entry):
+    """SSML through ``PiperPlus.synthesize`` / ``synthesize_stream`` (the
+    ``_synthesize_ssml`` path over ``engine.synthesize``) reads every segment
+    in the code's dialect and feeds the id of ``pt``."""
+    import numpy as np
+
+    config = _multilingual_config()
+    tts = _piper_plus(tmp_path, config)
+    voice = _voice(config["language_id_map"])
+    voice.config = PiperConfig.from_dict(config)
+    fed: list[tuple[list[int], int | None]] = []
+
+    def _engine(_session, ids, **kwargs):
+        fed.append((list(ids), kwargs.get("language_id")))
+        return np.zeros(4, dtype=np.int16)
+
+    monkeypatch.setattr("piper_plus.api.api.engine_synthesize", _engine)
+    ex = _examples()[0]
+    ssml = f'<speak>{ex["word"]}<break time="10ms"/>{ex["word"]}</speak>'
+    if entry == "synthesize":
+        tts.synthesize(ssml, language=code)
+    else:
+        list(tts.synthesize_stream(ssml, language=code))
+    want = voice.phonemes_to_ids(map_sequence(ex[_PT_CODES[code]]))
+    pt_id = config["language_id_map"]["pt"]
+    assert fed == [(want, pt_id), (want, pt_id)]
 
 
 def test_piper_plus_unknown_code_raises(tmp_path):

@@ -23,7 +23,7 @@ from piper_plus.api.engine import (
 from piper_plus.config import PiperConfig
 from piper_plus.const import DEFAULT_SENTENCE_SILENCE
 from piper_plus.download import get_model_notice
-from piper_plus.phonemize.ssml import SSMLParser
+from piper_plus.phonemize.ssml import SSMLParser, is_ssml_envelope
 from piper_plus.scales import validate_scales
 from piper_plus.text_sanitize import strip_control_chars
 from piper_plus.text_splitter import split_sentences
@@ -41,6 +41,13 @@ logger = logging.getLogger(__name__)
 
 class PiperPlus:
     """High-level text-to-speech engine.
+
+    SSML input (``<speak>...``) is rendered as SSML, by the same rules as
+    :class:`~piper_plus.voice.PiperVoice` (``docs/spec/ssml-contract.toml``
+    ``[synthesis]``): ``<break>`` adds silence, ``<prosody rate>`` scales the
+    speech, the tags are not read, and the document ends with
+    ``DEFAULT_SENTENCE_SILENCE`` seconds of silence. SSML over the size limit
+    raises :class:`~piper_plus.phonemize.ssml.SSMLInputError`.
 
     Uses ``piper_plus.engine`` for ONNX inference and the G2P and phoneme ID
     layout of :class:`~piper_plus.voice.PiperVoice` (no ``piper_train``
@@ -70,6 +77,11 @@ class PiperPlus:
         length_scale: Controls speaking speed (default 1.0).
         noise_scale_w: Controls stochastic duration variability (default 0.5).
     """
+
+    # Silence after an SSML document, as PiperVoice's default sentence_silence
+    # (docs/spec/ssml-contract.toml [synthesis]). Internal: tests set it to run
+    # the fixture's synthesis_cases.
+    _ssml_sentence_silence: float = DEFAULT_SENTENCE_SILENCE
 
     def __init__(
         self,
@@ -229,6 +241,8 @@ class PiperPlus:
             ValueError: If scale parameters are out of valid range, or
                 *language* is not in the model's ``language_id_map``
                 (:class:`~piper_plus.inference_config.LanguageNotInModelError`).
+            SSMLInputError: If SSML input is over the size limit or contains
+                forbidden XML (a ``ValueError``).
         """
         _select_language(self._voice, None, language)
         text = strip_control_chars(text)
@@ -238,6 +252,14 @@ class PiperPlus:
             )
 
         self._validate_scales()
+
+        if SSMLParser.is_ssml(text):
+            return AudioResult(
+                audio=self._synthesize_ssml(
+                    text, speaker_id=speaker_id, language=language
+                ),
+                sample_rate=self._sample_rate,
+            )
 
         audio_int16 = self._synthesize_raw(
             text,
@@ -292,10 +314,10 @@ class PiperPlus:
         # hide the sentence boundary.
         text = strip_control_chars(text)
         self._validate_scales()
-        # Keep SSML markup intact as one synthesis unit, matching the
-        # canonical PiperVoice streaming path. Plain text uses the shared
-        # cross-runtime splitter below.
-        sentences = [text] if SSMLParser.is_ssml(text) else split_sentences(text)
+        # Keep SSML markup intact as one synthesis unit (the SSML envelope
+        # rule of #1080), matching the canonical PiperVoice streaming path.
+        # Plain text uses the shared cross-runtime splitter below.
+        sentences = [text] if is_ssml_envelope(text) else split_sentences(text)
         if not sentences:
             return
 
@@ -303,6 +325,15 @@ class PiperPlus:
         # PiperVoice.synthesize_stream_raw does.
         short = is_short_text(text)
         for sentence in sentences:
+            if SSMLParser.is_ssml(sentence):
+                # Rendered as SSML (no Strategy C padding), as PiperVoice does.
+                yield AudioResult(
+                    audio=self._synthesize_ssml(
+                        sentence, speaker_id=speaker_id, language=language
+                    ),
+                    sample_rate=self._sample_rate,
+                )
+                continue
             audio_int16 = self._synthesize_raw(
                 sentence,
                 speaker_id=speaker_id,
@@ -490,6 +521,75 @@ class PiperPlus:
         pad = np.zeros(self._sample_rate * SILENCE_PAD_MS // 1000, dtype=audio.dtype)
         return np.concatenate([pad, audio, pad])
 
+    def _synthesize_ssml(
+        self,
+        text: str,
+        *,
+        speaker_id: int = 0,
+        language: str | None = None,
+    ) -> np.ndarray:
+        """Render SSML by PiperVoice's rules over ``engine.synthesize``.
+
+        ``PiperVoice._render_ssml`` parses the document and lays out the
+        segments and silences; each segment's text is synthesized here, at
+        ``length_scale * rate``, with the language ID resolved as in
+        :meth:`_synthesize_raw`.
+        """
+        # The code (not only its id) selects the G2P, so a Portuguese dialect
+        # code keeps its dialect (docs/spec/pt-dialect-contract.toml).
+        language_id, phonemizer_language = _select_language(self._voice, None, language)
+
+        def synthesize_segment(
+            segment_text: str, phoneme_ids: list[int], rows, length_scale: float
+        ) -> bytes:
+            if not phoneme_ids:
+                return b""
+            if rows is None:
+                prosody: list[dict | None] = [None] * len(phoneme_ids)
+            else:
+                prosody = [{"a1": a1, "a2": a2, "a3": a3} for a1, a2, a3 in rows]
+            audio = engine_synthesize(
+                self._session,
+                phoneme_ids,
+                config=self._config,
+                speaker_id=speaker_id,
+                language_id=self._resolve_language_id(
+                    language, self._detect_language_id(segment_text)
+                ),
+                noise_scale=self.noise_scale,
+                length_scale=length_scale,
+                noise_w=self.noise_scale_w,
+                prosody_features=prosody,
+            )
+            return np.asarray(audio, dtype=np.int16).tobytes()
+
+        pcm = self._voice._render_ssml(
+            text,
+            synthesize_segment=synthesize_segment,
+            base_length_scale=self.length_scale,
+            language_id=language_id,
+            sentence_silence=self._ssml_sentence_silence,
+            phonemizer_language=phonemizer_language,
+        )
+        return np.frombuffer(pcm, dtype=np.int16).copy()
+
+    def _resolve_language_id(
+        self, language: str | None, detected: int | None
+    ) -> int | None:
+        """The ``lid`` fed to the model: *language*, else *detected*, else 0.
+
+        *language* is resolved as :meth:`synthesize` resolves it, so an alias
+        (``pt-PT`` / ``pt-BR``) gets the id of ``pt``.
+        """
+        if not self._has_lid:
+            return None
+        requested_id, _ = _select_language(self._voice, None, language)
+        if requested_id is not None:
+            return requested_id
+        if detected is not None:
+            return detected
+        return 0
+
     def _synthesize_raw(
         self,
         text: str,
@@ -512,16 +612,7 @@ class PiperPlus:
         if not phoneme_ids:
             return np.array([], dtype=np.int16)
 
-        # Resolve language ID
-        requested_id, _ = _select_language(self._voice, None, language)
-        language_id: int | None = None
-        if self._has_lid:
-            if requested_id is not None:
-                language_id = requested_id
-            elif lid is not None:
-                language_id = lid
-            else:
-                language_id = 0
+        language_id = self._resolve_language_id(language, lid)
 
         # Delegate to engine.synthesize
         t0 = time.perf_counter()

@@ -148,7 +148,7 @@ test = [
 ]
 entry_points = ["MultilingualPhonemizer", "main", "synthesize_stream_raw"]
 literals = ["pt", "pt-BR", "pt-br", "pt-PT", "pt-pt"]
-note = "MultilingualPhonemizer is the runtime's language code -> phonemizer dispatch (phonemize/multilingual.py); test_pt_dialect_parity.py reads every [language_codes] code from this contract. test_cli_language.py runs the CLI (main, --language and the JSON input) and test_voice_language_code.py PiperVoice.phonemize / synthesize_stream_raw and PiperPlus with each of the five codes: all five take the id of \"pt\" in the model's language_id_map (inference_config.py resolve_language_id, #1399)."
+note = "MultilingualPhonemizer is the runtime's language code -> phonemizer dispatch (phonemize/multilingual.py); test_pt_dialect_parity.py reads every [language_codes] code from this contract. test_cli_language.py runs the CLI (main, --language and the JSON input) and test_voice_language_code.py PiperVoice.phonemize / synthesize_stream_raw and PiperPlus (plain text and SSML, whose segments go through PiperVoice._render_ssml) with each of the five codes: all five take the id of \"pt\" in the model's language_id_map (inference_config.py resolve_language_id, #1399)."
 
 [[consumers]]
 runtime = "Rust G2P"
@@ -209,11 +209,12 @@ runtime = ["Go runtime", "Go CLI"]
 status = "covered"
 test = [
   "src/go/piperplus/language_code_test.go",
+  "src/go/piperplus/language_code_ssml_test.go",
   "src/go/cmd/piper-plus/language_test.go",
 ]
 entry_points = ["WithLanguage", "NewTextHandler", "checkLanguageFlag"]
 literals = ["pt", "pt-BR", "pt-br", "pt-PT", "pt-pt"]
-note = "language_code_test.go synthesizes each fixture word with WithLanguage(code) and through the HTTP handler (NewTextHandler) for the five codes; the CLI hands --language to WithLanguage (main.go), and language_test.go checks checkLanguageFlag takes the five codes with the id of \"pt\" (#1399)."
+note = "language_code_test.go synthesizes each fixture word with WithLanguage(code) and through the HTTP handler (NewTextHandler) for the five codes, and language_code_ssml_test.go runs SSML through Synthesize / SynthesizeStream so every segment reads the code's dialect with the id of \"pt\"; the CLI hands --language to WithLanguage (main.go), and language_test.go checks checkLanguageFlag takes the five codes with the id of \"pt\" (#1399)."
 
 [[consumers]]
 runtime = ["C# Core", "C# CLI"]
@@ -284,7 +285,7 @@ status = "covered"
 test = "docker/python-inference/test_openai_api.py"
 entry_points = ["synthesize"]
 literals = ["pt", "pt-BR", "pt-br", "pt-PT", "pt-pt"]
-note = "PiperInferenceEngine.synthesize(word, language=code) for each fixture word and code feeds the fixture's BR / EU tokens with the id of \"pt\" (inference.py, #1399)."
+note = "PiperInferenceEngine.synthesize(word, language=code) for each fixture word and code feeds the fixture's BR / EU tokens with the id of \"pt\", for plain text and for each SSML segment (inference.py, #1399)."
 
 [[consumers]]
 runtime = "Docker webui"
@@ -295,7 +296,7 @@ test = [
 ]
 entry_points = ["_build_session_inputs", "resolve_language_id", "main"]
 literals = ["pt", "pt-BR", "pt-br", "pt-PT", "pt-pt"]
-note = "app.py phonemizes through piper_train.infer_onnx (text_to_phoneme_ids_and_prosody, resolve_language_id) and offers pt-PT in the dropdown. test_app.py checks _build_session_inputs gives the five codes the id of \"pt\"; test_infer_onnx_language.py runs infer_onnx.main() with each code and compares the tokens with the fixture (#1399)."
+note = "app.py phonemizes through piper_train.infer_onnx (text_to_phoneme_ids_and_prosody, resolve_language_id) and offers pt-PT in the dropdown. test_app.py checks _build_session_inputs gives the five codes the id of \"pt\" and that synthesize() hands the code to every SSML segment; test_infer_onnx_language.py runs infer_onnx.main() with each code and compares the tokens with the fixture (#1399)."
 
 [backward_compat]
 # Bare `pt` continues to resolve to the BR dialect — no behaviour change

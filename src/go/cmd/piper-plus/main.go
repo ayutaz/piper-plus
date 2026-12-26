@@ -18,7 +18,9 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/ayutaz/piper-plus/src/go/phonemize"
 	"github.com/ayutaz/piper-plus/src/go/piperplus"
+	"github.com/ayutaz/piper-plus/src/go/piperplus/ssml"
 )
 
 // CLI flags.
@@ -528,7 +530,7 @@ func runTextMode(ctx context.Context, voice *piperplus.Voice, logger *slog.Logge
 	)
 
 	outPath := outputFilePath(outputFile, outputDir, "output.wav")
-	if err := writeResult(ctx, result, outputFile, outputDir, "output.wav"); err != nil {
+	if err := writeResult(ctx, result, outputFile, outputDir, "output.wav", textTrailingSilence(textInput)); err != nil {
 		cleanupPartial(outPath, logger)
 		return err
 	}
@@ -574,7 +576,7 @@ func runBatchMode(ctx context.Context, voice *piperplus.Voice, logger *slog.Logg
 
 		filename := fmt.Sprintf("line_%03d.wav", lineNum)
 		outPath := outputFilePath("", outputDir, filename)
-		if err := writeResult(ctx, result, "", outputDir, filename); err != nil {
+		if err := writeResult(ctx, result, "", outputDir, filename, lineTrailingSilence(line)); err != nil {
 			cleanupPartial(outPath, logger)
 			return err
 		}
@@ -629,7 +631,7 @@ func runJSONLMode(ctx context.Context, voice *piperplus.Voice, logger *slog.Logg
 
 		filename := fmt.Sprintf("line_%03d.wav", lineNum)
 		outPath := outputFilePath("", outputDir, filename)
-		if err := writeResult(ctx, result, "", outputDir, filename); err != nil {
+		if err := writeResult(ctx, result, "", outputDir, filename, jsonlTrailingSilence(input)); err != nil {
 			cleanupPartial(outPath, logger)
 			return err
 		}
@@ -726,12 +728,46 @@ func withSentenceSilence(result *piperplus.SynthesisResult, seconds float64) *pi
 	return &padded
 }
 
-// writeResult writes a SynthesisResult, followed by --sentence-silence
-// seconds of silence, to the appropriate output target. --streaming does not
-// reach it (streamText / streamJSONL write to stdout themselves); the
-// streaming check is kept so raw PCM never goes to a file under it.
-func writeResult(_ context.Context, result *piperplus.SynthesisResult, outFile, outDir, defaultName string) error {
-	result = withSentenceSilence(result, sentenceSilence)
+// textTrailingSilence is the silence the CLI adds after synthesizing text:
+// --sentence-silence for plain text, none for SSML, whose sentence silence
+// Voice.Synthesize already adds (docs/spec/ssml-contract.toml [synthesis],
+// sentence_silence_added_by = "library"; #1080). The check is the one
+// Voice.Synthesize makes: control characters removed, then ssml.IsSSML.
+func textTrailingSilence(text string) float64 {
+	if ssml.IsSSML(phonemize.StripControlChars(text)) {
+		return 0
+	}
+	return sentenceSilence
+}
+
+// jsonlTrailingSilence is textTrailingSilence for a JSONL entry; phoneme
+// IDs are synthesized as they are and get --sentence-silence.
+func jsonlTrailingSilence(input *jsonlInput) float64 {
+	if len(input.PhonemeIDs) > 0 {
+		return sentenceSilence
+	}
+	return textTrailingSilence(input.Text)
+}
+
+// lineTrailingSilence is textTrailingSilence for a batch line, which is
+// JSONL when it starts with '{' (as in synthesizeLine).
+func lineTrailingSilence(line string) float64 {
+	if strings.HasPrefix(line, "{") {
+		if input, err := parseJSONLInput(line); err == nil {
+			return jsonlTrailingSilence(input)
+		}
+		return sentenceSilence
+	}
+	return textTrailingSilence(line)
+}
+
+// writeResult writes a SynthesisResult, followed by silenceSeconds of
+// silence (--sentence-silence, or 0 after SSML), to the appropriate output
+// target. --streaming does not reach it (streamText / streamJSONL write to
+// stdout themselves); the streaming check is kept so raw PCM never goes to a
+// file under it.
+func writeResult(_ context.Context, result *piperplus.SynthesisResult, outFile, outDir, defaultName string, silenceSeconds float64) error {
+	result = withSentenceSilence(result, silenceSeconds)
 	if streaming || outputRaw {
 		_, err := io.Copy(os.Stdout, result.RawPCMReader())
 		return err

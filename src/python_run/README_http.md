@@ -73,12 +73,18 @@ curl -N -X POST -H 'Content-Type: text/plain' \
 #### SSML入力
 
 `<speak>`で始まる入力はSSMLとして1つのストリーミング音声チャンクにまとめます。
-`<break>`の明示pauseは1リクエスト合計60秒までです。SSMLはUTF-8で100,000バイトまで
-受け付けます。サイズ超過や明示pause合計超過は、音声レスポンスのヘッダーを送る前に
-`400` (`{"error": "..."}`) を返します。負値・非有限値の`<break>`は0ms、非有限値の
-`<prosody rate>`は1.0に正規化し、有限のrateは最大5.0に収めます。壊れたXMLは既存の
+`<break>`は1回ごとに最大60秒に丸めます (合計の上限はありません)。SSMLはUnicode
+コードポイント数で100,000まで受け付け、超えると音声レスポンスのヘッダーを送る前に
+`400` (`{"error": "..."}`) を返します。負値・非有限値の`<break>`は0ms、非有限値・0以下の
+`<prosody rate>`は1.0に正規化し、rateは最大5.0に収めます。`<break time>` と
+`<prosody rate>` の数値は `1.5` のような10進表記だけを受け付けます (指数表記や
+`inf` は不正値として扱います。規則は `docs/spec/ssml-contract.toml`)。壊れたXMLは既存の
 parser規則に従ってタグを除いた表示可能なテキストとして読み上げます。空の
 `<speak></speak>`は音素ノイズを生成しません。
+各テキストは `length_scale × rate` で短文用のパディングなしに合成し、`<break>` は
+`round(sample_rate × ms / 1000)` サンプル (偶数丸め) の無音にします。何か出力があれば
+最後に `sentence_silence` 秒 (`round(sentence_silence × sample_rate)` サンプル) の無音を
+1回足します (`docs/spec/ssml-contract.toml` の `[synthesis]`)。
 
 #### `/` のクエリパラメータ
 
