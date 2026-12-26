@@ -318,9 +318,8 @@ func (e *OnnxEngine) Synthesize(ctx context.Context, req *SynthesisRequest) (*Sy
 		return nil, ErrEmptyPhonemeIDs
 	}
 
-	// Cross-field invariants (e.g. speaker_id × speaker_embedding mutual
-	// exclusion). Run before any tensor allocation so callers receive a
-	// fast, deterministic error matching the Python/Rust runtimes.
+	// Cross-field invariants (prosody_features rows). Run before any tensor
+	// allocation so callers receive a fast, deterministic error.
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
@@ -398,8 +397,7 @@ func (e *OnnxEngine) Synthesize(ctx context.Context, req *SynthesisRequest) (*Sy
 	inputs, err := e.buildFeed(feedInputs{
 		phonemeIDs: phonemeIDs,
 		scales:     []float32{noiseScale, req.LengthScale, noiseW},
-		// Validate rejects a non-zero SpeakerID together with an embedding,
-		// so this is the caller's id, or 0 when an embedding is given.
+		// sid is the caller's id, also when an embedding is given.
 		speakerID:           req.SpeakerID,
 		languageID:          req.LanguageID,
 		prosody:             prosodyData,

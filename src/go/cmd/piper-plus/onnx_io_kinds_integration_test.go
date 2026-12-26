@@ -207,6 +207,41 @@ func writeLines(t *testing.T, dir, name string, lines ...map[string]any) string 
 	return path
 }
 
+// cliWithSpeakerID1AndEmbedding is a scenario the test derives from the
+// fixture: a JSONL line with speaker_id 1 and speaker_embedding together.
+// sid, when the graph declares it, is always fed the caller's id, also with
+// an embedding (docs/spec/onnx-io-signature.toml [runtime_feed]), so the
+// expected feed is with_embedding's with sid taken from with_speaker_id_1.
+// A graph without sid does not read the id.
+const cliWithSpeakerID1AndEmbedding = "with_speaker_id_1_and_embedding"
+
+// cliScenarioFeeds returns the case's expected_feed scenarios plus
+// cliWithSpeakerID1AndEmbedding when the case has with_embedding.
+func cliScenarioFeeds(t *testing.T, c cliOnnxCase) map[string]map[string]cliFeedSpec {
+	t.Helper()
+	out := map[string]map[string]cliFeedSpec{}
+	for name, feed := range c.ExpectedFeed {
+		out[name] = feed
+	}
+	emb, ok := c.ExpectedFeed["with_embedding"]
+	if !ok {
+		return out
+	}
+	both := map[string]cliFeedSpec{}
+	for name, spec := range emb {
+		both[name] = spec
+	}
+	if _, declaresSid := both["sid"]; declaresSid {
+		sid, ok := c.ExpectedFeed["with_speaker_id_1"]["sid"]
+		if !ok {
+			t.Fatalf("%s: with_embedding feeds sid but with_speaker_id_1 has no sid", c.Name)
+		}
+		both["sid"] = sid
+	}
+	out[cliWithSpeakerID1AndEmbedding] = both
+	return out
+}
+
 // cliRun is one CLI invocation of a case.
 type cliRun struct {
 	label    string
@@ -238,7 +273,7 @@ func caseRuns(t *testing.T, fx cliOnnxFixture, c cliOnnxCase, dir string) []cliR
 		return filepath.Join(dir, fmt.Sprintf("out%d", n))
 	}
 
-	for scenario := range c.ExpectedFeed {
+	for scenario := range cliScenarioFeeds(t, c) {
 		line := c.jsonlLine(fx)
 		var flags []string
 		switch scenario {
@@ -248,6 +283,24 @@ func caseRuns(t *testing.T, fx cliOnnxFixture, c cliOnnxCase, dir string) []cliR
 		case "with_speaker_id_1":
 			line["speaker_id"] = 1
 			flags = []string{"--speaker", "1"}
+		case cliWithSpeakerID1AndEmbedding:
+			// JSONL only: --speaker with --speaker-embedding is a flag
+			// error, not a feed.
+			line["speaker_id"] = 1
+			line["speaker_embedding"] = unitEmbeddingValues(*c.SpeakerEmbeddingWidth)
+			if c.Language != nil {
+				textLine := map[string]any{"text": "a bad cab", "language": *c.Language,
+					"speaker_id": 1, "speaker_embedding": line["speaker_embedding"]}
+				textBatch := writeLines(t, dir, scenario+"-text.jsonl", textLine)
+				d := outDir()
+				runs = append(runs, cliRun{
+					label: "batch-jsonl-text/" + scenario, scenario: scenario,
+					args: with("--batch", textBatch, "--output-dir", d), out: filepath.Join(d, "line_001.wav"),
+				}, cliRun{
+					label: "streaming-jsonl-text/" + scenario, scenario: scenario,
+					args: with("--streaming", "--batch", textBatch), stdoutAudio: true,
+				})
+			}
 		}
 		// JSONL fields.
 		batch := writeLines(t, dir, scenario+"-fields.jsonl", line)
@@ -275,8 +328,9 @@ func caseRuns(t *testing.T, fx cliOnnxFixture, c cliOnnxCase, dir string) []cliR
 				args: with(append([]string{"--batch", plain, "--output-dir", d}, flags...)...), out: filepath.Join(d, "line_001.wav"),
 			})
 		}
-		// Text (needs a language to read the text in).
-		if c.Language != nil {
+		// Text (needs a language to read the text in); the speaker comes
+		// from the flags, so the JSONL-only scenario has no text run.
+		if c.Language != nil && scenario != cliWithSpeakerID1AndEmbedding {
 			out := filepath.Join(dir, fmt.Sprintf("text-%s.wav", scenario))
 			runs = append(runs, cliRun{
 				label: "text/" + scenario, scenario: scenario,
@@ -306,6 +360,7 @@ func TestCLI_OnnxIOKinds(t *testing.T) {
 		t.Run(c.Name, func(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
+			scenarioFeeds := cliScenarioFeeds(t, c)
 			for _, r := range caseRuns(t, fx, c, dir) {
 				const existing = "existing file, must stay"
 				if c.Expect == "error" && r.out != "" && strings.HasPrefix(r.label, "text/") {
@@ -333,7 +388,7 @@ func TestCLI_OnnxIOKinds(t *testing.T) {
 						t.Errorf("%s: no synthesis feed logged:\n%s", r.label, res.stderr)
 					}
 					for _, f := range feeds["synthesis"] {
-						checkCLIFeed(t, r.label, f, c.ExpectedFeed[r.scenario])
+						checkCLIFeed(t, r.label, f, scenarioFeeds[r.scenario])
 					}
 					// Warmup: sid / lid 0, the zero embedding, mask 0.
 					warm := map[string]cliFeedSpec{}

@@ -167,7 +167,7 @@ before loading the model with `--streaming cannot be combined with --<flag>`
 | `-c, --config` | auto-detected | Path to config.json |
 | `-t, --text` | | Text to synthesize (single utterance) |
 | `--language` | | Language code (ja, en, zh, ko, es, fr, pt, pt-PT, sv) |
-| `-s, --speaker` | `0` | Speaker ID for multi-speaker models |
+| `-s, --speaker` | `0` | Speaker ID for multi-speaker models. Not with `--reference-audio` / `--speaker-embedding` (a JSONL line may give `speaker_id` and `speaker_embedding` together) |
 | `-f, --output-file` | | Output WAV path (`-` for stdout) |
 | `-d, --output-dir` | `.` | Output directory for generated files |
 | `--noise-scale` | `0.4` | Generation noise scale, in `[0, 5]` (0 = deterministic) |
@@ -179,7 +179,7 @@ before loading the model with `--streaming cannot be combined with --<flag>`
 | `--streaming` | `false` | Synthesize sentence by sentence and write each sentence to stdout as raw PCM int16 (no WAV header) as soon as it is synthesized. Not with `--output-file`, `--output-dir` or `--output-timing` |
 | `--output-raw` | `false` | Write raw PCM int16 to stdout (no WAV header); each input is synthesized as one utterance |
 | `--batch` | | Batch file with one text line per utterance |
-| `--json-input` | `false` | Boolean: read JSONL (`{phoneme_ids, speaker_id?, ...}` or `{text, language?, ...}`) from stdin. Piped stdin is also read without this flag, but only when neither `--text` nor `--batch` is given: those win over a pipe, so callers that always attach one (`docker run -i`, `subprocess.run(stdin=PIPE)`) can still use them. `--text`, `--batch` and `--json-input` are mutually exclusive |
+| `--json-input` | `false` | Boolean: read JSONL (`{phoneme_ids, speaker_id?, ...}` or `{text, language?, ...}`) from stdin. Piped stdin is also read without this flag, but only when neither `--text` nor `--batch` is given: those win over a pipe, so callers that always attach one (`docker run -i`, `subprocess.run(stdin=PIPE)`) can still use them. `--text`, `--batch` and `--json-input` are mutually exclusive. A line may give `speaker_id` and `speaker_embedding` together: a model with a `sid` input gets the id, and the embedding goes beside it (`speaker_embedding_mask` 1 when the model has one) |
 | `--output-timing` | | Write phoneme timing to file |
 | `--timing-format` | `json` | Timing output format (json / tsv / srt) |
 | `--reference-audio` | | Voice cloning input WAV; use with a compatible encoder model and the published zs-v1 preprocessing flow |

@@ -352,9 +352,10 @@ func runSynthesize(cmd *cobra.Command, args []string) error {
 
 	// Validate voice-cloning flags. --reference-audio and --speaker-embedding
 	// are mutually exclusive (matches Rust CLI behavior). When either is
-	// specified, an explicit --speaker is also rejected because the embedding
-	// path overrides speaker_id selection inside the engine and combining the
-	// two is ambiguous (matches piperplus.SynthesisRequest.Validate).
+	// specified, an explicit --speaker is also rejected: a flag rule, as in
+	// the Rust and C# CLIs. The library and a JSONL line accept a speaker id
+	// with an embedding (sid gets the id, the embedding goes beside it;
+	// docs/spec/onnx-io-signature.toml [runtime_feed]).
 	if referenceAudio != "" && speakerEmbedding != "" {
 		return fmt.Errorf("--reference-audio and --speaker-embedding are mutually exclusive")
 	}

@@ -13,7 +13,9 @@ package piperplus
 // The feed each one hands to the session is captured right before the run
 // (OnnxEngine.feedObserver) and compared with the case's expected_feed:
 // dtype, shape and values of sid / lid / speaker_embedding /
-// speaker_embedding_mask, and that nothing else of these is fed.
+// speaker_embedding_mask, and that nothing else of these is fed. A case
+// with with_embedding is also run with speaker id 1 and the embedding
+// together (withSpeakerID1AndEmbedding).
 
 import (
 	"bytes"
@@ -275,6 +277,37 @@ func caseScenarios(c onnxIOKindCase) map[string]scenarioArgs {
 			out[name] = scenarioArgs{speakerID: 1}
 		}
 	}
+	if _, ok := c.ExpectedFeed["with_embedding"]; ok {
+		out[withSpeakerID1AndEmbedding] = scenarioArgs{speakerID: 1, embedding: unitEmbedding(*c.SpeakerEmbeddingWidth)}
+	}
+	return out
+}
+
+// withSpeakerID1AndEmbedding is a scenario the test derives from the
+// fixture: speaker id 1 and the caller embedding together. sid, when the
+// graph declares it, is always fed the caller's id, also with an embedding
+// (docs/spec/onnx-io-signature.toml [runtime_feed]), so the expected feed is
+// with_embedding's with sid taken from with_speaker_id_1. A graph without
+// sid does not read the id.
+const withSpeakerID1AndEmbedding = "with_speaker_id_1_and_embedding"
+
+// scenarioFeed returns the expected feed of a scenario of caseScenarios.
+func scenarioFeed(t *testing.T, c onnxIOKindCase, scenario string) map[string]onnxFeedSpec {
+	t.Helper()
+	if scenario != withSpeakerID1AndEmbedding {
+		return c.ExpectedFeed[scenario]
+	}
+	out := map[string]onnxFeedSpec{}
+	for name, spec := range c.ExpectedFeed["with_embedding"] {
+		out[name] = spec
+	}
+	if _, declaresSid := out["sid"]; declaresSid {
+		sid, ok := c.ExpectedFeed["with_speaker_id_1"]["sid"]
+		if !ok {
+			t.Fatalf("%s: with_embedding feeds sid but with_speaker_id_1 has no sid", c.Name)
+		}
+		out["sid"] = sid
+	}
 	return out
 }
 
@@ -444,7 +477,7 @@ func TestOnnxIOKinds_PublicEntryPoints(t *testing.T) {
 						t.Errorf("%s: the session never ran", label)
 					}
 					for _, f := range got {
-						checkFeed(t, label, f, c.ExpectedFeed[scenario])
+						checkFeed(t, label, f, scenarioFeed(t, c, scenario))
 					}
 					checkDurations(t, label, ep.name, c, fx, res, logs.String())
 				}

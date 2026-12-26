@@ -1,7 +1,6 @@
 package piperplus
 
 import (
-	"errors"
 	"testing"
 )
 
@@ -31,21 +30,18 @@ func TestValidate_SpeakerEmbeddingOnly_OK(t *testing.T) {
 	}
 }
 
-// TestValidate_BothSet_ReturnsError ensures specifying both a non-zero
-// SpeakerID and a non-empty SpeakerEmbedding returns
-// ErrSpeakerIDEmbeddingExclusive (matching Python/Rust behavior).
-func TestValidate_BothSet_ReturnsError(t *testing.T) {
+// TestValidate_BothSet_OK ensures a non-zero SpeakerID and a non-empty
+// SpeakerEmbedding may be given together: sid (when declared) is fed the
+// caller's id beside the embedding (docs/spec/onnx-io-signature.toml
+// [runtime_feed]), so ErrSpeakerIDEmbeddingExclusive is no longer returned.
+func TestValidate_BothSet_OK(t *testing.T) {
 	req := &SynthesisRequest{
 		PhonemeIDs:       []int64{1, 2, 3},
 		SpeakerID:        3,
 		SpeakerEmbedding: make([]float32, 256),
 	}
-	err := req.Validate()
-	if err == nil {
-		t.Fatal("expected error when both speaker_id and speaker_embedding are set, got nil")
-	}
-	if !errors.Is(err, ErrSpeakerIDEmbeddingExclusive) {
-		t.Fatalf("expected ErrSpeakerIDEmbeddingExclusive, got %v", err)
+	if err := req.Validate(); err != nil {
+		t.Fatalf("expected nil error when both speaker_id and speaker_embedding are set, got %v", err)
 	}
 }
 
@@ -71,9 +67,7 @@ func TestValidate_NilRequest_OK(t *testing.T) {
 }
 
 // TestValidate_EmptyEmbeddingSlice_OK ensures a non-nil but empty
-// SpeakerEmbedding slice (len == 0) is treated as "unset" and does not
-// conflict with a non-zero SpeakerID. The mutual-exclusion check uses len()
-// rather than nil-ness so callers can pre-allocate slices safely.
+// SpeakerEmbedding slice (len == 0) with a non-zero SpeakerID passes.
 func TestValidate_EmptyEmbeddingSlice_OK(t *testing.T) {
 	req := &SynthesisRequest{
 		PhonemeIDs:       []int64{1, 2, 3},
@@ -86,10 +80,8 @@ func TestValidate_EmptyEmbeddingSlice_OK(t *testing.T) {
 }
 
 // TestValidateOptions_OK ensures SynthesisOptions.Validate accepts in-range
-// scales whatever the speaker fields hold: the speaker_id ×
-// speaker_embedding check lives on SynthesisRequest because that is the
-// engine-facing canonical gate. The scale ranges are tested against the
-// shared fixture in scale_range_test.go.
+// scales whatever the speaker fields hold. The scale ranges are tested
+// against the shared fixture in scale_range_test.go.
 func TestValidateOptions_OK(t *testing.T) {
 	opts := &SynthesisOptions{SpeakerID: 5, NoiseScale: 0.4, LengthScale: 1.0, NoiseW: 0.5}
 	if err := opts.Validate(); err != nil {
