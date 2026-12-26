@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798249624878,
+  "lastUpdate": 1798258947542,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -4422,6 +4422,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 230.6,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "d686a5e8b3e1e5a755f3673ffdbb159a5d23e2f7",
+          "message": "feat(train): detect legacy vs canonical PQMF bank in checkpoints and ONNX (#1444) (#1465)\n\nAdd `python -m piper_train.tools.detect_pqmf_variant`, which reports per\ninput whether a model carries the pre-2026-08 (legacy) or the current\n(canonical) PQMF filter bank, as JSON: legacy / canonical / unknown /\nabsent. Nothing in a checkpoint or config.json records the bank, and the\nbuffer shapes are the same, so the tool compares coefficient values.\n\n- Checkpoints: every `<prefix>{analysis,synthesis,updown}_filter` group of\n  the model state_dict (Lightning `model_g.dec.pqmf.*` and `pqmf.*`; nested\n  dicts, pickled generators and TorchScript archives too). Disagreeing\n  groups are `unknown`; the reason says a load keeps `pqmf.*`. EMA state\n  is not used (EMA copies parameters, the filters are buffers). Loads with\n  weights_only=True unless --trust-checkpoint.\n- ONNX: initializers, Constant nodes, subgraphs and functions selected by\n  shape ((1,4,63)/(4,1,63)/(4,63) and (4,1,4)), never by node name, so\n  FP16, opset 17, unfolded, onnxsim and streaming decoder exports work.\n  Any non-matching PQMF-shaped tensor makes the result `unknown`.\n- Tolerance max(1e-3, 2*eps(dtype)*max|ref|): FP16 rounding is <= ~1.2e-4,\n  the banks are >= 0.34 apart, and near misses (Kaiser beta 8: 2.2e-3,\n  phase-correct cutoff 0.15: 1.3e-2) are rejected; 1e-2 would accept the\n  beta-8 bank.\n- References are built from PQMF() and the legacy generator, now\n  `piper_train.vits.mb_istft.legacy_pqmf_coefficients` (moved from the\n  test fixture, bit-identical); tests pin spot values independently.\n- Exit 0 known / 1 unknown / 2 unreadable (error entry kept in the array).\n\nThe tool never rewrites a model. The rules and the no-automatic-replacement\npolicy are in the new [pqmf_variant] table of\ndocs/spec/checkpoint-compat-contract.toml, which a test checks against the\ntool. python-tests now also triggers on that contract file.",
+          "timestamp": "2026-12-25T23:05:29-05:00",
+          "tree_id": "398fcf5e3df08179ffc8854aabd53f8767c88131",
+          "url": "https://github.com/ayutaz/piper-plus/commit/d686a5e8b3e1e5a755f3673ffdbb159a5d23e2f7"
+        },
+        "date": 1798258946130,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.1015,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 25.3,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 38.3,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 535.7,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 215.1,
             "unit": "MB"
           },
           {
