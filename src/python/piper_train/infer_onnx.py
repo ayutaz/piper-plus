@@ -13,6 +13,7 @@ import numpy as np
 
 from .ort_utils import (
     SPEAKER_EMBEDDING_FALLBACK_DIM,
+    SPEAKER_EMBEDDING_WRONG_DIM_ERROR,
     build_conditioning_feed,
     create_session_with_cache,
     run_and_read_outputs,
@@ -130,6 +131,29 @@ def parse_jsonl_prosody_features(utt: dict) -> list[list[int]] | None:
             f"elements for {num_ids} phoneme_ids)"
         )
     return [_decode_prosody_element(i, e) for i, e in enumerate(field)]
+
+
+def parse_jsonl_id(utt: dict, key: str) -> int | None:
+    """``speaker_id`` / ``language_id`` of one JSONL utterance.
+
+    docs/spec/onnx-io-signature.toml ``[runtime_feed.jsonl_ids]``: a JSON
+    integer >= 0. ``null`` or a missing key is "not given" (``None``; the
+    feed then gets 0 when the graph declares the input). A string (``"1"``),
+    a float, a boolean or any other type raises ``ValueError`` starting with
+    ``piper-plus: <key>: wrong-dtype``, a negative integer one starting with
+    ``piper-plus: <key>: out-of-range``.
+    """
+    value = utt.get(key)
+    if value is None:
+        return None
+    if not _is_json_int(value):
+        raise ValueError(
+            f"piper-plus: {key}: wrong-dtype (got {type(value).__name__} "
+            f"{value!r}; expected a JSON integer >= 0)"
+        )
+    if value < 0:
+        raise ValueError(f"piper-plus: {key}: out-of-range (got {value}; must be >= 0)")
+    return value
 
 
 # Minimum body length (excluding BOS/EOS) for Strategy A to apply.
@@ -660,6 +684,20 @@ def _find_speaker_encoder(model_path: Path) -> Path | None:
     return None
 
 
+_SPK_EMB_ERROR_PREFIX = "piper-plus: speaker_embedding: "
+
+
+def _check_embedding_width(emb: np.ndarray, embedding_dim: int, path: Path) -> None:
+    """Exit with ``piper-plus: speaker_embedding: wrong-dim`` when ``emb`` has
+    not the model's width (docs/spec/onnx-io-signature.toml [runtime_feed]);
+    the file is never padded or cut to fit."""
+    if emb.size != embedding_dim:
+        raise SystemExit(
+            f"{SPEAKER_EMBEDDING_WRONG_DIM_ERROR}: the model takes "
+            f"{embedding_dim} values, {path} has {emb.size}"
+        )
+
+
 def _resolve_speaker_embedding(
     *,
     speaker_audio: str | None,
@@ -687,17 +725,16 @@ def _resolve_speaker_embedding(
     # 1. Direct .npy file
     if speaker_embedding_path is not None:
         emb_path = Path(speaker_embedding_path)
-        if not emb_path.exists():
-            _LOGGER.error("Speaker embedding file not found: %s", emb_path)
-            sys.exit(1)
-        emb = np.load(str(emb_path)).astype(np.float32)
-        if emb.shape != (embedding_dim,):
-            _LOGGER.error(
-                "Speaker embedding has wrong shape: %s (expected (%d,))",
-                emb.shape,
-                embedding_dim,
-            )
-            sys.exit(1)
+        if not emb_path.is_file():
+            raise SystemExit(f"{_SPK_EMB_ERROR_PREFIX}file-not-found ({emb_path})")
+        try:
+            loaded = np.load(str(emb_path), allow_pickle=False)
+            emb = np.asarray(loaded, dtype=np.float32).reshape(-1)
+        except (OSError, TypeError, ValueError) as e:
+            raise SystemExit(
+                f"{_SPK_EMB_ERROR_PREFIX}unreadable ({emb_path}: {e})"
+            ) from None
+        _check_embedding_width(emb, embedding_dim, emb_path)
         _LOGGER.info("Loaded speaker embedding from %s", emb_path)
         return emb
 
@@ -731,9 +768,8 @@ def _resolve_speaker_embedding(
         for search_dir in search_dirs:
             npy_path = search_dir / f"speaker_{speaker_id}.npy"
             if npy_path.exists():
-                emb = np.load(str(npy_path)).astype(np.float32)
-                if emb.ndim != 1 or emb.shape[0] != embedding_dim:
-                    emb = emb.reshape(embedding_dim)
+                emb = np.load(str(npy_path)).astype(np.float32).reshape(-1)
+                _check_embedding_width(emb, embedding_dim, npy_path)
                 _LOGGER.info(
                     "Loaded per-speaker embedding for speaker_id=%d from %s",
                     speaker_id,
@@ -1147,7 +1183,9 @@ def main():
     parser.add_argument(
         "--speaker-embedding",
         default=None,
-        help="Path to pre-computed speaker embedding .npy file (192-dim float32).",
+        help="Path to pre-computed speaker embedding .npy file with the width the "
+        "model's speaker_embedding input takes (192 for zero-shot models, 256 for "
+        "v1.12 voice-cloning models); another width is an error.",
     )
     parser.add_argument(
         "--dataset-dir",
@@ -1415,17 +1453,24 @@ def main():
     # prosody_features is validated for every line before any synthesis,
     # before padding and whether or not the model declares the input
     # (Issue #1086, docs/spec/inference-input-contract.toml).
+    # speaker_id / language_id likewise: a JSON integer >= 0, null or absent
+    # (docs/spec/onnx-io-signature.toml [runtime_feed.jsonl_ids]).
     prosody_rows: list[list[list[int]] | None] = []
+    line_ids: list[tuple[int | None, int | None]] = []
     for line_number, utt in enumerate(utterances, start=1):
         try:
             prosody_rows.append(parse_jsonl_prosody_features(utt))
+            line_ids.append(
+                (parse_jsonl_id(utt, "speaker_id"), parse_jsonl_id(utt, "language_id"))
+            )
         except ValueError as e:
-            raise SystemExit(f"{e} [JSONL line {line_number}]") from None
+            where = "" if args.text else f" [JSONL line {line_number}]"
+            raise SystemExit(f"{e}{where}") from None
 
     for i, utt in enumerate(utterances):
         utt_id = str(i)
         phoneme_ids = utt["phoneme_ids"]
-        speaker_id = utt.get("speaker_id")
+        speaker_id, language_id = line_ids[i]
         # [a1, a2, a3] rows checked above; Strategy A padding inserts None.
         prosody_features_data = prosody_rows[i]
 
@@ -1462,12 +1507,11 @@ def main():
         # of the graph width with mask 0.
         spk_emb = None
         if has_spk_emb:
+            # A JSONL embedding goes to build_conditioning_feed as given: one
+            # that is not numbers or not the graph width is refused there
+            # (wrong-dtype / wrong-dim), never fitted to the model.
             utt_spk_emb = utt.get("speaker_embedding")
-            spk_emb = (
-                np.array(utt_spk_emb, dtype=np.float32)
-                if utt_spk_emb is not None
-                else resolved_spk_emb
-            )
+            spk_emb = utt_spk_emb if utt_spk_emb is not None else resolved_spk_emb
         if speaker_id is None:
             speaker_id = args.speaker_id
         try:
@@ -1475,7 +1519,7 @@ def main():
                 build_conditioning_feed(
                     model,
                     speaker_id=speaker_id,
-                    language_id=utt.get("language_id"),
+                    language_id=language_id,
                     speaker_embedding=spk_emb,
                 )
             )

@@ -419,13 +419,15 @@ class PiperInferenceEngine:
             length_scale,
             noise_scale_w,
         )
-        output_names = [o.name for o in self.model.get_outputs()]
-        outputs = self.model.run(output_names, inputs)
-
-        # Read by name; the audio output is not used here.
-        if "durations" not in output_names:
+        # Outputs by name, with the same checks as synthesize(): no "output"
+        # raises "piper-plus: output: missing", a non-float32 audio output
+        # "piper-plus: output: wrong-dtype". A non-float32 durations output
+        # comes back as None with a "piper-plus: durations: wrong-dtype"
+        # warning and is treated like a graph without durations (400).
+        _audio, durations = run_and_read_outputs(self.model, inputs)
+        if durations is None:
             return None
-        durations = np.asarray(outputs[output_names.index("durations")]).reshape(-1)
+        durations = durations.reshape(-1)
 
         # If durations length disagrees with phoneme_ids (unusual but possible
         # with non-conventional exports), fall back to the shorter length.
@@ -590,14 +592,23 @@ def main():
         if not args.text:
             print("--text is required in CLI mode")
             sys.exit(1)
-        audio = engine.synthesize(
-            args.text,
-            language=args.language,
-            speaker_id=args.speaker_id,
-            noise_scale=args.noise_scale,
-            length_scale=args.length_scale,
-            noise_scale_w=args.noise_w,
-        )
+        # The output file is written only after the synthesis succeeded; a
+        # "piper-plus: ..." error (output missing / wrong-dtype, ...) is one
+        # line on stderr with a non-zero exit, no stack trace and no file
+        # (docs/spec/onnx-io-signature.toml [runtime_feed.cli]).
+        try:
+            audio = engine.synthesize(
+                args.text,
+                language=args.language,
+                speaker_id=args.speaker_id,
+                noise_scale=args.noise_scale,
+                length_scale=args.length_scale,
+                noise_scale_w=args.noise_w,
+            )
+        except ValueError as e:
+            if str(e).startswith("piper-plus: "):
+                raise SystemExit(str(e)) from None
+            raise
         sf.write(args.output, audio, engine.sample_rate)
         print(f"Audio saved to: {args.output}")
 

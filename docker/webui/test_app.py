@@ -9,6 +9,7 @@ module.
 import ast
 import importlib.util
 import json
+import logging
 import shutil
 import textwrap
 from pathlib import Path
@@ -576,7 +577,16 @@ class TestSynthesizeShortText:
 _KINDS_DIR = _REPO_ROOT / "tests" / "fixtures" / "onnx_io_kinds"
 _KINDS = json.loads((_KINDS_DIR / "cases.json").read_text(encoding="utf-8"))
 _KIND_IDS: list[int] = _KINDS["phoneme_ids"]
-_WRONG_DTYPE = "piper-plus: output: wrong-dtype"
+# Error / warning codes of the fixture -> the message prefixes
+# (docs/spec/onnx-io-signature.toml [runtime_feed]).
+_KIND_ERRORS: dict[str, str] = _KINDS["errors"]
+_KIND_WARNINGS: dict[str, str] = _KINDS["warnings"]
+_AUDIO_KINDS = [c for c in _KINDS["cases"] if c["expect"] == "audio"]
+_ERROR_KINDS = [c for c in _KINDS["cases"] if c["expect"] == "error"]
+_SPEAKER_ID_1_KINDS = [
+    c for c in _AUDIO_KINDS if "with_speaker_id_1" in c["expected_feed"]
+]
+_CONDITIONING_INPUTS = ("sid", "lid", "speaker_embedding", "speaker_embedding_mask")
 
 
 class _RecordingSession:
@@ -597,6 +607,11 @@ def _synthesize_for_kind(case: dict, tmp_path: Path):
     shutil.copyfile(_REPO_ROOT / case["model"], model)
     config = json.loads((_REPO_ROOT / case["config"]).read_text(encoding="utf-8"))
     session = _RecordingSession(onnxruntime.InferenceSession(str(model)))
+    trims: list = []
+
+    def trim_short_text_output(audio, durations, *_a, **_kw):
+        trims.append(durations)
+        return audio
 
     ns: dict = {
         "np": np,
@@ -618,64 +633,102 @@ def _synthesize_for_kind(case: dict, tmp_path: Path):
             length_scale=kw["length_scale"],
             noise_scale_w=kw["noise_scale_w"],
         ),
-        "trim_short_text_output": lambda audio, *_a, **_kw: audio,
+        "trim_short_text_output": trim_short_text_output,
     }
     exec(_extract_function("audio_float_to_int16"), ns)  # noqa: S102
     exec(_extract_function("synthesize"), ns)  # noqa: S102
-    return ns["synthesize"], session, config
+    return ns["synthesize"], session, config, trims
+
+
+def _assert_feed_matches_expected(case: dict, feed: dict, scenario: str) -> None:
+    """Exactly the declared inputs, and the sid / lid / speaker_embedding /
+    mask values of ``expected_feed[scenario]`` (computed by build_fixtures.py
+    with the training-side reference, not copied from a runtime)."""
+    declared = case["inputs"]
+    assert set(feed) == set(declared)
+    for name, spec in declared.items():
+        assert feed[name].dtype == np.dtype(spec["dtype"]), name
+    expected = case["expected_feed"][scenario]
+    for name in _CONDITIONING_INPUTS:
+        if name not in expected:
+            assert name not in feed, name
+            continue
+        want = expected[name]
+        got = np.asarray(feed[name])
+        assert got.dtype == np.dtype(want["dtype"]), name
+        assert list(got.shape) == want["shape"], name
+        if "values" in want:
+            values = np.asarray(want["values"]).reshape(want["shape"])
+        else:
+            values = np.full(want["shape"], want["fill"])
+        np.testing.assert_allclose(
+            got.astype(np.float64), values, rtol=0, atol=1e-7, err_msg=name
+        )
+
+
+def _language(case: dict) -> str:
+    # A case without a language gets a code its (absent) language_id_map
+    # does not hold: lid falls back to 0, as expected_feed says.
+    return case["language"] or "ja"
 
 
 class TestSynthesizeEveryOnnxKind:
     @pytest.mark.parametrize(
-        "case",
-        [c for c in _KINDS["cases"] if c["expect"] == "audio"],
-        ids=[c["name"] for c in _KINDS["cases"] if c["expect"] == "audio"],
+        "case", _AUDIO_KINDS, ids=[c["name"] for c in _AUDIO_KINDS]
     )
-    def test_audio_and_declared_feed(self, case, tmp_path):
-        synthesize, session, config = _synthesize_for_kind(case, tmp_path)
-        language = case["language"] or "ja"
-        sample_rate, audio = synthesize(
-            "a longer sentence", "model.onnx", 0, language, 0.667, 1.0, 0.8
-        )
+    def test_audio_and_expected_feed(self, case, tmp_path, caplog):
+        synthesize, session, config, trims = _synthesize_for_kind(case, tmp_path)
+        with caplog.at_level(logging.WARNING):
+            sample_rate, audio = synthesize(
+                "a longer sentence", "model.onnx", 0, _language(case), 0.667, 1.0, 0.8
+            )
         assert sample_rate == config["audio"]["sample_rate"]
         assert audio.dtype == np.int16
         assert audio.ndim == 1
         assert audio.size > 0
+        _assert_feed_matches_expected(case, session.feeds[-1], "default")
 
-        feed = session.feeds[-1]
-        declared = case["inputs"]
-        assert set(feed) == set(declared)
-        for name, spec in declared.items():
-            assert feed[name].dtype == np.dtype(spec["dtype"]), name
-        if "sid" in declared:
-            assert feed["sid"].reshape(-1).tolist() == [0]
-        if "lid" in declared:
-            assert feed["lid"].reshape(-1).tolist() == [
-                config.get("language_id_map", {}).get(language, 0)
-            ]
-        if "speaker_embedding" in declared:
-            width = declared["speaker_embedding"]["shape"][1]
-            assert feed["speaker_embedding"].shape == (
-                1,
-                width if isinstance(width, int) else 192,
-            )
-        if "speaker_embedding_mask" in declared:
-            assert feed["speaker_embedding_mask"].reshape(-1).tolist() == [0]
+        # A non-float32 durations output is treated as absent (the trim gets
+        # none) with a "piper-plus: durations: wrong-dtype" warning.
+        durations_usable = (
+            "durations" in case["outputs"] and case.get("durations") != "absent"
+        )
+        assert (trims[-1] is not None) == durations_usable
+        warning = _KIND_WARNINGS["durations-dtype"]
+        logged = [r.getMessage() for r in caplog.records]
+        hits = [m for m in logged if m.startswith(warning)]
+        if case.get("warning") == "durations-dtype":
+            assert hits, logged
+        else:
+            assert not hits, hits
 
     @pytest.mark.parametrize(
-        "case",
-        [c for c in _KINDS["cases"] if c["expect"] == "error"],
-        ids=[c["name"] for c in _KINDS["cases"] if c["expect"] == "error"],
+        "case", _SPEAKER_ID_1_KINDS, ids=[c["name"] for c in _SPEAKER_ID_1_KINDS]
     )
-    def test_non_float32_audio_output_is_an_error(self, case, tmp_path):
-        synthesize, _session, _config = _synthesize_for_kind(case, tmp_path)
-        with pytest.raises(ValueError, match=f"^{_WRONG_DTYPE}"):
+    def test_speaker_id_1_is_fed_as_sid(self, case, tmp_path):
+        synthesize, session, _config, _trims = _synthesize_for_kind(case, tmp_path)
+        synthesize(
+            "a longer sentence", "model.onnx", 1, _language(case), 0.667, 1.0, 0.8
+        )
+        _assert_feed_matches_expected(case, session.feeds[-1], "with_speaker_id_1")
+
+    @pytest.mark.parametrize(
+        "case", _ERROR_KINDS, ids=[c["name"] for c in _ERROR_KINDS]
+    )
+    def test_output_error(self, case, tmp_path):
+        """fp16-output: piper-plus: output: wrong-dtype; missing-output:
+        piper-plus: output: missing (no other output is read as the audio)."""
+        synthesize, session, _config, _trims = _synthesize_for_kind(case, tmp_path)
+        prefix = _KIND_ERRORS[case["error"]]
+        with pytest.raises(ValueError, match=f"^{prefix}"):
             synthesize(
                 "a longer sentence",
                 "model.onnx",
                 0,
-                case["language"] or "ja",
+                _language(case),
                 0.667,
                 1.0,
                 0.8,
             )
+        if case["error"] == "output-missing":
+            assert not session.feeds

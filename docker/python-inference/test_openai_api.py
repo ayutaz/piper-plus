@@ -853,6 +853,132 @@ _PLAIN_INPUTS_FOR_FEED = [
 ]
 
 
+# ---- [runtime_feed] cases added with the fixture's schema 2 ----
+#
+# tests/fixtures/onnx_io_kinds/cases.json is not in the image this file runs
+# in (docker-build.yml mounts only this file), so these use fake sessions;
+# src/python/tests/test_onnx_runtime_feed_kinds.py runs the engine on the
+# real fixture models and compares every fed value with expected_feed.
+_DURATIONS_WARNING = "piper-plus: durations: wrong-dtype"
+
+
+def _outputs_with_durations(durations_dtype):
+    def run_outputs(feed):
+        n = feed["input"].shape[1]
+        return {
+            "output": np.full((1, 1, n * 256), 0.5, dtype=np.float32),
+            "durations": np.ones((1, n), dtype=durations_dtype),
+        }
+
+    return run_outputs
+
+
+class TestRuntimeFeedSchema2:
+    def test_missing_output_is_an_error_before_the_run(self, engine_factory):
+        """missing-output: no output named "output"; no other output (the
+        "audio" here) is read as the audio, and the session never runs."""
+        engine, session = engine_factory(
+            _PLAIN_INPUTS_FOR_FEED,
+            output_names=("audio", "durations"),
+            run_outputs=lambda feed: {
+                "audio": np.full((1, 1, 4096), 0.5, dtype=np.float32),
+                "durations": np.ones((1, feed["input"].shape[1]), dtype=np.float32),
+            },
+        )
+        with pytest.raises(ValueError, match=r"^piper-plus: output: missing"):
+            engine.synthesize("a")
+        with pytest.raises(ValueError, match=r"^piper-plus: output: missing"):
+            engine.synthesize_with_timing("a")
+        assert session.last_feed is None
+
+    def test_int64_durations_returns_audio_and_warns(self, engine_factory, caplog):
+        """int64-durations: the audio is returned, the durations are treated
+        as absent, with a warning."""
+        engine, _ = engine_factory(
+            _PLAIN_INPUTS_FOR_FEED,
+            output_names=("output", "durations"),
+            run_outputs=_outputs_with_durations(np.int64),
+        )
+        with caplog.at_level("WARNING"):
+            audio = engine.synthesize("a")
+        assert audio.dtype == np.int16
+        assert audio.size > 0
+        assert _DURATIONS_WARNING in caplog.text
+
+    def test_int64_durations_gives_no_timing(self, engine_factory, caplog):
+        """As for a graph without durations: None, which /api/phoneme-timing
+        maps to 400."""
+        engine, _ = engine_factory(
+            _PLAIN_INPUTS_FOR_FEED,
+            output_names=("output", "durations"),
+            run_outputs=_outputs_with_durations(np.int64),
+        )
+        with caplog.at_level("WARNING"):
+            assert engine.synthesize_with_timing("a") is None
+        assert _DURATIONS_WARNING in caplog.text
+
+    def test_float32_durations_give_timing_without_warning(
+        self, engine_factory, caplog
+    ):
+        engine, _ = engine_factory(
+            _PLAIN_INPUTS_FOR_FEED,
+            output_names=("output", "durations"),
+            run_outputs=_outputs_with_durations(np.float32),
+        )
+        with caplog.at_level("WARNING"):
+            result = engine.synthesize_with_timing("a")
+        assert result is not None
+        assert result["phonemes"]
+        assert _DURATIONS_WARNING not in caplog.text
+
+    def test_reversed_output_order_gives_timing(self, engine_factory):
+        """reversed-output-order: durations, output; both read by name."""
+        run = _outputs_with_durations(np.float32)
+        engine, _ = engine_factory(
+            _PLAIN_INPUTS_FOR_FEED,
+            output_names=("durations", "output"),
+            run_outputs=run,
+        )
+        result = engine.synthesize_with_timing("a")
+        assert result is not None
+        assert result["phonemes"]
+
+    def test_sid_is_fed_with_a_single_speaker_config(self, engine_factory):
+        """sid-single-speaker-config: the graph declares sid; the speaker id
+        (or 0) is fed whatever the config says."""
+        engine, session = engine_factory(
+            [*_PLAIN_INPUTS_FOR_FEED, ("sid", ["batch"])],
+        )
+        engine.synthesize("a", speaker_id=1)
+        assert session.last_feed["sid"].dtype == np.int64
+        assert session.last_feed["sid"].tolist() == [1]
+        engine.synthesize("a")
+        assert session.last_feed["sid"].tolist() == [0]
+
+    def test_lid_is_fed_without_a_language_id_map(self, engine_factory):
+        """lid-without-language-map: the model loads and lid 0 is fed."""
+        engine, session = engine_factory([*_PLAIN_INPUTS_FOR_FEED, ("lid", ["batch"])])
+        engine.language_id_map = {}
+        engine.synthesize("a", language="en")
+        assert session.last_feed["lid"].dtype == np.int64
+        assert session.last_feed["lid"].tolist() == [0]
+
+    def test_symbolic_embedding_width_feeds_192_zeros(self, engine_factory):
+        """symbolic-embedding-width: the zero embedding is 192 wide."""
+        engine, session = engine_factory(
+            [
+                *_PLAIN_INPUTS_FOR_FEED,
+                ("speaker_embedding", ["batch", "embedding_dim"]),
+            ],
+        )
+        engine.synthesize("a")
+        emb = session.last_feed["speaker_embedding"]
+        assert emb.shape == (1, 192)
+        assert emb.dtype == np.float32
+        assert not emb.any()
+        assert "speaker_embedding_mask" not in session.last_feed
+
+
 # ---- Audio settings from config.json (issue #1078) ----
 #
 # config.json names the frame hop ``audio.hop_size`` (``hop_length`` is not a

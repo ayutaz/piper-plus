@@ -71,8 +71,16 @@ def test_timing_keeps_tokens_ids_and_prosody(phonemizer, id_map, caplog):
     engine.hop_size = 256
     engine.sample_rate = 22050
     engine.model = MagicMock()
-    engine.model.get_outputs.return_value = [SimpleNamespace(name="durations")]
-    engine.model.run.return_value = [np.array([[1, 2, 3, 4]])]
+    # A graph as exported: "output" (float32 audio) and float32 "durations"
+    # (docs/spec/onnx-io-signature.toml [runtime_feed]).
+    engine.model.get_outputs.return_value = [
+        SimpleNamespace(name="output"),
+        SimpleNamespace(name="durations"),
+    ]
+    engine.model.run.return_value = [
+        np.zeros((1, 1, 1024), dtype=np.float32),
+        np.array([[1, 2, 3, 4]], dtype=np.float32),
+    ]
     result = engine.synthesize_with_timing("音声")
     assert [p["phoneme"] for p in result["phonemes"]] == TOKENS
     inputs = engine.model.run.call_args.args[1]
@@ -102,7 +110,9 @@ def test_explicit_legacy_ids_take_precedence(phonemizer):
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MODEL = REPO_ROOT / "test" / "models" / "multilingual-test-medium.onnx"
 MODEL_CONFIG = MODEL.with_name(MODEL.name + ".json")
-OPENJTALK_GOLDEN = REPO_ROOT / "tests" / "fixtures" / "preprocess" / "legacy_paths_golden.json"
+OPENJTALK_GOLDEN = (
+    REPO_ROOT / "tests" / "fixtures" / "preprocess" / "legacy_paths_golden.json"
+)
 
 # Training-side sentence-end markers of the Japanese G2P
 # (piper_train.preprocess, _phonemize_batch_multilingual_impl).
@@ -201,14 +211,17 @@ def _engine_with_fake_model(config: dict, output_names: list[str], outputs):
 
 
 def test_short_text_padding_reaches_the_model():
-    """"はい。" (13 IDs) is padded to 15 between BOS and EOS (Strategy A)."""
+    """ "はい。" (13 IDs) is padded to 15 between BOS and EOS (Strategy A)."""
     config = _model_config()
     expected = _training_ids("はい。", "ja", config)
     assert len(expected) == 13
 
     def run(_names, inputs):
         n = inputs["input"].shape[1]
-        return [np.ones((1, 1, n * 256), dtype=np.float32), np.ones((1, n))]
+        return [
+            np.ones((1, 1, n * 256), dtype=np.float32),
+            np.ones((1, n), dtype=np.float32),
+        ]
 
     engine = _engine_with_fake_model(config, ["output", "durations"], run)
     audio = engine.synthesize("はい。")
@@ -233,7 +246,7 @@ def test_timing_skips_pad_bos_and_eos():
     engine = _engine_with_fake_model(
         config,
         ["output", "durations"],
-        [[np.zeros((1, 1, 256)), durations]],
+        [[np.zeros((1, 1, 256), dtype=np.float32), durations]],
     )
     result = engine.synthesize_with_timing("はい。")
     assert [p["phoneme"] for p in result["phonemes"]] == ["h", "a", "]", "[", "i"]
@@ -243,7 +256,9 @@ def test_timing_skips_pad_bos_and_eos():
     assert result["total_duration_ms"] == pytest.approx(sum(range(1, 14)) * frame_ms)
 
 
-@pytest.mark.skipif(not MODEL.exists(), reason="test/models/multilingual-test-medium.onnx")
+@pytest.mark.skipif(
+    not MODEL.exists(), reason="test/models/multilingual-test-medium.onnx"
+)
 def test_real_model_reads_a_short_text_at_full_length(monkeypatch):
     """Before the fix "はい。" came out 0.14 s long on the test model.
 
@@ -254,7 +269,9 @@ def test_real_model_reads_a_short_text_at_full_length(monkeypatch):
     monkeypatch.setenv("PIPER_PLUS_DISABLE_CACHE", "1")
     monkeypatch.setenv("PIPER_PLUS_DISABLE_WARMUP", "1")
     engine = inference.PiperInferenceEngine(str(MODEL), str(MODEL_CONFIG), device="cpu")
-    audio = engine.synthesize("はい。", language="ja", noise_scale=0.0, noise_scale_w=0.0)
+    audio = engine.synthesize(
+        "はい。", language="ja", noise_scale=0.0, noise_scale_w=0.0
+    )
     assert len(audio) / engine.sample_rate >= 0.18
 
 
@@ -290,7 +307,10 @@ def test_one_latin_language_reads_cjk_punctuation_as_ascii(language, text, ascii
 
     def run(_names, inputs):
         n = inputs["input"].shape[1]
-        return [np.ones((1, 1, n * 256), dtype=np.float32), np.ones((1, n))]
+        return [
+            np.ones((1, 1, n * 256), dtype=np.float32),
+            np.ones((1, n), dtype=np.float32),
+        ]
 
     engine = _engine_with_fake_model(config, ["output", "durations"], run)
     engine.synthesize(text, language=language)

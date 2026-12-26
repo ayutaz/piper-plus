@@ -49,8 +49,9 @@ class SpeechStreamer:
             decoder_path, sess_options=sess_options
         )
 
-        # Warmup encoder only (decoder requires encoder output as input)
-        warmup_onnx_session(self.encoder)
+        # Warmup encoder only (decoder requires encoder output as input). The
+        # encoder has no "output" audio tensor, so its outputs are not read.
+        warmup_onnx_session(self.encoder, read_audio_output=False)
 
         self.sample_rate = sample_rate
         self.chunk_size = chunk_size

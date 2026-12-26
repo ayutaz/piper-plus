@@ -261,3 +261,133 @@ def test_run_inference_refuses_a_non_float32_audio_output():
     )
     with pytest.raises(ValueError, match=r"^piper-plus: output: wrong-dtype"):
         benchmark._run_inference(session, {})
+
+
+def test_run_inference_refuses_a_graph_without_output():
+    """[runtime_feed] audio_missing_error: no other output is read as the
+    audio, and the session does not run."""
+    import numpy as np
+    import pytest
+
+    session = _FeedSession(
+        _BASE_INPUTS,
+        {
+            "audio": np.zeros((1, 1, 8), dtype=np.float32),
+            "durations": np.ones((1, 3), dtype=np.float32),
+        },
+    )
+    with pytest.raises(ValueError, match=r"^piper-plus: output: missing"):
+        benchmark._run_inference(session, {})
+    assert session.requested is None
+
+
+# ---------------------------------------------------------------------------
+# The shared fixture (docs/spec/onnx-io-signature.toml [runtime_feed]): the
+# benchmark's own feed on every model, compared with expected_feed
+# (computed by build_fixtures.py with piper_train.ort_utils, not copied from
+# this script).
+# ---------------------------------------------------------------------------
+_KINDS_DIR = REPO_ROOT / "tests" / "fixtures" / "onnx_io_kinds"
+
+
+def _kinds() -> dict:
+    import json
+
+    return json.loads((_KINDS_DIR / "cases.json").read_text(encoding="utf-8"))
+
+
+_KINDS = _kinds()
+_CONDITIONING = ("sid", "lid", "speaker_embedding", "speaker_embedding_mask")
+
+
+def _real_session(case: dict, tmp_path: Path):
+    import shutil
+
+    import onnxruntime
+
+    model = tmp_path / Path(case["model"]).name
+    shutil.copyfile(REPO_ROOT / case["model"], model)
+    return onnxruntime.InferenceSession(str(model))
+
+
+def _assert_matches_expected(case: dict, feeds: dict, scenario: str) -> None:
+    import numpy as np
+
+    declared = case["inputs"]
+    assert set(feeds) == set(declared)
+    for name, spec in declared.items():
+        assert feeds[name].dtype == np.dtype(spec["dtype"]), name
+    expected = case["expected_feed"][scenario]
+    for name in _CONDITIONING:
+        if name not in expected:
+            assert name not in feeds, name
+            continue
+        want = expected[name]
+        got = np.asarray(feeds[name])
+        assert got.dtype == np.dtype(want["dtype"]), name
+        assert list(got.shape) == want["shape"], name
+        if "values" in want:
+            values = np.asarray(want["values"]).reshape(want["shape"])
+        else:
+            values = np.full(want["shape"], want["fill"])
+        np.testing.assert_allclose(
+            got.astype(np.float64), values, rtol=0, atol=1e-7, err_msg=name
+        )
+
+
+def _kind_params(predicate):
+    import pytest
+
+    return [pytest.param(c, id=c["name"]) for c in _KINDS["cases"] if predicate(c)]
+
+
+def _parametrize_kinds(predicate):
+    import pytest
+
+    return pytest.mark.parametrize("case", _kind_params(predicate))
+
+
+@_parametrize_kinds(lambda c: c["expect"] == "audio")
+def test_fixture_kind_feed_and_audio(case, tmp_path):
+    session = _real_session(case, tmp_path)
+    feeds = benchmark._build_inputs(
+        session,
+        _KINDS["phoneme_ids"],
+        speaker_id=0,
+        language_id=case["language_id"] or 0,
+    )
+    _assert_matches_expected(case, feeds, "default")
+    audio = benchmark._run_inference(session, feeds)
+    assert audio.dtype.name == "float32"
+    assert audio.ndim == 1
+    assert audio.size > 0
+
+
+@_parametrize_kinds(
+    lambda c: c["expect"] == "audio" and "with_speaker_id_1" in c["expected_feed"]
+)
+def test_fixture_kind_speaker_id_1(case, tmp_path):
+    session = _real_session(case, tmp_path)
+    feeds = benchmark._build_inputs(
+        session,
+        _KINDS["phoneme_ids"],
+        speaker_id=1,
+        language_id=case["language_id"] or 0,
+    )
+    _assert_matches_expected(case, feeds, "with_speaker_id_1")
+
+
+@_parametrize_kinds(lambda c: c["expect"] == "error")
+def test_fixture_kind_output_error(case, tmp_path):
+    import pytest
+
+    session = _real_session(case, tmp_path)
+    feeds = benchmark._build_inputs(
+        session,
+        _KINDS["phoneme_ids"],
+        speaker_id=0,
+        language_id=case["language_id"] or 0,
+    )
+    prefix = _KINDS["errors"][case["error"]]
+    with pytest.raises(ValueError, match=f"^{prefix}"):
+        benchmark._run_inference(session, feeds)
