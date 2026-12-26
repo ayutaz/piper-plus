@@ -179,9 +179,10 @@ jobs:
           done
           pip install --constraint "$constraint_file" "pyopenjtalk-plus==${OPENJTALK_VERSION}" inflect "nltk>=3.10.4" "joblib>=1.5.0" pypinyin
           rm -f "$constraint_file"
-          # Pinned nltk_data commit with sha256 checks (#1076).
-          python scripts/fetch_nltk_data.py --dest "$RUNNER_TEMP/nltk_data"
-          echo "NLTK_DATA=$RUNNER_TEMP/nltk_data" >> "$GITHUB_ENV"
+
+      # Pinned nltk_data commit with sha256 checks (#1076); exports NLTK_DATA.
+      - name: Fetch pinned NLTK data
+        uses: ./.github/actions/nltk-data
 
       - name: Smoke test all 7 languages
         shell: bash

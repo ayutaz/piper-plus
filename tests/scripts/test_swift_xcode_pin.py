@@ -202,7 +202,10 @@ def test_dev_push_runs_the_tests_on_an_ios_simulator():
     assert test, "no step runs xcodebuild test on an iOS simulator"
     for step in build + test:
         condition = step.get("if", "")
-        assert "github.event_name == 'push'" in condition, f"{step.get('name')}: must run on a push only, got {condition!r}"
+        # A push to dev and a dispatch on a branch (docs/ci/pr-vs-dev-matrix.md).
+        assert "github.event_name != 'pull_request'" in condition, (
+            f"{step.get('name')}: must run outside pull requests only, got {condition!r}"
+        )
         assert "matrix.release" in condition, f"{step.get('name')}: must run on the release Xcode entry only"
     releases = [entry for entry in _swift_matrix().get("include", []) if entry.get("release")]
     assert [str(entry["xcode"]) for entry in releases] == [_release_xcode()]

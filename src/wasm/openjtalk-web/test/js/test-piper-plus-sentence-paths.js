@@ -481,6 +481,95 @@ describe("synthesizeStreaming runs one inference per sentence (Issue #1089)", ()
   }
 });
 
+// Issue #1422: without options.language, a sentence's phoneme ids and lid
+// come from that sentence alone, as docs/spec/streaming-api-contract.toml
+// [sentence_language] requires of every runtime. The texts and their ids come
+// from the shared tests/fixtures/g2p/text_prosody_cases.json (made by the
+// training-side Python G2P), as src/cpp/tests/test_streaming_sentence_language
+// reads them. The fake phonemizer gives a case's ids only when it is asked in
+// that case's language, so a sentence read in another language is visible.
+const PROSODY_CASES = JSON.parse(
+  readFileSync(join(REPO_ROOT, "tests", "fixtures", "g2p", "text_prosody_cases.json"), "utf8")
+).cases;
+const fixtureCase = (language, text) => {
+  const found = PROSODY_CASES.find(
+    (c) => c.config === "multilingual6" && c.language === language && c.text === text
+  );
+  assert.ok(found, `fixture case ${language} ${text}`);
+  return found;
+};
+
+describe("synthesizeStreaming takes each sentence's language from that sentence (Issue #1422)", () => {
+  const JA = fixtureCase("ja", "こんにちは。");
+  const EN = fixtureCase("en", "This is a pen.");
+  const LID = { ja: 0, en: 1 };
+
+  function makeLanguagePiper() {
+    const made = makePiper({
+      inputNames: ["input", "input_lengths", "scales", "lid", "prosody_features"],
+      encode: (text, language) => {
+        const c = [JA, EN].find((x) => x.text === text.trim() && x.language === language);
+        // Another language reads the sentence with other ids, so the test
+        // sees which language a sentence was read in.
+        const phonemeIds = c ? c.phoneme_ids : [1, 0, 99, 0, 2];
+        return { phonemeIds, prosodyFeatures: phonemeIds.map(() => [0, 0, 0]) };
+      },
+    });
+    // Detects by script as the G2P detectors do: kana is Japanese.
+    made.piper._phonemizer.detectLanguage = (text) =>
+      /[\u3040-\u30ff\u4e00-\u9fff]/.test(text) ? "ja" : "en";
+    return made;
+  }
+
+  const containsRun = (ids, run) =>
+    ids.some((_, start) => run.every((id, k) => ids[start + k] === id));
+
+  const runOf = (feeds) => ({
+    input: [...feeds.input.data].map(Number),
+    lid: Number(feeds.lid.data[0]),
+  });
+
+  async function streamRuns(text, options = {}) {
+    const { piper, runs } = makeLanguagePiper();
+    await piper.synthesizeStreaming(text, { sentenceSilence: 0, ...options });
+    return runs.map(runOf);
+  }
+
+  for (const [first, second] of [
+    [JA, EN],
+    [EN, JA],
+  ]) {
+    const text = `${first.text} ${second.text}`;
+    it(`${JSON.stringify(text)}: each sentence is read as when streamed alone`, async () => {
+      const streamed = await streamRuns(text);
+      assert.equal(streamed.length, 2, "inferences");
+      const alone = [(await streamRuns(first.text))[0], (await streamRuns(second.text))[0]];
+      assert.deepEqual(streamed, alone);
+      assert.deepEqual(
+        streamed.map((r) => r.lid),
+        [LID[first.language], LID[second.language]],
+        "lid of each sentence"
+      );
+      // The fixture's ids reach the model (the short-text padding may
+      // surround them).
+      for (const [i, c] of [first, second].entries()) {
+        assert.ok(containsRun(streamed[i].input, c.phoneme_ids), `fixture ids of sentence ${i}`);
+      }
+    });
+  }
+
+  it("a given language is the lid of every sentence", async () => {
+    const streamed = await streamRuns(`${JA.text} ${EN.text}`, { language: "ja" });
+    assert.deepEqual(
+      streamed.map((r) => r.lid),
+      [LID.ja, LID.ja]
+    );
+    // The English sentence is read in Japanese, as before.
+    assert.deepEqual(streamed[0], (await streamRuns(JA.text, { language: "ja" }))[0]);
+    assert.deepEqual(streamed[1], (await streamRuns(EN.text, { language: "ja" }))[0]);
+  });
+});
+
 // Issue #1416: options.signal stops the stream at a sentence boundary, as the
 // generator close (Python), the SentenceStream drop (Rust), the
 // CancellationToken (C#), the ctx (Go) and piper_plus_synth_cancel (C API).

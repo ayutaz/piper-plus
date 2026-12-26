@@ -61,7 +61,7 @@ Maven Central から毎回ダウンロードし、HTTP 429 で落ちました (r
 
 `test_restores_outside_dev_have_a_dev_provider` がこれを検査します。対象は、
 dev で動かない workflow にある `actions/cache/restore` と、cache 用の composite
-(`go-cache`、`npm-cache`、`ort-cache`、`fetch-campplus`) です。
+(`go-cache`、`npm-cache`、`ort-cache`、`fetch-campplus`、`nltk-data`) です。
 理由があって dev 側に保存する run が無いものは、`NO_DEV_PROVIDER` に理由付きで載せます。
 
 | 種類 | 扱い |
@@ -72,6 +72,7 @@ dev で動かない workflow にある `actions/cache/restore` と、cache 用�
 | build-linux-armv7 の `ort-armv7` | 例外。PR では、キャッシュが無いときに検証済みの ORT armv7 asset をダウンロードする。ソースからの build を保存するのは、paths に当たる dev への push と、dev で dev-build-all を dispatch したとき |
 | release-shared-lib と swift-g2p-ci の cbindgen | Actions キャッシュをやめた。`cargo binstall` でビルド済みを入れる ([cargo のツール](#cargo-のツールはビルド済みを入れる)) |
 | g2p-go-publish の go-cache | 例外。Linux の entry は codeql.yml (schedule) が保存する。無いときは、module proxy からダウンロードするだけ |
+| 英語 G2P の NLTK データ (cmudict と perceptron tagger の zip) | `./.github/actions/nltk-data` で読む。`$RUNNER_TEMP/nltk_data` を復元してから `scripts/fetch_nltk_data.py` を回し、`NLTK_DATA` を export する。key は `nltk-data-<runner.os>-<hashFiles(script, action)>` で、固定した nltk_data の commit と sha256 の表は script にあるので、固定を変えれば別の entry になる。script は hit のときも復元した zip の sha256 と大きさを確かめ、欠けたものと違うものだけを取り直す。save は dev だけで、script が通った後。保存する側は scripts-tests.yml (paths の無い dev の push、3 OS) など。2026-12-25 に raw.githubusercontent.com の HTTP 503 が 6 回の再試行を超えて python-tests と Public Base Runtime Verification を落としたため。CircleCI の `scripts-tests-ubuntu` は同じ考え方で `~/nltk_data` を `restore_cache` / `save_cache` に持つ |
 
 `Swatinem/rust-cache` の key には job id が入ります。このため、PR だけで動く
 public-api-diff と、tag や dispatch で動く release 系の job (release-rust、g2p-rust-publish)

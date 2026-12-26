@@ -243,6 +243,18 @@ double floatAsShortestDecimal(float f);
 // (contract [synthesis] plain_sentence_silence_samples, #1080).
 std::size_t plainSentenceSilenceSamples(float seconds, int sampleRate, int channels);
 
+/// What one synthesis ORT Run() was given: the phoneme ids before the
+/// short-text padding and the language id fed to the model.
+struct SynthesisRunInputs {
+    std::vector<int64_t> phonemeIds;
+    int64_t languageId = 0;
+};
+
+/// Calls `observer` after each synthesis ORT Run() (not warmup); an empty
+/// function stops it. Lets the streaming tests check the language id each
+/// sentence is inferred with (issue #1422). Set it while nothing synthesizes.
+void setSynthesisRunObserver(std::function<void(const SynthesisRunInputs&)> observer);
+
 // Phonemize text and synthesize audio
 void textToAudio(PiperConfig &config, Voice &voice, std::string text,
                  std::vector<int16_t> &audioBuffer, SynthesisResult &result,

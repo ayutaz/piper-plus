@@ -50,6 +50,9 @@ on:
       - 'tests/fixtures/g2p/encode_training_layout.json'
       # Read by the SSML fixture tests (#1091).
       - 'tests/fixtures/ssml/**'
+  # Runs the full matrix on any branch: gh workflow run <workflow> --ref <branch>
+  # (docs/ci/pr-vs-dev-matrix.md).
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}

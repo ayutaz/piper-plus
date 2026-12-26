@@ -120,4 +120,10 @@ exclude_path = [
   # 「該当 file / anchor が無い」 を検知するための fixture)。 link checker
   # 対象から外す。
   "(^|/)tests/scripts/fixtures/migration_xref/",
+  # The link check's own reports: lychee-action writes lychee/out.md and the
+  # retry step in .github/workflows/lint-gates.yml writes lychee/retry.md. The
+  # scheduled retry globs ./**/*.md again, so without this every failure was
+  # also reported from these files, three times over (#1454). `[/\\]` also
+  # matches a Windows separator.
+  "(^|[/\\\\])lychee[/\\\\]",
 ]

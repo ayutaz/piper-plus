@@ -44,6 +44,8 @@ on:
       - 'tests/fixtures/phoneme_input/scale_range_cases.json'
       - 'tests/fixtures/audio-corpus/parity/prosody_phoneme_ids.jsonl'
       - 'test/model_resolution_vectors.json'
+      # Read by the per-sentence language test of synthesizeStreaming (#1422).
+      - 'tests/fixtures/g2p/text_prosody_cases.json'
       - '.github/workflows/test-webassembly.yml'
       # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
       - '.github/actions/npm-cache/**'
@@ -86,9 +88,14 @@ on:
       - 'tests/fixtures/phoneme_input/scale_range_cases.json'
       - 'tests/fixtures/audio-corpus/parity/prosody_phoneme_ids.jsonl'
       - 'test/model_resolution_vectors.json'
+      # Read by the per-sentence language test of synthesizeStreaming (#1422).
+      - 'tests/fixtures/g2p/text_prosody_cases.json'
       - '.github/workflows/test-webassembly.yml'
       # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
       - '.github/actions/npm-cache/**'
+  # Runs the full matrix on any branch: gh workflow run <workflow> --ref <branch>
+  # (docs/ci/pr-vs-dev-matrix.md).
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}

@@ -164,6 +164,76 @@ def newer_dev_run_in(run: dict, listed: list[dict], *, repo: str) -> bool:
     return False
 
 
+def _split_failed_jobs(
+    workflow: str, jobs: list[dict], annotations: dict[int, list[str]]
+) -> tuple[list[str], list[str], list[str]] | str:
+    """The failed jobs as (runner cancels, needs aggregators, other failures).
+
+    Returns the reason as a string when a job is not completed yet.
+    """
+    aggregators = NEEDS_AGGREGATORS.get(workflow, frozenset())
+    runner_cancelled: list[str] = []
+    aggregator_failed: list[str] = []
+    other_failed: list[str] = []
+    for job in jobs:
+        name = str(job.get("name", ""))
+        if job.get("status") != "completed":
+            return f"job {name!r} is still {job.get('status')}"
+        if job.get("conclusion") in OK_CONCLUSIONS:
+            continue
+        messages = annotations.get(job.get("id"), [])
+        if never_got_a_runner(job) and any(NOT_ACQUIRED_MARKER in m for m in messages):
+            runner_cancelled.append(name)
+        elif name in aggregators:
+            aggregator_failed.append(name)
+        else:
+            other_failed.append(name)
+    return runner_cancelled, aggregator_failed, other_failed
+
+
+def only_runner_cancels(
+    workflow: str, jobs: list[dict], annotations: dict[int, list[str]]
+) -> bool:
+    """True when every failed job of these jobs (any attempt) never got a runner.
+
+    The dev failure notifier asks this of the latest attempt of each failure
+    it reports (#1397), first attempts and re-runs alike: GitHub's macOS
+    arm64 capacity, not a test, is then the cause, and the tracking Issue
+    says so. A job still running, a job that ran and failed,
+    or no runner cancel at all is False.
+    """
+    split = _split_failed_jobs(workflow, jobs, annotations)
+    if isinstance(split, str):
+        return False
+    runner_cancelled, _aggregators, other_failed = split
+    return bool(runner_cancelled) and not other_failed
+
+
+def latest_attempt_runner_only(repo: str, run: dict, token: str) -> bool:
+    """``only_runner_cancels`` over the jobs of the run's latest attempt."""
+    run_id = run.get("id")
+    attempt = run.get("run_attempt") or 1
+    if not isinstance(run_id, int) or isinstance(run_id, bool):
+        raise ValueError("run has no id")
+    data = gh_get(
+        f"/repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100",
+        token,
+    )
+    jobs = data.get("jobs") if isinstance(data, dict) else None
+    if not isinstance(jobs, list) or not all(isinstance(j, dict) for j in jobs):
+        raise ValueError("jobs response is malformed")
+    total = data.get("total_count")
+    if isinstance(total, int) and total > len(jobs):
+        # A real failure may be on a page not read: a doubt, not a verdict.
+        raise ValueError("attempt has more jobs than one page")
+    annotations = {
+        job["id"]: fetch_annotations(repo, job["id"], token)
+        for job in jobs
+        if never_got_a_runner(job) and isinstance(job.get("id"), int)
+    }
+    return only_runner_cancels(str(run.get("name")), jobs, annotations)
+
+
 def decide(
     run: dict,
     jobs: list[dict],
@@ -184,23 +254,10 @@ def decide(
     if rejection:
         return Decision(False, rejection)
 
-    aggregators = NEEDS_AGGREGATORS.get(str(run.get("name")), frozenset())
-    runner_cancelled: list[str] = []
-    aggregator_failed: list[str] = []
-    other_failed: list[str] = []
-    for job in jobs:
-        name = str(job.get("name", ""))
-        if job.get("status") != "completed":
-            return Decision(False, f"job {name!r} is still {job.get('status')}")
-        if job.get("conclusion") in OK_CONCLUSIONS:
-            continue
-        messages = annotations.get(job.get("id"), [])
-        if never_got_a_runner(job) and any(NOT_ACQUIRED_MARKER in m for m in messages):
-            runner_cancelled.append(name)
-        elif name in aggregators:
-            aggregator_failed.append(name)
-        else:
-            other_failed.append(name)
+    split = _split_failed_jobs(str(run.get("name")), jobs, annotations)
+    if isinstance(split, str):
+        return Decision(False, split)
+    runner_cancelled, aggregator_failed, other_failed = split
 
     if other_failed:
         return Decision(

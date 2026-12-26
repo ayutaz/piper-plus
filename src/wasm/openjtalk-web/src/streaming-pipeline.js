@@ -362,7 +362,8 @@ export class StreamingTTSPipeline {
   /**
    * `synthesize` receives what `phonemize` returned for the same chunk, as
    * is: phoneme ids, or an object that also carries their prosody rows
-   * (PiperPlus.synthesizeStreaming passes `{ phonemeIds, prosodyFeatures }`).
+   * (PiperPlus.synthesizeStreaming passes `{ phonemeIds, prosodyFeatures,
+   * language }`).
    *
    * @param {Object} opts
    * @param {function(string): Promise<*>} opts.phonemize

@@ -8,6 +8,11 @@ Reads WAV files from the samples directory and computes:
 - RTF from generation_results.json (if available)
 - UTMOS automatic quality score (optional, requires --utmos)
 
+A missing RTF or a failed UTMOS score is written as ``null`` for that sample
+and left out of the aggregate mean / std / min / max; the aggregate reports
+how many values were used (``<metric>_n``) and how many were missing
+(``<metric>_missing``).
+
 Usage:
     uv run python tools/benchmark/compute_metrics.py \
         --samples-dir /tmp/mos_samples/ \
@@ -25,6 +30,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import math
 import sys
 import wave
 from collections import defaultdict
@@ -38,9 +44,90 @@ _LOGGER = logging.getLogger("benchmark.compute_metrics")
 EXPECTED_SAMPLE_RATE = 22050
 
 
-def _is_valid_utmos_score(score: float) -> bool:
+def _is_valid_utmos_score(score: float | None) -> bool:
     """Return whether a score can contribute to UTMOS aggregates."""
+    if score is None:
+        return False
     return bool(np.isfinite(score) and score >= 0.0)
+
+
+def _valid_rtf(value: object) -> float | None:
+    """Return a measured RTF, or None for an absent / sentinel / invalid value.
+
+    Older tools wrote ``-1.0`` (failure) or ``0.0`` (zero-length audio) in
+    place of a missing RTF; neither is a measurement, as in
+    ``scripts/check_benchmark_json.py``.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    value = float(value)
+    if not math.isfinite(value) or value <= 0.0:
+        return None
+    return value
+
+
+def _load_rtf_lookup(path: Path) -> dict[str, float | None]:
+    """Read generation_results.json into ``model/language/text_id -> RTF``."""
+    with open(path, encoding="utf-8") as f:
+        gen_data = json.load(f)
+    lookup: dict[str, float | None] = {}
+    for r in gen_data.get("results", []):
+        key = f"{r['model']}/{r['language']}/{r['text_id']}"
+        lookup[key] = _valid_rtf(r.get("rtf"))
+    return lookup
+
+
+# Metrics that may be missing for a sample. Their aggregates also report the
+# number of values used and the number missing.
+_OPTIONAL_METRICS = ("rtf", "utmos")
+_AGGREGATED_METRICS = (
+    "duration_sec",
+    "file_size_bytes",
+    "rms_db",
+    "peak_db",
+    "silence_ratio",
+    *_OPTIONAL_METRICS,
+)
+
+
+def _aggregate_metrics(per_sample_metrics: list[dict]) -> list[dict]:
+    """Aggregate per-sample rows by (model, language), skipping None values.
+
+    An optional metric that is absent from every row of a group (RTF without
+    generation_results.json, UTMOS without --utmos) is not reported. Otherwise
+    ``<metric>_n`` / ``<metric>_missing`` count the used and missing values,
+    and mean / std / min / max use only the measured values.
+    """
+    groups: dict[tuple[str, str], list[dict]] = defaultdict(list)
+    for m in per_sample_metrics:
+        groups[(m["model"], m["language"])].append(m)
+
+    aggregate_metrics: list[dict] = []
+    for (model, lang), rows in sorted(groups.items()):
+        agg: dict = {"model": model, "language": lang, "n_samples": len(rows)}
+        for metric_name in _AGGREGATED_METRICS:
+            if metric_name in _OPTIONAL_METRICS and not any(
+                metric_name in row for row in rows
+            ):
+                continue
+            values = [
+                float(row[metric_name])
+                for row in rows
+                if row.get(metric_name) is not None
+            ]
+            if metric_name in _OPTIONAL_METRICS:
+                agg[f"{metric_name}_n"] = len(values)
+                agg[f"{metric_name}_missing"] = len(rows) - len(values)
+            elif len(values) < len(rows):
+                # e.g. rms_db of a zero-length clip
+                agg[f"{metric_name}_missing"] = len(rows) - len(values)
+            if values:
+                agg[f"{metric_name}_mean"] = round(float(np.mean(values)), 4)
+                agg[f"{metric_name}_std"] = round(float(np.std(values)), 4)
+                agg[f"{metric_name}_min"] = round(min(values), 4)
+                agg[f"{metric_name}_max"] = round(max(values), 4)
+        aggregate_metrics.append(agg)
+    return aggregate_metrics
 
 
 # ---------------------------------------------------------------------------
@@ -86,34 +173,40 @@ def _read_wav_info(wav_path: Path) -> dict:
     }
 
 
-def _compute_rms_db(audio: np.ndarray) -> float:
-    """Compute RMS level in dB."""
+def _compute_rms_db(audio: np.ndarray) -> float | None:
+    """Compute RMS level in dB (None for an empty clip)."""
+    if len(audio) == 0:
+        return None
     rms = np.sqrt(np.mean(audio**2))
     if rms < 1e-10:
         return -100.0
-    return round(20.0 * np.log10(rms), 2)
+    return round(float(20.0 * np.log10(rms)), 2)
 
 
-def _compute_peak_db(audio: np.ndarray) -> float:
-    """Compute peak level in dB."""
+def _compute_peak_db(audio: np.ndarray) -> float | None:
+    """Compute peak level in dB (None for an empty clip)."""
+    if len(audio) == 0:
+        return None
     peak = np.max(np.abs(audio))
     if peak < 1e-10:
         return -100.0
-    return round(20.0 * np.log10(peak), 2)
+    return round(float(20.0 * np.log10(peak)), 2)
 
 
-def _compute_silence_ratio(audio: np.ndarray, threshold_db: float = -40.0) -> float:
+def _compute_silence_ratio(
+    audio: np.ndarray, threshold_db: float = -40.0
+) -> float | None:
     """Compute the ratio of silent frames (below threshold) to total frames.
 
-    Uses 10ms frame analysis.
+    Uses 10ms frame analysis. An empty clip has no ratio (None).
     """
     if len(audio) == 0:
-        return 0.0
+        return None
 
     frame_size = int(EXPECTED_SAMPLE_RATE * 0.01)  # 10ms frames
     n_frames = len(audio) // frame_size
     if n_frames == 0:
-        return 0.0
+        return None
 
     threshold_linear = 10.0 ** (threshold_db / 20.0)
     silent_frames = 0
@@ -133,11 +226,12 @@ def _compute_silence_ratio(audio: np.ndarray, threshold_db: float = -40.0) -> fl
 
 def _compute_utmos_scores(
     wav_paths: list[Path],
-) -> dict[str, float]:
+) -> dict[str, float | None]:
     """Compute UTMOS scores for a list of WAV files.
 
     Requires torch and the UTMOS model (downloaded on first use).
-    Returns {str(wav_path): utmos_score}.
+    Returns {str(wav_path): utmos_score}; a file whose scoring failed maps to
+    None.
     """
     try:
         import torch  # noqa: PLC0415
@@ -161,7 +255,7 @@ def _compute_utmos_scores(
     predictor = predictor.to(device)
     predictor.eval()
 
-    results: dict[str, float] = {}
+    results: dict[str, float | None] = {}
     for i, wav_path in enumerate(wav_paths):
         try:
             audio, sample_rate = _load_utmos_audio(wav_path)
@@ -177,7 +271,7 @@ def _compute_utmos_scores(
                 _LOGGER.info("UTMOS progress: %d / %d", i + 1, len(wav_paths))
         except Exception as e:
             _LOGGER.warning("UTMOS failed for %s: %s", wav_path, e)
-            results[str(wav_path)] = -1.0
+            results[str(wav_path)] = None
 
     _LOGGER.info(
         "UTMOS computation complete: %d successful / %d files",
@@ -315,17 +409,17 @@ Examples:
     gen_results_path = args.generation_results
     if gen_results_path is None:
         gen_results_path = args.samples_dir / "generation_results.json"
-    rtf_lookup: dict[str, float] = {}
+    rtf_lookup: dict[str, float | None] | None = None
     if gen_results_path.exists():
-        with open(gen_results_path, encoding="utf-8") as f:
-            gen_data = json.load(f)
-        for r in gen_data.get("results", []):
-            key = f"{r['model']}/{r['language']}/{r['text_id']}"
-            rtf_lookup[key] = r.get("rtf", -1.0)
-        _LOGGER.info("Loaded RTF data for %d samples", len(rtf_lookup))
+        rtf_lookup = _load_rtf_lookup(gen_results_path)
+        _LOGGER.info(
+            "Loaded RTF data for %d samples (%d without a measured RTF)",
+            len(rtf_lookup),
+            sum(value is None for value in rtf_lookup.values()),
+        )
 
     # Compute UTMOS if requested
-    utmos_scores: dict[str, float] = {}
+    utmos_scores: dict[str, float | None] = {}
     if args.utmos:
         wav_paths = [s["wav_path"] for s in samples]
         utmos_scores = _compute_utmos_scores(wav_paths)
@@ -359,12 +453,14 @@ Examples:
                 f"{wav_path}: expected {EXPECTED_SAMPLE_RATE}Hz, got {wav_info['sample_rate']}Hz"
             )
 
-        # RTF from generation results
+        # RTF from generation results (None: not measured for this sample)
         rtf_key = f"{sample['model']}/{sample['language']}/{sample['text_id']}"
-        rtf = rtf_lookup.get(rtf_key)
+        rtf = None if rtf_lookup is None else rtf_lookup.get(rtf_key)
 
-        # UTMOS
-        utmos = utmos_scores.get(str(wav_path), None)
+        # UTMOS (None: scoring failed or no score for this file)
+        utmos = utmos_scores.get(str(wav_path))
+        if not _is_valid_utmos_score(utmos):
+            utmos = None
 
         metric = {
             "model": sample["model"],
@@ -379,52 +475,15 @@ Examples:
             "peak_db": peak_db,
             "silence_ratio": silence_ratio,
         }
-        if rtf is not None:
+        if rtf_lookup is not None:
             metric["rtf"] = rtf
-        if utmos is not None:
+        if args.utmos:
             metric["utmos"] = utmos
 
         per_sample_metrics.append(metric)
 
     # Compute aggregate metrics by model x language
-    aggregates: dict[tuple[str, str], dict[str, list[float]]] = defaultdict(
-        lambda: defaultdict(list)
-    )
-    for m in per_sample_metrics:
-        key = (m["model"], m["language"])
-        aggregates[key]["duration_sec"].append(m["duration_sec"])
-        aggregates[key]["file_size_bytes"].append(m["file_size_bytes"])
-        aggregates[key]["rms_db"].append(m["rms_db"])
-        aggregates[key]["peak_db"].append(m["peak_db"])
-        aggregates[key]["silence_ratio"].append(m["silence_ratio"])
-        if "rtf" in m:
-            aggregates[key]["rtf"].append(m["rtf"])
-        if "utmos" in m and m["utmos"] >= 0:
-            aggregates[key]["utmos"].append(m["utmos"])
-
-    aggregate_metrics: list[dict] = []
-    for (model, lang), data in sorted(aggregates.items()):
-        agg: dict = {
-            "model": model,
-            "language": lang,
-            "n_samples": len(data["duration_sec"]),
-        }
-        for metric_name in (
-            "duration_sec",
-            "file_size_bytes",
-            "rms_db",
-            "peak_db",
-            "silence_ratio",
-            "rtf",
-            "utmos",
-        ):
-            values = data.get(metric_name, [])
-            if values:
-                agg[f"{metric_name}_mean"] = round(np.mean(values).item(), 4)
-                agg[f"{metric_name}_std"] = round(np.std(values).item(), 4)
-                agg[f"{metric_name}_min"] = round(min(values), 4)
-                agg[f"{metric_name}_max"] = round(max(values), 4)
-        aggregate_metrics.append(agg)
+    aggregate_metrics = _aggregate_metrics(per_sample_metrics)
 
     # Build output report
     report = {
@@ -447,10 +506,12 @@ Examples:
     # Print summary
     print("\n=== Metrics Summary ===")
     header = f"{'Model':<30} {'Lang':<6} {'N':<5} {'Dur(s)':<10} {'Size(KB)':<10}"
-    if any("rtf_mean" in a for a in aggregate_metrics):
-        header += f" {'RTF':<10}"
-    if any("utmos_mean" in a for a in aggregate_metrics):
-        header += f" {'UTMOS':<10}"
+    show_rtf = any("rtf_n" in a for a in aggregate_metrics)
+    show_utmos = any("utmos_n" in a for a in aggregate_metrics)
+    if show_rtf:
+        header += f" {'RTF':<10} {'RTF miss':<9}"
+    if show_utmos:
+        header += f" {'UTMOS':<10} {'UTMOS miss':<10}"
     print(header)
     print("-" * len(header))
 
@@ -462,10 +523,12 @@ Examples:
             f"{agg.get('duration_sec_mean', 0):<10.2f} "
             f"{agg.get('file_size_bytes_mean', 0) / 1024:<10.1f}"
         )
-        if "rtf_mean" in agg:
-            line += f" {agg['rtf_mean']:<10.4f}"
-        if "utmos_mean" in agg:
-            line += f" {agg['utmos_mean']:<10.2f}"
+        if show_rtf:
+            rtf_text = f"{agg['rtf_mean']:.4f}" if "rtf_mean" in agg else "n/a"
+            line += f" {rtf_text:<10} {agg.get('rtf_missing', 0):<9}"
+        if show_utmos:
+            utmos_text = f"{agg['utmos_mean']:.2f}" if "utmos_mean" in agg else "n/a"
+            line += f" {utmos_text:<10} {agg.get('utmos_missing', 0):<10}"
         print(line)
 
     # Warnings

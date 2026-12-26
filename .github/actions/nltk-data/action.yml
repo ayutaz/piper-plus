@@ -1,0 +1,65 @@
+name: 'Fetch pinned NLTK data'
+description: >-
+  Fill $RUNNER_TEMP/nltk_data with the NLTK data the English G2P reads
+  (scripts/fetch_nltk_data.py: a fixed nltk_data commit, each zip checked
+  against its sha256 and size) and export NLTK_DATA. The data comes from the
+  Actions cache when dev has saved it, so a job reaches
+  raw.githubusercontent.com only on a cache miss: on 2026-12-25 an HTTP 503
+  spell (Backend.max_conn reached) outlasted the script's six attempts and
+  failed python-tests and Public Base Runtime Verification.
+
+inputs:
+  python:
+    description: >-
+      Command that runs scripts/fetch_nltk_data.py (it needs only the
+      standard library). Empty picks python3, then python, from PATH
+      (python first on Windows, where python3 may be the Store alias).
+    required: false
+    default: ''
+
+runs:
+  using: 'composite'
+  steps:
+    # Restored everywhere, saved on dev only: a PR-scoped entry is usable by
+    # that PR alone and evicts the dev caches (Issue #1099).
+    - name: Restore NLTK data
+      id: nltk-cache
+      uses: actions/cache/restore@v5.1.0
+      with:
+        path: ${{ runner.temp }}/nltk_data
+        # The script holds the pin (NLTK_DATA_COMMIT and the sha256 table),
+        # so a new pin, or a change here, starts a new entry.
+        key: nltk-data-${{ runner.os }}-${{ hashFiles('scripts/fetch_nltk_data.py', '.github/actions/nltk-data/action.yml') }}
+
+    # Runs on a cache hit too: the script checks the sha256 of every restored
+    # zip, downloads only a missing or changed one, and unpacks the verified
+    # zips over whatever the cache held.
+    - name: Fetch and verify NLTK data
+      shell: bash
+      env:
+        DEST: ${{ runner.temp }}/nltk_data
+        PYTHON: ${{ inputs.python }}
+      run: |
+        set -euo pipefail
+        if [ -z "$PYTHON" ]; then
+          candidates="python3 python"
+          [ "$RUNNER_OS" = "Windows" ] && candidates="python python3"
+          for candidate in $candidates; do
+            if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c '' >/dev/null 2>&1; then
+              PYTHON=$candidate
+              break
+            fi
+          done
+        fi
+        : "${PYTHON:?no python3 or python on PATH}"
+        # Unquoted on purpose: the input may be a command such as
+        # `uv run --no-project python`.
+        $PYTHON scripts/fetch_nltk_data.py --dest "$DEST"
+        echo "NLTK_DATA=$DEST" >> "$GITHUB_ENV"
+
+    - name: Save NLTK data (dev only)
+      if: github.ref == 'refs/heads/dev' && steps.nltk-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v5.1.0
+      with:
+        path: ${{ runner.temp }}/nltk_data
+        key: ${{ steps.nltk-cache.outputs.cache-primary-key }}
