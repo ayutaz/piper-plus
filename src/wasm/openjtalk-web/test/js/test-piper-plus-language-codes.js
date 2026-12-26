@@ -183,12 +183,15 @@ function mockWasmModule(hints) {
   };
 }
 
+// `warmup: false`: these tests count the model's runs, and the ORT warmup
+// (tested in test-piper-plus-init-integration.js) would add its own.
 async function initPiper(config, options = {}) {
   mockConfig = config;
   return PiperPlus.initialize({
     model: "https://example.invalid/model.onnx",
     ort: globalThis.ort,
     showModelNotice: false,
+    warmup: false,
     ...options,
   });
 }
