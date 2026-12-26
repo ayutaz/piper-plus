@@ -29,10 +29,11 @@
 #   * `rerun` checks the attempt again, calls `rerun-failed-jobs` and
 #     dispatches rerun-runner-cancels-followup.yml as a `follow run <id>`
 #     marker, then ends. It does NOT wait for the re-run. A re-run started
-#     with GITHUB_TOKEN fires no workflow_run event ("events triggered by the
-#     GITHUB_TOKEN, with the exception of workflow_dispatch and
-#     repository_dispatch, will not create a new workflow run"), so neither
-#     the gate nor the notifier would see its result; this job used to wait
+#     with GITHUB_TOKEN is not relied on to fire a workflow_run event ("events
+#     triggered by the GITHUB_TOKEN, with the exception of workflow_dispatch
+#     and repository_dispatch, will not create a new workflow run"; one did
+#     reach the dev failure notifier for run 51855416778), so the gate and the
+#     notifier might never see its result; this job used to wait
 #     for it in `sleep 60` for up to 180 minutes. Measured over three days up
 #     to 2026-12-25, those waits held about 4 Linux runners (about 20% of the
 #     account's 20 concurrent jobs) at every busy hour, a main reason pull
@@ -207,7 +208,7 @@ jobs:
             echo "::notice::run_attempt is ${attempt}; not re-running again"
           fi
 
-          # The re-run fires no workflow_run event (GITHUB_TOKEN). Do not wait
+          # The re-run's workflow_run event is not relied on (GITHUB_TOKEN). Do not wait
           # here: the `follow run <id>` marker makes the scheduled follow-up
           # re-run the gate (pull requests) or hand the run to the notifier
           # (dev pushes) once the re-run finished.

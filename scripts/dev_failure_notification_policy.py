@@ -175,8 +175,9 @@ def run_entry(
 ) -> dict[str, Any]:
     """One table row for a failed run (the workflow name is the state key).
 
-    ``no_runner`` marks a re-run whose failed jobs again never got a runner
-    (#1397). It is stored only when true, so older rows keep their shape.
+    ``no_runner`` marks a run whose failed jobs of its latest attempt all
+    never got a runner (#1397). It is stored only when true, so older rows
+    keep their shape.
     """
     failed_at = next(
         (
@@ -238,33 +239,33 @@ def parse_state(body: str | None) -> dict[str, dict[str, Any]]:
     return state
 
 
-def latest_dev_runs(
-    runs: list[dict[str, Any]], inventory_names: frozenset[str] | set[str]
-) -> dict[str, dict[str, Any]]:
-    """Newest completed dev push/schedule run per inventory workflow name.
+def counts_as_dev_result(run: object) -> bool:
+    """True when the run is a finished dev ``push`` / ``schedule`` result.
 
     Cancelled and skipped runs are left out: a run that a newer push replaced
     must not hide the success before it, which would keep a fixed workflow
-    in the table (#1397).
+    in the table (#1397). ``workflow_dispatch`` and ``pull_request`` runs do
+    not say how the dev pushes fare either.
     """
-    latest: dict[str, dict[str, Any]] = {}
-    for run in runs:
-        if not isinstance(run, dict):
-            continue
-        name = run.get("name")
-        run_id = _int(run.get("id"))
-        if (
-            run_id is None
-            or name not in inventory_names
-            or run.get("event") not in _TRACKED_EVENTS
-            or run.get("head_branch") != "dev"
-            or run.get("status") != "completed"
-            or run.get("conclusion") in _NO_RESULT_CONCLUSIONS
-        ):
-            continue
-        if name not in latest or run_id > latest[name]["id"]:
-            latest[name] = run
-    return latest
+    return (
+        isinstance(run, dict)
+        and _int(run.get("id")) is not None
+        and run.get("event") in _TRACKED_EVENTS
+        and run.get("head_branch") == "dev"
+        and run.get("status") == "completed"
+        and run.get("conclusion") not in _NO_RESULT_CONCLUSIONS
+    )
+
+
+def newest_dev_result(runs: list[Any]) -> dict[str, Any] | None:
+    """The newest run of ``runs`` that ``counts_as_dev_result``, or None.
+
+    ``runs`` are the runs of one workflow (``/actions/workflows/{file}/runs``),
+    so the run's ``name`` is not checked: a run recorded before the workflow
+    was renamed is still that workflow's result.
+    """
+    results = [run for run in runs if counts_as_dev_result(run)]
+    return max(results, key=lambda run: run["id"], default=None)
 
 
 def _newer(run: dict[str, Any], entry: dict[str, Any]) -> bool:
@@ -286,11 +287,11 @@ def merge_state(
 ) -> dict[str, dict[str, Any]]:
     """Previous rows plus this failure, refreshed from the newest dev runs.
 
-    ``latest`` is ``None`` when the runs API could not be read: rows are then
-    kept as they are. A row whose newest dev run succeeded after the stored
-    failure is dropped; a newer failure replaces the stored one. Workflows
-    missing from the window keep their row. The reported run's row always
-    stays.
+    ``latest`` maps a workflow name to its newest dev result; ``None`` or a
+    missing name (its runs could not be read, or none counted) keeps the row
+    as it is. A row whose newest dev run succeeded after the stored failure
+    is dropped; a newer failure replaces the stored one. The reported run's
+    row always stays.
     """
     name = _safe_name(workflow_name)
     rows = {key: dict(row) for key, row in previous.items() if key in inventory_names}
@@ -366,7 +367,7 @@ def issue_body(state: dict[str, dict[str, Any]]) -> str:
                 attempt += " (did not finish after its automatic re-run)"
             if row.get("no_runner"):
                 attempt += (
-                    " (no runner was assigned, also on the automatic re-run:"
+                    " (no runner was assigned to this attempt:"
                     " GitHub's runner capacity, not a test failure)"
                 )
             lines.append(
