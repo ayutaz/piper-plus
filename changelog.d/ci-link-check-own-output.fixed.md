@@ -1,0 +1,1 @@
+- CI (`Lint and gates` link check, #1454): lychee no longer reads its own reports. The scheduled retry globbed `./**/*.md` again and picked up `lychee/out.md` and `lychee/retry.md`, so each failing link was reported up to three times in the `[link-check] Scheduled external link failures` Issue; `.lychee.toml` now excludes the `lychee/` report directory.

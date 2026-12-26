@@ -220,6 +220,8 @@ android/local.properties
 # versions for downstream consumers — they resolve their own.
 Package.resolved
 .lycheecache
+# lychee-action / the link-check retry step write their reports here.
+/lychee/
 
 # Integration test fixtures generated at CI time (build_fixture.py)
 tests/fixtures/mb_istft_speaker_embedding/model.onnx
