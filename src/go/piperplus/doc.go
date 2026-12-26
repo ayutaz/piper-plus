@@ -210,6 +210,21 @@
 //     `<prosody rate>`. Synthesizers iterate the parsed segments and apply
 //     length_scale / silence overrides, matching the Python / Rust / C# canonical
 //     mirrors. See `docs/spec/ssml-contract.toml` for the contract.
+//   - [Voice.Synthesize] renders SSML as the Python runtime does: each segment
+//     at LengthScale x its prosody rate with no short-text padding, a
+//     `<break>` as round_half_even(sample_rate x ms / 1000) samples, and, when
+//     anything was produced, SentenceSilence once at the end (the CLI adds no
+//     second one after SSML).
+//   - `ssml.ParseChecked(text)` is `Parse` with the input size limit: an SSML
+//     input longer than `ssml.MaxInputCodePoints` (100000) Unicode code points
+//     returns an error wrapping `ssml.ErrInputTooLarge`. [Voice.Synthesize]
+//     uses it; `Parse` keeps its signature and does not check.
+//   - `ssml.MaxBreakMs` (60000): one `<break>` is clamped to this; there is no
+//     limit on the total. `ssml.MaxRate` (5.0): a larger `<prosody rate>`
+//     length_scale is clamped to it.
+//   - `ssml.IsEnvelope(text)`: whether [SplitSentences] keeps the input as one
+//     SSML unit (leading Unicode White_Space, then `<speak` followed by
+//     White_Space, `>` or `/`). Strategy C uses `IsSSML` instead.
 //
 // Voice cloning:
 //   - [WithSpeakerEmbedding]: inject a speaker embedding into the ONNX

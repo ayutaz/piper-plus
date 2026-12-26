@@ -39,13 +39,35 @@
 #             src/wasm/openjtalk-web/src/streaming-pipeline.js  StreamingTTSPipeline.synthesizeAndPlay
 #   C API:    src/cpp/piper_plus.h, piper_plus_c_api.cpp  piper_plus_synthesize_streaming(_ex)
 #             (iterator: piper_plus_synth_start / _next, stopped by piper_plus_synth_cancel)
+#   Docker python-inference: docker/python-inference/inference.py
+#             PiperInferenceEngine.synthesize_stream_pcm (POST /v1/audio/speech
+#             with stream = true). The image runs its own engine, not the
+#             Python runtime.
+#
+# Which runtimes of scripts/runtime_registry.py each key stands for is
+# [runtime_labels]; the tests that hold each runtime to the contract are the
+# [[consumers]] rows at the end. The gate takes its runtimes from those two
+# and the registry, not from a list of its own.
 
 [meta]
 spec_version = "1.0"
-last_updated = "2026-12-23"
-applies_to = ["python", "rust", "csharp", "go", "wasm-js", "c-api"]
+last_updated = "2026-12-24"
+applies_to = ["python", "rust", "csharp", "go", "wasm-js", "c-api", "docker-python-inference"]
 sentence_boundary_source = "docs/spec/text-splitter-contract.toml"
 forward_compat_policy = "strict"
+
+# The registry runtimes (scripts/runtime_registry.py) each key of applies_to
+# and [api_signatures.<key>] stands for ("wasm-js" is the key wasm_js). A
+# runtime whose [[consumers]] row is covered must be here; a runtime here
+# cannot have an n/a row. The CLIs stream through the library of their key.
+[runtime_labels]
+python = "Python runtime"
+rust = ["Rust core", "Rust CLI"]
+csharp = ["C# Core", "C# CLI"]
+go = ["Go runtime", "Go CLI"]
+wasm_js = "WASM npm (TTS)"
+c_api = "C API"
+docker_python_inference = "Docker python-inference"
 
 # ============================================================================
 # Per-language API signature
@@ -276,6 +298,27 @@ symbol = "piper_plus_synthesize_streaming_ex"
 source = "src/cpp/piper_plus.h"
 symbol = "piper_plus_synth_next"
 
+[api_signatures.docker_python_inference]
+# The OpenAI-compatible server image. It does not install the Python runtime:
+# PiperInferenceEngine (piper_train + piper_plus_g2p) has a streaming path of
+# its own, split with a copy of piper_plus/text_splitter.py.
+function = "PiperInferenceEngine.synthesize_stream_pcm(text, language='ja', speaker_id=0, noise_scale=0.4, length_scale=1.0, noise_scale_w=0.5) -> Iterator[bytes]"
+return_type = "Iterator[bytes] (int16 little-endian PCM of one sentence, no WAV header)"
+back_pressure = "consumer-paced via generator next(); POST /v1/audio/speech with stream = true wraps it in a chunked WAV response"
+notes = """
+create_app's POST /v1/audio/speech handler, for stream = true, sends a WAV
+header and then the bytes of each sentence as synthesize_stream_pcm yields
+them. SSML is one chunk.
+"""
+
+[[api_signatures.docker_python_inference.entry_points]]
+source = "docker/python-inference/inference.py"
+symbol = "PiperInferenceEngine.synthesize_stream_pcm"
+
+[[api_signatures.docker_python_inference.entry_points]]
+source = "docker/python-inference/inference.py"
+symbol = "create_app"
+
 # ============================================================================
 # Chunk (cross-runtime, logical)
 # ============================================================================
@@ -401,6 +444,21 @@ is_final    = { source = "src/cpp/piper_plus.h", name = "PiperPlusAudioChunk.is_
 sentence_index = "not on PiperPlusAudioChunk"
 text           = "not on PiperPlusAudioChunk"
 
+[chunk.runtimes.docker_python_inference]
+api     = "PiperInferenceEngine.synthesize_stream_pcm"
+samples = "int16 little-endian PCM bytes"
+
+[chunk.runtimes.docker_python_inference.names]
+# synthesize_stream_pcm yields the PCM bytes of each sentence.
+type = { source = "docker/python-inference/inference.py", name = "bytes", builtin = true }
+
+[chunk.runtimes.docker_python_inference.absent]
+audio          = "the yielded bytes are the samples"
+sample_rate    = "not on the chunk; the WAV header the HTTP handler sends first"
+sentence_index = "not on the chunk; the n-th yielded value is the n-th sentence"
+text           = "not on the chunk"
+is_final       = "no flag; the generator ends after the last sentence"
+
 # ============================================================================
 # Inference count (Issue #1089)
 # ============================================================================
@@ -471,6 +529,11 @@ entry = "piper_plus_synth_next"
 runtime = "c-api"
 path = "src/cpp/tests/test_c_api_streaming_inference_count.cpp"
 entry = "piper_plus_synthesize_streaming"
+
+[[inference_count.tests]]
+runtime = "docker-python-inference"
+path = "docker/python-inference/test_openai_api.py"
+entry = "PiperInferenceEngine.synthesize_stream_pcm"
 
 # ============================================================================
 # CLI --streaming (Issue #1089)
@@ -848,6 +911,13 @@ test_cases = [
     "rejects without any inference when the signal is already aborted",
 ]
 
+[[iterator_cancel.runtimes]]
+runtime = "docker-python-inference"
+entry = "PiperInferenceEngine.synthesize_stream_pcm"
+how = "close the generator that POST /v1/audio/speech (stream = true) iterates; the next sentence is not inferred. The HTTP API has no cancel request of its own (feature-matrix.toml streaming_cancel: n/a)"
+test = "docker/python-inference/test_openai_api.py"
+test_cases = ["test_close_after_first_chunk_runs_no_more_inference"]
+
 [iterator_cancel.no_caller]
 swift = "Sources/PiperPlus/PiperPlus.swift only re-exports piper_plus.h (@_exported import PiperPlusBinary); it has no iterator wrapper, and the new function is visible as is"
 godot = "examples/godot/src/piper_tts_node.cpp runs the iterator to the last chunk or to an error, which ends the iterator"
@@ -938,3 +1008,94 @@ note = "Callers wanting non-blocking streams should call from a dedicated thread
 #     callback of piper_plus_synthesize_streaming does not receive it.
 # (9) options.signal (AbortSignal) of synthesizeStreaming, checked at
 #     sentence boundaries; rejects with signal.reason (#1416).
+
+# ============================================================================
+# Consumers: the tests that call each runtime's streaming entry point
+# ============================================================================
+# No shared fixture: the rule is the API (one chunk per sentence), so a
+# covered row's test calls the streaming entry point in code. Row schema:
+# docs/spec/_template-contract.toml.
+
+[[consumers]]
+runtime = "Python runtime"
+status = "covered"
+test = ["src/python_run/tests/test_piper_plus_api.py", "src/python_run/tests/test_voice_streaming.py"]
+entry_points = ["synthesize_stream", "synthesize_stream_raw"]
+
+[[consumers]]
+runtime = "C# Core"
+status = "covered"
+test = ["src/csharp/PiperPlus.Core.Tests/Integration/SessionStreamingInferenceTests.cs", "src/csharp/PiperPlus.Core.Tests/Integration/SessionStreamingInferenceCountTests.cs"]
+entry_points = ["SynthesizeStream", "SynthesizeStreamAsync"]
+
+[[consumers]]
+runtime = "C# CLI"
+status = "covered"
+test = ["src/csharp/PiperPlus.Cli.Tests/TextStreamingTests.cs", "src/csharp/PiperPlus.Cli.Tests/StreamingCliTests.cs"]
+entry_points = ["SynthesizeSentences"]
+note = "TextStreamingTests calls TextStreaming.SynthesizeSentences, the per-sentence loop Program.cs runs for --streaming; StreamingCliTests runs the CLI with --streaming on the test model as a subprocess ([cli.runtimes.csharp])."
+
+[[consumers]]
+runtime = "Rust core"
+status = "covered"
+test = "src/rust/piper-core/tests/test_streaming_api.rs"
+entry_points = ["synthesize_stream"]
+note = "The test that calls synthesize_stream is in the #[cfg(feature = \"onnx\")] module and returns early without a model; synthesize_sentences is reached through synthesize_stream."
+
+[[consumers]]
+runtime = "Rust CLI"
+status = "covered"
+test = ["src/rust/piper-cli/src/main.rs", "src/rust/piper-cli/tests/test_cli_smoke.rs"]
+entry_points = ["stream_sentences", "write_stream_chunks", "streaming_conflicting_flag"]
+note = "The #[cfg(test)] module of main.rs drives the --streaming loop (stream_sentences -> SentenceStream -> write_stream_chunks) with a counting fake over the split_cases; test_cli_smoke.rs runs the binary with --streaming (the model-backed cases are #[ignore], run by runtime-parity-deep)."
+
+[[consumers]]
+runtime = "Go runtime"
+status = "covered"
+test = "src/go/piperplus/streaming_inference_count_test.go"
+entry_points = ["SynthesizeStream"]
+
+[[consumers]]
+runtime = "Go CLI"
+status = "covered"
+test = "src/go/cmd/piper-plus/streaming_test.go"
+entry_points = ["streamText", "streamLine", "checkStreamingFlags"]
+note = "streamText / streamLine are what main.go runs for --streaming (through Voice.SynthesizeStream); the test passes a fake streamer."
+
+[[consumers]]
+runtime = "WASM npm (TTS)"
+status = "covered"
+test = "src/wasm/openjtalk-web/test/js/test-piper-plus-sentence-paths.js"
+entry_points = ["synthesizeStreaming"]
+
+[[consumers]]
+runtime = "C API"
+status = "covered"
+test = ["src/cpp/tests/test_c_api_integration.cpp", "src/cpp/tests/test_c_api_streaming_inference_count.cpp", "src/cpp/tests/test_c_api_synth_cancel.cpp", "src/cpp/tests/test_cli_streaming.cpp"]
+entry_points = ["piper_plus_synthesize_streaming", "piper_plus_synthesize_streaming_ex", "piper_plus_synth_next", "piper_plus_synth_cancel", "cliStreamingSelectsRawStdout"]
+
+[[consumers]]
+runtime = "Docker python-inference"
+status = "covered"
+test = "docker/python-inference/test_openai_api.py"
+entry_points = ["create_app", "synthesize_stream_pcm"]
+
+[[consumers]]
+runtime = "iOS SPM"
+status = "n/a"
+reason = "Sources/PiperPlus/PiperPlus.swift only re-exports the C API (@_exported import PiperPlusBinary); there is no Swift streaming code. The C API row covers piper_plus_synthesize_streaming."
+
+[[consumers]]
+runtime = "Docker webui"
+status = "n/a"
+reason = "docker/webui/app.py synthesizes the whole text in one call for the Gradio UI; it has no streaming path."
+
+[[consumers]]
+runtime = ["Python G2P", "Rust G2P", "Go G2P", "WASM npm (G2P)", "Swift G2P", "Kotlin Android"]
+status = "n/a"
+reason = "G2P-only packages: they phonemize text and synthesize no audio, so there is nothing to stream."
+
+[[consumers]]
+runtime = "Rust WASM"
+status = "n/a"
+reason = "src/rust/piper-wasm is the WASM phonemizer (WasmPhonemizer); it has no synthesis. Streaming in the browser is the npm package (WASM npm (TTS))."

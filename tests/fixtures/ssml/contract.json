@@ -1,6 +1,6 @@
 {
-  "schema_version": 1,
-  "comment": "SSML contract fixture. Regenerate via `python scripts/regenerate_ssml_fixture.py`. Sources: docs/spec/ssml-contract.toml + src/python/g2p/piper_plus_g2p/ssml.py. The Rust, Go, C#, C++ and WASM tests compare their constants with these values and parse every entry of `cases`; the Python runtime's fallback parser (piper_plus_g2p not importable) does the same. `expected` comes from the Python canonical parser. `divergent_cases` lists inputs on which a runtime differs, with the reason; no runtime test asserts them.",
+  "schema_version": 2,
+  "comment": "SSML contract fixture. Regenerate via `python scripts/regenerate_ssml_fixture.py`. Sources: docs/spec/ssml-contract.toml + src/python/g2p/piper_plus_g2p/ssml.py. The tests of every runtime (Python g2p, Python runtime, Rust, Go, C#, C++, WASM, openjtalk-web) compare their constants with these values, parse every entry of `cases`, `xml_cases` and `size_cases`, run `synthesis_cases` through their SSML synthesis path and `plain_sentence_silence_cases` through their plain-text path, and check `envelope_cases` against their sentence splitter. Expected values come from the Python canonical module.",
   "break_strength": {
     "case_insensitive": true,
     "default_strength": "medium",
@@ -18,6 +18,9 @@
   "prosody_rate": {
     "default_rate": 1.0,
     "case_insensitive_named": true,
+    "max_rate": 5.0,
+    "over_max": "clamp",
+    "non_positive_or_non_finite": "default_rate",
     "named_map": {
       "fast": 0.8,
       "medium": 1.0,
@@ -37,13 +40,61 @@
     "seconds_suffix": "s",
     "bare_number_assumes": "ms",
     "case_insensitive_suffix": true,
-    "unparseable_fallback_ms": 0
+    "unparseable_fallback_ms": 0,
+    "empty_value_ms": 0,
+    "max_ms": 60000,
+    "over_max": "clamp",
+    "negative": "zero",
+    "conversion": "truncate_toward_zero"
+  },
+  "number": {
+    "grammar": "^[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)$",
+    "locale_independent": true,
+    "overflow": "+inf"
+  },
+  "whitespace": {
+    "property": "White_Space",
+    "code_points": [
+      9,
+      10,
+      11,
+      12,
+      13,
+      32,
+      133,
+      160,
+      5760,
+      8192,
+      8193,
+      8194,
+      8195,
+      8196,
+      8197,
+      8198,
+      8199,
+      8200,
+      8201,
+      8202,
+      8232,
+      8233,
+      8239,
+      8287,
+      12288
+    ]
   },
   "detection": {
-    "regex": "^\\s*<speak[\\s>]",
+    "regex": "^[\\t\\n\\v\\f\\r \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*<speak[\\t\\n\\v\\f\\r \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000>]",
     "flags": "DOTALL",
     "matches_at": "start_of_string",
-    "case_sensitive": true
+    "case_sensitive": true,
+    "leading": "whitespace"
+  },
+  "ssml_envelope": {
+    "leading": "whitespace",
+    "prefix": "<speak",
+    "case_sensitive": true,
+    "tag_name_boundary_required": true,
+    "tag_name_boundary": "whitespace, '>' or '/'"
   },
   "fallback": {
     "strip_regex": "<[^>]*>",
@@ -51,20 +102,31 @@
     "empty_strip_yields_original_text": true
   },
   "size_limit": {
-    "python_max_ssml_bytes": 100000,
-    "python_only": true,
-    "on_exceed": "raise ValueError"
+    "max_code_points": 100000,
+    "unit": "unicode_code_points",
+    "applies_to": "ssml_input_only",
+    "on_exceed": "error"
   },
   "segment_defaults": {
     "text": "",
     "break_ms": 0,
     "rate": 1.0
   },
+  "synthesis": {
+    "break_samples": "round_half_even(sample_rate * break_ms / 1000)",
+    "plain_sentence_silence_samples": "trunc(sentence_silence * sample_rate)",
+    "sentence_silence_added_by": "library",
+    "sentence_silence_float": "binary64, f32 read as shortest decimal",
+    "sentence_silence_samples": "round_half_even(sentence_silence * sample_rate)",
+    "sentence_silence_when": "any_output",
+    "short_text_padding_per_segment": false
+  },
   "walk_semantics": {
     "tail_inherits_parent_rate": true,
     "merge_drops_empty_zero_break": true,
     "empty_result_replacement": "single empty segment",
-    "strip_xml_namespace_for_tag_match": true
+    "strip_xml_namespace_for_tag_match": true,
+    "trim": "whitespace"
   },
   "cases": [
     {
@@ -106,6 +168,115 @@
       "expected": [
         {
           "text": "Hello",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "leading_ideographic_space",
+      "ssml": "　<speak>Hello</speak>",
+      "expected": [
+        {
+          "text": "Hello",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "leading_no_break_space",
+      "ssml": " <speak>Hello</speak>",
+      "expected": [
+        {
+          "text": "Hello",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "leading_next_line",
+      "ssml": "<speak>Hello</speak>",
+      "expected": [
+        {
+          "text": "Hello",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "leading_ideographic_space_keeps_breaks",
+      "ssml": "　<speak>A<break time=\"300ms\"/>B</speak>",
+      "expected": [
+        {
+          "text": "A",
+          "break_ms": 0,
+          "rate": 1.0
+        },
+        {
+          "text": "",
+          "break_ms": 300,
+          "rate": 1.0
+        },
+        {
+          "text": "B",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "leading_bom_is_not_whitespace",
+      "ssml": "﻿<speak>Hello</speak>",
+      "expected": [
+        {
+          "text": "﻿<speak>Hello</speak>",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "leading_info_separator_is_not_whitespace",
+      "ssml": "\u001c<speak>Hello</speak>",
+      "expected": [
+        {
+          "text": "\u001c<speak>Hello</speak>",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "speak_tab_after_tag_name",
+      "ssml": "<speak\t>Hello</speak>",
+      "expected": [
+        {
+          "text": "Hello",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "speak_ideographic_space_after_tag_name",
+      "ssml": "<speak　>Hello</speak>",
+      "expected": [
+        {
+          "text": "Hello",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "speak_self_closing_is_not_ssml",
+      "ssml": "<speak/>",
+      "expected": [
+        {
+          "text": "<speak/>",
           "break_ms": 0,
           "rate": 1.0
         }
@@ -161,6 +332,49 @@
       "expected": [
         {
           "text": "こんにちは世界",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "speak_entities",
+      "ssml": "<speak>Tom &amp; Jerry &lt;3</speak>",
+      "expected": [
+        {
+          "text": "Tom & Jerry <3",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "text_trim_unicode_white_space",
+      "ssml": "<speak>　Hello <break/> world　</speak>",
+      "expected": [
+        {
+          "text": "Hello",
+          "break_ms": 0,
+          "rate": 1.0
+        },
+        {
+          "text": "",
+          "break_ms": 400,
+          "rate": 1.0
+        },
+        {
+          "text": "world",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "text_only_unicode_white_space",
+      "ssml": "<speak>　 </speak>",
+      "expected": [
+        {
+          "text": "",
           "break_ms": 0,
           "rate": 1.0
         }
@@ -346,6 +560,69 @@
       ]
     },
     {
+      "id": "break_time_plus_sign",
+      "ssml": "<speak>Hello<break time=\"+300ms\"/>world</speak>",
+      "expected": [
+        {
+          "text": "Hello",
+          "break_ms": 0,
+          "rate": 1.0
+        },
+        {
+          "text": "",
+          "break_ms": 300,
+          "rate": 1.0
+        },
+        {
+          "text": "world",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "break_time_leading_dot",
+      "ssml": "<speak>Hello<break time=\".5s\"/>world</speak>",
+      "expected": [
+        {
+          "text": "Hello",
+          "break_ms": 0,
+          "rate": 1.0
+        },
+        {
+          "text": "",
+          "break_ms": 500,
+          "rate": 1.0
+        },
+        {
+          "text": "world",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "break_time_trailing_dot",
+      "ssml": "<speak>Hello<break time=\"2.s\"/>world</speak>",
+      "expected": [
+        {
+          "text": "Hello",
+          "break_ms": 0,
+          "rate": 1.0
+        },
+        {
+          "text": "",
+          "break_ms": 2000,
+          "rate": 1.0
+        },
+        {
+          "text": "world",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
       "id": "break_time_zero",
       "ssml": "<speak>Hello<break time=\"0ms\"/>world</speak>",
       "expected": [
@@ -362,8 +639,168 @@
       ]
     },
     {
+      "id": "break_time_empty",
+      "ssml": "<speak>Hello<break time=\"\"/>world</speak>",
+      "expected": [
+        {
+          "text": "Hello",
+          "break_ms": 0,
+          "rate": 1.0
+        },
+        {
+          "text": "world",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "break_time_blank",
+      "ssml": "<speak>Hello<break time=\"  \"/>world</speak>",
+      "expected": [
+        {
+          "text": "Hello",
+          "break_ms": 0,
+          "rate": 1.0
+        },
+        {
+          "text": "world",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
       "id": "break_time_unparseable",
       "ssml": "<speak>Hello<break time=\"soon\"/>world</speak>",
+      "expected": [
+        {
+          "text": "Hello",
+          "break_ms": 0,
+          "rate": 1.0
+        },
+        {
+          "text": "world",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "break_time_letter_o_in_digits",
+      "ssml": "<speak>Hello<break time=\"5O0ms\"/>world</speak>",
+      "expected": [
+        {
+          "text": "Hello",
+          "break_ms": 0,
+          "rate": 1.0
+        },
+        {
+          "text": "world",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "break_time_trailing_garbage",
+      "ssml": "<speak>Hello<break time=\"500msx\"/>world</speak>",
+      "expected": [
+        {
+          "text": "Hello",
+          "break_ms": 0,
+          "rate": 1.0
+        },
+        {
+          "text": "world",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "break_time_exponent",
+      "ssml": "<speak>Hello<break time=\"1e3ms\"/>world</speak>",
+      "expected": [
+        {
+          "text": "Hello",
+          "break_ms": 0,
+          "rate": 1.0
+        },
+        {
+          "text": "world",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "break_time_inner_space",
+      "ssml": "<speak>Hello<break time=\"200 ms\"/>world</speak>",
+      "expected": [
+        {
+          "text": "Hello",
+          "break_ms": 0,
+          "rate": 1.0
+        },
+        {
+          "text": "world",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "break_time_underscore",
+      "ssml": "<speak>Hello<break time=\"1_000ms\"/>world</speak>",
+      "expected": [
+        {
+          "text": "Hello",
+          "break_ms": 0,
+          "rate": 1.0
+        },
+        {
+          "text": "world",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "break_time_hex",
+      "ssml": "<speak>Hello<break time=\"0x10ms\"/>world</speak>",
+      "expected": [
+        {
+          "text": "Hello",
+          "break_ms": 0,
+          "rate": 1.0
+        },
+        {
+          "text": "world",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "break_time_fullwidth_digits",
+      "ssml": "<speak>Hello<break time=\"５００ms\"/>world</speak>",
+      "expected": [
+        {
+          "text": "Hello",
+          "break_ms": 0,
+          "rate": 1.0
+        },
+        {
+          "text": "world",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "break_time_infinity",
+      "ssml": "<speak>Hello<break time=\"infinityms\"/>world</speak>",
       "expected": [
         {
           "text": "Hello",
@@ -404,6 +841,121 @@
         },
         {
           "text": "world",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "break_time_at_max",
+      "ssml": "<speak>Hello<break time=\"60000ms\"/>world</speak>",
+      "expected": [
+        {
+          "text": "Hello",
+          "break_ms": 0,
+          "rate": 1.0
+        },
+        {
+          "text": "",
+          "break_ms": 60000,
+          "rate": 1.0
+        },
+        {
+          "text": "world",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "break_time_just_over_max",
+      "ssml": "<speak>Hello<break time=\"60001ms\"/>world</speak>",
+      "expected": [
+        {
+          "text": "Hello",
+          "break_ms": 0,
+          "rate": 1.0
+        },
+        {
+          "text": "",
+          "break_ms": 60000,
+          "rate": 1.0
+        },
+        {
+          "text": "world",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "break_time_over_60s",
+      "ssml": "<speak>Hello<break time=\"120s\"/>world</speak>",
+      "expected": [
+        {
+          "text": "Hello",
+          "break_ms": 0,
+          "rate": 1.0
+        },
+        {
+          "text": "",
+          "break_ms": 60000,
+          "rate": 1.0
+        },
+        {
+          "text": "world",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "break_time_overflow",
+      "ssml": "<speak>Hello<break time=\"1111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111ms\"/>world</speak>",
+      "expected": [
+        {
+          "text": "Hello",
+          "break_ms": 0,
+          "rate": 1.0
+        },
+        {
+          "text": "",
+          "break_ms": 60000,
+          "rate": 1.0
+        },
+        {
+          "text": "world",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "breaks_total_over_60s",
+      "ssml": "<speak>A<break time=\"50s\"/>B<break time=\"50s\"/>C</speak>",
+      "expected": [
+        {
+          "text": "A",
+          "break_ms": 0,
+          "rate": 1.0
+        },
+        {
+          "text": "",
+          "break_ms": 50000,
+          "rate": 1.0
+        },
+        {
+          "text": "B",
+          "break_ms": 0,
+          "rate": 1.0
+        },
+        {
+          "text": "",
+          "break_ms": 50000,
+          "rate": 1.0
+        },
+        {
+          "text": "C",
           "break_ms": 0,
           "rate": 1.0
         }
@@ -573,6 +1125,27 @@
       ]
     },
     {
+      "id": "break_strength_padded",
+      "ssml": "<speak>A<break strength=\" strong　\"/>B</speak>",
+      "expected": [
+        {
+          "text": "A",
+          "break_ms": 0,
+          "rate": 1.0
+        },
+        {
+          "text": "",
+          "break_ms": 700,
+          "rate": 1.0
+        },
+        {
+          "text": "B",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
       "id": "break_no_attributes",
       "ssml": "<speak>A<break/>B</speak>",
       "expected": [
@@ -605,6 +1178,22 @@
         {
           "text": "",
           "break_ms": 50,
+          "rate": 1.0
+        },
+        {
+          "text": "B",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "break_empty_time_wins_over_strength",
+      "ssml": "<speak>A<break time=\"\" strength=\"x-strong\"/>B</speak>",
+      "expected": [
+        {
+          "text": "A",
+          "break_ms": 0,
           "rate": 1.0
         },
         {
@@ -778,6 +1367,28 @@
       ]
     },
     {
+      "id": "prosody_percent_20_at_max",
+      "ssml": "<speak><prosody rate=\"20%\">Hello</prosody></speak>",
+      "expected": [
+        {
+          "text": "Hello",
+          "break_ms": 0,
+          "rate": 5.0
+        }
+      ]
+    },
+    {
+      "id": "prosody_percent_10_over_max",
+      "ssml": "<speak><prosody rate=\"10%\">Hello</prosody></speak>",
+      "expected": [
+        {
+          "text": "Hello",
+          "break_ms": 0,
+          "rate": 5.0
+        }
+      ]
+    },
+    {
       "id": "prosody_percent_zero",
       "ssml": "<speak><prosody rate=\"0%\">Hello</prosody></speak>",
       "expected": [
@@ -811,6 +1422,28 @@
       ]
     },
     {
+      "id": "prosody_percent_garbage",
+      "ssml": "<speak><prosody rate=\"5O%\">Hello</prosody></speak>",
+      "expected": [
+        {
+          "text": "Hello",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "prosody_percent_overflow",
+      "ssml": "<speak><prosody rate=\"1111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111%\">Hello</prosody></speak>",
+      "expected": [
+        {
+          "text": "Hello",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
       "id": "prosody_bare_float",
       "ssml": "<speak><prosody rate=\"1.5\">Hello</prosody></speak>",
       "expected": [
@@ -822,8 +1455,118 @@
       ]
     },
     {
+      "id": "prosody_bare_small",
+      "ssml": "<speak><prosody rate=\"0.25\">Hello</prosody></speak>",
+      "expected": [
+        {
+          "text": "Hello",
+          "break_ms": 0,
+          "rate": 0.25
+        }
+      ]
+    },
+    {
+      "id": "prosody_bare_at_max",
+      "ssml": "<speak><prosody rate=\"5\">Hello</prosody></speak>",
+      "expected": [
+        {
+          "text": "Hello",
+          "break_ms": 0,
+          "rate": 5.0
+        }
+      ]
+    },
+    {
+      "id": "prosody_bare_over_max",
+      "ssml": "<speak><prosody rate=\"10\">Hello</prosody></speak>",
+      "expected": [
+        {
+          "text": "Hello",
+          "break_ms": 0,
+          "rate": 5.0
+        }
+      ]
+    },
+    {
       "id": "prosody_bare_zero",
       "ssml": "<speak><prosody rate=\"0\">Hello</prosody></speak>",
+      "expected": [
+        {
+          "text": "Hello",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "prosody_bare_negative_zero",
+      "ssml": "<speak><prosody rate=\"-0\">Hello</prosody></speak>",
+      "expected": [
+        {
+          "text": "Hello",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "prosody_bare_infinity",
+      "ssml": "<speak><prosody rate=\"inf\">Hello</prosody></speak>",
+      "expected": [
+        {
+          "text": "Hello",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "prosody_bare_nan",
+      "ssml": "<speak><prosody rate=\"nan\">Hello</prosody></speak>",
+      "expected": [
+        {
+          "text": "Hello",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "prosody_bare_exponent",
+      "ssml": "<speak><prosody rate=\"2e0\">Hello</prosody></speak>",
+      "expected": [
+        {
+          "text": "Hello",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "prosody_bare_trailing_garbage",
+      "ssml": "<speak><prosody rate=\"1.5x\">Hello</prosody></speak>",
+      "expected": [
+        {
+          "text": "Hello",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "prosody_bare_overflow",
+      "ssml": "<speak><prosody rate=\"1111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111\">Hello</prosody></speak>",
+      "expected": [
+        {
+          "text": "Hello",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "prosody_empty",
+      "ssml": "<speak><prosody rate=\"\">Hello</prosody></speak>",
       "expected": [
         {
           "text": "Hello",
@@ -1016,23 +1759,6 @@
           "rate": 1.0
         }
       ]
-    }
-  ],
-  "divergent_cases": [
-    {
-      "id": "speak_entities",
-      "ssml": "<speak>Tom &amp; Jerry &lt;3</speak>",
-      "expected": [
-        {
-          "text": "Tom & Jerry <3",
-          "break_ms": 0,
-          "rate": 1.0
-        }
-      ],
-      "reason": "the Rust parser ends a text segment at each XML entity reference, so one text run becomes several segments",
-      "runtimes": {
-        "rust": "three segments \"Tom\", \"Jerry\", \"3\" (entities dropped)"
-      }
     },
     {
       "id": "malformed_tags_only",
@@ -1043,77 +1769,926 @@
           "break_ms": 0,
           "rate": 1.0
         }
-      ],
-      "reason": "malformed XML whose stripped text is empty: Python returns the original input as the text, WASM returns an empty text",
-      "runtimes": {
-        "wasm": "one segment with text \"\""
-      }
+      ]
     },
     {
-      "id": "break_time_empty",
-      "ssml": "<speak>Hello<break time=\"\"/>world</speak>",
+      "id": "malformed_trim_unicode_white_space",
+      "ssml": "<speak>　Hello <broken>　",
       "expected": [
         {
           "text": "Hello",
-          "break_ms": 0,
-          "rate": 1.0
-        },
-        {
-          "text": "world",
           "break_ms": 0,
           "rate": 1.0
         }
-      ],
-      "reason": "an empty time attribute is unparseable (0 ms) in Python, but Go treats it as absent and uses the default strength",
-      "runtimes": {
-        "go": "break_ms 400 (default medium) instead of dropping the break"
-      }
+      ]
     },
     {
-      "id": "break_time_over_60s",
-      "ssml": "<speak>Hello<break time=\"120s\"/>world</speak>",
+      "id": "malformed_keeps_info_separator",
+      "ssml": "<speak>\u001cHello <broken>",
       "expected": [
         {
-          "text": "Hello",
+          "text": "\u001cHello",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    }
+  ],
+  "xml_cases": [
+    {
+      "id": "xml_comment_joins_text",
+      "ssml": "<speak>A<!--x-->B</speak>",
+      "expected": [
+        {
+          "text": "AB",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "xml_cdata_joins_text",
+      "ssml": "<speak>A<![CDATA[B]]>C<break/>D</speak>",
+      "expected": [
+        {
+          "text": "ABC",
           "break_ms": 0,
           "rate": 1.0
         },
         {
           "text": "",
-          "break_ms": 120000,
+          "break_ms": 400,
           "rate": 1.0
         },
         {
-          "text": "world",
+          "text": "D",
           "break_ms": 0,
           "rate": 1.0
         }
-      ],
-      "reason": "Rust and C++ clamp one break to 60000 ms; the Python parser has no per-break ceiling (the Python runtime limits the total of all breaks to 60 s in process_ssml instead)",
-      "runtimes": {
-        "cpp": "break_ms 60000",
-        "python_runtime_fallback": "SSMLParser.parse matches; process_ssml raises SSMLInputError (60 s limit on the total of all breaks)",
-        "rust": "break_ms 60000"
-      }
+      ]
     },
     {
-      "id": "input_over_size_limit",
+      "id": "xml_text_after_root",
+      "ssml": "<speak>A</speak> tail",
+      "expected": [
+        {
+          "text": "A tail",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "xml_comment_after_root",
+      "ssml": "<speak>A</speak>\n<!--c-->\n",
+      "expected": [
+        {
+          "text": "A",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "xml_crlf_normalized",
+      "ssml": "<speak>A\r\nB</speak>",
+      "expected": [
+        {
+          "text": "A\nB",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "xml_break_content_ignored",
+      "ssml": "<speak>A<break time=\"1s\">inner<x/>more</break>tail</speak>",
+      "expected": [
+        {
+          "text": "A",
+          "break_ms": 0,
+          "rate": 1.0
+        },
+        {
+          "text": "",
+          "break_ms": 1000,
+          "rate": 1.0
+        },
+        {
+          "text": "tail",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "xml_undefined_entity",
+      "ssml": "<speak>A &foo; B</speak>",
+      "expected": [
+        {
+          "text": "A &foo; B",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "xml_bare_ampersand",
+      "ssml": "<speak>A & B</speak>",
+      "expected": [
+        {
+          "text": "A & B",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "xml_cdata_end_in_text",
+      "ssml": "<speak>A ]]> B</speak>",
+      "expected": [
+        {
+          "text": "A ]]> B",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "xml_prefixed_break_with_namespace",
+      "ssml": "<speak><s:break xmlns:s=\"u\"/>A</speak>",
+      "expected": [
+        {
+          "text": "",
+          "break_ms": 400,
+          "rate": 1.0
+        },
+        {
+          "text": "A",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "xml_undeclared_prefix",
+      "ssml": "<speak><x:break/>A</speak>",
+      "expected": [
+        {
+          "text": "A",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "xml_bom_inside_text",
+      "ssml": "<speak>﻿A</speak>",
+      "expected": [
+        {
+          "text": "﻿A",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "xml_duplicate_attribute",
+      "ssml": "<speak>A<break time=\"1s\" time=\"2s\"/></speak>",
+      "expected": [
+        {
+          "text": "A",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "xml_attribute_without_space",
+      "ssml": "<speak>A<break time=\"1s\"strength=\"x\"/></speak>",
+      "expected": [
+        {
+          "text": "A",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "xml_char_ref_in_attribute",
+      "ssml": "<speak >A<break time=\"&#32;5ms\"/></speak>",
+      "expected": [
+        {
+          "text": "A",
+          "break_ms": 0,
+          "rate": 1.0
+        },
+        {
+          "text": "",
+          "break_ms": 5,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "xml_nul_char_ref",
+      "ssml": "<speak>&#0;</speak>",
+      "expected": [
+        {
+          "text": "&#0;",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "xml_processing_instruction",
+      "ssml": "<speak>A<?pi x?>B</speak>",
+      "expected": [
+        {
+          "text": "AB",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "xml_double_hyphen_in_comment",
+      "ssml": "<speak>A<!-- a -- b -->B</speak>",
+      "expected": [
+        {
+          "text": "AB",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "xml_second_root",
+      "ssml": "<speak>A</speak><speak>B</speak>",
+      "expected": [
+        {
+          "text": "AB",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "xml_prosody_tail_after_break",
+      "ssml": "<speak><prosody rate=\"slow\">A<break/>B</prosody>C</speak>",
+      "expected": [
+        {
+          "text": "A",
+          "break_ms": 0,
+          "rate": 1.25
+        },
+        {
+          "text": "",
+          "break_ms": 400,
+          "rate": 1.25
+        },
+        {
+          "text": "B",
+          "break_ms": 0,
+          "rate": 1.25
+        },
+        {
+          "text": "C",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "xml_gt_in_attribute",
+      "ssml": "<speak>A<break time=\"1s>\"/>B</speak>",
+      "expected": [
+        {
+          "text": "A",
+          "break_ms": 0,
+          "rate": 1.0
+        },
+        {
+          "text": "B",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "xml_info_separator_in_text",
+      "ssml": "<speak>\u001cA<b></speak>",
+      "expected": [
+        {
+          "text": "\u001cA",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "xml_lt_in_attribute",
+      "ssml": "<speak>A<break time=\"1s<\"/>B</speak>",
+      "expected": [
+        {
+          "text": "AB",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "xml_vertical_tab_in_text",
+      "ssml": "<speak>A\u000bB<break/>C</speak>",
+      "expected": [
+        {
+          "text": "A\u000bBC",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "xml_double_colon_tag",
+      "ssml": "<speak>A<b:c:d/>B</speak>",
+      "expected": [
+        {
+          "text": "AB",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "xml_digit_tag_name",
+      "ssml": "<speak>A<1x/>B</speak>",
+      "expected": [
+        {
+          "text": "AB",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "xml_unquoted_attribute",
+      "ssml": "<speak>A<break time=1s/>B</speak>",
+      "expected": [
+        {
+          "text": "AB",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "xml_xml_declaration_inside",
+      "ssml": "<speak>A<?xml version=\"1.0\"?>B</speak>",
+      "expected": [
+        {
+          "text": "AB",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "xml_doctype_inside",
+      "ssml": "<speak>A<!DOCTYPE x>B</speak>",
+      "expected": [
+        {
+          "text": "AB",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "xml_ideographic_space_after_root",
+      "ssml": "<speak>A</speak>　",
+      "expected": [
+        {
+          "text": "A",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "xml_tab_in_attribute",
+      "ssml": "<speak>A<break time=\"\t2s\"/>B</speak>",
+      "expected": [
+        {
+          "text": "A",
+          "break_ms": 0,
+          "rate": 1.0
+        },
+        {
+          "text": "",
+          "break_ms": 2000,
+          "rate": 1.0
+        },
+        {
+          "text": "B",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "xml_space_after_lt",
+      "ssml": "<speak>A< break/>B</speak>",
+      "expected": [
+        {
+          "text": "AB",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "xml_space_after_lt_slash",
+      "ssml": "<speak>A</ speak>",
+      "expected": [
+        {
+          "text": "A",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "xml_space_before_gt_in_end_tag",
+      "ssml": "<speak>A</speak >",
+      "expected": [
+        {
+          "text": "A",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "xml_space_before_gt_in_empty_tag",
+      "ssml": "<speak>A<break / >B</speak>",
+      "expected": [
+        {
+          "text": "AB",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "xml_lone_surrogate_char_ref",
+      "ssml": "<speak>&#xD800;</speak>",
+      "expected": [
+        {
+          "text": "&#xD800;",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "xml_empty_namespace_prefix",
+      "ssml": "<speak>A<p:break xmlns:p=\"\"/>B</speak>",
+      "expected": [
+        {
+          "text": "AB",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "xml_undeclared_attribute_prefix",
+      "ssml": "<speak>A<break p:time=\"1s\"/>B</speak>",
+      "expected": [
+        {
+          "text": "AB",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "xml_declared_attribute_prefix",
+      "ssml": "<speak xmlns:p=\"u\">A<break p:time=\"1s\"/>B</speak>",
+      "expected": [
+        {
+          "text": "A",
+          "break_ms": 0,
+          "rate": 1.0
+        },
+        {
+          "text": "",
+          "break_ms": 400,
+          "rate": 1.0
+        },
+        {
+          "text": "B",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "xml_xmlns_prefix_tag",
+      "ssml": "<speak>A<xmlns:break/>B</speak>",
+      "expected": [
+        {
+          "text": "AB",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "xml_xml_lang_attribute",
+      "ssml": "<speak>A<break xml:lang=\"en\" time=\"5ms\"/>B</speak>",
+      "expected": [
+        {
+          "text": "A",
+          "break_ms": 0,
+          "rate": 1.0
+        },
+        {
+          "text": "",
+          "break_ms": 5,
+          "rate": 1.0
+        },
+        {
+          "text": "B",
+          "break_ms": 0,
+          "rate": 1.0
+        }
+      ]
+    }
+  ],
+  "size_cases": [
+    {
+      "id": "at_limit_astral",
+      "ssml_parts": {
+        "prefix": "<speak>",
+        "repeat": "𠮷",
+        "count": 99985,
+        "suffix": "</speak>"
+      },
+      "error": false
+    },
+    {
+      "id": "at_limit_ascii",
       "ssml_parts": {
         "prefix": "<speak>",
         "repeat": "a",
-        "count": 100000,
+        "count": 99985,
         "suffix": "</speak>"
       },
-      "expected_error": "ValueError: SSML input too large: 100015 bytes (max: 100000)",
-      "reason": "only Python (ValueError) and WASM (RangeError) reject an SSML input over 100000 characters; the other parsers parse it",
-      "runtimes": {
-        "cpp": "one segment with the text",
-        "csharp": "one segment with the text",
-        "go": "one segment with the text",
-        "python_runtime_fallback": "SSMLParser.parse returns one segment; process_ssml raises SSMLInputError (limit counted in UTF-8 bytes)",
-        "rust": "one segment with the text",
-        "wasm": "RangeError"
-      }
+      "error": false
+    },
+    {
+      "id": "over_limit_ascii",
+      "ssml_parts": {
+        "prefix": "<speak>",
+        "repeat": "a",
+        "count": 99986,
+        "suffix": "</speak>"
+      },
+      "error": true
+    },
+    {
+      "id": "over_limit_astral",
+      "ssml_parts": {
+        "prefix": "<speak>",
+        "repeat": "𠮷",
+        "count": 99986,
+        "suffix": "</speak>"
+      },
+      "error": true
+    },
+    {
+      "id": "plain_text_over_limit_is_not_checked",
+      "ssml_parts": {
+        "prefix": "",
+        "repeat": "a",
+        "count": 100001,
+        "suffix": ""
+      },
+      "error": false
+    }
+  ],
+  "envelope_cases": [
+    {
+      "id": "plain",
+      "text": "<speak>A. B.</speak>",
+      "whole_unit": true
+    },
+    {
+      "id": "with_attributes",
+      "text": "<speak version=\"1.0\">A. B.</speak>",
+      "whole_unit": true
+    },
+    {
+      "id": "leading_ascii_whitespace",
+      "text": " \t\n<speak>A. B.</speak>",
+      "whole_unit": true
+    },
+    {
+      "id": "leading_ideographic_space",
+      "text": "　<speak>A. B.</speak>",
+      "whole_unit": true
+    },
+    {
+      "id": "leading_no_break_space",
+      "text": " <speak>A. B.</speak>",
+      "whole_unit": true
+    },
+    {
+      "id": "leading_next_line",
+      "text": "<speak>A. B.</speak>",
+      "whole_unit": true
+    },
+    {
+      "id": "leading_line_separator",
+      "text": " <speak>A. B.</speak>",
+      "whole_unit": true
+    },
+    {
+      "id": "leading_bom",
+      "text": "﻿<speak>A. B.</speak>",
+      "whole_unit": false
+    },
+    {
+      "id": "leading_info_separator",
+      "text": "\u001c<speak>A. B.</speak>",
+      "whole_unit": false
+    },
+    {
+      "id": "uppercase",
+      "text": "<SPEAK>A. B.</SPEAK>",
+      "whole_unit": false
+    },
+    {
+      "id": "mixed_case",
+      "text": "<Speak>A. B.</Speak>",
+      "whole_unit": false
+    },
+    {
+      "id": "text_before",
+      "text": "x <speak>A. B.</speak>",
+      "whole_unit": false
+    },
+    {
+      "id": "speaker_tag_is_not_envelope",
+      "text": "<speaker>A. B.</speak>",
+      "whole_unit": false
+    },
+    {
+      "id": "tag_followed_by_ideographic_space",
+      "text": "<speak　>A. B.</speak>",
+      "whole_unit": true
+    },
+    {
+      "id": "tag_followed_by_tab",
+      "text": "<speak\tversion='1.0'>A. B.</speak>",
+      "whole_unit": true
+    },
+    {
+      "id": "tag_followed_by_slash",
+      "text": "<speak/>A. B.</speak>",
+      "whole_unit": true
+    }
+  ],
+  "synthesis_cases": [
+    {
+      "id": "break_10ms_rounds_down",
+      "ssml": "<speak>Hello<break time=\"10ms\"/>world</speak>",
+      "sample_rate": 22050,
+      "sentence_silence": 0.2,
+      "expected": [
+        {
+          "speech": "Hello",
+          "rate": 1.0
+        },
+        {
+          "silence": 220
+        },
+        {
+          "speech": "world",
+          "rate": 1.0
+        },
+        {
+          "silence": 4410
+        }
+      ]
+    },
+    {
+      "id": "break_30ms_rounds_up",
+      "ssml": "<speak>Hello<break time=\"30ms\"/>world</speak>",
+      "sample_rate": 22050,
+      "sentence_silence": 0.2,
+      "expected": [
+        {
+          "speech": "Hello",
+          "rate": 1.0
+        },
+        {
+          "silence": 662
+        },
+        {
+          "speech": "world",
+          "rate": 1.0
+        },
+        {
+          "silence": 4410
+        }
+      ]
+    },
+    {
+      "id": "break_50ms_at_16k",
+      "ssml": "<speak>A<break time=\"50ms\"/>B</speak>",
+      "sample_rate": 16000,
+      "sentence_silence": 0.2,
+      "expected": [
+        {
+          "speech": "A",
+          "rate": 1.0
+        },
+        {
+          "silence": 800
+        },
+        {
+          "speech": "B",
+          "rate": 1.0
+        },
+        {
+          "silence": 3200
+        }
+      ]
+    },
+    {
+      "id": "short_segment_is_not_padded",
+      "ssml": "<speak>Hi</speak>",
+      "sample_rate": 22050,
+      "sentence_silence": 0.2,
+      "expected": [
+        {
+          "speech": "Hi",
+          "rate": 1.0
+        },
+        {
+          "silence": 4410
+        }
+      ]
+    },
+    {
+      "id": "prosody_rate_per_segment",
+      "ssml": "<speak><prosody rate=\"slow\">A<break time=\"100ms\"/>B</prosody>C</speak>",
+      "sample_rate": 22050,
+      "sentence_silence": 0.2,
+      "expected": [
+        {
+          "speech": "A",
+          "rate": 1.25
+        },
+        {
+          "silence": 2205
+        },
+        {
+          "speech": "B",
+          "rate": 1.25
+        },
+        {
+          "speech": "C",
+          "rate": 1.0
+        },
+        {
+          "silence": 4410
+        }
+      ]
+    },
+    {
+      "id": "break_only_gets_sentence_silence",
+      "ssml": "<speak><break time=\"300ms\"/></speak>",
+      "sample_rate": 22050,
+      "sentence_silence": 0.2,
+      "expected": [
+        {
+          "silence": 6615
+        },
+        {
+          "silence": 4410
+        }
+      ]
+    },
+    {
+      "id": "empty_document_is_silent",
+      "ssml": "<speak></speak>",
+      "sample_rate": 22050,
+      "sentence_silence": 0.2,
+      "expected": []
+    },
+    {
+      "id": "no_sentence_silence",
+      "ssml": "<speak>A<break time=\"10ms\"/>B</speak>",
+      "sample_rate": 22050,
+      "sentence_silence": 0.0,
+      "expected": [
+        {
+          "speech": "A",
+          "rate": 1.0
+        },
+        {
+          "silence": 220
+        },
+        {
+          "speech": "B",
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "sentence_silence_rounds_half_even",
+      "ssml": "<speak>A</speak>",
+      "sample_rate": 22050,
+      "sentence_silence": 0.03,
+      "expected": [
+        {
+          "speech": "A",
+          "rate": 1.0
+        },
+        {
+          "silence": 662
+        }
+      ]
+    },
+    {
+      "id": "strength_break",
+      "ssml": "<speak>A<break strength=\"weak\"/>B</speak>",
+      "sample_rate": 24000,
+      "sentence_silence": 0.25,
+      "expected": [
+        {
+          "speech": "A",
+          "rate": 1.0
+        },
+        {
+          "silence": 4800
+        },
+        {
+          "speech": "B",
+          "rate": 1.0
+        },
+        {
+          "silence": 6000
+        }
+      ]
+    }
+  ],
+  "plain_sentence_silence_cases": [
+    {
+      "id": "plain_truncates_not_half_even",
+      "text": "This sentence is long enough to skip the short text padding.",
+      "sample_rate": 22050,
+      "sentence_silence": 0.03,
+      "silence_samples": 661
+    },
+    {
+      "id": "plain_binary64_product",
+      "text": "This sentence is long enough to skip the short text padding.",
+      "sample_rate": 16000,
+      "sentence_silence": 0.251,
+      "silence_samples": 4016
+    },
+    {
+      "id": "plain_f32_read_as_decimal",
+      "text": "This sentence is long enough to skip the short text padding.",
+      "sample_rate": 16000,
+      "sentence_silence": 0.005,
+      "silence_samples": 80
+    },
+    {
+      "id": "plain_default",
+      "text": "This sentence is long enough to skip the short text padding.",
+      "sample_rate": 22050,
+      "sentence_silence": 0.2,
+      "silence_samples": 4410
+    },
+    {
+      "id": "plain_binary64_below_exact",
+      "text": "This sentence is long enough to skip the short text padding.",
+      "sample_rate": 16000,
+      "sentence_silence": 1.001,
+      "silence_samples": 16015
+    },
+    {
+      "id": "plain_zero",
+      "text": "This sentence is long enough to skip the short text padding.",
+      "sample_rate": 22050,
+      "sentence_silence": 0.0,
+      "silence_samples": 0
     }
   ]
 }

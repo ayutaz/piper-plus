@@ -545,20 +545,38 @@ int main(int argc, char *argv[]) {
   string line;
   piper::SynthesisResult result;
 
+  // An SSML document longer than the contract's size limit
+  // (docs/spec/ssml-contract.toml [size_limit], #1080) makes the parser throw
+  // std::length_error. Report it as an error instead of letting it escape
+  // main() as an uncaught exception (std::terminate / abort). With --text the
+  // run fails; on stdin the line is skipped, the remaining lines are still
+  // synthesized, and the exit status is EXIT_FAILURE.
+  bool inputRejected = false;
   if (runConfig.textInput) {
     // Single-shot mode: process text from --text and exit
     line = runConfig.textInput.value();
-    processLine(line, runConfig, piperConfig, voice, result, false, customDict);
+    try {
+        processLine(line, runConfig, piperConfig, voice, result, false, customDict);
+    } catch (const std::length_error& e) {
+        spdlog::error("{}", e.what());
+        inputRejected = true;
+    }
   } else {
     // Interactive mode: read lines from stdin
     while (getline(cin, line)) {
-      processLine(line, runConfig, piperConfig, voice, result, runConfig.jsonInput, customDict);
+        try {
+            processLine(line, runConfig, piperConfig, voice, result, runConfig.jsonInput,
+                        customDict);
+        } catch (const std::length_error& e) {
+            spdlog::error("Input line skipped: {}", e.what());
+            inputRejected = true;
+        }
     }
   }
 
   piper::terminate(piperConfig);
 
-  return EXIT_SUCCESS;
+  return inputRejected ? EXIT_FAILURE : EXIT_SUCCESS;
 }
 
 // ----------------------------------------------------------------------------
@@ -860,6 +878,12 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
     filesystem::path outputPath = runConfig.outputPath.value();
     outputPath.append(outputName.str());
 
+    // Reject an oversized SSML document before the WAV file is created, so
+    // the error does not leave an empty file behind (#1080).
+    if (ssmlActive) {
+        piper::ssml::checkInputSize(line);
+    }
+
     // Output audio to automatically-named WAV file in a directory
     ofstream audioFile(outputPath.string(), ios::binary);
     {
@@ -909,6 +933,12 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
     if (runConfig.rawPhonemes && !jsonInput && piper::isBlankRawPhonemeLine(line)) {
         spdlog::warn("No phonemes on stdin; nothing written to {}", outputPath.string());
         return;
+    }
+
+    // Reject an oversized SSML document before the WAV file is created
+    // (#1080). `line` now holds all of stdin, which is what is parsed.
+    if (ssmlActive) {
+        piper::ssml::checkInputSize(line);
     }
 
     // Output audio to WAV file
@@ -978,6 +1008,13 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
     setmode(fileno(stdout), O_BINARY);
     setmode(fileno(stdin), O_BINARY);
 #endif
+
+    // Reject an oversized SSML document before the output thread starts: an
+    // exception after this point would destroy a joinable std::thread
+    // (std::terminate) instead of reaching main()'s error report (#1080).
+    if (ssmlActive) {
+        piper::ssml::checkInputSize(line);
+    }
 
     thread rawOutputThread(rawOutputProc, ref(sharedAudioBuffer),
                            ref(mutAudio), ref(cvAudio), ref(audioReady),

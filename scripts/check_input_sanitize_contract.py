@@ -23,9 +23,10 @@ unless something reads all of them. This gate checks:
 * every file the contract names is in the pre-commit hook's ``files:``,
   because a hook does not run on a change it does not watch;
 * every runtime path listed in ``RUNTIME_PATHS`` of
-  ``scripts/cross_runtime_check.py`` (the table /check-cross-runtime prints)
-  maps to a runtime of the contract (``[coverage]``), so a runtime added
-  there fails here until it strips too.
+  ``scripts/runtime_registry.py`` (the one runtime list of the contract
+  gates, and the table /check-cross-runtime prints) maps to a runtime of the
+  contract (``[coverage]``), so a runtime added there fails here until it
+  strips too.
 
 Every runtime is ``enforced``. The rollout status ``pending`` is gone: a
 runtime that stops stripping is an error, not a note.
@@ -71,11 +72,11 @@ FIXTURE_NAME = "input_sanitize_cases"
 FIXTURE_FILE = f"{FIXTURE_NAME}.json"
 HOOK_ID = "input-sanitize-contract"
 STATUSES = ("enforced",)
-# /check-cross-runtime prints its runtime table from this script. The table
-# used to be a ``declare -A`` block in the skill, which bash 3.2 and zsh cannot
-# run (Issue #1029). Read with ``ast``, not imported: the gate runs on a bare
-# setup-python.
-PATHS_SOURCE = "scripts/cross_runtime_check.py"
+# The one runtime list of the contract gates; /check-cross-runtime prints the
+# same table. It used to be a ``declare -A`` block in the skill, which bash 3.2
+# and zsh cannot run (Issue #1029). Read with ``ast``, not imported: the gate
+# runs on a bare setup-python.
+PATHS_SOURCE = "scripts/runtime_registry.py"
 PATHS_NAME = "RUNTIME_PATHS"
 
 
@@ -242,7 +243,7 @@ def _paths_value(tree: ast.Module) -> ast.expr | None:
 
 def _read_rows(root: Path) -> tuple[list[str], list[str]] | None:
     """Return (paths, unreadable rows) of ``RUNTIME_PATHS`` in
-    ``scripts/cross_runtime_check.py``, or None without that file. Both lists
+    ``scripts/runtime_registry.py``, or None without that file. Both lists
     are empty when the list itself is missing or the file does not parse.
 
     Each row must be a literal ``("label", "path")`` pair."""

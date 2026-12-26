@@ -8,16 +8,38 @@
 //
 // Unknown tags are gracefully degraded by extracting their text content.
 // XML syntax errors cause a fallback to plain-text processing.
+//
+// The rules are shared with every other runtime: see
+// docs/spec/ssml-contract.toml and tests/fixtures/ssml/contract.json.
 package ssml
 
 import (
 	"encoding/xml"
-	"io"
+	"errors"
+	"fmt"
 	"math"
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
+
+// MaxBreakMs is the longest silence one <break> gives; a longer one is
+// clamped. There is no limit on the total of all breaks (#1080).
+const MaxBreakMs = 60000
+
+// MaxRate is the largest <prosody rate> length_scale; a larger one is
+// clamped. A non-positive or non-finite one gives the default 1.0 (#1080).
+const MaxRate = 5.0
+
+// MaxInputCodePoints is the largest SSML input, in Unicode code points,
+// that ParseChecked accepts (docs/spec/ssml-contract.toml [size_limit]).
+const MaxInputCodePoints = 100000
+
+// ErrInputTooLarge is returned (wrapped) by ParseChecked for an SSML input
+// longer than MaxInputCodePoints code points.
+var ErrInputTooLarge = errors.New("ssml: input too large")
 
 // Segment represents a parsed SSML segment.
 //
@@ -50,35 +72,89 @@ var rateNames = map[string]float32{
 	"x-fast": 0.6,
 }
 
-// reSSML detects SSML: starts with optional whitespace then <speak.
-var reSSML = regexp.MustCompile(`(?s)^\s*<speak[\s>]`)
+// reNumber is the strict decimal grammar of docs/spec/ssml-contract.toml
+// [number]: optional sign, ASCII digits, optional fraction. No exponent,
+// "inf" / "nan", "_", full-width digits or inner whitespace.
+var reNumber = regexp.MustCompile(`^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$`)
 
 // reStripTags removes all XML tags from a string.
 var reStripTags = regexp.MustCompile(`<[^>]*>`)
 
-// IsSSML returns true if text looks like an SSML document.
-//
-// Detection is based on the presence of a <speak opening tag near the
-// start of the string.
+// isWhiteSpace reports whether r has the Unicode White_Space property (25
+// code points; docs/spec/ssml-contract.toml [whitespace]). unicode.IsSpace
+// is exactly that set; U+FEFF and U+001C..U+001F are not in it. Go's
+// regexp \s is ASCII only, so it must not be used for this.
+func isWhiteSpace(r rune) bool {
+	return unicode.IsSpace(r)
+}
+
+// trimLeadingWhiteSpace removes leading Unicode White_Space.
+func trimLeadingWhiteSpace(text string) string {
+	return strings.TrimLeftFunc(text, isWhiteSpace)
+}
+
+// IsSSML returns true if text looks like an SSML document: after any
+// number of leading Unicode White_Space code points it starts with the
+// lowercase "<speak" followed by a White_Space code point or ">"
+// (docs/spec/ssml-contract.toml [detection]). "<speak/>", "<speaker>" and a
+// bare "<speak" are not SSML. The short-text strategy (Strategy C) uses this
+// check to leave the caller's own SSML alone (#1092, #1080).
 func IsSSML(text string) bool {
-	return reSSML.MatchString(text)
+	rest, ok := strings.CutPrefix(trimLeadingWhiteSpace(text), "<speak")
+	if !ok || rest == "" {
+		return false
+	}
+	next, _ := utf8.DecodeRuneInString(rest)
+	return next == '>' || isWhiteSpace(next)
+}
+
+// IsEnvelope reports whether the sentence splitter hands text on as one
+// SSML unit: after any number of leading Unicode White_Space code points it
+// starts with the lowercase "<speak" followed by White_Space, ">" or "/"
+// (docs/spec/ssml-contract.toml [ssml_envelope], #1080). "<speaker>" and a
+// bare "<speak" are plain text. It differs from IsSSML only in accepting
+// "<speak/>", which the parser does not read as SSML. This is the one
+// envelope helper of the Go runtime; the short-text strategy uses IsSSML.
+func IsEnvelope(text string) bool {
+	rest, ok := strings.CutPrefix(trimLeadingWhiteSpace(text), "<speak")
+	if !ok || rest == "" {
+		return false
+	}
+	next, _ := utf8.DecodeRuneInString(rest)
+	return next == '>' || next == '/' || isWhiteSpace(next)
+}
+
+// ParseChecked is Parse with the input size limit: an SSML input (IsSSML)
+// longer than MaxInputCodePoints Unicode code points gives an error wrapping
+// ErrInputTooLarge. Plain text is not checked. Synthesis entry points use
+// this form; Parse keeps its signature and does not check.
+func ParseChecked(ssmlText string) ([]Segment, error) {
+	if IsSSML(ssmlText) {
+		if n := utf8.RuneCountInString(ssmlText); n > MaxInputCodePoints {
+			return nil, fmt.Errorf("%w: %d code points (max %d)", ErrInputTooLarge, n, MaxInputCodePoints)
+		}
+	}
+	return Parse(ssmlText), nil
 }
 
 // Parse parses an SSML string into a list of Segment values.
 //
 // If ssmlText is not valid XML the entire string is returned as a single
 // plain-text segment (graceful fallback). Non-SSML input is returned as
-// a single segment with default rate and zero break.
+// a single segment with default rate and zero break. Parse does not check
+// the input size; use ParseChecked for untrusted input.
 func Parse(ssmlText string) []Segment {
 	if !IsSSML(ssmlText) {
 		return []Segment{{Text: ssmlText, Rate: 1.0}}
 	}
 
-	decoder := xml.NewDecoder(strings.NewReader(ssmlText))
-	segments, err := walk(decoder)
+	// Leading U+3000 / U+00A0 / U+0085 etc. pass detection but are not XML
+	// whitespace, so they are removed before XML parsing.
+	segments, err := walk(trimLeadingWhiteSpace(ssmlText))
 	if err != nil {
-		// XML parse error: strip tags and return as plain text.
-		stripped := strings.TrimSpace(reStripTags.ReplaceAllString(ssmlText, ""))
+		// Not well-formed XML: strip tags and return as plain text, trimmed
+		// of Unicode White_Space (U+001C..U+001F are kept).
+		stripped := strings.TrimFunc(reStripTags.ReplaceAllString(ssmlText, ""), isWhiteSpace)
 		if stripped == "" {
 			stripped = ssmlText
 		}
@@ -92,171 +168,122 @@ func Parse(ssmlText string) []Segment {
 	return merged
 }
 
-// walk processes the XML token stream using a stack-based approach that
-// mirrors the Python recursive _walk. The stack tracks the current
-// prosody rate inherited from enclosing elements.
-func walk(decoder *xml.Decoder) ([]Segment, error) {
-	var segments []Segment
-
-	type frame struct {
-		tag  string
-		rate float32
-	}
-	stack := []frame{{tag: "", rate: 1.0}} // sentinel root frame
-
-	currentRate := func() float32 {
-		return stack[len(stack)-1].rate
-	}
-
-	for {
-		tok, err := decoder.Token()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return nil, err
-		}
-
-		switch t := tok.(type) {
-		case xml.StartElement:
-			tag := localTag(t.Name)
-			parentRate := currentRate()
-
-			if tag == "break" {
-				breakMs := resolveBreak(t.Attr)
-				segments = append(segments, Segment{Text: "", BreakMs: breakMs, Rate: parentRate})
-				// Self-closing <break/> is handled by the decoder as a
-				// StartElement followed by an EndElement, so we push a frame
-				// and let the EndElement pop it.
-				stack = append(stack, frame{tag: tag, rate: parentRate})
-				continue
-			}
-
-			rate := parentRate
-			if tag == "prosody" {
-				if rateAttr := getAttr(t.Attr, "rate"); rateAttr != "" {
-					rate = parseRate(rateAttr)
-				}
-			}
-
-			stack = append(stack, frame{tag: tag, rate: rate})
-
-		case xml.EndElement:
-			if len(stack) > 1 {
-				stack = stack[:len(stack)-1]
-			}
-
-		case xml.CharData:
-			text := strings.TrimSpace(string(t))
-			if text != "" {
-				segments = append(segments, Segment{Text: text, BreakMs: 0, Rate: currentRate()})
-			}
-		}
-	}
-
-	return segments, nil
-}
-
-// resolveBreak computes break duration in ms from a <break> element's attributes.
+// resolveBreak computes break duration in ms from a <break> element's
+// attributes. A present time attribute wins over strength, even when it is
+// empty (time="" gives 0 ms; #1080).
 func resolveBreak(attrs []xml.Attr) int {
-	timeAttr := getAttr(attrs, "time")
-	if timeAttr != "" {
+	if timeAttr, ok := lookupAttr(attrs, "time"); ok {
 		return parseBreakTime(timeAttr)
 	}
 
-	strengthAttr := getAttr(attrs, "strength")
-	if strengthAttr != "" {
-		if ms, ok := breakStrengthMs[strings.ToLower(strengthAttr)]; ok {
+	if strengthAttr, ok := lookupAttr(attrs, "strength"); ok {
+		if ms, ok := breakStrengthMs[strings.ToLower(strings.TrimFunc(strengthAttr, isWhiteSpace))]; ok {
 			return ms
 		}
 		// Unknown strength defaults to medium.
-		return 400
+		return breakStrengthMs["medium"]
 	}
 
 	// No attributes: default to medium.
 	return breakStrengthMs["medium"]
 }
 
-// parseBreakTime converts "500ms" or "1s" to milliseconds.
-// Returns 0 for unparseable values.
-func parseBreakTime(s string) int {
-	s = strings.TrimSpace(strings.ToLower(s))
-
-	if strings.HasSuffix(s, "ms") {
-		v, err := strconv.ParseFloat(s[:len(s)-2], 64)
-		if err != nil {
-			return 0
-		}
-		return int(v)
+// parseNumber parses a strict decimal number (reNumber) in binary64. A
+// grammar-valid string too long for binary64 gives ±Inf (strconv reports
+// ErrRange together with the infinity). ok is false for anything else.
+func parseNumber(s string) (float64, bool) {
+	if !reNumber.MatchString(s) {
+		return 0, false
 	}
-
-	if strings.HasSuffix(s, "s") {
-		v, err := strconv.ParseFloat(s[:len(s)-1], 64)
-		if err != nil {
-			return 0
-		}
-		return int(v * 1000)
-	}
-
-	// Bare number: assume milliseconds.
 	v, err := strconv.ParseFloat(s, 64)
-	if err != nil {
+	if err != nil && !errors.Is(err, strconv.ErrRange) {
+		return 0, false
+	}
+	return v, true
+}
+
+// parseBreakTime converts "500ms", "1s" or a bare number of milliseconds to
+// milliseconds. The value is trimmed of Unicode White_Space and the suffix is
+// case-insensitive. The result is clamped to [0, MaxBreakMs] and truncated
+// toward zero; unparseable values (including "") give 0.
+func parseBreakTime(s string) int {
+	s = strings.ToLower(strings.TrimFunc(s, isWhiteSpace))
+
+	number, scale := s, 1.0
+	if strings.HasSuffix(s, "ms") {
+		number = s[:len(s)-2]
+	} else if strings.HasSuffix(s, "s") {
+		number, scale = s[:len(s)-1], 1000.0
+	}
+	v, ok := parseNumber(number)
+	if !ok {
 		return 0
 	}
-	return int(v)
+	ms := v * scale
+	if ms >= MaxBreakMs {
+		return MaxBreakMs
+	}
+	if ms <= 0 {
+		return 0
+	}
+	return int(ms)
 }
 
 // parseRate converts a rate specification to a float32 length_scale multiplier.
 //
 // Accepted formats:
-//   - Named: "slow", "fast", etc.
+//   - Named: "slow", "fast", etc. (case-insensitive)
 //   - Percentage: "120%" (120% speaking rate -> length_scale = 100/120)
-//   - Bare float: treated as direct length_scale multiplier
+//   - Bare number: treated as direct length_scale multiplier
+//
+// Numbers are strict decimals. A result above MaxRate is clamped to it; a
+// non-positive, non-finite or unparseable one gives 1.0.
 func parseRate(s string) float32 {
-	s = strings.TrimSpace(strings.ToLower(s))
+	s = strings.ToLower(strings.TrimFunc(s, isWhiteSpace))
 
 	// Named rate.
 	if v, ok := rateNames[s]; ok {
 		return v
 	}
 
-	// Percentage.
+	var value float64
 	if strings.HasSuffix(s, "%") {
-		pct, err := strconv.ParseFloat(s[:len(s)-1], 64)
-		if err != nil || pct <= 0 {
+		pct, ok := parseNumber(s[:len(s)-1])
+		if !ok || !(pct > 0) {
 			return 1.0
 		}
-		return float32(100.0 / pct)
+		value = 100.0 / pct
+	} else {
+		v, ok := parseNumber(s)
+		if !ok {
+			return 1.0
+		}
+		value = v
 	}
 
-	// Bare float.
-	v, err := strconv.ParseFloat(s, 64)
-	if err != nil || v <= 0 {
+	if math.IsNaN(value) || math.IsInf(value, 0) || value <= 0 {
 		return 1.0
 	}
-	return float32(v)
+	return float32(math.Min(value, MaxRate))
 }
 
-// localTag strips the XML namespace prefix if present.
-func localTag(name xml.Name) string {
-	return name.Local
-}
-
-// getAttr returns the value of the named attribute, or "" if not found.
-func getAttr(attrs []xml.Attr, name string) string {
+// lookupAttr returns the value of the named unprefixed attribute and whether
+// it is present (an empty value is present). As in ElementTree, a prefixed
+// attribute ("p:time", "xml:lang") is a different name and does not match.
+func lookupAttr(attrs []xml.Attr, name string) (string, bool) {
 	for _, a := range attrs {
-		if a.Name.Local == name {
-			return a.Value
+		if a.Name.Space == "" && a.Name.Local == name {
+			return a.Value, true
 		}
 	}
-	return ""
+	return "", false
 }
 
 // merge removes empty-text segments with zero break (no-ops).
 func merge(segments []Segment) []Segment {
 	result := make([]Segment, 0, len(segments))
 	for _, s := range segments {
-		if strings.TrimSpace(s.Text) != "" || s.BreakMs > 0 {
+		if strings.TrimFunc(s.Text, isWhiteSpace) != "" || s.BreakMs > 0 {
 			result = append(result, s)
 		}
 	}

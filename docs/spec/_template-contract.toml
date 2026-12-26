@@ -1,0 +1,80 @@
+# <Name> Contract (template)
+#
+# Copy this file to docs/spec/<name>-contract.toml when you add a contract.
+# The sections below are the ones every contract shares; the rule itself
+# goes in sections of your own between [meta] and [[consumers]].
+#
+# scripts/check_contract_consumers.py checks every contract (this template
+# too, except for the placeholder paths of its [[consumers]] rows):
+#
+#   * [[consumers]]: one row per runtime of scripts/runtime_registry.py
+#     (a row may name several runtimes). Zero rows fail.
+#   * [[known_differences]] and every entry under a key of
+#     KNOWN_DIFFERENCE_KEYS in scripts/contract_consumers.py (skips /
+#     exceptions / exemptions / limitations / deferred / drift /
+#     known_divergences / divergent_cases / divergence_justification, at any
+#     depth, also inside array rows) carry a reason.
+#
+# Library: scripts/contract_consumers.py. Write the reason for what is true
+# now. Name an issue only when an open one is about the same thing.
+
+[meta]
+spec_version = 1
+issue = "#0000 — the issue or PR that introduced this contract"
+forward_compat_policy = "strict"
+
+# ---------------------------------------------------------------------------
+# The rule
+# ---------------------------------------------------------------------------
+# [rule]
+# ...
+
+# ---------------------------------------------------------------------------
+# Consumers: the tests that hold each runtime to the rule
+# ---------------------------------------------------------------------------
+# fixture: the shared fixture every consumer test reads (a path literal in
+# code, not a comment). A row may override it with its own `fixture`.
+[consumer_defaults]
+fixture = "tests/fixtures/<area>/<name>_cases.json"
+
+# runtime       label (or list of labels) from scripts/runtime_registry.py
+# status        "covered" | "n/a" | "gap"
+# test          path (or list) of the consumer test(s)
+# entry_points  production entry points (public API function, CLI handler,
+#               language code -> phonemizer dispatch) the test must CALL in
+#               code; a call to an internal helper does not prove the rule
+#               reaches users. A definition of that name in the test (a
+#               stub) is not a call
+# literals      string literals the test must contain in code, such as the
+#               language code it passes to the entry point (optional)
+# reason        required for n/a and gap
+# issue         optional: an open issue about the same thing (a number or "#N")
+
+[[consumers]]
+runtime = "Python runtime"
+status = "covered"
+test = "src/python_run/tests/test_<name>_contract.py"
+entry_points = ["phonemize"]
+literals = ["<language code>"]
+
+[[consumers]]
+runtime = "Rust core"
+status = "gap"
+test = "src/rust/piper-core/tests/test_<name>_contract.rs"
+entry_points = ["phonemize"]
+reason = "The entry point does not reach the rule yet; the test calls the component only."
+
+[[consumers]]
+runtime = ["Docker python-inference", "Docker webui"]
+status = "n/a"
+reason = "The images run the Python runtime; its row covers them."
+
+# ---------------------------------------------------------------------------
+# Known differences: where a runtime departs from the rule, on purpose or not
+# yet fixed. reason is required. issue (an open issue about the same thing)
+# or until (a TOML date) may say when the difference goes away.
+# ---------------------------------------------------------------------------
+[[known_differences]]
+runtime = "C API"
+what = "<what differs, in one line>"
+reason = "<why, as it is true now>"

@@ -20,7 +20,7 @@ func writeResultSamples(t *testing.T, result *piperplus.SynthesisResult, seconds
 	sentenceSilence, streaming, outputRaw = seconds, false, false
 
 	dir := t.TempDir()
-	if err := writeResult(t.Context(), result, "", dir, "out.wav"); err != nil {
+	if err := writeResult(t.Context(), result, "", dir, "out.wav", sentenceSilence); err != nil {
 		t.Fatalf("writeResult: %v", err)
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "out.wav"))
@@ -55,5 +55,50 @@ func TestWriteResult_AppendsSentenceSilence(t *testing.T) {
 	}
 	if len(result.Audio) != 4 {
 		t.Errorf("writeResult changed the caller's result: %d samples", len(result.Audio))
+	}
+}
+
+// Voice.Synthesize already ends an SSML document with the sentence silence
+// (docs/spec/ssml-contract.toml [synthesis], sentence_silence_added_by =
+// "library"), so the CLI adds none after SSML input; plain text and phoneme
+// IDs still get --sentence-silence (#1080).
+func TestTrailingSilence_NotAddedTwiceForSSML(t *testing.T) {
+	saved := sentenceSilence
+	t.Cleanup(func() { sentenceSilence = saved })
+	sentenceSilence = 0.2
+
+	for _, tc := range []struct {
+		text string
+		want float64
+	}{
+		{"Hello", 0.2},
+		{"<speak>Hello</speak>", 0},
+		{"\u3000<speak version=\"1.0\">Hello</speak>", 0},
+		{"\x01<speak>Hello</speak>", 0}, // control characters are removed first
+		{"<speaker>Hello</speaker>", 0.2},
+		{"<speak/>Hello", 0.2},
+	} {
+		if got := textTrailingSilence(tc.text); got != tc.want {
+			t.Errorf("textTrailingSilence(%q) = %v, want %v", tc.text, got, tc.want)
+		}
+	}
+
+	if got := jsonlTrailingSilence(&jsonlInput{Text: "<speak>A</speak>"}); got != 0 {
+		t.Errorf("JSONL SSML text: %v, want 0", got)
+	}
+	if got := jsonlTrailingSilence(&jsonlInput{Text: "A"}); got != 0.2 {
+		t.Errorf("JSONL plain text: %v, want 0.2", got)
+	}
+	if got := jsonlTrailingSilence(&jsonlInput{PhonemeIDs: []int64{1, 5, 2}, Text: "<speak>A</speak>"}); got != 0.2 {
+		t.Errorf("JSONL phoneme_ids: %v, want 0.2 (the text is not synthesized)", got)
+	}
+	if got := lineTrailingSilence(`{"text": "<speak>A</speak>"}`); got != 0 {
+		t.Errorf("batch JSONL SSML line: %v, want 0", got)
+	}
+	if got := lineTrailingSilence("<speak>A</speak>"); got != 0 {
+		t.Errorf("batch SSML line: %v, want 0", got)
+	}
+	if got := lineTrailingSilence("A"); got != 0.2 {
+		t.Errorf("batch plain line: %v, want 0.2", got)
 	}
 }

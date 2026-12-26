@@ -11,8 +11,10 @@
 #      Go / C# / WASM / C++).
 #   2. Cross-runtime parity fixture matrix (6 mirrors): a single shared
 #      fixture that EVERY runtime loads + asserts against, modeled on the
-#      ZH-EN loanword fixture matrix. Python (g2p and runtime) and Swift
-#      read the canonical directly; Kotlin reads a build-time copy.
+#      ZH-EN loanword fixture matrix. Python (g2p and runtime), C# and
+#      Swift read the canonical directly; Kotlin reads a build-time copy.
+#      Which test reads which copy, and whether it reaches the runtime's
+#      phonemize entry, is in the [[consumers]] rows at the end.
 #
 # Schema validation for group 1 is registered in code by the wrapper
 # (`register_schema_validator`) because it inspects JSON structure that
@@ -56,4 +58,130 @@ mirrors = [
   "src/rust/piper-core/tests/fixtures/swedish_lid_matrix.json",
 ]
 incident_refs = ["Issue #539"]
-notes = "Cross-runtime Swedish per-word LID parity fixture. Each runtime builds a detector with languages=[en,sv]/default_latin=en, runs segmentation, and asserts ('sv' in segment languages) == expect_contains_sv for every case. Python g2p, the Python runtime and Swift (tests/PiperPlusG2PTests/SwedishLidMatrixTests.swift, which compares an [en, sv] handle with an [en] handle because the Swift API exposes no detector) read the canonical directly (no separate mirror; Issue #1096). Kotlin (android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/SwedishLidMatrixTest.kt) reads the copy that the syncG2pFixture Gradle task makes at build time (not committed), and compares the reading with en as the Latin default against the one with sv, because the C API always registers all eight languages."
+notes = "Cross-runtime Swedish per-word LID parity fixture. Each runtime builds a detector with languages=[en,sv]/default_latin=en, runs segmentation, and asserts ('sv' in segment languages) == expect_contains_sv for every case. Python g2p, the Python runtime, C# (SwedishLidParityTests.cs; the TestData copy below is opened by no test) and Swift (tests/PiperPlusG2PTests/SwedishLidMatrixTests.swift, which compares an [en, sv] handle with an [en] handle because the Swift API exposes no detector) read the canonical directly (Issue #1096). Kotlin (android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/SwedishLidMatrixTest.kt) reads the copy that the syncG2pFixture Gradle task makes at build time (not committed), and compares the reading with en as the Latin default against the one with sv, because the C API always registers all eight languages. Per-runtime status: [[consumers]]."
+
+# ---------------------------------------------------------------------------
+# Consumers: the test that holds each runtime to the fixture matrix
+# ---------------------------------------------------------------------------
+# One row per runtime of scripts/runtime_registry.py, checked by
+# scripts/check_swedish_lid_consistency.py (require_consumers) and
+# scripts/check_contract_consumers.py. Row schema:
+# docs/spec/_template-contract.toml. A row whose test reads a copy names it
+# in `fixture`; the copy must be a mirror declared above.
+#
+# entry_points name the runtime's production phonemize entry (language
+# detection -> per-word Swedish pass -> phonemize). Most matrix tests build a
+# UnicodeLanguageDetector (or call segment_text) and never reach it; those
+# rows are gaps until the test runs the cases through the entry point.
+[consumer_defaults]
+fixture = "tests/fixtures/g2p/swedish_lid_matrix.json"
+
+[[consumers]]
+runtime = "Python G2P"
+status = "gap"
+test = "src/python/g2p/tests/test_swedish_lid_matrix.py"
+entry_points = ["phonemize"]
+reason = "the test calls MultilingualPhonemizer.segment_text only; MultilingualPhonemizer.phonemize (sanitize -> segment -> phonemize) never runs the matrix cases."
+
+[[consumers]]
+runtime = "Python runtime"
+status = "gap"
+test = "src/python_run/tests/test_swedish_lid_runtime.py"
+entry_points = ["phonemize"]
+reason = "the test calls UnicodeLanguageDetector and _segment_text_multilingual only; MultilingualPhonemizer.phonemize / PiperVoice.phonemize never run the matrix cases."
+
+[[consumers]]
+runtime = "C# Core"
+status = "gap"
+test = "src/csharp/PiperPlus.Core.Tests/Phonemize/SwedishLidParityTests.cs"
+entry_points = ["Phonemize"]
+reason = "the test builds UnicodeLanguageDetector and calls SegmentText only; MultilingualPhonemizer.Phonemize never runs the matrix cases. It reads the canonical; the TestData copy is opened by no test."
+
+[[consumers]]
+runtime = "Go G2P"
+status = "gap"
+test = "src/go/phonemize/swedish_lid_matrix_test.go"
+fixture = "src/go/phonemize/testdata/swedish_lid_matrix.json"
+entry_points = ["PhonemizeWithProsody"]
+reason = "the test calls NewUnicodeLanguageDetector and SegmentText only; MultilingualPhonemizer.PhonemizeWithProsody never runs the matrix cases."
+
+[[consumers]]
+runtime = "Rust G2P"
+status = "gap"
+test = "src/rust/piper-plus-g2p/tests/test_swedish_lid_matrix.rs"
+fixture = "src/rust/piper-plus-g2p/tests/fixtures/swedish_lid_matrix.json"
+entry_points = ["phonemize_with_prosody"]
+reason = "the test calls UnicodeLanguageDetector::new and segment_text only; MultilingualPhonemizer::phonemize_with_prosody (also behind the FFI piper_plus_g2p_phonemize) never runs the matrix cases."
+
+[[consumers]]
+runtime = "Rust core"
+status = "gap"
+test = "src/rust/piper-core/tests/test_swedish_lid_matrix.rs"
+fixture = "src/rust/piper-core/tests/fixtures/swedish_lid_matrix.json"
+entry_points = ["phonemize_to_ids"]
+reason = "the test calls the detector piper-core re-exports from piper-plus-g2p (piper_plus::phonemize::multilingual); PiperVoice::phonemize_to_ids never runs the matrix cases. piper-core's data/sv_function_words.json copy is read by no code."
+
+[[consumers]]
+runtime = "C API"
+status = "gap"
+test = "src/cpp/tests/test_multilingual_g2p.cpp"
+fixture = "src/cpp/tests/fixtures/swedish_lid_matrix.json"
+entry_points = ["piper_plus_g2p_phonemize"]
+reason = "SwedishLidMatrixTest builds UnicodeLanguageDetector and calls segmentText only; piper_plus_g2p_phonemize (phonemizeText) never runs the matrix cases."
+
+[[consumers]]
+runtime = "WASM npm (G2P)"
+status = "gap"
+test = "src/wasm/g2p/test/test-swedish-lid-matrix.js"
+fixture = "src/wasm/g2p/test/fixtures/swedish_lid_matrix.json"
+entry_points = ["phonemizeWithProsody"]
+reason = "the test builds UnicodeLanguageDetector and calls segmentText only; G2P.phonemize / phonemizeWithProsody never run the matrix cases (and pick one language for the whole text through detectLanguage)."
+
+[[consumers]]
+runtime = "Swift G2P"
+status = "covered"
+test = "tests/PiperPlusG2PTests/SwedishLidMatrixTests.swift"
+entry_points = ["Phonemizer", "phonemize"]
+note = "Reads the canonical. The Swift API exposes no detector, so each case compares Phonemizer([en, sv]).phonemize with Phonemizer([en]).phonemize (Rust FFI piper_plus_g2p_phonemize)."
+
+[[consumers]]
+runtime = "Kotlin Android"
+status = "covered"
+test = "android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/SwedishLidMatrixTest.kt"
+entry_points = ["create", "phonemize"]
+note = "Instrumented test (kotlin-g2p-ci connectedDebugAndroidTest). Reads the canonical's build-time copy in the androidTest assets (syncG2pFixture; not committed, so not a mirror above). The Kotlin API exposes no detector and the C API registers all eight languages, so each case compares PiperPlusG2p.phonemize(text, default_latin) with phonemize(text, \"sv\") (JNI -> C API piper_plus_g2p_phonemize): the two are equal exactly when the C++ detector turns the Latin segment into Swedish."
+
+[[consumers]]
+runtime = "C# CLI"
+status = "n/a"
+reason = "No detector or data of its own: TextModePhonemizer builds PiperPlus.Core's MultilingualPhonemizer (PiperPlus.Cli.csproj references Core). The C# Core row covers it."
+
+[[consumers]]
+runtime = "Rust CLI"
+status = "n/a"
+reason = "No detector of its own: it phonemizes through piper-core's PiperVoice (piper-cli/Cargo.toml depends on ../piper-core). The Rust core row covers it."
+
+[[consumers]]
+runtime = "Rust WASM"
+status = "n/a"
+reason = "No detector of its own: WasmPhonemizer wraps piper_plus_g2p::multilingual::MultilingualPhonemizer (piper-wasm/src/lib.rs). The Rust G2P row covers it."
+
+[[consumers]]
+runtime = ["Go runtime", "Go CLI"]
+status = "n/a"
+reason = "No detector of their own: Voice builds phonemize.NewMultilingualPhonemizer (src/go/piperplus/synthesize.go) and the CLI calls Voice.Synthesize. The Go G2P row covers them."
+
+[[consumers]]
+runtime = "WASM npm (TTS)"
+status = "n/a"
+reason = "No detector of its own: CompositePhonemizer uses @piper-plus/g2p (js-g2p-adapter.js) or the Rust WASM WasmPhonemizer (rust-wasm-adapter.js). The WASM npm (G2P) and Rust G2P rows cover it."
+
+[[consumers]]
+runtime = "iOS SPM"
+status = "n/a"
+reason = "Sources/PiperPlus only re-exports the libpiper_plus xcframework (C API). The C API row covers it."
+
+[[consumers]]
+runtime = ["Docker python-inference", "Docker webui"]
+status = "n/a"
+reason = "Both images phonemize through piper_plus_g2p.get_phonemizer (python-inference/inference.py; webui via piper_train.infer_onnx), not the Python runtime. The Python G2P row covers them."

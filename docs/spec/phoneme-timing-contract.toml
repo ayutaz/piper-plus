@@ -13,6 +13,19 @@ last_updated = "2026-09-18"
 applies_to = ["python", "rust", "go", "cpp", "csharp", "wasm-js"]
 forward_compat_policy = "strict"
 
+# The registry runtimes (scripts/runtime_registry.py) each key of applies_to
+# and [implementations.<key>] stands for ("wasm-js" is the key wasm_js). A
+# runtime whose [[consumers]] row is covered must be here; a runtime here
+# cannot have an n/a row. scripts/check_phoneme_timing_contract.py and
+# scripts/check_srt_rounding_parity.py take their runtimes from these keys.
+[runtime_labels]
+python = "Python runtime"
+rust = ["Rust core", "Rust CLI"]
+go = ["Go runtime", "Go CLI"]
+cpp = "C API"
+csharp = ["C# Core", "C# CLI"]
+wasm_js = "WASM npm (TTS)"
+
 # ============================================================================
 # Calculation
 # ============================================================================
@@ -270,6 +283,9 @@ intentionally_timing_less = [
 # Single-unit C++ paths that DO publish timing without needing this section,
 # because synthesize() assigns straight into the caller's result:
 single_unit_direct = ["cpp phonemesToAudio", "cpp phonemeIdsToWavFile"]
+# Why each list holds what it holds (check_contract_consumers.py: every
+# exemption carries a reason).
+reasons = { single_inference = "No runtime runs exactly one inference per text on every timing path today; the list stays as the place to name one, and the gate keeps the segmented runtimes (phoneme_silence_timing = 'reject') out of it.", no_production_caller = "When this list was written PiperPlus.Core's TimingWriter had no caller in a synthesis path. Since #800 the C# CLI calls it (TimingOutput.WriteTimingOutput, and CalculateTiming in SynthesizeWithPhonemeSilence, which shifts each unit by the emitted samples); the entry is kept until that path is checked against this section ([[known_differences]] C# CLI).", intentionally_timing_less = "These paths run several inferences but publish no timing by design (the Rust and Go CLIs reject --output-timing with --phoneme-silence; WASM streaming / SSML and the C++ SSML branch return audio only), so there is no offset to compute.", single_unit_direct = "These C++ entry points synthesize one unit and assign its timing straight into the caller's result, so the first-unit offset of 0 is the whole rule." }
 
 # Source-backed evidence for runtimes whose phoneme-silence path performs
 # multiple inferences but deliberately rejects timing output. The gate checks
@@ -483,7 +499,7 @@ python = { file = "src/python_run/piper_plus/timing.py", idiom = "ms - whole >= 
 csharp = { file = "src/csharp/PiperPlus.Core/Inference/TimingWriter.cs", idiom = "MidpointRounding.AwayFromZero", clamp_idiom = "if (ms < 0f)", test_file = "src/csharp/PiperPlus.Core.Tests/TimingWriterTests.cs", formatter_precision = "float32" }
 rust = { file = "src/rust/piper-core/src/timing.rs", idiom = "ms.round() as u64", test_file = "src/rust/piper-core/src/timing.rs" }
 go = { file = "src/go/piperplus/timing.go", idiom = "math.Round(ms)", clamp_idiom = "if ms < 0 {", test_file = "src/go/piperplus/timing_test.go" }
-js = { file = "src/wasm/openjtalk-web/src/timing.js", idiom = "Math.round(Math.max(ms, 0))", clamp_idiom = "Math.max(ms, 0)", test_file = "src/wasm/openjtalk-web/test/js/test-phoneme-timing.js" }
+wasm_js = { file = "src/wasm/openjtalk-web/src/timing.js", idiom = "Math.round(Math.max(ms, 0))", clamp_idiom = "Math.max(ms, 0)", test_file = "src/wasm/openjtalk-web/test/js/test-phoneme-timing.js" }
 cpp = { file = "src/cpp/timing_format.hpp", idiom = "std::llround(ms)", clamp_idiom = "if (ms < 0.0)", test_file = "src/cpp/tests/test_phoneme_timing_text_path.cpp", test_uses_float_seconds = true, formatter_precision = "float32" }
 
 # Idioms that round half to EVEN in the runtime's language. Present in a
@@ -503,7 +519,7 @@ forbidden_patterns = { python = [
   "RoundToEven",
 ], go = [
   "math\\.RoundToEven",
-], js = [
+], wasm_js = [
   "Math\\.floor\\s*\\(\\s*ms\\s*\\+\\s*0\\.5\\s*\\)",
 ], rust = [
   "round_ties_even",
@@ -617,11 +633,17 @@ test_files = [
 
 [implementations.rust]
 file = "src/rust/piper-core/src/timing.rs"
+# --phoneme-silence synthesizes one inference per phrase and the CLI rejects
+# --output-timing with it ([concatenation.segmented_runtime_evidence.rust]).
+phoneme_silence_timing = "reject"
 cli_integration = "src/rust/piper-cli/src/main.rs (--output-timing, --timing-format)"
 formats = ["json_pretty", "json_compact", "tsv", "srt"]
 
 [implementations.go]
 file = "src/go/piperplus/timing.go"
+# Same as Rust: WithPhonemeSilence runs several inferences; the CLI rejects
+# --output-timing with --phoneme-silence.
+phoneme_silence_timing = "reject"
 cli_integration = "src/go/cmd/piper-plus/main.go (--output-timing, --timing-format)"
 http_integration = true
 formats = ["json_pretty", "json_compact", "tsv", "srt"]
@@ -666,3 +688,106 @@ python_synthesize_ids_to_raw = "Returns bytes (now wraps _synthesize_ids_core in
 
 wasm_audio_result_2arg = "new AudioResult(samples, sampleRate) still works (timing defaults to null)"
 wasm_synthesize_streaming = "onChunk callback still receives Float32Array (no timing)"
+
+# ============================================================================
+# Known differences
+# ============================================================================
+
+[[known_differences]]
+runtime = "Docker python-inference"
+what = "POST /api/phoneme-timing (PiperInferenceEngine.synthesize_with_timing) walks the raw durations without ceil and reports total_duration_ms as the cursor sum"
+reason = "the image has its own timing walk (docker/python-inference/inference.py) instead of the Python runtime's timing.py; it misses [calculation.frame_quantization] and [calculation.total_duration_ms]. Its tests use integer durations, so the missing ceil is not seen."
+
+[[known_differences]]
+runtime = "C# CLI"
+what = "--output-timing with --phoneme-silence publishes timing (each unit shifted by the emitted samples), where the Rust and Go CLIs reject the combination"
+reason = "the C# CLI wired TimingWriter into SynthesizeWithPhonemeSilence (#800) after [concatenation.exemptions].no_production_caller was written; whether the CLIs should all publish or all reject is not decided."
+
+# ============================================================================
+# Consumers: the tests that hold each runtime to the golden matrix
+# ============================================================================
+# A covered row's test reads the fixture below (a path literal in code) and
+# calls the runtime's public timing functions -- the ones its synthesis path
+# and CLI call -- on every case. Row schema: docs/spec/_template-contract.toml.
+
+[consumer_defaults]
+fixture = "tests/fixtures/phoneme_timing/golden_matrix.json"
+
+[[consumers]]
+runtime = "Python runtime"
+status = "covered"
+test = "src/python_run/tests/test_phoneme_timing_parity.py"
+entry_points = ["durations_to_timing", "timing_to_tsv", "timing_to_srt", "build_phoneme_id_reverse_map"]
+note = "Public functions of piper_plus.timing; PiperVoice.synthesize_with_timing, the CLI and POST /api/phoneme-timing call them."
+
+[[consumers]]
+runtime = "C# Core"
+status = "covered"
+test = "src/csharp/PiperPlus.Core.Tests/TimingWriterParityTests.cs"
+entry_points = ["CalculateTiming", "WriteTsv", "WriteSrt"]
+
+[[consumers]]
+runtime = "C# CLI"
+status = "gap"
+reason = "TimingOutputTests calls Program.WriteTimingOutput but does not read the golden matrix (it checks for a few substrings), and no test runs --output-timing."
+
+[[consumers]]
+runtime = "Rust core"
+status = "covered"
+test = "src/rust/piper-core/tests/test_phoneme_timing_parity.rs"
+entry_points = ["durations_to_timing", "to_tsv", "to_srt", "build_phoneme_id_reverse_map"]
+
+[[consumers]]
+runtime = "Rust CLI"
+status = "gap"
+reason = "no test calls the --output-timing path of piper-cli (text_timing / format_timing / write_timing_output are private to main.rs); it drops the special ids, measures the total from the audio and shifts by the Strategy C padding, none of which the core row covers."
+
+[[consumers]]
+runtime = "Go runtime"
+status = "covered"
+test = "src/go/piperplus/timing_parity_test.go"
+entry_points = ["DurationsToTiming", "ToTSV", "ToSRT", "BuildPhonemeIDReverseMap"]
+
+[[consumers]]
+runtime = "Go CLI"
+status = "gap"
+reason = "no test calls writeTiming / writeTimingFile of cmd/piper-plus; main_test.go only checks that --output-timing is rejected with --phoneme-silence."
+
+[[consumers]]
+runtime = "WASM npm (TTS)"
+status = "covered"
+test = "src/wasm/openjtalk-web/test/js/test-phoneme-timing-parity.js"
+entry_points = ["durationsToTiming", "timingToTsv", "timingToSrt", "buildPhonemeIdToTokenMap"]
+note = "Exported from the package main and the ./timing subpath; PiperPlus._createTiming builds AudioResult.timing with durationsToTiming."
+
+[[consumers]]
+runtime = "C API"
+status = "gap"
+test = "src/cpp/tests/test_phoneme_timing_parity.cpp"
+entry_points = ["piper_plus_get_phoneme_timing", "outputTimingsAsTSV", "outputTimingsAsSRT"]
+reason = "the test reads the golden matrix but calls only the header-only helpers (timing_format::writeTsv / writeSrt, buildPhonemeIdToStringMap) and checks the numbers with a cursor walk re-implemented in the test; it does not link libpiper_plus, so piper_plus_get_phoneme_timing and outputTimingsAs* are not reached."
+
+[[consumers]]
+runtime = "Docker python-inference"
+status = "gap"
+reason = "POST /api/phoneme-timing runs the image's own timing walk (see [[known_differences]]); no test reads the golden matrix."
+
+[[consumers]]
+runtime = "iOS SPM"
+status = "n/a"
+reason = "Sources/PiperPlus/PiperPlus.swift only re-exports the C API (@_exported import PiperPlusBinary); piper_plus_get_phoneme_timing is the C API row."
+
+[[consumers]]
+runtime = "Docker webui"
+status = "n/a"
+reason = "docker/webui/app.py outputs no timing; it reads the durations only for the short-text trim."
+
+[[consumers]]
+runtime = ["Python G2P", "Rust G2P", "Go G2P", "WASM npm (G2P)", "Swift G2P", "Kotlin Android"]
+status = "n/a"
+reason = "G2P-only packages: no synthesis, so no durations to turn into timing (grep for timing / durations finds only SSML break lengths)."
+
+[[consumers]]
+runtime = "Rust WASM"
+status = "n/a"
+reason = "src/rust/piper-wasm is the WASM phonemizer; it exports no synthesis or timing. Timing in the browser is the npm package (WASM npm (TTS))."

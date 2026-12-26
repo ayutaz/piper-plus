@@ -98,6 +98,27 @@ func TestStreamText_NoSentenceNoSilence(t *testing.T) {
 	}
 }
 
+// TestStreamText_SSMLGetsNoTrailingSilence: an SSML document is one chunk
+// that the library already ends with the sentence silence
+// (docs/spec/ssml-contract.toml [synthesis], sentence_silence_added_by =
+// "library"; #1080), so --streaming adds none after it, as the
+// non-streaming output does not.
+func TestStreamText_SSMLGetsNoTrailingSilence(t *testing.T) {
+	saved := sentenceSilence
+	t.Cleanup(func() { sentenceSilence = saved })
+	sentenceSilence = 0.01
+
+	var out bytes.Buffer
+	fake := &fakeStreamer{out: &out, rate: 22050, chunks: [][]int16{{1, 2, 3}}}
+	if err := streamText(context.Background(), fake, &out, "<speak>One.</speak>"); err != nil {
+		t.Fatalf("streamText: %v", err)
+	}
+	got := pcmInt16(t, out.Bytes())
+	if want := []int16{1, 2, 3}; len(got) != len(want) {
+		t.Fatalf("wrote %d samples after SSML, want %d (no CLI silence after SSML)", len(got), len(want))
+	}
+}
+
 func equalInts(a, b []int) bool {
 	if len(a) != len(b) {
 		return false

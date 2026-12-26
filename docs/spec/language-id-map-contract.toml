@@ -36,6 +36,10 @@
 
 [meta]
 forward_compat_policy = "strict"
+# The training side is the source of truth and is not a runtime of
+# scripts/runtime_registry.py; every other [[runtime_sources.entries]] path
+# must be under one (scripts/contract_impl_sources.py).
+canonical_source = "src/python/piper_train/tools/prepare_multilingual_dataset.py"
 
 [canonical]
 # Canonical language -> language_id mapping. The 7-language form is the
@@ -98,6 +102,12 @@ en_is_one = true                    # en=1 is load-bearing for legacy ckpts
 #   cpp_map_literal          — C++ map initializer by variable name
 #   json_field              — JSON file's `language_id_map` field
 #   none                    — data-driven from config; nothing to verify here
+#
+# `runtime` is a name for messages and the fixture only. The runtime of an
+# entry is the one of scripts/runtime_registry.py whose path prefix holds
+# `path`. A runtime with a covered or gap [[consumers]] row needs an entry
+# (or [implementation_via]); a runtime with an entry whose kind is not
+# `none` (its literal map is compared here) cannot be n/a.
 
 [[runtime_sources.entries]]
 runtime = "python_train"
@@ -171,12 +181,125 @@ kind = "none"
 note = "Data-driven: languageIdMap parsed from config JSON (see piper.cpp:318)."
 
 [[runtime_sources.entries]]
+runtime = "csharp_cli"
+path = "src/csharp/PiperPlus.Cli/Program.cs"
+kind = "none"
+note = "Data-driven: ResolveLanguageId looks the --language code up in the config's LanguageIdMap."
+
+[[runtime_sources.entries]]
+runtime = "docker_python_inference"
+path = "docker/python-inference/inference.py"
+kind = "none"
+note = "Data-driven: PiperInferenceEngine._build_inputs looks lid up in the config's language_id_map."
+
+[[runtime_sources.entries]]
+runtime = "docker_webui"
+path = "docker/webui/app.py"
+kind = "none"
+note = "Data-driven: _build_session_inputs looks lid up in the config's language_id_map."
+
+[[runtime_sources.entries]]
 runtime = "cpp_g2p"
 path = "src/cpp/piper_plus_c_api.cpp"
 kind = "cpp_map_literal"
 symbol = "langMap"
 expected = "exception.cpp_g2p.language_id_map"
 note = "Compatibility exception: engine-less public C API keeps ko=6, sv=7."
+
+# ---------------------------------------------------------------------------
+# Consumers: the tests that hold each runtime's code -> ID lookup to the map
+# ---------------------------------------------------------------------------
+# No runtime test reads tests/fixtures/language_id_map/contract.json, so there
+# is no [consumer_defaults] fixture: a covered row's test calls the entry
+# that turns a language code into the model's language ID (or, for the
+# engine-less C API, its public compatibility map), and asserts the ID.
+# Schema: docs/spec/_template-contract.toml.
+
+[[consumers]]
+runtime = "Python G2P"
+status = "n/a"
+reason = "piper_plus_g2p has no language-ID API (grep language_id / lang_id / emb_lang: 0 hits); it takes and returns language codes. The canonical map is the training side's."
+
+[[consumers]]
+runtime = "Python runtime"
+status = "covered"
+test = "src/python_run/tests/test_cli_language.py"
+entry_points = ["main", "phonemize"]
+literals = ["es"]
+note = "The CLI resolves --language es through the config's language_id_map and the test asserts the language_id passed on."
+
+[[consumers]]
+runtime = "C# Core"
+status = "gap"
+reason = "PiperPlus.Core has no code -> ID function (PiperConfig.LoadFromFile reads the map, PiperSession passes SynthesisInput.LanguageId as lid); LanguageIdMapParityTests.cs reads the contract TOML and checks the property type, and no test asserts the lid a config yields."
+
+[[consumers]]
+runtime = "C# CLI"
+status = "gap"
+issue = 1019
+reason = "Program.ResolveLanguageId (private) turns --language into the ID; no test calls it or asserts the ID. #1019 tracks the --language behaviour that differs between runtimes."
+
+[[consumers]]
+runtime = "Rust core"
+status = "gap"
+reason = "the lookup is inline in PiperVoice::synthesize_with_params (language_id_map.get(lang)); test_streaming_api.rs calls it with language_override \"ja\" but does not assert the lid, and config.rs / voice.rs tests check the parsed HashMap only."
+
+[[consumers]]
+runtime = "Rust CLI"
+status = "n/a"
+reason = "main.rs passes --language to piper-core (phonemize_to_ids_with_language / language_override), which does the lookup; its own map reads only reject unknown codes and log. The Rust core row holds the rule."
+
+[[consumers]]
+runtime = ["Rust G2P", "Go G2P", "WASM npm (G2P)", "Swift G2P", "Kotlin Android"]
+status = "n/a"
+reason = "G2P packages take and return language codes and expose no language ID (grep language_id / lid: 0 hits; Kotlin and Swift wrap FFIs whose IDs stay inside)."
+
+[[consumers]]
+runtime = "Rust WASM"
+status = "n/a"
+reason = "WasmPhonemizer::new reads the keys of language_id_map as the list of languages; PhonemizeResult has no language ID. openjtalk-web's JS turns the code into lid (WASM npm (TTS) row)."
+
+[[consumers]]
+runtime = "Go runtime"
+status = "covered"
+test = ["src/go/piperplus/synthesize_language_test.go", "src/go/piperplus/config_test.go"]
+entry_points = ["prepareSynthesisRequest", "LoadConfig"]
+fixture = "src/go/piperplus/testdata/valid_multilingual_config.json"
+note = "prepareSynthesisRequest (run by Voice.Synthesize) looks the language up in LanguageIDMap; config_test.go loads the checked testdata config and asserts ja=0, en=1."
+
+[[consumers]]
+runtime = "Go CLI"
+status = "n/a"
+reason = "main.go passes --language to piperplus.WithLanguage; JSONL language_id stays numeric. The Go runtime row holds the rule."
+
+[[consumers]]
+runtime = "WASM npm (TTS)"
+status = "gap"
+reason = "_infer (index.js) sets feeds.lid from language_id_map; test-piper-plus-speaker-embedding.js reaches it through synthesizeFromReferenceAudio but asserts only that lid is present, not its value."
+
+[[consumers]]
+runtime = "C API"
+status = "covered"
+test = ["src/cpp/tests/test_c_api_integration.cpp", "src/cpp/tests/test_c_api_g2p.cpp"]
+entry_points = ["piper_plus_language_id", "piper_plus_g2p_phonemize", "piper_plus_g2p_available_languages"]
+note = "piper_plus_language_id reads the model config's map; the engine-less piper_plus_g2p_* use the compatibility langMap ([exceptions.cpp_g2p]), whose numbers are pinned by this gate, not by a test."
+
+[[consumers]]
+runtime = "iOS SPM"
+status = "n/a"
+reason = "Sources/PiperPlus/PiperPlus.swift only re-exports the libpiper_plus xcframework (C API); the C API row holds the rule."
+
+[[consumers]]
+runtime = "Docker python-inference"
+status = "gap"
+reason = "PiperInferenceEngine._build_inputs sets lid from language_id_map; test_openai_api.py runs engine.synthesize with a {ja, en} config but does not assert last_feed[\"lid\"]."
+
+[[consumers]]
+runtime = "Docker webui"
+status = "covered"
+test = "docker/webui/test_app.py"
+entry_points = ["_build_session_inputs"]
+note = "_build_session_inputs builds the feeds of synthesize(); the test asserts lid == [1] for en."
 
 [expected_not_found]
 # Patterns that should NOT appear anywhere outside the documented sources.

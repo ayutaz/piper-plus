@@ -6,6 +6,7 @@ Uses FastAPI TestClient with a mocked PiperInferenceEngine
 so no ONNX model is required.
 """
 
+import io
 import json
 import sys
 from pathlib import Path
@@ -19,7 +20,11 @@ from fastapi.testclient import TestClient
 # Ensure inference.py can be imported from this directory
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from inference import create_app  # noqa: E402
+from inference import (  # noqa: E402
+    PiperInferenceEngine,
+    _split_sentences,
+    create_app,
+)
 
 
 @pytest.fixture()
@@ -427,6 +432,317 @@ class TestSentenceSplitting:
 
 
 # ---- /v1/models ----
+
+
+# ---- SSML envelope (issue #1080) ----
+#
+# An input that starts with "<speak" (after Unicode White_Space) followed by
+# White_Space, ">" or "/" is one SSML unit for the sentence splitter.
+# Strategy C (the short-text warning) skips only what SSMLParser.is_ssml
+# detects. Splitter cases come from
+# ``envelope_cases`` in tests/fixtures/ssml/contract.json; docker-build.yml
+# mounts the fixture next to this file inside the image as ssml_contract.json.
+
+
+def _find_ssml_fixture() -> Path:
+    here = Path(__file__).resolve().parent
+    mounted = here / "ssml_contract.json"
+    if mounted.exists():
+        return mounted
+    for parent in here.parents:
+        candidate = parent / "tests" / "fixtures" / "ssml" / "contract.json"
+        if candidate.exists():
+            return candidate
+    raise FileNotFoundError(
+        "tests/fixtures/ssml/contract.json not found; inside the image "
+        "docker-build.yml mounts it as ssml_contract.json"
+    )
+
+
+_SSML_FIXTURE = json.loads(_find_ssml_fixture().read_text(encoding="utf-8"))
+_ENVELOPE_CASES = _SSML_FIXTURE["envelope_cases"]
+_WHITE_SPACE = "".join(chr(cp) for cp in _SSML_FIXTURE["whitespace"]["code_points"])
+
+
+class TestSsmlEnvelope:
+    @pytest.mark.parametrize(
+        "case", _ENVELOPE_CASES, ids=[c["id"] for c in _ENVELOPE_CASES]
+    )
+    def test_split_sentences_keeps_envelope_whole(self, case):
+        units = _split_sentences(case["text"])
+        if case["whole_unit"]:
+            assert len(units) == 1, units
+            assert units[0].strip(_WHITE_SPACE) == case["text"].strip(_WHITE_SPACE)
+        else:
+            assert len(units) >= 2, units
+
+    def test_stream_strips_control_chars_before_envelope_check(self, monkeypatch):
+        # leading_info_separator: the helper alone says "not an envelope", but
+        # the entry point strips control characters first
+        # (docs/spec/input-sanitize-contract.toml), so the U+001C is gone and
+        # the SSML document is one unit, the same as in PiperVoice.
+        case = next(c for c in _ENVELOPE_CASES if c["id"] == "leading_info_separator")
+        assert case["whole_unit"] is False
+        engine = PiperInferenceEngine.__new__(PiperInferenceEngine)
+        spoken: list[str] = []
+
+        def _synth(sentence, **_kwargs):
+            spoken.append(sentence)
+            return np.zeros(4, dtype=np.int16)
+
+        monkeypatch.setattr(engine, "synthesize", _synth)
+        list(engine.synthesize_stream_pcm(case["text"]))
+        assert spoken == [case["text"].replace("\u001c", "")]
+
+    @pytest.mark.parametrize(
+        ("text", "is_ssml"),
+        [
+            ("<speak>", True),
+            ("\u3000<speak\t>", True),
+            ("<speak\u3000>", True),
+            ("<speak/>", False),
+            ("<speaker>", False),
+            ("<speak", False),
+            ("<SPEAK>", False),
+            ("\ufeff<speak>", False),
+        ],
+    )
+    def test_short_text_warning_skips_detected_ssml(self, client, text, is_ssml):
+        # The short-text warning skips what SSMLParser.is_ssml detects (#1092),
+        # not the looser envelope: "<speaker>" / "<speak" are short plain text.
+        resp = client.get("/synthesize", params={"text": text})
+        assert resp.status_code == 200
+        warning = resp.headers.get("x-piper-plus-warning")
+        assert (warning is None) is is_ssml, text
+
+
+# ---- SSML synthesis (issue #1080) ----
+#
+# SSML is rendered segment by segment with the rules of the Python runtime
+# (PiperVoice._render_ssml; docs/spec/ssml-contract.toml [synthesis]): each
+# segment's text at length_scale x rate, a <break> as round(sr * ms / 1000)
+# zero samples, and round(0.2 * sr) zero samples after the document. The
+# cases are ``synthesis_cases`` in tests/fixtures/ssml/contract.json (mounted
+# as ssml_contract.json in the image), run through the HTTP entry points with
+# a fake model: ``_synthesize_plain`` records the text and length_scale and
+# returns a one-sample marker.
+
+_SYNTHESIS_CASES = _SSML_FIXTURE["synthesis_cases"]
+_MARKER = 1
+
+
+def _ssml_client(engine, monkeypatch) -> TestClient:
+    monkeypatch.delenv("PIPER_PLUS_API_KEYS", raising=False)
+    monkeypatch.setenv("PIPER_PLUS_RATE_LIMIT_ENABLED", "false")
+    return TestClient(create_app(engine, __file__))
+
+
+def _fake_model(engine, monkeypatch) -> list[tuple[str, float]]:
+    calls: list[tuple[str, float]] = []
+
+    def _synthesize_plain(text, *, length_scale=1.0, **_kwargs):
+        calls.append((text, length_scale))
+        return np.array([_MARKER], dtype=np.int16)
+
+    monkeypatch.setattr(engine, "_synthesize_plain", _synthesize_plain, raising=False)
+    return calls
+
+
+def _expected_pcm(expected: list[dict]) -> np.ndarray:
+    parts = [
+        np.array([_MARKER], dtype=np.int16)
+        if "speech" in step
+        else np.zeros(step["silence"], dtype=np.int16)
+        for step in expected
+    ]
+    return np.concatenate(parts) if parts else np.zeros(0, dtype=np.int16)
+
+
+def _wav_pcm(content: bytes) -> np.ndarray:
+    import soundfile as sf
+
+    audio, _rate = sf.read(io.BytesIO(content), dtype="int16")
+    return np.asarray(audio, dtype=np.int16)
+
+
+def _assert_ssml_case(case, calls, pcm, length_scale):
+    want = [
+        (step["speech"], step["rate"] * length_scale)
+        for step in case["expected"]
+        if "speech" in step
+    ]
+    assert [text for text, _ in calls] == [text for text, _ in want], case["id"]
+    for (_, got), (_, wanted) in zip(calls, want, strict=True):
+        assert abs(got - wanted) <= 1e-9, (case["id"], calls)
+    np.testing.assert_array_equal(pcm, _expected_pcm(case["expected"]))
+
+
+class TestSsmlSynthesis:
+    @pytest.mark.parametrize(
+        "case", _SYNTHESIS_CASES, ids=[c["id"] for c in _SYNTHESIS_CASES]
+    )
+    def test_speech_endpoint_renders_synthesis_case(
+        self, engine_factory, monkeypatch, case
+    ):
+        engine, _ = engine_factory(
+            _PLAIN_INPUTS, audio={"sample_rate": case["sample_rate"]}
+        )
+        engine.ssml_sentence_silence = case["sentence_silence"]
+        calls = _fake_model(engine, monkeypatch)
+        client = _ssml_client(engine, monkeypatch)
+
+        # speed 0.5 -> length_scale 2.0, multiplied by each segment's rate.
+        resp = client.post(
+            "/v1/audio/speech", json={"input": case["ssml"], "speed": 0.5}
+        )
+
+        assert resp.status_code == 200
+        _assert_ssml_case(case, calls, _wav_pcm(resp.content), 2.0)
+
+    @pytest.mark.parametrize(
+        "case", _SYNTHESIS_CASES, ids=[c["id"] for c in _SYNTHESIS_CASES]
+    )
+    def test_streaming_speech_endpoint_renders_synthesis_case(
+        self, engine_factory, monkeypatch, case
+    ):
+        engine, _ = engine_factory(
+            _PLAIN_INPUTS, audio={"sample_rate": case["sample_rate"]}
+        )
+        engine.ssml_sentence_silence = case["sentence_silence"]
+        calls = _fake_model(engine, monkeypatch)
+        client = _ssml_client(engine, monkeypatch)
+
+        with client.stream(
+            "POST", "/v1/audio/speech", json={"input": case["ssml"], "stream": True}
+        ) as resp:
+            body = b"".join(resp.iter_bytes())
+
+        assert resp.status_code == 200
+        pcm = np.frombuffer(body[44:], dtype="<i2")
+        _assert_ssml_case(case, calls, pcm, 1.0)
+
+    def test_get_synthesize_renders_ssml(self, engine_factory, monkeypatch):
+        case = _SYNTHESIS_CASES[0]
+        engine, _ = engine_factory(
+            _PLAIN_INPUTS, audio={"sample_rate": case["sample_rate"]}
+        )
+        engine.ssml_sentence_silence = case["sentence_silence"]
+        calls = _fake_model(engine, monkeypatch)
+        client = _ssml_client(engine, monkeypatch)
+
+        resp = client.get("/synthesize", params={"text": case["ssml"]})
+
+        assert resp.status_code == 200
+        _assert_ssml_case(case, calls, _wav_pcm(resp.content), 1.0)
+
+    def test_break_adds_silence_and_rate_scales_speech(
+        self, engine_factory, monkeypatch
+    ):
+        engine, _ = engine_factory(_PLAIN_INPUTS, audio={"sample_rate": 22050})
+        calls = _fake_model(engine, monkeypatch)
+        client = _ssml_client(engine, monkeypatch)
+
+        resp = client.post(
+            "/v1/audio/speech",
+            json={
+                "input": '<speak>A<break time="500ms"/>'
+                '<prosody rate="slow">B</prosody></speak>'
+            },
+        )
+
+        assert resp.status_code == 200
+        # The tags are not read; "slow" is 1.25 x the length_scale.
+        assert calls == [("A", 1.0), ("B", 1.25)]
+        pcm = _wav_pcm(resp.content)
+        # marker, 500 ms break, marker, 0.2 s document silence (default).
+        assert pcm.tolist() == (
+            [_MARKER] + [0] * 11025 + [_MARKER] + [0] * round(0.2 * 22050)
+        )
+
+    def test_segments_skip_short_text_padding_and_scales(self, engine_factory):
+        # [synthesis] short_text_padding_per_segment = false: a segment goes
+        # to the model with its own phoneme IDs (no Strategy A padding) and
+        # length_scale * rate as given (no Strategy B change), like
+        # PiperVoice.synthesize_ids_to_raw.
+        import inference as inference_mod
+
+        engine, session = engine_factory(_PLAIN_INPUTS)
+        ids, _prosody = inference_mod.text_to_phoneme_ids_and_prosody(
+            "a",
+            engine.phoneme_id_map,
+            language="ja",
+            language_id_map=engine.language_id_map,
+            phoneme_type=engine.phoneme_type,
+        )
+
+        engine.synthesize(
+            '<speak><prosody rate="slow">a</prosody></speak>',
+            noise_scale=0.4,
+            length_scale=1.0,
+            noise_scale_w=0.5,
+        )
+
+        feed = session.last_feed
+        assert feed["input"].shape[1] == len(ids)
+        np.testing.assert_allclose(feed["scales"], [0.4, 1.25, 0.5], rtol=1e-6)
+
+    @pytest.mark.parametrize(
+        ("ssml", "speech", "break_ms"),
+        [
+            ('<speak>Hello<break time="1s"/>.</speak>', "Hello", 1000),
+            ('<speak>こんにちは<break time="500ms"/>。</speak>', "こんにちは", 500),
+        ],
+    )
+    def test_punctuation_only_segment_is_not_an_error(
+        self, engine_factory, monkeypatch, ssml, speech, break_ms
+    ):
+        # PiperVoice._render_ssml synthesizes a punctuation-only segment by
+        # its IDs and never fails on it. When no ID can be made for the
+        # segment, its audio is skipped and the break and the document
+        # silence stay. The fake model rejects an empty input, as ORT does.
+        import inference as inference_mod
+
+        def run_outputs(feed):
+            if feed["input"].shape[1] == 0:
+                raise ValueError("empty input")
+            return {"output": np.full((1, 1, 64), 0.5, dtype=np.float32)}
+
+        engine, _ = engine_factory(
+            _PLAIN_INPUTS, audio={"sample_rate": 22050}, run_outputs=run_outputs
+        )
+        texts: list[str] = []
+
+        def fake_ids(text, *_args, **_kwargs):
+            texts.append(text)
+            if text == speech:
+                return [9, 1, 10], [None, None, None]
+            return [], []
+
+        monkeypatch.setattr(inference_mod, "text_to_phoneme_ids_and_prosody", fake_ids)
+        client = _ssml_client(engine, monkeypatch)
+
+        resp = client.post("/v1/audio/speech", json={"input": ssml})
+
+        assert resp.status_code == 200
+        assert texts == [speech, ssml[ssml.index("/>") + 2 : ssml.index("</speak>")]]
+        pcm = _wav_pcm(resp.content)
+        assert pcm.tolist() == (
+            [32767] * 64 + [0] * round(22050 * break_ms / 1000) + [0] * 4410
+        )
+
+    @pytest.mark.parametrize("stream", [False, True])
+    def test_ssml_over_the_size_limit_is_400(self, engine_factory, monkeypatch, stream):
+        case = next(c for c in _SSML_FIXTURE["size_cases"] if c["error"])
+        parts = case["ssml_parts"]
+        text = parts["prefix"] + parts["repeat"] * parts["count"] + parts["suffix"]
+        engine, _ = engine_factory(_PLAIN_INPUTS)
+        calls = _fake_model(engine, monkeypatch)
+        client = _ssml_client(engine, monkeypatch)
+
+        resp = client.post("/v1/audio/speech", json={"input": text, "stream": stream})
+
+        assert resp.status_code == 400
+        assert calls == []
 
 
 class TestOpenAIModels:
@@ -971,6 +1287,32 @@ class TestStreamInferenceCount:
         # The first chunk comes out after exactly one inference.
         assert runs_at_chunk == list(range(1, expected + 1)), case["input"]
 
+    def test_close_after_first_chunk_runs_no_more_inference(self, short_text_engine):
+        """Closing the stream after one chunk infers none of the sentences left.
+
+        The [[iterator_cancel.runtimes]] entry of streaming-api-contract.toml
+        (Issue #1416): the caller stops a stream by closing the generator, and
+        the sentences after the one already out are never synthesized.
+        """
+        engine, session = short_text_engine([_BOS, 5, 6, 7, _EOS])
+        runs: list[int] = []
+        real_run = session.run
+
+        def _counting_run(*args, **kwargs):
+            runs.append(1)
+            return real_run(*args, **kwargs)
+
+        session.run = _counting_run
+
+        stream = engine.synthesize_stream_pcm("One. Two. Three.")
+        next(stream)
+        stream.close()
+
+        assert len(runs) == 1
+        with pytest.raises(StopIteration):
+            next(stream)
+        assert len(runs) == 1
+
 
 # ---- Auth (Bearer token) ----
 #
@@ -1434,9 +1776,7 @@ def _find_config_fixture() -> Path:
     if mounted.exists():
         return mounted
     for parent in here.parents:
-        candidate = (
-            parent / "tests/fixtures/config/config_interpretation_cases.json"
-        )
+        candidate = parent / "tests/fixtures/config/config_interpretation_cases.json"
         if candidate.exists():
             return candidate
     raise FileNotFoundError(
@@ -1524,6 +1864,18 @@ class TestConfigScales:
         resp = client.post("/v1/audio/speech", json={"input": "hello", "speed": 1.0})
         assert resp.status_code == 200
         assert session.last_feed["scales"].tolist()[1] == pytest.approx(1.0)
+
+    def test_ssml_rate_multiplies_the_config_length_scale(self, config_engine):
+        """#1071 x #1080: an SSML segment's rate multiplies the length_scale
+        filled from config.json's ``inference`` section."""
+        case = _SCALE_CASES[0]
+        assert case["name"] == "zs_v1_config_nothing_explicit"
+        engine, session = config_engine(case["config_inference"])
+        engine.synthesize('<speak><prosody rate="x-slow">hello</prosody></speak>')
+        noise, length, noise_w = _expected_scales(case)
+        assert session.last_feed["scales"].tolist() == pytest.approx(
+            [noise, length * 1.5, noise_w], abs=1e-6
+        )
 
     def test_cli_flags_have_no_default(self):
         source = (Path(__file__).resolve().parent / "inference.py").read_text(

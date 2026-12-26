@@ -19,6 +19,12 @@ binary64: at `ms = 0.49999999999999994` the sum is exactly `1.0`, so the idiom
 yields 1 where a true `round()` yields 0. That is the counterexample ECMA-262
 cites for `Math.round`.
 
+The runtimes are the contract's `[implementations.*]` (tied to
+`scripts/runtime_registry.py` by `[runtime_labels]`, checked by
+`check_phoneme_timing_contract.py`): `rounding_impl` names exactly those, so a
+runtime added to the contract is asked for its SRT rounding. The gate used to
+keep its own list (EXPECTED_RUNTIMES).
+
 This gate reads `[output_formats.srt].rounding_impl` and, per runtime, asserts:
 
   1. the formatter file exists,
@@ -47,6 +53,7 @@ import re
 import sys
 from pathlib import Path
 
+
 try:
     import tomllib  # Python 3.11+
 except ImportError:  # pragma: no cover - older interpreters
@@ -55,23 +62,20 @@ except ImportError:  # pragma: no cover - older interpreters
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CONTRACT = REPO_ROOT / "docs" / "spec" / "phoneme-timing-contract.toml"
 
-EXPECTED_RUNTIMES = {"python", "csharp", "rust", "go", "js", "cpp"}
 EXPECTED_ROUNDING = "half_away_from_zero"
 
-# Line-comment syntax per runtime. Block comments are not stripped: none of the
-# six formatters uses one around the rounding site, and a half-stripped file
-# would be worse than an unstripped one.
-LINE_COMMENT = {
-    "python": "#",
-    "csharp": "//",
-    "rust": "//",
-    "go": "//",
-    "js": "//",
-    "cpp": "//",
-}
+
+def line_comment(path: Path) -> str:
+    """Line-comment marker of the formatter's language.
+
+    Block comments are not stripped: none of the formatters uses one around
+    the rounding site, and a half-stripped file would be worse than an
+    unstripped one.
+    """
+    return "#" if path.suffix == ".py" else "//"
 
 
-def strip_prose(source: str, runtime: str) -> str:
+def strip_prose(source: str, marker: str) -> str:
     """Remove comments (and Python docstrings) so prose cannot satisfy the gate.
 
     Both directions matter. An idiom left in a comment while the code changed
@@ -84,13 +88,12 @@ def strip_prose(source: str, runtime: str) -> str:
     site. Python triple-quoted blocks are stripped explicitly because that is
     where the explanation of the forbidden idiom lives.
     """
-    if runtime == "python":
+    if marker == "#":
         # Drop docstrings: they name both the canonical and the forbidden
         # idiom, so leaving them in makes the forbidden-pattern search
         # report the explanation rather than the code.
         source = re.sub(r'["]{3}(?:.|\n)*?["]{3}', "", source)
 
-    marker = LINE_COMMENT[runtime]
     kept = []
     for line in source.splitlines():
         index = line.find(marker)
@@ -181,13 +184,30 @@ def main() -> int:
 
     forbidden = impl.get("forbidden_patterns", {})
     declared = {name for name in impl if name != "forbidden_patterns"}
-    if declared != EXPECTED_RUNTIMES:
-        missing = EXPECTED_RUNTIMES - declared
-        extra = declared - EXPECTED_RUNTIMES
+    expected = set(data.get("implementations", {}))
+    if not expected:
         print(
-            "ERROR: rounding_impl does not cover exactly the 6 runtimes"
+            "ERROR: [implementations] names no runtime, so no SRT formatter is "
+            "checked",
+            file=sys.stderr,
+        )
+        return 1
+    if declared != expected:
+        missing = expected - declared
+        extra = declared - expected
+        print(
+            "ERROR: rounding_impl does not cover exactly the runtimes of "
+            f"[implementations] ({', '.join(sorted(expected))})"
             + (f"; missing: {sorted(missing)}" if missing else "")
             + (f"; unexpected: {sorted(extra)}" if extra else ""),
+            file=sys.stderr,
+        )
+        return 1
+    unknown = set(forbidden) - expected
+    if unknown:
+        print(
+            "ERROR: forbidden_patterns names runtimes that are not in "
+            f"[implementations]: {sorted(unknown)}",
             file=sys.stderr,
         )
         return 1
@@ -203,7 +223,7 @@ def main() -> int:
             continue
 
         raw = path.read_text(encoding="utf-8")
-        source = strip_prose(raw, runtime)
+        source = strip_prose(raw, line_comment(path))
         if idiom not in source:
             failures.append(
                 f"{runtime}: {entry['file']} no longer contains the canonical "

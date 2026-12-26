@@ -16,6 +16,11 @@
 #
 # Implementations:
 #   Python (g2p): src/python/g2p/piper_plus_g2p/ssml.py            SSMLParser
+#                 (canonical; also `is_ssml_envelope`, `MAX_BREAK_MS`,
+#                  `MAX_RATE`, `UNICODE_WHITE_SPACE`)
+#   Python (runtime): src/python_run/piper_plus/phonemize/ssml.py  process_ssml
+#                 (uses the g2p parser, or a bundled fallback when
+#                  piper_plus_g2p is not importable)
 #   Rust:         src/rust/piper-plus-g2p/src/ssml.rs              SsmlParser
 #                 (re-exported by piper-core as `piper_plus::ssml`)
 #   Go:           src/go/piperplus/ssml/parser.go                  Parse
@@ -29,24 +34,22 @@
 # enforce that the Python canonical constants, this toml, and
 # tests/fixtures/ssml/contract.json all agree byte-for-byte.
 #
-# The fixture also carries `cases` (SSML input -> expected segments: text,
-# break_ms, rate), generated from the Python canonical parser. Every runtime
-# parses each case in its tests (#1091):
-#   Rust:   src/rust/piper-plus-g2p/tests/ssml_contract.rs
-#   Go:     src/go/piperplus/ssml/contract_fixture_test.go
-#   C#:     src/csharp/PiperPlus.Core.Tests/Ssml/SsmlContractFixtureTests.cs
-#   C++:    src/cpp/tests/test_ssml.cpp
-#   WASM:   src/wasm/g2p/test/test-ssml.js
-#   Python runtime fallback (piper_plus_g2p not importable):
-#           src/python_run/tests/test_ssml_parser_runtime.py
-# Inputs on which a runtime differs are kept in `divergent_cases` with the
-# reason and are not asserted until #1080 settles them.
-# scripts/check_ssml_contract.py fails when one of these tests no longer
-# opens the fixture or reads `cases`.
+# The fixture also carries, generated from the Python canonical module:
+#   `cases`          SSML input -> expected segments (text, break_ms, rate)
+#   `xml_cases`      the same, for XML well-formedness edges (comments,
+#                    CDATA, entities, namespaces, duplicate attributes ...):
+#                    an input ElementTree rejects takes [fallback]
+#   `size_cases`     inputs at / over the size limit -> error or one segment
+#   `envelope_cases` input -> whether splitters hand it on as one SSML unit
+# Every runtime's tests read the constants and all three lists (#1091,
+# #1080). The tests are listed in scripts/check_ssml_contract.py
+# (RUNTIME_FIXTURE_READERS); the gate fails when one of them no longer opens
+# the fixture or stops reading a required key. Every runtime agrees on every
+# case: there is no `divergent_cases` list any more (#1080).
 
 [meta]
-spec_version = "1.2"
-last_updated = "2026-05-14"
+spec_version = "2.0"
+last_updated = "2026-12-22"
 applies_to = ["python", "rust", "go", "csharp", "wasm", "cpp"]
 forward_compat_policy = "strict"
 
@@ -82,15 +85,22 @@ strong   = 700
 #   value < 1.0  =>  audio is shorter (= faster speech)
 #   value = 1.0  =>  default (no rate change)
 #
-# Lookup is case-insensitive in Python (lower()-ed before lookup). Rust/Go
-# are case-sensitive on the named lookup but Python is canonical.
+# Lookup is case-insensitive in every runtime (the trimmed value is
+# lowercased before lookup).
 #
 # Percentage form ("120%") and bare floats are parsed at runtime; they are
 # NOT part of this constant table. See [prosody_rate.parsing] below.
 
 [prosody_rate]
 default_rate = 1.0
-case_insensitive_named = true  # Python lowercases before lookup
+case_insensitive_named = true  # every runtime lowercases before lookup
+# The resulting length_scale (named, percentage or bare number) is checked
+# last: above max_rate it is clamped to max_rate; zero, negative, +inf or
+# NaN gives default_rate (#1080). The Python runtime used to be the only one
+# with this ceiling; Go and the Python g2p parser passed inf through.
+max_rate = 5.0
+over_max = "clamp"
+non_positive_or_non_finite = "default_rate"
 
 [prosody_rate.named_map]
 "x-slow" = 1.5
@@ -107,6 +117,8 @@ fast     = 0.8
 #   3. Bare float: "<float>"    ->  treat as direct length_scale multiplier
 #                                   value must be > 0; otherwise default_rate
 # Unparseable / invalid values fall back to default_rate (1.0).
+# Numbers follow [number] below (strict decimal): "1.5x", "2e0", "inf",
+# "nan" and "5O%" are unparseable.
 percent_formula = "length_scale = 100.0 / percent"
 percent_min_exclusive = 0.0
 bare_float_min_exclusive = 0.0
@@ -115,8 +127,21 @@ fallback_rate = 1.0
 # ---------------------------------------------------------------------------
 # <break time="..."> — explicit duration parsing
 # ---------------------------------------------------------------------------
-# `<break time>` is parsed by the runtime, not by lookup. Suffixes are case
-# insensitive. Unparseable values yield 0ms (but log a warning).
+# `<break time>` is parsed by the runtime, not by lookup. The value is
+# trimmed of [whitespace] code points, the suffix is case insensitive, and
+# the number follows [number] (strict decimal). Unparseable values yield
+# 0ms (but log a warning).
+#
+# A present `time` attribute always wins over `strength`, even when empty:
+# `time=""` is unparseable and gives 0 ms (Go used to treat it as absent and
+# use the default 400 ms; #1080).
+#
+# The value in ms (number, or number * 1000 for "s") is computed in binary64
+# and then: >= max_ms -> max_ms (also +inf from a number too long for
+# binary64); <= 0 -> 0; otherwise truncated toward zero. The ceiling is per
+# break: there is no limit on the total of all breaks (the Python runtime
+# used to reject a document whose breaks added up to more than 60 s; Python
+# g2p, Go, C# and WASM had no ceiling at all; #1080).
 
 [break_time]
 ms_suffix = "ms"            # "500ms"  -> int(500)
@@ -124,25 +149,116 @@ seconds_suffix = "s"        # "1s"     -> int(1.0 * 1000)
 bare_number_assumes = "ms"  # "500"    -> 500
 case_insensitive_suffix = true
 unparseable_fallback_ms = 0
+empty_value_ms = 0          # time="" -> 0 ms (not the default strength)
+max_ms = 60000
+over_max = "clamp"          # per break; no limit on the total
+negative = "zero"
+conversion = "truncate_toward_zero"
+
+# ---------------------------------------------------------------------------
+# Numbers in attribute values
+# ---------------------------------------------------------------------------
+# `<break time>` and `<prosody rate>` numbers (after the unit suffix is
+# removed) must match this grammar in full: optional sign, ASCII digits,
+# optional fraction. No exponent, no "inf" / "nan", no "_", no full-width
+# digits, no whitespace inside. Each runtime parses a matching string with
+# its locale-independent binary64 parser (C# uses InvariantCulture; under
+# de-DE "1.5s" used to be 15 s; #1080). JavaScript's parseFloat and the C
+# library's strtod accept a prefix ("5O0ms" -> 5 ms), so they must check the
+# grammar first. A grammar-valid string too long for binary64 is +inf.
+
+[number]
+grammar = '^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$'
+locale_independent = true
+overflow = "+inf"
+
+# ---------------------------------------------------------------------------
+# Whitespace
+# ---------------------------------------------------------------------------
+# The Unicode White_Space property (25 code points). Used for the leading
+# characters skipped by [detection] and [ssml_envelope], and to trim
+# attribute values. Each runtime spells this set out: Python's isspace /
+# `\s` also accepts U+001C..U+001F, JavaScript's `\s` / trim accept U+FEFF
+# and not U+0085, Go's regexp `\s` is ASCII only (it did not skip U+3000).
+
+[whitespace]
+property = "White_Space"
+code_points = [
+  0x0009, 0x000A, 0x000B, 0x000C, 0x000D, 0x0020, 0x0085, 0x00A0, 0x1680,
+  0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008,
+  0x2009, 0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000,
+]
 
 # ---------------------------------------------------------------------------
 # SSML detection
 # ---------------------------------------------------------------------------
-# A string is treated as SSML iff this regex matches at the beginning. The
-# regex is identical (modulo per-language flag syntax) across all 4 runtimes.
+# A string is treated as SSML iff this regex matches at the beginning:
+# any number of [whitespace] code points, then `<speak` followed by a
+# [whitespace] code point or `>`. Both classes are spelled out instead of
+# `\s` because `\s` means a different set in each language (see
+# [whitespace]); U+FEFF (BOM) and U+001C are not whitespace. Leading
+# whitespace is removed before XML parsing (U+3000 etc. are not XML
+# whitespace). `<speak\u3000>` is detected and, being malformed XML, takes
+# the [fallback] path.
 #
-#   Python: re.compile(r"^\s*<speak[\s>]", re.DOTALL)
-#   Rust:   Regex::new(r"(?s)^\s*<speak[\s>]")
-#   Go:     regexp.MustCompile(`(?s)^\s*<speak[\s>]`)
-#   C#:     [GeneratedRegex(@"^\s*<speak[\s>]", RegexOptions.Singleline)]
+# The trailing class ensures `<speakers>` is not falsely matched.
 #
-# The trailing `[\s>]` ensures `<speakers>` is not falsely matched.
+# The short-text strategy (Strategy C, docs/spec/short-text-contract.toml
+# [ssml_injection]) skips input that matches this rule (#1092).
 
 [detection]
-regex = '^\s*<speak[\s>]'
+regex = '^[\t\n\v\f\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*<speak[\t\n\v\f\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000>]'
 flags = "DOTALL"   # a.k.a. Singleline / `(?s)` — matches newlines with `.`
 matches_at = "start_of_string"
 case_sensitive = true   # `<SPEAK>` is NOT detected as SSML
+leading = "whitespace"  # the [whitespace] set
+
+# ---------------------------------------------------------------------------
+# SSML envelope (one unit for sentence splitters and short-text handling)
+# ---------------------------------------------------------------------------
+# Sentence splitters keep an SSML document as one unit when, after
+# skipping [whitespace] code points, the input starts with the lowercase
+# `<speak` followed by a [whitespace] code point, `>` or `/`. `<speaker>`
+# and a bare `<speak` are plain text, as in the short-text fixture
+# (`bare_speak_is_plain`, `speaker_tag_is_plain`). The only difference from
+# [detection] is `/`: `<speak/>` is kept whole but is not parsed as SSML
+# (an empty document has nothing to synthesize, so the parser reads it as
+# plain text). Before #1080 there were several rules: `<speak>` / `<speak `
+# only (Python runtime short-text check, Docker, WebUI), any character
+# after `<speak` (Rust, C#), case-insensitive (C#), ASCII-only leading
+# whitespace (Go). How the closing `</speak>` and the text after it are
+# handled is not part of this rule. The short-text strategy does not use
+# this rule; it uses [detection] (#1092).
+# Python canonical: piper_plus_g2p.ssml.is_ssml_envelope. Cases:
+# `envelope_cases` in the fixture.
+# The helper alone answers as the fixture says; at an entry point the
+# control-character removal of input-sanitize-contract.toml runs first, so
+# `\u001c<speak>A. B.</speak>` (`leading_info_separator`, false for the
+# helper) is one unit there.
+#
+# Sites (one helper per runtime):
+#   Python runtime: piper_plus/voice.py (_split_sentences)
+#   Rust:           piper-core/src/streaming.rs (split_sentences)
+#   Go:             piperplus/text_splitter.go
+#   C#:             PiperPlus.Core/Phonemize/TextSplitter.cs
+#   WASM:           src/wasm/openjtalk-web/src/index.js
+#   C++:            src/cpp/ssml.hpp (splitKeepingSsml), used by
+#                   textToAudioStreaming, the C API streaming entries
+#                   (piper_plus_synth_start) and the CLI --output-raw path
+#   Docker:         docker/python-inference/inference.py
+# The short-text sites use [detection] instead: piper_plus/voice.py
+# (is_short_text), docker/python-inference/inference.py (_is_short_text),
+# docker/webui/app.py, piper-core/src/short_text.rs, piperplus/short_text.go,
+# PiperPlus.Core/Inference/ShortTextProcessor.cs.
+# The C++ CLI takes one input line as SSML by [detection] (or --ssml); it
+# has no short-text strategy (#1403).
+
+[ssml_envelope]
+leading = "whitespace"
+prefix = "<speak"
+case_sensitive = true
+tag_name_boundary_required = true
+tag_name_boundary = "whitespace, '>' or '/'"
 
 # ---------------------------------------------------------------------------
 # Tag stripping (XML parse error fallback)
@@ -157,25 +273,38 @@ strip_then_trim = true
 empty_strip_yields_original_text = true
 
 # ---------------------------------------------------------------------------
-# Input size limit (Python only)
+# Input size limit
 # ---------------------------------------------------------------------------
-# Python enforces a 100 KB input ceiling to mitigate XML-parsing DoS
-# (e.g. billion-laughs entity expansion). The other runtimes rely on
-# their underlying XML libraries' own protections. This limit is part
-# of the contract for the Python implementation only and the fixture
-# tracks it as `python_only = true`.
+# An SSML input (one that matches [detection]) longer than max_code_points
+# Unicode code points is rejected, to bound XML parsing work. The count is
+# code points in every runtime: before #1080 Python g2p counted characters,
+# the Python runtime UTF-8 bytes and WASM UTF-16 units, and Rust / Go / C# /
+# C++ had no limit. Plain text (no `<speak`) is not checked here.
+#
+# Error per runtime:
+#   Python g2p:     SSMLParser.parse raises ValueError
+#   Python runtime: process_ssml raises SSMLInputError (a ValueError)
+#   Rust:           SsmlParser::try_parse returns Err (SsmlParser::parse keeps
+#                   its infallible signature and does not check)
+#   Go:             ssml.ParseChecked returns an error (ssml.Parse keeps its
+#                   signature and does not check)
+#   C#:             SsmlParser.Parse throws ArgumentException
+#   C++:            piper::ssml::parse throws std::length_error
+#   WASM:           parseSsml throws RangeError
+# Synthesis entry points use the checking form.
 
 [size_limit]
-python_max_ssml_bytes = 100000
-python_only = true
-on_exceed = "raise ValueError"
+max_code_points = 100000
+unit = "unicode_code_points"
+applies_to = "ssml_input_only"
+on_exceed = "error"
 
 # ---------------------------------------------------------------------------
 # Segment defaults
 # ---------------------------------------------------------------------------
 # Default values for an SSMLSegment / SsmlSegment / Segment when constructed
 # from a fragment that does not specify break/rate. These defaults must match
-# across all 4 runtimes.
+# across all runtimes.
 
 [segment_defaults]
 text = ""
@@ -188,7 +317,64 @@ rate = 1.0
 # Element walk semantics that all runtimes must implement. These are not
 # arithmetic constants but they are part of the cross-runtime contract.
 
+# ---------------------------------------------------------------------------
+# Synthesis of the parsed segments
+# ---------------------------------------------------------------------------
+# What every runtime's SSML synthesis path does with the segments (#1080).
+# The canonical is the Python runtime's PiperVoice._synthesize_ssml_segments.
+# In order, for each segment: its text (if any) is synthesized at the
+# caller's length_scale times the segment rate, with no short-text padding
+# (Strategy C) per segment; then its break (if > 0) is
+# round(sample_rate * break_ms / 1000) zero samples, rounded half to even.
+# When anything was output and sentence_silence > 0, the document ends with
+# round(sentence_silence * sample_rate) zero samples (half to even), once.
+# The library's synthesis path adds this, not the CLI (Go and Rust added it
+# in the CLI; Go and C++ truncated the break samples and Rust rounded half
+# away from zero, so 22050 Hz x 10 ms was 221 samples in Rust and 220
+# elsewhere; Go and Rust padded each short segment). Cases:
+# `synthesis_cases` in the fixture (speech steps carry text and rate,
+# silence steps the number of samples), run by every runtime's SSML
+# synthesis function with a fake model.
+#
+# Entry points:
+#   Python runtime: PiperVoice._synthesize_ssml_segments, and the public
+#                   PiperPlus API (synthesize / synthesize_stream /
+#                   tts_to_file; Wyoming sits on it)
+#   Rust:           piper-core segments::synthesize_ssml
+#   Go:             Voice.Synthesize -> synthesizeSSML
+#   C#:             PiperSession.SynthesizeText / SsmlSynthesizer.Synthesize
+#                   (the CLI detects SSML itself; no --ssml flag, as in Go
+#                   and Rust)
+#   C++:            synthesizeSsmlToBuffer (CLI --ssml or detection)
+#   WASM:           openjtalk-web synthesizeSsml
+#   Docker:         docker/python-inference/inference.py (/v1/audio/speech)
+#                   and docker/webui/app.py (synthesize), with
+#                   piper_plus_g2p.ssml and piper_train inference (#1080)
+#   HF Space:       huggingface-space/app.py (synthesize_speech) and
+#                   zero_shot.py (ZeroShotEngine.synthesize)
+
+[synthesis]
+break_samples = "round_half_even(sample_rate * break_ms / 1000)"
+sentence_silence_samples = "round_half_even(sentence_silence * sample_rate)"
+sentence_silence_when = "any_output"
+short_text_padding_per_segment = false
+sentence_silence_added_by = "library"
+# Plain text (not SSML) follows the Python runtime's plain path
+# (PiperVoice.synthesize_stream_raw): after each sentence,
+# int(sentence_silence * sample_rate) zero samples, the product taken in
+# binary64 and truncated, unlike the SSML path above. A runtime that keeps
+# the value as f32 (a CLI flag) reads it as its shortest decimal before the
+# product, so 0.005 s at 16000 Hz is 80 samples, not 79. Cases:
+# `plain_sentence_silence_cases` in the fixture, run through each runtime's
+# plain synthesis path (#1080).
+plain_sentence_silence_samples = "trunc(sentence_silence * sample_rate)"
+sentence_silence_float = "binary64, f32 read as shortest decimal"
+
 [walk_semantics]
+# Text and tail runs, and the fallback text, are trimmed of [whitespace]
+# code points (U+3000 and U+00A0 included, U+001C..U+001F not). A
+# `<break strength>` value is trimmed of them and lowercased (#1080).
+trim = "whitespace"
 # Tail text inherits the parent's rate, NOT the (preceding) child's rate.
 tail_inherits_parent_rate = true
 
@@ -215,12 +401,15 @@ strip_xml_namespace_for_tag_match = true
 # <break strength>          ✓       ✓     ✓   ✓   ✓    ✓
 # <prosody rate=named>      ✓       ✓     ✓   ✓   ✓    ✓
 # <prosody rate=%>          ✓       ✓     ✓   ✓   ✓    ✓
-# 100KB size limit          ✓       -     -   -   -    ✓
+# 60 s per-break ceiling    ✓       ✓     ✓   ✓   ✓    ✓
+# SSML synthesis path       ✓       ✓     ✓   ✓   ✓    ✓
+# rate ceiling 5.0          ✓       ✓     ✓   ✓   ✓    ✓
+# size limit (code points)  ✓       ✓     ✓   ✓   ✓    ✓
 # graceful tag stripping    ✓       ✓     ✓   ✓   ✓    ✓
 #
-# C++ implements the parser + minimal CLI integration via the `--ssml` flag
-# (synthesis loops over segments and applies length_scale + silence per
-# segment). WASM/JS implements the parser in `@piper-plus/g2p` (canonical
+# C++ implements the parser and synthesizeSsmlToBuffer (CLI `--ssml` or
+# detection, including --output-raw, and the C API streaming entries).
+# WASM/JS implements the parser in `@piper-plus/g2p` (canonical
 # mirror, byte-for-byte parity enforced by scripts/check_ssml_contract.py)
 # and synthesis-side iteration in `piper-plus` npm via `synthesizeSsml`.
 # The npm synthesis side follows the Python runtime
@@ -228,3 +417,6 @@ strip_xml_namespace_for_tag_match = true
 # round(sample_rate * ms / 1000) samples with Python's round (half to even),
 # and the document's audio ends with round(sentence_silence * sample_rate)
 # samples (default 0.2 s) when there is any output.
+#
+# C# synthesis: PiperSession.SynthesizeText / SsmlSynthesizer.Synthesize
+# (#1080), CLI auto-detects, no --ssml. Every runtime follows [synthesis].

@@ -351,6 +351,51 @@ def test_gate_script_inputs_expands_mirror_groups(tc, tmp_path, monkeypatch):
     }
 
 
+def test_mirror_group_inputs_skip_consumer_rows(tc, tmp_path, monkeypatch):
+    """A mirror TOML's [[consumers]] tests are not part of its mirror set.
+
+    The rows name each runtime's consumer test; check_contract_consumers.py
+    checks them on every commit and pull request. Counting them as mirrors
+    would ask every paths filter that names the TOML to list every runtime's
+    test as well (mirror_claim_failures is not exemptible).
+    """
+    script = tmp_path / "scripts/check_mirror.py"
+    spec = tmp_path / "docs/spec/example-mirrors.toml"
+    script.parent.mkdir()
+    spec.parent.mkdir(parents=True)
+    script.write_text("SPEC = 'docs/spec/example-mirrors.toml'\n", encoding="utf-8")
+    spec.write_text(
+        "[[groups]]\n"
+        "name = 'example'\n"
+        "canonical = 'data/source.json'\n"
+        "mirrors = ['src/runtime/source.json']\n"
+        "[consumer_defaults]\n"
+        "fixture = 'data/source.json'\n"
+        "[[consumers]]\n"
+        "runtime = 'Go G2P'\n"
+        "status = 'covered'\n"
+        "test = 'src/runtime/source_test.go'\n"
+        "entry_points = ['Phonemize']\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(tc, "REPO_ROOT", tmp_path)
+
+    tracked = {
+        "scripts/check_mirror.py",
+        "docs/spec/example-mirrors.toml",
+        "data/source.json",
+        "src/runtime/source.json",
+        "src/runtime/source_test.go",
+    }
+    assert tc.mirror_declared_files("docs/spec/example-mirrors.toml", tracked) == {
+        "data/source.json",
+        "src/runtime/source.json",
+    }
+    assert "src/runtime/source_test.go" not in tc.gate_script_inputs(
+        "scripts/check_mirror.py", tracked
+    )
+
+
 def _filtered_workflow(filter_globs: str, condition: str) -> dict:
     import yaml
 

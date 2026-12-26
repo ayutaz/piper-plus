@@ -336,3 +336,20 @@ func TestAttack_DoctypePrefixTreatedAsPlainText(t *testing.T) {
 		}
 	}
 }
+
+// A numeric character reference past U+10FFFF is not an XML Char, including
+// values of 2^31 or more that do not fit in a rune: the document is not
+// well-formed and falls back to plain text, like xml_lone_surrogate_char_ref
+// in the contract fixture.
+func TestParse_CharRefPastUnicodeFallsBackToPlainText(t *testing.T) {
+	for _, ref := range []string{"&#x110000;", "&#x80000000;", "&#xFFFFFFFF;", "&#4294967295;"} {
+		segs := Parse("<speak>a" + ref + "b</speak>")
+		if len(segs) != 1 || segs[0].Text != "a"+ref+"b" {
+			t.Errorf("Parse(%s) = %+v, want one plain-text segment %q", ref, segs, "a"+ref+"b")
+		}
+	}
+	segs := Parse("<speak>a&#x10FFFF;b</speak>")
+	if len(segs) != 1 || segs[0].Text != "a\U0010FFFFb" {
+		t.Errorf("Parse(U+10FFFF) = %+v, want %q", segs, "a\U0010FFFFb")
+	}
+}

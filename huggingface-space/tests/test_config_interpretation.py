@@ -67,7 +67,9 @@ def test_engine_resolves_scales(monkeypatch, case):
     monkeypatch.setattr(
         zero_shot, "extract_speaker_embedding", lambda *_a: np.zeros(192)
     )
-    monkeypatch.setattr(zero_shot, "phoneme_ids_for_base", lambda *_a: [1, 5, 2])
+    monkeypatch.setattr(
+        zero_shot, "phoneme_ids_for_base", lambda *_a, **_kw: [1, 5, 2]
+    )
     engine.synthesize(
         "こんにちは", "ja", (16000, np.ones(16000, dtype=np.int16)), **case["explicit"]
     )

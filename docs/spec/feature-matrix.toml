@@ -31,7 +31,7 @@
 # max_gaps. A new gap fails; closing a gap fails until max_gaps is lowered.
 
 schema_version = 1
-max_gaps = 173
+max_gaps = 169
 
 [meta]
 spec_version = "1.0"
@@ -529,34 +529,37 @@ cli_flags = ["ssml"]
 [feature.cells."Python G2P"]
 status = "implemented"
 files = ["src/python/g2p/piper_plus_g2p/ssml.py", "src/python/g2p/piper_plus_g2p/__init__.py"]
-tests = ["src/python/g2p/tests/test_ssml.py", "src/python/g2p/tests/test_ssml_attacks.py"]
-refs = ["SSMLParser"]
-note = "canonical パーサー (SSMLParser / SSMLSegment を公開)。共通 fixture tests/fixtures/ssml/contract.json はここから scripts/regenerate_ssml_fixture.py で生成され、テストは fixture を読まない。合成はしない (パーサーのみ)"
+tests = ["src/python/g2p/tests/test_ssml_contract_fixture.py", "src/python/g2p/tests/test_ssml.py", "src/python/g2p/tests/test_ssml_attacks.py"]
+refs = ["SSMLParser", "contract.json"]
+note = "canonical パーサー (SSMLParser / SSMLSegment / is_ssml_envelope を公開)。共通 fixture tests/fixtures/ssml/contract.json はここから scripts/regenerate_ssml_fixture.py で生成し、test_ssml_contract_fixture.py が cases / xml_cases / size_cases / envelope_cases を読み直す。合成はしない (パーサーのみ)"
 
 [feature.cells."Python runtime"]
 status = "implemented"
-files = ["src/python_run/piper_plus/voice.py", "src/python_run/piper_plus/phonemize/ssml.py", "src/python_run/piper_plus/http_server.py"]
-tests = ["src/python_run/tests/test_voice_streaming.py", "src/python_run/tests/test_ssml_parser_runtime.py", "src/python_run/tests/test_http_ssml_guard.py"]
+files = ["src/python_run/piper_plus/voice.py", "src/python_run/piper_plus/phonemize/ssml.py", "src/python_run/piper_plus/http_server.py", "src/python_run/piper_plus/api/api.py"]
+tests = ["src/python_run/tests/test_ssml_synthesis_contract.py", "src/python_run/tests/test_piper_plus_api_ssml.py", "src/python_run/tests/test_ssml_envelope_contract.py", "src/python_run/tests/test_ssml_parser_runtime.py", "src/python_run/tests/test_voice_streaming.py", "src/python_run/tests/test_http_ssml_guard.py"]
 refs = ["synthesize_stream_raw", "contract.json", "SSMLParser"]
-note = "--ssml フラグは無く自動判定 (SSMLParser.is_ssml)。PiperVoice.synthesize / synthesize_stream_raw が _synthesize_ssml_segments へ分岐、CLI (__main__.py) と HTTP サーバー (http_server.py) もこの経路。piper_plus_g2p が無いときは phonemize/ssml.py の同梱 fallback パーサーを使い、test_ssml_parser_runtime.py がその fallback で fixture の cases を読む。test_voice_streaming.py は推論を MagicMock にした公開 API 経由のテスト"
+note = "--ssml フラグは無く自動判定 (SSMLParser.is_ssml)。PiperVoice.synthesize / synthesize_stream_raw が _synthesize_ssml_segments (_render_ssml) へ分岐し、CLI (__main__.py) と HTTP サーバー (http_server.py) もこの経路。公開 API PiperPlus (synthesize / synthesize_stream / tts_to_file、Wyoming はこの上) も同じ _render_ssml を通る (#1080)。synthesis_cases は PiperVoice と PiperPlus の両方の入口で、envelope_cases は文分割の入口で読む。piper_plus_g2p が無いときは phonemize/ssml.py の同梱 fallback パーサーを使い、test_ssml_parser_runtime.py がその fallback で fixture を読む"
 
 [feature.cells."C# Core"]
 status = "implemented"
-files = ["src/csharp/PiperPlus.Core/Ssml/SsmlParser.cs", "src/csharp/PiperPlus.Core/Ssml/SsmlSegment.cs"]
-tests = ["src/csharp/PiperPlus.Core.Tests/Ssml/SsmlContractFixtureTests.cs", "src/csharp/PiperPlus.Core.Tests/Ssml/SsmlParserTests.cs"]
-refs = ["contract.json", "SsmlParser"]
-note = "公開 API はパーサー (SsmlParser.IsSsml / Parse) だけ。PiperSession の合成 API (Synthesize / SynthesizeStream) は SSML を解釈せず、Core 内で SsmlParser を使うのは ShortTextProcessor の Strategy C 除外判定 (IsSsml) のみ。区間ごとの無音挿入・length_scale 適用は利用者が自分で書く必要がある"
+files = ["src/csharp/PiperPlus.Core/Ssml/SsmlParser.cs", "src/csharp/PiperPlus.Core/Ssml/SsmlSegment.cs", "src/csharp/PiperPlus.Core/Inference/SsmlSynthesizer.cs", "src/csharp/PiperPlus.Core/Inference/PiperSession.cs"]
+tests = ["src/csharp/PiperPlus.Core.Tests/SsmlSynthesizerTests.cs", "src/csharp/PiperPlus.Core.Tests/Ssml/SsmlContractFixtureTests.cs", "src/csharp/PiperPlus.Core.Tests/Ssml/SsmlEnvelopeContractTests.cs", "src/csharp/PiperPlus.Core.Tests/Ssml/SsmlParserTests.cs"]
+refs = ["contract.json", "SsmlParser", "SsmlSynthesizer"]
+note = "PiperSession.SynthesizeText が SsmlParser.IsSsml で判定し SsmlSynthesizer.Synthesize へ分岐 (rate を length_scale に掛け、break は偶数丸めの無音、文末無音は 1 回)。数値は InvariantCulture。SsmlSynthesizerTests が synthesis_cases、Integration/SsmlSessionInferenceTests が実モデルで公開 API を通す。SynthesizeStream(Async) は envelope を 1 チャンクで encodeSentence に渡すだけで、SSML として合成するかは呼び出し側 (#1413)"
 
 [feature.cells."Rust core"]
 status = "implemented"
-files = ["src/rust/piper-core/src/voice.rs", "src/rust/piper-core/src/segments.rs", "src/rust/piper-core/src/lib.rs"]
-tests = ["src/rust/piper-core/src/segments.rs", "src/rust/piper-core/tests/test_ssml_attacks.rs"]
-refs = ["synthesize_ssml", "SsmlParser"]
-note = "PiperVoice::synthesize_with_params が SsmlParser::is_ssml で自動判定し segments::synthesize_ssml へ分岐 (rate を length_scale に掛け、break は無音)。パーサーは piper-plus-g2p の re-export (piper_plus::ssml)。テストは segments.rs 内の単体テスト (synthesize_ssml をクロージャで呼ぶ) と re-export パーサーの攻撃テストで、PiperVoice の公開 API を SSML で通すテストは無い"
+files = ["src/rust/piper-core/src/voice.rs", "src/rust/piper-core/src/segments.rs", "src/rust/piper-core/src/streaming.rs", "src/rust/piper-core/src/lib.rs"]
+tests = ["src/rust/piper-core/tests/test_ssml_synthesis_contract.rs", "src/rust/piper-core/tests/test_ssml_envelope_contract.rs", "src/rust/piper-core/src/segments.rs", "src/rust/piper-core/tests/test_ssml_attacks.rs"]
+refs = ["synthesize_ssml", "SsmlParser", "contract.json"]
+note = "PiperVoice::synthesize_with_params が制御文字を除いてから SsmlParser::is_ssml で判定し segments::synthesize_ssml へ分岐 (rate を length_scale に掛け、break は偶数丸めの無音、SynthesisParams.sentence_silence を文書の最後に 1 回)。パーサーは piper-plus-g2p の re-export (piper_plus::ssml)。test_ssml_synthesis_contract.rs (onnx feature) が synthesis_cases を偽のモデルと実モデルで、test_ssml_envelope_contract.rs が文分割の入口 (split_input_sentences / SentenceStream) で envelope_cases を読む"
 
 [feature.cells."C# CLI"]
-status = "gap"
-reason = "--ssml フラグも自動判定も無く、Program.cs は SsmlParser を一度も呼ばない (C# Core の合成 API も SSML を解釈しない)。<speak> 入力はタグごと通常テキストとして音素化に回る。Program.cs のコメント「the C# runtime does not yet have an SSML parser」は Core に SsmlParser がある今は古い"
+status = "implemented"
+files = ["src/csharp/PiperPlus.Cli/Program.cs"]
+tests = ["src/csharp/PiperPlus.Cli.Tests/SsmlCliTests.cs"]
+refs = ["SynthesizeText", "--text"]
+note = "--ssml フラグは無く自動判定。テキスト経路が PiperSession.SynthesizeText を呼ぶので、<speak> 入力は Core の SSML 合成経路に乗る (#1080)。SsmlCliTests が CLI を SSML で通す"
 
 [feature.cells."Rust CLI"]
 status = "implemented"
@@ -580,10 +583,10 @@ note = "isSsml / parseSsml (JSON 文字列の区間列) を wasm_bindgen で出�
 
 [feature.cells."Go runtime"]
 status = "implemented"
-files = ["src/go/piperplus/synthesize.go", "src/go/piperplus/ssml/parser.go"]
-tests = ["src/go/piperplus/ssml/contract_fixture_test.go", "src/go/piperplus/synthesize_ssml_test.go"]
+files = ["src/go/piperplus/synthesize.go", "src/go/piperplus/ssml/parser.go", "src/go/piperplus/ssml/walk.go", "src/go/piperplus/text_splitter.go"]
+tests = ["src/go/piperplus/ssml_synthesis_contract_test.go", "src/go/piperplus/ssml_envelope_contract_test.go", "src/go/piperplus/ssml/contract_fixture_test.go", "src/go/piperplus/synthesize_ssml_test.go"]
 refs = ["contract.json", "synthesizeSSML"]
-note = "Voice.Synthesize が ssml.IsSSML で自動判定し synthesizeSSML へ分岐。synthesize_ssml_test.go は非公開の synthesizeSSML をクロージャで呼ぶテストで、Voice.Synthesize を SSML で通すテストは無い"
+note = "Voice.Synthesize が ssml.IsSSML で判定し synthesizeSSML へ分岐 (break は偶数丸め、文末無音はライブラリが 1 回)。ssml_synthesis_contract_test.go が synthesis_cases を Voice.Synthesize に偽のモデル (inferHook) で通す。SynthesizeStream の SSML 経路は #1413"
 
 [feature.cells."Go CLI"]
 status = "implemented"
@@ -611,14 +614,16 @@ note = "解析 API (isSsml / parseSsml / SsmlParser) のみ。合成は無い。
 
 [feature.cells."C API"]
 status = "implemented"
-files = ["src/cpp/main.cpp", "src/cpp/ssml.cpp", "src/cpp/ssml_synth.cpp"]
-tests = ["src/cpp/tests/test_ssml.cpp", "src/cpp/tests/test_ssml_synth.cpp"]
-refs = ["contract.json", "synthesizeSsmlToBuffer"]
-note = "C++ CLI (main.cpp) だけの実装: --ssml フラグと自動判定 (piper::ssml::isSsml)。C API (piper_plus.h / piper_plus_c_api.cpp) には SSML の入口が無く、piper_plus_synthesize 系は <speak> を SSML として解釈しない (このため iOS SPM は gap)。test_ssml.cpp は共通 fixture を読むパーサーのテスト、test_ssml_synth.cpp は合成の部品テストで、CLI を起動するテストは無い"
+files = ["src/cpp/main.cpp", "src/cpp/ssml.cpp", "src/cpp/ssml_synth.cpp", "src/cpp/piper_plus_c_api.cpp", "src/cpp/piper.cpp"]
+tests = ["src/cpp/tests/test_c_api_ssml_envelope.cpp", "src/cpp/tests/test_ssml.cpp", "src/cpp/tests/test_ssml_synth.cpp"]
+refs = ["contract.json", "synthesizeSsmlToBuffer", "piper_plus_synthesize"]
+note = "C++ CLI (main.cpp) は --ssml フラグと自動判定 (piper::ssml::isSsml)、--output-raw も SSML を合成する。C API は piper_plus_synthesize (一括) と piper_plus_synth_start / synth_next / piper_plus_synthesize_streaming が SSML を合成経路 (synthesizeSsmlToFloatBuffer) に通し、上限超過は PIPER_PLUS_ERR_TEXT (#1080)。test_c_api_ssml_envelope.cpp がモデル付きで C API の両入口を通し、test_ssml.cpp が cases / xml_cases / envelope_cases、test_ssml_synth.cpp が synthesis_cases を読む"
 
 [feature.cells."iOS SPM"]
-status = "gap"
-reason = "Sources/PiperPlus/PiperPlus.swift は C API の Swift ラッパーで、C API に SSML の入口が無いため SSML を渡しても解釈されない"
+status = "implemented"
+via = "C API"
+files = ["Sources/PiperPlus/PiperPlus.swift"]
+note = "C API を再 export するだけ。C API の piper_plus_synthesize / piper_plus_synth_start が SSML を合成するようになったので、Swift からもそのまま SSML を渡せる (#1080)"
 
 [feature.cells."Swift G2P"]
 status = "gap"
@@ -626,15 +631,21 @@ reason = "Rust G2P の SsmlParser は ffi.rs (C FFI) に出されておらず、
 
 [feature.cells."Kotlin Android"]
 status = "gap"
-reason = "G2P パッケージ (C API の JNI) に SSML の解析 API が無い。下の C API にも SSML の入口が無い (同じ G2P 層の Python / Rust / npm G2P は公開している)"
+reason = "G2P パッケージ (C API の G2P 部分の JNI) に SSML の解析 API が無い (同じ G2P 層の Python / Rust / npm G2P は公開している)。下の C API の合成の入口は #1080 で SSML を解釈するようになったが、このパッケージは合成の入口を持たない"
 
 [feature.cells."Docker python-inference"]
-status = "gap"
-reason = "inference.py は Python runtime (PiperVoice) ではなく piper_train.infer_onnx.text_to_phoneme_ids_and_prosody で合成し、SSMLParser.is_ssml は文分割で 1 単位に保つのと短文警告の除外に使うだけ。<speak> 文書はタグごと音素化器に渡り、break / prosody rate は効かない (docstring の「phonemizer parses it downstream」は誤り)"
+status = "implemented"
+files = ["docker/python-inference/inference.py"]
+tests = ["docker/python-inference/test_openai_api.py"]
+refs = ["contract.json", "synthesis_cases"]
+note = "PiperInferenceEngine.synthesize が制御文字を除いてから SSMLParser.is_ssml で判定し、_synthesize_ssml で piper_plus_g2p.ssml の segment ごとに合成する (length_scale × rate、短文処理なし、break は偶数丸めの無音、文書の最後に SSML_SENTENCE_SILENCE 0.2 秒を 1 回)。/v1/audio/speech (通常と stream=true、stream は envelope を 1 単位) と GET /synthesize が通り、上限超過は 400 (#1080)。TestSsmlSynthesis が synthesis_cases を偽のモデルで入口に通す"
 
 [feature.cells."Docker webui"]
-status = "gap"
-reason = "app.py は piper_train.infer_onnx で合成し、<speak> の判定は短文判定 (_is_short_text) の除外だけ。SSML を解析しないので break / prosody rate は効かない"
+status = "implemented"
+files = ["docker/webui/app.py"]
+tests = ["docker/webui/test_app.py"]
+refs = ["contract.json", "synthesis_cases"]
+note = "synthesize() が制御文字を除いてから SSMLParser.is_ssml で判定し、_synthesize_ssml で segment ごとに合成する (length_scale × rate、Strategy C なし、break は偶数丸めの無音、最後に 0.2 秒を 1 回)。上限超過は gr.Error (#1080)。test_app.py が synthesis_cases を偽のモデルで synthesize() に通す。CI の環境 (environments/webui) には piper_plus_g2p が無いので、テストは g2p のソースをファイルから読む"
 
 [[feature]]
 key = "inline_phonemes"
@@ -1227,7 +1238,7 @@ status = "implemented"
 files = ["src/csharp/PiperPlus.Core/Inference/PiperSession.cs"]
 tests = ["src/csharp/PiperPlus.Core.Tests/Integration/SessionStreamingInferenceTests.cs"]
 refs = ["SynthesizeStream"]
-note = "PiperSession.SentenceSilenceSeconds (既定 0.2) を Synthesize / SynthesizeWithDurations の各呼び出しの末尾に足し、SynthesizeStream は文ごとに Synthesize を呼ぶ。無音の長さを直接確かめるテストは無く、このテストはチャンク = 同じ文の Synthesize() (無音込み) の一致だけを見る。"
+note = "PiperSession.SentenceSilenceSeconds (既定 0.2) を Synthesize / SynthesizeWithDurations の各呼び出しの末尾に足し、SynthesizeStream は文ごとに Synthesize を呼ぶ。無音のサンプル数は trunc(double(最短の10進表記) × sample_rate) で、SsmlSynthesizerTests が共通 fixture の plain_sentence_silence_cases で確かめる (#1080)。"
 
 [feature.cells."WASM npm (TTS)"]
 status = "implemented"
@@ -1272,7 +1283,7 @@ note = "C API を @_exported import で再公開するだけ。テストは既�
 "Swift G2P" = { status = "n/a", reason = "G2P だけの FFI ラッパーで合成の入口が無い" }
 "Kotlin Android" = { status = "n/a", reason = "G2P だけのパッケージで合成の入口が無い" }
 "C# CLI" = { status = "gap", reason = "--sentence-silence は PiperSession.SentenceSilenceSeconds に渡るが、非ストリーミングのテキストは全文を 1 回で推論するので無音は末尾にだけ入り文と文の間に入らない (--streaming だけ文ごと)。--phoneme-silence と併用すると句ごとに Synthesize が呼ばれ、句の後ごとに無音が足される。CLI のテストも無い" }
-"Rust core" = { status = "gap", reason = "SynthesisParams に文間無音の項目が無く、synthesize_with_params は全文を 1 回で推論し、synthesize_stream も無音を足さない (無音は CLI が自分で足す)" }
+"Rust core" = { status = "gap", reason = "SynthesisParams.sentence_silence (#1080) は SSML 文書の末尾に 1 回足すためだけに使い、平文の synthesize_with_params は全文を 1 回で推論し、synthesize_stream も無音を足さない (平文の無音は CLI が自分で足す)" }
 "Rust CLI" = { status = "gap", reason = "既定のテキスト入力は全文を 1 回で推論して末尾にだけ append_silence するので、文と文の間に無音が入らない (--stream と --batch だけ文/行ごと)。無音を確かめるテストも無い" }
 "Go runtime" = { status = "gap", reason = "Voice.Synthesize は無音を足さない。SynthesizeStream は前の文を crossfade 用に持ち越したまま先に無音を書くため、無音が文の間ではなく先頭側に出て、文同士は crossfade でつながる。WithSentenceSilence を確かめるテストも無い" }
 "Go CLI" = { status = "gap", reason = "テキストを文に分ける経路が無く、writeResult が発話の末尾にだけ無音を足す (WithSentenceSilence も渡すが Voice.Synthesize は使わない)。フラグの説明は「文と文の間」" }

@@ -38,6 +38,7 @@ from .inline_phonemes import (
     parse_inline_phonemes,
 )
 from .phonemize.prosody import ProsodyPhonemes, ProsodyRow, prosody_of
+from .phonemize.ssml import SSMLParser, is_ssml_envelope
 from .phonemize.token_mapper import FIXED_PUA_MAPPING
 from .scales import validate_scales
 from .text_sanitize import strip_control_chars
@@ -195,12 +196,12 @@ def is_short_text(text: str) -> bool:
     Mirror of the inline check in :py:meth:`PiperVoice.synthesize_stream_raw`.
     Exposed at module scope so tests can exercise the canonical decision
     without re-implementing the rule (see test_short_text_mitigation.py:
-    ``TestShortTextDetection``). SSML payloads always bypass Strategy C:
-    SSML is what ``SSMLParser.is_ssml`` detects (case-sensitive, any
-    Unicode whitespace after ``<speak``), as in Rust / Go / C# (#1092). Empty and whitespace-only text is short (#1084).
+    ``TestShortTextDetection``). SSML payloads always bypass Strategy C: an
+    input is SSML here when :meth:`SSMLParser.is_ssml` detects it (leading
+    Unicode White_Space, then ``<speak`` followed by White_Space or ``>``;
+    #1092 / #1080). ``<speaker>`` and a bare ``<speak`` are plain text.
+    Empty and whitespace-only text is short (#1084).
     """
-    from .phonemize.ssml import SSMLParser
-
     if SSMLParser.is_ssml(text):
         return False
     non_space = sum(1 for c in text if not c.isspace())
@@ -990,17 +991,12 @@ class PiperVoice:
         """Split ``text`` into sentences using the same rules as :meth:`phonemize`.
 
         Returns an empty list for empty / whitespace-only input. SSML markup
-        (``<speak>...``) is returned as a single-element list to preserve
-        markup structure.
+        (``<speak>...``, see :func:`is_ssml_envelope`) is returned as a
+        single-element list to preserve markup structure.
         """
         from .text_splitter import split_sentences
 
-        stripped = text.lstrip()
-        is_ssml = stripped.startswith("<speak") and (
-            len(stripped) == len("<speak")
-            or stripped[len("<speak")] in (">", " ", "\t", "\n", "\r")
-        )
-        if is_ssml:
+        if is_ssml_envelope(text):
             return [text]
         if not text.strip():
             return []
@@ -1347,14 +1343,62 @@ class PiperVoice:
         speaker_embedding: np.ndarray | None,
     ) -> Iterable[bytes]:
         """Render parsed SSML as one chunk without per-fragment padding."""
+        base_length_scale = (
+            self.config.length_scale if length_scale is None else length_scale
+        )
+
+        def synthesize_segment(
+            _text: str, phoneme_ids: list[int], prosody, segment_length_scale: float
+        ) -> bytes:
+            return self.synthesize_ids_to_raw(
+                phoneme_ids,
+                prosody_features=prosody,
+                speaker_id=speaker_id,
+                length_scale=segment_length_scale,
+                noise_scale=noise_scale,
+                noise_w=noise_w,
+                volume=volume,
+                language_id=language_id,
+                speaker_embedding=speaker_embedding,
+            )
+
+        # process_ssml always returns at least one segment, so an SSML input
+        # always yields one chunk (empty when nothing was rendered).
+        yield self._render_ssml(
+            text,
+            synthesize_segment=synthesize_segment,
+            base_length_scale=base_length_scale,
+            language_id=language_id,
+            sentence_silence=sentence_silence,
+        )
+
+    def _render_ssml(
+        self,
+        text: str,
+        *,
+        synthesize_segment,
+        base_length_scale: float,
+        language_id: int | None,
+        sentence_silence: float,
+    ) -> bytes:
+        """Render SSML to 16-bit PCM by the ``[synthesis]`` rules (#1080).
+
+        ``docs/spec/ssml-contract.toml`` ``[synthesis]``: each segment's text
+        is synthesized at ``base_length_scale * rate`` with no short-text
+        padding; a ``<break>`` adds ``round(sample_rate * ms / 1000)`` zero
+        samples (half to even); when anything was output and
+        ``sentence_silence > 0``, ``round(sentence_silence * sample_rate)``
+        zero samples end the document. ``synthesize_segment(text, phoneme_ids,
+        prosody_rows, length_scale)`` returns the PCM of one segment, so the
+        public ``PiperPlus`` API renders SSML with these rules over its own
+        inference. Raises :class:`~piper_plus.phonemize.ssml.SSMLInputError`
+        for input over the size limit.
+        """
         from .phonemize.multilingual import UnicodeLanguageDetector
         from .phonemize.ssml import process_ssml
 
         segments = process_ssml(text)
         phonemize_one = self._phonemize_one_factory(language_id)
-        base_length_scale = (
-            self.config.length_scale if length_scale is None else length_scale
-        )
         language_map = self.config.language_id_map or {}
         language_by_id = {value: key for key, value in language_map.items()}
         context_language = language_by_id.get(language_id)
@@ -1384,16 +1428,11 @@ class PiperVoice:
                     phonemes = phonemize_one(segment_text)
                 phoneme_ids, prosody = self._phonemes_to_ids_and_prosody(phonemes)
                 output_parts.append(
-                    self.synthesize_ids_to_raw(
+                    synthesize_segment(
+                        segment_text,
                         phoneme_ids,
-                        prosody_features=prosody,
-                        speaker_id=speaker_id,
-                        length_scale=base_length_scale * segment.length_scale,
-                        noise_scale=noise_scale,
-                        noise_w=noise_w,
-                        volume=volume,
-                        language_id=language_id,
-                        speaker_embedding=speaker_embedding,
+                        prosody,
+                        base_length_scale * segment.length_scale,
                     )
                 )
             if segment.silence_ms:
@@ -1407,10 +1446,7 @@ class PiperVoice:
             output_parts.append(
                 bytes(round(sentence_silence * self.config.sample_rate) * 2)
             )
-        if output_parts:
-            yield b"".join(output_parts)
-        elif segments:
-            yield b""
+        return b"".join(output_parts)
 
     def synthesize_stream_raw(
         self,
@@ -1443,8 +1479,6 @@ class PiperVoice:
         # detection and sentence splitting read the text that is spoken.
         text = strip_control_chars(text)
         self._check_scales(length_scale, noise_scale, noise_w)
-        from .phonemize.ssml import SSMLParser
-
         if SSMLParser.is_ssml(text):
             yield from self._synthesize_ssml_segments(
                 text,

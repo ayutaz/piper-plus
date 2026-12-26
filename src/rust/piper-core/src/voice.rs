@@ -162,6 +162,11 @@ pub struct SynthesisParams {
     pub noise_w: f32,
     /// Speaker embedding vector for voice cloning (overrides speaker_id).
     pub speaker_embedding: Option<Vec<f32>>,
+    /// 文末の無音 (秒)。SSML の合成経路で、出力があれば文書の最後に 1 回
+    /// round_half_even(sentence_silence * sample_rate) サンプルを足す
+    /// (`docs/spec/ssml-contract.toml` `[synthesis]`、#1080)。平文の合成には
+    /// 使わない (CLI の `--sentence-silence` が平文の文末に足す)。既定 0.2。
+    pub sentence_silence: f64,
 }
 
 impl Default for SynthesisParams {
@@ -174,6 +179,7 @@ impl Default for SynthesisParams {
             length_scale: crate::config::DEFAULT_LENGTH_SCALE,
             noise_w: crate::config::DEFAULT_NOISE_W,
             speaker_embedding: None,
+            sentence_silence: 0.2,
         }
     }
 }
@@ -474,14 +480,25 @@ impl PiperVoice {
         text: &str,
         params: &SynthesisParams,
     ) -> Result<SynthesisResult, PiperError> {
+        // SSML (parser の検出規則) は segment ごとに合成する。segment には
+        // 短文パディング (Strategy C) を付けず、文末の無音
+        // (`params.sentence_silence`) を最後に 1 回足す。入力が
+        // `MAX_SSML_CODE_POINTS` コードポイントを超えると
+        // `PiperError::InvalidArgument` を返す (`SsmlParser::try_parse`、#1080)。
+        // Python の `synthesize_stream_raw` と同じく、SSML を検出する前に
+        // 制御文字 (Unicode Cc) を除く (`docs/spec/input-sanitize-contract.toml`)。
+        // 除かないと U+001C<speak>… が平文として読まれる。
+        let text = crate::streaming::strip_control_chars(text);
+        let text = text.as_ref();
         if crate::ssml::SsmlParser::is_ssml(text) {
             return crate::segments::synthesize_ssml(
                 text,
                 self.config.audio.sample_rate,
+                params.sentence_silence,
                 |part, rate| {
                     let mut segment_params = params.clone();
                     segment_params.length_scale *= rate;
-                    self.synthesize_checked(part, &segment_params)
+                    self.synthesize_plain(part, &segment_params, false)
                 },
             );
         }
@@ -527,6 +544,10 @@ impl PiperVoice {
         params: &SynthesisParams,
         input_is_short: bool,
     ) -> Result<SynthesisResult, PiperError> {
+        // synthesize_with_params と同じく、SSML を検出する前に制御文字を除く
+        // (`docs/spec/input-sanitize-contract.toml`、#1080)。
+        let text = crate::streaming::strip_control_chars(text);
+        let text = text.as_ref();
         if crate::ssml::SsmlParser::is_ssml(text) {
             return self.synthesize_checked(text, params);
         }
@@ -534,6 +555,7 @@ impl PiperVoice {
     }
 
     /// SSML でないテキストを合成し、`is_short` なら Strategy C の無音を付ける。
+    /// SSML の segment は false で呼ぶ (segment には短文パディングを付けない、#1080)。
     fn synthesize_plain(
         &mut self,
         text: &str,
@@ -555,7 +577,8 @@ impl PiperVoice {
         // 別 API として残す。
         //
         // 判定 (`is_short`) は呼び出し側が渡す。1 文の合成なら `text` 自身、
-        // ストリームなら入力全体の判定 (Issue #1421)。
+        // ストリームなら入力全体の判定 (Issue #1421)。SSML の segment は
+        // false (#1080)。
 
         // 1-4. 音素化して IDs (BOS/EOS/PAD 込み) と ID ごとの prosody 行にする。
         //      language_override があればラテン文字をその言語として読む。
@@ -660,9 +683,12 @@ impl PiperVoice {
         text: &str,
         params: &SynthesisParams,
     ) -> crate::streaming::SentenceStream<'_, SynthesisResult> {
-        let input_is_short = crate::short_text::is_short_text(text);
+        // Python `synthesize_stream_raw` と同じく、制御文字を除いてから
+        // Strategy C の判定と文の分割をする (input-sanitize-contract、#1080)。
+        let text = crate::streaming::strip_control_chars(text);
+        let input_is_short = crate::short_text::is_short_text(&text);
         self.stream_input(
-            crate::streaming::split_sentences(text),
+            crate::streaming::split_sentences(&text),
             params,
             input_is_short,
         )
@@ -1717,6 +1743,7 @@ mod tests {
             length_scale: 1.5,
             noise_w: 0.5,
             speaker_embedding: None,
+            sentence_silence: 0.2,
         };
         assert_eq!(params.speaker_id, Some(5));
         assert_eq!(params.language_override.as_deref(), Some("en"));

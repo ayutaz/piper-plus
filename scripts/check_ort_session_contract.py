@@ -454,7 +454,9 @@ def check_implementation_status(
                 print(f"  OK {runtime}.{item} = {value}")
 
     # [cache.exceptions] must name exactly the runtimes without the cache.
-    exceptions = set(contract.get("cache", {}).get("exceptions", {}))
+    # Its "reasons" key is the one-reason-per-entry table that
+    # the contract-consumers gate requires, not a runtime.
+    exceptions = set(contract.get("cache", {}).get("exceptions", {})) - {"reasons"}
     without_cache = {
         rt for rt, row in rows.items() if row.get("cache") not in (None, "yes")
     }

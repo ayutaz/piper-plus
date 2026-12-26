@@ -65,13 +65,16 @@ func (s *rawPCMSink) Close() error { return nil }
 // --sentence-silence between the sentences; streamText adds the same
 // silence after the last one, so every sentence ends with it, as every
 // utterance does in the non-streaming output and as the C# CLI's
-// --streaming writes.
+// --streaming writes. An SSML document is one chunk that already ends with
+// the sentence silence, so nothing is added after it.
 func streamText(ctx context.Context, voice sentenceStreamer, w io.Writer, text string, opts ...piperplus.SynthesisOption) error {
 	sink := &rawPCMSink{pcm: piperplus.NewWriterAudioSink(w)}
 	if err := voice.SynthesizeStream(ctx, text, sink, opts...); err != nil {
 		return err
 	}
-	if n := int(sentenceSilence * float64(sink.sampleRate)); n > 0 {
+	// After SSML the library has already ended the document with the
+	// sentence silence (docs/spec/ssml-contract.toml [synthesis], #1080).
+	if n := int(textTrailingSilence(text) * float64(sink.sampleRate)); n > 0 {
 		return sink.pcm.WriteAudio(make([]int16, n), sink.sampleRate)
 	}
 	return nil
