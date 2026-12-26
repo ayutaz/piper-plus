@@ -219,8 +219,18 @@ MULTI_CHAR_TO_PUA = {k: chr(v) for k, v in FIXED_PUA_MAPPING.items()}
 # ECAPA-TDNN exports) is read from the graph.
 DEFAULT_SPEAKER_EMBEDDING_DIM = 192
 
-# docs/spec/onnx-io-signature.toml [runtime_feed] audio_dtype_error.
+# docs/spec/onnx-io-signature.toml [runtime_feed] audio_dtype_error,
+# audio_missing_error, durations_dtype_warning and
+# speaker_embedding_width_error.
 OUTPUT_WRONG_DTYPE_ERROR = "piper-plus: output: wrong-dtype"
+OUTPUT_MISSING_ERROR = "piper-plus: output: missing"
+DURATIONS_WRONG_DTYPE_WARNING = "piper-plus: durations: wrong-dtype"
+SPEAKER_EMBEDDING_WRONG_DIM_ERROR = "piper-plus: speaker_embedding: wrong-dim"
+
+# The audio and durations outputs, read by name ([runtime_feed]
+# read_outputs_by_name).
+AUDIO_OUTPUT_NAME = "output"
+DURATIONS_OUTPUT_NAME = "durations"
 
 
 def _graph_input_names(session: Any) -> set[str]:
@@ -269,6 +279,11 @@ def fill_declared_inputs(
     - ``speaker_embedding_mask`` only when declared: 1 with a caller
       embedding, 0 for the zero fallback. Current zero-shot exports do not
       declare it and never get it.
+
+    A caller embedding whose size is not the graph width (192 when
+    symbolic) raises ``ValueError`` starting with ``piper-plus:
+    speaker_embedding: wrong-dim`` before the session runs; a graph without
+    ``speaker_embedding`` ignores the embedding.
     """
     names = input_names if input_names is not None else _graph_input_names(session)
     if "sid" in names:
@@ -280,43 +295,95 @@ def fill_declared_inputs(
             [language_id if language_id is not None else 0], dtype=np.int64
         )
     if "speaker_embedding" in names:
+        dim = graph_speaker_embedding_dim(session) or DEFAULT_SPEAKER_EMBEDDING_DIM
         if speaker_embedding is not None:
-            feed["speaker_embedding"] = np.asarray(
-                speaker_embedding, dtype=np.float32
+            feed["speaker_embedding"] = check_speaker_embedding_width(
+                speaker_embedding, dim
             ).reshape(1, -1)
             mask = 1
         else:
-            dim = graph_speaker_embedding_dim(session) or DEFAULT_SPEAKER_EMBEDDING_DIM
             feed["speaker_embedding"] = np.zeros((1, dim), dtype=np.float32)
             mask = 0
         if "speaker_embedding_mask" in names:
             feed["speaker_embedding_mask"] = np.array([[mask]], dtype=np.int64)
 
 
+def check_speaker_embedding_width(speaker_embedding: Any, width: int) -> np.ndarray:
+    """*speaker_embedding* as flat float32, refused unless it has *width* values.
+
+    *width* is the graph's ``speaker_embedding`` width (192 when symbolic).
+    Raises ``ValueError`` starting with ``piper-plus: speaker_embedding:
+    wrong-dim`` (``docs/spec/inference-input-contract.toml``
+    ``[speaker_embedding.error_codes]``) instead of leaving the mismatch to
+    onnxruntime.
+    """
+    emb = np.asarray(speaker_embedding, dtype=np.float32).reshape(-1)
+    if emb.size != width:
+        raise ValueError(
+            f"{SPEAKER_EMBEDDING_WRONG_DIM_ERROR}: the speaker embedding has "
+            f"{emb.size} values, the model's speaker_embedding input takes {width}"
+        )
+    return emb
+
+
+def check_audio_output_declared(output_names: Sequence[str]) -> None:
+    """Raise ``piper-plus: output: missing`` when no output is named ``output``.
+
+    No other output is read as the audio (``[runtime_feed]``
+    ``audio_missing_error``).
+    """
+    if AUDIO_OUTPUT_NAME not in output_names:
+        declared = ", ".join(output_names) or "none"
+        raise ValueError(
+            f"{OUTPUT_MISSING_ERROR}: the model has no output named "
+            f"'{AUDIO_OUTPUT_NAME}' (outputs: {declared})"
+        )
+
+
 def read_audio_and_durations(
-    output_names: Sequence[str], outputs: Sequence[Any]
+    output_names: Sequence[str],
+    outputs: Sequence[Any],
+    *,
+    warn_durations: bool = True,
 ) -> "tuple[np.ndarray, np.ndarray | None]":
     """The ``output`` (audio) and ``durations`` tensors, read by name.
 
-    The audio must be float32 (``[runtime_feed]`` ``audio_dtype``); any other
-    dtype raises ``ValueError`` starting with ``piper-plus: output:
-    wrong-dtype`` instead of reinterpreting the values (an FP16 output is
-    not used as is). A session that lists no output named ``output`` (test
-    doubles) is read from its first output.
+    ``docs/spec/onnx-io-signature.toml`` ``[runtime_feed]``:
+
+    - no output named ``output``: ``ValueError`` starting with
+      ``piper-plus: output: missing`` (no other output is read as the audio).
+    - the audio must be float32; any other dtype raises ``ValueError``
+      starting with ``piper-plus: output: wrong-dtype`` instead of
+      reinterpreting the values (an FP16 output is not used as is).
+    - ``durations`` is optional. One that is not float32 does not fail the
+      synthesis: it is returned as ``None`` (no timing, no duration-based
+      trim, as for a graph without durations) and, with *warn_durations*,
+      a warning starting with ``piper-plus: durations: wrong-dtype`` is
+      logged.
     """
     names = list(output_names)
-    audio_idx = names.index("output") if "output" in names else 0
-    audio = np.asarray(outputs[audio_idx])
+    check_audio_output_declared(names)
+    audio = np.asarray(outputs[names.index(AUDIO_OUTPUT_NAME)])
     if audio.dtype != np.float32:
         raise ValueError(
-            f"{OUTPUT_WRONG_DTYPE_ERROR}: the audio output 'output' is "
-            f"{audio.dtype}, expected float32"
+            f"{OUTPUT_WRONG_DTYPE_ERROR}: the audio output '{AUDIO_OUTPUT_NAME}' "
+            f"is {audio.dtype}, expected float32"
         )
     durations = None
-    if "durations" in names:
-        dur_idx = names.index("durations")
+    if DURATIONS_OUTPUT_NAME in names:
+        dur_idx = names.index(DURATIONS_OUTPUT_NAME)
         if dur_idx < len(outputs):
             durations = np.asarray(outputs[dur_idx])
+            if durations.dtype != np.float32:
+                if warn_durations:
+                    _LOGGER.warning(
+                        "%s: the durations output is %s, expected float32; "
+                        "synthesizing without durations (no phoneme timing, "
+                        "no duration-based trim)",
+                        DURATIONS_WRONG_DTYPE_WARNING,
+                        durations.dtype,
+                    )
+                durations = None
     return audio, durations
 
 
@@ -355,17 +422,14 @@ def _warmup_session(
         fill_declared_inputs(session, inputs, input_names=input_names)
 
         output_names = [o.name for o in session.get_outputs()]
+        # A graph without an "output" output, or a non-float32 audio output,
+        # is logged below as a warmup failure (as the shared warmup does);
+        # the model still loads and the first synthesis raises the error.
+        check_audio_output_declared(output_names)
         for i in range(runs):
             results = session.run(output_names, inputs)
-            if i == 0 and "output" in output_names:
-                # A non-float32 audio output is logged below as a warmup
-                # failure (as the shared warmup does); synthesis refuses it.
-                audio = results[output_names.index("output")]
-                if isinstance(audio, np.ndarray) and audio.dtype != np.float32:
-                    raise ValueError(
-                        f"{OUTPUT_WRONG_DTYPE_ERROR}: the audio output 'output' "
-                        f"is {audio.dtype}, expected float32"
-                    )
+            if i == 0:
+                read_audio_and_durations(output_names, results, warn_durations=False)
 
         _LOGGER.info("Warmup completed (%d runs)", runs)
     except Exception as e:
@@ -1820,6 +1884,7 @@ class PiperVoice:
         # Synthesize through Onnx; outputs are read by name and the audio
         # must be float32.
         output_names = [o.name for o in self.session.get_outputs()]
+        check_audio_output_declared(output_names)
         _outputs = self.session.run(output_names, args)
         audio, durations = read_audio_and_durations(output_names, _outputs)
         audio = audio.squeeze(0)
@@ -1898,16 +1963,25 @@ class PiperVoice:
         Returns
         -------
         bool
-            ``True`` if the loaded ONNX session has an output named
+            ``True`` if the loaded ONNX session has a float32 output named
             ``'durations'`` (Duration Predictor output), ``False`` otherwise.
 
         Notes
         -----
         When ``False``, calling :meth:`synthesize_with_timing` will return
         ``None`` for the timing result. Older VITS models exported without
-        ``durations`` are still supported for plain audio synthesis.
+        ``durations`` are still supported for plain audio synthesis. A
+        ``durations`` output of another dtype counts as absent
+        (``docs/spec/onnx-io-signature.toml`` ``durations_dtype_policy``).
         """
-        return "durations" in {o.name for o in self.session.get_outputs()}
+        for o in self.session.get_outputs():
+            if o.name != DURATIONS_OUTPUT_NAME:
+                continue
+            declared = getattr(o, "type", None)
+            # ORT reports "tensor(float)" for float32; a test double without
+            # a type string is taken as float32.
+            return not isinstance(declared, str) or declared == "tensor(float)"
+        return False
 
     def synthesize_with_timing(
         self,

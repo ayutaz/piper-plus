@@ -32,6 +32,7 @@ from ..voice import (
     _trim_padding_by_durations,
     _trim_silence,
     _warmup_session,
+    check_audio_output_declared,
     fill_declared_inputs,
     read_audio_and_durations,
 )
@@ -353,9 +354,12 @@ def _synthesize_short_text_aware(
     )
 
     output_names = [o.name for o in session.get_outputs()]
-    outputs = session.run(output_names or None, feed)
-    # By name; a non-float32 audio output raises "piper-plus: output:
-    # wrong-dtype".
+    # By name: no "output" output raises "piper-plus: output: missing"
+    # before the run, a non-float32 audio output "piper-plus: output:
+    # wrong-dtype"; a non-float32 durations output is dropped with a
+    # "piper-plus: durations: wrong-dtype" warning (no duration trims).
+    check_audio_output_declared(output_names)
+    outputs = session.run(output_names, feed)
     raw_audio, raw_durations = read_audio_and_durations(output_names, outputs)
     audio = convert(raw_audio.reshape(-1))
 
@@ -427,7 +431,11 @@ def synthesize(
 
     Raises:
         ValueError: ``piper-plus: output: wrong-dtype`` when the model's
-            audio output is not float32.
+            audio output is not float32, ``piper-plus: output: missing``
+            when the model has no output named ``output`` and
+            ``piper-plus: speaker_embedding: wrong-dim`` when
+            *speaker_embedding* is not the graph's width (192 when
+            symbolic).
 
     Returns:
         1-D ``int16`` numpy array of PCM audio samples, peak-normalized as

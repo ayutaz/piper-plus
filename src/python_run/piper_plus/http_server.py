@@ -40,7 +40,11 @@ from .phonemize.ssml import SSMLInputError, SSMLParser
 from .scales import check_scale_args
 from .text_sanitize import strip_control_chars
 from .timing import timing_to_json, timing_to_tsv
-from .voice import DEFAULT_SPEAKER_EMBEDDING_DIM, graph_speaker_embedding_dim
+from .voice import (
+    DEFAULT_SPEAKER_EMBEDDING_DIM,
+    SPEAKER_EMBEDDING_WRONG_DIM_ERROR,
+    graph_speaker_embedding_dim,
+)
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -223,8 +227,10 @@ def _parse_speaker_embedding(
         )
 
     if emb.ndim != 1 or emb.shape[-1] != expected_dim:
+        # inference-input-contract.toml [speaker_embedding.error_codes].
         raise _InvalidEmbedding(
-            f"speaker_embedding must contain {expected_dim} float32 values"
+            f"{SPEAKER_EMBEDDING_WRONG_DIM_ERROR}: speaker_embedding must "
+            f"contain {expected_dim} float32 values, got {emb.size}"
         )
     return emb
 

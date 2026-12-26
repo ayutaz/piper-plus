@@ -16,7 +16,16 @@ from .const import DEFAULT_SENTENCE_SILENCE
 from .download import ensure_voice_exists, find_voice, get_voices, print_model_notice
 from .inference_config import InferenceConfig, resolve_language_id
 from .scales import check_scale_args
-from .voice import OUTPUT_WRONG_DTYPE_ERROR
+
+
+# Errors the CLI prints as one stderr line (docs/spec/onnx-io-signature.toml
+# [runtime_feed.cli]): output wrong-dtype / missing, speaker_embedding
+# wrong-dim and the --speaker-embedding file errors, the JSONL
+# speaker_id / language_id codes, prosody_features.
+_ERROR_LINE_PREFIX = "piper-plus: "
+# --output-timing on a model whose durations are not usable
+# (onnx-io-signature.toml durations_dtype_warning).
+_DURATIONS_WARNING_PREFIX = "piper-plus: durations: "
 
 
 _FILE = Path(__file__)
@@ -148,6 +157,81 @@ def _write_timing(timing: Any, path: str, timing_format: str) -> None:
     _LOGGER.info("Wrote phoneme timing to %s", path)
 
 
+def _durations_unavailable_warning(voice: Any) -> str:
+    """The one stderr line of ``--output-timing`` when no timing can be made.
+
+    ``piper-plus: durations: wrong-dtype`` for a durations output that is not
+    float32, ``missing`` for a graph without one, ``unaligned`` when the
+    durations did not match the phoneme tokens.
+    """
+    declared = {o.name: getattr(o, "type", None) for o in voice.session.get_outputs()}
+    if "durations" not in declared:
+        reason = "missing (the model has no durations output)"
+    elif not voice.has_duration_output:
+        reason = (
+            f"wrong-dtype (the model's durations output is {declared['durations']}, "
+            "expected float32)"
+        )
+    else:
+        reason = "unaligned (the durations did not match the phoneme tokens)"
+    return f"{_DURATIONS_WARNING_PREFIX}{reason}; no phoneme timing written"
+
+
+def _wav_bytes(sample_rate: int, write_frames) -> bytes:
+    """A whole mono 16-bit WAV made in memory by *write_frames(wav_file)*.
+
+    The output file is written only after the synthesis succeeded
+    (``[runtime_feed.cli]`` ``leave_output_on_failure = false``). The
+    parameters are set first so an error raised before any frame is not
+    masked by ``wave.Wave_write.close()``.
+    """
+    import io
+
+    with io.BytesIO() as wav_io:
+        with wave.open(wav_io, "wb") as wav_file:
+            wav_file.setframerate(sample_rate)
+            wav_file.setsampwidth(2)
+            wav_file.setnchannels(1)
+            write_frames(wav_file)
+        return wav_io.getvalue()
+
+
+def _write_file_replacing(path: Path, data: bytes) -> None:
+    """Write *data* to *path* through a temporary file and a rename.
+
+    A failure leaves neither a partial file nor a truncated existing one.
+    """
+    path = Path(path)
+    if path.exists() and not path.is_file():
+        # /dev/null, a FIFO, ...: nothing to replace, write in place.
+        with open(path, "wb") as out_file:
+            out_file.write(data)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+    )
+    try:
+        with os.fdopen(fd, "wb") as temp_file:
+            temp_file.write(data)
+        # mkstemp makes the file 0600; give it the mode a plain open() would
+        # (or the replaced file's).
+        if path.exists():
+            mode = path.stat().st_mode & 0o777
+        else:
+            umask = os.umask(0)
+            os.umask(umask)
+            mode = 0o666 & ~umask
+        os.chmod(temp_name, mode)
+        os.replace(temp_name, path)
+    except BaseException:
+        try:
+            os.unlink(temp_name)
+        except OSError:
+            pass
+        raise
+
+
 def _run_streaming(
     config: InferenceConfig,
     custom_dict: Any,
@@ -176,7 +260,7 @@ def _run_streaming(
     import numpy as np
 
     from .api.api import PiperPlus
-    from .jsonl_input import parse_prosody_features
+    from .jsonl_input import parse_jsonl_id, parse_prosody_features
     from .phonemize.ssml import SSMLParser
     from .text_sanitize import strip_control_chars
 
@@ -260,20 +344,28 @@ def _run_streaming(
                 "--streaming cannot be combined with output_file: the audio "
                 f"goes to stdout {where}"
             )
-        speaker_id = entry.get("speaker_id", config.speaker_id)
-        language_id = entry.get("language_id", config.language_id)
+        try:
+            # [runtime_feed.jsonl_ids]: JSON integers >= 0; null / missing
+            # is "not given".
+            line_speaker_id = parse_jsonl_id(entry, "speaker_id")
+            line_language_id = parse_jsonl_id(entry, "language_id")
+            prosody_rows = parse_prosody_features(entry)
+        except ValueError as e:
+            print(f"{e} {where}", file=sys.stderr)
+            sys.exit(1)
+        speaker_id = (
+            line_speaker_id if line_speaker_id is not None else config.speaker_id
+        )
+        language_id = (
+            line_language_id if line_language_id is not None else config.language_id
+        )
         embedding = (
             np.asarray(entry["speaker_embedding"], dtype=np.float32)
-            if "speaker_embedding" in entry
+            if entry.get("speaker_embedding") is not None
             else default_embedding
         )
         if "phoneme_ids" in entry:
             # The non-streaming --json-input reading, one chunk per line.
-            try:
-                prosody_rows = parse_prosody_features(entry)
-            except ValueError as e:
-                print(f"{e} {where}", file=sys.stderr)
-                sys.exit(1)
             ids_audio = tts.synthesize_ids(
                 entry["phoneme_ids"],
                 speaker_id=speaker_id or 0,
@@ -330,15 +422,19 @@ def _run_streaming(
 
 
 def main() -> None:
-    """``python -m piper_plus``: a non-float32 audio output ends the run with
-    the ``piper-plus: output: wrong-dtype ...`` line on stderr and exit
-    status 1, as the Rust, Go, C#, C++ and Node CLIs end it (no traceback)."""
+    """``python -m piper_plus``: a ``piper-plus: ...`` error (a non-float32 or
+    missing audio output, a speaker embedding of the wrong width, a bad
+    ``--speaker-embedding`` file, a bad JSONL speaker_id / language_id) ends
+    the run with that one line on stderr and exit status 1, as the Rust, Go,
+    C#, C++ and Node CLIs end it (no traceback;
+    ``docs/spec/onnx-io-signature.toml`` ``[runtime_feed.cli]``)."""
     try:
         _main()
     except ValueError as e:
-        if not str(e).startswith(OUTPUT_WRONG_DTYPE_ERROR):
+        message = str(e)
+        if not message.startswith(_ERROR_LINE_PREFIX):
             raise
-        print(str(e), file=sys.stderr)
+        print(message.splitlines()[0], file=sys.stderr)
         sys.exit(1)
 
 
@@ -490,8 +586,10 @@ def _main() -> None:
         "--output-timing",
         metavar="FILE",
         help=(
-            "Write phoneme timing to FILE ('-' for stdout); needs a model with "
-            "a durations output. With --output-dir each input line gets "
+            "Write phoneme timing to FILE ('-' for stdout) from the model's "
+            "durations output; a model without usable (float32) durations "
+            "gets the audio, no timing file and a 'piper-plus: durations:' "
+            "warning. With --output-dir each input line gets "
             "FILE_001, FILE_002, ... (the suffix goes before the extension). "
             "Not available with --output-raw, --streaming or --json-input"
         ),
@@ -648,12 +746,6 @@ def _main() -> None:
         config.model_path, config_path=config.config_path, use_cuda=config.use_cuda
     )
 
-    if args.output_timing and not voice.has_duration_output:
-        parser.error(
-            "--output-timing needs a model with a 'durations' output; "
-            "this model has none"
-        )
-
     # Resolve --language through the model's language_id_map (issue #1006)
     if config.language is not None:
         try:
@@ -681,7 +773,7 @@ def _main() -> None:
 
         import numpy as np
 
-        from .jsonl_input import parse_prosody_features
+        from .jsonl_input import parse_jsonl_id, parse_prosody_features
 
         sample_rate = voice.config.sample_rate
         default_embedding = (
@@ -703,19 +795,41 @@ def _main() -> None:
             line = line.strip()
             if not line:
                 continue
-            entry = json.loads(line)
+            where = f"[--json-input line {line_number}]"
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError as e:
+                print(f"Error: invalid JSON: {e} {where}", file=sys.stderr)
+                sys.exit(1)
+            if not isinstance(entry, dict) or "phoneme_ids" not in entry:
+                print(
+                    f"Error: a line must be a JSON object with 'phoneme_ids' {where}",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
             phoneme_ids = entry["phoneme_ids"]
             # Validated as the line is read, before short-text padding and
-            # whether or not the model declares the input (Issue #1086).
+            # whether or not the model declares the input (Issue #1086,
+            # [runtime_feed.jsonl_ids]).
             try:
+                line_speaker_id = parse_jsonl_id(entry, "speaker_id")
+                line_language_id = parse_jsonl_id(entry, "language_id")
                 prosody_rows = parse_prosody_features(entry)
             except ValueError as e:
-                print(f"{e} [--json-input line {line_number}]", file=sys.stderr)
+                print(f"{e} {where}", file=sys.stderr)
                 sys.exit(1)
             raw_audio = voice.synthesize_ids_to_raw(
                 phoneme_ids,
-                speaker_id=entry.get("speaker_id", config.speaker_id),
-                language_id=entry.get("language_id", config.language_id),
+                speaker_id=(
+                    line_speaker_id
+                    if line_speaker_id is not None
+                    else config.speaker_id
+                ),
+                language_id=(
+                    line_language_id
+                    if line_language_id is not None
+                    else config.language_id
+                ),
                 length_scale=config.length_scale,
                 noise_scale=config.noise_scale,
                 noise_w=config.noise_w,
@@ -724,7 +838,7 @@ def _main() -> None:
                 # the --streaming JSONL reading does.
                 speaker_embedding=(
                     np.asarray(entry["speaker_embedding"], dtype=np.float32)
-                    if "speaker_embedding" in entry
+                    if entry.get("speaker_embedding") is not None
                     else default_embedding
                 ),
                 prosody_features=prosody_rows,
@@ -740,19 +854,15 @@ def _main() -> None:
             else:
                 wav_path = None  # write to stdout
 
+            wav_data = _wav_bytes(
+                sample_rate,
+                lambda wav_file, frames=raw_audio: wav_file.writeframes(frames),
+            )
             if wav_path is None:
-                with wave.open(sys.stdout.buffer, "wb") as wav_file:
-                    wav_file.setnchannels(1)
-                    wav_file.setsampwidth(2)
-                    wav_file.setframerate(sample_rate)
-                    wav_file.writeframes(raw_audio)
+                sys.stdout.buffer.write(wav_data)
+                sys.stdout.buffer.flush()
             else:
-                wav_path.parent.mkdir(parents=True, exist_ok=True)
-                with wave.open(str(wav_path), "wb") as wav_file:
-                    wav_file.setnchannels(1)
-                    wav_file.setsampwidth(2)
-                    wav_file.setframerate(sample_rate)
-                    wav_file.writeframes(raw_audio)
+                _write_file_replacing(wav_path, wav_data)
                 _LOGGER.info("Wrote %s", wav_path)
             wrote_any = True
         return
@@ -766,17 +876,39 @@ def _main() -> None:
             _LOGGER.debug("Custom dict: %r -> %r", text, rewritten)
         return rewritten
 
-    def synthesize_to(wav_file: wave.Wave_write, text: str, timing_path: str | None):
-        """Synthesize *text* into *wav_file*; write its timing to *timing_path*."""
-        if timing_path is None:
-            voice.synthesize(text, wav_file, **synthesize_args)
-            return
-        _, timing = voice.synthesize_with_timing(text, wav_file, **synthesize_args)
-        try:
-            _write_timing(timing, timing_path, args.timing_format)
-        except (OSError, RuntimeError) as e:
-            print(f"Error: --output-timing: {e}", file=sys.stderr)
-            sys.exit(1)
+    timing_warned: list[bool] = []
+
+    def render(text: str, timing_path: str | None) -> bytes:
+        """The WAV of *text*, made in memory; its timing goes to *timing_path*.
+
+        Nothing is written before the synthesis succeeded, so a failed run
+        leaves no 0-byte / header-only WAV and truncates no existing file
+        (``[runtime_feed.cli]``).
+        """
+        timing_holder: list[Any] = []
+
+        def write_frames(wav_file: wave.Wave_write) -> None:
+            if timing_path is None:
+                voice.synthesize(text, wav_file, **synthesize_args)
+                return
+            _, timing = voice.synthesize_with_timing(text, wav_file, **synthesize_args)
+            timing_holder.append(timing)
+
+        wav_data = _wav_bytes(voice.config.sample_rate, write_frames)
+        if timing_path is not None and timing_holder[0] is None:
+            # The durations are not usable (none, not float32, not aligned):
+            # the audio is written, no timing file, one warning line, exit 0
+            # (docs/spec/onnx-io-signature.toml [runtime_feed]).
+            if not timing_warned:
+                print(_durations_unavailable_warning(voice), file=sys.stderr)
+                timing_warned.append(True)
+        elif timing_path is not None:
+            try:
+                _write_timing(timing_holder[0], timing_path, args.timing_format)
+            except (OSError, RuntimeError) as e:
+                print(f"Error: --output-timing: {e}", file=sys.stderr)
+                sys.exit(1)
+        return wav_data
 
     # Determine input source
     def read_input_lines():
@@ -820,15 +952,14 @@ def _main() -> None:
                 continue
             line_number += 1
 
+            wav_data = render(
+                line,
+                _timing_path_for_line(args.output_timing, line_number)
+                if args.output_timing
+                else None,
+            )
             wav_path = _auto_output_name(output_dir)
-            with wave.open(str(wav_path), "wb") as wav_file:
-                synthesize_to(
-                    wav_file,
-                    line,
-                    _timing_path_for_line(args.output_timing, line_number)
-                    if args.output_timing
-                    else None,
-                )
+            _write_file_replacing(wav_path, wav_data)
 
             _LOGGER.info("Wrote %s", wav_path)
     else:
@@ -854,14 +985,13 @@ def _main() -> None:
         if (not config.output_file) or (config.output_file == "-"):
             # Write to stdout or auto-play
             if config.auto_play:
+                wav_data = render(text, args.output_timing)
                 # Create temporary file for auto-play
                 with tempfile.NamedTemporaryFile(
                     suffix=".wav", delete=False
                 ) as temp_file:
                     temp_path = temp_file.name
-
-                with wave.open(temp_path, "wb") as wav_file:
-                    synthesize_to(wav_file, text, args.output_timing)
+                    temp_file.write(wav_data)
 
                 _LOGGER.info("Playing audio...")
                 play_audio_file(temp_path, voice.config.sample_rate)
@@ -873,12 +1003,14 @@ def _main() -> None:
                     pass
             else:
                 # Write to stdout
-                with wave.open(sys.stdout.buffer, "wb") as wav_file:
-                    synthesize_to(wav_file, text, args.output_timing)
+                wav_data = render(text, args.output_timing)
+                sys.stdout.buffer.write(wav_data)
+                sys.stdout.buffer.flush()
         else:
             # Write to file
-            with wave.open(str(config.output_file), "wb") as wav_file:
-                synthesize_to(wav_file, text, args.output_timing)
+            _write_file_replacing(
+                Path(config.output_file), render(text, args.output_timing)
+            )
 
             # Auto-play if requested
             if config.auto_play:

@@ -2,28 +2,37 @@
 
 ``docs/spec/onnx-io-signature.toml`` ``[runtime_feed]``: feed exactly the
 inputs the graph declares (``sid`` / ``lid`` whenever declared, with the
-caller's id or 0; ``speaker_embedding`` with the caller's embedding or zeros
-of the graph width; ``speaker_embedding_mask`` only when declared), read the
-outputs by name and raise ``piper-plus: output: wrong-dtype`` when the audio
-output is not float32.
+caller's id or 0, whatever the config says; ``speaker_embedding`` with the
+caller's embedding or zeros of the graph width, 192 when symbolic;
+``speaker_embedding_mask`` only when declared, 1 / 0), read the outputs by
+name (``piper-plus: output: missing`` without an ``output`` output,
+``piper-plus: output: wrong-dtype`` for a non-float32 audio output), treat a
+non-float32 ``durations`` output as absent with a ``piper-plus: durations:
+wrong-dtype`` warning, and refuse a caller embedding of another width with
+``piper-plus: speaker_embedding: wrong-dim`` before the session runs.
 
-The cases and models come from the shared fixture
-``tests/fixtures/onnx_io_kinds/cases.json``. Every entry point is driven
-with the real ONNX session: ``PiperVoice`` (``synthesize_ids_to_raw``,
-``synthesize_with_timing`` through the stream path), ``PiperPlus``
-(``synthesize_ids`` and ``synthesize``, whose inference is
-``piper_plus.api.engine``), the CLI ``--json-input`` and the HTTP server.
+The cases, models and the values to feed (``expected_feed``, computed by the
+training-side ``piper_train.ort_utils.build_conditioning_feed``) come from
+the shared fixture ``tests/fixtures/onnx_io_kinds/cases.json``. Every entry
+point is driven with the real ONNX session: ``PiperVoice``
+(``synthesize_ids_to_raw``, ``synthesize_with_timing``,
+``synthesize_stream_raw``, the warmup), ``PiperPlus`` (``synthesize_ids``,
+``synthesize``, ``synthesize_stream``, whose inference is
+``piper_plus.api.engine``), the CLI (``--json-input``, text, ``--streaming``)
+and the HTTP server. The values fed are read by wrapping
+``onnxruntime.InferenceSession.run`` (the real run still happens).
 
 The fixture models and configs are read in place (the optimized-graph
-cache is disabled so nothing is written next to them). Only the test of a
-config that says ``num_speakers: 1`` for a graph with ``sid`` writes its own
-config.
+cache is disabled so nothing is written next to them).
 """
 
 from __future__ import annotations
 
+import io
 import json
+import logging
 import os
+import re
 import subprocess
 import sys
 import wave
@@ -36,7 +45,6 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[3]
 FIXTURE_DIR = REPO_ROOT / "tests" / "fixtures" / "onnx_io_kinds"
 CASES_FILE = FIXTURE_DIR / "cases.json"
-WRONG_DTYPE = "piper-plus: output: wrong-dtype"
 
 pytestmark = pytest.mark.skipif(
     not CASES_FILE.exists(), reason=f"fixture not available at {CASES_FILE}"
@@ -45,17 +53,37 @@ pytestmark = pytest.mark.skipif(
 
 def _load_cases() -> dict:
     if not CASES_FILE.exists():
-        return {"cases": [], "phoneme_ids": []}
+        return {"cases": [], "phoneme_ids": [], "errors": {}, "warnings": {}}
     return json.loads(CASES_FILE.read_text(encoding="utf-8"))
 
 
 FIXTURE = _load_cases()
 CASES = {case["name"]: case for case in FIXTURE["cases"]}
 PHONEME_IDS: list[int] = FIXTURE["phoneme_ids"]
-CASE_NAMES = sorted(CASES)
-EMBEDDING_CASES = sorted(
-    name for name, case in CASES.items() if case["speaker_embedding_dim"]
+ERRORS: dict[str, str] = FIXTURE.get("errors", {})
+WARNINGS: dict[str, str] = FIXTURE.get("warnings", {})
+WRONG_DIM = ERRORS.get(
+    "speaker-embedding-wrong-dim", "piper-plus: speaker_embedding: wrong-dim"
 )
+CASE_NAMES = sorted(CASES)
+AUDIO_CASE_NAMES = sorted(n for n, c in CASES.items() if c["expect"] == "audio")
+ERROR_CASE_NAMES = sorted(n for n, c in CASES.items() if c["expect"] == "error")
+EMBEDDING_CASES = sorted(
+    name for name, case in CASES.items() if case.get("speaker_embedding_width")
+)
+WARNING_CASE_NAMES = sorted(n for n, c in CASES.items() if c.get("warning"))
+# hop_size of the fixture configs: real audio of PHONEME_IDS is thousands
+# of samples, the durations output a few dozen values.
+MIN_AUDIO_SAMPLES = 256
+# Inputs whose values [runtime_feed] decides (expected_feed lists them).
+CONDITIONING_INPUTS = ("sid", "lid", "speaker_embedding", "speaker_embedding_mask")
+# (case, scenario) pairs for the audio cases: default / with_embedding /
+# with_speaker_id_1 as cases.json lists them.
+FEED_SCENARIOS = [
+    (name, scenario)
+    for name in AUDIO_CASE_NAMES
+    for scenario in CASES[name].get("expected_feed", {})
+]
 
 
 @pytest.fixture(autouse=True)
@@ -66,16 +94,42 @@ def _no_cache_no_warmup(monkeypatch):
     monkeypatch.setenv("PIPER_PLUS_DISABLE_WARMUP", "1")
 
 
+@pytest.fixture
+def feed_spy(monkeypatch):
+    """Every feed given to ``onnxruntime.InferenceSession.run`` (copied)."""
+    import onnxruntime
+
+    calls: list[dict[str, np.ndarray]] = []
+    real_run = onnxruntime.InferenceSession.run
+
+    def run(self, output_names, input_feed, run_options=None):
+        calls.append({k: np.array(v, copy=True) for k, v in input_feed.items()})
+        return real_run(self, output_names, input_feed, run_options)
+
+    monkeypatch.setattr(onnxruntime.InferenceSession, "run", run)
+    return calls
+
+
 def _fixture_paths(name: str) -> tuple[Path, Path]:
     case = CASES[name]
     return REPO_ROOT / case["model"], REPO_ROOT / case["config"]
 
 
-def _embedding(case: dict) -> np.ndarray:
-    dim = case["speaker_embedding_dim"]
-    rng = np.random.default_rng(1442)
-    emb = rng.standard_normal(dim).astype(np.float32)
-    return emb / np.linalg.norm(emb)
+def _caller_embedding(case: dict) -> np.ndarray:
+    """cases.json ``caller_embedding``: 1/sqrt(width) in every element."""
+    width = case["speaker_embedding_width"]
+    return np.full(width, 1.0 / np.sqrt(width), dtype=np.float32)
+
+
+def _wrong_dim_embedding(case: dict) -> np.ndarray:
+    width = case["wrong_dim_width"]
+    return np.full(width, 1.0 / np.sqrt(width), dtype=np.float32)
+
+
+def _language_id(case: dict) -> int | None:
+    """The language id to pass (``expected_feed`` assumes it; None if the
+    case has no language)."""
+    return case["language_id"] if case["language"] is not None else None
 
 
 def _load_voice(name: str, config_path: Path | None = None):
@@ -92,13 +146,84 @@ def _load_piper_plus(name: str):
     return PiperPlus(str(model), config=str(config), device="cpu", download=False)
 
 
-def _expect_audio_or_dtype_error(case: dict, call) -> None:
+def _error_pattern(case: dict) -> str:
+    return "^" + re.escape(ERRORS[case["error"]])
+
+
+def _expect_audio_or_error(case: dict, call, caplog=None) -> None:
+    """The case's outcome: audio (and its warning, if any) or its error."""
     if case["expect"] == "error":
-        with pytest.raises(ValueError, match=f"^{WRONG_DTYPE}"):
+        with pytest.raises(ValueError, match=_error_pattern(case)):
             call()
         return
     audio = call()
-    assert len(audio) > 0, case["name"]
+    # More than one hop (256 samples): the durations output (one value per
+    # phoneme id) read as the audio, as an index-based read of
+    # reversed-output-order would, is far shorter.
+    samples = len(audio) // 2 if isinstance(audio, bytes) else np.asarray(audio).size
+    assert samples > MIN_AUDIO_SAMPLES, (case["name"], samples)
+    if caplog is not None and case.get("warning"):
+        assert WARNINGS[case["warning"]] in caplog.text, caplog.text
+
+
+def _expected_value(spec: dict) -> np.ndarray:
+    if "fill" in spec:
+        return np.full(spec["shape"], spec["fill"], dtype=spec["dtype"])
+    return np.array(spec["values"], dtype=spec["dtype"]).reshape(spec["shape"])
+
+
+def _assert_feed(
+    fed: dict[str, np.ndarray],
+    case: dict,
+    scenario: str,
+    *,
+    lid: int | None = None,
+) -> None:
+    """*fed* holds exactly the graph's inputs, with the ``expected_feed``
+    dtype, shape and values of *scenario* (``lid`` overridden for the
+    warmup, which has no language)."""
+    assert set(fed) == set(case["inputs"]), (case["name"], sorted(fed))
+    expected = case["expected_feed"][scenario]
+    for name in CONDITIONING_INPUTS:
+        if name not in expected:
+            assert name not in fed, (case["name"], scenario, name)
+            continue
+        spec = expected[name]
+        got = fed[name]
+        where = (case["name"], scenario, name)
+        assert got.dtype == np.dtype(spec["dtype"]), where
+        assert list(got.shape) == spec["shape"], (where, got.shape)
+        want = _expected_value(spec)
+        if name == "lid" and lid is not None:
+            want = np.full(spec["shape"], lid, dtype=spec["dtype"])
+        np.testing.assert_allclose(got, want, rtol=1e-6, atol=0, err_msg=str(where))
+
+
+def _assert_all_feeds(calls, case: dict, scenario: str, **kwargs) -> None:
+    assert calls, f"{case['name']}: the session never ran"
+    for fed in calls:
+        _assert_feed(fed, case, scenario, **kwargs)
+
+
+def _scenario_args(case: dict, scenario: str) -> dict:
+    """speaker_id / speaker_embedding of a scenario (language passed as the
+    case gives it)."""
+    if scenario == "with_embedding":
+        return {"speaker_embedding": _caller_embedding(case)}
+    if scenario == "with_speaker_id_1":
+        return {"speaker_id": 1}
+    return {}
+
+
+def _fake_phonemize(voice) -> None:
+    # The fixture's phoneme_id_map holds ASCII symbols only; the feed under
+    # test starts after the G2P.
+    voice.phonemize = lambda text, language_id=None: [["a", "b", "c", "d"]]
+
+
+def _patch_phonemize(tts) -> None:
+    # Hand the engine the fixture's IDs (the feed starts after the G2P).
+    tts._phonemize = lambda text, language=None: (list(PHONEME_IDS), None, None)
 
 
 # ---------------------------------------------------------------------------
@@ -107,37 +232,39 @@ def _expect_audio_or_dtype_error(case: dict, call) -> None:
 
 
 @pytest.mark.parametrize("name", CASE_NAMES)
-def test_voice_ids_without_speaker_or_language(name):
+def test_voice_ids_without_speaker_or_language(name, caplog):
     """No speaker id, no language, no embedding: every declared input is fed."""
     case = CASES[name]
     voice = _load_voice(name)
-    _expect_audio_or_dtype_error(
-        case, lambda: voice.synthesize_ids_to_raw(list(PHONEME_IDS))
+    _expect_audio_or_error(
+        case, lambda: voice.synthesize_ids_to_raw(list(PHONEME_IDS)), caplog
     )
 
 
 @pytest.mark.parametrize("name", CASE_NAMES)
-def test_voice_ids_with_fixture_language(name):
+def test_voice_ids_with_fixture_language(name, caplog):
     case = CASES[name]
     voice = _load_voice(name)
-    _expect_audio_or_dtype_error(
+    _expect_audio_or_error(
         case,
         lambda: voice.synthesize_ids_to_raw(
-            list(PHONEME_IDS), language_id=case["language_id"]
+            list(PHONEME_IDS), language_id=_language_id(case)
         ),
+        caplog,
     )
 
 
 @pytest.mark.parametrize("name", EMBEDDING_CASES)
-def test_voice_ids_with_embedding_of_graph_width(name):
-    """The caller's embedding (graph width) goes in; sid / mask as declared."""
+def test_voice_ids_with_embedding_of_graph_width(name, caplog):
+    """The caller's embedding (graph width, 192 when symbolic) goes in."""
     case = CASES[name]
     voice = _load_voice(name)
-    _expect_audio_or_dtype_error(
+    _expect_audio_or_error(
         case,
         lambda: voice.synthesize_ids_to_raw(
-            list(PHONEME_IDS), speaker_embedding=_embedding(case)
+            list(PHONEME_IDS), speaker_embedding=_caller_embedding(case)
         ),
+        caplog,
     )
 
 
@@ -154,7 +281,7 @@ def test_voice_feeds_sid_when_config_says_single_speaker(tmp_path):
     assert (
         len(
             voice.synthesize_ids_to_raw(
-                list(PHONEME_IDS), speaker_embedding=_embedding(case)
+                list(PHONEME_IDS), speaker_embedding=_caller_embedding(case)
             )
         )
         > 0
@@ -162,46 +289,50 @@ def test_voice_feeds_sid_when_config_says_single_speaker(tmp_path):
 
 
 @pytest.mark.parametrize("name", CASE_NAMES)
-def test_voice_stream_path(name):
+def test_voice_stream_path(name, caplog):
     """The text paths (timing and per-sentence streaming) run the same feed."""
     case = CASES[name]
     voice = _load_voice(name)
-    voice.phonemize = lambda text, language_id=None: [["a", "b", "c", "d"]]
+    _fake_phonemize(voice)
 
-    _expect_audio_or_dtype_error(case, lambda: voice.synthesize_with_timing("abcd")[0])
-    _expect_audio_or_dtype_error(
-        case, lambda: b"".join(voice.synthesize_stream_raw("abcd"))
+    _expect_audio_or_error(
+        case, lambda: voice.synthesize_with_timing("abcd")[0], caplog
+    )
+    _expect_audio_or_error(
+        case, lambda: b"".join(voice.synthesize_stream_raw("abcd")), caplog
     )
 
 
 def _assert_warmup_ran(caplog, case: dict) -> None:
-    """Audio kinds warm up cleanly; a non-float32 audio output is logged as a
-    non-fatal warmup failure with the synthesis error (the load goes on and
-    the first synthesis raises it, as in the C# / Go / WASM warmups)."""
+    """Audio kinds warm up cleanly; a missing or non-float32 audio output is
+    logged as a non-fatal warmup failure with the synthesis error (the load
+    goes on and the first synthesis raises it, as in the C# / Go / WASM
+    warmups)."""
     if case["expect"] == "audio":
         assert "Warmup completed" in caplog.text, caplog.text
         assert "Warmup failed" not in caplog.text, caplog.text
     else:
         assert "Warmup completed" not in caplog.text, caplog.text
-        assert f"Warmup failed (non-fatal): {WRONG_DTYPE}" in caplog.text, caplog.text
+        assert f"Warmup failed (non-fatal): {ERRORS[case['error']]}" in caplog.text, (
+            caplog.text
+        )
 
 
 @pytest.mark.parametrize("name", CASE_NAMES)
 def test_voice_load_with_warmup(name, monkeypatch, caplog):
     """``PiperVoice.load`` warmup feeds every declared input, then synthesis.
 
-    An FP16 model loads (the warmup logs ``wrong-dtype`` as a non-fatal
-    failure, no misread, no crash) and the first synthesis raises it. On CPU
-    with ``piper_train`` installed the load uses the shared
-    ``piper_train.ort_utils`` warmup, else the inline one (next test).
+    An FP16 model or one without an ``output`` output loads (the warmup
+    logs the error as a non-fatal failure, no misread, no crash) and the
+    first synthesis raises it. On CPU with ``piper_train`` installed the
+    load uses the shared ``piper_train.ort_utils`` warmup, else the inline
+    one (next test).
     """
-    import logging
-
     monkeypatch.delenv("PIPER_PLUS_DISABLE_WARMUP", raising=False)
     caplog.set_level(logging.INFO)
     voice = _load_voice(name)
     _assert_warmup_ran(caplog, CASES[name])
-    _expect_audio_or_dtype_error(
+    _expect_audio_or_error(
         CASES[name], lambda: voice.synthesize_ids_to_raw(list(PHONEME_IDS))
     )
 
@@ -209,8 +340,6 @@ def test_voice_load_with_warmup(name, monkeypatch, caplog):
 @pytest.mark.parametrize("name", CASE_NAMES)
 def test_voice_inline_warmup(name, monkeypatch, caplog):
     """The inline warmup (CUDA / no ``piper_train``) on the same graphs."""
-    import logging
-
     import piper_plus.voice as voice_module
     from piper_plus.config import PiperConfig
 
@@ -220,11 +349,12 @@ def test_voice_inline_warmup(name, monkeypatch, caplog):
     session = voice_module._load_session_inline(model, use_cuda=False)
     voice_module._warmup_session(session)
     _assert_warmup_ran(caplog, CASES[name])
+    assert WARNINGS["durations-dtype"] not in caplog.text, caplog.text
     voice = voice_module.PiperVoice(
         session=session,
         config=PiperConfig.from_dict(json.loads(config.read_text(encoding="utf-8"))),
     )
-    _expect_audio_or_dtype_error(
+    _expect_audio_or_error(
         CASES[name], lambda: voice.synthesize_ids_to_raw(list(PHONEME_IDS))
     )
 
@@ -235,47 +365,56 @@ def test_voice_inline_warmup(name, monkeypatch, caplog):
 
 
 @pytest.mark.parametrize("name", CASE_NAMES)
-def test_piper_plus_synthesize_ids(name):
+def test_piper_plus_synthesize_ids(name, caplog):
     case = CASES[name]
     tts = _load_piper_plus(name)
-    _expect_audio_or_dtype_error(
-        case, lambda: tts.synthesize_ids(list(PHONEME_IDS)).audio
+    _expect_audio_or_error(
+        case, lambda: tts.synthesize_ids(list(PHONEME_IDS)).audio, caplog
     )
 
 
-def _patch_phonemize(tts) -> None:
-    # The fixture's phoneme_id_map holds ASCII symbols only; the feed under
-    # test starts after the G2P, so hand the engine the fixture's IDs.
-    tts._phonemize = lambda text, language=None: (list(PHONEME_IDS), None, None)
-
-
 @pytest.mark.parametrize("name", CASE_NAMES)
-def test_piper_plus_synthesize_without_embedding(name):
+def test_piper_plus_synthesize_without_embedding(name, caplog):
     """Engine path: no embedding, no language (mask only when declared)."""
     case = CASES[name]
     tts = _load_piper_plus(name)
     _patch_phonemize(tts)
-    _expect_audio_or_dtype_error(case, lambda: tts.synthesize("abcd").audio)
+    _expect_audio_or_error(case, lambda: tts.synthesize("abcd").audio, caplog)
 
 
 @pytest.mark.parametrize("name", CASE_NAMES)
-def test_piper_plus_synthesize_with_fixture_language(name):
+def test_piper_plus_synthesize_with_fixture_language(name, caplog):
     case = CASES[name]
     tts = _load_piper_plus(name)
     _patch_phonemize(tts)
-    _expect_audio_or_dtype_error(
-        case, lambda: tts.synthesize("abcd", language=case["language"]).audio
+    _expect_audio_or_error(
+        case, lambda: tts.synthesize("abcd", language=case["language"]).audio, caplog
     )
 
 
 @pytest.mark.parametrize("name", EMBEDDING_CASES)
-def test_piper_plus_synthesize_with_embedding(name):
+def test_piper_plus_synthesize_with_embedding(name, caplog):
     case = CASES[name]
     tts = _load_piper_plus(name)
     _patch_phonemize(tts)
-    _expect_audio_or_dtype_error(
+    _expect_audio_or_error(
         case,
-        lambda: tts.synthesize("abcd", speaker_embedding=_embedding(case)).audio,
+        lambda: tts.synthesize("abcd", speaker_embedding=_caller_embedding(case)).audio,
+        caplog,
+    )
+
+
+@pytest.mark.parametrize("name", CASE_NAMES)
+def test_piper_plus_synthesize_stream(name, caplog):
+    case = CASES[name]
+    tts = _load_piper_plus(name)
+    _patch_phonemize(tts)
+    _expect_audio_or_error(
+        case,
+        lambda: np.concatenate(
+            [chunk.audio for chunk in tts.synthesize_stream("abcd")]
+        ),
+        caplog,
     )
 
 
@@ -286,7 +425,7 @@ def test_engine_synthesize_without_language_id(name):
 
     case = CASES[name]
     tts = _load_piper_plus(name)
-    _expect_audio_or_dtype_error(
+    _expect_audio_or_error(
         case,
         lambda: synthesize(
             tts._session, list(PHONEME_IDS), config=tts.config, language_id=None
@@ -300,7 +439,7 @@ def test_engine_synthesize_float(name):
 
     case = CASES[name]
     tts = _load_piper_plus(name)
-    _expect_audio_or_dtype_error(
+    _expect_audio_or_error(
         case,
         lambda: synthesize_float(tts._session, list(PHONEME_IDS), config=tts.config),
     )
@@ -309,14 +448,442 @@ def test_engine_synthesize_float(name):
 @pytest.mark.parametrize("name", CASE_NAMES)
 def test_piper_plus_load_with_warmup(name, monkeypatch, caplog):
     """``PiperPlus`` (engine warmup) loads every kind, FP16 included."""
-    import logging
-
     monkeypatch.delenv("PIPER_PLUS_DISABLE_WARMUP", raising=False)
     caplog.set_level(logging.INFO)
     tts = _load_piper_plus(name)
     _assert_warmup_ran(caplog, CASES[name])
-    _expect_audio_or_dtype_error(
+    _expect_audio_or_error(
         CASES[name], lambda: tts.synthesize_ids(list(PHONEME_IDS)).audio
+    )
+
+
+# ---------------------------------------------------------------------------
+# The values fed (expected_feed), through every entry point
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("name", "scenario"), FEED_SCENARIOS)
+def test_feed_voice_ids(name, scenario, feed_spy):
+    case = CASES[name]
+    voice = _load_voice(name)
+    voice.synthesize_ids_to_raw(
+        list(PHONEME_IDS),
+        language_id=_language_id(case),
+        **_scenario_args(case, scenario),
+    )
+    _assert_all_feeds(feed_spy, case, scenario)
+
+
+@pytest.mark.parametrize(("name", "scenario"), FEED_SCENARIOS)
+def test_feed_voice_text_paths(name, scenario, feed_spy):
+    """synthesize_with_timing and synthesize_stream_raw (text entry points)."""
+    case = CASES[name]
+    voice = _load_voice(name)
+    _fake_phonemize(voice)
+    args = {"language_id": _language_id(case), **_scenario_args(case, scenario)}
+    voice.synthesize_with_timing("abcd", **args)
+    b"".join(voice.synthesize_stream_raw("abcd", **args))
+    _assert_all_feeds(feed_spy, case, scenario)
+
+
+@pytest.mark.parametrize(("name", "scenario"), FEED_SCENARIOS)
+def test_feed_piper_plus(name, scenario, feed_spy):
+    """synthesize_ids, synthesize and synthesize_stream (engine)."""
+    case = CASES[name]
+    tts = _load_piper_plus(name)
+    _patch_phonemize(tts)
+    args = _scenario_args(case, scenario)
+    tts.synthesize_ids(list(PHONEME_IDS), language_id=_language_id(case), **args)
+    tts.synthesize("abcd", language=case["language"], **args)
+    list(tts.synthesize_stream("abcd", language=case["language"], **args))
+    _assert_all_feeds(feed_spy, case, scenario)
+
+
+def _run_cli_in_process(monkeypatch, argv: list[str], stdin: str = "") -> int:
+    """``python -m piper_plus`` in this process; returns the exit status."""
+    from piper_plus.__main__ import main
+
+    monkeypatch.setattr(sys, "argv", ["piper_plus", *argv])
+    monkeypatch.setattr(sys, "stdin", io.StringIO(stdin))
+    try:
+        main()
+    except SystemExit as exc:
+        return int(exc.code or 0)
+    return 0
+
+
+def _jsonl_line(case: dict, scenario: str) -> dict:
+    line: dict = {"phoneme_ids": PHONEME_IDS}
+    if _language_id(case) is not None:
+        line["language_id"] = _language_id(case)
+    if scenario == "with_embedding":
+        line["speaker_embedding"] = _caller_embedding(case).tolist()
+    elif scenario == "with_speaker_id_1":
+        line["speaker_id"] = 1
+    return line
+
+
+@pytest.mark.parametrize(("name", "scenario"), FEED_SCENARIOS)
+def test_feed_cli_json_input(name, scenario, feed_spy, monkeypatch, tmp_path):
+    case = CASES[name]
+    model, config = _fixture_paths(name)
+    out = tmp_path / "out.wav"
+    status = _run_cli_in_process(
+        monkeypatch,
+        [
+            "--model",
+            str(model),
+            "--config",
+            str(config),
+            "--json-input",
+            "--output_file",
+            str(out),
+        ],
+        json.dumps(_jsonl_line(case, scenario)) + "\n",
+    )
+    assert status == 0
+    _assert_all_feeds(feed_spy, case, scenario)
+    with wave.open(str(out), "rb") as wf:
+        assert wf.getnframes() > 0
+
+
+@pytest.mark.parametrize(("name", "scenario"), FEED_SCENARIOS)
+def test_feed_cli_text(name, scenario, feed_spy, monkeypatch, tmp_path):
+    """Text input with ``--speaker-embedding`` (.npy) / ``-s`` / ``--language``."""
+    case = CASES[name]
+    model, config = _fixture_paths(name)
+    out = tmp_path / "out.wav"
+    argv = ["--model", str(model), "--config", str(config), "--output_file", str(out)]
+    if case["config_has_language_id_map"] and case["language"] is not None:
+        argv += ["--language", case["language"]]
+    if scenario == "with_embedding":
+        npy = tmp_path / "embedding.npy"
+        np.save(npy, _caller_embedding(case))
+        argv += ["--speaker-embedding", str(npy)]
+    elif scenario == "with_speaker_id_1":
+        argv += ["-s", "1"]
+    status = _run_cli_in_process(monkeypatch, [*argv, "abcd"])
+    assert status == 0
+    # The text CLI feeds the --language id (the case's id when the config
+    # maps it; lid 0 when the config has no language_id_map).
+    _assert_all_feeds(feed_spy, case, scenario)
+
+
+@pytest.mark.parametrize(("name", "scenario"), FEED_SCENARIOS)
+def test_feed_cli_streaming_json_input(
+    name, scenario, feed_spy, monkeypatch, capsysbinary
+):
+    case = CASES[name]
+    model, config = _fixture_paths(name)
+    status = _run_cli_in_process(
+        monkeypatch,
+        ["--model", str(model), "--config", str(config), "--streaming", "--json-input"],
+        json.dumps(_jsonl_line(case, scenario)) + "\n",
+    )
+    assert status == 0
+    assert len(capsysbinary.readouterr().out) > 0
+    _assert_all_feeds(feed_spy, case, scenario)
+
+
+@pytest.mark.parametrize(("name", "scenario"), FEED_SCENARIOS)
+def test_feed_http(name, scenario, feed_spy):
+    pytest.importorskip("fastapi")
+    pytest.importorskip("httpx")
+    from fastapi.testclient import TestClient
+
+    from piper_plus.http_server import create_app
+
+    case = CASES[name]
+    voice = _load_voice(name)
+    _fake_phonemize(voice)
+    client = TestClient(create_app(voice, synthesize_args={}))
+    body: dict = {"text": "abcd"}
+    if scenario == "with_embedding":
+        body["speaker_embedding"] = _caller_embedding(case).tolist()
+    elif scenario == "with_speaker_id_1":
+        body["speaker_id"] = 1
+    params = {}
+    if _language_id(case) is not None:
+        params["language_id"] = str(_language_id(case))
+    resp = client.post("/", json=body, params=params)
+    assert resp.status_code == 200, resp.text
+    _assert_all_feeds(feed_spy, case, scenario)
+
+
+WARMUP_FEED_CASES = sorted(
+    n for n, c in CASES.items() if c.get("error") != "output-missing"
+)
+
+
+@pytest.mark.parametrize("name", WARMUP_FEED_CASES)
+@pytest.mark.parametrize("entry", ["voice-load", "inline", "piper-plus"])
+def test_feed_warmup(name, entry, feed_spy, monkeypatch):
+    """The warmup feeds sid / lid 0, the zero embedding of the graph width
+    and mask 0 (when declared): ``expected_feed`` ``default`` with lid 0
+    (the warmup has no language)."""
+    import piper_plus.voice as voice_module
+
+    monkeypatch.delenv("PIPER_PLUS_DISABLE_WARMUP", raising=False)
+    model, _ = _fixture_paths(name)
+    if entry == "voice-load":
+        _load_voice(name)
+    elif entry == "inline":
+        voice_module._warmup_session(
+            voice_module._load_session_inline(model, use_cuda=False)
+        )
+    else:
+        _load_piper_plus(name)
+    _assert_all_feeds(feed_spy, CASES[name], "default", lid=0)
+
+
+# ---------------------------------------------------------------------------
+# speaker_embedding of the wrong width: piper-plus: speaker_embedding: wrong-dim
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", EMBEDDING_CASES)
+def test_wrong_dim_public_api(name, feed_spy):
+    """Every public API refuses it before the session runs."""
+    from piper_plus.api.engine import synthesize
+
+    case = CASES[name]
+    wrong = _wrong_dim_embedding(case)
+    voice = _load_voice(name)
+    _fake_phonemize(voice)
+    tts = _load_piper_plus(name)
+    _patch_phonemize(tts)
+    calls = [
+        lambda: voice.synthesize_ids_to_raw(list(PHONEME_IDS), speaker_embedding=wrong),
+        lambda: voice.synthesize_with_timing("abcd", speaker_embedding=wrong),
+        lambda: b"".join(voice.synthesize_stream_raw("abcd", speaker_embedding=wrong)),
+        lambda: tts.synthesize_ids(list(PHONEME_IDS), speaker_embedding=wrong),
+        lambda: tts.synthesize("abcd", speaker_embedding=wrong),
+        lambda: list(tts.synthesize_stream("abcd", speaker_embedding=wrong)),
+        lambda: synthesize(
+            tts._session, list(PHONEME_IDS), config=tts.config, speaker_embedding=wrong
+        ),
+    ]
+    for call in calls:
+        with pytest.raises(ValueError, match="^" + re.escape(WRONG_DIM)):
+            call()
+    assert feed_spy == [], "the session ran with a wrong-width embedding"
+
+
+def _cli_subprocess(argv: list[str], stdin: str = "", *, warmup: bool = False):
+    env = dict(os.environ)
+    env["PIPER_PLUS_DISABLE_CACHE"] = "1"
+    if warmup:
+        env.pop("PIPER_PLUS_DISABLE_WARMUP", None)
+    else:
+        env["PIPER_PLUS_DISABLE_WARMUP"] = "1"
+    return subprocess.run(  # noqa: S603 — sys.executable / args are trusted
+        [sys.executable, "-m", "piper_plus", *argv],
+        input=stdin,
+        capture_output=True,
+        text=True,
+        timeout=180,
+        check=False,
+        env=env,
+    )
+
+
+def _assert_one_error_line(proc, prefix: str) -> str:
+    assert proc.returncode == 1, proc.stderr
+    assert "Traceback" not in proc.stderr, proc.stderr
+    lines = [line for line in proc.stderr.splitlines() if line.startswith(prefix)]
+    assert len(lines) == 1, proc.stderr
+    return lines[0]
+
+
+@pytest.mark.parametrize(
+    "mode", ["json-input", "text", "streaming-json-input", "streaming-text"]
+)
+@pytest.mark.parametrize("name", EMBEDDING_CASES)
+def test_wrong_dim_cli(name, mode, tmp_path):
+    """The CLI (which does not fit the embedding to the model) refuses it
+    with one ``piper-plus: speaker_embedding: wrong-dim`` line, exit 1 and
+    no output file."""
+    case = CASES[name]
+    model, config = _fixture_paths(name)
+    wrong = _wrong_dim_embedding(case)
+    npy = tmp_path / "wrong.npy"
+    np.save(npy, wrong)
+    out = tmp_path / "out.wav"
+    argv = ["--model", str(model), "--config", str(config)]
+    stdin = ""
+    line = (
+        json.dumps({"phoneme_ids": PHONEME_IDS, "speaker_embedding": wrong.tolist()})
+        + "\n"
+    )
+    if mode == "json-input":
+        argv += ["--json-input", "--output_file", str(out)]
+        stdin = line
+    elif mode == "text":
+        argv += ["--speaker-embedding", str(npy), "--output_file", str(out), "abcd"]
+    elif mode == "streaming-json-input":
+        argv += ["--streaming", "--json-input"]
+        stdin = line
+    else:
+        argv += ["--streaming", "--speaker-embedding", str(npy), "abcd"]
+    proc = _cli_subprocess(argv, stdin)
+    _assert_one_error_line(proc, WRONG_DIM)
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("name", EMBEDDING_CASES)
+def test_wrong_dim_http(name):
+    pytest.importorskip("fastapi")
+    pytest.importorskip("httpx")
+    from fastapi.testclient import TestClient
+
+    from piper_plus.http_server import create_app
+
+    case = CASES[name]
+    voice = _load_voice(name)
+    _fake_phonemize(voice)
+    client = TestClient(create_app(voice, synthesize_args={}))
+    wrong = _wrong_dim_embedding(case).tolist()
+    for path in ("/", "/api/phoneme-timing"):
+        resp = client.post(path, json={"text": "abcd", "speaker_embedding": wrong})
+        assert resp.status_code == 400, resp.text
+        error = resp.json()["error"]
+        assert error.startswith(WRONG_DIM), error
+        assert str(case["speaker_embedding_width"]) in error
+
+
+# ---------------------------------------------------------------------------
+# durations that are not float32: warning, treated as absent
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", WARNING_CASE_NAMES)
+def test_non_float32_durations_are_absent(name, monkeypatch, caplog):
+    """Audio is returned, there is no timing, no duration-based trim runs and
+    the ``piper-plus: durations: wrong-dtype`` warning is logged."""
+    import piper_plus.api.engine as engine_module
+    import piper_plus.voice as voice_module
+
+    case = CASES[name]
+    assert case["durations"] == "absent"
+    warning = WARNINGS[case["warning"]]
+
+    def no_duration_trim(*_args, **_kwargs):
+        raise AssertionError("a duration-based trim ran on absent durations")
+
+    for module in (voice_module, engine_module):
+        monkeypatch.setattr(module, "_trim_padding_by_durations", no_duration_trim)
+        monkeypatch.setattr(module, "_trim_eos_region", no_duration_trim)
+
+    voice = _load_voice(name)
+    _fake_phonemize(voice)
+    assert voice.has_duration_output is False
+
+    caplog.clear()
+    audio, timing = voice.synthesize_with_timing("abcd")
+    assert len(audio) > 0
+    assert timing is None
+    assert warning in caplog.text, caplog.text
+
+    caplog.clear()
+    long_ids = [1] + [4, 5, 6, 7, 8, 9, 10] * 4 + [2]  # not padded: EOS trim path
+    assert len(voice.synthesize_ids_to_raw(long_ids)) > 0
+    assert warning in caplog.text, caplog.text
+
+    tts = _load_piper_plus(name)
+    caplog.clear()
+    assert len(tts.synthesize_ids(list(PHONEME_IDS)).audio) > 0
+    assert warning in caplog.text, caplog.text
+    caplog.clear()
+    assert len(tts.synthesize_ids(long_ids).audio) > 0
+    assert warning in caplog.text, caplog.text
+
+
+@pytest.mark.parametrize("name", WARNING_CASE_NAMES)
+def test_non_float32_durations_cli(name, tmp_path):
+    """The CLI writes the audio and logs the warning; with ``--output-timing``
+    it writes the audio, makes no timing file, prints one ``piper-plus:
+    durations: wrong-dtype`` line and exits 0 (durations treated as absent)."""
+    case = CASES[name]
+    model, config = _fixture_paths(name)
+    out = tmp_path / "out.wav"
+    proc = _cli_subprocess(
+        [
+            "--model",
+            str(model),
+            "--config",
+            str(config),
+            "--json-input",
+            "--output_file",
+            str(out),
+        ],
+        json.dumps({"phoneme_ids": PHONEME_IDS}) + "\n",
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert WARNINGS[case["warning"]] in proc.stderr, proc.stderr
+    with wave.open(str(out), "rb") as wf:
+        assert wf.getnframes() > 0
+
+    _assert_timing_skipped(model, config, tmp_path, WARNINGS[case["warning"]])
+
+
+DURATIONS_UNAVAILABLE_PREFIX = "piper-plus: durations: "
+
+
+def _assert_timing_skipped(model, config, tmp_path, warning_prefix: str) -> None:
+    """``--output-timing`` on a model whose durations are not usable: the
+    audio is written, no timing file is made, one ``piper-plus: durations:``
+    line is printed on stderr and the exit status is 0 (``--output-file``
+    and ``--output-dir``)."""
+    for mode in ("output-file", "output-dir"):
+        wav = tmp_path / f"{mode}.wav"
+        timing = tmp_path / f"{mode}.json"
+        out_dir = tmp_path / f"{mode}-dir"
+        target = ["--output_file", str(wav)]
+        if mode == "output-dir":
+            target = ["--output-dir", str(out_dir)]
+        proc = _cli_subprocess(
+            [
+                "--model",
+                str(model),
+                "--config",
+                str(config),
+                *target,
+                "--output-timing",
+                str(timing),
+                "abcd",
+            ],
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert "Traceback" not in proc.stderr, proc.stderr
+        lines = [
+            line
+            for line in proc.stderr.splitlines()
+            if line.startswith(DURATIONS_UNAVAILABLE_PREFIX)
+        ]
+        assert len(lines) == 1, proc.stderr
+        assert lines[0].startswith(warning_prefix), proc.stderr
+        wavs = [wav] if mode == "output-file" else sorted(out_dir.glob("*.wav"))
+        assert len(wavs) == 1, (mode, wavs)
+        with wave.open(str(wavs[0]), "rb") as wf:
+            assert wf.getnframes() > 0
+        assert not timing.exists()
+        assert not list(tmp_path.glob(f"{mode}_*.json"))
+
+
+NO_DURATIONS_CASE_NAMES = sorted(
+    n
+    for n, c in CASES.items()
+    if c["expect"] == "audio" and "durations" not in c["outputs"]
+)
+
+
+@pytest.mark.parametrize("name", NO_DURATIONS_CASE_NAMES)
+def test_output_timing_without_durations_output(name, tmp_path):
+    """A graph without a ``durations`` output: ``--output-timing`` writes the
+    audio, no timing, one ``piper-plus: durations: missing`` line, exit 0."""
+    model, config = _fixture_paths(name)
+    _assert_timing_skipped(
+        model, config, tmp_path, f"{DURATIONS_UNAVAILABLE_PREFIX}missing"
     )
 
 
@@ -326,29 +893,17 @@ def test_piper_plus_load_with_warmup(name, monkeypatch, caplog):
 
 
 def _run_cli(model: Path, config: Path, lines: list[dict], out: Path):
-    env_args = [
-        sys.executable,
-        "-m",
-        "piper_plus",
-        "--model",
-        str(model),
-        "--config",
-        str(config),
-        "--json-input",
-        "--output_file",
-        str(out),
-    ]
-    env = dict(os.environ)
-    env["PIPER_PLUS_DISABLE_CACHE"] = "1"
-    env["PIPER_PLUS_DISABLE_WARMUP"] = "1"
-    return subprocess.run(  # noqa: S603 — sys.executable / args are trusted
-        env_args,
-        input="".join(json.dumps(line) + "\n" for line in lines),
-        capture_output=True,
-        text=True,
-        timeout=180,
-        check=False,
-        env=env,
+    return _cli_subprocess(
+        [
+            "--model",
+            str(model),
+            "--config",
+            str(config),
+            "--json-input",
+            "--output_file",
+            str(out),
+        ],
+        "".join(json.dumps(line) + "\n" for line in lines),
     )
 
 
@@ -357,22 +912,17 @@ def test_cli_json_input(name, tmp_path):
     case = CASES[name]
     model, config = _fixture_paths(name)
     line: dict = {"phoneme_ids": PHONEME_IDS}
-    if case["speaker_embedding_dim"]:
-        line["speaker_embedding"] = _embedding(case).tolist()
+    if case.get("speaker_embedding_width"):
+        line["speaker_embedding"] = _caller_embedding(case).tolist()
     out = tmp_path / "out.wav"
     proc = _run_cli(model, config, [line], out)
     if case["expect"] == "error":
-        assert proc.returncode != 0
-        assert WRONG_DTYPE in proc.stderr, proc.stderr
+        _assert_one_error_line(proc, ERRORS[case["error"]])
+        assert not out.exists()
         return
     assert proc.returncode == 0, proc.stderr
     with wave.open(str(out), "rb") as wf:
         assert wf.getnframes() > 0
-
-
-ERROR_CASE_NAMES = sorted(
-    name for name, case in CASES.items() if case["expect"] == "error"
-)
 
 
 @pytest.mark.parametrize("warmup", [False, True], ids=["no-warmup", "warmup"])
@@ -389,67 +939,148 @@ ERROR_CASE_NAMES = sorted(
 )
 @pytest.mark.parametrize("name", ERROR_CASE_NAMES)
 def test_cli_wrong_dtype_is_one_stderr_line(name, mode, warmup, tmp_path):
-    """A non-float32 audio output ends the CLI like the other runtimes' CLIs:
-    the ``piper-plus: output: wrong-dtype ...`` line on stderr, no traceback,
-    exit status 1."""
+    """A non-float32 or missing audio output ends the CLI like the other
+    runtimes' CLIs: one ``piper-plus: output: ...`` line on stderr, no
+    traceback, exit status 1, and no output file left behind (none created;
+    an existing one, made in the warmup variant, is not truncated)."""
+    case = CASES[name]
+    prefix = ERRORS[case["error"]]
     model, config = _fixture_paths(name)
-    argv = [
-        sys.executable,
-        "-m",
-        "piper_plus",
-        "--model",
-        str(model),
-        "--config",
-        str(config),
-    ]
+    out_wav = tmp_path / "out.wav"
+    out_json = tmp_path / "out.json"
+    out_dir = tmp_path / "out"
+    previous = b"previous output"
+    if warmup:
+        out_wav.write_bytes(previous)
+    argv = ["--model", str(model), "--config", str(config)]
     stdin = ""
     if mode == "text-output-file":
-        argv += ["--output_file", str(tmp_path / "out.wav"), "abcd"]
+        argv += ["--output_file", str(out_wav), "abcd"]
     elif mode == "json-input-output-file":
-        argv += ["--json-input", "--output_file", str(tmp_path / "out.wav")]
+        argv += ["--json-input", "--output_file", str(out_wav)]
         stdin = json.dumps({"phoneme_ids": PHONEME_IDS}) + "\n"
     elif mode == "output-timing":
         argv += [
             "--output_file",
-            str(tmp_path / "out.wav"),
+            str(out_wav),
             "--output-timing",
-            str(tmp_path / "out.json"),
+            str(out_json),
             "abcd",
         ]
     elif mode == "output-dir-timing":
-        argv += [
-            "--output-dir",
-            str(tmp_path / "out"),
-            "--output-timing",
-            str(tmp_path / "out.json"),
-            "abcd",
-        ]
+        argv += ["--output-dir", str(out_dir), "--output-timing", str(out_json), "abcd"]
     elif mode == "output-raw":
         argv += ["--output-raw", "abcd"]
     else:
         argv += ["--streaming", "abcd"]
-    env = dict(os.environ)
-    env["PIPER_PLUS_DISABLE_CACHE"] = "1"
+    proc = _cli_subprocess(argv, stdin, warmup=warmup)
+    line = _assert_one_error_line(proc, prefix)
+    if case["error"] == "output-dtype":
+        assert line.endswith("is float16, expected float32"), proc.stderr
     if warmup:
-        env.pop("PIPER_PLUS_DISABLE_WARMUP", None)
+        assert out_wav.read_bytes() == previous
     else:
-        env["PIPER_PLUS_DISABLE_WARMUP"] = "1"
-    proc = subprocess.run(  # noqa: S603 — sys.executable / args are trusted
-        argv,
-        input=stdin,
-        capture_output=True,
-        text=True,
-        timeout=180,
-        check=False,
-        env=env,
-    )
-    assert proc.returncode == 1, proc.stderr
-    assert "Traceback" not in proc.stderr, proc.stderr
-    error_lines = [
-        line for line in proc.stderr.splitlines() if line.startswith(WRONG_DTYPE)
+        assert not out_wav.exists()
+    assert not out_json.exists()
+    assert not list(out_dir.glob("*.wav")) if out_dir.exists() else True
+    leftovers = [p.name for p in tmp_path.rglob("*.tmp")]
+    assert leftovers == [], leftovers
+
+
+# ---------------------------------------------------------------------------
+# CLI: JSONL speaker_id / language_id ([runtime_feed.jsonl_ids])
+# ---------------------------------------------------------------------------
+
+JSONL_ID_CASES = [
+    ("speaker_id", "1", "wrong-dtype"),
+    ("speaker_id", 1.0, "wrong-dtype"),
+    ("speaker_id", True, "wrong-dtype"),
+    ("speaker_id", [1], "wrong-dtype"),
+    ("speaker_id", -1, "out-of-range"),
+    ("language_id", "1", "wrong-dtype"),
+    ("language_id", 0.5, "wrong-dtype"),
+    ("language_id", False, "wrong-dtype"),
+    ("language_id", {"id": 1}, "wrong-dtype"),
+    ("language_id", -2, "out-of-range"),
+]
+
+
+@pytest.mark.parametrize("streaming", [False, True], ids=["json-input", "streaming"])
+@pytest.mark.parametrize(("key", "value", "code"), JSONL_ID_CASES)
+def test_cli_jsonl_id_types(
+    key, value, code, streaming, tmp_path, monkeypatch, capsysbinary
+):
+    name = "fixture-426-sid-mask" if key == "speaker_id" else "multilingual-prosody"
+    model, config = _fixture_paths(name)
+    out = tmp_path / "out.wav"
+    argv = ["--model", str(model), "--config", str(config), "--json-input"]
+    argv += ["--streaming"] if streaming else ["--output_file", str(out)]
+    line = {"phoneme_ids": PHONEME_IDS, key: value}
+    status = _run_cli_in_process(monkeypatch, argv, json.dumps(line) + "\n")
+    assert status == 1
+    prefix = f"piper-plus: {key}: {code}"
+    err_lines = [
+        line
+        for line in capsysbinary.readouterr()
+        .err.decode("utf-8", "replace")
+        .splitlines()
+        if line.startswith(prefix)
     ]
-    assert len(error_lines) == 1, proc.stderr
-    assert error_lines[0].endswith("is float16, expected float32"), proc.stderr
+    assert len(err_lines) == 1, err_lines
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("streaming", [False, True], ids=["json-input", "streaming"])
+def test_cli_jsonl_null_ids_mean_not_given(
+    streaming, feed_spy, monkeypatch, tmp_path, capsysbinary
+):
+    """``null`` speaker_id / language_id are "not given": sid / lid 0."""
+    case = CASES["sid-single-speaker-config"]
+    model, config = _fixture_paths(case["name"])
+    out = tmp_path / "out.wav"
+    argv = ["--model", str(model), "--config", str(config), "--json-input"]
+    argv += ["--streaming"] if streaming else ["--output_file", str(out)]
+    line = {"phoneme_ids": PHONEME_IDS, "speaker_id": None, "language_id": None}
+    assert _run_cli_in_process(monkeypatch, argv, json.dumps(line) + "\n") == 0
+    _assert_all_feeds(feed_spy, case, "default")
+
+
+def test_cli_bad_speaker_embedding_file_is_one_line(tmp_path):
+    """``--speaker-embedding`` file errors are one ``piper-plus:`` line, no
+    traceback, exit 1, no output: ``file-not-found`` for a missing file,
+    ``unreadable`` for one that cannot be read as an embedding."""
+    model, config = _fixture_paths("zero-shot-multilingual-prosody")
+    int_npy = tmp_path / "int.npy"
+    np.save(int_npy, np.arange(192, dtype=np.int32))
+    not_npy = tmp_path / "text.npy"
+    not_npy.write_text("not an npy file", encoding="utf-8")
+    truncated = tmp_path / "truncated.npy"
+    np.save(truncated, np.zeros(192, dtype=np.float32))
+    truncated.write_bytes(truncated.read_bytes()[:-16])
+    a_directory = tmp_path / "dir.npy"
+    a_directory.mkdir()
+    out = tmp_path / "out.wav"
+    for path, code in (
+        (tmp_path / "missing.npy", "file-not-found"),
+        (int_npy, "unreadable"),
+        (not_npy, "unreadable"),
+        (truncated, "unreadable"),
+        (a_directory, "unreadable"),
+    ):
+        for extra in ([], ["--streaming"]):
+            argv = [
+                "--model",
+                str(model),
+                "--config",
+                str(config),
+                "--speaker-embedding",
+                str(path),
+            ]
+            argv += extra or ["--output_file", str(out)]
+            proc = _cli_subprocess([*argv, "abcd"])
+            _assert_one_error_line(proc, f"piper-plus: speaker_embedding: {code}")
+            assert proc.stdout == "", (path, extra)
+            assert not out.exists()
 
 
 # ---------------------------------------------------------------------------
@@ -467,16 +1098,17 @@ def test_http_accepts_embedding_of_graph_width(name):
 
     case = CASES[name]
     voice = _load_voice(name)
-    voice.phonemize = lambda text, language_id=None: [["a", "b", "c", "d"]]
+    _fake_phonemize(voice)
     client = TestClient(create_app(voice, synthesize_args={}))
-    dim = case["speaker_embedding_dim"]
+    dim = case["speaker_embedding_width"]
 
     resp = client.post(
-        "/", json={"text": "abcd", "speaker_embedding": _embedding(case).tolist()}
+        "/",
+        json={"text": "abcd", "speaker_embedding": _caller_embedding(case).tolist()},
     )
     if case["expect"] == "error":
         # The embedding is accepted (not a 400); the synthesis then refuses
-        # the FP16 audio output as a server error.
+        # the model's audio output as a server error.
         assert resp.status_code == 500, resp.text
     else:
         assert resp.status_code == 200, resp.text
@@ -486,3 +1118,64 @@ def test_http_accepts_embedding_of_graph_width(name):
     resp = client.post("/", json={"text": "abcd", "speaker_embedding": [0.0] * wrong})
     assert resp.status_code == 400
     assert str(dim) in resp.json()["error"]
+    assert resp.json()["error"].startswith(WRONG_DIM)
+
+
+# ---------------------------------------------------------------------------
+# The config never stops a model from loading ([runtime_feed] config_gates_load)
+# ---------------------------------------------------------------------------
+
+STRIPPED_KEYS = (
+    "num_speakers",
+    "speaker_id_map",
+    "num_languages",
+    "language_id_map",
+    "language",
+)
+
+
+@pytest.mark.parametrize(
+    "name", ["sid-single-speaker-config", "lid-without-language-map"]
+)
+def test_config_without_speaker_or_language_keys_loads(
+    name, feed_spy, monkeypatch, tmp_path
+):
+    """A config with none of num_speakers / speaker_id_map / num_languages /
+    language_id_map / language loads in PiperVoice, PiperPlus and the CLI,
+    and sid / lid are fed 0 (``expected_feed`` ``default``)."""
+    from piper_plus.api import PiperPlus
+    from piper_plus.voice import PiperVoice
+
+    case = CASES[name]
+    model, fixture_config = _fixture_paths(name)
+    config = json.loads(fixture_config.read_text(encoding="utf-8"))
+    for key in STRIPPED_KEYS:
+        config.pop(key, None)
+    config_path = tmp_path / "stripped.onnx.json"
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+
+    voice = PiperVoice.load(model, config_path=config_path)
+    assert len(voice.synthesize_ids_to_raw(list(PHONEME_IDS))) > 0
+    tts = PiperPlus(str(model), config=str(config_path), device="cpu", download=False)
+    assert len(tts.synthesize_ids(list(PHONEME_IDS)).audio) > 0
+    out = tmp_path / "out.wav"
+    status = _run_cli_in_process(
+        monkeypatch,
+        [
+            "--model",
+            str(model),
+            "--config",
+            str(config_path),
+            "--json-input",
+            "--output_file",
+            str(out),
+        ],
+        json.dumps({"phoneme_ids": PHONEME_IDS}) + "\n",
+    )
+    assert status == 0
+    assert out.stat().st_size > 44
+    want = dict(case)
+    if "lid" in want["expected_feed"]["default"]:
+        _assert_all_feeds(feed_spy, want, "default", lid=0)
+    else:
+        _assert_all_feeds(feed_spy, want, "default")

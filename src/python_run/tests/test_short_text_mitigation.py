@@ -481,6 +481,9 @@ class TestDynamicScales:
         dummy_audio = np.random.randn(1, 1, 4000).astype(np.float32)
         voice.session.run.return_value = [dummy_audio]
         voice.session.get_inputs.return_value = []
+        # The audio output by name, as the real graph declares it
+        # ([runtime_feed] read_outputs_by_name).
+        voice.session.get_outputs.return_value = [SimpleNamespace(name="output")]
 
         # Short phoneme_ids (< MIN_PHONEME_IDS)
         short_ids = [1, 10, 10, 10, 2]  # BOS + 3 phonemes + EOS
@@ -526,6 +529,9 @@ class TestDynamicScales:
         dummy_audio = np.random.randn(1, 1, 8000).astype(np.float32)
         voice.session.run.return_value = [dummy_audio]
         voice.session.get_inputs.return_value = []
+        # The audio output by name, as the real graph declares it
+        # ([runtime_feed] read_outputs_by_name).
+        voice.session.get_outputs.return_value = [SimpleNamespace(name="output")]
 
         # Long phoneme_ids (>= MIN_PHONEME_IDS)
         long_ids = [1] + [10] * (MIN_PHONEME_IDS - 1) + [2]
@@ -793,6 +799,7 @@ def _prosody_voice(*, prosody_input: bool = True) -> MagicMock:
     if prosody_input:
         names.append("prosody_features")
     voice.session.get_inputs.return_value = [SimpleNamespace(name=n) for n in names]
+    voice.session.get_outputs.return_value = [SimpleNamespace(name="output")]
     return voice
 
 

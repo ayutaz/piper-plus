@@ -49,7 +49,10 @@ class PiperConfig:
 
         return PiperConfig(
             num_symbols=config["num_symbols"],
-            num_speakers=config["num_speakers"],
+            # Informational: the graph decides whether sid is fed
+            # (onnx-io-signature.toml [runtime_feed] config_gates_load =
+            # false), so a config without num_speakers still loads.
+            num_speakers=config.get("num_speakers", 1),
             sample_rate=config["audio"]["sample_rate"],
             noise_scale=inference.get("noise_scale", 0.4),
             length_scale=inference.get("length_scale", 1.0),

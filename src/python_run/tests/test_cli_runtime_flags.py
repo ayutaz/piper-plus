@@ -399,6 +399,10 @@ def test_output_timing_rejects_modes_without_timing(
 def test_output_timing_needs_a_model_with_durations(
     monkeypatch, tmp_path, model_file, capsys
 ):
+    """A model without a durations output: ``--output-timing`` writes the
+    audio, makes no timing file, prints one ``piper-plus: durations:
+    missing`` line and exits 0 (docs/spec/onnx-io-signature.toml
+    [runtime_feed], the same in every runtime's CLI)."""
     voice = _make_voice()
     session = MagicMock()
     output = MagicMock()
@@ -406,25 +410,36 @@ def test_output_timing_needs_a_model_with_durations(
     session.get_outputs.return_value = [output]
     voice.session = session
     rec = _Recorder(voice, monkeypatch)
+    # Inference of a graph with no durations output: audio, durations None.
+    monkeypatch.setattr(
+        voice,
+        "_synthesize_ids_core",
+        lambda phoneme_ids, **kwargs: (b"\x01\x00" * 8, None, list(phoneme_ids)),
+    )
 
-    with pytest.raises(SystemExit) as excinfo:
-        _run_cli(
-            monkeypatch,
-            [
-                "-m",
-                str(model_file),
-                "--output-timing",
-                str(tmp_path / "t.json"),
-                "hi",
-                "-f",
-                str(tmp_path / "out.wav"),
-            ],
-        )
+    _run_cli(
+        monkeypatch,
+        [
+            "-m",
+            str(model_file),
+            "--output-timing",
+            str(tmp_path / "t.json"),
+            "hi",
+            "-f",
+            str(tmp_path / "out.wav"),
+        ],
+    )
 
-    assert excinfo.value.code != 0
-    assert "durations" in capsys.readouterr().err
-    assert rec.phonemes == []
+    lines = [
+        line
+        for line in capsys.readouterr().err.splitlines()
+        if line.startswith("piper-plus: durations: ")
+    ]
+    assert len(lines) == 1, lines
+    assert lines[0].startswith("piper-plus: durations: missing")
+    assert rec.phonemes != []
     assert not (tmp_path / "t.json").exists()
+    assert (tmp_path / "out.wav").stat().st_size > 44
 
 
 @requires_model

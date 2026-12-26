@@ -143,6 +143,12 @@ class InferenceConfig:
 _SPEAKER_EMBEDDING_DTYPES = ("<f4", ">f4", "<f8", ">f8")
 
 
+# Prefix of the --speaker-embedding file errors
+# (inference-input-contract.toml [speaker_embedding.error_codes]); the CLI
+# prints them as one stderr line.
+_SPEAKER_EMBEDDING_ERROR = "piper-plus: speaker_embedding: "
+
+
 def load_speaker_embedding_file(path):
     """Read a ``--speaker-embedding`` .npy file as flat float32 values.
 
@@ -150,29 +156,50 @@ def load_speaker_embedding_file(path):
     runtime reads it: the dtype is float32 or float64 (else ``ValueError``
     naming ``dtype``); ``fortran_order`` is read only with at most one
     dimension above 1 (else ``fortran_order``); a file with fewer data bytes
-    than its shape is ``truncated``.
+    than its shape is ``truncated``. Every error is a ``ValueError`` whose
+    message starts with ``piper-plus: speaker_embedding: file-not-found``
+    (no such file) or ``piper-plus: speaker_embedding: unreadable`` (it
+    cannot be opened, is not .npy, or is one of the cases above, named in
+    the message), the codes every runtime's CLI prints.
     """
     import numpy as np
     from numpy.lib import format as npy_format
 
-    with open(path, "rb") as f:
-        version = npy_format.read_magic(f)
-        if version == (1, 0):
-            shape, fortran, dtype = npy_format.read_array_header_1_0(f)
-        else:
-            shape, fortran, dtype = npy_format.read_array_header_2_0(f)
+    try:
+        with open(path, "rb") as f:
+            version = npy_format.read_magic(f)
+            if version == (1, 0):
+                shape, fortran, dtype = npy_format.read_array_header_1_0(f)
+            else:
+                shape, fortran, dtype = npy_format.read_array_header_2_0(f)
+    except FileNotFoundError as exc:
+        raise ValueError(
+            f"{_SPEAKER_EMBEDDING_ERROR}file-not-found ({path}: no such file)"
+        ) from exc
+    except OSError as exc:
+        raise ValueError(
+            f"{_SPEAKER_EMBEDDING_ERROR}unreadable ({path}: {exc.strerror or exc})"
+        ) from exc
+    except ValueError as exc:
+        raise ValueError(
+            f"{_SPEAKER_EMBEDDING_ERROR}unreadable ({path} is not an .npy file: {exc})"
+        ) from exc
     if dtype.str not in _SPEAKER_EMBEDDING_DTYPES:
         raise ValueError(
-            f"speaker embedding {path}: unsupported dtype {dtype.str!r} "
-            f"(float32 or float64: {', '.join(_SPEAKER_EMBEDDING_DTYPES)})"
+            f"{_SPEAKER_EMBEDDING_ERROR}unreadable ({path}: unsupported dtype "
+            f"{dtype.str!r}; float32 or float64: "
+            f"{', '.join(_SPEAKER_EMBEDDING_DTYPES)})"
         )
     if fortran and sum(1 for dim in shape if dim > 1) > 1:
         raise ValueError(
-            f"speaker embedding {path}: fortran_order with more than one "
-            "dimension above 1 is not read (save the array in C order)"
+            f"{_SPEAKER_EMBEDDING_ERROR}unreadable ({path}: fortran_order "
+            "with more than one dimension above 1 is not read; save the array "
+            "in C order)"
         )
     try:
         array = np.load(path)
     except ValueError as exc:
-        raise ValueError(f"speaker embedding {path}: truncated data ({exc})") from exc
+        raise ValueError(
+            f"{_SPEAKER_EMBEDDING_ERROR}unreadable ({path}: truncated data: {exc})"
+        ) from exc
     return array.flatten().astype(np.float32)
