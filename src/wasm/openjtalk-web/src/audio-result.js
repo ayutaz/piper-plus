@@ -36,27 +36,58 @@ function getAudioContext() {
 }
 
 /**
- * Convert model output to PCM16 the way the native runtimes write it:
- * scale by `32767 / max(0.01, peak)`, clamp to ±32767 and truncate toward
- * zero (`piper_plus.util.audio_float_to_int16`, Rust `audio_float_to_int16`,
- * Go `peakNormalize`, C# `PiperSession`, C++ `piper.cpp`). NaN and ±Infinity
- * are left out of the peak, as in Go; NaN becomes 0 and ±Infinity ±32767.
- * Without the peak scaling a WAV was as quiet as the raw model output
- * (the zs-v1 base reads Chinese at a peak of about 0.04).
+ * The peak that {@link floatToPcm16} scales by: the largest finite |x| of
+ * the samples (NaN and ±Infinity left out, as in Go), 0 for no samples.
  *
- * @param {Float32Array} samples
- * @returns {Int16Array}
+ * @param {ArrayLike<number>} samples
+ * @returns {number}
  */
-export function floatToPcm16(samples) {
+export function audioPeak(samples) {
   let peak = 0;
   for (let i = 0; i < samples.length; i++) {
     const a = Math.abs(samples[i]);
-    if (Number.isFinite(a) && a > peak) peak = a;
+    if (Number.isFinite(a) && a > peak) {
+      peak = a;
+    }
   }
-  const scale = 32767 / Math.max(0.01, peak);
+  return peak;
+}
+
+/**
+ * Convert model output to PCM16 bit for bit like the canonical
+ * `audio_float_to_int16` in src/python/piper_train/vits/utils.py
+ * (docs/spec/audio-parity-contract.toml [int16_conversion]):
+ * `scale = float32(32767 / max(0.01, peak))`, `y = float32(x * scale)`,
+ * clamp to ±32767 and truncate toward zero. Each step is rounded to float32
+ * with Math.fround (a double division or product of float32 values, rounded
+ * once, equals the float32 operation), so samples whose float64 product
+ * truncates to a different integer match the other runtimes. The shared
+ * cases are tests/fixtures/int16_conversion/cases.json.
+ * NaN and ±Infinity are left out of the peak, as in Go; NaN becomes 0 and
+ * ±Infinity ±32767. Without the peak scaling a WAV was as quiet as the raw
+ * model output (the zs-v1 base reads Chinese at a peak of about 0.04).
+ *
+ * `peak` is the peak of the whole model output when `samples` is a part of
+ * it: the Python runtime converts the whole output to int16 first and cuts
+ * the post-trim from the int16 audio (`_synthesize_ids_core`), so the part
+ * that stays keeps the scale of the whole (#1084,
+ * tests/fixtures/short_text/post_trim_cases.json). Omitted, it is the peak
+ * of `samples`.
+ *
+ * @param {Float32Array} samples
+ * @param {number|null} [peak] - Peak of the model output `samples` was cut
+ *   from (see {@link audioPeak}); defaults to the peak of `samples`.
+ * @returns {Int16Array}
+ */
+export function floatToPcm16(samples, peak = null) {
+  if (peak === null || peak === undefined) {
+    peak = audioPeak(samples);
+  }
+  // 0.01 is compared as a double, as numpy compares it with the float32 peak.
+  const scale = Math.fround(32767 / Math.max(0.01, peak));
   const out = new Int16Array(samples.length);
   for (let i = 0; i < samples.length; i++) {
-    const v = samples[i] * scale;
+    const v = Math.fround(samples[i] * scale);
     // Int16Array stores NaN as 0; the clamp keeps ±Infinity in range.
     out[i] = Math.trunc(Math.max(-32767, Math.min(32767, v)));
   }
@@ -69,9 +100,10 @@ export function floatToPcm16(samples) {
  *
  * @param {Float32Array} samples  - Model output samples
  * @param {number}       sampleRate
+ * @param {number|null}  [peak=null] - Peak of the whole model output, see floatToPcm16
  * @returns {ArrayBuffer}
  */
-function encodeWav(samples, sampleRate) {
+function encodeWav(samples, sampleRate, peak = null) {
   const numChannels = 1;
   const bitsPerSample = 16;
   const bytesPerSample = bitsPerSample / 8;
@@ -100,7 +132,7 @@ function encodeWav(samples, sampleRate) {
   writeString(view, 36, "data");
   view.setUint32(40, dataByteLength, true);
 
-  const pcm = floatToPcm16(samples);
+  const pcm = floatToPcm16(samples, peak);
   const offset = headerByteLength;
   for (let i = 0; i < pcm.length; i++) {
     view.setInt16(offset + i * bytesPerSample, pcm[i], true);
@@ -146,24 +178,34 @@ export class AudioResult {
   #sampleRate;
   /** @type {object | null} Phoneme timing result (TimingResult from timing.js) */
   #timing;
+  /** @type {number | null} Peak of the model output the samples were cut from */
+  #peak;
 
   /**
    * @param {Float32Array} samples    - Audio sample data (range: -1.0 to 1.0)
    * @param {number}       [sampleRate=22050] - Sample rate in Hz
    * @param {object|null}  [timing=null] - Phoneme timing result (TimingResult) or null if unavailable
+   * @param {number|null}  [peak=null] - Peak of the whole model output when
+   *   `samples` is what is left after the post-trim; toWav() scales by it, as
+   *   the Python runtime converts the whole output to int16 before the trim.
+   *   Null: the peak of `samples`.
    */
-  constructor(samples, sampleRate = 22050, timing = null) {
+  constructor(samples, sampleRate = 22050, timing = null, peak = null) {
     if (!(samples instanceof Float32Array)) {
       throw new TypeError("samples must be a Float32Array");
     }
     if (typeof sampleRate !== "number" || sampleRate <= 0) {
       throw new TypeError("sampleRate must be a positive number");
     }
+    if (peak !== null && peak !== undefined && !(typeof peak === "number" && peak >= 0)) {
+      throw new TypeError("peak must be a non-negative number or null");
+    }
     this.#samples = samples;
     this.#sampleRate = sampleRate;
     // Deep freeze the timing result to prevent accidental mutations.
     // Callers reading `result.timing` get a stable, immutable snapshot.
     this.#timing = timing != null ? deepFreezeTiming(timing) : null;
+    this.#peak = peak ?? null;
   }
 
   /** Audio sample data. */
@@ -230,12 +272,14 @@ export class AudioResult {
   }
 
   /**
-   * Generate a WAV ArrayBuffer (PCM 16-bit, mono).
+   * Generate a WAV ArrayBuffer (PCM 16-bit, mono), peak-normalized by the
+   * peak given to the constructor (the whole model output's) or else by the
+   * peak of the samples.
    * Pure ArrayBuffer operation -- no AudioContext required.
    * @returns {ArrayBuffer}
    */
   toWav() {
-    return encodeWav(this.#samples, this.#sampleRate);
+    return encodeWav(this.#samples, this.#sampleRate, this.#peak);
   }
 
   /**

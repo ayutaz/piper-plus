@@ -240,21 +240,36 @@ public static class ShortTextProcessor
         int backPad,
         int hopSize,
         int eosMaxFrames = TrimEosMaxFrames)
+        => Slice(audio, PaddingTrimRange(audio.Length, durations, frontPad, backPad, hopSize, eosMaxFrames));
+
+    /// <summary>
+    /// Kept range of <see cref="TrimPaddingByDurations"/> for audio of
+    /// <paramref name="length"/> samples (float or int16: the range depends
+    /// only on the length and the durations).
+    /// </summary>
+    /// <returns>Half-open range <c>[Start, End)</c>; <c>(0, length)</c> when nothing is cut.</returns>
+    internal static (int Start, int End) PaddingTrimRange(
+        int length,
+        float[]? durations,
+        int frontPad,
+        int backPad,
+        int hopSize,
+        int eosMaxFrames = TrimEosMaxFrames)
     {
         if (frontPad <= 0 && backPad <= 0)
         {
-            return audio;
+            return (0, length);
         }
 
         if (durations is null || hopSize <= 0)
         {
-            return audio;
+            return (0, length);
         }
 
         int expectedLen = 1 + frontPad + backPad + 1;
         if (durations.Length < expectedLen)
         {
-            return audio;
+            return (0, length);
         }
 
         // Front: BOS + front padding samples (truncated).
@@ -294,21 +309,18 @@ public static class ShortTextProcessor
             frontSamples = 0;
         }
 
-        int end = audio.Length - backSamples;
+        int end = length - backSamples;
         if (end < frontSamples)
         {
             end = frontSamples;
         }
 
-        if (frontSamples >= audio.Length || end <= 0 || frontSamples >= end)
+        if (frontSamples >= length || end <= 0 || frontSamples >= end)
         {
-            return audio;
+            return (0, length);
         }
 
-        int newLength = end - frontSamples;
-        var trimmed = new float[newLength];
-        Array.Copy(audio, frontSamples, trimmed, 0, newLength);
-        return trimmed;
+        return (frontSamples, end);
     }
 
     /// <summary>
@@ -344,10 +356,22 @@ public static class ShortTextProcessor
         float[]? durations,
         int hopSize,
         int eosMaxFrames = TrimEosMaxFrames)
+        => Slice(audio, EosTrimRange(audio.Length, durations, hopSize, eosMaxFrames));
+
+    /// <summary>
+    /// Kept range of <see cref="TrimEosRegion"/> for audio of
+    /// <paramref name="length"/> samples.
+    /// </summary>
+    /// <returns>Half-open range <c>[Start, End)</c>; <c>(0, length)</c> when nothing is cut.</returns>
+    internal static (int Start, int End) EosTrimRange(
+        int length,
+        float[]? durations,
+        int hopSize,
+        int eosMaxFrames = TrimEosMaxFrames)
     {
         if (hopSize <= 0 || durations is null || durations.Length == 0)
         {
-            return audio;
+            return (0, length);
         }
 
         float eosFrames = durations[^1];
@@ -355,19 +379,31 @@ public static class ShortTextProcessor
         int eosExcess = eosCeil - eosMaxFrames;
         if (eosExcess <= 0)
         {
-            return audio;
+            return (0, length);
         }
 
         int trimSamples = eosExcess * hopSize;
-        if (trimSamples >= audio.Length)
+        if (trimSamples >= length)
+        {
+            return (0, length);
+        }
+
+        return (0, length - trimSamples);
+    }
+
+    /// <summary>
+    /// Copy of <paramref name="audio"/>[start, end), or <paramref name="audio"/>
+    /// itself when the range covers all of it.
+    /// </summary>
+    private static T[] Slice<T>(T[] audio, (int Start, int End) range)
+    {
+        (int start, int end) = range;
+        if (start == 0 && end == audio.Length)
         {
             return audio;
         }
 
-        int newLength = audio.Length - trimSamples;
-        var trimmed = new float[newLength];
-        Array.Copy(audio, 0, trimmed, 0, newLength);
-        return trimmed;
+        return audio.AsSpan(start, end - start).ToArray();
     }
 
     // ------------------------------------------------------------------
@@ -375,10 +411,108 @@ public static class ShortTextProcessor
     // ------------------------------------------------------------------
 
     /// <summary>
-    /// Trim leading and trailing silence from float32 audio using a sliding
-    /// RMS window. Ensures at least <see cref="TrimMinSamples"/> remain.
+    /// Apply the Strategy A / Issue #499 post-inference trim to raw float32
+    /// model output and return the kept float samples. This is the
+    /// <see cref="PiperSession.SynthesizeToFloat"/> path; the int16 paths use
+    /// <see cref="NormalizeAndTrim"/>, which keeps the same range.
     /// </summary>
-    /// <param name="audio">Raw float32 audio samples.</param>
+    /// <remarks>
+    /// <list type="bullet">
+    ///   <item>Padded input with durations: <see cref="TrimPaddingByDurations"/> (issue #356).</item>
+    ///   <item>Padded input without durations: <see cref="TrimSilence"/> (RMS fallback).</item>
+    ///   <item>Unpadded input with durations: <see cref="TrimEosRegion"/> (issue #499).</item>
+    ///   <item>Otherwise the audio is returned unchanged.</item>
+    /// </list>
+    /// </remarks>
+    internal static float[] ApplyPostTrim(
+        float[] audio,
+        float[]? paddedDurations,
+        bool wasPadded,
+        int frontPad,
+        int backPad,
+        int hopSize)
+    {
+        if (wasPadded)
+        {
+            return paddedDurations is not null
+                ? TrimPaddingByDurations(audio, paddedDurations, frontPad, backPad, hopSize)
+                : TrimSilence(audio);
+        }
+
+        if (paddedDurations is not null)
+        {
+            return TrimEosRegion(audio, paddedDurations, hopSize);
+        }
+
+        return audio;
+    }
+
+    /// <summary>
+    /// The int16 post-processing of <see cref="PiperSession.Synthesize"/> and
+    /// <see cref="PiperSession.SynthesizeWithDurations"/>, in the canonical
+    /// order (Python <c>_synthesize_ids_core</c>, #1084): convert the whole
+    /// model output with <see cref="PiperSession.ConvertToInt16"/> (the peak is
+    /// taken from all of it), then cut the int16 with the post trim.
+    /// </summary>
+    /// <remarks>
+    /// A peak in the part that is cut still sets the level of the kept part;
+    /// the kept part is not normalised again. Shared cases:
+    /// <c>tests/fixtures/short_text/post_trim_cases.json</c>.
+    /// </remarks>
+    /// <returns>The trimmed, peak-normalised int16 audio.</returns>
+    internal static short[] NormalizeAndTrim(
+        float[] audio,
+        float[]? paddedDurations,
+        bool wasPadded,
+        int frontPad,
+        int backPad,
+        int hopSize)
+    {
+        short[] pcm = PiperSession.ConvertToInt16(audio);
+        return Slice(pcm, FindPostTrimRange(pcm, paddedDurations, wasPadded, frontPad, backPad, hopSize));
+    }
+
+    /// <summary>
+    /// Range of peak-normalised int16 audio kept by the post trim (the
+    /// branches of <see cref="ApplyPostTrim"/>; Python <c>_apply_post_trim</c>).
+    /// </summary>
+    /// <returns>Half-open range <c>[Start, End)</c>; <c>(0, length)</c> when nothing is cut.</returns>
+    internal static (int Start, int End) FindPostTrimRange(
+        ReadOnlySpan<short> pcm,
+        float[]? paddedDurations,
+        bool wasPadded,
+        int frontPad,
+        int backPad,
+        int hopSize)
+    {
+        if (wasPadded)
+        {
+            return paddedDurations is not null
+                ? PaddingTrimRange(pcm.Length, paddedDurations, frontPad, backPad, hopSize)
+                : FindRmsTrimRange(pcm);
+        }
+
+        if (paddedDurations is not null)
+        {
+            return EosTrimRange(pcm.Length, paddedDurations, hopSize);
+        }
+
+        return (0, pcm.Length);
+    }
+
+    /// <summary>
+    /// Trim leading and trailing silence from raw float32 model output using
+    /// windowed RMS (Strategy A fallback when durations are unavailable).
+    /// </summary>
+    /// <remarks>
+    /// The canonical implementation (Python <c>_trim_silence</c>) judges the
+    /// peak-normalised int16 audio. To match it, the decision is made on
+    /// <see cref="PiperSession.ConvertToInt16"/> of the input via
+    /// <see cref="FindRmsTrimRange"/>, and the resulting range is cut from the
+    /// float input (the <see cref="PiperSession.SynthesizeToFloat"/> path; the
+    /// int16 paths cut the int16 instead, see <see cref="NormalizeAndTrim"/>).
+    /// </remarks>
+    /// <param name="audio">Raw float32 samples (before peak normalisation).</param>
     /// <returns>Trimmed audio. Returns the original array if no trimming is needed.</returns>
     internal static float[] TrimSilence(float[] audio)
     {
@@ -387,101 +521,84 @@ public static class ShortTextProcessor
             return audio;
         }
 
-        int totalWindows = audio.Length / TrimWindowSize;
-        if (totalWindows < 2)
-        {
-            return audio;
-        }
-
-        // Find first non-silent window (from the front)
-        int firstNonSilent = 0;
-        bool foundFront = false;
-        for (int w = 0; w < totalWindows; w++)
-        {
-            if (WindowRms(audio, w * TrimWindowSize) > TrimThresholdRms)
-            {
-                firstNonSilent = w * TrimWindowSize;
-                foundFront = true;
-                break;
-            }
-        }
-
-        if (!foundFront)
-        {
-            // Entire audio is silent within windowed regions; keep TrimMinSamples
-            firstNonSilent = 0;
-        }
-
-        // Find last non-silent window (from the back).
-        // Include the tail portion beyond the last full window.
-        int lastNonSilentEnd = audio.Length;
-        bool foundBack = false;
-
-        // Check the tail portion (samples after the last full window)
-        int tailStart = totalWindows * TrimWindowSize;
-        if (tailStart < audio.Length && WindowRms(audio, tailStart) > TrimThresholdRms)
-        {
-            lastNonSilentEnd = audio.Length;
-            foundBack = true;
-        }
-
-        if (!foundBack)
-        {
-            for (int w = totalWindows - 1; w >= 0; w--)
-            {
-                if (WindowRms(audio, w * TrimWindowSize) > TrimThresholdRms)
-                {
-                    lastNonSilentEnd = Math.Min(audio.Length, (w + 1) * TrimWindowSize);
-                    foundBack = true;
-                    break;
-                }
-            }
-        }
-
-        if (!foundBack)
-        {
-            lastNonSilentEnd = firstNonSilent;
-        }
-
-        // Enforce minimum length
-        int trimmedLength = lastNonSilentEnd - firstNonSilent;
-        if (trimmedLength < TrimMinSamples)
-        {
-            // Centre the minimum window around the midpoint of the detected range
-            int midpoint = (firstNonSilent + lastNonSilentEnd) / 2;
-            firstNonSilent = Math.Max(0, midpoint - (TrimMinSamples / 2));
-            lastNonSilentEnd = Math.Min(audio.Length, firstNonSilent + TrimMinSamples);
-            firstNonSilent = Math.Max(0, lastNonSilentEnd - TrimMinSamples);
-        }
-
-        if (firstNonSilent == 0 && lastNonSilentEnd == audio.Length)
-        {
-            return audio;
-        }
-
-        return audio.AsSpan(firstNonSilent, lastNonSilentEnd - firstNonSilent).ToArray();
+        return Slice(audio, FindRmsTrimRange(PiperSession.ConvertToInt16(audio)));
     }
 
     /// <summary>
-    /// Compute the RMS of a window of <see cref="TrimWindowSize"/> samples
-    /// starting at <paramref name="offset"/>.
+    /// Compute the RMS silence-trim range of peak-normalised int16 audio
+    /// (port of Python <c>_trim_silence</c>, <c>docs/spec/short-text-contract.toml</c>
+    /// <c>[trim]</c>).
     /// </summary>
-    private static float WindowRms(float[] audio, int offset)
+    /// <remarks>
+    /// <list type="bullet">
+    ///   <item><c>len &lt;= TrimMinSamples</c>: the whole input is kept.</item>
+    ///   <item>Windows are the non-overlapping <see cref="TrimWindowSize"/>-sample
+    ///     blocks starting at 0; the remainder after the last full window is not
+    ///     judged.</item>
+    ///   <item>A window is voiced when <c>sqrt(mean((s / 32768.0)^2))</c> is strictly
+    ///     greater than <see cref="TrimThresholdRms"/>.</item>
+    ///   <item>No voiced window: keep the first <see cref="TrimMinSamples"/>.</item>
+    ///   <item>Otherwise keep [first voiced window start, min(last voiced window end, len)),
+    ///     widened around its centre to <see cref="TrimMinSamples"/> if shorter.</item>
+    /// </list>
+    /// </remarks>
+    /// <returns>Half-open sample range <c>[Start, End)</c> to keep.</returns>
+    internal static (int Start, int End) FindRmsTrimRange(ReadOnlySpan<short> pcm)
     {
-        int end = Math.Min(offset + TrimWindowSize, audio.Length);
-        int count = end - offset;
-        if (count <= 0)
+        int length = pcm.Length;
+        if (length <= TrimMinSamples)
         {
-            return 0f;
+            return (0, length);
         }
 
-        float sumSq = 0f;
-        for (int i = offset; i < end; i++)
+        int windowCount = length / TrimWindowSize;
+        int firstVoiced = -1;
+        int lastVoiced = -1;
+        for (int w = 0; w < windowCount; w++)
         {
-            sumSq += audio[i] * audio[i];
+            if (WindowRms(pcm.Slice(w * TrimWindowSize, TrimWindowSize)) > TrimThresholdRms)
+            {
+                if (firstVoiced < 0)
+                {
+                    firstVoiced = w;
+                }
+
+                lastVoiced = w;
+            }
         }
 
-        return MathF.Sqrt(sumSq / count);
+        if (firstVoiced < 0)
+        {
+            return (0, TrimMinSamples);
+        }
+
+        int start = firstVoiced * TrimWindowSize;
+        int end = Math.Min((lastVoiced + 1) * TrimWindowSize, length);
+
+        if (end - start < TrimMinSamples)
+        {
+            int center = (start + end) / 2;
+            start = Math.Max(0, center - (TrimMinSamples / 2));
+            end = Math.Min(length, start + TrimMinSamples);
+            start = Math.Max(0, end - TrimMinSamples);
+        }
+
+        return (start, end);
+    }
+
+    /// <summary>
+    /// RMS of one int16 window, with samples scaled to [-1, 1) by 32768.
+    /// </summary>
+    private static double WindowRms(ReadOnlySpan<short> window)
+    {
+        double sumSq = 0.0;
+        foreach (short s in window)
+        {
+            double x = s / 32768.0;
+            sumSq += x * x;
+        }
+
+        return Math.Sqrt(sumSq / window.Length);
     }
 
     // ------------------------------------------------------------------

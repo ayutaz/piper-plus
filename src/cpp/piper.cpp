@@ -28,15 +28,18 @@
 #include <spdlog/spdlog.h>
 
 // Self-contained phoneme ID conversion
+#include "audio_int16.hpp"
 #include "chinese_loanword.hpp"
 #include "chinese_phonemize.hpp"
 #include "dictionary_search.hpp"
 #include "english_phonemize.hpp"
 #include "french_phonemize.hpp"
+#include "hop_size.hpp"
 #include "inline_phoneme_assembly.hpp"
 #include "json.hpp"
 #include "korean_phonemize.hpp"
 #include "language_detector.hpp"
+#include "library_path.h"
 #include "openjtalk_phonemize.hpp"
 #include "ort_session_constants.hpp"
 #include "phoneme_ids.hpp"
@@ -58,12 +61,6 @@
 #include "utf8_utils.hpp"
 #include "wavfile.hpp"
 
-#ifdef USE_ARM64_NEON
-#include "audio_neon.hpp"
-#endif
-
-#include "library_path.h"
-
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -84,9 +81,6 @@ const std::string VERSION = STR(_PIPER_VERSION);
 #else
 const std::string VERSION = "";
 #endif
-
-// Maximum value for 16-bit signed WAV sample
-const float MAX_WAV_VALUE = 32767.0f;
 
 // MAX_INTRA_THREADS / INTER_OP_THREADS / DYNAMIC_BLOCK_BASE and the warmup
 // values live in src/cpp/ort_session_constants.hpp so
@@ -367,18 +361,13 @@ void parseModelConfig(json &configRoot, ModelConfig &modelConfig) {
 } /* parseModelConfig */
 
 // Constants for phoneme timing
-static const int DEFAULT_HOP_SIZE = 256;
-
-// Resolve hop_size from the voice config, falling back to DEFAULT_HOP_SIZE
-// when the config is missing or the field is absent. Used by the aggregating
-// entry points to convert a sample cursor into decoder frames.
+// Resolve hop_size from the voice config with configHopSize
+// (src/cpp/hop_size.hpp): audio.hop_size when it is a positive integer, else
+// kDefaultHopSize (256), as the CLI timing JSON and the SSML loop read it.
+// Used by the aggregating entry points to convert a sample cursor into
+// decoder frames.
 static int resolveHopSize(const Voice *voice) {
-  if (voice && voice->configRoot.contains("audio") &&
-      voice->configRoot["audio"].contains("hop_size")) {
-    return voice->configRoot["audio"]["hop_size"];
-  }
-
-  return DEFAULT_HOP_SIZE;
+    return voice ? configHopSize(voice->configRoot) : kDefaultHopSize;
 }
 
 // Concatenate one inference unit's phoneme timings onto an aggregate result,
@@ -1036,49 +1025,6 @@ void synthesize(std::vector<PhonemeId> &phonemeIds,
   spdlog::debug("Synthesized {} second(s) of audio in {} second(s)",
                 result.audioSeconds, result.inferSeconds);
 
-  // Get max audio value for scaling
-  float maxAudioValue = 0.01f;
-
-#ifdef USE_ARM64_NEON
-  maxAudioValue = findMaxAudioValueNEON(audio, audioCount);
-#else
-  for (int64_t i = 0; i < audioCount; i++) {
-    float audioValue = std::abs(audio[i]);
-    if (audioValue > maxAudioValue) {
-      maxAudioValue = audioValue;
-    }
-  }
-#endif
-
-  // We know the size up front. This is an APPENDING api -- callers accumulate
-  // several units into one buffer -- so reserve relative to the current size,
-  // matching synthesizeFloat below.
-  const std::size_t audioBase = audioBuffer.size();
-  audioBuffer.reserve(audioBase + static_cast<std::size_t>(audioCount));
-
-  // Scale audio to fill range and convert to int16
-  float audioScale = (MAX_WAV_VALUE / std::max(0.01f, maxAudioValue));
-
-#ifdef USE_ARM64_NEON
-  // Grow by audioCount and write past the existing samples. A plain
-  // resize(audioCount) would truncate whatever the caller had already
-  // accumulated and then overwrite it from index 0, which breaks both the
-  // concatenated audio and the emitted-sample offsets the aggregating entry
-  // points measure (issue #652).
-  audioBuffer.resize(audioBase + static_cast<std::size_t>(audioCount));
-  scaleAndConvertAudioNEON(audio, audioBuffer.data() + audioBase, audioCount,
-                           audioScale);
-#else
-  for (int64_t i = 0; i < audioCount; i++) {
-    int16_t intAudioValue = static_cast<int16_t>(
-        std::clamp(audio[i] * audioScale,
-                   static_cast<float>(std::numeric_limits<int16_t>::min()),
-                   static_cast<float>(std::numeric_limits<int16_t>::max())));
-
-    audioBuffer.push_back(intAudioValue);
-  }
-#endif
-
   // Extract durations BEFORE post-trim so the precise trimmer can use them.
   std::vector<float> paddedDurations;
   bool haveDurations = false;
@@ -1096,39 +1042,27 @@ void synthesize(std::vector<PhonemeId> &phonemeIds,
     }
   }
 
-  // --- Strategy A post-trim: remove padding-induced audio ---
-  // Prefer the durations-based precise trim when the model exposes
-  // durations (issue #356). Falls back to the legacy RMS trim only when
-  // durations are unavailable.
-  if (wasPadded) {
-    if (haveDurations) {
-      trimPaddingByDurations(audioBuffer, paddedDurations, frontPad, backPad,
-                             hopSize, TRIM_EOS_MAX_FRAMES, audioBase);
-    } else {
-      trimSilenceInt16(audioBuffer, audioBase);
-    }
-    // Measure what THIS call left behind, not the whole accumulated buffer:
-    // callers add these values up per phrase (issue #654).
-    result.audioSeconds =
-        static_cast<double>(audioBuffer.size() - audioBase) /
-        static_cast<double>(synthesisConfig.sampleRate);
-    if (result.audioSeconds > 0) {
-      result.realTimeFactor = result.inferSeconds / result.audioSeconds;
-    }
-  } else if (haveDurations) {
-    // Tier 1 workaround for Issue #499: even without short-text padding,
-    // the EOS region carries decoder leakage that sounds like the final
-    // syllable was repeated. Strategy A above already handles this for
-    // padded inputs; this branch applies the same EOS-region drop to
-    // long-text outputs.
-    trimEosRegion(audioBuffer, paddedDurations, hopSize, TRIM_EOS_MAX_FRAMES,
-                  audioBase);
-    result.audioSeconds =
-        static_cast<double>(audioBuffer.size() - audioBase) /
-        static_cast<double>(synthesisConfig.sampleRate);
-    if (result.audioSeconds > 0) {
-      result.realTimeFactor = result.inferSeconds / result.audioSeconds;
-    }
+  // Peak-normalise the WHOLE model output to int16 (Issue #1084: the float32
+  // rule every runtime shares, see audio_int16.hpp), then post-trim it:
+  // Strategy A (durations-based, or RMS without durations, issue #356) for
+  // padded input, the EOS-region drop of Issue #499 otherwise. Nothing is
+  // re-normalised after the cut (trim_helpers.hpp appendUnitAsInt16). This is
+  // an APPENDING api -- callers accumulate several units into one buffer --
+  // so remember where this call's samples start (issue #652); the trim is
+  // scoped to them.
+  const std::size_t audioBase = audioBuffer.size();
+  appendUnitAsInt16(audio, static_cast<std::size_t>(audioCount),
+                    haveDurations ? &paddedDurations : nullptr, wasPadded, frontPad, backPad,
+                    hopSize, audioBuffer);
+
+  if (wasPadded || haveDurations) {
+      // Measure what THIS call left behind, not the whole accumulated buffer:
+      // callers add these values up per phrase (issue #654).
+      result.audioSeconds = static_cast<double>(audioBuffer.size() - audioBase) /
+                            static_cast<double>(synthesisConfig.sampleRate);
+      if (result.audioSeconds > 0) {
+          result.realTimeFactor = result.inferSeconds / result.audioSeconds;
+      }
   }
 
   // Extract phoneme timing information.
@@ -1275,33 +1209,6 @@ void synthesizeFloat(std::vector<PhonemeId> &phonemeIds,
   spdlog::debug("Synthesized {} second(s) of audio in {} second(s)",
                 result.audioSeconds, result.inferSeconds);
 
-  // Get max audio value for normalization to [-1.0, 1.0]
-  float maxAudioValue = 0.01f;
-
-#ifdef USE_ARM64_NEON
-  maxAudioValue = findMaxAudioValueNEON(audio, audioCount);
-#else
-  for (int64_t i = 0; i < audioCount; i++) {
-    float audioValue = std::abs(audio[i]);
-    if (audioValue > maxAudioValue) {
-      maxAudioValue = audioValue;
-    }
-  }
-#endif
-
-  // We know the size up front. This is an APPENDING api, so record where this
-  // call's samples start: the post-trim and the audioSeconds report below must
-  // both be scoped to [audioBase, size) (issues #654 / #655).
-  const std::size_t audioBase = audioBuffer.size();
-  audioBuffer.reserve(audioBase + static_cast<std::size_t>(audioCount));
-
-  // Normalize audio to [-1.0, 1.0] and copy directly as float
-  float invMax = 1.0f / std::max(0.01f, maxAudioValue);
-  for (int64_t i = 0; i < audioCount; i++) {
-    audioBuffer.push_back(
-        std::clamp(audio[i] * invMax, -1.0f, 1.0f));
-  }
-
   // Extract durations BEFORE post-trim so the precise trimmer can use them.
   std::vector<float> paddedDurations;
   bool haveDurations = false;
@@ -1319,31 +1226,24 @@ void synthesizeFloat(std::vector<PhonemeId> &phonemeIds,
     }
   }
 
-  // --- Strategy A post-trim: remove padding-induced audio ---
-  if (wasPadded) {
-    if (haveDurations) {
-      trimPaddingByDurationsFloat(audioBuffer, paddedDurations, frontPad,
-                                  backPad, hopSize, TRIM_EOS_MAX_FRAMES,
-                                  audioBase);
-    } else {
-      trimSilenceFloat(audioBuffer, audioBase);
-    }
-    result.audioSeconds =
-        static_cast<double>(audioBuffer.size() - audioBase) /
-        static_cast<double>(synthesisConfig.sampleRate);
-    if (result.audioSeconds > 0) {
-      result.realTimeFactor = result.inferSeconds / result.audioSeconds;
-    }
-  } else if (haveDurations) {
-    // Tier 1 workaround for Issue #499 — see int16 path above.
-    trimEosRegionFloat(audioBuffer, paddedDurations, hopSize,
-                       TRIM_EOS_MAX_FRAMES, audioBase);
-    result.audioSeconds =
-        static_cast<double>(audioBuffer.size() - audioBase) /
-        static_cast<double>(synthesisConfig.sampleRate);
-    if (result.audioSeconds > 0) {
-      result.realTimeFactor = result.inferSeconds / result.audioSeconds;
-    }
+  // Normalise the WHOLE model output to [-1.0, 1.0] by its peak, then
+  // post-trim it at the same samples as the int16 path (the RMS decision is
+  // made on the int16 synthesize() would write). The floats go to the caller
+  // as they are (trim_helpers.hpp appendUnitAsNormalisedFloat). This is an
+  // APPENDING api, so record where this call's samples start: the post-trim
+  // and the audioSeconds report below must both be scoped to
+  // [audioBase, size) (issues #654 / #655).
+  const std::size_t audioBase = audioBuffer.size();
+  appendUnitAsNormalisedFloat(audio, static_cast<std::size_t>(audioCount),
+                              haveDurations ? &paddedDurations : nullptr, wasPadded, frontPad,
+                              backPad, hopSize, audioBuffer);
+
+  if (wasPadded || haveDurations) {
+      result.audioSeconds = static_cast<double>(audioBuffer.size() - audioBase) /
+                            static_cast<double>(synthesisConfig.sampleRate);
+      if (result.audioSeconds > 0) {
+          result.realTimeFactor = result.inferSeconds / result.audioSeconds;
+      }
   }
 
   // Extract phoneme timing information if available (legacy block kept
@@ -1609,10 +1509,7 @@ void textToAudio(PiperConfig &config, Voice &voice, std::string text,
       }
 
       // Measure this unit as output-buffer growth. This relies on the
-      // synthesizer APPENDING to audioBuffer, which the scalar conversion
-      // loop does; the latent USE_ARM64_NEON branch instead resizes from
-      // index 0 and would break both the caller's accumulated audio and this
-      // delta.
+      // synthesizer APPENDING to audioBuffer (audio_int16.hpp appends).
       const std::size_t beforeSamples = audioBuffer.size();
 
       synthesize(phonemeIds, voice.synthesisConfig, voice.session, audioBuffer,
@@ -1841,10 +1738,7 @@ void textToAudioFloat(PiperConfig &config, Voice &voice, std::string text,
       }
 
       // Measure this unit as output-buffer growth. This relies on the
-      // synthesizer APPENDING to audioBuffer, which the scalar conversion
-      // loop does; the latent USE_ARM64_NEON branch instead resizes from
-      // index 0 and would break both the caller's accumulated audio and this
-      // delta.
+      // synthesizer APPENDING to audioBuffer (audio_int16.hpp appends).
       const std::size_t beforeSamples = audioBuffer.size();
 
       synthesizeFloat(phonemeIds, voice.synthesisConfig, voice.session, audioBuffer,
@@ -2140,9 +2034,7 @@ void phonemesToAudioFloat(PiperConfig& config, Voice& voice,
         }
 
         // Measure this unit as output-buffer growth. This relies on the
-        // synthesizer APPENDING to audioBuffer, which the scalar conversion loop
-        // does; the latent USE_ARM64_NEON branch instead resizes from index 0 and
-        // would break both the caller's accumulated audio and this delta.
+        // synthesizer APPENDING to audioBuffer (audio_int16.hpp appends).
         const std::size_t beforeSamples = audioBuffer.size();
 
         synthesizeFloat(phonemeIds, voice.synthesisConfig, voice.session, audioBuffer,

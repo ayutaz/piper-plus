@@ -34,63 +34,63 @@ namespace {
 // =========================================================================
 
 // --- Initials ---
-constexpr Phoneme PUA_PH     = 0xE020; // p aspirated
-constexpr Phoneme PUA_TH     = 0xE021; // t aspirated
-constexpr Phoneme PUA_KH     = 0xE022; // k aspirated
-constexpr Phoneme PUA_TC     = 0xE023; // alveolo-palatal affricate
-constexpr Phoneme PUA_TCH    = 0xE024; // alveolo-palatal affricate aspirated
-constexpr Phoneme PUA_TRS    = 0xE025; // retroflex affricate
-constexpr Phoneme PUA_TRSH   = 0xE026; // retroflex affricate aspirated
-constexpr Phoneme PUA_TSH    = 0xE027; // alveolar affricate aspirated
+constexpr Phoneme PUA_PH = 0xE020;    // pʰ -- p aspirated
+constexpr Phoneme PUA_TH = 0xE021;    // tʰ -- t aspirated
+constexpr Phoneme PUA_KH = 0xE022;    // kʰ -- k aspirated
+constexpr Phoneme PUA_TC = 0xE023;    // tɕ -- alveolo-palatal affricate
+constexpr Phoneme PUA_TCH = 0xE024;   // tɕʰ -- alveolo-palatal affricate aspirated
+constexpr Phoneme PUA_TRS = 0xE025;   // tʂ -- retroflex affricate
+constexpr Phoneme PUA_TRSH = 0xE026;  // tʂʰ -- retroflex affricate aspirated
+constexpr Phoneme PUA_TSH = 0xE027;   // tsʰ -- alveolar affricate aspirated
 
 // --- Diphthongs ---
-constexpr Phoneme PUA_AI     = 0xE028; // ai
-constexpr Phoneme PUA_EI     = 0xE029; // ei
-constexpr Phoneme PUA_AU     = 0xE02A; // ao
-constexpr Phoneme PUA_OU     = 0xE02B; // ou
+constexpr Phoneme PUA_AI = 0xE028;  // aɪ -- ai
+constexpr Phoneme PUA_EI = 0xE029;  // eɪ -- ei
+constexpr Phoneme PUA_AU = 0xE02A;  // aʊ -- ao
+constexpr Phoneme PUA_OU = 0xE02B;  // oʊ -- ou
 
 // --- Nasal finals ---
 constexpr Phoneme PUA_AN     = 0xE02C; // an
-constexpr Phoneme PUA_EN     = 0xE02D; // en (schwa+n)
-constexpr Phoneme PUA_ANG    = 0xE02E; // ang
-constexpr Phoneme PUA_ENG    = 0xE02F; // eng (schwa+ng)
-constexpr Phoneme PUA_UNG    = 0xE030; // ong (u+ng)
+constexpr Phoneme PUA_EN = 0xE02D;     // ən -- en (schwa+n)
+constexpr Phoneme PUA_ANG = 0xE02E;    // aŋ -- ang
+constexpr Phoneme PUA_ENG = 0xE02F;    // əŋ -- eng (schwa+ng)
+constexpr Phoneme PUA_UNG = 0xE030;    // uŋ -- ong (u+ng)
 
 // --- i-compound finals ---
 constexpr Phoneme PUA_IA     = 0xE031; // ia
-constexpr Phoneme PUA_IE     = 0xE032; // ie (i + open-e)
-constexpr Phoneme PUA_IOU    = 0xE033; // iu/you
-constexpr Phoneme PUA_IAU    = 0xE034; // iao
-constexpr Phoneme PUA_IEN    = 0xE035; // ian (i + open-e + n)
+constexpr Phoneme PUA_IE = 0xE032;     // iɛ -- ie (i + open-e)
+constexpr Phoneme PUA_IOU = 0xE033;    // iou -- iu/you
+constexpr Phoneme PUA_IAU = 0xE034;    // iaʊ -- iao
+constexpr Phoneme PUA_IEN = 0xE035;    // iɛn -- ian (i + open-e + n)
 constexpr Phoneme PUA_IN     = 0xE036; // in
-constexpr Phoneme PUA_IANG   = 0xE037; // iang
-constexpr Phoneme PUA_ING    = 0xE038; // ing
-constexpr Phoneme PUA_IUNG   = 0xE039; // iong (i + u + ng)
+constexpr Phoneme PUA_IANG = 0xE037;   // iaŋ -- iang
+constexpr Phoneme PUA_ING = 0xE038;    // iŋ -- ing
+constexpr Phoneme PUA_IUNG = 0xE039;   // iuŋ -- iong (i + u + ng)
 
 // --- u-compound finals ---
 constexpr Phoneme PUA_UA     = 0xE03A; // ua
 constexpr Phoneme PUA_UO     = 0xE03B; // uo
-constexpr Phoneme PUA_UAI    = 0xE03C; // uai
-constexpr Phoneme PUA_UEI    = 0xE03D; // ui/wei
+constexpr Phoneme PUA_UAI = 0xE03C;    // uaɪ -- uai
+constexpr Phoneme PUA_UEI = 0xE03D;    // ueɪ -- ui/wei
 constexpr Phoneme PUA_UAN    = 0xE03E; // uan
-constexpr Phoneme PUA_UEN    = 0xE03F; // un/wen (u + schwa + n)
-constexpr Phoneme PUA_UANG   = 0xE040; // uang
-constexpr Phoneme PUA_UENG   = 0xE041; // ueng (u + schwa + ng)
+constexpr Phoneme PUA_UEN = 0xE03F;    // uən -- un/wen (u + schwa + n)
+constexpr Phoneme PUA_UANG = 0xE040;   // uaŋ -- uang
+constexpr Phoneme PUA_UENG = 0xE041;   // uəŋ -- ueng (u + schwa + ng)
 
 // --- u-umlaut compound finals ---
-constexpr Phoneme PUA_YE     = 0xE042; // yue (y_vowel + open-e)
-constexpr Phoneme PUA_YEN    = 0xE043; // yuan
-constexpr Phoneme PUA_YN     = 0xE044; // yun
+constexpr Phoneme PUA_YE = 0xE042;   // yɛ -- yue (y_vowel + open-e)
+constexpr Phoneme PUA_YEN = 0xE043;  // yɛn -- yuan
+constexpr Phoneme PUA_YN = 0xE044;   // yn -- yun
 
 // --- Syllabic consonants ---
-constexpr Phoneme PUA_RETRO  = 0xE045; // syllabic retroflex (zhi/chi/shi/ri)
+constexpr Phoneme PUA_RETRO = 0xE045;  // ɻ̩ -- syllabic retroflex (zhi/chi/shi/ri)
 
 // --- Tone markers ---
-constexpr Phoneme PUA_TONE1  = 0xE046;
-constexpr Phoneme PUA_TONE2  = 0xE047;
-constexpr Phoneme PUA_TONE3  = 0xE048;
-constexpr Phoneme PUA_TONE4  = 0xE049;
-constexpr Phoneme PUA_TONE5  = 0xE04A;
+constexpr Phoneme PUA_TONE1 = 0xE046;  // tone1
+constexpr Phoneme PUA_TONE2 = 0xE047;  // tone2
+constexpr Phoneme PUA_TONE3 = 0xE048;  // tone3
+constexpr Phoneme PUA_TONE4 = 0xE049;  // tone4
+constexpr Phoneme PUA_TONE5 = 0xE04A;  // tone5
 
 // --- Single-codepoint IPA symbols (output directly, no PUA needed) ---
 constexpr Phoneme IPA_ALVPAL_FRIC = 0x0255; // voiceless alveolo-palatal fricative
@@ -99,7 +99,7 @@ constexpr Phoneme IPA_RETRO_APPR  = 0x027B; // retroflex approximant
 constexpr Phoneme IPA_RSCHWA      = 0x025A; // rhotacized schwa (er, erhua)
 constexpr Phoneme IPA_CLOSE_BACK  = 0x0264; // close-mid back unrounded (pinyin e)
 constexpr Phoneme IPA_BARRED_I    = 0x0268; // close central unrounded (zi/ci/si)
-constexpr Phoneme PUA_Y_VOWEL     = 0xE01E; // close front rounded [y] (pinyin u-umlaut)
+constexpr Phoneme PUA_Y_VOWEL = 0xE01E;     // y_vowel -- close front rounded [y] (pinyin u-umlaut)
 
 // =========================================================================
 // Chinese punctuation mapping (fullwidth -> ASCII equivalent)

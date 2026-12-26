@@ -62,7 +62,8 @@ public static class TimingWriter
     /// </param>
     /// <param name="sampleRate">Audio sample rate in Hz (e.g. 22050).</param>
     /// <param name="hopSize">
-    /// Spectrogram hop size in samples. Defaults to 256, matching the standard Piper config.
+    /// Spectrogram hop size in samples. Defaults to <see cref="ShortTextProcessor.DefaultHopSize"/>
+    /// (256), matching the standard Piper config.
     /// </param>
     /// <returns>Ordered list of <see cref="PhonemeTimingEntry"/> for non-special phonemes.</returns>
     /// <remarks>
@@ -74,7 +75,7 @@ public static class TimingWriter
         float[] durations,
         Dictionary<string, int[]> phonemeIdMap,
         int sampleRate,
-        int hopSize = 256)
+        int hopSize = ShortTextProcessor.DefaultHopSize)
     {
         ArgumentNullException.ThrowIfNull(phonemeIds);
         ArgumentNullException.ThrowIfNull(durations);

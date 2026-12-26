@@ -74,8 +74,10 @@ public sealed class SsmlSessionInferenceTests : IDisposable
         LengthScale: lengthScale,
         NoiseW: 0f);
 
+    // One segment: Synthesize without the sentence silence, the int16 path
+    // that normalises the whole model output before it trims (#1084).
     private short[] Segment(float lengthScale) =>
-        PiperSession.ConvertToInt16(_session.SynthesizeToFloat(Input(lengthScale)));
+        new PiperSession(_model) { SentenceSilenceSeconds = 0f }.Synthesize(Input(lengthScale));
 
     private int Samples(double seconds) =>
         (int)Math.Round(_model.SampleRate * seconds, MidpointRounding.ToEven);

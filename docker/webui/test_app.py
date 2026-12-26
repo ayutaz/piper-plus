@@ -48,9 +48,9 @@ def _extract_function(name: str) -> str:
     raise ValueError(f"function {name!r} not found in app.py")
 
 
-# ``resolve_language_id`` (and what it uses) comes from
-# ``piper_train.infer_onnx``, which this environment does not install: read
-# it from the repository's source the same way.
+# ``resolve_language_id`` and ``resolve_hop_size`` (and what they use) come
+# from ``piper_train.infer_onnx``, which this environment does not install:
+# read them from the repository's source the same way.
 _INFER_ONNX_PY = (
     Path(__file__).resolve().parents[2] / "src/python/piper_train/infer_onnx.py"
 )
@@ -60,6 +60,8 @@ _INFER_ONNX_NAMES = (
     "split_language_codes",
     "_available_languages",
     "resolve_language_id",
+    "DEFAULT_HOP_SIZE",
+    "resolve_hop_size",
 )
 
 
@@ -72,6 +74,12 @@ def _infer_onnx_language_source() -> str:
             name = node.name
         elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
             name = node.target.id
+        elif (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+        ):
+            name = node.targets[0].id
         if name in _INFER_ONNX_NAMES:
             parts.append(ast.unparse(node))
     assert len(parts) == len(_INFER_ONNX_NAMES), parts
@@ -586,6 +594,7 @@ def _load_synthesize(phoneme_ids, config, session, calls):
         return audio[:100]
 
     ns["ids_have_bos_eos"] = ids_have_bos_eos
+    ns["resolve_hop_size"] = _ns["resolve_hop_size"]
     ns["prepare_short_text_input"] = prepare_short_text_input
     ns["trim_short_text_output"] = trim_short_text_output
     for name in (
@@ -637,6 +646,19 @@ class TestSynthesizeShortText:
         assert (hop_size, sample_rate) == (512, 44100)
         assert result[0] == 44100
         assert len(result[1]) == 100
+
+    @pytest.mark.parametrize("hop", ["512", True, 0, -256, 512.5, None])
+    def test_trim_hop_falls_back_to_the_default_like_infer_onnx(self, hop):
+        """synthesize() reads the hop with piper_train's resolve_hop_size
+        (issue #1084): a value that is not a positive whole number trims
+        with the default 256, as every runtime does
+        (tests/fixtures/short_text/contract.json trim.hop_size_cases)."""
+        calls: list = []
+        config = {**self.CONFIG, "audio": {"sample_rate": 44100, "hop_size": hop}}
+        synthesize = _load_synthesize([9, 5, 6, 7, 10], config, _SynthSession(), calls)
+        synthesize("はい。", "model.onnx", 0, "ja", 0.4, 1.0, 0.5)
+        trims = [c for c in calls if c[0] == "trim"]
+        assert [t[4] for t in trims] == [256]
 
 
 class TestSynthesizeLanguage:
@@ -829,6 +851,9 @@ def _load_app_synthesize(
             "_get_session": lambda _path: session,
             "text_to_phoneme_ids_and_prosody": text_to_phoneme_ids_and_prosody,
             "ids_have_bos_eos": lambda _ids, _map: True,
+            # piper_train.infer_onnx.resolve_hop_size, read from the source
+            # tree like resolve_language_id.
+            "resolve_hop_size": _ns["resolve_hop_size"],
             "prepare_short_text_input": prepare_short_text_input,
             "trim_short_text_output": lambda audio, *_a, **_kw: audio,
         }

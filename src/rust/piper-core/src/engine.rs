@@ -118,6 +118,11 @@ pub const MIN_BODY_FOR_STRATEGY_A: usize = 3;
 /// (issue #356)、デフォルトでは 0 にして EOS を完全削除する。
 pub const TRIM_EOS_MAX_FRAMES: usize = 0;
 
+/// `config.audio.hop_size` が 0 のときに使う既定 hop (サンプル数/フレーム)。
+/// `config.rs` の `default_hop_size()`、`timing.rs` の `DEFAULT_HOP_LENGTH`、
+/// contract の `trim.default_hop_size` と同じ値に保つ。
+pub const DEFAULT_HOP_SIZE: u32 = 256;
+
 /// RMS トリムの閾値。この RMS 以下の窓を無音とみなす。
 const TRIM_THRESHOLD_RMS: f32 = 0.01;
 
@@ -444,44 +449,45 @@ pub fn trim_eos_region(
 
 /// Strategy A (post-trim): RMS ベースで先頭・末尾の無音をトリムする。
 ///
-/// 窓幅 `TRIM_WINDOW_SIZE` の RMS が `TRIM_THRESHOLD_RMS` を超える
-/// 最初・最後の位置を検出し、その範囲を返す。
-/// 結果は最低 `TRIM_MIN_SAMPLES` サンプルを保持する。
+/// 正本は Python `_trim_silence` (`src/python_run/piper_plus/voice.py`)。
+/// 共通 fixture `tests/fixtures/short_text/rms_trim_cases.json` で照合する。
+///
+/// - `len <= TRIM_MIN_SAMPLES` なら入力をそのまま返す (sample_rate に依らない)。
+/// - 0 から始まる重ならない `TRIM_WINDOW_SIZE` 窓を `len / TRIM_WINDOW_SIZE`
+///   個とり、余りのサンプルは判定に使わない。
+/// - 窓 RMS (`s / 32768.0` で正規化) が `TRIM_THRESHOLD_RMS` を**超える**窓を
+///   有音とし、最初の有音窓の先頭から最後の有音窓の末尾までを残す。
+/// - 有音窓が無ければ先頭 `TRIM_MIN_SAMPLES` を返す。
+/// - 残す区間が `TRIM_MIN_SAMPLES` 未満なら、その区間の中心から
+///   `TRIM_MIN_SAMPLES` に広げ、端に当たったら反対側へずらす。
 pub fn trim_silence(audio: &[i16]) -> Vec<i16> {
-    if audio.len() <= TRIM_MIN_SAMPLES {
+    let len = audio.len();
+    if len <= TRIM_MIN_SAMPLES {
         return audio.to_vec();
     }
 
-    let rms_of_window = |start: usize| -> f32 {
-        let end = (start + TRIM_WINDOW_SIZE).min(audio.len());
-        let n = end - start;
-        if n == 0 {
-            return 0.0;
-        }
-        let sum_sq: f64 = audio[start..end]
+    // 余りの部分窓は判定に使わない (Python は `n_windows * window` で切る)。
+    let num_windows = len / TRIM_WINDOW_SIZE;
+    if num_windows == 0 {
+        return audio.to_vec();
+    }
+
+    let rms_of_window = |w: usize| -> f32 {
+        let start = w * TRIM_WINDOW_SIZE;
+        let sum_sq: f64 = audio[start..start + TRIM_WINDOW_SIZE]
             .iter()
             .map(|&s| {
                 let f = s as f64 / 32768.0;
                 f * f
             })
             .sum();
-        (sum_sq / n as f64).sqrt() as f32
+        (sum_sq / TRIM_WINDOW_SIZE as f64).sqrt() as f32
     };
 
-    // フルウィンドウ数 + partial window の検出 (C++ と同一ロジック)
-    let num_full_windows = audio.len() / TRIM_WINDOW_SIZE;
-    let remainder = audio.len() % TRIM_WINDOW_SIZE;
-
-    // total_windows: フルウィンドウ + partial (存在すれば 1)
-    let total_windows = num_full_windows + if remainder > 0 { 1 } else { 0 };
-
-    // 先頭: RMS > threshold の最初の窓を検出
     let mut first_above: Option<usize> = None;
     let mut last_above: Option<usize> = None;
-
-    for w in 0..total_windows {
-        let pos = w * TRIM_WINDOW_SIZE;
-        if rms_of_window(pos) > TRIM_THRESHOLD_RMS {
+    for w in 0..num_windows {
+        if rms_of_window(w) > TRIM_THRESHOLD_RMS {
             if first_above.is_none() {
                 first_above = Some(w);
             }
@@ -489,30 +495,83 @@ pub fn trim_silence(audio: &[i16]) -> Vec<i16> {
         }
     }
 
-    let (trim_start, trim_end) = match (first_above, last_above) {
-        (Some(first), Some(last)) => {
-            let start = first * TRIM_WINDOW_SIZE;
-            let end = ((last + 1) * TRIM_WINDOW_SIZE).min(audio.len());
-            (start, end)
-        }
-        _ => {
-            // 全て無音 -- 最低サンプル数を保持
-            let safe_len = TRIM_MIN_SAMPLES.min(audio.len());
-            return audio[..safe_len].to_vec();
-        }
+    let (Some(first), Some(last)) = (first_above, last_above) else {
+        // 全て無音 -- 先頭の最低サンプル数を保持
+        return audio[..TRIM_MIN_SAMPLES].to_vec();
     };
 
-    // 最低サンプル数を保証
-    if trim_end <= trim_start || (trim_end - trim_start) < TRIM_MIN_SAMPLES {
-        // トリムすると短すぎる場合は中央を保持
-        let center = audio.len() / 2;
-        let half = TRIM_MIN_SAMPLES / 2;
-        let safe_start = center.saturating_sub(half);
-        let safe_end = (safe_start + TRIM_MIN_SAMPLES).min(audio.len());
-        return audio[safe_start..safe_end].to_vec();
+    let mut start = first * TRIM_WINDOW_SIZE;
+    let mut end = ((last + 1) * TRIM_WINDOW_SIZE).min(len);
+
+    // 最低サンプル数を保証: 有音区間の中心から広げる (audio 全体の中心ではない)。
+    if end - start < TRIM_MIN_SAMPLES {
+        let center = (start + end) / 2;
+        start = center.saturating_sub(TRIM_MIN_SAMPLES / 2);
+        end = (start + TRIM_MIN_SAMPLES).min(len);
+        start = end.saturating_sub(TRIM_MIN_SAMPLES);
     }
 
-    audio[trim_start..trim_end].to_vec()
+    audio[start..end].to_vec()
+}
+
+/// 推論直後の int16 音声に Strategy A の post-trim と EOS trim をかける。
+///
+/// - `was_padded` かつ `padded_durations` あり: `trim_padding_by_durations`
+///   で padding 区間と EOS を精密に削る。
+/// - `was_padded` かつ durations なし: `trim_silence` (RMS フォールバック)。
+/// - padding なしで durations あり (Issue #499 Tier 1): 末尾の EOS 区間だけ
+///   その場で切り詰める (`trim_eos_region` と同じ結果、コピーなし)。
+/// - どちらもなし: そのまま返す。
+///
+/// `OnnxEngine::synthesize` から呼ぶ本番経路。モデル無しで fixture を
+/// 通せるよう切り出してある (`tests/test_rms_trim_fixture.rs`)。
+pub fn apply_post_trim(
+    audio_i16_raw: Vec<i16>,
+    padded_durations: Option<&[f32]>,
+    was_padded: bool,
+    front_pad: usize,
+    back_pad: usize,
+    hop_size: u32,
+) -> Vec<i16> {
+    if was_padded {
+        if let Some(durs) = padded_durations {
+            trim_padding_by_durations(
+                &audio_i16_raw,
+                durs,
+                front_pad,
+                back_pad,
+                hop_size,
+                TRIM_EOS_MAX_FRAMES,
+            )
+        } else {
+            trim_silence(&audio_i16_raw)
+        }
+    } else if let Some(durs) = padded_durations {
+        // Tier 1 workaround for Issue #499: even without short-text
+        // padding, the EOS region carries decoder leakage that sounds
+        // like the final syllable was repeated. Strategy A above
+        // already handles this for padded inputs; this branch applies
+        // the same EOS-region drop to long-text outputs.
+        //
+        // Implemented in-place (truncate, no allocation/copy) instead of
+        // calling `trim_eos_region` — that helper has to return a fresh
+        // `Vec<i16>` to mirror the Python signature for cross-runtime
+        // byte-equality, but here we already own the buffer and just
+        // want to drop the tail. Keeps the long-text path at O(1)
+        // tail-trim rather than O(n) full-buffer copy.
+        let mut buf = audio_i16_raw;
+        if !durs.is_empty() && hop_size > 0 {
+            let eos_ceil = durs[durs.len() - 1].ceil() as i64;
+            let eos_excess = (eos_ceil - TRIM_EOS_MAX_FRAMES as i64).max(0);
+            let trim = (eos_excess * hop_size as i64) as usize;
+            if trim > 0 && trim < buf.len() {
+                buf.truncate(buf.len() - trim);
+            }
+        }
+        buf
+    } else {
+        audio_i16_raw
+    }
 }
 
 /// Strategy B: 短テキスト向けの scales 調整値を計算する。
@@ -867,13 +926,9 @@ impl OnnxEngine {
             capabilities.has_duration_output,
         );
 
-        // hop_size: 0 (config 欠如時の serde default 直前の異常値) は
-        // contract 既定の 256 にフォールバック。
-        let hop_size = if config.audio.hop_size > 0 {
-            config.audio.hop_size
-        } else {
-            256
-        };
+        // 正でない hop_size は contract 既定の 256 にフォールバック
+        // (config.json は deserializer が解決済み、コードで組んだ 0 もここで戻す)。
+        let hop_size = config.audio.resolved_hop_size();
 
         Ok(Self {
             session,
@@ -1178,51 +1233,22 @@ impl OnnxEngine {
 
         // --- Strategy A (post-trim): padding 由来の音声を除去 ---
         // durations が利用可能なら精密 trim、なければ RMS フォールバック。
-        let audio_i16 = if was_padded {
-            let trimmed = if let Some(durs) = padded_durations.as_deref() {
-                trim_padding_by_durations(
-                    &audio_i16_raw,
-                    durs,
-                    front_pad,
-                    back_pad,
-                    self.hop_size,
-                    TRIM_EOS_MAX_FRAMES,
-                )
-            } else {
-                trim_silence(&audio_i16_raw)
-            };
+        let raw_len = audio_i16_raw.len();
+        let audio_i16 = apply_post_trim(
+            audio_i16_raw,
+            padded_durations.as_deref(),
+            was_padded,
+            front_pad,
+            back_pad,
+            self.hop_size,
+        );
+        if was_padded {
             tracing::debug!(
                 "Short text trim: {} -> {} samples",
-                audio_i16_raw.len(),
-                trimmed.len()
+                raw_len,
+                audio_i16.len()
             );
-            trimmed
-        } else if let Some(durs) = padded_durations.as_deref() {
-            // Tier 1 workaround for Issue #499: even without short-text
-            // padding, the EOS region carries decoder leakage that sounds
-            // like the final syllable was repeated. Strategy A above
-            // already handles this for padded inputs; this branch applies
-            // the same EOS-region drop to long-text outputs.
-            //
-            // Implemented in-place (truncate, no allocation/copy) instead of
-            // calling `trim_eos_region` — that helper has to return a fresh
-            // `Vec<i16>` to mirror the Python signature for cross-runtime
-            // byte-equality, but here we already own the buffer and just
-            // want to drop the tail. Keeps the long-text path at O(1)
-            // tail-trim rather than O(n) full-buffer copy.
-            let mut buf = audio_i16_raw;
-            if !durs.is_empty() && self.hop_size > 0 {
-                let eos_ceil = durs[durs.len() - 1].ceil() as i64;
-                let eos_excess = (eos_ceil - TRIM_EOS_MAX_FRAMES as i64).max(0);
-                let trim = (eos_excess * self.hop_size as i64) as usize;
-                if trim > 0 && trim < buf.len() {
-                    buf.truncate(buf.len() - trim);
-                }
-            }
-            buf
-        } else {
-            audio_i16_raw
-        };
+        }
         let audio_seconds = audio_i16.len() as f64 / self.sample_rate as f64;
 
         // durations は padding 後の長さのまま返す。以前は original 長へ

@@ -677,8 +677,9 @@ fn build_synthesis_params(cli: &Cli, speaker_emb: Option<Vec<f32>>) -> Result<Sy
 /// 返さないときは `None`。
 fn text_timing(
     result: &piper_plus::SynthesisResult,
-    phoneme_id_map: &HashMap<String, Vec<i64>>,
+    config: &piper_plus::config::VoiceConfig,
 ) -> Result<Option<piper_plus::timing::TimingResult>> {
+    let phoneme_id_map = &config.phoneme_id_map;
     let Some(ref durations) = result.durations else {
         return Ok(None);
     };
@@ -713,7 +714,8 @@ fn text_timing(
         durations,
         &tokens,
         result.sample_rate,
-        piper_plus::timing::DEFAULT_HOP_LENGTH,
+        // Frames are audio.hop_size samples long, as in the trims (#1084).
+        config.audio.resolved_hop_size() as usize,
     )?;
     // PAD / BOS / EOS の entry を落とす (contract [calculation.special_ids])。
     // walk の後に掛けるので残った entry の位置は動かない。
@@ -1225,7 +1227,7 @@ fn main() -> Result<()> {
 
         // --timing (非推奨): 音素タイミングを stderr に出力
         if let Some(ref format) = cli.timing {
-            match text_timing(&result, &voice.config().phoneme_id_map) {
+            match text_timing(&result, voice.config()) {
                 Ok(Some(timing)) => eprintln!("{}", format_timing(&timing, format)?),
                 Ok(None) => {
                     tracing::warn!("Model does not output duration tensor; --timing ignored.")
@@ -1236,7 +1238,7 @@ fn main() -> Result<()> {
 
         // --output-timing: 音素タイミングをファイル (- で stdout) に書き出す
         if let Some(ref path) = cli.output_timing {
-            let timing = text_timing(&result, &voice.config().phoneme_id_map)
+            let timing = text_timing(&result, voice.config())
                 .context("Timing extraction failed")?
                 .ok_or_else(|| {
                     anyhow::anyhow!(
@@ -1524,6 +1526,49 @@ fn npy_shape(s: &str) -> Option<Vec<usize>> {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    /// Two phonemes of 2 and 3 frames; `hop_size` comes from config.json.
+    fn timing_with_hop(hop_json: &str) -> piper_plus::timing::TimingResult {
+        let config: piper_plus::config::VoiceConfig = serde_json::from_str(&format!(
+            r#"{{"phoneme_id_map": {{"a": [10], "b": [11]}},
+                "audio": {{"sample_rate": 22050{hop_json}}}}}"#
+        ))
+        .unwrap();
+        let result = piper_plus::SynthesisResult {
+            audio: vec![0; 22050],
+            sample_rate: 22050,
+            infer_seconds: 0.0,
+            audio_seconds: 1.0,
+            durations: Some(vec![2.0, 3.0]),
+            phoneme_ids: Some(vec![10, 11]),
+            leading_silence_seconds: 0.0,
+        };
+        text_timing(&result, &config)
+            .unwrap()
+            .expect("durations give timing")
+    }
+
+    #[test]
+    fn text_timing_frames_follow_the_config_hop_size() {
+        // #1084: the CLI used the default hop 256 whatever the config said,
+        // while the trims used audio.hop_size.
+        let timing = timing_with_hop(r#", "hop_size": 512"#);
+        let frame_ms = 512.0 / 22050.0 * 1000.0;
+        assert!((timing.phonemes[0].end_ms - 2.0 * frame_ms).abs() < 1e-6);
+        assert!((timing.phonemes[1].end_ms - 5.0 * frame_ms).abs() < 1e-6);
+    }
+
+    #[test]
+    fn text_timing_falls_back_to_the_default_hop_size() {
+        for hop_json in ["", r#", "hop_size": 0"#, r#", "hop_size": -1"#] {
+            let timing = timing_with_hop(hop_json);
+            let frame_ms = 256.0 / 22050.0 * 1000.0;
+            assert!(
+                (timing.phonemes[0].end_ms - 2.0 * frame_ms).abs() < 1e-6,
+                "{hop_json}"
+            );
+        }
+    }
 
     /// `cache_directory.env_override` from `test/model_resolution_vectors.json`.
     fn canonical_model_dir_env() -> String {

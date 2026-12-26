@@ -10,9 +10,9 @@
 #   peak_rms: peak 正規化後の RMS の差が `peak_rms_max_diff` 以下
 #   snr:      最小二乗でゲインを合わせたあとの SNR が `snr_min_db` 以上
 #   合格 = frames かつ (sha256 または (peak_rms かつ snr))
-# Python・Rust・Go・C#・C++ と WASM の AudioResult.toWav() は int16 にするときに
-# peak 正規化し、 WASM の CLI (bin/piper-cli.js) だけは [-1, 1] に clamp する
-# ([int16_conversion])。 音量だけの差は不一致に数えない。
+# 全 runtime (Python・Rust・Go・C#・C++・WASM の AudioResult.toWav() と CLI) は
+# 同じ式で float を int16 にする。 式は学習側の正本にビット単位で揃える規定で、
+# 共通 fixture で照合する ([int16_conversion])。 音量だけの差は不一致に数えない。
 # runtime-parity-deep.yml はこの判定で失敗にする (blocker)。 `chromaprint_max_hamming` と `mel_spec_max_mse` は現在の
 # 判定では使っていない。
 
@@ -34,23 +34,46 @@ peak_rms_max_diff = 0.005      # on peak-normalised samples
 chromaprint_max_hamming = 32   # /256-bit chunks; ~12% bit-difference allowance
 mel_spec_max_mse = 1.0e-3      # 80-bin log-mel, normalised
 # Gain-matched SNR. Measured on deterministic_phoneme_ids.jsonl in CI
-# (2026-10-25): python = rust = csharp sample-identical, go / cpp
-# ~97 dB, wasm ~75 dB (its CLI does not peak-normalise, so its int16
-# rounding noise is relatively larger).
+# (2026-10-25, before #1084): python = rust = csharp sample-identical,
+# go / cpp ~97 dB, wasm ~75 dB (its CLI then clamped to [-1, 1] and
+# rounded without peak-normalising, so its int16 rounding noise was
+# relatively larger). Since #1084 every runtime, the WASM CLI included,
+# converts with the [int16_conversion] rule (float32, truncation), so the
+# int16 step itself no longer adds runtime-specific noise; the figures
+# above are the pre-#1084 record, not a re-measurement.
 snr_min_db = 60.0
 sample_rate = 22050            # piper-plus uses 22.05 kHz mono throughout
 
 [int16_conversion]
-# float の出力を int16 の WAV にする方法と、 RMS の無音 trim (Strategy A の
-# 代替経路) が int16 を float に戻すときの割る数。 実装から読んだ値を記録
-# する (#1084)。 そろえるかどうかは音声の差を測ってから決めるので、 ここは
-# 規定ではなく記録。 tests/scripts/test_audio_parity.py が各 source を読んで
-# 照合する。
+# float の出力を int16 の WAV / PCM にする方法と、 RMS の無音 trim (Strategy A
+# の代替経路) が int16 を float に戻すときの割る数の規定 (#1084)。
 #
-# peak_normalized: scale = 32767 / max(0.01, max|x|) を掛けて int16 にする。
-# clamp_only:      x を [-1, 1] に clamp してから int16 にする。
-# WASM の sources は AudioResult.toWav() の floatToPcm16。 WASM の CLI
-# (bin/piper-cli.js の floatToInt16) は正規化せず clamp し、 x * 32767 を丸める。
+# 正本は学習側 src/python/piper_train/vits/utils.py:audio_float_to_int16。
+# 全 runtime はこれにビット単位で揃える:
+#   1. peak = max(|x|) を float32 で求める。
+#   2. scale = float32(32767 / max(0.01, peak))。 割り算は float32 に丸める
+#      (peak < 0.01 なら 3276700)。
+#   3. y = float32(x * scale) (float32 の乗算)。 Python runtime だけは続けて
+#      volume (既定 1.0) を掛ける。
+#   4. y を [-32767, 32767] に clip し、 0 方向に切り捨てて int16 にする。
+#      四捨五入はしない。
+#   5. 空の入力は空の出力。
+# 共通 fixture は scripts/regenerate_int16_conversion_fixture.py が正本の関数を
+# import して作り (--check で drift 検査)、 各 runtime のテスト
+# ([int16_conversion.tests]) が読んで完全一致を確かめる。
+# tests/scripts/test_audio_parity.py が各 source と各テストを読んで照合する。
+#
+# peak_normalized: 上の式で int16 にする runtime。 全 runtime が該当する。
+# clamp_only:      x を [-1, 1] に clamp して int16 にする runtime。 無い。
+# WASM の source は src/audio-result.js の floatToPcm16。 AudioResult.toWav() と
+# CLI (bin/piper-cli.js) の両方がこの関数を使う。
+canonical = "src/python/piper_train/vits/utils.py:audio_float_to_int16"
+fixture = "tests/fixtures/int16_conversion/cases.json"
+fixture_generator = "scripts/regenerate_int16_conversion_fixture.py"
+max_wav_value = 32767
+min_peak = 0.01
+rounding = "truncate_toward_zero"
+arithmetic = "float32"
 peak_normalized = ["python", "rust", "go", "csharp", "cpp", "wasm"]
 clamp_only = []
 
@@ -59,18 +82,26 @@ python = "src/python_run/piper_plus/util.py"
 rust = "src/rust/piper-core/src/audio.rs"
 go = "src/go/piperplus/wav.go"
 csharp = "src/csharp/PiperPlus.Core/Inference/PiperSession.cs"
-cpp = "src/cpp/piper.cpp"
+cpp = "src/cpp/audio_int16.hpp"
 wasm = "src/wasm/openjtalk-web/src/audio-result.js"
 
+[int16_conversion.tests]
+# fixture を読んで変換関数の出力と完全一致を確かめるテスト。
+python = "src/python_run/tests/test_int16_conversion_contract.py"
+rust = "src/rust/piper-core/tests/test_int16_conversion_contract.rs"
+go = "src/go/piperplus/int16_conversion_contract_test.go"
+csharp = "src/csharp/PiperPlus.Core.Tests/Int16ConversionContractTests.cs"
+cpp = "src/cpp/tests/test_int16_conversion_contract.cpp"
+wasm = "src/wasm/openjtalk-web/test/js/test-int16-conversion-contract.js"
+
 [int16_conversion.rms_trim_divisor]
-# int16 -> float の割る数。 0 は int16 にする前の float で trim するので
-# 割る数が無いことを表す。
+# RMS trim が int16 を float に戻すときの割る数。 全 runtime 32768。
 python = 32768
 rust = 32768
-go = 32767
-cpp = 32767
-csharp = 0
-wasm = 0
+go = 32768
+cpp = 32768
+csharp = 32768
+wasm = 32768
 
 [int16_conversion.rms_trim_sources]
 python = "src/python_run/piper_plus/voice.py"

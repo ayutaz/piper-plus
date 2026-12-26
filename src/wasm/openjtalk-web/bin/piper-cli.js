@@ -46,13 +46,12 @@ import { argv, exit, stdin, stdout, stderr } from 'node:process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import {
-  DEFAULT_HOP_SIZE,
   adjustScalesForShortInput,
+  applyPostTrim,
   padPhonemeIds,
-  trimEosRegion,
-  trimPaddingByDurations,
-  trimSilence,
+  resolveHopSize,
 } from '../src/short-text.js';
+import { floatToPcm16 } from '../src/audio-result.js';
 import { parseJsonlProsodyFeatures, prosodyFeedData } from '../src/jsonl-prosody.js';
 import { validateScales } from '../src/scales.js';
 import { emitModelNotice, getModelNotice } from '../src/model-manager.js';
@@ -173,17 +172,6 @@ function writeWav(samples, sampleRate, sink) {
     sink.write(header);
     sink.write(pcm);
   }
-}
-
-function floatToInt16(audio) {
-  const out = new Int16Array(audio.length);
-  for (let i = 0; i < audio.length; i++) {
-    let s = audio[i];
-    if (s > 1.0) s = 1.0;
-    if (s < -1.0) s = -1.0;
-    out[i] = Math.round(s * 32767);
-  }
-  return out;
 }
 
 async function loadOrt() {
@@ -319,18 +307,17 @@ async function main() {
     const outputs = await session.run(feeds);
     const audioName = session.outputNames.includes('output')
       ? 'output' : session.outputNames[0];
-    let audioFloat = outputs[audioName].data;
     const durations = outputs.durations?.data
       ? new Float32Array(outputs.durations.data) : null;
-    const hopSize = config?.audio?.hop_size > 0 ? config.audio.hop_size : DEFAULT_HOP_SIZE;
-    if (wasPadded) {
-      audioFloat = durations != null
-        ? trimPaddingByDurations(audioFloat, durations, frontPad, backPad, hopSize)
-        : trimSilence(audioFloat);
-    } else if (durations != null) {
-      audioFloat = trimEosRegion(audioFloat, durations, hopSize);
-    }
-    const audio = floatToInt16(audioFloat);
+    // The post-trim of PiperPlus._synthesizeIds(), in the Python order: the
+    // int16 scale comes from the whole model output (`peak`), then the trim
+    // (#1084). Peak-normalise like every other runtime
+    // (docs/spec/audio-parity-contract.toml [int16_conversion]); the CLI used
+    // to clamp to [-1, 1] and round instead.
+    const trimmed = applyPostTrim(outputs[audioName].data, durations, {
+      wasPadded, frontPad, backPad, hopSize: resolveHopSize(config),
+    });
+    const audio = floatToPcm16(trimmed.audio, trimmed.peak);
 
     const sink = entry.output_file ?? opts.outputFile;
     if (!sink || sink === '-') {

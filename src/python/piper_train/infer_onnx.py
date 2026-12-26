@@ -140,6 +140,28 @@ TRIM_EOS_MAX_FRAMES = 0
 # Default hop length when config.json does not declare audio.hop_size.
 DEFAULT_HOP_SIZE = 256
 
+
+def resolve_hop_size(config: dict | None) -> int:
+    """The hop length of *config*: ``audio.hop_size`` when it is a positive
+    whole number, else :data:`DEFAULT_HOP_SIZE`.
+
+    A missing, zero or negative value falls back to the default in every
+    runtime (docs/spec/short-text-contract.toml ``[trim] default_hop_size``,
+    shared cases ``trim.hop_size_cases`` of
+    tests/fixtures/short_text/contract.json).
+    """
+    audio = (config or {}).get("audio")
+    hop = audio.get("hop_size") if isinstance(audio, dict) else None
+    if (
+        isinstance(hop, (int, float))
+        and not isinstance(hop, bool)
+        and hop > 0
+        and float(hop).is_integer()
+    ):
+        return int(hop)
+    return DEFAULT_HOP_SIZE
+
+
 # Speaker embedding dimension for CAM++ models
 _SPK_EMBED_DIM = 192
 
@@ -309,45 +331,39 @@ def _trim_silence(
 ) -> np.ndarray:
     """Trim leading and trailing silence from int16 audio.
 
-    Uses a sliding RMS window of 256 samples. Keeps at least
-    TRIM_MIN_SAMPLES to avoid producing empty audio.
+    Same rule as the canonical ``_trim_silence`` of
+    ``src/python_run/piper_plus/voice.py`` (``docs/spec/short-text-contract.toml``
+    ``[trim]``, checked against ``tests/fixtures/short_text/rms_trim_cases.json``,
+    #1084): the windows are the ``len // 256`` non-overlapping blocks from 0
+    and the remainder is never measured; a window is sound when the RMS of
+    ``s / 32768`` is above TRIM_THRESHOLD_RMS. At least TRIM_MIN_SAMPLES
+    (a constant, whatever ``sample_rate`` is) are kept. This used a sliding
+    window, so it cut at other sample positions than every other runtime.
+    ``sample_rate`` is only used in the debug log.
     """
     window_size = 256
     n = len(audio)
 
-    if n <= window_size:
+    if n <= TRIM_MIN_SAMPLES:
         return audio
 
-    # Convert to float for RMS calculation
-    audio_f = audio.astype(np.float32) / 32768.0
+    n_windows = n // window_size
+    audio_f = audio[: n_windows * window_size].astype(np.float32) / 32768.0
+    rms_values = np.sqrt(np.mean(audio_f.reshape(n_windows, window_size) ** 2, axis=1))
 
-    # Compute RMS for each window position
-    # Use a cumulative sum approach for efficiency
-    sq = audio_f**2
-    cumsum = np.concatenate([[0.0], np.cumsum(sq)])
-    num_windows = n - window_size + 1
-    if num_windows <= 0:
-        return audio
-
-    window_sums = cumsum[window_size:] - cumsum[:num_windows]
-    rms_values = np.sqrt(window_sums / window_size)
-
-    # Find first window above threshold (start of non-silence)
     above = np.where(rms_values > TRIM_THRESHOLD_RMS)[0]
     if len(above) == 0:
         # Entire audio is silence -- keep minimum
-        return audio[:TRIM_MIN_SAMPLES] if n > TRIM_MIN_SAMPLES else audio
+        return audio[:TRIM_MIN_SAMPLES]
 
-    start = above[0]
-    end = above[-1] + window_size  # include the last non-silent window
+    start = int(above[0]) * window_size
+    end = min((int(above[-1]) + 1) * window_size, n)
 
     # Enforce minimum length
-    trimmed_len = end - start
-    if trimmed_len < TRIM_MIN_SAMPLES:
+    if end - start < TRIM_MIN_SAMPLES:
         # Centre the minimum window around the detected content
         centre = (start + end) // 2
-        half = TRIM_MIN_SAMPLES // 2
-        start = max(0, centre - half)
+        start = max(0, centre - TRIM_MIN_SAMPLES // 2)
         end = min(n, start + TRIM_MIN_SAMPLES)
         start = max(0, end - TRIM_MIN_SAMPLES)
 
@@ -1552,12 +1568,11 @@ def main():
             _LOGGER.error("phoneme_id_map not found in config.json")
             sys.exit(1)
 
-        # If --hop-size was left at the default and config supplies it,
-        # honour the config value so durations-based trim has the right
-        # sample/frame conversion (issue #356, cross-runtime contract).
-        config_hop_size = config.get("audio", {}).get("hop_size")
-        if config_hop_size and args.hop_size == DEFAULT_HOP_SIZE:
-            args.hop_size = int(config_hop_size)
+        # If --hop-size was left at the default, take the config's hop so
+        # the durations-based trim has the right sample/frame conversion
+        # (issue #356, cross-runtime contract).
+        if args.hop_size == DEFAULT_HOP_SIZE:
+            args.hop_size = resolve_hop_size(config)
 
         _LOGGER.info("Loaded phoneme_id_map from %s", config_path)
 

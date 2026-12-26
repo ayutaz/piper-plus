@@ -75,34 +75,45 @@ func (r *SynthesisResult) AudioFloat32() []float32 {
 	return out
 }
 
-// peakNormalize scales float32 audio samples to int16 range using peak
-// normalization. The peak amplitude is mapped to 32767; samples are clamped
-// to [-32767, 32767].
+// peakNormalize converts float32 model output to int16 PCM the way the
+// training-side src/python/piper_train/vits/utils.py:audio_float_to_int16
+// does, bit for bit (#1084): peak = max|x| in float32, scale =
+// float32(32767 / max(0.01, peak)), y = float32(x * scale), clip to
+// [-32767, 32767] and truncate toward zero. Every step stays in float32; the
+// float64 arithmetic used before truncated some samples one lower.
+// Checked against tests/fixtures/int16_conversion/cases.json
+// (docs/spec/audio-parity-contract.toml [int16_conversion]).
+// NaN/Inf samples are left out of the peak; NaN becomes 0.
 func peakNormalize(audioFloat []float32) []int16 {
-	// Find peak amplitude, skipping NaN/Inf values.
-	var peak float64
+	var peak float32
 	for _, s := range audioFloat {
-		v := float64(s)
-		if math.IsNaN(v) || math.IsInf(v, 0) {
+		if math.IsNaN(float64(s)) || math.IsInf(float64(s), 0) {
 			continue
 		}
-		if a := math.Abs(v); a > peak {
+		if a := float32(math.Abs(float64(s))); a > peak {
 			peak = a
 		}
 	}
 
-	scale := float64(math.MaxInt16) / math.Max(0.01, peak)
+	// Python compares the float32 peak with the float64 0.01, then rounds the
+	// quotient to float32 (3276700 for a peak below 0.01).
+	scale := float32(float64(math.MaxInt16) / math.Max(0.01, float64(peak)))
 
 	out := make([]int16, len(audioFloat))
 	for i, s := range audioFloat {
-		v := float64(s) * scale
-		// Clamp to int16 range [MinInt16, MaxInt16].
-		if v > math.MaxInt16 {
-			v = math.MaxInt16
-		} else if v < math.MinInt16 {
-			v = math.MinInt16
+		// The explicit conversion rounds the product to float32 and keeps
+		// the compiler from fusing it into a wider operation.
+		v := float32(s * scale)
+		switch {
+		case math.IsNaN(float64(v)):
+			out[i] = 0
+		case v > math.MaxInt16:
+			out[i] = math.MaxInt16
+		case v < -math.MaxInt16:
+			out[i] = -math.MaxInt16
+		default:
+			out[i] = int16(v) // truncates toward zero
 		}
-		out[i] = int16(v)
 	}
 	return out
 }

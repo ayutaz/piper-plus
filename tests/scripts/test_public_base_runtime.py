@@ -329,7 +329,9 @@ def test_wasm_runner_writes_wav_with_the_package_int16_conversion():
     """The WASM runner peak-normalizes like the other five runtimes.
 
     It scaled the model output by 32767 without normalizing, so its WAVs were
-    up to 27 dB quieter than the native ones (zh at -42.5 dBFS RMS).
+    up to 27 dB quieter than the native ones (zh at -42.5 dBFS RMS). The
+    scale is the peak of the whole model output from ``_synthesizeIds``, taken
+    before the post trim as the native runtimes do (#1084).
     """
     from pathlib import Path
 
@@ -338,5 +340,6 @@ def test_wasm_runner_writes_wav_with_the_package_int16_conversion():
         / "src/wasm/openjtalk-web/scripts/public-base-runtime.mjs"
     ).read_text(encoding="utf-8")
     assert 'import { floatToPcm16 } from "../src/audio-result.js";' in runner
-    assert "floatToPcm16(audio)" in runner
+    assert "peak: outputPeak } = await piper._synthesizeIds(" in runner
+    assert "floatToPcm16(audio, outputPeak)" in runner
     assert "* 32767" not in runner

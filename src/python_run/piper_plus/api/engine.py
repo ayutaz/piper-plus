@@ -18,6 +18,7 @@ from pathlib import Path
 import numpy as np
 import onnxruntime as ort
 
+from ..config import resolve_hop_size
 from ..util import audio_float_to_int16 as _voice_audio_float_to_int16
 
 # PiperVoice's session, warmup and short-text steps, so this engine (and the
@@ -27,10 +28,10 @@ from ..voice import (
     _create_session_with_cache,
     _get_env_intra_thread_limit,
     _pad_phoneme_ids,
+    _rms_trim_range,
     _short_text_noise_scales,
     _trim_eos_region,
     _trim_padding_by_durations,
-    _trim_silence,
     _warmup_session,
 )
 
@@ -40,10 +41,6 @@ logger = logging.getLogger(__name__)
 # VITS is a small model (15-75 MB); more than 4 intra-op threads adds
 # synchronization overhead that exceeds the parallelism benefit.
 MAX_INTRA_THREADS = 4
-
-# hop_size of the bundled models (22050 Hz, 256-sample hop); used when the
-# config has no ``audio.hop_size``.
-DEFAULT_HOP_SIZE = 256
 
 # Speaker embedding size when the graph does not declare it: PiperVoice's
 # CAM++ 192 (PR #222 / DR-008). A legacy 256-dim ECAPA-TDNN export declares
@@ -401,7 +398,8 @@ def _synthesize_short_text_aware(
     outputs = session.run(None, feed)
     output_names = [o.name for o in session.get_outputs()]
     audio_idx = output_names.index("output") if "output" in output_names else 0
-    audio = convert(np.asarray(outputs[audio_idx]).reshape(-1))
+    raw_audio = np.asarray(outputs[audio_idx]).reshape(-1)
+    audio = convert(raw_audio)
 
     if not has_bos_eos:
         return audio
@@ -411,17 +409,19 @@ def _synthesize_short_text_aware(
         dur_idx = output_names.index("durations")
         if dur_idx < len(outputs):
             durations = np.asarray(outputs[dur_idx]).reshape(-1)
-    hop_size = int((config or {}).get("audio", {}).get("hop_size", DEFAULT_HOP_SIZE))
+    hop_size = resolve_hop_size(config)
 
     if was_padded:
         if durations is not None:
             return _trim_padding_by_durations(
                 audio, durations, front_pad, back_pad, hop_size
             )
-        if audio.dtype == np.int16:
-            return _trim_silence(audio)
-        # _trim_silence reads int16-scaled samples; keep the float values.
-        return _trim_silence(audio * 32768.0) / 32768.0
+        # The RMS trim decides on the peak-normalised int16 samples, as
+        # PiperVoice does, for the float output too (#1084): scaling the
+        # clipped float by 32768 skipped the peak normalisation, so a quiet
+        # model's speech read as silence.
+        start, end = _rms_trim_range(_voice_audio_float_to_int16(raw_audio))
+        return audio[start:end]
     if durations is not None:
         # Issue #499: the EOS frames carry decoder leakage.
         return _trim_eos_region(audio, durations, hop_size)

@@ -109,12 +109,16 @@ int main(int argc, char *argv[]) {
         if (write_wav_header(f, num_samples, sample_rate) != 0) {
             write_ok = 0;
         }
-        /* Convert float32 [-1,1] to int16 */
+        /* int16 = truncate(clamp(s * 32767, -32767, 32767)), in float32 (#1084).
+         * The C API already scales each output by the peak of the whole model
+         * output, before its silence trim (x / max(0.01, peak)), so this is the
+         * canonical audio_float_to_int16 rule with that peak. Taking the peak of
+         * these samples again would rescale audio whose peak was trimmed off. */
         for (int32_t i = 0; i < num_samples && write_ok; i++) {
-            float s = samples[i];
-            if (s > 1.0f) s = 1.0f;
-            if (s < -1.0f) s = -1.0f;
-            int16_t pcm = (int16_t)(s * 32767.0f);
+            float y = samples[i] * 32767.0f;
+            if (y > 32767.0f) y = 32767.0f;
+            if (y < -32767.0f) y = -32767.0f;
+            int16_t pcm = (int16_t)y;
             if (fwrite(&pcm, 2, 1, f) != 1) {
                 fprintf(stderr, "Error: failed to write PCM sample %d\n", i);
                 write_ok = 0;

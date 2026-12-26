@@ -1,0 +1,306 @@
+{
+  "schema_version": 1,
+  "comment": "RMS silence-trim cases (Strategy A fallback without durations, #1084). Regenerate via `python scripts/regenerate_rms_trim_fixture.py`. Source: _trim_silence of src/python_run/piper_plus/voice.py. runs = [sample_count, int16_value] pairs of the peak-normalised int16 audio; the trim keeps audio[expected_start:expected_end].",
+  "threshold_rms": 0.01,
+  "window_size": 256,
+  "min_samples": 2205,
+  "int16_divisor": 32768,
+  "rms_window": "non_overlapping_drop_remainder",
+  "cases": [
+    {
+      "name": "all_silence",
+      "description": "No window is above the threshold: keep the first min_samples.",
+      "runs": [
+        [
+          4000,
+          0
+        ]
+      ],
+      "length": 4000,
+      "expected_start": 0,
+      "expected_end": 2205
+    },
+    {
+      "name": "quiet_noise_is_silence",
+      "description": "A window RMS of 0.003 is below 0.01, so this is silence too.",
+      "runs": [
+        [
+          512,
+          0
+        ],
+        [
+          2560,
+          100
+        ],
+        [
+          512,
+          0
+        ]
+      ],
+      "length": 3584,
+      "expected_start": 0,
+      "expected_end": 2205
+    },
+    {
+      "name": "length_equal_to_min_samples_untouched",
+      "description": "len <= min_samples: returned as is, leading silence included.",
+      "runs": [
+        [
+          1000,
+          0
+        ],
+        [
+          1205,
+          3000
+        ]
+      ],
+      "length": 2205,
+      "expected_start": 0,
+      "expected_end": 2205
+    },
+    {
+      "name": "length_below_min_samples_untouched",
+      "description": "len < min_samples: returned as is.",
+      "runs": [
+        [
+          100,
+          0
+        ],
+        [
+          1000,
+          3000
+        ],
+        [
+          100,
+          0
+        ]
+      ],
+      "length": 1200,
+      "expected_start": 0,
+      "expected_end": 1200
+    },
+    {
+      "name": "leading_and_trailing_silence",
+      "description": "Silence before and after whole windows of sound is cut.",
+      "runs": [
+        [
+          1024,
+          0
+        ],
+        [
+          2560,
+          3000
+        ],
+        [
+          1100,
+          0
+        ]
+      ],
+      "length": 4684,
+      "expected_start": 1024,
+      "expected_end": 3584
+    },
+    {
+      "name": "negative_amplitude",
+      "description": "The sign does not matter to the RMS.",
+      "runs": [
+        [
+          512,
+          0
+        ],
+        [
+          2560,
+          -3000
+        ],
+        [
+          512,
+          0
+        ]
+      ],
+      "length": 3584,
+      "expected_start": 512,
+      "expected_end": 3072
+    },
+    {
+      "name": "interior_silence_kept",
+      "description": "Only leading and trailing silence is cut; a gap inside stays.",
+      "runs": [
+        [
+          512,
+          0
+        ],
+        [
+          512,
+          3000
+        ],
+        [
+          2048,
+          0
+        ],
+        [
+          512,
+          3000
+        ],
+        [
+          512,
+          0
+        ]
+      ],
+      "length": 4096,
+      "expected_start": 512,
+      "expected_end": 3584
+    },
+    {
+      "name": "sound_straddles_window_boundaries",
+      "description": "Sound from 1000 to 3499: the windows holding its first and last samples count, so the slice snaps outwards to window edges.",
+      "runs": [
+        [
+          1000,
+          0
+        ],
+        [
+          2500,
+          3000
+        ],
+        [
+          1500,
+          0
+        ]
+      ],
+      "length": 5000,
+      "expected_start": 768,
+      "expected_end": 3584
+    },
+    {
+      "name": "single_click_window_is_silence",
+      "description": "One loud sample in a window gives RMS 3000/32768/16 = 0.0057, below the threshold, so that window stays silent.",
+      "runs": [
+        [
+          300,
+          0
+        ],
+        [
+          1,
+          3000
+        ],
+        [
+          700,
+          0
+        ],
+        [
+          2560,
+          3000
+        ],
+        [
+          1000,
+          0
+        ]
+      ],
+      "length": 4561,
+      "expected_start": 768,
+      "expected_end": 3584
+    },
+    {
+      "name": "sound_only_in_remainder_is_dropped",
+      "description": "Windows are len // 256 non-overlapping blocks from 0; the remainder is not measured, so sound only there counts as silence.",
+      "runs": [
+        [
+          2560,
+          0
+        ],
+        [
+          100,
+          3000
+        ]
+      ],
+      "length": 2660,
+      "expected_start": 0,
+      "expected_end": 2205
+    },
+    {
+      "name": "remainder_dropped_from_end",
+      "description": "Sound everywhere: the end is the end of the last full window, not len, because the remainder is not measured.",
+      "runs": [
+        [
+          3000,
+          3000
+        ]
+      ],
+      "length": 3000,
+      "expected_start": 0,
+      "expected_end": 2816
+    },
+    {
+      "name": "full_scale_sound",
+      "description": "A full-scale run is kept whole (len is a multiple of 256).",
+      "runs": [
+        [
+          4096,
+          32767
+        ]
+      ],
+      "length": 4096,
+      "expected_start": 0,
+      "expected_end": 4096
+    },
+    {
+      "name": "short_sound_expands_around_center",
+      "description": "Two loud windows (512 samples) are shorter than min_samples: the slice grows to min_samples around their center.",
+      "runs": [
+        [
+          2048,
+          0
+        ],
+        [
+          512,
+          3000
+        ],
+        [
+          2048,
+          0
+        ]
+      ],
+      "length": 4608,
+      "expected_start": 1202,
+      "expected_end": 3407
+    },
+    {
+      "name": "short_sound_expands_from_head",
+      "description": "The expansion would start before 0, so it starts at 0.",
+      "runs": [
+        [
+          256,
+          0
+        ],
+        [
+          256,
+          3000
+        ],
+        [
+          4000,
+          0
+        ]
+      ],
+      "length": 4512,
+      "expected_start": 0,
+      "expected_end": 2205
+    },
+    {
+      "name": "short_sound_expands_to_tail",
+      "description": "The expansion would end past len, so it ends at len and starts min_samples earlier; the unmeasured remainder is kept.",
+      "runs": [
+        [
+          4000,
+          0
+        ],
+        [
+          300,
+          3000
+        ]
+      ],
+      "length": 4300,
+      "expected_start": 2095,
+      "expected_end": 4300
+    }
+  ]
+}

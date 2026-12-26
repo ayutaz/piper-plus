@@ -49,6 +49,7 @@ from piper_train.infer_onnx import (
     get_text_phonemizer,
     ids_have_bos_eos,
     prepare_short_text_input,
+    resolve_hop_size,
     resolve_language_id,
     trim_short_text_output,
 )
@@ -103,9 +104,8 @@ class SSMLInputError(ValueError):
 
 
 # Used when config.json has no ``audio`` section (all shipped models are
-# 22050 Hz with a 256-sample hop).
+# 22050 Hz; the hop comes from resolve_hop_size).
 DEFAULT_SAMPLE_RATE = 22050
-DEFAULT_HOP_SIZE = 256
 
 
 def _sanitize_for_log(value: str) -> str:
@@ -257,7 +257,7 @@ class PiperInferenceEngine:
         # Frame hop used to convert durations to milliseconds. config.json
         # names it ``hop_size`` like every other runtime
         # (``docs/spec/phoneme-timing-contract.toml``).
-        self.hop_size: int = int(audio_config.get("hop_size", DEFAULT_HOP_SIZE))
+        self.hop_size: int = resolve_hop_size(config)
 
         # Load ONNX model with optimized session options + cache
         self.model = create_session_with_cache(model_path, device=device)

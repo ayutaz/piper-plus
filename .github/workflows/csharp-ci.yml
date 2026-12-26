@@ -51,6 +51,7 @@ on:
       # Read by InlinePhonemeContractTests (#1087).
       - 'tests/fixtures/phoneme_input/inline_cases.json'
       - 'tests/fixtures/short_text/**'
+      - 'tests/fixtures/int16_conversion/**'
       - 'tests/fixtures/ort_session/**'
       # Read by the SSML fixture tests (#1091).
       - 'tests/fixtures/ssml/**'
@@ -128,6 +129,7 @@ on:
       # Read by InlinePhonemeContractTests (#1087).
       - 'tests/fixtures/phoneme_input/inline_cases.json'
       - 'tests/fixtures/short_text/**'
+      - 'tests/fixtures/int16_conversion/**'
       - 'tests/fixtures/ort_session/**'
       # Read by the SSML fixture tests (#1091).
       - 'tests/fixtures/ssml/**'

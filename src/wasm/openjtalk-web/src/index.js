@@ -169,11 +169,9 @@ function isWarmupDisabledByEnv(env = globalThis.process?.env) {
 }
 
 import {
-  DEFAULT_HOP_SIZE,
+  applyPostTrim,
   padPhonemeIds,
-  trimPaddingByDurations,
-  trimEosRegion,
-  trimSilence,
+  resolveHopSize,
   adjustScalesForShortInput,
 } from "./short-text.js";
 export {
@@ -185,6 +183,9 @@ export {
   trimPaddingByDurations,
   trimEosRegion,
   trimSilence,
+  rmsTrimRange,
+  applyPostTrim,
+  resolveHopSize,
   adjustScalesForShortInput,
 } from "./short-text.js";
 
@@ -327,7 +328,7 @@ export class PiperPlus {
     const { phonemeIds, prosodyFeatures } = await this._textToPhonemeIds(text, language);
 
     // 2. Short-text handling, ONNX inference and the post-trims
-    const { audio, durations } = await this._synthesizeIds(phonemeIds, prosodyFeatures, {
+    const { audio, durations, peak } = await this._synthesizeIds(phonemeIds, prosodyFeatures, {
       ...scales,
       language,
       speakerEmbedding: options.speakerEmbedding,
@@ -336,7 +337,7 @@ export class PiperPlus {
     // 3. Wrap result — include phoneme timing when the model supports it
     const sampleRate = this._config.audio?.sample_rate ?? DEFAULT_SAMPLE_RATE;
     const timing = this._createTiming(durations, phonemeIds);
-    return new AudioResult(audio, sampleRate, timing);
+    return new AudioResult(audio, sampleRate, timing, peak);
   }
 
   /**
@@ -367,8 +368,10 @@ export class PiperPlus {
    * `synthesizeStreaming()`, each segment of `synthesizeSsml()` and
    * `synthesizeWithVoiceCloning()` share it.
    *
-   * @returns {Promise<{ audio: Float32Array, durations: Float32Array|null }>}
+   * @returns {Promise<{ audio: Float32Array, durations: Float32Array|null, peak: number }>}
    *   `durations` are those of the padded ids, as `_infer` returns them.
+   *   `peak` is the peak of the model output before the trim, which the
+   *   int16 conversion scales by (`AudioResult` / `floatToPcm16`, #1084).
    * @private
    */
   async _synthesizeIds(
@@ -390,31 +393,17 @@ export class PiperPlus {
       language,
       speakerEmbedding,
     });
-    let audio = inferResult.audio;
     const durations = inferResult.durations;
-    // `_infer` gives a Float32Array or null; `!== null && !== undefined` keeps
-    // the old `!= null` test without loose equality.
-    const hasDurations = durations !== null && durations !== undefined;
-    const hop = this._hopSize();
-
-    // --- Strategy A (post-step): Trim padding-induced audio ---
-    // Prefer the durations-based precise trim (issue #356); fall back to
-    // the legacy RMS trim only when durations are unavailable.
-    if (wasPadded) {
-      if (hasDurations) {
-        audio = trimPaddingByDurations(audio, durations, frontPad, backPad, hop);
-      } else {
-        audio = trimSilence(audio);
-      }
-    } else if (hasDurations) {
-      // Tier 1 workaround for Issue #499: even without short-text
-      // padding, the EOS region carries decoder leakage that sounds like
-      // the final syllable was repeated. Strategy A above already handles
-      // this for padded inputs; this branch applies the same EOS-region
-      // drop to long-text outputs.
-      audio = trimEosRegion(audio, durations, hop);
-    }
-    return { audio, durations };
+    // --- Strategy A (post-step) / Issue #499 EOS-region trim ---
+    // `peak` is the peak of the whole output: the WAV is scaled by it, as
+    // the Python runtime converts the whole output to int16 before the trim.
+    const { audio, peak } = applyPostTrim(inferResult.audio, durations, {
+      wasPadded,
+      frontPad,
+      backPad,
+      hopSize: this._hopSize(),
+    });
+    return { audio, durations, peak };
   }
 
   /**
@@ -584,7 +573,7 @@ export class PiperPlus {
 
     // 2. Short-text handling, ONNX inference with the speaker embedding and
     //    the post-trims of synthesize()
-    const { audio, durations } = await this._synthesizeIds(phonemeIds, prosodyFeatures, {
+    const { audio, durations, peak } = await this._synthesizeIds(phonemeIds, prosodyFeatures, {
       ...scales,
       language,
       speakerEmbedding,
@@ -595,7 +584,7 @@ export class PiperPlus {
     //    PiperVoice.synthesize_with_timing (`original_ids`) build it.
     const sampleRate = this._config.audio?.sample_rate ?? DEFAULT_SAMPLE_RATE;
     const timing = this._createTiming(durations, phonemeIds);
-    return new AudioResult(audio, sampleRate, timing);
+    return new AudioResult(audio, sampleRate, timing, peak);
   }
 
   /**
@@ -1141,8 +1130,7 @@ export class PiperPlus {
    * @private
    */
   _hopSize() {
-    const hopSize = this._config?.audio?.hop_size;
-    return Number.isFinite(hopSize) && hopSize > 0 ? hopSize : DEFAULT_HOP_SIZE;
+    return resolveHopSize(this._config);
   }
 
   /**
