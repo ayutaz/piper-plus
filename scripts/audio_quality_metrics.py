@@ -14,9 +14,9 @@ comment 用 markdown に出力する。PESQ-WB / STOI / UTMOS22 は旧baseline s
                     CER/WERを計算し、metrics.json + Bencher Adapter互換JSONを出力する。
 * ``diff``        — metrics.json と baseline JSON を比較し、 threshold 超過
                     sample を markdown に出力する。
-* ``synthesize-stubs`` — テスト時に WAV を合成せず metrics.json に zeros を入れる
-                         dry-run。 informational tier の初回 PR で workflow
-                         を green にするための bootstrap。
+* ``synthesize-stubs`` — テスト時に WAV を合成せず、全指標が null (未測定) の
+                         metrics.json を書く dry-run。 0.0 は「誤りなし」と
+                         読めるので使わない。
 
 ASRはローカルのwhisper.cpp CLIと重みを使う。実行できない場合は状態を
 ``missing_asr`` / ``asr_failed`` として記録し、``--allow-missing-deps`` 指定時だけ
@@ -58,6 +58,14 @@ QUALITY_METRIC_KEYS = (
     "pcm_saturation_fraction",
 )
 DEFAULT_LANGUAGES = ("ja", "en")
+# Languages scored by character error rate instead of word error rate.
+# ja / zh are written without spaces, so a whitespace split makes the whole
+# sentence one token and the rate can only be 0 or 1. ko is written with
+# spaces between eojeol, but recognizers place those spaces inconsistently
+# and particles attach to the word, so syllable-level CER (spaces removed) is
+# the usual Korean ASR metric. Every other language in the project
+# (en / es / fr / pt / sv) is space-delimited and keeps WER.
+CHARACTER_ERROR_LANGUAGES = frozenset({"ja", "zh", "ko"})
 EXPECTED_SAMPLE_RATE = 22050
 
 
@@ -97,6 +105,9 @@ class DiffEntry:
     threshold: float
     direction: str  # "drop" | "increase"
     regression: bool
+    # The baseline measured this value but the current run did not (failed
+    # measurement or a sample that is gone). Counted as a regression.
+    missing: bool = False
 
     def render(self) -> str:
         b = "—" if self.baseline is None else f"{self.baseline:.3f}"
@@ -107,6 +118,8 @@ class DiffEntry:
             sign = "+" if self.delta > 0 else ""
             d = f"{sign}{self.delta:.3f}"
         flag = " ⚠️" if self.regression else ""
+        if self.missing:
+            return f"| `{self.id}` | {self.metric} | {b} | {c} | missing{flag} |"
         threshold = (
             ""
             if self.metric in QUALITY_METRIC_KEYS and self.metric != "cer"
@@ -122,6 +135,10 @@ class DiffReport:
     samples_checked: int = 0
     missing_baseline: bool = False
     schema_version: int = 1
+    # Number of (sample, metric) values the baseline has and the current run
+    # lacks, and the baseline sample IDs absent from the current run.
+    missing: int = 0
+    missing_samples: list[str] = field(default_factory=list)
 
 
 def load_manifest(path: Path) -> list[dict]:
@@ -133,8 +150,36 @@ def load_baseline(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+_SYNTHESIS_PROVENANCE_KEYS: tuple[tuple[str, ...], ...] = (
+    ("model", "sha256"),
+    ("config", "sha256"),
+    ("manifest_sha256",),
+    ("deterministic_inference",),
+)
+
+
+def _nested_get(mapping: Any, path: tuple[str, ...]) -> Any:
+    for key in path:
+        if not isinstance(mapping, dict):
+            return None
+        mapping = mapping.get(key)
+    return mapping
+
+
+def _sample_error_units(sample: dict) -> frozenset[str]:
+    """Return which error rates (``cer`` / ``wer``) a metrics sample carries."""
+    asr = sample.get("asr") or {}
+    metrics = sample.get("metrics") or {}
+    units = set()
+    if asr.get("cer") is not None:
+        units.add("cer")
+    if asr.get("wer") is not None or metrics.get("wer") is not None:
+        units.add("wer")
+    return frozenset(units)
+
+
 def validate_comparison_provenance(current: dict, baseline: dict) -> None:
-    """Reject silently incomparable corpus or recognizer settings."""
+    """Reject silently incomparable corpus, synthesis, or recognizer settings."""
     current_prov = current.get("provenance", {})
     baseline_prov = baseline.get("provenance", {})
     for key in ("manifest_sha256", "languages"):
@@ -157,6 +202,46 @@ def validate_comparison_provenance(current: dict, baseline: dict) -> None:
             and current_value != baseline_value
         ):
             raise ValueError(f"comparison ASR provenance mismatch: whisper_cpp.{key}")
+    # The WAVs must come from the same model, config, corpus and inference
+    # settings. When both runs recorded a synthesis block, a value present on
+    # only one side is a mismatch too: the origin of the other WAVs is unknown.
+    # Runs without synthesis.json (legacy baselines, stubs) are not checked.
+    current_synthesis = current_prov.get("synthesis")
+    baseline_synthesis = baseline_prov.get("synthesis")
+    if isinstance(current_synthesis, dict) and isinstance(baseline_synthesis, dict):
+        for path in _SYNTHESIS_PROVENANCE_KEYS:
+            if _nested_get(current_synthesis, path) != _nested_get(
+                baseline_synthesis, path
+            ):
+                raise ValueError(
+                    "comparison synthesis provenance mismatch: synthesis."
+                    + ".".join(path)
+                )
+    # An evaluator that changed a sample from WER to CER (zh before #1441)
+    # produces numbers that cannot be subtracted.
+    baseline_units = {
+        str(sample.get("id")): _sample_error_units(sample)
+        for sample in baseline.get("samples", [])
+        if isinstance(sample, dict)
+    }
+    for sample in current.get("samples", []):
+        if not isinstance(sample, dict):
+            continue
+        current_units = _sample_error_units(sample)
+        baseline_units_for_sample = baseline_units.get(
+            str(sample.get("id")), frozenset()
+        )
+        if (
+            current_units
+            and baseline_units_for_sample
+            and current_units.isdisjoint(baseline_units_for_sample)
+        ):
+            raise ValueError(
+                f"comparison error-rate unit mismatch for {sample.get('id')}: "
+                f"baseline {'/'.join(sorted(baseline_units_for_sample))}, "
+                f"current {'/'.join(sorted(current_units))}; recompute "
+                "the baseline with the same evaluator"
+            )
 
 
 def sha256_file(path: Path) -> str:
@@ -181,6 +266,16 @@ def select_languages(samples: list[dict], languages: list[str]) -> list[dict]:
         raise ValueError(
             "manifest samples must contain non-empty text or expected_text"
         )
+    empty_after_normalization = [
+        str(row.get("id"))
+        for row in samples
+        if not _tokenize_asr(expected_spoken_text(row), str(row.get("language", "")))
+    ]
+    if empty_after_normalization:
+        raise ValueError(
+            "manifest expected text is empty after normalization: "
+            + ", ".join(empty_after_normalization)
+        )
     allowed = set(languages)
     unknown = sorted(allowed - {row.get("language") for row in samples})
     if unknown:
@@ -191,12 +286,22 @@ def select_languages(samples: list[dict], languages: list[str]) -> list[dict]:
     return selected
 
 
+def _base_language(language: str) -> str:
+    """Return the primary subtag: ``zh-CN`` / ``ja_JP`` -> ``zh`` / ``ja``."""
+    return re.split(r"[-_]", str(language).strip().lower(), maxsplit=1)[0]
+
+
+def error_rate_unit(language: str) -> str:
+    """Return ``"cer"`` or ``"wer"``: the error rate reported for a language."""
+    return "cer" if _base_language(language) in CHARACTER_ERROR_LANGUAGES else "wer"
+
+
 def normalize_expected_text(text: str, language: str) -> str:
     """Normalize expected spoken text without an ASR or language model."""
     text = re.sub(r"<break\b[^>]*/?>", " ", text, flags=re.IGNORECASE)
     text = re.sub(r"</?speak\b[^>]*>", " ", text, flags=re.IGNORECASE)
     text = unicodedata.normalize("NFKC", text).casefold()
-    if language == "ja":
+    if error_rate_unit(language) == "cer":
         return "".join(
             ch
             for ch in text
@@ -258,7 +363,9 @@ def _edit_counts(reference: list[str], hypothesis: list[str]) -> dict[str, int]:
 
 def _tokenize_asr(text: str, language: str) -> list[str]:
     normalized = normalize_expected_text(text, language)
-    return list(normalized) if language == "ja" else normalized.split()
+    return (
+        list(normalized) if error_rate_unit(language) == "cer" else normalized.split()
+    )
 
 
 def _wav_stats(path: Path, expected_sample_rate: int) -> dict[str, Any]:
@@ -368,7 +475,7 @@ def run_whisper_cpp(
                 "-f",
                 str(wav_path),
                 "-l",
-                language,
+                _base_language(language),
                 "-oj",
                 "-of",
                 str(output_prefix),
@@ -423,18 +530,15 @@ def _asr_metrics(
         "annotation": sample.get("expected_text_note"),
         "audio_status": wav_stats.get("status"),
     }
-    if asr.get("status") in {"recognized", "no_speech"}:
+    unit = error_rate_unit(language)
+    if asr.get("status") in {"recognized", "no_speech"} and reference_tokens:
         counts = _edit_counts(reference_tokens, hypothesis_tokens)
-        denominator = max(len(reference_tokens), 1)
+        rate = counts["edit_distance"] / len(reference_tokens)
         result.update(
             {
                 **counts,
-                "cer": counts["edit_distance"] / denominator
-                if language == "ja"
-                else None,
-                "wer": counts["edit_distance"] / denominator
-                if language != "ja"
-                else None,
+                "cer": rate if unit == "cer" else None,
+                "wer": rate if unit == "wer" else None,
             }
         )
     else:
@@ -694,6 +798,24 @@ def threshold_for(metric: str, thresholds: dict[str, float]) -> float:
     return thresholds.get(key, 0.05 if metric in {"wer", "cer"} else 0.0)
 
 
+_DIFF_METRICS = frozenset(METRIC_KEYS) | frozenset(QUALITY_METRIC_KEYS)
+
+
+def _measurement(value: Any) -> float | None:
+    """Return a finite number, or None (missing) for null / NaN / inf / bool."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if math.isfinite(value) else None
+
+
+def _baseline_values(ref: dict[str, Any]) -> dict[str, Any]:
+    return {
+        **(ref.get("metrics") or {}),
+        **(ref.get("quality") or {}),
+        "cer": (ref.get("asr") or {}).get("cer"),
+    }
+
+
 def compute_diff(
     metrics: list[MetricsRow],
     baseline: dict,
@@ -706,35 +828,55 @@ def compute_diff(
     as a regression — that is the informational-tier bootstrap path. Once
     the baseline JSON is populated the same code path enforces the
     thresholds without changes.
+
+    A value the baseline has and the current run lacks is ``missing`` and a
+    regression: a failed measurement is not a pass. Baseline samples absent
+    from the current run are reported the same way, one row per baseline
+    value (or one ``sample`` row when the baseline had none).
     """
     thresholds = baseline.get("thresholds", {})
     lookup = baseline_lookup(baseline)
     report = DiffReport()
     report.schema_version = schema_version
-    has_any_baseline = bool(lookup)
+    # A stub baseline (synthesize-stubs) measured nothing: bootstrap path.
+    has_any_baseline = bool(lookup) and not baseline.get("stub")
     report.missing_baseline = not has_any_baseline
     for row in metrics:
         report.samples_checked += 1
         ref = lookup.get(row.id, {})
+        # Every metric is compared even when the current row has no quality
+        # block (a stub or an older evaluator), so a value the baseline has is
+        # never skipped. Rows where both sides are None are dropped below.
         metric_values = {metric: getattr(row, metric) for metric in METRIC_KEYS}
-        if row.quality is not None:
-            metric_values.update(
-                {
-                    "cer": (row.asr or {}).get("cer"),
-                    **{
-                        metric: row.quality.get(metric)
-                        for metric in QUALITY_METRIC_KEYS
-                        if metric != "cer"
-                    },
-                }
-            )
-        baseline_values = {
-            **ref.get("metrics", {}),
-            **ref.get("quality", {}),
-            "cer": ref.get("asr", {}).get("cer"),
-        }
-        for metric, current in metric_values.items():
-            base = baseline_values.get(metric)
+        metric_values["cer"] = (row.asr or {}).get("cer")
+        metric_values.update(
+            {
+                metric: (row.quality or {}).get(metric)
+                for metric in QUALITY_METRIC_KEYS
+                if metric != "cer"
+            }
+        )
+        baseline_values = _baseline_values(ref)
+        for metric, raw_current in metric_values.items():
+            current = _measurement(raw_current)
+            base = _measurement(baseline_values.get(metric))
+            if current is None and base is not None:
+                report.missing += 1
+                report.regressions += 1
+                report.rows.append(
+                    DiffEntry(
+                        id=row.id,
+                        metric=metric,
+                        baseline=base,
+                        current=None,
+                        delta=None,
+                        threshold=threshold_for(metric, thresholds),
+                        direction="increase" if metric in {"wer", "cer"} else "drop",
+                        regression=True,
+                        missing=True,
+                    )
+                )
+                continue
             if current is None or base is None:
                 report.rows.append(
                     DiffEntry(
@@ -765,6 +907,33 @@ def compute_diff(
                     regression=regression,
                 )
             )
+    current_ids = {row.id for row in metrics}
+    for sample_id, ref in lookup.items():
+        if sample_id in current_ids or not has_any_baseline:
+            continue
+        report.missing_samples.append(sample_id)
+        baseline_values = _baseline_values(ref)
+        present = [
+            (metric, _measurement(value))
+            for metric, value in baseline_values.items()
+            if metric in _DIFF_METRICS and _measurement(value) is not None
+        ] or [("sample", None)]
+        for metric, value in present:
+            report.missing += 1
+            report.regressions += 1
+            report.rows.append(
+                DiffEntry(
+                    id=sample_id,
+                    metric=metric,
+                    baseline=value,
+                    current=None,
+                    delta=None,
+                    threshold=threshold_for(metric, thresholds),
+                    direction="increase" if metric in {"wer", "cer"} else "drop",
+                    regression=True,
+                    missing=True,
+                )
+            )
     return report
 
 
@@ -777,9 +946,16 @@ def render_markdown(report: DiffReport, metrics: list[MetricsRow] | None = None)
         "## Audio MOS Proxy (informational tier)",
         "",
         f"Samples checked: **{report.samples_checked}**, "
-        f"regressions: **{report.regressions}**.",
+        f"regressions: **{report.regressions}**, "
+        f"missing: **{report.missing}**.",
         "",
     ]
+    if report.missing_samples:
+        lines.append(
+            "Baseline samples absent from this run: "
+            + ", ".join(f"`{_markdown_text(sid)}`" for sid in report.missing_samples)
+        )
+        lines.append("")
     if report.missing_baseline:
         lines.append(
             "_No baseline yet — this PR is recording the very first measurement._"
@@ -788,7 +964,12 @@ def render_markdown(report: DiffReport, metrics: list[MetricsRow] | None = None)
     lines.append("| Sample | Metric | Baseline | Current | Δ (threshold) |")
     lines.append("|--------|--------|----------|---------|---------------|")
     for row in report.rows:
-        if report.schema_version >= 2 and row.baseline is None and row.current is None:
+        if (
+            report.schema_version >= 2
+            and not row.missing
+            and row.baseline is None
+            and row.current is None
+        ):
             continue
         lines.append(row.render())
     if metrics:
@@ -832,10 +1013,11 @@ def to_bencher_json(metrics: list[MetricsRow]) -> dict[str, Any]:
             )
             values["cer"] = (row.asr or {}).get("cer")
         for metric, value in values.items():
-            if value is None or (isinstance(value, float) and math.isnan(value)):
+            measured = _measurement(value)
+            if measured is None:
                 continue
             key = f"{row.id}.{metric}"
-            benchmarks[key] = {"latency": {"value": float(value)}}
+            benchmarks[key] = {"latency": {"value": measured}}
     return benchmarks
 
 
@@ -843,24 +1025,25 @@ def to_bencher_json(metrics: list[MetricsRow]) -> dict[str, Any]:
 
 
 def cmd_synthesize_stubs(args: argparse.Namespace) -> int:
-    """Write a metrics.json full of zeros so the workflow can run end-to-end
-    on the very first PR before any audio dependency or model is wired up."""
+    """Write a metrics.json whose metrics are all null (unmeasured) so the
+    workflow can run end-to-end before any audio dependency or model is wired
+    up. 0.0 would read as a perfect WER and pass a comparison."""
     samples = load_manifest(args.manifest)
     rows = [
         MetricsRow(
             id=s["id"],
             language=s["language"],
-            category=s["category"],
-            pesq_wb=0.0,
-            stoi=0.0,
-            utmos22=0.0,
-            wer=0.0,
+            category=s.get("category", ""),
         )
         for s in samples
     ]
     args.output.write_text(
         json.dumps(
-            {"schema_version": 1, "samples": [r.to_dict() for r in rows]},
+            {
+                "schema_version": 1,
+                "stub": True,
+                "samples": [r.to_dict() for r in rows],
+            },
             indent=2,
             ensure_ascii=False,
         ),

@@ -153,6 +153,28 @@ docker/webui/
 └── run.sh
 ```
 
+### SSML in the Docker version
+
+The Docker WebUI renders SSML the same way as the `piper-plus` runtime
+(`PiperVoice`, [SSML contract](../spec/ssml-contract.toml) `[synthesis]`).
+Control characters are removed first, then a text that starts with a `<speak>`
+tag (after optional whitespace, contract `[detection]`) is parsed by
+`piper_plus_g2p.ssml`:
+
+- Each piece of text is synthesized at Length Scale × the `<prosody rate>` of
+  that piece, so `<prosody rate="slow">` makes it longer and `fast` shorter.
+- `<break time="500ms"/>` (or `strength`) inserts that much silence, as
+  `round(sample_rate × ms / 1000)` zero samples.
+- When there is any output, 0.2 s of silence ends the document (the
+  `PiperVoice` default `sentence_silence`; the UI has no setting for it).
+- The short-text warning is not shown for SSML, and no short-text break is
+  added to each piece.
+- SSML longer than 100,000 code points is rejected with an error message.
+
+```xml
+<speak>こんにちは<break time="500ms"/><prosody rate="slow">ゆっくり話します。</prosody></speak>
+```
+
 ### Key Design Decisions
 
 - **Gradio Framework**: ML-optimized UI components with built-in audio playback

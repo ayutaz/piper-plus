@@ -80,10 +80,10 @@ public sealed class PinyinDictionaryChineseG2PEngine : IChineseG2PEngine
         using (JsonDocument doc = JsonDocument.Parse(single))
         {
             IEnumerable<JsonProperty> entries = doc.RootElement.EnumerateObject()
-                .Where(e => e.Value.ValueKind == JsonValueKind.String && int.TryParse(e.Name, out _));
+                .Where(e => e.Value.ValueKind == JsonValueKind.String && int.TryParse(e.Name, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out _));
             foreach (JsonProperty entry in entries)
             {
-                singleDict[int.Parse(entry.Name)] = entry.Value.GetString()!;
+                singleDict[int.Parse(entry.Name, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture)] = entry.Value.GetString()!;
             }
         }
 

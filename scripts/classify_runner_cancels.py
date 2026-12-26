@@ -196,9 +196,10 @@ def only_runner_cancels(
 ) -> bool:
     """True when every failed job of these jobs (any attempt) never got a runner.
 
-    The dev failure notifier asks this of a re-run that failed again (#1397):
-    GitHub's macOS arm64 capacity, not a test, is then the cause, and the
-    tracking Issue says so. A job still running, a job that ran and failed,
+    The dev failure notifier asks this of the latest attempt of each failure
+    it reports (#1397), first attempts and re-runs alike: GitHub's macOS
+    arm64 capacity, not a test, is then the cause, and the tracking Issue
+    says so. A job still running, a job that ran and failed,
     or no runner cancel at all is False.
     """
     split = _split_failed_jobs(workflow, jobs, annotations)
@@ -221,6 +222,10 @@ def latest_attempt_runner_only(repo: str, run: dict, token: str) -> bool:
     jobs = data.get("jobs") if isinstance(data, dict) else None
     if not isinstance(jobs, list) or not all(isinstance(j, dict) for j in jobs):
         raise ValueError("jobs response is malformed")
+    total = data.get("total_count")
+    if isinstance(total, int) and total > len(jobs):
+        # A real failure may be on a page not read: a doubt, not a verdict.
+        raise ValueError("attempt has more jobs than one page")
     annotations = {
         job["id"]: fetch_annotations(repo, job["id"], token)
         for job in jobs

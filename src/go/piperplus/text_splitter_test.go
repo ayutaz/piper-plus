@@ -360,6 +360,41 @@ func TestCalculateDynamicChunkSize_HighPunct(t *testing.T) {
 	}
 }
 
+// TestCalculateDynamicChunkSize_PunctuationSet pins the code points counted
+// for the punctuation density to the C++ isPunctCodepoint set in
+// src/cpp/sentence_split.hpp (。、！？.!?,;:). There is no Python
+// counterpart; C++ is the reference. Fullwidth ． (U+FF0E) and ，
+// (U+FF0C) are not counted (#1080).
+func TestCalculateDynamicChunkSize_PunctuationSet(t *testing.T) {
+	counted := []rune{'。', '、', '！', '？', '.', '!', '?', ',', ';', ':'}
+	notCounted := []rune{'．', '，', '；', '：', '…', '-', '」', '"', 'a', ' '}
+	// 100 code points, 6 of them r: density 0.06 > 0.05 -> base size when
+	// r is counted, 0 -> base*3 when it is not.
+	build := func(r rune) string {
+		return strings.Repeat(string(r), 6) + strings.Repeat("x", 94)
+	}
+	for _, r := range counted {
+		if got := CalculateDynamicChunkSize(build(r), 50); got != 50 {
+			t.Errorf("%q is counted in C++: got %d, want 50", r, got)
+		}
+	}
+	for _, r := range notCounted {
+		if got := CalculateDynamicChunkSize(build(r), 50); got != 150 {
+			t.Errorf("%q is not counted in C++: got %d, want 150", r, got)
+		}
+	}
+	// Thresholds: > 0.05 -> base, < 0.02 -> base*3, otherwise base*2.
+	for _, tc := range []struct {
+		punct int
+		want  int
+	}{{5, 100}, {2, 100}, {1, 150}, {6, 50}} {
+		text := strings.Repeat(".", tc.punct) + strings.Repeat("x", 100-tc.punct)
+		if got := CalculateDynamicChunkSize(text, 50); got != tc.want {
+			t.Errorf("%d%% punctuation: got %d, want %d", tc.punct, got, tc.want)
+		}
+	}
+}
+
 // ---------------------------------------------------------------------------
 // SplitTextForStreaming
 // ---------------------------------------------------------------------------

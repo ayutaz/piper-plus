@@ -1015,6 +1015,19 @@
     },
     {
       "file": "docs/features/webui.md",
+      "language_raw": "xml",
+      "language": "unknown",
+      "category": "skip_warranted",
+      "suggested_action": "route_via_language_alias_table",
+      "placeholders_detected": [],
+      "directives_detected": [
+        "unknown_language"
+      ],
+      "env_dependencies": [],
+      "hash_sha1": "d92b5a81cd05e207d499cc1f3d16be635677e7b1"
+    },
+    {
+      "file": "docs/features/webui.md",
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -3785,6 +3798,17 @@
         "CUDA_VISIBLE_DEVICES"
       ],
       "hash_sha1": "8a5200e2b2d4d9de537319e2571ceebe36f7ded3"
+    },
+    {
+      "file": "docs/guides/training/training-guide.md",
+      "language_raw": "sh",
+      "language": "bash",
+      "category": "executable",
+      "suggested_action": "execution_gate_candidate",
+      "placeholders_detected": [],
+      "directives_detected": [],
+      "env_dependencies": [],
+      "hash_sha1": "722f3c3520693962d2eb4186d2789f9b5ae52ee9"
     },
     {
       "file": "docs/guides/training/training-guide.md",

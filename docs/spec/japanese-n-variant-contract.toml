@@ -4,8 +4,9 @@
 # 音素テーブルでも別 ID として扱われる。 cross-runtime で drift すると
 # 「さんぽ」 → 別 phoneme ID → 異なる音響特徴 → 全く違う音声出力となる。
 #
-# 本契約は Python (canonical) / Rust / C++ / Go / C# / WASM / Swift / Kotlin
-# の 8 G2P ランタイムで以下 4 ルールが同一であることを保証する。
+# 本契約は scripts/runtime_registry.py の全ランタイムで以下 4 ルールが同一で
+# あることを保証する。どのランタイムがどのテストで固定されているかは末尾の
+# [[consumers]] 行 (covered / n/a / gap) に書く。
 #
 # Drift gate: scripts/check_japanese_n_variant_contract.py
 # Canonical:  src/python/g2p/piper_plus_g2p/japanese.py:_apply_n_phoneme_rules
@@ -14,8 +15,7 @@
 
 [meta]
 spec_version = "1.0"
-last_updated = "2026-05-16"
-applies_to = ["python", "rust", "go", "csharp", "wasm", "cpp", "swift", "kotlin"]
+last_updated = "2026-12-22"
 canonical_source = "src/python/g2p/piper_plus_g2p/japanese.py"
 canonical_function = "_apply_n_phoneme_rules"
 forward_compat_policy = "strict"
@@ -97,14 +97,131 @@ wasm_pua_map = "src/wasm/g2p/src/pua-map.js"
 go_pua = "src/go/phonemize/pua.go"
 csharp_mapping = "src/csharp/PiperPlus.Core/Mapping/OpenJTalkToPiperMapping.cs"
 cpp_parser = "src/cpp/phoneme_parser.cpp"
+python_runtime_token_map = "src/python_run/piper_plus/phonemize/token_mapper.py"
+swift_pua_map = "Sources/PiperPlusG2P/PUAMap.swift"
 
 # Concrete N-classification rule consumers. Token-map source pointers above
 # remain separate because they validate inventory, not context classification.
+#
+# Each file is tied to the runtime of scripts/runtime_registry.py whose path
+# prefix holds it (scripts/contract_impl_sources.py). A covered or gap
+# runtime needs a file here (the canonical source counts for Python G2P) or
+# an [implementation_via] entry; a runtime holding a file here or in
+# [runtime_sources] cannot be n/a.
 [rule_sources]
 python_runtime = "src/python_run/piper_plus/phonemize/japanese.py"
 rust = "src/rust/piper-plus-g2p/src/japanese.rs"
+# piper-core's public copy (phonemize::japanese). PiperVoice's own Japanese
+# path builds piper_plus_g2p::japanese::JapanesePhonemizer (voice.rs).
 rust_core = "src/rust/piper-core/src/phonemize/japanese.rs"
 csharp = "src/csharp/PiperPlus.Core/Phonemize/PiperPhonemeConverter.cs"
 go = "src/go/phonemize/japanese.go"
 cpp = "src/cpp/openjtalk_phonemize_utils.cpp"
 wasm = "src/wasm/g2p/src/ja/phoneme-extract.js"
+
+# ---------------------------------------------------------------------------
+# Runtimes that reach the rule through another runtime's implementation
+# ---------------------------------------------------------------------------
+[implementation_via]
+"C# CLI" = { via = "C# Core", reason = "TextModePhonemizer.cs builds PiperPlus.Core's JapanesePhonemizer (DotNetG2PEngine), whose PiperPhonemeConverter applies the rule." }
+"Rust WASM" = { via = "Rust G2P", reason = "lib.rs phonemizes ja with piper_plus_g2p::japanese::JapanesePhonemizer." }
+"WASM npm (TTS)" = { via = "Rust WASM", reason = "openjtalk-web routes ja to RustWasmAdapter (WASM_REQUIRED_LANGUAGES); src/ has no N rule of its own." }
+"Go runtime" = { via = "Go G2P", reason = "createPhonemizer (synthesize.go) builds phonemize.NewJapanesePhonemizer." }
+"Swift G2P" = { via = "Rust G2P", reason = "Phonemizer.swift calls the Rust piper-plus-g2p FFI (piper_plus_g2p_phonemize); PUAMap.swift only maps the N_* tokens." }
+"Kotlin Android" = { via = "C API", reason = "PiperPlusG2p wraps the engine-less C API (piper_plus_g2p_*) of libpiper_plus over JNI." }
+
+# ---------------------------------------------------------------------------
+# Consumers: the tests that hold each runtime to the N variants
+# ---------------------------------------------------------------------------
+# The golden holds the phonemes and IDs a runtime emits for 17 Japanese texts
+# with all four variants (U+E019..U+E01C). tests/fixtures/g2p/
+# phoneme_test_cases.json does not pin any variant (its ja cases check a
+# token count), and phoneme_test_cases_golden.json skips ja, so a test that
+# reads them does not hold a runtime to this rule.
+# Schema: docs/spec/_template-contract.toml.
+[consumer_defaults]
+fixture = "tests/fixtures/g2p/ja_openjtalk_runtime_ids.json"
+
+[[consumers]]
+runtime = "Python G2P"
+status = "gap"
+fixture = "tests/fixtures/g2p/ja_golden.json"
+test = "src/python/g2p/tests/test_ja_golden.py"
+entry_points = ["get_phonemizer"]
+reason = "test_ja_golden.py pins every variant in ja_golden.json but calls JapanesePhonemizer().phonemize_with_prosody directly (a component), not get_phonemizer(\"ja\") / MultilingualPhonemizer."
+
+[[consumers]]
+runtime = "Python runtime"
+status = "covered"
+test = "src/python_run/tests/test_text_prosody.py"
+entry_points = ["phonemize"]
+note = "PiperVoice.phonemize on each golden text; skipped when pyopenjtalk is missing (importorskip)."
+
+[[consumers]]
+runtime = ["C# Core", "C# CLI"]
+status = "gap"
+reason = "no C# test reads a Japanese golden. G2pGoldenParityTests.cs leaves ja out (\"Japanese needs OpenJTalk\"); the rule (PiperPhonemeConverter.ApplyNPhonemeRules) has unit tests only, and ResolveTextModePhonemizer is not run on ja."
+
+[[consumers]]
+runtime = "Rust core"
+status = "gap"
+reason = "no test reads this golden. test_text_prosody_parity.rs reaches create_phonemizer with text_prosody_cases.json, whose ja cases compare N_n only (the N_m / N_ng case is a known divergence, and there is no N_uvular); test_n_variants.rs tests phonemize::japanese, which PiperVoice does not use."
+
+[[consumers]]
+runtime = "Rust CLI"
+status = "n/a"
+reason = "main.rs loads PiperVoice (Rust core) and has no Japanese code; \"ja\" is only in its SUPPORTED_LANGUAGES check. The Rust core row holds the rule."
+
+[[consumers]]
+runtime = "Rust G2P"
+status = "gap"
+reason = "no test of the crate reads a Japanese golden through phonemize_with_language; golden_parity.rs skips ja, and piper-core's test_g2p_golden.rs reads phoneme_test_cases.json, which pins no variant."
+
+[[consumers]]
+runtime = ["Rust WASM", "WASM npm (TTS)"]
+status = "gap"
+reason = "no test reads a Japanese golden through the WASM build; lib.rs's test_golden_japanese_* embed their expected phonemes, and openjtalk-web's golden tests have no ja case."
+
+[[consumers]]
+runtime = ["Go runtime", "Go G2P"]
+status = "covered"
+test = "src/go/piperplus/openjtalk_runtime_ids_test.go"
+entry_points = ["createPhonemizer", "prepareSynthesisRequest"]
+note = "prepareSynthesisRequest is what Voice.Synthesize / SynthesizeStream run; build tag openjtalk (go-ci -tags openjtalk job). Go G2P's Japanese phonemizer is the one createPhonemizer builds."
+
+[[consumers]]
+runtime = "Go CLI"
+status = "n/a"
+reason = "main.go calls piperplus.LoadVoice / Synthesize only and has no Japanese code; the Go runtime row holds the rule."
+
+[[consumers]]
+runtime = "WASM npm (G2P)"
+status = "gap"
+reason = "the rule (src/ja/phoneme-extract.js applyNPhonemeRules) has unit tests only (test-exports.js); test-g2p-golden.js has no Japanese case, as OpenJTalk WASM must be injected."
+
+[[consumers]]
+runtime = "C API"
+status = "covered"
+test = "src/cpp/tests/test_openjtalk_runtime_ids.cpp"
+entry_points = ["phonemizeText"]
+note = "phonemizeText (piper.hpp) is what the C++ CLI and piper_plus_g2p_phonemize call; built when OPENJTALK_DIC_DIR is set."
+
+[[consumers]]
+runtime = "iOS SPM"
+status = "n/a"
+reason = "Sources/PiperPlus/PiperPlus.swift only re-exports the libpiper_plus xcframework (C API); it has no Swift code for Japanese. The C API row holds the rule."
+
+[[consumers]]
+runtime = "Swift G2P"
+status = "gap"
+reason = "GoldenPhonemeTests.swift runs ja through Phonemizer.phonemize, but against phoneme_test_cases.json, which pins no variant; no Swift test reads a Japanese golden."
+
+[[consumers]]
+runtime = "Kotlin Android"
+status = "gap"
+reason = "PhonemeFixtureParityTest.kt skips ja (the test APK bundles no OpenJTalk dictionary), so no Kotlin test holds PiperPlusG2p.phonemize to the variants."
+
+[[consumers]]
+runtime = ["Docker python-inference", "Docker webui"]
+status = "n/a"
+reason = "The images phonemize with Python G2P's get_phonemizer (inference.py; app.py via piper_train.infer_onnx) and carry no Japanese code of their own; the Python G2P row holds the rule."

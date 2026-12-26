@@ -170,8 +170,12 @@ CASES = {
             "python-tests.yml::python-tests (ubuntu-24.04, 3.11)",
             "python-tests.yml::python-tests (ubuntu-24.04, 3.13)",
             "python-tests.yml::python-tests (ubuntu-24.04, 3.14)",
+            # The CPU training pipeline on the baseline CPython.
+            "training-smoke.yml::training-smoke (ubuntu-24.04, 3.13, CPU)",
         },
         "skips": {
+            # The newest CPython runs the pipeline on a push to dev (#987).
+            "training-smoke.yml::training-smoke (ubuntu-24.04, 3.14, CPU)",
             "docker-build.yml::build-cpp-dev",
             "docker-build.yml::build-cpp-inference (amd64)",
             # Build-only images: on a pull request only when their Dockerfile
@@ -318,6 +322,16 @@ CASES = {
             "docker-build.yml::build-distroless-trials (cpp-inference, amd64)",
             "docker-build.yml::build-distroless-trials (webui, amd64)",
         },
+    },
+    "training-smoke-test": {
+        "files": ["src/python/smoke_tests/test_training_smoke.py"],
+        # Preprocess -> train -> resume -> fine-tune -> export -> infer on
+        # CPU. A pull request runs the baseline CPython; a push to dev adds
+        # the newest one (#987). The breakage the extra version guards
+        # against (a torch / Lightning / numba wheel for the new CPython) is
+        # not one a pull request brings in.
+        "runs": {"training-smoke.yml::training-smoke (ubuntu-24.04, 3.13, CPU)"},
+        "skips": {"training-smoke.yml::training-smoke (ubuntu-24.04, 3.14, CPU)"},
     },
     "python-tests-only": {
         "files": ["src/python/tests/test_freeze_dp.py"],

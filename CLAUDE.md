@@ -165,12 +165,12 @@ B (FT) は A から `--devices 1`、`--base_lr 2e-5` (1/10 で catastrophic forg
 
 - **MB-iSTFT-VITS2 Decoder** (`vits/mb_istft.py`, `vits/stft_onnx.py`) — HiFi-GAN を完全置換、CPU Decoder 単体で **2.21x 高速化** (HiFi-GAN 168.2ms → MB-iSTFT 76.2ms / 100 phoneme p50、PR #320 内部 A/B microbench)。End-to-end の Latency P50 は README.md の Benchmark 表 (Xeon E5-2650 v4 / 25 phoneme 英文 / warmup 5 + 30 runs で **27ms**) を canonical 値とする (測定環境・テスト長が異なるため別値)。`upsample_rates=(4,4)` + iSTFT(4x) + PQMF(4x) = 256x。出力形状 `[B, 1, T]` 維持で C#/Rust/Go/WASM/C++ ランタイム変更不要。CLI: `--c-sub-stft` (sub-band STFT loss 係数; hparams `sub_stft_{fft,hop,win}_sizes` は config-only)。Issue #268, PR #320。
 - **WavLM Discriminator** (`vits/models.py:WavLMDiscriminator`) — 学習時のみ知覚品質判別。GPU +1-2GB。CLI: `--no-wavlm`, `--wavlm-every-n-steps`, `--c-wavlm`。**T4 (VRAM 16GB)** では `--no-wavlm` 推奨 (VRAM 制約)。 **Ada 6000 (48GB) / RTX 5090 (32GB)** では WavLM 利用可、 Template default も WavLM 有効。
-- **prosody_features (A1/A2/A3)** (`vits/models.py`) — OpenJTalk 由来の韻律情報を DP 入力に活用。CLI: `--prosody-dim 16` (デフォルト)。
+- **prosody_features (A1/A2/A3)** (`vits/models.py`) — OpenJTalk 由来の韻律情報を DP 入力に活用。射影 `prosody_proj` は duration loss で学習し、encoder・話者/言語条件への遮断は残す (#1445、テスト: `src/python/tests/test_dp_prosody_grad.py`)。CLI: `--prosody-dim 16` (デフォルト)。
 - **EMA + stochastic** — ONNX エクスポート時に EMA 自動適用 (チェックポイントに state あれば)。`--no-stochastic` で deterministic。
 
 ### 学習補助
 
-- **Duration Predictor 凍結** (`vits/lightning.py:configure_optimizers`) — CLI `--freeze-dp` で DP 凍結。`--resume-from-multispeaker-checkpoint` 使用時は自動有効。テスト: `src/python/tests/test_freeze_dp.py`。
+- **Duration Predictor 凍結** (`vits/lightning.py:configure_optimizers`) — CLI `--freeze-dp` で DP 凍結 (`prosody_proj` も勾配を止めて固定。optimizer の引数は変えない)。`--resume-from-multispeaker-checkpoint` 使用時は自動有効。テスト: `src/python/tests/test_freeze_dp.py`。
 - **転移学習** (`__main__.py:load_multispeaker_checkpoint`) — CLI `--resume-from-multispeaker-checkpoint` で emb_g 除去 + emb_lang 補正 + freeze-dp を一括実行。HiFi-GAN ckpt は明示エラー。
 - **言語グループ均等サンプリング** (`vits/dataset.py:SpeakerBalancedBatchSampler`) — 話者比 ≥ 3:1 で自動有効化。CLI: `--language-balanced-sampling`。
 - **学習高速化** — Validation 頻度削減、DataLoader 最適化 (num_workers=2, pin_memory)、DDP `find_unused_parameters=True`。CLI: `--val-every-n-epochs`, `--limit-val-batches`, `--num-workers`, `--no-pin-memory`。
@@ -201,7 +201,7 @@ B (FT) は A から `--devices 1`、`--base_lr 2e-5` (1/10 で catastrophic forg
 | 韓国語 | ko | KoreanPhonemizer | g2pk2 (Apache-2.0) + python-mecab-ko (BSD-3-Clause)。`[ko]` extra、Linux / macOS の Python 3.12 以下のみ |
 | ES/PT/FR/SV | es/pt(=pt-BR)/pt-PT/fr/sv | 各 Phonemizer | 規則ベース (依存なし) |
 
-> **PT BR/EU 切替:** `pt` と `pt-BR` は Brazilian Portuguese (BR、 後方互換のため `pt` は BR alias を維持)、 `pt-PT`/`pt-pt` は European Portuguese (EU、 全 8 ランタイム実装)。 `PortuguesePhonemizer(dialect=Dialect.BR | Dialect.EU)` で同一クラス内 dialect 切替。 EU は BR との 5 主要差分 (t/d palatalisation / final-e / final-s / coda-l / r-realization) を post-processing で表現。 IPA 専用 codepoint `ɨ` (中央母音) と `ɫ` (velarised lateral) を PUA contract に追加。 仕様: `docs/spec/pt-dialect-contract.toml`。共通 fixture `tests/fixtures/g2p/pt_dialect_parity.json` を全ランタイムのテストが読む (一覧は契約の `[parity_tests]`)。ランタイム側は `tʃ`/`dʒ` を PUA 1 文字で持つため、EU の子音判定はその PUA も子音として扱う。Kotlin G2P (libpiper_plus の C API) は `pt-PT` を未登録のため、そのテストは BR のみ。
+> **PT BR/EU 切替:** `pt` と `pt-BR` は Brazilian Portuguese (BR、 後方互換のため `pt` は BR alias を維持)、 `pt-PT`/`pt-pt` は European Portuguese (EU、 全 8 ランタイム実装)。 `PortuguesePhonemizer(dialect=Dialect.BR | Dialect.EU)` で同一クラス内 dialect 切替。 EU は BR との 5 主要差分 (t/d palatalisation / final-e / final-s / coda-l / r-realization) を post-processing で表現。 IPA 専用 codepoint `ɨ` (中央母音) と `ɫ` (velarised lateral) を PUA contract に追加。 仕様: `docs/spec/pt-dialect-contract.toml`。共通 fixture `tests/fixtures/g2p/pt_dialect_parity.json` を読むテストと、入口から EU に届くかを、契約の `[[consumers]]` がランタイムごとに示す (届かないランタイムは `gap`、#1399)。ランタイム側は `tʃ`/`dʒ` を PUA 1 文字で持つため、EU の子音判定はその PUA も子音として扱う。Kotlin G2P (libpiper_plus の C API) は `pt-PT` を未登録のため、そのテストは BR のみ。
 
 > **学習済みモデルは 6 言語 (sv/ko 未含有)、コードは 8 言語対応。**
 

@@ -93,13 +93,14 @@ impl<'a, T> SentenceStream<'a, T> {
         }
     }
 
-    /// Split `text` with [`split_sentences`] and stream the sentences.
+    /// Split `text` with [`split_input_sentences`] (Cc stripped, then
+    /// [`split_sentences`]) and stream the sentences.
     /// Empty or whitespace-only text yields no chunk.
     pub fn from_text<F>(text: &str, synthesize: F) -> Self
     where
         F: FnMut(&str) -> Result<T, PiperError> + 'a,
     {
-        Self::new(split_sentences(text), synthesize)
+        Self::new(split_input_sentences(text), synthesize)
     }
 
     /// Number of sentences not yet synthesized.
@@ -374,9 +375,12 @@ pub fn crossfade(prev_tail: &[i16], next_head: &[i16], overlap_samples: usize) -
 /// Empty text returns an empty Vec.
 ///
 /// SSML envelopes (`<speak>...</speak>`) are preserved as single units per the
-/// canonical `text-splitter-contract.toml` spec. If the text begins with
-/// `<speak` (after leading whitespace) and contains a matching `</speak>` close
-/// tag, the entire envelope is yielded as one unit and only any trailing text
+/// canonical `text-splitter-contract.toml` spec. If the text is an SSML
+/// envelope ([`crate::ssml::is_ssml_envelope`]: the lowercase `<speak` after
+/// leading Unicode White_Space, then White_Space, `>` or `/`;
+/// `docs/spec/ssml-contract.toml` `[ssml_envelope]`, #1080) and contains a
+/// matching `</speak>` close tag,
+/// the entire envelope is yielded as one unit and only any trailing text
 /// after `</speak>` is split using the normal sentence-splitting logic. If the
 /// `<speak>` tag is unclosed, the function falls back to normal splitting.
 pub fn split_sentences(text: &str) -> Vec<String> {
@@ -384,10 +388,9 @@ pub fn split_sentences(text: &str) -> Vec<String> {
         return Vec::new();
     }
 
-    // SSML envelope detection: if the text starts with `<speak` (after
-    // leading whitespace), preserve the entire envelope as a single unit.
-    let trimmed_start = text.trim_start();
-    if trimmed_start.starts_with("<speak")
+    // SSML envelope detection: preserve the entire envelope as a single unit.
+    let trimmed_start = text.trim_start_matches(crate::ssml::is_unicode_white_space);
+    if crate::ssml::is_ssml_envelope(text)
         && let Some(close_offset) = find_speak_close(trimmed_start)
     {
         let envelope_end = close_offset + "</speak>".len();
@@ -405,6 +408,21 @@ pub fn split_sentences(text: &str) -> Vec<String> {
     }
 
     split_sentences_plain(text)
+}
+
+/// Unicode Cc stripping of `docs/spec/input-sanitize-contract.toml`, the
+/// rule every phonemizer applies. Re-exported for the entry points that look
+/// at the text before a phonemizer does.
+pub use piper_plus_g2p::phonemizer::strip_control_chars;
+
+/// Split user input into sentences the way the entry points do: strip Unicode
+/// Cc characters first (`docs/spec/input-sanitize-contract.toml`), then
+/// [`split_sentences`]. Python's `synthesize_stream_raw` strips before it
+/// detects SSML and splits, so a `U+001C<speak>…</speak>` input is one
+/// envelope here although [`crate::ssml::is_ssml_envelope`] is false for the
+/// raw text (#1080).
+pub fn split_input_sentences(text: &str) -> Vec<String> {
+    split_sentences(&strip_control_chars(text))
 }
 
 /// Find the byte offset of the closing `</speak>` tag (case-insensitive on the

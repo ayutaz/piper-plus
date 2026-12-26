@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/public-base-runtime.yml'
       - 'scripts/fetch_nltk_data.py'
+      - '.github/actions/nltk-data/**'
       - 'scripts/public_base_runtime.py'
       - 'scripts/check_arm64_runtime.py'
       - 'scripts/install_onnxruntime_nuget.sh'
@@ -69,6 +70,7 @@ on:
     paths:
       - '.github/workflows/public-base-runtime.yml'
       - 'scripts/fetch_nltk_data.py'
+      - '.github/actions/nltk-data/**'
       - 'scripts/public_base_runtime.py'
       - 'scripts/check_arm64_runtime.py'
       - 'scripts/install_onnxruntime_nuget.sh'
@@ -176,6 +178,7 @@ jobs:
                 - 'tests/scripts/test_finetune_notebook_preprocess.py'
                 - 'notebooks/finetune.ipynb'
                 - 'scripts/fetch_nltk_data.py'
+                - '.github/actions/nltk-data/**'
             rust:
               - 'src/rust/Cargo.toml'
               - 'src/rust/Cargo.lock'
@@ -234,12 +237,11 @@ jobs:
           uv venv /tmp/base-env
           uv pip install --python /tmp/base-env/bin/python torch torchaudio --index-url https://download.pytorch.org/whl/cpu
           uv pip install --python /tmp/base-env/bin/python -e "src/python_run[cpu]" soundfile soxr
+      # Pinned nltk_data commit with sha256 checks (#1076); exports NLTK_DATA.
+      - name: Fetch pinned NLTK data
+        uses: ./.github/actions/nltk-data
       - name: Prepare pinned public inputs without HF credentials
         run: |
-          # Pinned nltk_data commit with sha256 checks (#1076).
-          /tmp/base-env/bin/python scripts/fetch_nltk_data.py --dest "$RUNNER_TEMP/nltk_data"
-          export NLTK_DATA="$RUNNER_TEMP/nltk_data"
-          echo "NLTK_DATA=$NLTK_DATA" >> "$GITHUB_ENV"
           /tmp/base-env/bin/python scripts/public_base_runtime.py prepare --workspace /tmp/public-base-inputs
       # dtype, rank, dynamic axes and opset of the pinned public base against
       # docs/spec/onnx-io-signature.toml (Issue #1442), before six runtimes

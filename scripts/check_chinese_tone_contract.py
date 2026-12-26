@@ -18,6 +18,13 @@ audio (catastrophic; ピッチが完全に違う発音となる)。
   4. 各 runtime source の tone 生成器または PUA mapping table が contract と一致
   5. PUA codepoint が pua.json (canonical) と一致 (check_pua_consistency.py
      との二重 gate)
+  6. [[consumers]] が runtime_registry module の全ランタイムを 1 行ずつ
+     持ち、covered の行のテストが golden を読んで本番の入口を呼ぶ
+     (contract_consumers module)。[runtime_sources] の各ファイルは
+     パス接頭辞で registry のランタイムに対応づけ、covered / gap の
+     ランタイムに実装ファイル (または [implementation_via]) があること、
+     実装ファイルを持つランタイムが n/a でないことを確かめる
+     (contract_impl_sources module)
 
 Usage:
     python scripts/check_chinese_tone_contract.py
@@ -37,13 +44,19 @@ import sys
 import tomllib
 from pathlib import Path
 
+from contract_impl_sources import (
+    Source,
+    check_implementation_coverage,
+    consumer_errors,
+)
 from platform_utils import force_utf8_output
 
 
 force_utf8_output()
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-CONTRACT = REPO_ROOT / "docs/spec/chinese-tone-contract.toml"
+CONTRACT_REL = "docs/spec/chinese-tone-contract.toml"
+CONTRACT = REPO_ROOT / CONTRACT_REL
 PUA_JSON = REPO_ROOT / "src/python/g2p/piper_plus_g2p/data/pua.json"
 
 
@@ -121,9 +134,7 @@ PUA_CODEPOINT_BY_SYMBOL = {
 }
 
 
-def _exact_mapping_errors(
-    mapping: dict[str, str], symbols: list[str]
-) -> list[str]:
+def _exact_mapping_errors(mapping: dict[str, str], symbols: list[str]) -> list[str]:
     expected = {
         symbol: f"0x{PUA_CODEPOINT_BY_SYMBOL[symbol].split('x', 1)[1].upper()}"
         for symbol in symbols
@@ -136,11 +147,22 @@ def _exact_mapping_errors(
     ]
 
 
+# ("token", 0xE046) tuple rows: Rust token_map.rs, Swift PUAMap.swift.
+_TUPLE_TABLES = ("token_map.rs", "PUAMap.swift")
+# "token": 0xE046 dict rows: Go pua.go, Python runtime token_mapper.py.
+_DICT_TABLES = ("pua.go", "token_mapper.py")
+
+
 def verify_runtime_has_symbols(source_path: Path, symbols: list[str]) -> list[str]:
     """Verify a runtime's tone generator or token-to-PUA table."""
     if not source_path.exists():
         return [f"<missing file: {source_path}>"]
     text = source_path.read_text(encoding="utf-8", errors="replace")
+    if source_path.name == "chinese.py":
+        # Python runtime copy of the canonical generator.
+        if not re.search(r'(?m)^\s*tokens\.append\(f["\']tone\{tone\}["\']\)', text):
+            return ["tone{tone} generator missing"]
+        return []
     if source_path.name == "chinese_phonemize.cpp":
         declarations = {
             symbol.lower(): f"0x{codepoint[2:].upper()}"
@@ -150,7 +172,7 @@ def verify_runtime_has_symbols(source_path: Path, symbols: list[str]) -> list[st
             )
         }
         return _exact_mapping_errors(declarations, symbols)
-    if source_path.name == "token_map.rs":
+    if source_path.name in _TUPLE_TABLES:
         mappings = {
             symbol: f"0x{codepoint[2:].upper()}"
             for symbol, codepoint in re.findall(
@@ -163,12 +185,12 @@ def verify_runtime_has_symbols(source_path: Path, symbols: list[str]) -> list[st
         mappings = {
             symbol: f"0x{hex_digits.upper()}"
             for symbol, hex_digits in re.findall(
-                r'''(?m)^\s*(tone[1-5])\s*:\s*["']\\u([0-9A-Fa-f]{4})["']''',
+                r"""(?m)^\s*(tone[1-5])\s*:\s*["']\\u([0-9A-Fa-f]{4})["']""",
                 text,
             )
         }
         return _exact_mapping_errors(mappings, symbols)
-    if source_path.name == "pua.go":
+    if source_path.name in _DICT_TABLES:
         mappings = {
             symbol: f"0x{codepoint[2:].upper()}"
             for symbol, codepoint in re.findall(
@@ -190,16 +212,15 @@ def verify_runtime_has_symbols(source_path: Path, symbols: list[str]) -> list[st
         start = text.find("fn pinyin_to_ipa(")
         if start < 0:
             return ["pinyin_to_ipa function missing"]
-        end = text.find("// =========================================================================", start)
-        body = text[start:end if end >= 0 else None]
+        end = text.find(
+            "// =========================================================================",
+            start,
+        )
+        body = text[start : end if end >= 0 else None]
         errors: list[str] = []
-        if not re.search(
-            r'(?m)^\s*if\s+\(1\.\.=5\)\.contains\(&tone\)\s*\{', body
-        ):
+        if not re.search(r"(?m)^\s*if\s+\(1\.\.=5\)\.contains\(&tone\)\s*\{", body):
             errors.append("tone1..tone5 range check missing")
-        if not re.search(
-            r'(?m)^\s*tokens\.push\(format!\("tone\{tone\}"\)\);', body
-        ):
+        if not re.search(r'(?m)^\s*tokens\.push\(format!\("tone\{tone\}"\)\);', body):
             errors.append("tone{tone} generator missing")
         return errors
     missing: list[str] = []
@@ -213,18 +234,45 @@ def verify_runtime_has_symbols(source_path: Path, symbols: list[str]) -> list[st
     return missing
 
 
+def check_consumer_coverage(root: Path, contract: dict) -> list[str]:
+    """Return the errors of the [[consumers]] rows and [runtime_sources].
+
+    Every [runtime_sources] file implements the rule (a tone generator or a
+    tone -> PUA table) and is compared with the contract above, so its
+    runtime cannot be n/a.
+    """
+    errors, runtimes = consumer_errors(root, CONTRACT_REL, contract)
+    if not runtimes:
+        return errors
+    sources = [
+        Source(name, path)
+        for name, path in contract.get("runtime_sources", {}).items()
+        if isinstance(path, str)
+    ]
+    errors += check_implementation_coverage(
+        CONTRACT_REL,
+        contract,
+        sources,
+        runtimes,
+        section="runtime_sources",
+        canonical=contract.get("meta", {}).get("canonical_source"),
+    )
+    return errors
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args()
 
     contract = load_contract()
+    consumer_problems = check_consumer_coverage(REPO_ROOT, contract)
     symbols: list[str] = contract["tones"]["all"]
     runtime_sources = contract["runtime_sources"]
     canonical_path = REPO_ROOT / contract["meta"]["canonical_source"]
     canonical_function = contract["meta"]["canonical_function"]
 
-    errors: list[str] = []
+    errors: list[str] = [f"  {e}" for e in consumer_problems]
 
     if not canonical_path.exists():
         print(f"error: canonical source not found: {canonical_path}", file=sys.stderr)
@@ -304,7 +352,8 @@ def main() -> int:
             print(f"  {td['symbol']} ({td['description']}) → {td['pua_codepoint']}")
     print(
         f"OK Chinese tone contract: {len(symbols)} tones × "
-        f"{len(runtime_sources)} runtime sources"
+        f"{len(runtime_sources)} runtime sources; "
+        f"{len(contract.get('consumers', []))} [[consumers]] rows"
     )
     return 0
 

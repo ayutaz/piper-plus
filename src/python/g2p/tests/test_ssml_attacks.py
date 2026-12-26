@@ -336,3 +336,37 @@ class TestCrossRuntimeDriftSentinels:
         # No file / network content leaked.
         assert "root:" not in full_text
         assert "/bin/" not in full_text
+
+
+# =====================================================================
+# Fallback tag stripping — a run of ``<`` with no ``>``
+# =====================================================================
+
+
+class TestFallbackStripIsLinear:
+    """``<speak>`` followed by many ``<`` fails XML parsing and takes the
+    [fallback] strip. ``re.sub(r"<[^>]*>", ...)`` retries at every ``<``,
+    which is quadratic (CodeQL py/polynomial-redos): 100 000 code points
+    took minutes. The strip must keep the regex's result in linear time.
+    """
+
+    def test_lt_run_at_the_size_limit_is_fast(self):
+        import time
+
+        payload = "<speak>" + "<" * (_MAX_SSML_SIZE - len("<speak>"))
+        started = time.perf_counter()
+        segments = SSMLParser.parse(payload)
+        assert time.perf_counter() - started < 2.0
+        # "<speak>" is a complete tag and goes; the `<` run has no `>`.
+        assert _all_text(segments) == "<" * (_MAX_SSML_SIZE - len("<speak>"))
+
+    @pytest.mark.parametrize(
+        "text",
+        ["<speak>A<<B", "<speak>A<<B>C", "<speak>A<x<y>z>w", "<speak>>A<", "<<<>"],
+    )
+    def test_strip_matches_the_contract_regex(self, text):
+        import re
+
+        from piper_plus_g2p.ssml import _strip_tags
+
+        assert _strip_tags(text) == re.sub(r"<[^>]*>", "", text)

@@ -11,7 +11,7 @@ import importlib.util
 import json
 import logging
 import shutil
-import textwrap
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -68,24 +68,41 @@ def _extract_function(name: str) -> str:
     raise ValueError(f"function {name!r} not found in app.py")
 
 
+# piper_plus_g2p is not installed in the WebUI test environment
+# (environments/webui holds the piper-plus runtime; the Docker image installs
+# piper_plus_g2p with piper_train), so app.py's SSMLParser and Phonemizer come
+# from the source tree's ssml.py and base.py (stdlib only), loaded under
+# private module names so other tests in the same run keep their own imports.
+def _load_g2p_module(name: str):
+    path = None
+    for parent in Path(__file__).resolve().parents:
+        candidate = parent / "src" / "python" / "g2p" / "piper_plus_g2p" / f"{name}.py"
+        if candidate.exists():
+            path = candidate
+            break
+    if path is None:
+        raise FileNotFoundError(f"src/python/g2p/piper_plus_g2p/{name}.py")
+    module_name = f"_webui_test_piper_plus_g2p_{name}"
+    spec = importlib.util.spec_from_file_location(module_name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+_G2P_SSML = _load_g2p_module("ssml")
+_G2P_BASE = _load_g2p_module("base")
+
+
 # Execute only the function definitions in a minimal namespace
 _ns: dict = {
     "_SHORT_TEXT_THRESHOLD": _SHORT_TEXT_THRESHOLD,
     "np": np,
     "build_conditioning_feed": _ort_utils.build_conditioning_feed,
     "run_and_read_outputs": _ort_utils.run_and_read_outputs,
+    "SSMLParser": _G2P_SSML.SSMLParser,
 }
-exec(  # noqa: S102
-    textwrap.dedent(
-        """
-def _is_short_text(text: str, threshold: int = _SHORT_TEXT_THRESHOLD) -> bool:
-    if text.lstrip().startswith(("<speak>", "<speak ")):
-        return False
-    return sum(1 for c in text if not c.isspace()) <= threshold
-"""
-    ),
-    _ns,
-)
+exec(_extract_function("_is_short_text"), _ns)  # noqa: S102
 _is_short_text = _ns["_is_short_text"]
 
 exec(_extract_function("_build_session_inputs"), _ns)  # noqa: S102
@@ -193,6 +210,41 @@ class TestIsShortText:
         """Custom threshold parameter works correctly."""
         assert _is_short_text("abc", threshold=3) is True
         assert _is_short_text("abcd", threshold=3) is False
+
+
+def _find_fixture(relative: str) -> Path:
+    """``relative`` is the path from the repository root, written in full so
+    scripts/check_helper_fixture_triggers.py sees which fixture is opened."""
+    for parent in Path(__file__).resolve().parents:
+        candidate = parent / relative
+        if candidate.exists():
+            return candidate
+    raise FileNotFoundError(relative)
+
+
+_SSML_FIXTURE = json.loads(
+    _find_fixture("tests/fixtures/ssml/contract.json").read_text(encoding="utf-8")
+)
+_SHORT_TEXT_CASES = json.loads(
+    _find_fixture("tests/fixtures/short_text/contract.json").read_text(encoding="utf-8")
+)["is_short_cases"]
+
+
+class TestSsmlDetection:
+    """Strategy C skips detected SSML (#1092 / #1080), as the other runtimes."""
+
+    def test_detection_regex_matches_fixture(self):
+        """app.py detects SSML with piper_plus_g2p's SSMLParser.is_ssml."""
+        assert "SSMLParser.is_ssml(" in _extract_function("_is_short_text")
+        assert (
+            _G2P_SSML.SSMLParser._RE_SSML.pattern == _SSML_FIXTURE["detection"]["regex"]
+        )
+
+    @pytest.mark.parametrize(
+        "case", _SHORT_TEXT_CASES, ids=[c["name"] for c in _SHORT_TEXT_CASES]
+    )
+    def test_is_short_text_matches_shared_cases(self, case):
+        assert _is_short_text(case["text"]) is case["is_short"]
 
 
 # ---------------------------------------------------------------------------
@@ -482,6 +534,8 @@ def _load_synthesize(phoneme_ids, config, session, calls):
         "_build_session_inputs": _build_session_inputs,
         "_is_short_text": _is_short_text,
         "gr": SimpleNamespace(Warning=lambda *_a, **_kw: None, Error=RuntimeError),
+        "SSMLParser": _G2P_SSML.SSMLParser,
+        "Phonemizer": _G2P_BASE.Phonemizer,
         "_get_config": lambda _path: config,
         "_get_session": lambda _path: session,
         "text_to_phoneme_ids_and_prosody": lambda *_a, **_kw: (
@@ -522,8 +576,14 @@ def _load_synthesize(phoneme_ids, config, session, calls):
     ns["ids_have_bos_eos"] = ids_have_bos_eos
     ns["prepare_short_text_input"] = prepare_short_text_input
     ns["trim_short_text_output"] = trim_short_text_output
-    exec(_extract_function("audio_float_to_int16"), ns)  # noqa: S102
-    exec(_extract_function("synthesize"), ns)  # noqa: S102
+    for name in (
+        "audio_float_to_int16",
+        "_strip_control_chars",
+        "_synthesize_utterance",
+        "_synthesize_ssml",
+        "synthesize",
+    ):
+        exec(_extract_function(name), ns)  # noqa: S102
     return ns["synthesize"]
 
 
@@ -635,8 +695,17 @@ def _synthesize_for_kind(case: dict, tmp_path: Path):
         ),
         "trim_short_text_output": trim_short_text_output,
     }
-    exec(_extract_function("audio_float_to_int16"), ns)  # noqa: S102
-    exec(_extract_function("synthesize"), ns)  # noqa: S102
+    ns["SSMLParser"] = _G2P_SSML.SSMLParser
+    ns["Phonemizer"] = _G2P_BASE.Phonemizer
+    ns["_SSML_SENTENCE_SILENCE"] = 0.2
+    for name in (
+        "audio_float_to_int16",
+        "_strip_control_chars",
+        "_synthesize_utterance",
+        "_synthesize_ssml",
+        "synthesize",
+    ):
+        exec(_extract_function(name), ns)  # noqa: S102
     return ns["synthesize"], session, config, trims
 
 
@@ -732,3 +801,324 @@ class TestSynthesizeEveryOnnxKind:
             )
         if case["error"] == "output-missing":
             assert not session.feeds
+
+
+# ---------------------------------------------------------------------------
+# SSML synthesis in synthesize() (#1080)
+# ---------------------------------------------------------------------------
+# synthesize() renders SSML by the rules of the Python runtime
+# (PiperVoice._render_ssml, docs/spec/ssml-contract.toml [synthesis]): the
+# document is parsed by piper_plus_g2p.ssml (the image installs it with
+# piper_train); each segment's text is synthesized at length_scale x rate; a
+# <break> adds round(sample_rate * break_ms / 1000) zero samples; when anything
+# was output, round(sentence_silence * sample_rate) zero samples end the
+# document. The expected steps come from the shared fixture
+# tests/fixtures/ssml/contract.json ``synthesis_cases``.
+_SYNTHESIS_CASES = _SSML_FIXTURE["synthesis_cases"]
+_MARK_SAMPLES = 40
+_MARK_VALUE = 32767  # a constant 0.5 marker after audio_float_to_int16
+
+
+class _GrError(Exception):
+    pass
+
+
+class _MarkerSession:
+    """A fake model: each run returns a constant marker of non-zero samples.
+
+    ``samples_per_length_scale`` makes the marker length follow the
+    length_scale fed to the model (for the prosody-rate test).
+    """
+
+    def __init__(self, samples_per_length_scale: int | None = None):
+        self.samples_per_length_scale = samples_per_length_scale
+        self.feeds: list[dict] = []
+
+    def get_inputs(self):
+        return [
+            _FakeOnnxInput("input", ["batch", "seq"]),
+            _FakeOnnxInput("input_lengths", ["batch"]),
+            _FakeOnnxInput("scales", [3]),
+        ]
+
+    def get_outputs(self):
+        return [_FakeOnnxInput("output", None)]
+
+    def run(self, _output_names, feed):
+        self.feeds.append(feed)
+        if self.samples_per_length_scale is None:
+            n = _MARK_SAMPLES
+        else:
+            n = round(self.samples_per_length_scale * float(feed["scales"][1]))
+        return [np.full((1, 1, n), 0.5, dtype=np.float32)]
+
+
+def _load_app_synthesize(
+    sample_rate: int,
+    session,
+    calls: list,
+    *,
+    sentence_silence: float | None = None,
+):
+    """synthesize() of app.py with the model, G2P and Gradio replaced.
+
+    Every top-level function of app.py is defined in one namespace (so the
+    helpers synthesize() calls are the real ones), then the I/O pieces are
+    replaced: the config and session caches, the phonemizer (records the text
+    it gets) and the short-text helpers (record the length_scale, pass the
+    IDs and audio through).
+    """
+    ns: dict = {
+        "np": np,
+        "re": __import__("re"),
+        "gr": SimpleNamespace(Warning=lambda *_a, **_kw: None, Error=_GrError),
+        "SSMLParser": _G2P_SSML.SSMLParser,
+        "Phonemizer": _G2P_BASE.Phonemizer,
+        "build_conditioning_feed": _ort_utils.build_conditioning_feed,
+        "run_and_read_outputs": _ort_utils.run_and_read_outputs,
+    }
+    for node in _tree.body:
+        if isinstance(node, ast.Assign):
+            try:
+                exec(ast.unparse(node), ns)  # noqa: S102
+            except NameError:
+                pass  # needs a module app.py imports (threading, ...)
+    for node in _tree.body:
+        if isinstance(node, ast.FunctionDef):
+            try:
+                exec(ast.unparse(node), ns)  # noqa: S102
+            except NameError:
+                pass  # an annotation names onnxruntime; replaced below
+
+    config = {
+        "audio": {"sample_rate": sample_rate, "hop_size": 256},
+        "phoneme_id_map": {"^": [1], "$": [3], "a": [2]},
+        "language_id_map": {},
+    }
+
+    def text_to_phoneme_ids_and_prosody(text, _id_map, **_kw):
+        calls.append(("g2p", text))
+        ids = [1] + [2] * max(1, len(text)) + [3]
+        return ids, [None] * len(ids)
+
+    def prepare_short_text_input(
+        ids, prosody, *, noise_scale, length_scale, noise_scale_w, has_bos_eos=True
+    ):
+        calls.append(("length_scale", length_scale))
+        return SimpleNamespace(
+            phoneme_ids=list(ids),
+            prosody_features=list(prosody),
+            noise_scale=noise_scale,
+            length_scale=length_scale,
+            noise_scale_w=noise_scale_w,
+        )
+
+    ns.update(
+        {
+            "_get_config": lambda _path: config,
+            "_get_session": lambda _path: session,
+            "text_to_phoneme_ids_and_prosody": text_to_phoneme_ids_and_prosody,
+            "ids_have_bos_eos": lambda _ids, _map: True,
+            "prepare_short_text_input": prepare_short_text_input,
+            "trim_short_text_output": lambda audio, *_a, **_kw: audio,
+        }
+    )
+    if sentence_silence is not None:
+        ns["_SSML_SENTENCE_SILENCE"] = sentence_silence
+    return ns["synthesize"]
+
+
+def _speech_steps(calls: list) -> list[tuple[str, float]]:
+    texts = [c[1] for c in calls if c[0] == "g2p"]
+    scales = [c[1] for c in calls if c[0] == "length_scale"]
+    assert len(texts) == len(scales), calls
+    return list(zip(texts, scales, strict=True))
+
+
+class TestSynthesizeSsmlContract:
+    """contract.json ``synthesis_cases`` through synthesize() (#1080)."""
+
+    BASE_LENGTH_SCALE = 1.1
+
+    @pytest.mark.parametrize(
+        "case", _SYNTHESIS_CASES, ids=[c["id"] for c in _SYNTHESIS_CASES]
+    )
+    def test_synthesis_case(self, case):
+        calls: list = []
+        session = _MarkerSession()
+        synthesize = _load_app_synthesize(
+            case["sample_rate"],
+            session,
+            calls,
+            sentence_silence=case["sentence_silence"],
+        )
+        result = synthesize(
+            case["ssml"], "model.onnx", 0, "en", 0.4, self.BASE_LENGTH_SCALE, 0.5
+        )
+
+        expected_speech = [
+            (step["speech"], self.BASE_LENGTH_SCALE * step["rate"])
+            for step in case["expected"]
+            if "speech" in step
+        ]
+        steps = _speech_steps(calls)
+        assert [t for t, _ in steps] == [t for t, _ in expected_speech]
+        assert [s for _, s in steps] == pytest.approx([s for _, s in expected_speech])
+
+        layout = [
+            np.full(_MARK_SAMPLES, _MARK_VALUE, dtype=np.int16)
+            if "speech" in step
+            else np.zeros(step["silence"], dtype=np.int16)
+            for step in case["expected"]
+        ]
+        expected_audio = (
+            np.concatenate(layout) if layout else np.zeros(0, dtype=np.int16)
+        )
+        assert result is not None
+        sample_rate, audio = result
+        assert sample_rate == case["sample_rate"]
+        assert np.asarray(audio).tolist() == expected_audio.tolist()
+
+
+class TestSynthesizeSsml:
+    def test_break_inserts_silence_between_segments(self):
+        calls: list = []
+        synthesize = _load_app_synthesize(
+            22050, _MarkerSession(), calls, sentence_silence=0.0
+        )
+        _, audio = synthesize(
+            '<speak>こんにちは<break time="500ms"/>さようなら</speak>',
+            "model.onnx",
+            0,
+            "ja",
+            0.4,
+            1.0,
+            0.5,
+        )
+        assert [t for t, _ in _speech_steps(calls)] == ["こんにちは", "さようなら"]
+        audio = np.asarray(audio)
+        assert len(audio) == 2 * _MARK_SAMPLES + 11025
+        assert np.all(audio[_MARK_SAMPLES : _MARK_SAMPLES + 11025] == 0)
+        assert np.all(audio[:_MARK_SAMPLES] != 0)
+        assert np.all(audio[-_MARK_SAMPLES:] != 0)
+
+    @pytest.mark.parametrize(
+        ("rate", "expected_samples"),
+        [("x-slow", 1500), ("medium", 1000), ("fast", 800), ("50%", 2000)],
+    )
+    def test_prosody_rate_changes_length(self, rate, expected_samples):
+        calls: list = []
+        synthesize = _load_app_synthesize(
+            22050,
+            _MarkerSession(samples_per_length_scale=1000),
+            calls,
+            sentence_silence=0.0,
+        )
+        _, audio = synthesize(
+            f'<speak><prosody rate="{rate}">こんにちは、元気ですか</prosody></speak>',
+            "model.onnx",
+            0,
+            "ja",
+            0.4,
+            1.0,
+            0.5,
+        )
+        assert [t for t, _ in _speech_steps(calls)] == ["こんにちは、元気ですか"]
+        assert len(audio) == expected_samples
+
+    def test_default_sentence_silence_is_piper_voice_default(self):
+        """Without an override the document ends with 0.2 s (PiperVoice's
+        DEFAULT_SENTENCE_SILENCE): 4410 samples at 22050 Hz."""
+        calls: list = []
+        synthesize = _load_app_synthesize(22050, _MarkerSession(), calls)
+        _, audio = synthesize(
+            "<speak>こんにちは</speak>", "model.onnx", 0, "ja", 0.4, 1.0, 0.5
+        )
+        assert len(audio) == _MARK_SAMPLES + 4410
+        assert np.all(np.asarray(audio)[_MARK_SAMPLES:] == 0)
+
+    def test_control_characters_are_stripped_before_detection(self):
+        """input-sanitize-contract: U+001C is removed first, so the input is
+        SSML (``leading_info_separator``)."""
+        calls: list = []
+        synthesize = _load_app_synthesize(
+            22050, _MarkerSession(), calls, sentence_silence=0.0
+        )
+        _, audio = synthesize(
+            '\u001c<speak>A<break time="10ms"/>B</speak>',
+            "model.onnx",
+            0,
+            "en",
+            0.4,
+            1.0,
+            0.5,
+        )
+        assert [t for t, _ in _speech_steps(calls)] == ["A", "B"]
+        assert len(audio) == 2 * _MARK_SAMPLES + 220
+
+    def test_ssml_over_the_size_limit_is_a_gradio_error(self):
+        limit = _SSML_FIXTURE["size_limit"]["max_code_points"]
+        calls: list = []
+        synthesize = _load_app_synthesize(22050, _MarkerSession(), calls)
+        with pytest.raises(_GrError, match="too large"):
+            synthesize(
+                "<speak>" + "a" * limit + "</speak>",
+                "model.onnx",
+                0,
+                "en",
+                0.4,
+                1.0,
+                0.5,
+            )
+        assert calls == []
+
+    @pytest.mark.parametrize(
+        ("ssml", "speech", "break_ms"),
+        [
+            ('<speak>Hello<break time="1s"/>.</speak>', "Hello", 1000),
+            ('<speak>こんにちは<break time="500ms"/>。</speak>', "こんにちは", 500),
+        ],
+    )
+    def test_punctuation_only_segment_is_not_an_error(self, ssml, speech, break_ms):
+        """PiperVoice._render_ssml synthesizes a punctuation-only segment by
+        its IDs and never fails on it. When no ID can be made for the
+        segment, its audio is skipped and the break and the document silence
+        stay. The fake model rejects an empty input, as ORT does."""
+        calls: list = []
+
+        class _RejectsEmpty(_MarkerSession):
+            def run(self, output_names, feed):
+                if feed["input"].shape[1] == 0:
+                    raise ValueError("empty input")
+                return super().run(output_names, feed)
+
+        synthesize = _load_app_synthesize(22050, _RejectsEmpty(), calls)
+        speak_ids = synthesize.__globals__["text_to_phoneme_ids_and_prosody"]
+
+        def text_to_phoneme_ids_and_prosody(text, id_map, **kw):
+            if text == speech:
+                return speak_ids(text, id_map, **kw)
+            calls.append(("g2p", text))
+            return [], []
+
+        synthesize.__globals__["text_to_phoneme_ids_and_prosody"] = (
+            text_to_phoneme_ids_and_prosody
+        )
+        _, audio = synthesize(ssml, "model.onnx", 0, "en", 0.4, 1.0, 0.5)
+        audio = np.asarray(audio)
+        punctuation = ssml[ssml.index("/>") + 2 : ssml.index("</speak>")]
+        assert [c[1] for c in calls if c[0] == "g2p"] == [speech, punctuation]
+        assert len(audio) == _MARK_SAMPLES + round(22050 * break_ms / 1000) + 4410
+        assert np.all(audio[:_MARK_SAMPLES] != 0)
+        assert np.all(audio[_MARK_SAMPLES:] == 0)
+
+    def test_plain_text_is_one_utterance(self):
+        """Plain text keeps the one-call path (no SSML parsing, no silence)."""
+        calls: list = []
+        synthesize = _load_app_synthesize(
+            22050, _MarkerSession(), calls, sentence_silence=0.2
+        )
+        text = 'Hello <break time="500ms"/> world, how are you?'
+        _, audio = synthesize(text, "model.onnx", 0, "en", 0.4, 1.0, 0.5)
+        assert _speech_steps(calls) == [(text, 1.0)]
+        assert len(audio) == _MARK_SAMPLES

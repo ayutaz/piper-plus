@@ -15,31 +15,70 @@ fn empty(sample_rate: u32) -> SynthesisResult {
 }
 
 fn append(out: &mut SynthesisResult, part: SynthesisResult, silence_seconds: f64) {
+    let samples = (silence_seconds * f64::from(out.sample_rate)).round() as usize;
+    append_samples(out, part, samples);
+}
+
+fn append_samples(out: &mut SynthesisResult, part: SynthesisResult, silence_samples: usize) {
     out.infer_seconds += part.infer_seconds;
     out.audio.extend(part.audio);
-    out.audio.resize(
-        out.audio.len() + (silence_seconds * f64::from(out.sample_rate)).round() as usize,
-        0,
-    );
+    out.audio.resize(out.audio.len() + silence_samples, 0);
     out.audio_seconds = out.audio.len() as f64 / f64::from(out.sample_rate);
 }
 
-pub(crate) fn synthesize_ssml<F>(
+/// Samples of an SSML `<break>`: round(sample_rate * ms / 1000) with
+/// Python's round (half to even), as `_synthesize_ssml_segments` in the
+/// Python runtime and `docs/spec/ssml-contract.toml` define it (#1080).
+/// Going through seconds (`ms / 1000 * sample_rate`) would round 220.5 up.
+fn break_samples(sample_rate: u32, break_ms: u32) -> usize {
+    (f64::from(sample_rate) * f64::from(break_ms) / 1000.0).round_ties_even() as usize
+}
+
+/// Synthesize an SSML document segment by segment
+/// (`docs/spec/ssml-contract.toml` `[synthesis]`, #1080). The canonical is the
+/// Python runtime's `PiperVoice._synthesize_ssml_segments`:
+///
+/// - each segment's text (if any) goes to `synthesize(text, rate)`, which
+///   must not add short-text padding (Strategy C) per segment;
+/// - each `<break>` adds round_half_even(sample_rate * ms / 1000) zeros;
+/// - when anything was output and `sentence_silence > 0`, the document ends
+///   with round_half_even(sentence_silence * sample_rate) zeros, once.
+///
+/// An SSML input over `MAX_SSML_CODE_POINTS` code points is
+/// `PiperError::InvalidArgument` (`SsmlParser::try_parse`).
+///
+/// Public only so that `tests/test_ssml_synthesis_contract.rs` can run it
+/// with a fake model; use `PiperVoice::synthesize_with_params`.
+#[doc(hidden)]
+pub fn synthesize_ssml<F>(
     text: &str,
     sample_rate: u32,
+    sentence_silence: f64,
     mut synthesize: F,
 ) -> Result<SynthesisResult, PiperError>
 where
     F: FnMut(&str, f32) -> Result<SynthesisResult, PiperError>,
 {
+    // The synthesis entry point checks the size limit (#1080).
+    let segments =
+        crate::ssml::SsmlParser::try_parse(text).map_err(|e| PiperError::InvalidArgument {
+            reason: e.to_string(),
+        })?;
     let mut out = empty(sample_rate);
-    for segment in crate::ssml::SsmlParser::parse(text) {
-        let part = if segment.text.trim().is_empty() {
+    let mut any_output = false;
+    for segment in segments {
+        let part = if segment.text.is_empty() {
             empty(sample_rate)
         } else {
+            any_output = true;
             synthesize(&segment.text, segment.rate)?
         };
-        append(&mut out, part, f64::from(segment.break_ms) / 1000.0);
+        any_output |= segment.break_ms > 0;
+        append_samples(&mut out, part, break_samples(sample_rate, segment.break_ms));
+    }
+    if any_output && sentence_silence > 0.0 {
+        let samples = (sentence_silence * f64::from(sample_rate)).round_ties_even() as usize;
+        append_samples(&mut out, empty(sample_rate), samples);
     }
     Ok(out)
 }
@@ -136,6 +175,7 @@ mod tests {
         let out = synthesize_ssml(
             "<speak>A<break time=\"500ms\"/><prosody rate=\"slow\">B</prosody></speak>",
             1000,
+            0.0,
             |text, rate| {
                 calls.push((text.to_string(), rate));
                 let mut part = empty(1000);
@@ -147,6 +187,46 @@ mod tests {
         assert_eq!(calls, vec![("A".into(), 1.0), ("B".into(), 1.25)]);
         assert_eq!(out.audio.len(), 520);
         assert!(out.audio[10..510].iter().all(|sample| *sample == 0));
+    }
+    #[test]
+    fn ssml_break_samples_round_half_to_even() {
+        // #1080: a <break> is round(sample_rate * ms / 1000) samples with
+        // Python's round (half to even), as `_synthesize_ssml_segments` and
+        // `docs/spec/ssml-contract.toml` define it. 22050 Hz x 10 ms is 220.5
+        // -> 220, x 30 ms is 661.5 -> 662.
+        for (ms, samples) in [(10u32, 220usize), (30, 662), (50, 1102), (500, 11025)] {
+            let out = synthesize_ssml(
+                &format!("<speak>A<break time=\"{ms}ms\"/></speak>"),
+                22050,
+                0.0,
+                |_, _| Ok(empty(22050)),
+            )
+            .unwrap();
+            assert_eq!(out.audio.len(), samples, "{ms} ms at 22050 Hz");
+        }
+    }
+    #[test]
+    fn ssml_over_the_size_limit_is_rejected_before_synthesis() {
+        // #1080: the synthesis path uses `SsmlParser::try_parse`, so an SSML
+        // input over `MAX_SSML_CODE_POINTS` code points is an error and no
+        // segment reaches the model. The limit counts code points: astral
+        // characters count once.
+        let limit = crate::ssml::MAX_SSML_CODE_POINTS;
+        let frame = "<speak></speak>".chars().count();
+        let at_limit = format!("<speak>{}</speak>", "\u{20BB7}".repeat(limit - frame));
+        let over = format!("<speak>{}</speak>", "a".repeat(limit - frame + 1));
+        let mut calls = 0;
+        let mut synth = |_: &str, _: f32| {
+            calls += 1;
+            Ok(empty(1000))
+        };
+        assert!(synthesize_ssml(&at_limit, 1000, 0.0, &mut synth).is_ok());
+        let err = synthesize_ssml(&over, 1000, 0.0, &mut synth).unwrap_err();
+        assert!(
+            matches!(err, PiperError::InvalidArgument { .. }),
+            "unexpected error: {err:?}"
+        );
+        assert_eq!(calls, 1, "only the input at the limit is synthesized");
     }
     #[test]
     fn phoneme_silence_splits_requests_and_preserves_conditioning() {

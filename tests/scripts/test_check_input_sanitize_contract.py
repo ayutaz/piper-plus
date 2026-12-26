@@ -90,9 +90,9 @@ CONSUMER = (
 )
 
 
-# /check-cross-runtime reads its runtime table from this script (Issue #1029:
+# The runtime list of the contract gates (scripts/runtime_registry.py; Issue #1029:
 # the old ``declare -A`` block in the skill did not run on bash 3.2 or zsh).
-PATHS_SOURCE = "scripts/cross_runtime_check.py"
+PATHS_SOURCE = "scripts/runtime_registry.py"
 
 
 def _source(*paths: str, extra: str = "") -> str:
@@ -111,7 +111,7 @@ def _repo(
     contract: str | None = None,
     consumer: str | None = CONSUMER,
     entry: str = "def phonemize(text):\n    text = self._sanitize_input(text)\n",
-    hook_files: str | None = r"^(docs/spec/input-sanitize-contract\.toml|tests/fixtures/g2p/input_sanitize_cases\.json|src/rust/g2p/tests/fixtures/input_sanitize_cases\.json|src/toy/.*|scripts/cross_runtime_check\.py)$",
+    hook_files: str | None = r"^(docs/spec/input-sanitize-contract\.toml|tests/fixtures/g2p/input_sanitize_cases\.json|src/rust/g2p/tests/fixtures/input_sanitize_cases\.json|src/toy/.*|scripts/runtime_registry\.py)$",
     source: str | None = None,
 ) -> Path:
     data = json.dumps(fixture or _fixture(), ensure_ascii=False, indent=2).encode()

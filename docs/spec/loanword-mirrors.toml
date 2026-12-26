@@ -9,7 +9,9 @@
 #      Python runtime / Rust × 2 crate / Go / C# / WASM / C++ / Kotlin AAR /
 #      Swift SPM; the group name counts the canonical)
 #   2. Cross-runtime fixture matrix (canonical + 8 mirrors for
-#      cross-language parity tests; TICKET-06b deliverable)
+#      cross-language parity tests; TICKET-06b deliverable). Which test
+#      reads which copy, and whether it reaches the runtime's phonemize
+#      entry, is in the [[consumers]] rows at the end.
 #
 # Schema validation for group 1 is registered in code by the wrapper
 # (`register_schema_validator`) because it inspects JSON structure that
@@ -63,3 +65,135 @@ mirrors = [
 # to ease bring-up in branches that pre-date the fixture.
 allow_missing_default = false
 notes = "TICKET-06b cross-runtime parity fixture. 2 Rust crates mirrored intentionally."
+
+# ---------------------------------------------------------------------------
+# Consumers: the test that holds each runtime to the fixture matrix
+# ---------------------------------------------------------------------------
+# One row per runtime of scripts/runtime_registry.py, checked by
+# scripts/check_loanword_consistency.py (require_consumers) and
+# scripts/check_contract_consumers.py. Row schema:
+# docs/spec/_template-contract.toml. A row whose test reads a copy names it
+# in `fixture`; the copy must be a mirror declared above.
+#
+# entry_points name the runtime's production entry: the multilingual
+# phonemize that sends an English segment next to Chinese to the loanword
+# path. The matrix cases themselves (token counts) run through
+# phonemize_embedded_english in every runtime; a row is covered when its
+# tests also call the entry point with Chinese + English text and assert the
+# loanword (pinyin tone) output.
+[consumer_defaults]
+fixture = "tests/fixtures/g2p/zh_en_loanword_matrix.json"
+
+[[consumers]]
+runtime = "Python G2P"
+status = "covered"
+test = "src/python/g2p/tests/test_zh_en_loanword.py"
+entry_points = ["get_phonemizer", "phonemize_with_prosody"]
+literals = ["zh-en"]
+note = "TestFixtureMatrixConsumer runs the cases through ChinesePhonemizer.phonemize_embedded_english; TestMultilingualDispatch sends 让我用 ChatGPT 写代码 etc. through get_phonemizer(\"zh-en\").phonemize_with_prosody."
+
+[[consumers]]
+runtime = "Python runtime"
+status = "gap"
+reason = "no test reads the matrix. test_zh_en_loanword_runtime.py calls MultilingualPhonemizer.phonemize with Chinese + English text but asserts only a non-empty result."
+
+[[consumers]]
+runtime = "C# Core"
+status = "covered"
+test = [
+  "src/csharp/PiperPlus.Core.Tests/Phonemize/ZhEnLoanwordParityTests.cs",
+  "src/csharp/PiperPlus.Core.Tests/ChineseEmbeddedEnglishTests.cs",
+]
+entry_points = ["PhonemizeWithProsody"]
+note = "ZhEnLoanwordParityTests runs the cases (canonical; the TestData copy is opened by no test) through ChinesePhonemizer.PhonemizeEmbeddedEnglish; ChineseEmbeddedEnglishTests sends 你好 GPS 世界 etc. through MultilingualPhonemizer.PhonemizeWithProsody and asserts the PUA tone markers."
+
+[[consumers]]
+runtime = "Go G2P"
+status = "covered"
+test = "src/go/phonemize/chinese_loanword_test.go"
+fixture = "src/go/phonemize/testdata/zh_en_loanword_matrix.json"
+entry_points = ["NewMultilingualPhonemizer", "PhonemizeWithProsody"]
+note = "TestFixtureMatrixLoadable runs the cases through ChinesePhonemizer.PhonemizeEmbeddedEnglish; TestZhEnDispatch_* send 你好 GPS 世界 through MultilingualPhonemizer.PhonemizeWithProsody and assert the PUA tone markers."
+
+[[consumers]]
+runtime = "WASM npm (G2P)"
+status = "covered"
+test = [
+  "src/wasm/g2p/test/test-chinese-zh-en.js",
+  "src/wasm/g2p/test/test-chinese.js",
+]
+fixture = "src/wasm/g2p/test/fixtures/zh_en_loanword_matrix.json"
+entry_points = ["create", "phonemize"]
+note = "test-chinese-zh-en.js checks the matrix's shape and its byte equality with the canonical only (no case is phonemized); test-chinese.js sends 我用 GPS 导航 through G2P.create(...).phonemize and asserts the exact tokens."
+
+[[consumers]]
+runtime = "Kotlin Android"
+status = "covered"
+test = "android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/ZhEnLoanwordMatrixTest.kt"
+fixture = "android/piper-plus-g2p/src/androidTest/assets/g2p_fixtures/zh_en_loanword_matrix.json"
+entry_points = ["create", "phonemize"]
+literals = ["zh"]
+note = "Checks the matrix's schema and case count; the utterances are hand-picked and assert only that a sentence yields at least as many tokens as the bare English word (PiperPlusG2p.phonemize -> JNI -> C API piper_plus_g2p_phonemize)."
+
+[[consumers]]
+runtime = "Swift G2P"
+status = "covered"
+test = "tests/PiperPlusG2PTests/ZhEnLoanwordMatrixTests.swift"
+entry_points = ["Phonemizer", "phonemize"]
+note = "Reads the canonical (the Fixtures/ copy is read only by JsonByteParityTests). Checks the matrix's schema and case count; the utterances are hand-picked, with Phonemizer(languages: [.chinese]), and assert a token-count relation only."
+
+[[consumers]]
+runtime = "Rust G2P"
+status = "gap"
+reason = "no test opens tests/fixtures/zh_en_loanword_matrix.json of piper-plus-g2p (the copy is compared byte for byte and read by nothing); the crate's own tests use hand-picked inputs. Entry: MultilingualPhonemizer::phonemize_with_prosody / FFI piper_plus_g2p_phonemize."
+
+[[consumers]]
+runtime = "Rust core"
+status = "gap"
+test = "src/rust/piper-core/tests/test_zh_en_two_crate.rs"
+fixture = "src/rust/piper-core/tests/fixtures/zh_en_loanword_matrix.json"
+entry_points = ["phonemize_to_ids"]
+reason = "the matrix test calls piper_plus_g2p::chinese::phonemize_embedded_english (the other crate's part) and asserts only that some case matches; PiperVoice::phonemize_to_ids never runs Chinese + English text. piper-core's own phonemize/chinese.rs loanword copy is not on the production path."
+
+[[consumers]]
+runtime = "C API"
+status = "gap"
+test = "src/cpp/tests/test_zh_en_loanword.cpp"
+fixture = "src/cpp/tests/fixtures/zh_en_loanword_matrix.json"
+entry_points = ["piper_plus_g2p_phonemize"]
+reason = "FixtureMatrixLoadable runs the cases through phonemizeEmbeddedEnglish only; no test asserts the loanword output of piper_plus_g2p_phonemize / phonemizeText for Chinese + English text."
+
+[[consumers]]
+runtime = "C# CLI"
+status = "n/a"
+reason = "No loanword data of its own: TextModePhonemizer builds PiperPlus.Core's MultilingualPhonemizer (PiperPlus.Cli.csproj references Core). The C# Core row covers it."
+
+[[consumers]]
+runtime = "Rust CLI"
+status = "n/a"
+reason = "No loanword path of its own: it phonemizes through piper-core's PiperVoice, which uses piper_plus_g2p's MultilingualPhonemizer. The Rust core and Rust G2P rows cover it."
+
+[[consumers]]
+runtime = "Rust WASM"
+status = "n/a"
+reason = "No loanword path of its own: WasmPhonemizer wraps piper_plus_g2p::multilingual::MultilingualPhonemizer (piper-wasm/src/lib.rs). The Rust G2P row covers it."
+
+[[consumers]]
+runtime = ["Go runtime", "Go CLI"]
+status = "n/a"
+reason = "No loanword path of their own: Voice builds phonemize.NewMultilingualPhonemizer (src/go/piperplus/synthesize.go) and the CLI calls Voice.Synthesize. The Go G2P row covers them."
+
+[[consumers]]
+runtime = "WASM npm (TTS)"
+status = "n/a"
+reason = "No loanword path of its own: CompositePhonemizer uses @piper-plus/g2p (js-g2p-adapter.js) or the Rust WASM WasmPhonemizer (rust-wasm-adapter.js). The WASM npm (G2P) and Rust G2P rows cover it."
+
+[[consumers]]
+runtime = "iOS SPM"
+status = "n/a"
+reason = "Sources/PiperPlus only re-exports the libpiper_plus xcframework (C API). The C API row covers it."
+
+[[consumers]]
+runtime = ["Docker python-inference", "Docker webui"]
+status = "n/a"
+reason = "Both images phonemize through piper_plus_g2p.get_phonemizer (python-inference/inference.py; webui via piper_train.infer_onnx), not the Python runtime. The Python G2P row covers them."

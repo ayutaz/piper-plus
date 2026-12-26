@@ -44,6 +44,29 @@ workflow artifacts. Runtime failures fail the manual job. Metric regressions
 are included in the report for review and do not turn the informational report
 into an automatic release gate.
 
+The recognizer error rate is scored per language: Japanese, Chinese and Korean
+use the character error rate (`asr.cer`, spaces and punctuation removed) and
+the space-delimited languages (English, Spanish, French, Portuguese, Swedish)
+use the word error rate (`metrics.wer`). For the error-rate unit and the
+language passed to whisper.cpp, a region tag such as `zh-CN` uses its base
+language (`zh`); manifest language selection still matches the code exactly.
+A manifest text that is empty after normalization is rejected
+instead of being scored against a denominator of one.
+
+`diff` never counts a missing value as a pass. A value the baseline measured
+and the candidate did not (a failed recognition, unreadable audio), and every
+baseline sample absent from the candidate, is reported as `missing` and counted
+as a regression. Every metric is compared even when the candidate row has no
+`quality` block, and a NaN, infinite or boolean value counts as missing. The
+summary line gives the number of missing values and lists the absent samples.
+A stub baseline is treated like an empty one (the first-measurement path). `diff` refuses to compare runs whose synthesis metadata
+names a different model SHA-256, config SHA-256, manifest SHA-256 or
+deterministic inference settings, and refuses a sample whose error rate changed
+unit between the two runs (for example a Chinese WER from an older evaluator
+against a Chinese CER); recompute both sides with the same evaluator.
+`synthesize-stubs` writes `null` for every metric (and `"stub": true`), so a
+stub is never read as a perfect score.
+
 To start the real report from the command line, use the candidate branch as the
 workflow ref and provide the trusted baseline explicitly:
 
@@ -142,15 +165,23 @@ Walks `{samples_dir}/{model}/{lang}/*.wav` and emits a `metrics.json` with:
 - `rms_db` — `20 * log10(RMS)` of the int16-decoded float32 audio.
 - `peak_db` — `20 * log10(max(|x|))`.
 - `silence_ratio` — fraction of 10 ms frames whose RMS falls below `-40 dB`.
-- `rtf` — pulled from `generation_results.json` if present.
+- A zero-length clip gets `null` for `rms_db` / `peak_db` (and a clip shorter
+  than one 10 ms frame for `silence_ratio`); the aggregate then reports
+  `<metric>_missing`.
+- `rtf` — pulled from `generation_results.json` if present. A sample with no
+  measured RTF (absent from the file, `null`, or a legacy `-1` / `0` sentinel)
+  gets `"rtf": null`; it is left out of the aggregate, which reports the number
+  of values used (`rtf_n`) and missing (`rtf_missing`). `generate_samples.py`
+  writes `null` instead of `0.0` for a clip with no duration.
 - `utmos` (optional, `--utmos`) — UTMOS automatic naturalness score from
   `tarepan/SpeechMOS:v1.2.0 / utmos22_strong` via `torch.hub`. Audio is
   read with `soundfile`, reduced to its first channel, and resampled to 16 kHz
-  with `soxr`; requires `torch`, `soundfile`, and `soxr`. A partial failure is
-  retained per file, but the command fails when every UTMOS file fails.
+  with `soxr`; requires `torch`, `soundfile`, and `soxr`. A file whose scoring
+  failed gets `"utmos": null` and is counted in `utmos_missing` instead of the
+  mean; the command fails when every UTMOS file fails.
 
-A per-`(model, language)` aggregate (mean / count) is emitted alongside the
-per-file rows.
+A per-`(model, language)` aggregate (`n_samples`, and mean / std / min / max
+of the measured values) is emitted alongside the per-file rows.
 
 ### `generate_mos_survey.py`
 

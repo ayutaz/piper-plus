@@ -137,6 +137,34 @@ def _read_wav_duration(path: str) -> float:
 # ---------------------------------------------------------------------------
 
 
+def _rtf(infer_sec: float, audio_duration: float) -> float | None:
+    """Return the real-time factor, or None when the clip has no duration.
+
+    0.0 would read as an infinitely fast synthesis and pull the mean down.
+    """
+    if audio_duration <= 0:
+        return None
+    return infer_sec / audio_duration
+
+
+def _summarize_rtf(results: list[dict]) -> dict[tuple[str, str], dict]:
+    """Group RTF by (model, language); missing values are counted, not averaged."""
+    from collections import defaultdict  # noqa: PLC0415
+
+    groups: dict[tuple[str, str], list[float | None]] = defaultdict(list)
+    for r in results:
+        groups[(r["model"], r["language"])].append(r.get("rtf"))
+    summary: dict[tuple[str, str], dict] = {}
+    for key, values in groups.items():
+        measured = [v for v in values if v is not None]
+        summary[key] = {
+            "n": len(measured),
+            "missing": len(values) - len(measured),
+            "mean": sum(measured) / len(measured) if measured else None,
+        }
+    return summary
+
+
 def _create_onnx_session(model_path: str, device: str = "cpu"):
     """Create an ONNX Runtime InferenceSession."""
     try:
@@ -420,7 +448,7 @@ def _generate_for_piper_model(
 
                 _write_wav(str(out_path), SAMPLE_RATE, audio)
                 audio_duration = audio.shape[0] / SAMPLE_RATE
-                rtf = infer_sec / audio_duration if audio_duration > 0 else 0.0
+                rtf = _rtf(infer_sec, audio_duration)
 
                 result = {
                     "model": model_name,
@@ -431,16 +459,16 @@ def _generate_for_piper_model(
                     "output_path": str(out_path),
                     "audio_duration_sec": round(audio_duration, 4),
                     "inference_sec": round(infer_sec, 4),
-                    "rtf": round(rtf, 4),
+                    "rtf": None if rtf is None else round(rtf, 4),
                     "sample_rate": SAMPLE_RATE,
                 }
                 results.append(result)
                 _LOGGER.info(
-                    "[%s/%s/%s] RTF=%.3f (infer=%.3fs, audio=%.3fs)",
+                    "[%s/%s/%s] RTF=%s (infer=%.3fs, audio=%.3fs)",
                     model_name,
                     lang,
                     text_id,
-                    rtf,
+                    "n/a" if rtf is None else f"{rtf:.3f}",
                     infer_sec,
                     audio_duration,
                 )
@@ -491,7 +519,7 @@ def _generate_for_external_model(
                 continue
 
             audio_duration = _read_wav_duration(str(out_path))
-            rtf = infer_sec / audio_duration if audio_duration > 0 else 0.0
+            rtf = _rtf(infer_sec, audio_duration)
 
             result = {
                 "model": model_name,
@@ -501,15 +529,15 @@ def _generate_for_external_model(
                 "output_path": str(out_path),
                 "audio_duration_sec": round(audio_duration, 4),
                 "inference_sec": round(infer_sec, 4),
-                "rtf": round(rtf, 4),
+                "rtf": None if rtf is None else round(rtf, 4),
             }
             results.append(result)
             _LOGGER.info(
-                "[%s/%s/%s] RTF=%.3f (infer=%.3fs, audio=%.3fs)",
+                "[%s/%s/%s] RTF=%s (infer=%.3fs, audio=%.3fs)",
                 model_name,
                 lang,
                 text_id,
-                rtf,
+                "n/a" if rtf is None else f"{rtf:.3f}",
                 infer_sec,
                 audio_duration,
             )
@@ -682,19 +710,16 @@ Examples:
 
     # Print summary table
     print("\n=== Generation Summary ===")
-    print(f"{'Model':<30} {'Lang':<6} {'Samples':<10} {'Avg RTF':<10}")
-    print("-" * 60)
+    print(f"{'Model':<30} {'Lang':<6} {'Samples':<10} {'Avg RTF':<10} {'RTF miss':<8}")
+    print("-" * 68)
 
-    from collections import defaultdict  # noqa: PLC0415
-
-    summary: dict[tuple[str, str], list[float]] = defaultdict(list)
-    for r in all_results:
-        key = (r["model"], r["language"])
-        summary[key].append(r["rtf"])
-
-    for (model, lang), rtfs in sorted(summary.items()):
-        avg_rtf = sum(rtfs) / len(rtfs) if rtfs else 0.0
-        print(f"{model:<30} {lang:<6} {len(rtfs):<10} {avg_rtf:<10.4f}")
+    for (model, lang), stats in sorted(_summarize_rtf(all_results).items()):
+        avg_text = "n/a" if stats["mean"] is None else f"{stats['mean']:.4f}"
+        n_samples = stats["n"] + stats["missing"]
+        print(
+            f"{model:<30} {lang:<6} {n_samples:<10} {avg_text:<10} "
+            f"{stats['missing']:<8}"
+        )
 
 
 if __name__ == "__main__":

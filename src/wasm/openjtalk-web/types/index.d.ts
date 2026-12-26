@@ -761,11 +761,22 @@ export class TextChunker {
    * after those, belong to the same chunk: "Wait... what?!" gives
    * `["Wait...", "what?!"]`, "「本当？！」次。" gives `["「本当？！」", "次。"]`.
    * Nothing inside a `[[ ]]` inline phoneme block ends a chunk. Each chunk
-   * is trimmed, and empty chunks are dropped.
+   * is trimmed, and empty chunks are dropped. An SSML envelope
+   * ({@link isSsmlEnvelope}) is not split: it is one chunk, trimmed of
+   * Unicode White_Space.
    * @param lang - Ignored; the rules do not depend on the language.
    */
   static split(text: string, lang: Language | string): string[];
 }
+
+/**
+ * Whether `text` is kept as one SSML unit instead of being split into
+ * sentences: after any leading Unicode White_Space, the lowercase `<speak`
+ * followed by Unicode White_Space, `>` or `/` (unlike {@link isSsml},
+ * `<speak/>` counts). `TextChunker.split` and `synthesizeStreaming` use it
+ * (docs/spec/ssml-contract.toml `[ssml_envelope]`).
+ */
+export function isSsmlEnvelope(text: string): boolean;
 
 // ---------------------------------------------------------------------------
 // RingBuffer
@@ -994,8 +1005,9 @@ export interface SsmlSegment {
 }
 
 /**
- * Whether `text` looks like an SSML document (i.e. starts with `<speak`).
- * Mirrors the cross-runtime contract: case-sensitive, leading whitespace OK.
+ * Whether `text` is an SSML document: after any leading Unicode White_Space,
+ * `<speak` followed by a Unicode White_Space character or `>`
+ * (case-sensitive; `<speak/>` is not SSML).
  */
 export function isSsml(text: string): boolean;
 
@@ -1005,6 +1017,8 @@ export function isSsml(text: string): boolean;
  * For non-SSML input, returns a single segment containing the input text.
  * On XML parse error, falls back to tag-stripped plain text so the caller
  * always receives audible content (never silence).
+ *
+ * @throws {RangeError} when an SSML input has more than 100000 Unicode code points.
  */
 export function parseSsml(ssmlText: string): SsmlSegment[];
 

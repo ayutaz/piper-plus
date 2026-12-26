@@ -10,6 +10,8 @@ import gradio as gr
 import numpy as np
 import onnxruntime
 
+from piper_plus_g2p.base import Phonemizer
+from piper_plus_g2p.ssml import SSMLParser
 from piper_train.infer_onnx import (
     ids_have_bos_eos,
     prepare_short_text_input,
@@ -119,10 +121,31 @@ def load_config(model_path: str) -> dict | None:
 
 _SHORT_TEXT_THRESHOLD = 10
 
+# Silence after an SSML document: PiperVoice's default sentence_silence
+# (DEFAULT_SENTENCE_SILENCE, docs/spec/ssml-contract.toml [synthesis]). The UI
+# has no sentence_silence setting; tests replace this value.
+_SSML_SENTENCE_SILENCE = 0.2
+
+
+def _strip_control_chars(text: str) -> str:
+    """Strip control characters by docs/spec/input-sanitize-contract.toml.
+
+    SSML detection reads the cleaned text, so ``\\u001c<speak>...`` is SSML,
+    as in ``PiperVoice``. The image installs piper_plus_g2p (from the source
+    tree, with piper_train) and not the piper_plus runtime;
+    ``Phonemizer._strip_control_chars`` implements the rule and uses no
+    instance state.
+    """
+    return Phonemizer._strip_control_chars(None, text)  # type: ignore[arg-type]
+
 
 def _is_short_text(text: str, threshold: int = _SHORT_TEXT_THRESHOLD) -> bool:
-    """Check if text is short (excluding whitespace)."""
-    if text.lstrip().startswith(("<speak>", "<speak ")):
+    """Check if text is short (excluding whitespace); SSML never is (#1092).
+
+    SSML is detected by docs/spec/ssml-contract.toml [detection]
+    (``SSMLParser.is_ssml``).
+    """
+    if SSMLParser.is_ssml(text):
         return False
     return sum(1 for c in text if not c.isspace()) <= threshold
 
@@ -180,6 +203,109 @@ def _build_session_inputs(
     return inputs
 
 
+def _synthesize_utterance(
+    text: str,
+    *,
+    session,
+    phoneme_id_map: dict,
+    language_id_map: dict,
+    sample_rate: int,
+    hop_size: int,
+    speaker_id: int,
+    language: str,
+    noise_scale: float,
+    length_scale: float,
+    noise_scale_w: float,
+    skip_empty: bool = False,
+) -> np.ndarray:
+    """Synthesize one utterance (plain text or one SSML segment) to int16.
+
+    ``skip_empty`` (SSML segments) returns no audio when no phoneme ID can be
+    made, so the segment's break and the document silence stay, as a
+    punctuation-only segment never fails in ``PiperVoice._render_ssml``.
+
+    Runs the short-text steps of PiperVoice (docs/spec/short-text-contract.toml,
+    issue #1078): Strategy B always; Strategy A and the post-trims only when
+    the IDs are bracketed by BOS/EOS.
+    """
+    phoneme_ids, prosody_features_data = text_to_phoneme_ids_and_prosody(
+        text, phoneme_id_map, language=language, language_id_map=language_id_map
+    )
+    if skip_empty and not phoneme_ids:
+        return np.zeros(0, dtype=np.int16)
+
+    plan = prepare_short_text_input(
+        phoneme_ids,
+        prosody_features_data,
+        noise_scale=noise_scale,
+        length_scale=length_scale,
+        noise_scale_w=noise_scale_w,
+        has_bos_eos=ids_have_bos_eos(phoneme_ids, phoneme_id_map),
+    )
+
+    inputs = _build_session_inputs(
+        session=session,
+        phoneme_ids=plan.phoneme_ids,
+        prosody_features_data=plan.prosody_features,
+        speaker_id=speaker_id,
+        language=language,
+        language_id_map=language_id_map,
+        noise_scale=plan.noise_scale,
+        length_scale=plan.length_scale,
+        noise_scale_w=plan.noise_scale_w,
+    )
+
+    # Outputs by name ([runtime_feed]); a non-float32 audio output raises
+    # "piper-plus: output: wrong-dtype", a graph without "output" raises
+    # "piper-plus: output: missing", and non-float32 durations are dropped
+    # with a warning.
+    audio, durations = run_and_read_outputs(session, inputs)
+    audio = audio_float_to_int16(audio.squeeze())
+    return trim_short_text_output(
+        audio, durations, plan, hop_size=hop_size, sample_rate=sample_rate
+    )
+
+
+def _synthesize_ssml(
+    segments: list,
+    *,
+    sample_rate: int,
+    length_scale: float,
+    sentence_silence: float,
+    synthesize_utterance,
+) -> np.ndarray:
+    """Render parsed SSML by the rules of ``PiperVoice._render_ssml`` (#1080).
+
+    docs/spec/ssml-contract.toml ``[synthesis]``: *segments* come from
+    ``piper_plus_g2p.ssml.SSMLParser.parse``; each segment's text is synthesized at
+    ``length_scale * rate`` (no short-text Strategy C per segment), a
+    ``<break>`` adds ``round(sample_rate * break_ms / 1000)`` zero samples
+    (Python's round, half to even), and when anything was output and
+    ``sentence_silence > 0``, ``round(sentence_silence * sample_rate)`` zero
+    samples end the document.
+    """
+    parts: list[np.ndarray] = []
+    for segment in segments:
+        if segment.text:
+            parts.append(
+                np.asarray(
+                    synthesize_utterance(
+                        segment.text,
+                        length_scale=length_scale * segment.rate,
+                        skip_empty=True,
+                    ),
+                    dtype=np.int16,
+                )
+            )
+        if segment.break_ms > 0:
+            parts.append(
+                np.zeros(round(sample_rate * segment.break_ms / 1000), dtype=np.int16)
+            )
+    if parts and sentence_silence > 0:
+        parts.append(np.zeros(round(sentence_silence * sample_rate), dtype=np.int16))
+    return np.concatenate(parts) if parts else np.zeros(0, dtype=np.int16)
+
+
 def synthesize(
     text: str,
     model_path: str,
@@ -189,9 +315,28 @@ def synthesize(
     length_scale: float,
     noise_scale_w: float,
 ) -> tuple[int, np.ndarray] | None:
-    """Synthesize text to speech."""
+    """Synthesize text (plain or SSML) to speech.
+
+    Control characters are stripped first (input-sanitize-contract). SSML
+    (``SSMLParser.is_ssml``) is rendered segment by segment by
+    :func:`_synthesize_ssml`, so ``<break>`` and ``<prosody rate>`` take
+    effect; plain text is one utterance. SSML over the size limit is shown
+    as a Gradio error.
+    """
     if not text.strip() or not model_path:
         return None
+
+    text = _strip_control_chars(text)
+    if not text.strip():
+        return None
+    is_ssml = SSMLParser.is_ssml(text)
+    segments = None
+    if is_ssml:
+        try:
+            segments = SSMLParser.parse(text)
+        except ValueError as exc:
+            # Over [size_limit] of docs/spec/ssml-contract.toml.
+            raise gr.Error(str(exc)) from exc
 
     if _is_short_text(text):
         gr.Warning(
@@ -215,44 +360,37 @@ def synthesize(
 
     language_id_map = config.get("language_id_map", {})
 
-    phoneme_ids, prosody_features_data = text_to_phoneme_ids_and_prosody(
-        text, phoneme_id_map, language=language, language_id_map=language_id_map
-    )
-
-    # Short-text steps of PiperVoice (docs/spec/short-text-contract.toml,
-    # issue #1078): Strategy B always; Strategy A and the post-trims only
-    # when the IDs are bracketed by BOS/EOS.
-    plan = prepare_short_text_input(
-        phoneme_ids,
-        prosody_features_data,
-        noise_scale=noise_scale,
-        length_scale=length_scale,
-        noise_scale_w=noise_scale_w,
-        has_bos_eos=ids_have_bos_eos(phoneme_ids, phoneme_id_map),
-    )
-
     session = _get_session(model_path)
-    inputs = _build_session_inputs(
-        session=session,
-        phoneme_ids=plan.phoneme_ids,
-        prosody_features_data=plan.prosody_features,
-        speaker_id=speaker_id,
-        language=language,
-        language_id_map=language_id_map,
-        noise_scale=plan.noise_scale,
-        length_scale=plan.length_scale,
-        noise_scale_w=plan.noise_scale_w,
-    )
 
-    # Outputs by name; a non-float32 audio output raises
-    # "piper-plus: output: wrong-dtype".
-    audio, durations = run_and_read_outputs(session, inputs)
-    audio = audio_float_to_int16(audio.squeeze())
-    audio = trim_short_text_output(
-        audio, durations, plan, hop_size=hop_size, sample_rate=sample_rate
-    )
+    def synthesize_utterance(
+        utterance: str, *, length_scale: float, skip_empty: bool = False
+    ) -> np.ndarray:
+        return _synthesize_utterance(
+            utterance,
+            session=session,
+            phoneme_id_map=phoneme_id_map,
+            language_id_map=language_id_map,
+            sample_rate=sample_rate,
+            hop_size=hop_size,
+            speaker_id=speaker_id,
+            language=language,
+            noise_scale=noise_scale,
+            length_scale=length_scale,
+            noise_scale_w=noise_scale_w,
+            skip_empty=skip_empty,
+        )
 
-    return (sample_rate, audio)
+    if segments is not None:
+        audio = _synthesize_ssml(
+            segments,
+            sample_rate=sample_rate,
+            length_scale=length_scale,
+            sentence_silence=_SSML_SENTENCE_SILENCE,
+            synthesize_utterance=synthesize_utterance,
+        )
+        return (sample_rate, audio)
+
+    return (sample_rate, synthesize_utterance(text, length_scale=length_scale))
 
 
 def create_ui(model_dir: str, output_dir: str):

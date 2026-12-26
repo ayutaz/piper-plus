@@ -9,6 +9,8 @@
 //! Unknown tags are gracefully degraded by extracting their text content.
 //! XML syntax errors cause a fallback to plain-text processing.
 
+use quick_xml::XmlVersion;
+use quick_xml::escape::resolve_predefined_entity;
 use quick_xml::events::Event;
 use quick_xml::reader::Reader;
 use regex::Regex;
@@ -36,9 +38,99 @@ impl Default for SsmlSegment {
     }
 }
 
+/// One `<break>` lasts at most this long (ms); a longer one is clamped. The
+/// ceiling is per break: there is no limit on the total (#1080).
+pub const MAX_BREAK_MS: u32 = 60_000;
+
+/// A `<prosody rate>` length_scale above this is clamped; a non-positive or
+/// non-finite one becomes the default 1.0 (#1080).
+pub const MAX_RATE: f32 = 5.0;
+
+/// An SSML input (one that [`SsmlParser::is_ssml`] detects) longer than this
+/// many Unicode code points is rejected by [`SsmlParser::try_parse`]. Plain
+/// text is not checked (#1080).
+pub const MAX_SSML_CODE_POINTS: usize = 100_000;
+
+/// The Unicode White_Space property (25 code points), spelled out so that
+/// every runtime uses the same set (`docs/spec/ssml-contract.toml`
+/// `[whitespace]`). Leading characters of this set are skipped before
+/// `<speak`, and attribute values are trimmed of them. U+FEFF and
+/// U+001C..U+001F are not in it. `char::is_whitespace` is the same property.
+pub const UNICODE_WHITE_SPACE: [char; 25] = [
+    '\u{0009}', '\u{000A}', '\u{000B}', '\u{000C}', '\u{000D}', '\u{0020}', '\u{0085}', '\u{00A0}',
+    '\u{1680}', '\u{2000}', '\u{2001}', '\u{2002}', '\u{2003}', '\u{2004}', '\u{2005}', '\u{2006}',
+    '\u{2007}', '\u{2008}', '\u{2009}', '\u{200A}', '\u{2028}', '\u{2029}', '\u{202F}', '\u{205F}',
+    '\u{3000}',
+];
+
+/// Whether `c` is in [`UNICODE_WHITE_SPACE`].
+pub fn is_unicode_white_space(c: char) -> bool {
+    UNICODE_WHITE_SPACE.contains(&c)
+}
+
+fn trim_white_space(text: &str) -> &str {
+    text.trim_matches(is_unicode_white_space)
+}
+
+fn trim_start_white_space(text: &str) -> &str {
+    text.trim_start_matches(is_unicode_white_space)
+}
+
+/// Whether `text` is handed on as one SSML unit by sentence splitters
+/// (`docs/spec/ssml-contract.toml` `[ssml_envelope]`, #1080): after
+/// skipping leading [`UNICODE_WHITE_SPACE`], it starts with the lowercase
+/// `<speak` followed by a [`UNICODE_WHITE_SPACE`] character, `>` or `/`.
+/// `<speaker>`, `<SPEAK>` and a bare `<speak` at the end of the text are
+/// plain text. Unlike [`SsmlParser::is_ssml`] (which the short-text
+/// strategy uses), `/` may follow the tag name.
+pub fn is_ssml_envelope(text: &str) -> bool {
+    trim_start_white_space(text)
+        .strip_prefix("<speak")
+        .and_then(|rest| rest.chars().next())
+        .is_some_and(|c| c == '>' || c == '/' || is_unicode_white_space(c))
+}
+
+/// Error from [`SsmlParser::try_parse`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum SsmlError {
+    /// The SSML input has more than [`MAX_SSML_CODE_POINTS`] code points.
+    #[error("SSML input too large: {code_points} code points (max: {max})")]
+    TooLarge {
+        /// Code points in the input.
+        code_points: usize,
+        /// The limit ([`MAX_SSML_CODE_POINTS`]).
+        max: usize,
+    },
+}
+
+/// Strict decimal number (`docs/spec/ssml-contract.toml` `[number]`):
+/// `^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$`. No exponent, `inf` / `nan`,
+/// `_`, full-width digits or inner whitespace, all of which
+/// `f64::from_str` alone would accept or partly accept. A grammar-valid
+/// number too long for binary64 parses as +inf.
+fn parse_number(text: &str) -> Option<f64> {
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let (int_part, frac_part) = match unsigned.split_once('.') {
+        Some((i, f)) => (i, Some(f)),
+        None => (unsigned, None),
+    };
+    let all_digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    let valid = all_digits(int_part)
+        && frac_part.is_none_or(all_digits)
+        && (!int_part.is_empty() || frac_part.is_some_and(|f| !f.is_empty()));
+    if !valid {
+        return None;
+    }
+    // The grammar is a subset of what `f64::from_str` accepts; overflow
+    // gives inf rather than an error.
+    text.parse::<f64>().ok()
+}
+
 /// Predefined break strength durations in milliseconds, per W3C SSML spec.
+/// The value is trimmed of [`UNICODE_WHITE_SPACE`] and ASCII-lowercased.
 fn break_strength_ms(strength: &str) -> u32 {
-    match strength.to_ascii_lowercase().as_str() {
+    match trim_white_space(strength).to_ascii_lowercase().as_str() {
         "none" => 0,
         "x-weak" => 100,
         "weak" => 200,
@@ -62,9 +154,16 @@ fn rate_by_name(name: &str) -> Option<f32> {
     }
 }
 
-/// Regex for detecting SSML: starts with optional whitespace then `<speak`.
-static RE_SSML: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?s)^\s*<speak[\s>]").expect("valid regex"));
+/// Regex for detecting SSML (`docs/spec/ssml-contract.toml` `[detection]`):
+/// leading Unicode White_Space, then `<speak` followed by a White_Space
+/// character or `>` (not `/`). Case sensitive.
+static RE_SSML: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?s)^[\t\n\x0B\x0C\r \x{85}\x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}]*",
+        r"<speak[\t\n\x0B\x0C\r \x{85}\x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}>]",
+    ))
+    .expect("valid regex")
+});
 
 /// Regex for stripping all XML tags (used in fallback).
 static RE_STRIP_TAGS: LazyLock<Regex> =
@@ -78,16 +177,43 @@ pub struct SsmlParser;
 impl SsmlParser {
     /// Return `true` if `text` looks like an SSML document.
     ///
-    /// Detection is based on the presence of a `<speak` opening tag
-    /// near the start of the string.
+    /// After any number of leading [`UNICODE_WHITE_SPACE`] characters, the
+    /// text must start with `<speak` followed by a [`UNICODE_WHITE_SPACE`]
+    /// character or `>` (case sensitive). `<speak/>`, `<speaker>` and a bare
+    /// `<speak` are plain text.
     pub fn is_ssml(text: &str) -> bool {
         RE_SSML.is_match(text)
+    }
+
+    /// Parse an SSML string into a list of [`SsmlSegment`], rejecting an
+    /// SSML input longer than [`MAX_SSML_CODE_POINTS`] code points.
+    ///
+    /// Synthesis entry points use this form. Plain text (not detected by
+    /// [`Self::is_ssml`]) is not size-checked and comes back as one segment.
+    ///
+    /// # Errors
+    ///
+    /// [`SsmlError::TooLarge`] when the SSML input is over the limit.
+    pub fn try_parse(ssml_text: &str) -> Result<Vec<SsmlSegment>, SsmlError> {
+        if Self::is_ssml(ssml_text) {
+            let code_points = ssml_text.chars().count();
+            if code_points > MAX_SSML_CODE_POINTS {
+                return Err(SsmlError::TooLarge {
+                    code_points,
+                    max: MAX_SSML_CODE_POINTS,
+                });
+            }
+        }
+        Ok(Self::parse(ssml_text))
     }
 
     /// Parse an SSML string into a list of [`SsmlSegment`].
     ///
     /// If `ssml_text` is not valid XML the entire string is returned as
     /// a single plain-text segment (graceful fallback).
+    ///
+    /// This form does not check the input size; synthesis entry points use
+    /// [`Self::try_parse`].
     pub fn parse(ssml_text: &str) -> Vec<SsmlSegment> {
         if !Self::is_ssml(ssml_text) {
             return vec![SsmlSegment {
@@ -96,7 +222,9 @@ impl SsmlParser {
             }];
         }
 
-        match Self::parse_xml(ssml_text) {
+        // Leading U+3000 / U+00A0 / U+0085 etc. pass detection but are not
+        // XML whitespace, so they are removed before XML parsing.
+        match Self::parse_xml(trim_start_white_space(ssml_text)) {
             Ok(segments) => {
                 let merged = Self::merge(segments);
                 if merged.is_empty() {
@@ -108,13 +236,12 @@ impl SsmlParser {
                     merged
                 }
             }
-            Err(_) => {
+            Err(err) => {
                 // XML parse error -- strip tags and return as plain text
-                tracing::warn!(
-                    "SSML parse error; falling back to plain text: {}",
-                    &ssml_text[..ssml_text.len().min(120)]
-                );
-                let stripped = RE_STRIP_TAGS.replace_all(ssml_text, "").trim().to_string();
+                let head: String = ssml_text.chars().take(120).collect();
+                tracing::warn!("SSML parse error ({err}); falling back to plain text: {head}");
+                let stripped =
+                    trim_white_space(&RE_STRIP_TAGS.replace_all(ssml_text, "")).to_string();
                 vec![SsmlSegment {
                     text: if stripped.is_empty() {
                         ssml_text.to_string()
@@ -134,225 +261,484 @@ impl SsmlParser {
     /// Parse the XML and walk the tree structure using a stack-based approach.
     ///
     /// This replicates the Python `_walk()` recursive traversal using
-    /// `quick-xml`'s streaming reader with a rate-scope stack.
-    fn parse_xml(ssml_text: &str) -> Result<Vec<SsmlSegment>, quick_xml::Error> {
+    /// `quick-xml`'s streaming reader with a rate-scope stack. Character
+    /// data is collected across text, entity / character references, CDATA,
+    /// comments and processing instructions (quick-xml reports `&amp;` as its
+    /// own event) and emitted as one segment at the next tag, as
+    /// ElementTree's `text` / `tail` are. The content of a `<break>` element
+    /// is ignored, as `_walk` does.
+    ///
+    /// quick-xml accepts some documents that are not well formed, so the
+    /// checks of expat with namespace processing (what ElementTree uses) are
+    /// added here: legal characters, names, attribute syntax, namespace
+    /// prefixes and declarations, a single root element with nothing but
+    /// whitespace, comments and PIs after it (`xml_cases` in the fixture).
+    fn parse_xml(ssml_text: &str) -> Result<Vec<SsmlSegment>, String> {
+        if let Some(c) = ssml_text.chars().find(|&c| !is_xml_char(c)) {
+            return Err(format!(
+                "character U+{:04X} is not allowed in XML",
+                c as u32
+            ));
+        }
+
         let mut reader = Reader::from_str(ssml_text);
         reader.config_mut().trim_text_start = false;
         reader.config_mut().trim_text_end = false;
+        reader.config_mut().check_comments = true;
 
         let mut segments: Vec<SsmlSegment> = Vec::new();
         // Stack tracks (tag_name, rate) for each open element.
         let mut rate_stack: Vec<(String, f32)> = Vec::new();
+        // Namespace prefixes declared by each open element.
+        let mut ns_stack: Vec<Vec<(String, String)>> = Vec::new();
+        // Character data since the last tag.
+        let mut pending = String::new();
+        // Depth inside a `<break>` element (its content is ignored).
+        let mut skip_depth = 0usize;
+        let mut root_done = false;
 
         fn current_rate(stack: &[(String, f32)]) -> f32 {
             stack.last().map(|(_, r)| *r).unwrap_or(1.0)
         }
 
-        loop {
-            match reader.read_event() {
-                Ok(Event::Start(ref e)) => {
-                    let tag = local_tag(e.name().as_ref());
-                    let parent_rate = current_rate(&rate_stack);
+        // Emit the collected character data with the rate of the element
+        // that holds it (the element's text, or the tail of its last child,
+        // which inherits the parent's rate).
+        fn flush(pending: &mut String, rate: f32, segments: &mut Vec<SsmlSegment>) {
+            let text = trim_white_space(pending);
+            if !text.is_empty() {
+                segments.push(SsmlSegment {
+                    text: text.to_string(),
+                    break_ms: 0,
+                    rate,
+                });
+            }
+            pending.clear();
+        }
 
-                    if tag == "prosody" {
-                        let rate_attr = Self::get_attr(e, "rate");
-                        let new_rate = rate_attr
-                            .as_deref()
-                            .map(Self::parse_rate)
-                            .unwrap_or(parent_rate);
-                        rate_stack.push((tag, new_rate));
-                    } else {
-                        rate_stack.push((tag, parent_rate));
+        loop {
+            let event = reader.read_event().map_err(|e| e.to_string())?;
+            let in_root = !rate_stack.is_empty();
+            match event {
+                Event::Start(ref e) | Event::Empty(ref e) => {
+                    if root_done {
+                        return Err("junk after document element".into());
                     }
-                }
-                Ok(Event::End(_)) => {
-                    rate_stack.pop();
-                }
-                Ok(Event::Empty(ref e)) => {
-                    let tag = local_tag(e.name().as_ref());
+                    let is_empty = matches!(event, Event::Empty(_));
+                    let tag = check_start_tag(e, &ns_stack)?;
+                    let scope = namespace_declarations(e)?;
+                    if skip_depth > 0 {
+                        if !is_empty {
+                            skip_depth += 1;
+                            rate_stack.push((tag, current_rate(&rate_stack)));
+                            ns_stack.push(scope);
+                        }
+                        continue;
+                    }
+                    flush(&mut pending, current_rate(&rate_stack), &mut segments);
+                    let parent_rate = current_rate(&rate_stack);
                     if tag == "break" {
-                        let break_ms = Self::resolve_break_from_event(e);
                         segments.push(SsmlSegment {
                             text: String::new(),
-                            break_ms,
-                            rate: current_rate(&rate_stack),
+                            break_ms: Self::resolve_break_from_event(e)?,
+                            rate: parent_rate,
                         });
+                        if !is_empty {
+                            skip_depth = 1;
+                        }
                     }
-                    // Other self-closing tags are ignored (no text content).
+                    if is_empty {
+                        if rate_stack.is_empty() {
+                            root_done = true;
+                        }
+                        continue;
+                    }
+                    let rate = if tag == "prosody" {
+                        match Self::get_attr(e, "rate")? {
+                            Some(rate_attr) => Self::parse_rate(&rate_attr),
+                            None => parent_rate,
+                        }
+                    } else {
+                        parent_rate
+                    };
+                    rate_stack.push((tag, rate));
+                    ns_stack.push(scope);
                 }
-                Ok(Event::Text(ref e)) => {
-                    // quick-xml 0.41: BytesText::unescape() が削除され、`decode()` が
-                    // Reader の decoder を経由して UTF-8 化 + entity unescape を一括で行う
-                    // (`&amp;` → `&` 等)。旧 0.37 の `unescape()` と同義。
-                    let text = e.decode().unwrap_or_default().trim().to_string();
-                    if !text.is_empty() {
-                        segments.push(SsmlSegment {
-                            text,
-                            break_ms: 0,
-                            rate: current_rate(&rate_stack),
-                        });
+                Event::End(_) => {
+                    if skip_depth > 0 {
+                        skip_depth -= 1;
+                    } else {
+                        flush(&mut pending, current_rate(&rate_stack), &mut segments);
+                    }
+                    rate_stack.pop();
+                    ns_stack.pop();
+                    if rate_stack.is_empty() {
+                        root_done = true;
                     }
                 }
-                Ok(Event::Eof) => break,
-                Ok(_) => {} // CData, Comment, PI, Decl -- skip
-                Err(e) => return Err(e),
+                Event::Text(ref e) => {
+                    let text = e.xml10_content().map_err(|err| err.to_string())?;
+                    if !in_root {
+                        // Only XML whitespace may stand outside the root.
+                        if !text.chars().all(|c| matches!(c, ' ' | '\t' | '\n' | '\r')) {
+                            return Err("junk after document element".into());
+                        }
+                    } else if skip_depth == 0 {
+                        pending.push_str(&text);
+                    }
+                }
+                Event::CData(ref e) => {
+                    if !in_root {
+                        return Err("CDATA outside the document element".into());
+                    }
+                    let text = e.xml10_content().map_err(|err| err.to_string())?;
+                    if skip_depth == 0 {
+                        pending.push_str(&text);
+                    }
+                }
+                Event::GeneralRef(ref e) => {
+                    if !in_root {
+                        return Err("reference outside the document element".into());
+                    }
+                    let value =
+                        if let Some(ch) = e.resolve_char_ref().map_err(|err| err.to_string())? {
+                            if !is_xml_char(ch) {
+                                return Err(format!(
+                                    "reference to invalid character U+{:04X}",
+                                    ch as u32
+                                ));
+                            }
+                            ch.to_string()
+                        } else {
+                            let name = e.decode().map_err(|err| err.to_string())?;
+                            match resolve_predefined_entity(&name) {
+                                Some(value) => value.to_string(),
+                                // ElementTree rejects an undefined entity.
+                                None => return Err(format!("undefined entity &{name};")),
+                            }
+                        };
+                    if skip_depth == 0 {
+                        pending.push_str(&value);
+                    }
+                }
+                Event::PI(ref e) => {
+                    let target = std::str::from_utf8(e.target()).map_err(|err| err.to_string())?;
+                    if !is_xml_name(target) || target.eq_ignore_ascii_case("xml") {
+                        return Err(format!("invalid processing instruction target {target:?}"));
+                    }
+                }
+                Event::Comment(_) => {}
+                Event::Decl(_) => return Err("XML declaration not at the start".into()),
+                Event::DocType(_) => return Err("DOCTYPE not allowed here".into()),
+                Event::Eof => break,
             }
+        }
+        if !root_done || !rate_stack.is_empty() {
+            return Err("no complete document element".into());
         }
         Ok(segments)
     }
 
-    /// Extract an attribute value from a quick-xml event.
-    fn get_attr(event: &quick_xml::events::BytesStart<'_>, name: &str) -> Option<String> {
-        for attr in event.attributes().flatten() {
-            if attr.key.as_ref() == name.as_bytes() {
-                return String::from_utf8(attr.value.to_vec()).ok();
+    /// Extract the value of the unprefixed attribute `name` (entities
+    /// resolved, XML 1.0 attribute normalization applied). A prefixed
+    /// attribute (`p:time`) is in a namespace and does not match, as in
+    /// ElementTree.
+    fn get_attr(
+        event: &quick_xml::events::BytesStart<'_>,
+        name: &str,
+    ) -> Result<Option<String>, String> {
+        let mut found = None;
+        for attr in event.attributes() {
+            let attr = attr.map_err(|e| e.to_string())?;
+            let value = attr
+                .normalized_value(XmlVersion::Implicit1_0)
+                .map_err(|e| e.to_string())?;
+            if let Some(c) = value.chars().find(|&c| !is_xml_char(c)) {
+                return Err(format!("reference to invalid character U+{:04X}", c as u32));
+            }
+            if found.is_none() && attr.key.as_ref() == name.as_bytes() {
+                found = Some(value.into_owned());
             }
         }
-        None
+        Ok(found)
     }
 
-    /// Resolve break duration from a `<break>` element's attributes.
-    fn resolve_break_from_event(event: &quick_xml::events::BytesStart<'_>) -> u32 {
-        if let Some(time_val) = Self::get_attr(event, "time") {
-            return Self::parse_break_time(&time_val);
+    /// Resolve break duration from a `<break>` element's attributes. A
+    /// present `time` attribute wins over `strength`, even when empty.
+    fn resolve_break_from_event(event: &quick_xml::events::BytesStart<'_>) -> Result<u32, String> {
+        if let Some(time_val) = Self::get_attr(event, "time")? {
+            return Ok(Self::parse_break_time(&time_val));
         }
-        if let Some(strength_val) = Self::get_attr(event, "strength") {
-            return break_strength_ms(&strength_val);
+        if let Some(strength_val) = Self::get_attr(event, "strength")? {
+            return Ok(break_strength_ms(&strength_val));
         }
         // Default break with no attributes -> medium
-        break_strength_ms("medium")
+        Ok(break_strength_ms("medium"))
     }
 
-    /// Convert `"500ms"` or `"1s"` to milliseconds. Returns 0 for unparseable values.
+    /// Convert `"500ms"` or `"1s"` to milliseconds
+    /// (`docs/spec/ssml-contract.toml` `[break_time]`).
     ///
-    /// Sanitization rules:
-    /// - Negative values are clamped to 0 (silently dropped by `merge`).
-    /// - Values exceeding `MAX_BREAK_MS` (60_000 ms = 1 min) are clamped to that max.
-    /// - `NaN` / `±Inf` are rejected (return 0).
-    /// - Scientific notation (`1e10ms`) is rejected on parse-failure / out-of-range
-    ///   (Rust's `f64::from_str` accepts `1e10` syntactically; the magnitude is
-    ///   handled by the overflow clamp).
-    /// - Unknown suffixes (`"500x"`, `""`) fall back to 0 via the unparseable path.
+    /// The value is trimmed of [`UNICODE_WHITE_SPACE`] and ASCII-lowercased;
+    /// `ms` multiplies by 1, `s` by 1000, no suffix means ms. The number
+    /// must be a strict decimal (`[number]`); otherwise the result is 0 (as
+    /// for `time=""`). The ms value is computed in binary64, then
+    /// `>= MAX_BREAK_MS` (also +inf) gives `MAX_BREAK_MS`, `<= 0` gives 0,
+    /// and anything else is truncated toward zero.
     fn parse_break_time(time_str: &str) -> u32 {
-        /// Maximum break duration in milliseconds. SSML W3C spec does not
-        /// constrain this, but TTS callers rarely benefit from > 1 min silence
-        /// and unbounded values risk runaway buffer allocation downstream.
-        const MAX_BREAK_MS: u32 = 60_000;
-
-        /// Convert a finite `f64` ms count into a clamped `u32`.
-        /// Returns 0 for NaN / Inf / negative; saturates at `MAX_BREAK_MS` on overflow.
-        fn sanitize_ms(v: f64, raw: &str) -> u32 {
-            if !v.is_finite() {
-                tracing::warn!("Invalid break time (non-finite): {}", raw);
-                return 0;
-            }
-            if v <= 0.0 {
-                if v < 0.0 {
-                    tracing::warn!("Negative break time clamped to 0: {}", raw);
-                }
-                return 0;
-            }
-            if v >= MAX_BREAK_MS as f64 {
-                tracing::warn!(
-                    "Break time {} exceeds max ({}ms); clamped",
-                    raw,
-                    MAX_BREAK_MS
-                );
-                return MAX_BREAK_MS;
-            }
-            // Safe: 0 < v < MAX_BREAK_MS <= u32::MAX
-            v as u32
-        }
-
-        let s = time_str.trim().to_ascii_lowercase();
-        if let Some(ms_part) = s.strip_suffix("ms") {
-            return ms_part
-                .parse::<f64>()
-                .map(|v| sanitize_ms(v, time_str))
-                .unwrap_or_else(|_| {
-                    tracing::warn!("Invalid break time: {}", time_str);
-                    0
-                });
-        }
-        if let Some(s_part) = s.strip_suffix('s') {
-            return s_part
-                .parse::<f64>()
-                .map(|v| sanitize_ms(v * 1000.0, time_str))
-                .unwrap_or_else(|_| {
-                    tracing::warn!("Invalid break time: {}", time_str);
-                    0
-                });
-        }
-        // Bare number -- assume milliseconds
-        s.parse::<f64>()
-            .map(|v| sanitize_ms(v, time_str))
-            .unwrap_or_else(|_| {
+        let text = trim_white_space(time_str).to_ascii_lowercase();
+        let (number, scale) = if let Some(n) = text.strip_suffix("ms") {
+            (n, 1.0)
+        } else if let Some(n) = text.strip_suffix('s') {
+            (n, 1000.0)
+        } else {
+            (text.as_str(), 1.0)
+        };
+        let Some(value) = parse_number(number) else {
+            if !text.is_empty() {
                 tracing::warn!("Invalid break time: {}", time_str);
-                0
-            })
+            }
+            return 0;
+        };
+        let ms = value * scale;
+        if ms >= f64::from(MAX_BREAK_MS) {
+            return MAX_BREAK_MS;
+        }
+        if ms <= 0.0 {
+            return 0;
+        }
+        // 0 < ms < MAX_BREAK_MS: the cast truncates toward zero.
+        ms as u32
     }
 
-    /// Parse a rate specification into a float multiplier.
+    /// Parse a rate specification into a length_scale multiplier
+    /// (`docs/spec/ssml-contract.toml` `[prosody_rate]`).
     ///
-    /// Accepted formats:
+    /// Accepted formats (after trimming [`UNICODE_WHITE_SPACE`] and
+    /// ASCII-lowercasing):
     /// - Named: `"slow"`, `"fast"`, etc.
-    /// - Percentage: `"120%"` (120% speaking rate -> length_scale = 100/120 = 0.833)
-    /// - Bare float: treated as direct length_scale multiplier.
+    /// - Percentage: `"120%"` (120% speaking rate -> length_scale = 100/120)
+    /// - Bare number: used as the length_scale directly.
+    ///
+    /// Numbers are strict decimals. A non-finite or non-positive result, or
+    /// an unparseable value, gives 1.0; a result above [`MAX_RATE`] is
+    /// clamped to it.
     fn parse_rate(rate_str: &str) -> f32 {
-        let s = rate_str.trim().to_ascii_lowercase();
+        let text = trim_white_space(rate_str).to_ascii_lowercase();
 
-        // Named rate
-        if let Some(rate) = rate_by_name(&s) {
+        if let Some(rate) = rate_by_name(&text) {
             return rate;
         }
 
-        // Percentage. Validate the *final* f32 is finite and positive so that
-        // NaN / Inf / f32-overflow (e.g. "0%" -> 100/0 = inf, tiny pct -> inf)
-        // fall back to 1.0 instead of leaking a non-positive rate downstream.
-        if let Some(pct_part) = s.strip_suffix('%') {
-            if let Ok(pct) = pct_part.parse::<f64>() {
-                let r = (100.0 / pct) as f32;
-                if r.is_finite() && r > 0.0 {
-                    return r;
+        let value = if let Some(pct_part) = text.strip_suffix('%') {
+            match parse_number(pct_part) {
+                Some(pct) if pct > 0.0 => 100.0 / pct,
+                _ => {
+                    tracing::warn!("Invalid rate percentage: {}", rate_str);
+                    return 1.0;
                 }
             }
-            tracing::warn!("Invalid rate percentage: {}", rate_str);
-            return 1.0;
-        }
-
-        // Bare float. `<= 0.0` alone misses NaN (comparisons are always false)
-        // and f32-overflow (e.g. "1e40" -> inf), so check the cast result.
-        if let Ok(val) = s.parse::<f64>() {
-            let r = val as f32;
-            if r.is_finite() && r > 0.0 {
-                return r;
+        } else {
+            match parse_number(&text) {
+                Some(v) => v,
+                None => {
+                    tracing::warn!("Unrecognized rate: {}", rate_str);
+                    return 1.0;
+                }
             }
+        };
+
+        if !value.is_finite() || value <= 0.0 {
             tracing::warn!("Invalid rate value: {}", rate_str);
             return 1.0;
         }
-
-        tracing::warn!("Unrecognized rate: {}", rate_str);
-        1.0
+        // Clamp in binary64, then narrow. A positive value too small for
+        // f32 keeps the smallest positive normal f32 so that the rate stays
+        // positive.
+        (value.min(f64::from(MAX_RATE)) as f32).max(f32::MIN_POSITIVE)
     }
 
     /// Remove empty-text segments with zero break (no-ops).
     fn merge(segments: Vec<SsmlSegment>) -> Vec<SsmlSegment> {
         segments
             .into_iter()
-            .filter(|s| !s.text.trim().is_empty() || s.break_ms > 0)
+            .filter(|s| !trim_white_space(&s.text).is_empty() || s.break_ms > 0)
             .collect()
     }
 }
 
-/// Strip XML namespace prefix if present.
-/// e.g., `{http://www.w3.org/2001/10/synthesis}speak` -> `speak`
-fn local_tag(raw: &[u8]) -> String {
-    let s = String::from_utf8_lossy(raw);
-    if let Some(pos) = s.find('}') {
-        s[pos + 1..].to_string()
-    } else {
-        s.to_string()
+/// `Char` of XML 1.0: the characters a document may contain.
+fn is_xml_char(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..='\u{10FFFF}')
+}
+
+/// `NameStartChar` of XML 1.0 (fifth edition), without `:`.
+fn is_name_start_char(c: char) -> bool {
+    matches!(c,
+        'A'..='Z' | '_' | 'a'..='z' | '\u{C0}'..='\u{D6}' | '\u{D8}'..='\u{F6}'
+        | '\u{F8}'..='\u{2FF}' | '\u{370}'..='\u{37D}' | '\u{37F}'..='\u{1FFF}'
+        | '\u{200C}'..='\u{200D}' | '\u{2070}'..='\u{218F}' | '\u{2C00}'..='\u{2FEF}'
+        | '\u{3001}'..='\u{D7FF}' | '\u{F900}'..='\u{FDCF}' | '\u{FDF0}'..='\u{FFFD}'
+        | '\u{10000}'..='\u{EFFFF}')
+}
+
+/// `NameChar` of XML 1.0 (fifth edition), without `:`.
+fn is_name_char(c: char) -> bool {
+    is_name_start_char(c)
+        || matches!(c, '-' | '.' | '0'..='9' | '\u{B7}' | '\u{300}'..='\u{36F}' | '\u{203F}'..='\u{2040}')
+}
+
+/// A name without colons (`NCName` of Namespaces in XML).
+fn is_ncname(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(is_name_start_char) && chars.all(is_name_char)
+}
+
+/// An XML `Name` (colons allowed), e.g. a processing instruction target.
+fn is_xml_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .split(':')
+            .all(|part| part.is_empty() || is_ncname(part))
+        && name
+            .chars()
+            .next()
+            .is_some_and(|c| c == ':' || is_name_start_char(c))
+}
+
+/// Split a qualified name into (prefix, local part); `None` when it is not a
+/// `QName` (two colons, an empty part, a bad character).
+fn split_qname(name: &str) -> Option<(Option<&str>, &str)> {
+    match name.split_once(':') {
+        None => is_ncname(name).then_some((None, name)),
+        Some((prefix, local)) => {
+            (is_ncname(prefix) && is_ncname(local)).then_some((Some(prefix), local))
+        }
     }
+}
+
+const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
+const XMLNS_NAMESPACE: &str = "http://www.w3.org/2000/xmlns/";
+
+/// The namespace URI bound to `prefix` in the open scopes (innermost first),
+/// with `xml` always bound.
+fn lookup_prefix<'a>(
+    prefix: &str,
+    local: &'a [(String, String)],
+    stack: &'a [Vec<(String, String)>],
+) -> Option<&'a str> {
+    if prefix == "xml" {
+        return Some(XML_NAMESPACE);
+    }
+    std::iter::once(local)
+        .chain(stack.iter().rev().map(Vec::as_slice))
+        .flat_map(|scope| scope.iter().rev())
+        .find(|(p, _)| p == prefix)
+        .map(|(_, uri)| uri.as_str())
+}
+
+/// Prefixes declared on this element (`xmlns:p="uri"`); `xmlns="..."` is
+/// the default namespace and binds no prefix. Rejects the declarations
+/// Namespaces in XML forbids.
+fn namespace_declarations(
+    event: &quick_xml::events::BytesStart<'_>,
+) -> Result<Vec<(String, String)>, String> {
+    let mut scope = Vec::new();
+    for attr in event.attributes() {
+        let attr = attr.map_err(|e| e.to_string())?;
+        let key = std::str::from_utf8(attr.key.as_ref()).map_err(|e| e.to_string())?;
+        let value = attr
+            .normalized_value(XmlVersion::Implicit1_0)
+            .map_err(|e| e.to_string())?;
+        if key == "xmlns" {
+            if value == XML_NAMESPACE || value == XMLNS_NAMESPACE {
+                return Err("reserved namespace bound as default".into());
+            }
+        } else if let Some(prefix) = key.strip_prefix("xmlns:") {
+            let reserved = (prefix == "xml") != (value == XML_NAMESPACE);
+            if value.is_empty() || prefix == "xmlns" || reserved || value == XMLNS_NAMESPACE {
+                return Err(format!("invalid namespace declaration {key}={value:?}"));
+            }
+            scope.push((prefix.to_string(), value.into_owned()));
+        }
+    }
+    Ok(scope)
+}
+
+/// Check what expat (namespace processing on) checks in a start tag that
+/// quick-xml does not: the element and attribute names are `QName`s,
+/// attributes are separated by whitespace, values hold no `<`, prefixes
+/// are declared, and no two attributes share an expanded name. Returns the
+/// local name of the element (namespace stripped, as `_local_tag` does).
+fn check_start_tag(
+    event: &quick_xml::events::BytesStart<'_>,
+    ns_stack: &[Vec<(String, String)>],
+) -> Result<String, String> {
+    let name = std::str::from_utf8(event.name().as_ref())
+        .map_err(|e| e.to_string())?
+        .to_string();
+    let raw = std::str::from_utf8(event.attributes_raw()).map_err(|e| e.to_string())?;
+    let local_scope = namespace_declarations(event)?;
+
+    let (prefix, local) =
+        split_qname(&name).ok_or_else(|| format!("invalid element name {name:?}"))?;
+    if let Some(prefix) = prefix
+        && (prefix == "xmlns" || lookup_prefix(prefix, &local_scope, ns_stack).is_none())
+    {
+        return Err(format!("unbound prefix in element {name:?}"));
+    }
+
+    // Attribute syntax: (S Name S? '=' S? quoted-value)* S?
+    let is_s = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r');
+    let mut rest = raw;
+    let mut expanded: Vec<(Option<String>, String)> = Vec::new();
+    loop {
+        let trimmed = rest.trim_start_matches(is_s);
+        if trimmed.is_empty() {
+            break;
+        }
+        if trimmed.len() == rest.len() {
+            return Err(format!("missing whitespace before attribute in {name:?}"));
+        }
+        let name_end = trimmed
+            .find(|c: char| c == '=' || is_s(c))
+            .ok_or_else(|| format!("attribute without value in {name:?}"))?;
+        let attr_name = &trimmed[..name_end];
+        let after_name = trimmed[name_end..].trim_start_matches(is_s);
+        let after_eq = after_name
+            .strip_prefix('=')
+            .ok_or_else(|| format!("attribute without value in {name:?}"))?
+            .trim_start_matches(is_s);
+        let quote = after_eq
+            .chars()
+            .next()
+            .filter(|&c| c == '"' || c == '\'')
+            .ok_or_else(|| format!("unquoted attribute value in {name:?}"))?;
+        let value_end = after_eq[1..]
+            .find(quote)
+            .ok_or_else(|| format!("unterminated attribute value in {name:?}"))?;
+        if after_eq[1..1 + value_end].contains('<') {
+            return Err(format!("'<' in attribute value in {name:?}"));
+        }
+        rest = &after_eq[1 + value_end + 1..];
+
+        let (attr_prefix, attr_local) = split_qname(attr_name)
+            .ok_or_else(|| format!("invalid attribute name {attr_name:?}"))?;
+        let key = match attr_prefix {
+            Some("xmlns") => (Some(XMLNS_NAMESPACE.to_string()), attr_local.to_string()),
+            Some(p) => {
+                let uri = lookup_prefix(p, &local_scope, ns_stack)
+                    .ok_or_else(|| format!("unbound prefix in attribute {attr_name:?}"))?;
+                (Some(uri.to_string()), attr_local.to_string())
+            }
+            None => (None, attr_local.to_string()),
+        };
+        if expanded.contains(&key) {
+            return Err(format!("duplicate attribute {attr_name:?}"));
+        }
+        expanded.push(key);
+    }
+    Ok(local.to_string())
 }
 
 #[cfg(test)]
@@ -819,23 +1205,23 @@ mod tests {
         assert_eq!(SsmlParser::parse_break_time("59999ms"), 59_999);
     }
 
-    /// Scientific notation: Rust's `f64::from_str` accepts `1e10` etc., so the
-    /// value parses but its magnitude is caught by the overflow clamp. Suffix-
-    /// less `1e10ms` becomes 1e10 ms which clamps to MAX. We pin this behaviour
-    /// so it does not silently wrap or panic.
+    /// Scientific notation is not a strict decimal (`[number]` in
+    /// `docs/spec/ssml-contract.toml`, #1080): every exponent form is
+    /// unparseable and gives 0, whatever its magnitude. Before #1080
+    /// `f64::from_str` accepted it ("1e10ms" -> 60000, "1e2ms" -> 100).
     #[test]
     fn test_break_scientific_notation_rejected() {
-        const MAX: u32 = 60_000;
-
-        // Huge scientific magnitude -> clamped to MAX (not wrapped, not panicking).
-        assert_eq!(SsmlParser::parse_break_time("1e10ms"), MAX);
-        assert_eq!(SsmlParser::parse_break_time("1e30ms"), MAX);
-        // Negative scientific -> clamped to 0
+        assert_eq!(SsmlParser::parse_break_time("1e10ms"), 0);
+        assert_eq!(SsmlParser::parse_break_time("1e30ms"), 0);
         assert_eq!(SsmlParser::parse_break_time("-1e5ms"), 0);
-        // Tiny positive scientific that fits is preserved (rounded toward zero).
-        assert_eq!(SsmlParser::parse_break_time("1e2ms"), 100);
-        // Garbled "scientific" with extra suffix is unparseable -> 0.
+        assert_eq!(SsmlParser::parse_break_time("1e2ms"), 0);
+        assert_eq!(SsmlParser::parse_break_time("1E2s"), 0);
         assert_eq!(SsmlParser::parse_break_time("1e10x"), 0);
+        // A long plain decimal still clamps (it overflows to +inf).
+        assert_eq!(
+            SsmlParser::parse_break_time(&format!("{}ms", "9".repeat(400))),
+            MAX_BREAK_MS
+        );
     }
 
     /// `f64::from_str` accepts `inf`, `-inf`, `nan` (case-insensitive). These

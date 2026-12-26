@@ -23,6 +23,7 @@ import pytest
 # so we inject stub modules into sys.modules first.
 # ---------------------------------------------------------------------------
 
+
 def _wyoming_stub_modules() -> dict[str, MagicMock]:
     """Minimal wyoming stub modules, by module name."""
     # Build a hierarchy of mock modules
@@ -391,6 +392,52 @@ class TestWyomingHandler:
         event_types = [call.args[0].type for call in handler.write_event.call_args_list]
         assert "audio-start" in event_types
         assert "audio-stop" in event_types
+
+    @pytest.mark.unit
+    def test_handler_passes_ssml_to_piper_plus_unchanged(
+        self, make_handler, mock_piper_plus
+    ):
+        """SSML reaches PiperPlus.synthesize as it came (#1080).
+
+        The handler does not split, strip or escape the text, so SSML is
+        rendered by PiperPlus.synthesize (tests/fixtures/ssml/contract.json
+        synthesis_cases; src/python_run/tests/test_piper_plus_api_ssml.py)
+        and Wyoming follows the same rules without code of its own.
+        """
+        handler = make_handler()
+        ssml = '<speak>Hello<break time="10ms"/>world. Next.</speak>'
+        synth_obj = SimpleNamespace(
+            text=ssml, voice=SimpleNamespace(language="en", name=None)
+        )
+        event = SimpleNamespace(type="synthesize", data={"text": ssml}, payload=b"")
+
+        wyoming_main = _WYOMING_MAIN
+        orig_synthesize_cls = wyoming_main.Synthesize
+
+        class _MockSynthesize:
+            @staticmethod
+            def is_type(t):
+                return t == "synthesize"
+
+            @classmethod
+            def from_event(cls, ev):
+                return synth_obj
+
+        wyoming_main.Synthesize = _MockSynthesize
+        wyoming_main.Describe = MagicMock()
+        wyoming_main.Describe.is_type = MagicMock(return_value=False)
+
+        try:
+            loop = asyncio.new_event_loop()
+            result = loop.run_until_complete(handler.handle_event(event))
+            loop.close()
+        finally:
+            wyoming_main.Synthesize = orig_synthesize_cls
+
+        assert result is True
+        mock_piper_plus.synthesize.assert_called_once()
+        assert mock_piper_plus.synthesize.call_args[0][0] == ssml
+        mock_piper_plus.synthesize_stream.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
