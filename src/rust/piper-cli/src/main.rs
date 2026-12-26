@@ -72,6 +72,42 @@ fn cli_language(cli: &Cli) -> Option<&str> {
     piper_plus::language_code::specified(cli.language.as_deref())
 }
 
+/// JSONL の `phoneme_ids` 行の `language_id` をモデルに照らす
+/// (`docs/spec/cli-flag-contract.toml` `[language_resolution]`、
+/// [`VoiceConfig::check_language_id`])。推論の前に呼ぶ。
+///
+/// - map のあるモデルで `[0, N)` の外: `piper-plus: language_id:
+///   out-of-range` のエラー。
+/// - map が無く `num_languages <= 1`: ID を外し (グラフが lid を宣言して
+///   いれば 0)、警告を 1 回だけ出す (`warned`。`--quiet` では出さない)。
+/// - それ以外: 行の ID をそのまま渡す。
+fn check_jsonl_language_id(
+    request: &mut SynthesisRequest,
+    config: &VoiceConfig,
+    quiet: bool,
+    warned: &mut bool,
+) -> Result<()> {
+    let Some(id) = request.language_id else {
+        return Ok(());
+    };
+    if config.check_language_id(id)? == piper_plus::CallerLanguageId::NoMap {
+        request.language_id = None;
+        if !quiet && !*warned {
+            eprintln!("{}", no_language_map_id_warning(id));
+        }
+        *warned = true;
+    }
+    Ok(())
+}
+
+/// map の無いモデルで JSONL の `language_id` が指定されたときの警告
+/// (stderr に 1 回)。
+fn no_language_map_id_warning(id: i64) -> String {
+    format!(
+        "warning: language_id {id}: this model has no language_id_map, so no language ID is passed"
+    )
+}
+
 /// map の無いモデルで `--language` が指定されたときの警告 (stderr に 1 回)。
 /// `--quiet` では出さない (エラーは `--quiet` でも出る)。
 fn no_language_map_warning(code: &str) -> String {
@@ -546,12 +582,26 @@ fn run_streaming(
             engine,
             voice: None,
         };
+        let mut language_warned = false;
         let units = std::io::BufRead::lines(std::io::stdin().lock())
             .enumerate()
             .flat_map(|(i, line)| {
                 let units = line
                     .context("Failed to read stdin")
                     .and_then(|line| jsonl_stream_units(&line, &params, dict))
+                    .and_then(|mut units| {
+                        for unit in &mut units {
+                            if let StreamUnit::Phonemes(request) = unit {
+                                check_jsonl_language_id(
+                                    request,
+                                    voice_config,
+                                    cli.quiet,
+                                    &mut language_warned,
+                                )?;
+                            }
+                        }
+                        Ok(units)
+                    })
                     .with_context(|| format!("Failed to parse JSONL line {}", i + 1));
                 match units {
                     Ok(units) => units.into_iter().map(Ok).collect(),
@@ -1417,6 +1467,7 @@ fn run() -> Result<()> {
         let stdin = std::io::stdin();
         let reader = JsonlReader::new(stdin.lock());
         let mut utt_count = 0u64;
+        let mut language_warned = false;
 
         for result in reader {
             let utterance = result.context("Failed to parse JSONL line")?;
@@ -1438,6 +1489,9 @@ fn run() -> Result<()> {
             if speaker_emb.is_some() {
                 request.speaker_embedding = speaker_emb.clone();
             }
+            // 行の language_id をモデルに照らす (範囲外は推論の前にエラー)
+            check_jsonl_language_id(&mut request, &voice_config, cli.quiet, &mut language_warned)
+                .with_context(|| format!("JSONL line {utt_count}"))?;
 
             // 推論実行
             let synthesis = piper_plus::segments::synthesize_phoneme_silence(

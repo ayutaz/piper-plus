@@ -563,6 +563,47 @@ public sealed class OnnxIoKindsContractTests
         }
     }
 
+    /// <summary>
+    /// The engine layer does not clamp the language id
+    /// (<c>SynthesisInput.LanguageId</c> goes to <c>lid</c> as it is): the
+    /// config's <c>num_languages</c> / <c>language_id_map</c> are checked at
+    /// the entry points (the CLI's <c>--language</c> and JSONL
+    /// <c>language_id</c>), not here. lid 4 on a two-language model and lid
+    /// 1 on a model without a map are fed as they are; ORT may then fail on
+    /// the out-of-range index, and that error is what the caller gets.
+    /// </summary>
+    [Theory]
+    [InlineData("multilingual-prosody", 4)]
+    [InlineData("lid-without-language-map", 1)]
+    public void PublicApi_LanguageId_IsFedAsItIs(string name, int languageId)
+    {
+        using var model = Load(name, out JsonElement _, out string dir);
+        try
+        {
+            var feeds = new List<Dictionary<string, Captured>>();
+            var session = new PiperSession(model) { FeedObserver = (n, v) => feeds.Add(Capture(n, v)) };
+            var input = new SynthesisInput(PhonemeIds(), LanguageId: languageId);
+
+            try
+            {
+                AssertAudio(session.Synthesize(input));
+            }
+            catch (OnnxRuntimeException)
+            {
+                // The graph's own bounds check: not the runtime's to avoid.
+            }
+
+            Captured lid = Assert.Single(feeds)["lid"];
+            Assert.Equal("int64", lid.Dtype);
+            Assert.Equal([1L], lid.Shape);
+            Assert.Equal([(double)languageId], lid.Values);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
     // ------------------------------------------------------------------
     // Helpers
     // ------------------------------------------------------------------

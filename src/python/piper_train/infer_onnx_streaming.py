@@ -12,7 +12,11 @@ import time
 import numpy as np
 import onnxruntime
 
-from .infer_onnx import parse_jsonl_id, parse_jsonl_prosody_features
+from .infer_onnx import (
+    parse_jsonl_id,
+    parse_jsonl_prosody_features,
+    takes_unmapped_language_ids,
+)
 from .ort_utils import (
     build_conditioning_feed,
     check_audio_output_declared,
@@ -288,8 +292,10 @@ def main():
     parser.add_argument(
         "--config",
         default=None,
-        help="config.json of the model (inference scales, phoneme_type, and "
-        "speaker_embedding_dim: the width of a dynamic speaker_embedding axis)",
+        help="config.json of the model (inference scales, phoneme_type, "
+        "language_id_map / num_languages: what a line's language_id is "
+        "checked against, and speaker_embedding_dim: the width of a dynamic "
+        "speaker_embedding axis)",
     )
     parser.add_argument(
         "--chunk-size",
@@ -336,6 +342,18 @@ def main():
         raise
 
     output_buffer = sys.stdout.buffer
+    language_id_map = (config or {}).get("language_id_map") or None
+    # A line's language_id under --config (docs/spec/cli-flag-contract.toml
+    # [language_resolution], as piper_train.infer_onnx reads it): an id the
+    # map lacks stops the run; a config without a map and num_languages <= 1
+    # warns once and lid gets 0. Without --config, or without a map but
+    # num_languages > 1, the id goes to the encoder unchecked.
+    drop_language_ids = (
+        config is not None
+        and language_id_map is None
+        and not takes_unmapped_language_ids(config)
+    )
+    warned_no_language_map = False
 
     for line_number, line in enumerate(sys.stdin, start=1):
         line = line.strip()
@@ -343,6 +361,30 @@ def main():
             continue
 
         utt = json.loads(line)
+        try:
+            language_id = parse_jsonl_id(utt, "language_id")
+        except ValueError as e:
+            raise SystemExit(f"{e} [JSONL line {line_number}]") from None
+        if language_id is not None and language_id_map is not None:
+            if language_id not in language_id_map.values():
+                available = ", ".join(
+                    code
+                    for code, _ in sorted(language_id_map.items(), key=lambda kv: kv[1])
+                )
+                raise SystemExit(
+                    f"Error: language_id {language_id} is not in this model's "
+                    f"language_id_map (available: {available}) "
+                    f"[JSONL line {line_number}]"
+                )
+        elif language_id is not None and drop_language_ids:
+            if not warned_no_language_map:
+                _LOGGER.warning(
+                    "JSONL language_id %d: the model config has no "
+                    "language_id_map, so no language id is selected",
+                    language_id,
+                )
+                warned_no_language_map = True
+            utt = {**utt, "language_id": None}
         scales = np.array(
             [noise_scale, length_scale, noise_scale_w],
             dtype=np.float32,

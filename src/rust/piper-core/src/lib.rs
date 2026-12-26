@@ -66,7 +66,7 @@ pub mod timing;
 pub mod playback;
 
 // Re-exports
-pub use config::{PhonemeIdMap, PhonemeType, VoiceConfig};
+pub use config::{CallerLanguageId, PhonemeIdMap, PhonemeType, VoiceConfig};
 #[cfg(feature = "onnx")]
 pub use engine::{
     DEFAULT_WARMUP_RUNS, MIN_BODY_FOR_STRATEGY_A, MIN_PHONEME_IDS, ModelCapabilities, OnnxEngine,

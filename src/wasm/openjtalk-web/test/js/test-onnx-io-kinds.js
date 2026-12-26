@@ -425,9 +425,16 @@ describe("onnx_io_kinds: PiperPlus public API on real ORT Web", () => {
 
 /**
  * Run bin/piper-cli.js as shipped, with the feed recorder preloaded.
+ * `raw` replaces the JSONL lines with stdin text as is.
  * @returns {{ status: number|null, stderr: string, feeds: object[] }}
  */
-function runCli(testCase, jsonlLines, outputFile, configPath = join(REPO_ROOT, testCase.config)) {
+function runCli(
+  testCase,
+  jsonlLines,
+  outputFile,
+  configPath = join(REPO_ROOT, testCase.config),
+  { raw } = {}
+) {
   const dir = mkdtempSync(join(tmpdir(), "onnx-io-kinds-feeds-"));
   const feedLog = join(dir, "feeds.jsonl");
   try {
@@ -446,7 +453,8 @@ function runCli(testCase, jsonlLines, outputFile, configPath = join(REPO_ROOT, t
         outputFile,
       ],
       {
-        input: jsonlLines.map((l) => `${JSON.stringify(l)}\n`).join(""),
+        // raw: the stdin text as is (literals JSON.stringify cannot write, such as 1.0).
+        input: raw ?? jsonlLines.map((l) => `${JSON.stringify(l)}\n`).join(""),
         encoding: "utf8",
         timeout: 60_000,
         env: { ...process.env, PIPER_PLUS_FEED_LOG: feedLog },
@@ -666,6 +674,192 @@ describe("bin/piper-cli.js JSONL speaker_id / language_id ([runtime_feed.jsonl_i
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+describe("bin/piper-cli.js JSONL language_id against the config's languages ([language_resolution])", () => {
+  // docs/spec/cli-flag-contract.toml [language_resolution], as the other
+  // CLIs read a language: a model with language_id_map refuses an id outside
+  // [0, N) (N = num_languages, else the map's size) before anything runs; a
+  // model without the map and with at most one language warns once and feeds
+  // no id (a declared lid is 0). Otherwise the id is fed as given: the feed
+  // layer never clamps it (createIdFeeds, test-onnx-input-contract.js).
+  const mapCase = FIXTURE.cases.find((c) => c.name === "multilingual-prosody"); // M2
+  const mapLessCase = FIXTURE.cases.find((c) => c.name === "lid-without-language-map"); // M0
+  const ids = FIXTURE.phoneme_ids;
+  const WARNING_PREFIX = "piper-plus: warning: language_id ";
+  const warningLines = (stderr) => stderr.split("\n").filter((l) => l.startsWith(WARNING_PREFIX));
+
+  it("M2 (map {ja:0, en:1}, num_languages 2): language_id 1 feeds lid 1", () => {
+    const dir = mkdtempSync(join(tmpdir(), "onnx-io-kinds-lang-"));
+    try {
+      const out = join(dir, "out.wav");
+      const result = runCli(mapCase, [{ phoneme_ids: ids, language_id: 1 }], out);
+      assert.equal(result.status, 0, `stderr:\n${result.stderr}`);
+      assert.deepEqual(warningLines(result.stderr), [], "no warning");
+      assert.equal(result.feeds.length, 1);
+      assertFeedsMatchExpected(mapCase, result.feeds[0], "default", { lid: 1 });
+      assert.ok(statSync(out).size > 44);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  for (const languageId of [2, 4]) {
+    it(`M2: language_id ${languageId} is out-of-range before any session.run and writes no file`, () => {
+      const dir = mkdtempSync(join(tmpdir(), "onnx-io-kinds-lang-"));
+      const out = join(dir, "out.wav");
+      const existing = join(dir, "existing.wav");
+      const before = Buffer.from("existing contents");
+      writeFileSync(existing, before);
+      try {
+        for (const target of [out, existing]) {
+          const result = runCli(mapCase, [{ phoneme_ids: ids, language_id: languageId }], target);
+          assertCliErrorLine(result, "piper-plus: language_id: out-of-range");
+          assert.equal(result.status, 2, "an input error exits 2");
+          assert.equal(result.feeds.length, 0, "no session.run");
+        }
+        assert.equal(existsSync(out), false, "no output file");
+        assert.deepEqual(readFileSync(existing), before, "the existing file is unchanged");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
+
+  it("a map without num_languages takes the map's size as N", () => {
+    const dir = mkdtempSync(join(tmpdir(), "onnx-io-kinds-lang-"));
+    try {
+      const config = join(dir, "config.json");
+      const body = caseConfig(mapCase);
+      delete body.num_languages;
+      writeFileSync(config, JSON.stringify(body));
+      const ok = runCli(
+        mapCase,
+        [{ phoneme_ids: ids, language_id: 1 }],
+        join(dir, "a.wav"),
+        config
+      );
+      assert.equal(ok.status, 0, `stderr:\n${ok.stderr}`);
+      assertFeedsMatchExpected(mapCase, ok.feeds[0], "default", { lid: 1 });
+      const bad = runCli(
+        mapCase,
+        [{ phoneme_ids: ids, language_id: 2 }],
+        join(dir, "b.wav"),
+        config
+      );
+      assertCliErrorLine(bad, "piper-plus: language_id: out-of-range");
+      assert.equal(bad.feeds.length, 0, "no session.run");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("M0 (lid, no map, no num_languages): language_id 1 warns once per run and feeds lid 0", () => {
+    const dir = mkdtempSync(join(tmpdir(), "onnx-io-kinds-lang-"));
+    try {
+      const first = join(dir, "first.wav");
+      const second = join(dir, "second.wav");
+      const result = runCli(
+        mapLessCase,
+        [
+          { phoneme_ids: ids, language_id: 1, output_file: first },
+          { phoneme_ids: ids, language_id: 1, output_file: second },
+        ],
+        join(dir, "unused.wav")
+      );
+      assert.equal(result.status, 0, `stderr:\n${result.stderr}`);
+      assert.equal(warningLines(result.stderr).length, 1, `one warning:\n${result.stderr}`);
+      assert.equal(
+        result.stderr.split("\n").filter((l) => l.startsWith("piper-plus: ")).length,
+        1,
+        `no other piper-plus line:\n${result.stderr}`
+      );
+      assert.equal(result.feeds.length, 2);
+      for (const feeds of result.feeds) {
+        assertFeedsMatchExpected(mapLessCase, feeds, "default", { lid: 0 });
+      }
+      assert.ok(statSync(first).size > 44);
+      assert.ok(statSync(second).size > 44);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("M0 with num_languages 1: language_id 4 warns and feeds lid 0", () => {
+    const dir = mkdtempSync(join(tmpdir(), "onnx-io-kinds-lang-"));
+    try {
+      const config = join(dir, "config.json");
+      writeFileSync(config, JSON.stringify(caseConfig(mapLessCase, { num_languages: 1 })));
+      const result = runCli(
+        mapLessCase,
+        [{ phoneme_ids: ids, language_id: 4 }],
+        join(dir, "out.wav"),
+        config
+      );
+      assert.equal(result.status, 0, `stderr:\n${result.stderr}`);
+      assert.equal(warningLines(result.stderr).length, 1, result.stderr);
+      assertFeedsMatchExpected(mapLessCase, result.feeds[0], "default", { lid: 0 });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("M0 without language_id does not warn", () => {
+    const dir = mkdtempSync(join(tmpdir(), "onnx-io-kinds-lang-"));
+    try {
+      const result = runCli(mapLessCase, [{ phoneme_ids: ids }], join(dir, "out.wav"));
+      assert.equal(result.status, 0, `stderr:\n${result.stderr}`);
+      assert.deepEqual(warningLines(result.stderr), [], "no warning");
+      assertFeedsMatchExpected(mapLessCase, result.feeds[0], "default", { lid: 0 });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("no map and num_languages 3 keeps the dev behavior: language_id 1 is fed as 1, no warning", () => {
+    const dir = mkdtempSync(join(tmpdir(), "onnx-io-kinds-lang-"));
+    try {
+      const config = join(dir, "config.json");
+      writeFileSync(config, JSON.stringify(caseConfig(mapLessCase, { num_languages: 3 })));
+      const result = runCli(
+        mapLessCase,
+        [{ phoneme_ids: ids, language_id: 1 }],
+        join(dir, "out.wav"),
+        config
+      );
+      assert.equal(result.status, 0, `stderr:\n${result.stderr}`);
+      assert.deepEqual(warningLines(result.stderr), [], "no warning");
+      assertFeedsMatchExpected(mapLessCase, result.feeds[0], "default", { lid: 1 });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // The dtype / sign checks come first, for M2 and M0 alike.
+  for (const testCase of [mapCase, mapLessCase]) {
+    for (const [raw, prefix] of [
+      ['"1"', "piper-plus: language_id: wrong-dtype"],
+      ["1.0", "piper-plus: language_id: wrong-dtype"],
+      ["true", "piper-plus: language_id: wrong-dtype"],
+      ["-1", "piper-plus: language_id: out-of-range"],
+    ]) {
+      it(`${testCase.name}: language_id ${raw} is refused with ${prefix.slice("piper-plus: ".length)}`, () => {
+        const dir = mkdtempSync(join(tmpdir(), "onnx-io-kinds-lang-"));
+        const out = join(dir, "out.wav");
+        try {
+          const result = runCli(testCase, [], out, join(REPO_ROOT, testCase.config), {
+            raw: `{"phoneme_ids": ${JSON.stringify(ids)}, "language_id": ${raw}}\n`,
+          });
+          assertCliErrorLine(result, prefix);
+          assert.equal(result.status, 2, "an input error exits 2");
+          assert.equal(result.feeds.length, 0, "no session.run");
+          assert.equal(existsSync(out), false, "no output file");
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      });
+    }
+  }
 });
 
 describe("speaker_embedding width resolved at load from the graph and config.json (Issue #1082)", () => {

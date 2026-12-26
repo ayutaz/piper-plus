@@ -1344,6 +1344,32 @@ def _merge_speaker_source_aliases(args) -> None:
         args.speaker_encoder = args.speaker_encoder_model
 
 
+def takes_unmapped_language_ids(config: dict) -> bool:
+    """Whether a config without a ``language_id_map`` takes a JSONL line's
+    ``language_id`` unchecked.
+
+    docs/spec/cli-flag-contract.toml ``[language_resolution]``, as the
+    runtime CLIs read it: a config without a map and ``num_languages`` <= 1
+    (or none) treats an explicit language, a code or a numeric id, as
+    ``no_map`` (one warning, no id: a graph that declares ``lid`` gets 0).
+    One without a map but ``num_languages`` > 1 has ids there is no map to
+    check, so a line's id goes to the model as given, as before.
+    """
+    num_languages = config.get("num_languages", 1)
+    return (
+        isinstance(num_languages, int)
+        and not isinstance(num_languages, bool)
+        and num_languages > 1
+    )
+
+
+def _no_map_warning(what: str) -> str:
+    return (
+        f"JSONL {what}: the model config has no language_id_map, so no "
+        "language id is selected"
+    )
+
+
 def _resolve_jsonl_languages(
     utterances: list[dict], model: str, config: str | None
 ) -> None:
@@ -1352,9 +1378,11 @@ def _resolve_jsonl_languages(
     The lines are checked against the config's ``language_id_map`` before
     any synthesis (Issue #1019 rule 5, :func:`resolve_jsonl_language_ids`):
     a code or id the map lacks stops the run. A model without a map warns
-    once for the lines that name a language. Without a config, a line's
-    numeric ``language_id`` goes to the model unchecked, as before, and a
-    ``language`` code is an error (nothing to resolve it with).
+    once for the lines that name a language; a line's ``language_id`` is
+    dropped with that warning (``lid`` gets 0) unless the config has
+    ``num_languages`` > 1 (:func:`takes_unmapped_language_ids`). Without a
+    config, a line's numeric ``language_id`` goes to the model unchecked, as
+    before, and a ``language`` code is an error (nothing to resolve it with).
     """
     named = [
         u for u in utterances if u.get("language") or u.get("language_id") is not None
@@ -1371,7 +1399,8 @@ def _resolve_jsonl_languages(
             )
         return
     with open(config_path, encoding="utf-8") as f:
-        language_id_map = json.load(f).get("language_id_map") or None
+        model_config = json.load(f)
+    language_id_map = model_config.get("language_id_map") or None
     try:
         ids = resolve_jsonl_language_ids(utterances, language_id_map)
     except LanguageNotInModelError as e:
@@ -1382,14 +1411,18 @@ def _resolve_jsonl_languages(
     for utt, language_id in zip(utterances, ids, strict=True):
         if language_id is not None:
             utt["language_id"] = language_id
-    if language_id_map is None:
-        first = next((u["language"] for u in utterances if u.get("language")), None)
-        if first is not None:
-            _LOGGER.warning(
-                "JSONL language %r: the model config has no language_id_map, "
-                "so no language id is selected",
-                first,
-            )
+    if language_id_map is not None:
+        return
+    drop_ids = not takes_unmapped_language_ids(model_config)
+    warning = None
+    for utt in named:
+        if drop_ids and utt.get("language_id") is not None:
+            warning = warning or _no_map_warning(f"language_id {utt['language_id']}")
+            utt["language_id"] = None
+        elif utt.get("language"):
+            warning = warning or _no_map_warning(f"language {utt['language']!r}")
+    if warning is not None:
+        _LOGGER.warning(warning)
 
 
 def main():

@@ -565,6 +565,102 @@ def test_infer_streaming_cli_bad_id_exits_1_with_one_stderr_line(exported, tmp_p
     assert len(errors) == 1, proc.stderr.decode()
 
 
+# docs/spec/cli-flag-contract.toml [language_resolution], as infer_onnx and
+# the runtime CLIs read a JSONL line's language_id when --config is given:
+# an id the config's language_id_map lacks stops the run; a config without a
+# map and num_languages <= 1 warns once and lid gets 0; without a map but
+# num_languages > 1 (or without --config) the id goes unchecked.
+@pytest.fixture
+def lid_spy(monkeypatch):
+    """The ``lid`` of every feed passed to ``onnxruntime.InferenceSession.run``
+    (the real run still happens). The export unifies emb_lang for a
+    single-speaker model, so the audio cannot tell the ids apart."""
+    lids: list[list[int]] = []
+    real_run = ort.InferenceSession.run
+    # The warmup feeds lid 0 before any line.
+    monkeypatch.setenv("PIPER_PLUS_DISABLE_WARMUP", "1")
+
+    def run(self, output_names, input_feed, run_options=None):
+        if "lid" in input_feed:
+            lids.append(np.asarray(input_feed["lid"]).tolist())
+        return real_run(self, output_names, input_feed, run_options)
+
+    monkeypatch.setattr(ort.InferenceSession, "run", run)
+    return lids
+
+
+def _streaming_config(tmp_path, **keys):
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps(keys), encoding="utf-8")
+    return ["--config", str(config)]
+
+
+def test_infer_streaming_cli_language_id_without_map_warns_and_feeds_lid_0(
+    exported, tmp_path, caplog, lid_spy
+):
+    name = "prosody16-multilingual"
+    _, out_dir = exported(name)
+    lid_spy.clear()  # the export checks its graphs with lid 0
+    line = _jsonl_line(_inputs(name, lid_value=1))
+    with caplog.at_level("WARNING"):
+        samples = _run_infer_streaming_cli(
+            out_dir, line + line, _streaming_config(tmp_path)
+        )
+    assert samples.size > 0
+    assert lid_spy == [[0], [0]]
+    warnings = [
+        r.getMessage()
+        for r in caplog.records
+        if "has no language_id_map" in r.getMessage()
+    ]
+    assert len(warnings) == 1, warnings
+    assert "language_id 1" in warnings[0]
+
+
+@pytest.mark.parametrize(
+    "config_keys",
+    [None, {"num_languages": 2}, {"language_id_map": {"ja": 0, "en": 1}}],
+    ids=["no-config", "no-map-two-languages", "map"],
+)
+def test_infer_streaming_cli_language_id_is_fed(
+    exported, tmp_path, caplog, lid_spy, config_keys
+):
+    name = "prosody16-multilingual"
+    _, out_dir = exported(name)
+    lid_spy.clear()  # the export checks its graphs with lid 0
+    extra = [] if config_keys is None else _streaming_config(tmp_path, **config_keys)
+    with caplog.at_level("WARNING"):
+        samples = _run_infer_streaming_cli(
+            out_dir, _jsonl_line(_inputs(name, lid_value=1)), extra
+        )
+    assert samples.size > 0
+    assert lid_spy == [[1]]
+    assert "has no language_id_map" not in caplog.text
+
+
+def test_infer_streaming_cli_language_id_outside_the_map_stops(
+    exported, tmp_path, lid_spy
+):
+    name = "prosody16-multilingual"
+    _, out_dir = exported(name)
+    lid_spy.clear()  # the export checks its graphs with lid 0
+    utt = json.loads(_jsonl_line(_inputs(name)))
+    utt["language_id"] = 4
+    exc, samples = _run_infer_streaming_cli_capturing(
+        out_dir,
+        json.dumps(utt) + "\n",
+        _streaming_config(tmp_path, language_id_map={"ja": 0, "en": 1}),
+    )
+    assert exc is not None, "language_id 4 was accepted"
+    message = str(exc.code)
+    assert "language_id 4 is not in this model's language_id_map" in message
+    assert "available: ja, en" in message
+    assert message.endswith("[JSONL line 1]"), message
+    assert "\n" not in message
+    assert samples.size == 0
+    assert lid_spy == []
+
+
 class _ProxySession:
     """A real session whose outputs are presented in another order, with an
     extra output first, renamed or cast (what another exporter could write)."""

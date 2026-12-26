@@ -305,6 +305,17 @@ impl Default for AudioConfig {
     }
 }
 
+/// 呼び出し側が数値で指定した language ID の扱い
+/// ([`VoiceConfig::check_language_id`])。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallerLanguageId {
+    /// この ID を渡す。
+    Pass(i64),
+    /// `language_id_map` が無く `num_languages <= 1` のモデル: ID は渡さず、
+    /// 呼び出し側が警告を 1 行出す (グラフが lid を宣言していれば 0)。
+    NoMap,
+}
+
 /// config.json の `phoneme_type`。キーが無ければ [`PhonemeType::Multilingual`]。
 ///
 /// 受け付けるのは小文字の完全一致 `openjtalk` / `bilingual` / `multilingual`
@@ -522,6 +533,58 @@ impl VoiceConfig {
         let mut codes: Vec<&str> = self.language_id_map.keys().map(String::as_str).collect();
         codes.sort_unstable();
         codes
+    }
+
+    /// 入口 (CLI の JSONL `language_id` など) で呼び出し側が数値で指定した
+    /// language ID を、モデルに照らして決める
+    /// (`docs/spec/cli-flag-contract.toml` `[language_resolution]`)。
+    ///
+    /// - `language_id_map` があるモデル: `[0, N)` の ID は
+    ///   [`CallerLanguageId::Pass`]、それ以外 (負を含む) は
+    ///   `PiperError::InvalidArgument` (`piper-plus: language_id:
+    ///   out-of-range (...)`、1 行)。N は `num_languages` と map の大きさの
+    ///   大きい方 (`num_languages` の無い config は serde の既定値 1 になる
+    ///   ため、map の大きさで数える。`num_languages > 1` なら読み込み時の
+    ///   検証で両者は等しい)。
+    /// - map が無く `num_languages <= 1`: [`CallerLanguageId::NoMap`]。
+    ///   呼び出し側は警告を 1 行出し、ID は渡さない (グラフが lid を宣言
+    ///   していれば 0 が渡る)。
+    /// - map が無く `num_languages > 1`: 従来どおり
+    ///   [`CallerLanguageId::Pass`] (照らす map が無いので ID をそのまま渡す)。
+    ///
+    /// エンジンの層 ([`crate::engine::OnnxEngine::synthesize`] に
+    /// `SynthesisRequest::language_id` を直接渡す経路) はこれを通さず、ID を
+    /// 切り詰めない (`docs/spec/onnx-io-signature.toml` `[runtime_feed]` lid、
+    /// #1471)。
+    pub fn check_language_id(&self, id: i64) -> Result<CallerLanguageId, PiperError> {
+        if self.language_id_map.is_empty() {
+            return Ok(if self.num_languages <= 1 {
+                CallerLanguageId::NoMap
+            } else {
+                CallerLanguageId::Pass(id)
+            });
+        }
+        let count = self.num_languages.max(self.language_id_map.len());
+        if usize::try_from(id).is_ok_and(|i| i < count) {
+            return Ok(CallerLanguageId::Pass(id));
+        }
+        let mut entries: Vec<(&str, i64)> = self
+            .language_id_map
+            .iter()
+            .map(|(code, &id)| (code.as_str(), id))
+            .collect();
+        entries.sort_unstable_by_key(|&(code, id)| (id, code));
+        let available = entries
+            .iter()
+            .map(|(code, id)| format!("{code}={id}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        Err(PiperError::InvalidArgument {
+            reason: format!(
+                "piper-plus: language_id: out-of-range (language_id {id} is not in [0, {count}) \
+                 for this model; available: {available})"
+            ),
+        })
     }
 
     /// prosody_features テンソルが必要か (config からの推定)
@@ -890,5 +953,42 @@ mod tests {
         for code in ["ja", "pt-PT", "xx"] {
             assert_eq!(config.resolve_language_id(code).unwrap(), None, "{code}");
         }
+    }
+
+    /// `[language_resolution]` for a numeric id: [0, N) with a map (N is
+    /// num_languages, or the map's size without it), dropped without a map
+    /// and num_languages <= 1, passed as it is without a map otherwise.
+    #[test]
+    fn check_language_id_follows_the_language_map() {
+        let load = |json: &str| VoiceConfig::from_json_str(json).unwrap();
+        let mapped = load(r#"{"num_languages": 2, "language_id_map": {"ja": 0, "en": 1}}"#);
+        let map_only = load(r#"{"language_id_map": {"ja": 0, "en": 1}}"#);
+        for config in [&mapped, &map_only] {
+            assert_eq!(
+                config.check_language_id(1).unwrap(),
+                CallerLanguageId::Pass(1)
+            );
+            for id in [2, 4, -1] {
+                let Err(PiperError::InvalidArgument { reason }) = config.check_language_id(id)
+                else {
+                    panic!("{id} must be refused");
+                };
+                assert!(
+                    reason.starts_with("piper-plus: language_id: out-of-range (")
+                        && reason.contains("ja=0, en=1"),
+                    "{reason}"
+                );
+            }
+        }
+        let single = load("{}");
+        assert_eq!(
+            single.check_language_id(1).unwrap(),
+            CallerLanguageId::NoMap
+        );
+        let many = load(r#"{"num_languages": 3}"#);
+        assert_eq!(
+            many.check_language_id(1).unwrap(),
+            CallerLanguageId::Pass(1)
+        );
     }
 }

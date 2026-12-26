@@ -1152,6 +1152,180 @@ def test_cli_jsonl_null_ids_mean_not_given(
     _assert_all_feeds(feed_spy, case, "default")
 
 
+# ---------------------------------------------------------------------------
+# CLI: the language a line or --language names
+# (docs/spec/cli-flag-contract.toml [language_resolution])
+#
+# A model with a language_id_map: an id the map lacks stops the run with one
+# line before any inference. A model without a map and num_languages <= 1
+# (lid-without-language-map): an explicit language (code or numeric id, from
+# --language or a JSONL line) warns once and the graph's lid gets 0. A model
+# without a map and num_languages > 1 takes a line's id unchecked.
+# ---------------------------------------------------------------------------
+
+NO_MAP_CASE = "lid-without-language-map"
+MAP_CASE = "multilingual-prosody"
+NO_MAP_WARNING = "has no language_id_map"
+
+
+def _stderr_lines(capsysbinary) -> list[str]:
+    err = capsysbinary.readouterr().err.decode("utf-8", "replace")
+    return [line for line in err.splitlines() if line.strip()]
+
+
+def _lids_fed(feed_spy) -> list[list[int]]:
+    assert feed_spy, "the session never ran"
+    return [fed["lid"].tolist() for fed in feed_spy]
+
+
+def _jsonl_argv(name: str, streaming: bool, out_dir: Path, config=None) -> list[str]:
+    model, fixture_config = _fixture_paths(name)
+    argv = ["--model", str(model), "--config", str(config or fixture_config)]
+    argv += ["--json-input"]
+    argv += ["--streaming"] if streaming else ["--output-dir", str(out_dir)]
+    return argv
+
+
+@pytest.mark.parametrize("streaming", [False, True], ids=["json-input", "streaming"])
+@pytest.mark.parametrize("value", [1, 4])
+def test_cli_jsonl_language_id_without_map_warns_and_feeds_lid_0(
+    value, streaming, feed_spy, monkeypatch, tmp_path, capsysbinary
+):
+    """Row A: lid-without-language-map with ``"language_id": 1`` (or 4, past
+    the graph's emb_lang) warns once for the run and feeds lid 0."""
+    line = json.dumps({"phoneme_ids": PHONEME_IDS, "language_id": value})
+    status = _run_cli_in_process(
+        monkeypatch,
+        _jsonl_argv(NO_MAP_CASE, streaming, tmp_path / "out"),
+        f"{line}\n{line}\n",
+    )
+    lines = _stderr_lines(capsysbinary)
+    assert status == 0, lines
+    warnings = [x for x in lines if NO_MAP_WARNING in x]
+    assert len(warnings) == 1, lines
+    assert f"'{value}'" in warnings[0]
+    assert not any("Traceback" in x for x in lines), lines
+    assert _lids_fed(feed_spy) == [[0], [0]]
+
+
+@pytest.mark.parametrize("streaming", [False, True], ids=["text", "streaming"])
+@pytest.mark.parametrize("language", ["en", "1"])
+def test_cli_language_without_map_warns_and_feeds_lid_0(
+    language, streaming, feed_spy, monkeypatch, tmp_path, capsysbinary
+):
+    """Row B: ``--language en`` / ``--language 1`` on
+    lid-without-language-map warns once and feeds lid 0."""
+    model, config = _fixture_paths(NO_MAP_CASE)
+    argv = ["--model", str(model), "--config", str(config), "--language", language]
+    argv += ["--streaming"] if streaming else ["--output_file", str(tmp_path / "o.wav")]
+    status = _run_cli_in_process(monkeypatch, [*argv, "abcd"])
+    lines = _stderr_lines(capsysbinary)
+    assert status == 0, lines
+    warnings = [x for x in lines if NO_MAP_WARNING in x]
+    assert len(warnings) == 1, lines
+    assert set(map(tuple, _lids_fed(feed_spy))) == {(0,)}
+
+
+@pytest.mark.parametrize("streaming", [False, True], ids=["json-input", "streaming"])
+def test_cli_jsonl_language_id_outside_the_map_stops_before_inference(
+    streaming, feed_spy, monkeypatch, tmp_path, capsysbinary
+):
+    """Row C: multilingual-prosody (``{ja: 0, en: 1}``) with
+    ``"language_id": 4`` is one error line, a non-zero exit, no output and
+    no inference."""
+    out_dir = tmp_path / "out"
+    line = json.dumps({"phoneme_ids": PHONEME_IDS, "language_id": 4})
+    status = _run_cli_in_process(
+        monkeypatch, _jsonl_argv(MAP_CASE, streaming, out_dir), line + "\n"
+    )
+    captured = capsysbinary.readouterr()
+    lines = [x for x in captured.err.decode("utf-8", "replace").splitlines() if x]
+    assert status == 1, lines
+    errors = [x for x in lines if "language id 4 is not in this model's" in x]
+    assert len(errors) == 1, lines
+    assert "available: ja, en" in errors[0]
+    assert not any("Traceback" in x for x in lines), lines
+    assert feed_spy == []
+    assert captured.out == b""
+    assert not list(out_dir.glob("*.wav")) if out_dir.exists() else True
+
+
+@pytest.mark.parametrize("streaming", [False, True], ids=["json-input", "streaming"])
+def test_cli_jsonl_language_id_in_the_map_is_fed(
+    streaming, feed_spy, monkeypatch, tmp_path
+):
+    """Row D: multilingual-prosody with ``"language_id": 1`` feeds lid 1."""
+    line = json.dumps({"phoneme_ids": PHONEME_IDS, "language_id": 1})
+    status = _run_cli_in_process(
+        monkeypatch, _jsonl_argv(MAP_CASE, streaming, tmp_path / "out"), line + "\n"
+    )
+    assert status == 0
+    assert _lids_fed(feed_spy) == [[1]]
+
+
+@pytest.mark.parametrize("streaming", [False, True], ids=["json-input", "streaming"])
+@pytest.mark.parametrize(
+    ("value", "code"),
+    [(v, c) for k, v, c in JSONL_ID_CASES if k == "language_id"]
+    + [(-1, "out-of-range")],
+)
+def test_cli_jsonl_language_id_types_without_map(
+    value, code, streaming, feed_spy, monkeypatch, tmp_path, capsysbinary
+):
+    """Row E on lid-without-language-map: the [runtime_feed.jsonl_ids]
+    codes come before the map-less warning (test_cli_jsonl_id_types covers
+    multilingual-prosody)."""
+    out_dir = tmp_path / "out"
+    line = json.dumps({"phoneme_ids": PHONEME_IDS, "language_id": value})
+    status = _run_cli_in_process(
+        monkeypatch, _jsonl_argv(NO_MAP_CASE, streaming, out_dir), line + "\n"
+    )
+    lines = _stderr_lines(capsysbinary)
+    assert status == 1, lines
+    prefix = f"piper-plus: language_id: {code}"
+    assert len([x for x in lines if x.startswith(prefix)]) == 1, lines
+    assert not any(NO_MAP_WARNING in x for x in lines), lines
+    assert feed_spy == []
+    assert not list(out_dir.glob("*.wav")) if out_dir.exists() else True
+
+
+@pytest.mark.parametrize("streaming", [False, True], ids=["json-input", "streaming"])
+def test_cli_jsonl_language_id_without_map_and_many_languages_is_unchecked(
+    streaming, feed_spy, monkeypatch, tmp_path, capsysbinary
+):
+    """No map but ``num_languages: 2``: a line's id goes to the model as
+    given, with no warning (the rule before the map-less policy)."""
+    _, fixture_config = _fixture_paths(NO_MAP_CASE)
+    config = json.loads(fixture_config.read_text(encoding="utf-8"))
+    config["num_languages"] = 2
+    config_path = tmp_path / "two-languages.onnx.json"
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    line = json.dumps({"phoneme_ids": PHONEME_IDS, "language_id": 1})
+    status = _run_cli_in_process(
+        monkeypatch,
+        _jsonl_argv(NO_MAP_CASE, streaming, tmp_path / "out", config_path),
+        line + "\n",
+    )
+    lines = _stderr_lines(capsysbinary)
+    assert status == 0, lines
+    assert not any(NO_MAP_WARNING in x for x in lines), lines
+    assert _lids_fed(feed_spy) == [[1]]
+
+
+def test_library_feeds_a_numeric_language_id_as_given(feed_spy):
+    """Row G: the library's numeric ``language_id`` is not narrowed by the
+    config (#1471): 4 reaches the graph and ORT refuses it."""
+    voice = _load_voice(MAP_CASE)
+    tts = _load_piper_plus(MAP_CASE)
+    for call in (
+        lambda: voice.synthesize_ids_to_raw(list(PHONEME_IDS), language_id=4),
+        lambda: tts.synthesize_ids(list(PHONEME_IDS), language_id=4),
+    ):
+        with pytest.raises(Exception, match="emb_lang"):
+            call()
+    assert _lids_fed(feed_spy) == [[4], [4]]
+
+
 def test_cli_bad_speaker_embedding_file_is_one_line(tmp_path):
     """``--speaker-embedding`` file errors are one ``piper-plus:`` line, no
     traceback, exit 1, no output: ``file-not-found`` for a missing file,

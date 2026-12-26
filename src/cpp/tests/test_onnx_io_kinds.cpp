@@ -687,11 +687,17 @@ std::string sixLangConfigSayingTwoLanguages(const std::filesystem::path& dir) {
 
 }  // namespace
 
-// lid is the caller's language id whatever the config's num_languages says
+// The engine layer (the core int16 / float paths, where the lid tensor is
+// built, and PiperPlusSynthOptions.language_id of the C API) feeds the
+// caller's language id as given, whatever the config's num_languages says
 // (docs/spec/onnx-io-signature.toml [runtime_feed].lid, config_gates_load =
 // false): not replaced by 0 when the config has no num_languages
-// (lid-without-language-map, lid 1) or a smaller one (num_languages 2, lid 4
-// on a 6-language graph), on the core int16 / float paths and the C API.
+// (lid-without-language-map, lid 1) and not narrowed when the config's count
+// is smaller (num_languages 2, lid 4 on a 6-language graph). An id the graph
+// itself lacks (lid 4 on multilingual-prosody, a 2-language graph) is fed too
+// and fails in ORT with ORT's error, not with a range check of the engine.
+// The --language / JSONL entry points check ids against the config
+// ([language_resolution], test_onnx_io_kinds_cli.cpp); this layer does not.
 TEST(OnnxIoKinds, LanguageIdIsNotGatedOnConfigNumLanguages) {
     const json fixture = loadCases();
     const std::vector<piper::Phoneme> phonemes = {U'a', U'b', U'c', U'd', U'e', U'f', U'g'};
@@ -705,6 +711,7 @@ TEST(OnnxIoKinds, LanguageIdIsNotGatedOnConfigNumLanguages) {
         std::string model;
         std::string config;
         int64_t lid;
+        bool graphHasId = true;  // false: ORT refuses the id
     };
     const auto tmp = std::filesystem::temp_directory_path() / "piper_onnx_io_kinds_lid";
     const std::vector<Target> targets = {
@@ -712,6 +719,8 @@ TEST(OnnxIoKinds, LanguageIdIsNotGatedOnConfigNumLanguages) {
          kRoot + "/" + c->at("config").get<std::string>(), 1},
         {kRoot + "/test/models/multilingual-test-medium.onnx", sixLangConfigSayingTwoLanguages(tmp),
          4},
+        {kRoot + "/tests/fixtures/onnx_io_kinds/multilingual-prosody.onnx",
+         kRoot + "/tests/fixtures/onnx_io_kinds/multilingual-prosody.onnx.json", 4, false},
     };
     for (const auto& t : targets) {
         SCOPED_TRACE(t.config + " lid " + std::to_string(t.lid));
@@ -726,10 +735,18 @@ TEST(OnnxIoKinds, LanguageIdIsNotGatedOnConfigNumLanguages) {
             auto ids = fixtureIds(fixture);
             std::vector<int16_t> audio;
             piper::SynthesisResult result;
-            EXPECT_NO_THROW(piper::phonemeIdsToAudio(lc.config, lc.voice, ids, audio, result));
             std::vector<float> faudio;
-            EXPECT_NO_THROW(piper::phonemesToAudioFloat(lc.config, lc.voice, phonemes, nullptr,
-                                                        faudio, result));
+            if (t.graphHasId) {
+                EXPECT_NO_THROW(piper::phonemeIdsToAudio(lc.config, lc.voice, ids, audio, result));
+                EXPECT_NO_THROW(piper::phonemesToAudioFloat(lc.config, lc.voice, phonemes, nullptr,
+                                                            faudio, result));
+            } else {
+                EXPECT_THROW(piper::phonemeIdsToAudio(lc.config, lc.voice, ids, audio, result),
+                             Ort::Exception);
+                EXPECT_THROW(piper::phonemesToAudioFloat(lc.config, lc.voice, phonemes, nullptr,
+                                                         faudio, result),
+                             Ort::Exception);
+            }
             EXPECT_EQ(fedLid(rec.stage("synthesis")), (std::vector<int64_t>{t.lid, t.lid}));
             piper::terminate(lc.config);
         }
@@ -746,11 +763,20 @@ TEST(OnnxIoKinds, LanguageIdIsNotGatedOnConfigNumLanguages) {
             float* samples = nullptr;
             int32_t numSamples = 0;
             int32_t sampleRate = 0;
-            EXPECT_EQ(piper_plus_synthesize(engine, kInlineText, &opts, &samples, &numSamples,
-                                            &sampleRate),
-                      PIPER_PLUS_OK)
-                << piper_plus_get_last_error();
-            EXPECT_GT(numSamples, 0);
+            const PiperPlusStatus status = piper_plus_synthesize(
+                engine, kInlineText, &opts, &samples, &numSamples, &sampleRate);
+            if (t.graphHasId) {
+                EXPECT_EQ(status, PIPER_PLUS_OK) << piper_plus_get_last_error();
+                EXPECT_GT(numSamples, 0);
+            } else {
+                // ORT's own error for the Gather of the language table, not
+                // the "Language id ... out of range" of the entry points.
+                const std::string error = piper_plus_get_last_error();
+                EXPECT_NE(status, PIPER_PLUS_OK);
+                EXPECT_EQ(numSamples, 0);
+                EXPECT_NE(error.find("Gather"), std::string::npos) << error;
+                EXPECT_EQ(error.find("Language id"), std::string::npos) << error;
+            }
             EXPECT_EQ(fedLid(rec.stage("synthesis")), (std::vector<int64_t>{t.lid}));
             piper_plus_free_audio(samples);
             piper_plus_free(engine);

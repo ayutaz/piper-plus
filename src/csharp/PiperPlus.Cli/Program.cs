@@ -920,6 +920,10 @@ internal static partial class Program
 
                     int lineNum = 0;
                     string? line;
+
+                    // The warning of a language_id the model takes no ID for
+                    // is printed once per run, as the one of --language.
+                    bool languageIdWarned = false;
                     while ((line = stdinReader.ReadLine()) is not null)
                     {
                         // A blank line is no utterance in either mode
@@ -975,12 +979,20 @@ internal static partial class Program
                                 return Environment.ExitCode;
                             }
 
-                            // --test-mode rejects the language_id synthesis would reject.
-                            if (CheckJsonlLanguageId(config, testLanguageId) is { } languageIdError)
+                            // --test-mode rejects the language_id synthesis would
+                            // reject, and warns where synthesis warns.
+                            JsonlLanguage testLanguage = ResolveJsonlLanguageId(config, testLanguageId);
+                            if (testLanguage.Error is { } languageIdError)
                             {
                                 LogError($"{languageIdError} (line {lineNum})");
                                 Environment.ExitCode = 1;
                                 return Environment.ExitCode;
+                            }
+
+                            if (testLanguage.Warning is { } languageIdWarning && !languageIdWarned)
+                            {
+                                LogWarning(quiet, languageIdWarning);
+                                languageIdWarned = true;
                             }
 
                             if (utterance?.PhonemeIds is not null)
@@ -1546,6 +1558,10 @@ internal static partial class Program
                         int utteranceIndex = 0;
                         string? line;
 
+                        // The warning of a language_id the model takes no ID for
+                        // is printed once per run, as the one of --language.
+                        bool languageIdWarned = false;
+
                         using var stdinReader = new StreamReader(
                             Console.OpenStandardInput(), Console.InputEncoding);
 
@@ -1623,15 +1639,24 @@ internal static partial class Program
 
                             // Resolve language_id from JSONL (overrides CLI default).
                             // An ID the model's language_id_map does not have is an
-                            // error, as an unknown --language is (Issue #1019).
-                            if (CheckJsonlLanguageId(config, lineLanguageId) is { } languageIdError)
+                            // error, as an unknown --language is (Issue #1019); a
+                            // model without a map and with num_languages <= 1 takes
+                            // no ID: a warning, and the CLI default is fed.
+                            JsonlLanguage lineLanguage = ResolveJsonlLanguageId(config, lineLanguageId);
+                            if (lineLanguage.Error is { } languageIdError)
                             {
                                 LogError($"{languageIdError} (line {utteranceIndex + 1})");
                                 Environment.ExitCode = 1;
                                 return Environment.ExitCode;
                             }
 
-                            int uttLanguageId = lineLanguageId ?? languageId;
+                            if (lineLanguage.Warning is { } languageIdWarning && !languageIdWarned)
+                            {
+                                LogWarning(quiet, languageIdWarning);
+                                languageIdWarned = true;
+                            }
+
+                            int uttLanguageId = lineLanguage.LanguageId ?? languageId;
 
                             // Resolve speaker_embedding: JSONL > CLI default
                             float[]? uttSpeakerEmbedding = utterance?.SpeakerEmbedding ?? speakerEmbedding;

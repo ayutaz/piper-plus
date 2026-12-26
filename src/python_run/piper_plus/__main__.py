@@ -245,6 +245,24 @@ def _write_file_replacing(path: Path, data: bytes) -> None:
         raise
 
 
+def _takes_unmapped_language_ids(num_languages: Any) -> bool:
+    """Whether a model without a ``language_id_map`` takes a JSONL line's
+    ``language_id`` unchecked.
+
+    docs/spec/cli-flag-contract.toml ``[language_resolution]``: a model
+    without a map and ``num_languages`` <= 1 (or none) treats an explicit
+    language, a code or a numeric id, as ``no_map``: one warning, no id (the
+    graph's ``lid`` gets 0). One without a map but ``num_languages`` > 1 has
+    ids the CLI cannot check against a map, so a line's id goes to the model
+    as given, as it did before.
+    """
+    return (
+        isinstance(num_languages, int)
+        and not isinstance(num_languages, bool)
+        and num_languages > 1
+    )
+
+
 def _run_streaming(
     config: InferenceConfig,
     custom_dict: Any,
@@ -372,9 +390,13 @@ def _run_streaming(
         """
         nonlocal warned_no_language_map
         if line_language_id is not None:
-            if not language_id_map:
-                # A model without a map takes any id unchecked.
+            if not language_id_map and _takes_unmapped_language_ids(
+                tts.config.get("num_languages", 1)
+            ):
+                # No map but several languages: the id goes unchecked.
                 return line_language_id, None
+            # A map checks the id; without one (num_languages <= 1) it
+            # warns once and gets no id.
             language = str(line_language_id)
         elif entry.get("language"):
             language = str(entry["language"])
@@ -897,8 +919,15 @@ def _main() -> None:
             # parse_jsonl_id (an integer >= 0, None when absent or null).
             nonlocal warned_no_language_map
             if line_language_id is not None:
-                if not voice.config.language_id_map:
+                if not voice.config.language_id_map and (
+                    _takes_unmapped_language_ids(
+                        getattr(voice.config, "num_languages", 1)
+                    )
+                ):
+                    # No map but several languages: the id goes unchecked.
                     return line_language_id
+                # A map checks the id; without one (num_languages <= 1) it
+                # warns once and gets no id.
                 language = str(line_language_id)
             elif entry.get("language"):
                 language = str(entry["language"])

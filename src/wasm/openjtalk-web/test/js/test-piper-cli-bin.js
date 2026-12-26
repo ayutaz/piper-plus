@@ -236,10 +236,13 @@ describe("piper-plus bin: JSONL / config preflight", () => {
   it("sid / lid are not gated on config num_speakers / num_languages", () => {
     // docs/spec/onnx-io-signature.toml [runtime_feed]: fed whenever the graph
     // declares them (tests/fixtures/onnx_io_kinds runs them in
-    // test-onnx-io-kinds.js).
+    // test-onnx-io-kinds.js). The JSONL language_id is checked against the
+    // config's languages only at the entry, by resolveEntryLanguageId
+    // ([language_resolution]); the bin reads neither count itself.
     const content = readFileSync(BIN, "utf8");
     assert.doesNotMatch(content, /num_speakers/);
-    assert.doesNotMatch(content, /num_languages/);
+    assert.doesNotMatch(content, /\.num_languages|\[["']num_languages["']\]/);
+    assert.match(content, /resolveEntryLanguageId\(/);
   });
 });
 

@@ -106,14 +106,24 @@ const (
 // not a JSON integer >= 0: a string ("1"), a float, a boolean or another
 // type (JSONLIDErrWrongDtype), or a negative integer (JSONLIDErrOutOfRange).
 // Its message starts with "piper-plus: <field>: <code>".
+//
+// [VoiceConfig.CheckLanguageID] also returns it, with code
+// JSONLIDErrOutOfRange and Want naming the IDs the model takes, for a
+// language_id outside the model's languages.
 type JSONLIDError struct {
 	Field string // "speaker_id" or "language_id"
 	Code  string // JSONLIDErrWrongDtype or JSONLIDErrOutOfRange
 	Value string // the JSON value as written
+	// Want says what the field takes; "" means "want a JSON integer >= 0".
+	Want string
 }
 
 func (e *JSONLIDError) Error() string {
-	return fmt.Sprintf("piper-plus: %s: %s (%s; want a JSON integer >= 0)", e.Field, e.Code, e.Value)
+	want := e.Want
+	if want == "" {
+		want = "want a JSON integer >= 0"
+	}
+	return fmt.Sprintf("piper-plus: %s: %s (%s; %s)", e.Field, e.Code, e.Value, want)
 }
 
 // parseJSONLID reads a JSONL speaker_id / language_id: a JSON integer >= 0.
@@ -351,6 +361,13 @@ func ContinueOnError() JSONLOption {
 
 // ToSynthesisRequest converts JSONLInput to a SynthesisRequest.
 // Returns nil if the input uses text mode (needs phonemization first).
+//
+// language_id is copied as it is: ToSynthesisRequest has no model to check it
+// against, and SynthesizeFromIDs feeds the request's LanguageID unchanged.
+// Pass it through [Voice.ResolveInputLanguageID] first, as the CLI does, to
+// apply the language rules of docs/spec/cli-flag-contract.toml
+// [language_resolution] (an ID outside the model's languages is an error; a
+// model without a language_id_map warns and feeds lid 0).
 // Fields not set on the JSONLInput fall back to the provided defaults; pass
 // ResolveSynthesisOptions(voice.Config(), opts...) so the scales follow the
 // config's "inference" section as Synthesize does (#1071).

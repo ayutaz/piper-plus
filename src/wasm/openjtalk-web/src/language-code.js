@@ -82,3 +82,51 @@ export function resolveLanguageCode(code, languageIdMap) {
   }
   return phonemizerLanguage(code);
 }
+
+/**
+ * A numeric language id given at an entry (the CLI's JSONL `language_id`),
+ * checked against the model's config (docs/spec/cli-flag-contract.toml
+ * [language_resolution]); the id must already be an integer >= 0
+ * (checkIdValue).
+ *
+ * - With language_id_map: an id outside [0, N) throws
+ *   `piper-plus: language_id: out-of-range`; N is config num_languages,
+ *   else the map's size.
+ * - Without it and with num_languages <= 1 (or none): the id is dropped
+ *   (`languageId` undefined, so a declared lid is fed 0) and `warning` says
+ *   so.
+ * - Without it and with num_languages > 1: the id is kept as given.
+ *
+ * Only entries check: the feed layer (createIdFeeds) feeds any id it gets.
+ *
+ * @param {number|null|undefined} id
+ * @param {object|null} config
+ * @returns {{ languageId: number|undefined, warning: string|null }}
+ */
+export function resolveEntryLanguageId(id, config) {
+  if (id === undefined || id === null) {
+    return { languageId: undefined, warning: null };
+  }
+  const map = config?.language_id_map;
+  const declared = config?.num_languages;
+  const count = Number.isInteger(declared) && declared >= 1 ? declared : null;
+  if (map && typeof map === "object") {
+    const n = count ?? Object.keys(map).length;
+    if (id >= n) {
+      throw new RangeError(
+        `piper-plus: language_id: out-of-range (got ${id}; the model has ${n} ` +
+          `language${n === 1 ? "" : "s"}${n > 0 ? `, ids 0..${n - 1}` : ""})`
+      );
+    }
+    return { languageId: id, warning: null };
+  }
+  if (count !== null && count > 1) {
+    return { languageId: id, warning: null };
+  }
+  return {
+    languageId: undefined,
+    warning:
+      `piper-plus: warning: language_id ${id} was given, but the model has no ` +
+      `language_id_map (a single-language model); no language id is used`,
+  };
+}

@@ -53,6 +53,14 @@
  *   `piper-plus: speaker_id: wrong-dtype` (language_id alike), a negative
  *   integer with `...: out-of-range`; null or no key means "not given"
  *   (docs/spec/onnx-io-signature.toml [runtime_feed.jsonl_ids]).
+ *   language_id is then checked against config.json as the other CLIs check
+ *   --language (docs/spec/cli-flag-contract.toml [language_resolution]): with
+ *   language_id_map, an id outside [0, num_languages) (the map's size when
+ *   num_languages is absent) exits 2 with `piper-plus: language_id:
+ *   out-of-range` before anything runs; without the map and with at most one
+ *   language, one `piper-plus: warning: language_id ...` line per run and no
+ *   id (a declared lid is 0); without the map and with more languages the id
+ *   is fed as given.
  *
  * Feeds follow the graph, not config.json (docs/spec/onnx-io-signature.toml
  * [runtime_feed]): sid / lid whenever declared, speaker_embedding as zeros
@@ -92,6 +100,7 @@ import {
   readInputContract,
   readSynthesisOutputs,
 } from '../src/onnx-input-contract.js';
+import { resolveEntryLanguageId } from '../src/language-code.js';
 import { emitModelNotice, getModelNotice } from '../src/model-manager.js';
 import { parseConfigJson, resolvePhonemeType, resolveScales } from '../src/config-contract.js';
 
@@ -404,6 +413,7 @@ async function main() {
   }
 
   let wroteAny = false;
+  let warnedLanguageId = false;
   for (const [index, line] of lines.entries()) {
     const lineNo = index + 1;
     const { entry, idSources } = parseJsonlLine(line, lineNo);
@@ -414,7 +424,23 @@ async function main() {
     // Before anything is fed (docs/spec/onnx-io-signature.toml
     // [runtime_feed.jsonl_ids]).
     const speakerId = readJsonlId(entry, 'speaker_id', idSources.speaker_id, lineNo);
-    const languageId = readJsonlId(entry, 'language_id', idSources.language_id, lineNo);
+    // The id against the config's languages ([language_resolution]): out of
+    // [0, N) is an error for a model with language_id_map; a single-language
+    // model without the map warns once and feeds no id (lid 0).
+    let languageId;
+    try {
+      const resolved = resolveEntryLanguageId(
+        readJsonlId(entry, 'language_id', idSources.language_id, lineNo),
+        config,
+      );
+      languageId = resolved.languageId;
+      if (resolved.warning && !warnedLanguageId) {
+        warnedLanguageId = true;
+        stderr.write(errorLine(resolved.warning));
+      }
+    } catch (err) {
+      throw err instanceof CliError ? err : new CliError(`${err.message} (line ${lineNo})`, 2);
+    }
     // Validate before padding and whether or not the model takes the input
     // (docs/spec/inference-input-contract.toml [prosody_features.jsonl]).
     let prosodyRows;

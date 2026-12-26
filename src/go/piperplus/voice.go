@@ -29,6 +29,9 @@ type Voice struct {
 	// noLanguageMapWarn keeps the warning for a language code given to a
 	// model without a language_id_map to one per Voice.
 	noLanguageMapWarn sync.Once
+	// noLanguageMapIDWarn does the same for a numeric language ID (a JSONL
+	// language_id, see ResolveInputLanguageID).
+	noLanguageMapIDWarn sync.Once
 	// inferHook, when set, replaces the ONNX engine for one request. It is
 	// an internal seam for tests that run the production synthesis paths
 	// with a fake model; it is never set outside tests.

@@ -586,7 +586,10 @@ func synthesizeText(ctx context.Context, voice *piperplus.Voice, text string) (*
 // SynthesizeFromIDs; if it has text, use Synthesize; otherwise error.
 func synthesizeJSONL(ctx context.Context, voice *piperplus.Voice, input *jsonlInput) (*piperplus.SynthesisResult, error) {
 	if len(input.PhonemeIDs) > 0 {
-		req := buildRequest(voice.Config(), input)
+		req, err := buildJSONLRequest(voice, input)
+		if err != nil {
+			return nil, err
+		}
 		return voice.SynthesizeFromIDs(ctx, req)
 	}
 	if input.Text != "" {
@@ -759,6 +762,31 @@ func synthesizeLine(ctx context.Context, voice *piperplus.Voice, line string) (*
 		return synthesizeJSONL(ctx, voice, input)
 	}
 	return synthesizeText(ctx, voice, line)
+}
+
+// jsonlRequester is the part of *piperplus.Voice that builds the request of
+// a phoneme_ids JSONL entry.
+type jsonlRequester interface {
+	Config() *piperplus.VoiceConfig
+	ResolveInputLanguageID(id int64) (int64, error)
+}
+
+// buildJSONLRequest builds the request of a phoneme_ids JSONL entry
+// (buildRequest) and checks its language_id as every entry point does
+// (docs/spec/cli-flag-contract.toml [language_resolution]): an ID outside
+// the model's languages stops the entry before inference, and on a model
+// without a language_id_map the ID is dropped (lid 0) with one warning that
+// --quiet hides. Voice.SynthesizeFromIDs itself feeds the ID unchanged.
+func buildJSONLRequest(voice jsonlRequester, input *jsonlInput) (*piperplus.SynthesisRequest, error) {
+	req := buildRequest(voice.Config(), input)
+	if input.LanguageID != nil {
+		id, err := voice.ResolveInputLanguageID(*input.LanguageID)
+		if err != nil {
+			return nil, err
+		}
+		req.LanguageID = id
+	}
+	return req, nil
 }
 
 // buildRequest constructs a SynthesisRequest from CLI flags and optional JSONL input.

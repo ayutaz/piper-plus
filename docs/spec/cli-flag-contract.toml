@@ -97,7 +97,15 @@ model_catalog = ["python_runtime", "python_train", "rust", "go", "csharp", "cpp"
 #   language id (a graph that declares lid is fed 0:
 #   onnx-io-signature.toml [runtime_feed] lid, case
 #   lid-without-language-map); the phonemizer still uses the given code. No
-#   --language, no warning.
+#   --language, no warning. A JSON-input line's integer `language_id` on such
+#   a model (num_languages absent or <= 1) is read the same way: one warning
+#   per run, lid 0. A line's `language_id` outside the languages of a model
+#   that has a map is the unknown_code error (one line, no audio written, no
+#   inference); its type and sign are checked first by
+#   inference-input-contract.toml [language_id.error_codes] (wrong-dtype /
+#   out-of-range). The engine layer under the entry points (the tensor feed,
+#   the C API's language_id) does not narrow the id it is given
+#   (onnx-io-signature.toml [runtime_feed] lid).
 # - pt_dialects: pt / pt-BR / pt-br read Brazilian, pt-PT / pt-pt European
 #   Portuguese; all five use the map's "pt" id
 #   (docs/spec/pt-dialect-contract.toml [language_codes]).

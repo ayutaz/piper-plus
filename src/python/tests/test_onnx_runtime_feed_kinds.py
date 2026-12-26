@@ -928,6 +928,156 @@ class TestInferOnnxProcess:
 
 
 # ---------------------------------------------------------------------------
+# infer_onnx: a JSONL line's language_id
+# (docs/spec/cli-flag-contract.toml [language_resolution], as the runtime
+# CLIs read it)
+#
+# A config with a language_id_map: an id the map lacks stops the run with one
+# line before any inference. A config without a map and num_languages <= 1
+# (lid-without-language-map): the id warns once and lid gets 0. Without a
+# map but num_languages > 1 the id goes to the model unchecked.
+# ---------------------------------------------------------------------------
+_NO_MAP_WARNING = "has no language_id_map"
+
+
+def _case(name: str) -> dict:
+    return next(c for c in _CASES if c["name"] == name)
+
+
+def _jsonl_lines(*rows: dict) -> str:
+    return "".join(json.dumps({"phoneme_ids": _PHONEME_IDS, **r}) + "\n" for r in rows)
+
+
+def _no_map_warnings(caplog) -> list[str]:
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelno >= logging.WARNING and _NO_MAP_WARNING in r.getMessage()
+    ]
+
+
+class TestInferOnnxJsonlLanguageId:
+    @pytest.mark.parametrize("value", [1, 4])
+    def test_without_map_warns_once_and_feeds_lid_0(self, value, tmp_path, caplog):
+        """Row A: lid 1 (or 4, past the graph's emb_lang) on a config with
+        neither language_id_map nor num_languages."""
+        model, _ = _copy_case(_case("lid-without-language-map"), tmp_path)
+        out_dir = tmp_path / "out"
+        with caplog.at_level(logging.WARNING):
+            run = _run_infer_onnx(
+                model,
+                out_dir,
+                stdin_text=_jsonl_lines({"language_id": value}, {"language_id": 1}),
+            )
+        assert [f["lid"].tolist() for f in run.spy.feeds] == [[0], [0]]
+        warnings = _no_map_warnings(caplog)
+        assert len(warnings) == 1, warnings
+        assert f"language_id {value}" in warnings[0]
+        assert (out_dir / "0.wav").stat().st_size > 44
+        assert (out_dir / "1.wav").stat().st_size > 44
+
+    def test_without_map_process_is_one_warning_line(self, tmp_path):
+        """Row A through ``python -m``: exit 0, one warning line, audio."""
+        proc, out_dir = _run_cli_process(
+            _case("lid-without-language-map"),
+            tmp_path,
+            stdin_text=_jsonl_lines({"language_id": 4}),
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert "Traceback" not in proc.stderr
+        lines = [x for x in proc.stderr.splitlines() if _NO_MAP_WARNING in x]
+        assert len(lines) == 1, proc.stderr
+        assert (out_dir / "0.wav").stat().st_size > 44
+
+    def test_without_map_and_many_languages_feeds_the_id(self, tmp_path, caplog):
+        """No map but ``num_languages: 2``: the id goes unchecked (as before)."""
+        model, config = _copy_case(_case("lid-without-language-map"), tmp_path)
+        data = json.loads(config.read_text(encoding="utf-8"))
+        data["num_languages"] = 2
+        config.write_text(json.dumps(data), encoding="utf-8")
+        with caplog.at_level(logging.WARNING):
+            run = _run_infer_onnx(
+                model, tmp_path / "out", stdin_text=_jsonl_lines({"language_id": 1})
+            )
+        assert [f["lid"].tolist() for f in run.spy.feeds] == [[1]]
+        assert _no_map_warnings(caplog) == []
+
+    def test_in_the_map_is_fed(self, tmp_path):
+        """Row D: multilingual-prosody ({ja: 0, en: 1}) with lid 1."""
+        model, _ = _copy_case(_case("multilingual-prosody"), tmp_path)
+        run = _run_infer_onnx(
+            model, tmp_path / "out", stdin_text=_jsonl_lines({"language_id": 1})
+        )
+        assert [f["lid"].tolist() for f in run.spy.feeds] == [[1]]
+
+    def test_outside_the_map_runs_nothing(self, tmp_path):
+        """Row C in process: SystemExit before the session runs."""
+        model, _ = _copy_case(_case("multilingual-prosody"), tmp_path)
+        out_dir = tmp_path / "out"
+        sink: list = []
+        with pytest.raises(SystemExit) as excinfo:
+            _run_infer_onnx(
+                model,
+                out_dir,
+                stdin_text=_jsonl_lines({"language_id": 0}, {"language_id": 4}),
+                sink=sink,
+            )
+        message = str(excinfo.value.code)
+        assert "language_id 4 is not in this model's language_id_map" in message
+        assert "available: ja, en" in message
+        assert "\n" not in message
+        assert sink[0].spy.feeds == []
+        assert not list(out_dir.glob("*.wav")) if out_dir.exists() else True
+
+    def test_outside_the_map_process_is_one_error_line(self, tmp_path):
+        """Row C through ``python -m``: one line, exit 1, no output."""
+        proc, out_dir = _run_cli_process(
+            _case("multilingual-prosody"),
+            tmp_path,
+            stdin_text=_jsonl_lines({"language_id": 4}),
+        )
+        assert proc.returncode == 1, proc.stderr
+        assert "Traceback" not in proc.stderr
+        lines = [x for x in proc.stderr.splitlines() if x.strip()]
+        errors = [x for x in lines if "language_id 4 is not in this model's" in x]
+        assert len(errors) == 1, proc.stderr
+        assert lines[-1] == errors[0], proc.stderr
+        assert not (out_dir / "0.wav").exists()
+
+    @pytest.mark.parametrize(
+        "name", ["lid-without-language-map", "multilingual-prosody"]
+    )
+    @pytest.mark.parametrize(
+        ("value", "code"),
+        [
+            ("1", "wrong-dtype"),
+            (1.0, "wrong-dtype"),
+            (True, "wrong-dtype"),
+            ([1], "wrong-dtype"),
+            (-1, "out-of-range"),
+        ],
+        ids=["str", "float", "bool", "list", "negative"],
+    )
+    def test_types_come_first(self, name, value, code, tmp_path, caplog):
+        """Row E: the [runtime_feed.jsonl_ids] code, before the map check
+        and the map-less warning; nothing runs."""
+        model, _ = _copy_case(_case(name), tmp_path)
+        sink: list = []
+        with caplog.at_level(logging.WARNING), pytest.raises(SystemExit) as excinfo:
+            _run_infer_onnx(
+                model,
+                tmp_path / "out",
+                stdin_text=_jsonl_lines({"language_id": value}),
+                sink=sink,
+            )
+        message = str(excinfo.value.code)
+        assert message.startswith(f"piper-plus: language_id: {code}"), message
+        assert "\n" not in message
+        assert _no_map_warnings(caplog) == []
+        assert sink[0].spy.feeds == []
+
+
+# ---------------------------------------------------------------------------
 # docker/python-inference (HTTP /v1/audio/speech, /api/phoneme-timing, CLI)
 # ---------------------------------------------------------------------------
 @pytest.fixture(scope="module")

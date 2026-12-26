@@ -1355,3 +1355,263 @@ fn language_decides_lid_without_num_languages() {
     }
     assert!(ran >= 3, "expected the cases with lid and a language");
 }
+
+/// A copy of `case`'s model and of its config edited by `edit`, in `dir`.
+/// The fixture files are not edited.
+fn edited_copy(case: &Case, dir: &Path, edit: impl FnOnce(&mut Value)) -> (PathBuf, PathBuf) {
+    std::fs::create_dir_all(dir).unwrap();
+    let model = dir.join("model.onnx");
+    std::fs::copy(&case.model, &model).expect("copy model");
+    let mut config: Value =
+        serde_json::from_str(&std::fs::read_to_string(&case.config).expect("config"))
+            .expect("config json");
+    edit(&mut config);
+    let config_path = dir.join("model.onnx.json");
+    std::fs::write(&config_path, serde_json::to_string(&config).unwrap()).unwrap();
+    (model, config_path)
+}
+
+fn run_model(
+    model: &Path,
+    config: &Path,
+    extra: &[&str],
+    stdin: Option<String>,
+) -> std::process::Output {
+    let mut cmd = cli();
+    cmd.args(["--model", model.to_str().unwrap()])
+        .args(["--config", config.to_str().unwrap()])
+        .args(extra);
+    if let Some(stdin) = stdin {
+        cmd.write_stdin(stdin);
+    }
+    cmd.output().expect("run piper-plus-cli")
+}
+
+fn lid_feed(value: i64) -> Value {
+    serde_json::json!({ "lid": { "dtype": "int64", "shape": [1], "fill": value } })
+}
+
+/// Lines of `stderr` that are the map-less language warning.
+fn language_warnings(stderr: &str) -> Vec<&str> {
+    stderr
+        .lines()
+        .filter(|l| l.starts_with("warning:") && l.contains("no language_id_map"))
+        .collect()
+}
+
+/// `docs/spec/cli-flag-contract.toml` `[language_resolution]` for a JSONL
+/// `phoneme_ids` line's `language_id` (non-streaming and `--streaming`):
+///
+/// - a model with a `language_id_map` (`multilingual-prosody`: ja 0 / en 1,
+///   num_languages 2): an id in [0, N) is fed as it is; an id at or above N
+///   is one error line `piper-plus: language_id: out-of-range`, exit
+///   non-zero, no output file (an existing one is left as it was) and no
+///   inference (no `onnx feed:` line). N is `num_languages`, or the size of
+///   the map when the config has no `num_languages`;
+/// - a model without a map and `num_languages` <= 1
+///   (`lid-without-language-map`): the id is dropped with one warning line
+///   (none with `--quiet`, and one per run for several lines) and the
+///   graph's lid gets 0;
+/// - no map and `num_languages` > 1: unchanged, the id is fed as it is.
+///
+/// The engine layer (`OnnxEngine::synthesize` with a `SynthesisRequest`) does
+/// not check the id (`[runtime_feed]` lid, #1471): piper-core's tests feed it
+/// as it is.
+#[test]
+fn jsonl_language_id_follows_the_model_language_map() {
+    let (ids, cases) = load_cases();
+    let tmp = tempfile::tempdir().unwrap();
+    let find = |name: &str| cases.iter().find(|c| c.name == name).expect(name);
+    let mapped = find("multilingual-prosody");
+    let map_less = find("lid-without-language-map");
+    let line = |lid: i64| jsonl_line(&ids, Some(lid), &[]);
+
+    // A / D: fed, and the map-less id dropped with a warning.
+    let n2 = edited_copy(mapped, &tmp.path().join("n2"), |_| {});
+    let no_map = edited_copy(map_less, &tmp.path().join("no-map"), |_| {});
+    let no_map_n3 = edited_copy(map_less, &tmp.path().join("no-map-n3"), |c| {
+        c["num_languages"] = 3.into();
+    });
+    let audio_runs: Vec<(&str, &(PathBuf, PathBuf), String, i64, usize)> = vec![
+        ("map, lid 0", &n2, line(0), 0, 0),
+        ("map, lid 1", &n2, line(1), 1, 0),
+        ("no map, lid 1", &no_map, line(1), 0, 1),
+        ("no map, lid 0", &no_map, line(0), 0, 1),
+        ("no map, two lines", &no_map, line(1) + &line(1), 0, 1),
+        ("no map, num_languages 3, lid 1", &no_map_n3, line(1), 1, 0),
+    ];
+    for (label, (model, config), stdin, lid, warnings) in audio_runs {
+        for streaming in [false, true] {
+            for quiet in [false, true] {
+                let label = format!("{label} streaming={streaming} quiet={quiet}");
+                let out = tmp.path().join("out.wav");
+                let out_arg = out.display().to_string();
+                let mut extra = vec!["--no-warmup"];
+                if streaming {
+                    extra.push("--streaming");
+                } else {
+                    extra.extend(["--output-file", out_arg.as_str()]);
+                }
+                if quiet {
+                    extra.push("--quiet");
+                }
+                let output = run_model(model, config, &extra, Some(stdin.clone()));
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                assert!(output.status.success(), "{label}: {stderr}");
+                let feeds = logged_feeds(&stderr);
+                assert!(!feeds.is_empty(), "{label}: no feed: {stderr}");
+                for feed in &feeds {
+                    assert_feed_matches(&label, "lid", feed, &lid_feed(lid));
+                }
+                let want = if quiet { 0 } else { warnings };
+                let got = language_warnings(&stderr);
+                assert_eq!(got.len(), want, "{label}: warnings {got:?}\n{stderr}");
+                if let Some(w) = got.first() {
+                    assert!(
+                        w.contains("language_id 1") || w.contains("language_id 0"),
+                        "{w}"
+                    );
+                }
+            }
+        }
+    }
+
+    // C: at or above the language count, before any inference.
+    let no_n = edited_copy(mapped, &tmp.path().join("no-n"), |c| {
+        c.as_object_mut().unwrap().remove("num_languages");
+    });
+    let prefix = "piper-plus: language_id: out-of-range";
+    for (label, (model, config), lid) in [
+        ("num_languages 2, lid 4", &n2, 4),
+        ("num_languages 2, lid 2", &n2, 2),
+        ("map of 2 without num_languages, lid 2", &no_n, 2),
+    ] {
+        let out = tmp.path().join(format!("{lid}-{}.wav", label.len()));
+        let output = run_model(
+            model,
+            config,
+            &["--no-warmup", "--output-file", out.to_str().unwrap()],
+            Some(line(lid)),
+        );
+        assert_error_line(label, "lid", &output, prefix);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(logged_feeds(&stderr).is_empty(), "{label}: ran: {stderr}");
+        assert!(!out.exists(), "{label}: no output");
+
+        std::fs::write(&out, b"keep").unwrap();
+        let output = run_model(
+            model,
+            config,
+            &["--no-warmup", "--output-file", out.to_str().unwrap()],
+            Some(line(lid)),
+        );
+        assert_error_line(label, "lid", &output, prefix);
+        assert_eq!(std::fs::read(&out).unwrap(), b"keep", "{label}: kept");
+
+        let output = run_model(
+            model,
+            config,
+            &["--no-warmup", "--streaming"],
+            Some(line(lid)),
+        );
+        let label = format!("--streaming {label}");
+        assert_error_line(&label, "lid", &output, prefix);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(logged_feeds(&stderr).is_empty(), "{label}: ran: {stderr}");
+        assert!(output.stdout.is_empty(), "{label}: PCM written");
+    }
+}
+
+/// `[language_resolution]` no_map for `--language` on a graph with lid and
+/// no `language_id_map` (`lid-without-language-map`): one warning line
+/// (none with `--quiet`), exit 0, lid 0 on `--text` and `--streaming`.
+#[test]
+fn language_code_without_a_map_warns_and_feeds_lid_0() {
+    let (_, cases) = load_cases();
+    let tmp = tempfile::tempdir().unwrap();
+    let case = cases
+        .iter()
+        .find(|c| c.name == "lid-without-language-map")
+        .expect("lid-without-language-map");
+    let (model, config) = edited_copy(case, &tmp.path().join("m0"), |_| {});
+    let out = tmp.path().join("out.wav");
+    let out_arg = out.display().to_string();
+    for streaming in [false, true] {
+        for quiet in [false, true] {
+            let label = format!("--language en streaming={streaming} quiet={quiet}");
+            let mut extra = vec!["--no-warmup", "--language", "en", "--text", "hello world."];
+            if streaming {
+                extra.push("--streaming");
+            } else {
+                extra.extend(["--output-file", out_arg.as_str()]);
+            }
+            if quiet {
+                extra.push("--quiet");
+            }
+            let output = run_model(&model, &config, &extra, None);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{label}: {stderr}");
+            assert_last_feed(&label, case, &stderr, &lid_feed(0));
+            assert_eq!(
+                language_warnings(&stderr).len(),
+                usize::from(!quiet),
+                "{label}: {stderr}"
+            );
+        }
+    }
+}
+
+/// `[runtime_feed]` lid (#1471): the engine layer does not check or truncate
+/// a numeric language id. `OnnxEngine::synthesize` with a `SynthesisRequest`
+/// and `WasmVoice::synthesize_ids` feed the id as it is, even beyond the
+/// config's language count (`multilingual-prosody`, lid 4: ONNX Runtime
+/// refuses it) and on a model without a `language_id_map`
+/// (`lid-without-language-map`, lid 1). Only the entry points apply
+/// `[language_resolution]` (see the JSONL test above).
+#[test]
+fn engine_layer_feeds_the_language_id_as_it_is() {
+    use piper_plus::wasm::WasmVoice;
+    use piper_plus::{OnnxEngine, SynthesisRequest, VoiceConfig};
+
+    let (ids, cases) = load_cases();
+    let tmp = tempfile::tempdir().unwrap();
+    for (name, lid, runs) in [
+        ("multilingual-prosody", 4, false),
+        ("lid-without-language-map", 1, true),
+    ] {
+        let case = cases.iter().find(|c| c.name == name).expect(name);
+        let (model, config_path) = edited_copy(case, &tmp.path().join(name), |_| {});
+        let config = VoiceConfig::load(&config_path).expect("config");
+        let mut engine = OnnxEngine::load(&model, &config, "cpu").expect("engine");
+        let result = engine.synthesize(&SynthesisRequest {
+            phoneme_ids: ids.clone(),
+            language_id: Some(lid),
+            ..SynthesisRequest::default()
+        });
+        assert_eq!(
+            result.is_ok(),
+            runs,
+            "[{name}] engine lid {lid}: {result:?}"
+        );
+        let fed = engine.last_conditioning_feed().expect("feed");
+        assert_eq!(
+            fed.lid.as_ref().map(|t| t.values.clone()),
+            Some(vec![lid]),
+            "[{name}] engine"
+        );
+
+        let mut wasm = WasmVoice::load_from_bytes(
+            &std::fs::read(&model).unwrap(),
+            &std::fs::read_to_string(&config_path).unwrap(),
+        )
+        .expect("wasm voice");
+        let result = wasm.synthesize_ids(&ids, None, Some(lid), 0.667, 1.0, 0.8);
+        assert_eq!(result.is_ok(), runs, "[{name}] WasmVoice lid {lid}");
+        let fed = wasm.last_conditioning_feed().expect("feed");
+        assert_eq!(
+            fed.lid.as_ref().map(|t| t.values.clone()),
+            Some(vec![lid]),
+            "[{name}] WasmVoice"
+        );
+    }
+}

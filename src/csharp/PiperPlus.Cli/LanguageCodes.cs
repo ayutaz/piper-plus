@@ -143,29 +143,68 @@ internal static partial class Program
     }
 
     /// <summary>
-    /// Check the <c>language_id</c> of a JSONL line against the model's
-    /// <c>language_id_map</c>: an ID the map does not have is an error.
-    /// Without a map or without an ID there is nothing to check.
+    /// The <c>language_id</c> of a JSONL line as the CLI uses it: the ID to
+    /// feed (<c>null</c> for the CLI default), and a warning or an error.
+    /// </summary>
+    /// <param name="LanguageId">The ID for the model's <c>lid</c> input, or <c>null</c> for the CLI default.</param>
+    /// <param name="Warning">A warning to print once, or <c>null</c>.</param>
+    /// <param name="Error">The error to stop on, or <c>null</c>.</param>
+    internal readonly record struct JsonlLanguage(int? LanguageId, string? Warning, string? Error);
+
+    /// <summary>
+    /// Resolve the <c>language_id</c> of a JSONL line (already checked by
+    /// <see cref="JsonlIdParser"/>: a JSON integer &gt;= 0, or <c>null</c>)
+    /// against the model's config, by the rules of <c>--language</c>
+    /// (<c>docs/spec/cli-flag-contract.toml</c> <c>[language_resolution]</c>):
+    /// <list type="bullet">
+    ///   <item>With a <c>language_id_map</c>, an ID the map does not have is
+    ///         an error (Issue #1019); one it has is fed as it is.</item>
+    ///   <item>Without a map and with <c>num_languages</c> at most 1 (or
+    ///         none), the model takes no language ID: a warning, and the
+    ///         CLI default (0) is fed, as for <c>--language</c>.</item>
+    ///   <item>Without a map and with <c>num_languages</c> above 1, the ID
+    ///         is fed as it is, unchecked.</item>
+    ///   <item>Without a config or without an ID, nothing is checked.</item>
+    /// </list>
     /// </summary>
     /// <param name="config">The model config, or <c>null</c>.</param>
     /// <param name="languageId">The line's <c>language_id</c>, or <c>null</c>.</param>
-    /// <returns>The error, or <c>null</c>.</returns>
-    internal static string? CheckJsonlLanguageId(PiperConfig? config, int? languageId)
+    /// <returns>The ID to feed and what to print.</returns>
+    internal static JsonlLanguage ResolveJsonlLanguageId(PiperConfig? config, int? languageId)
     {
-        if (languageId is not { } id || config?.LanguageIdMap is not { Count: > 0 } map)
+        if (languageId is not { } id || config is null)
         {
-            return null;
+            return new JsonlLanguage(languageId, null, null);
+        }
+
+        if (config.LanguageIdMap is not { Count: > 0 } map)
+        {
+            if (config.NumLanguages is > 1)
+            {
+                return new JsonlLanguage(id, null, null);
+            }
+
+            return new JsonlLanguage(
+                null,
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"language_id {id} is ignored: the model has no language_id_map " +
+                    $"(a single-language model), so no language ID is passed."),
+                null);
         }
 
         if (map.ContainsValue(id))
         {
-            return null;
+            return new JsonlLanguage(id, null, null);
         }
 
-        return string.Create(
-            CultureInfo.InvariantCulture,
-            $"Unknown language_id {id}: the model's language_id_map has " +
-            $"{string.Join(", ", map.OrderBy(kv => kv.Value).Select(kv => $"{kv.Key}={kv.Value}"))}.");
+        return new JsonlLanguage(
+            null,
+            null,
+            string.Create(
+                CultureInfo.InvariantCulture,
+                $"Unknown language_id {id}: the model's language_id_map has " +
+                $"{string.Join(", ", map.OrderBy(kv => kv.Value).Select(kv => $"{kv.Key}={kv.Value}"))}."));
     }
 
     private static string UnknownLanguageMessage(string language, Dictionary<string, int> map)

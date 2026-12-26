@@ -85,9 +85,10 @@ func streamText(ctx context.Context, voice sentenceStreamer, w io.Writer, text s
 type jsonlStreamer interface {
 	sentenceStreamer
 	SynthesizeFromIDs(ctx context.Context, req *piperplus.SynthesisRequest) (*piperplus.SynthesisResult, error)
-	// Config supplies the config.json "inference" scales a phoneme_ids
-	// entry falls back to (#1071), as buildRequest does without --streaming.
-	Config() *piperplus.VoiceConfig
+	// jsonlRequester supplies the config.json "inference" scales a
+	// phoneme_ids entry falls back to (#1071) and checks its language_id,
+	// as buildJSONLRequest does without --streaming.
+	jsonlRequester
 }
 
 // streamLine streams one --batch line to w: a JSON line is a JSONL entry,
@@ -115,7 +116,11 @@ func streamJSONL(ctx context.Context, voice jsonlStreamer, w io.Writer, input *j
 		}
 		return streamText(ctx, voice, w, input.Text, buildSynthOptsFromJSONL(input)...)
 	}
-	result, err := voice.SynthesizeFromIDs(ctx, buildRequest(voice.Config(), input))
+	req, err := buildJSONLRequest(voice, input)
+	if err != nil {
+		return err
+	}
+	result, err := voice.SynthesizeFromIDs(ctx, req)
 	if err != nil {
 		return err
 	}

@@ -633,17 +633,22 @@ TEST_F(OnnxIoKindsCli, SpeakerFlagIsFedWhateverTheConfigSpeakerCount) {
 
 // JSONL speaker_id / language_id ([runtime_feed.jsonl_ids]): a JSON integer
 // >= 0; a string, a float or a boolean is one wrong-dtype line, a negative
-// integer one out-of-range line (exit 1, no file); null means "not given".
+// integer one out-of-range line (exit 1, no file, no synthesis); null means
+// "not given". language_id is judged so on a model with a language_id_map and
+// on one without (lid-without-language-map), where a well-formed id would
+// only warn: the type and sign come first.
 TEST_F(OnnxIoKindsCli, JsonlIdsMustBeNonNegativeIntegers) {
     struct Target {
         const char* caseName;
         const char* key;
     };
     for (const auto& target : {Target{"fixture-426-sid-mask", "speaker_id"},
-                               Target{"multilingual-prosody", "language_id"}}) {
+                               Target{"multilingual-prosody", "language_id"},
+                               Target{"lid-without-language-map", "language_id"}}) {
         const json* c = findCase(fixture_, target.caseName);
         ASSERT_NE(c, nullptr);
         const std::string key = target.key;
+        SCOPED_TRACE(target.caseName);
         const std::vector<std::pair<json, std::string>> refused = {
             {json("1"), "wrong-dtype"},        {json(1.5), "wrong-dtype"},
             {json(1.0), "wrong-dtype"},        {json(true), "wrong-dtype"},
@@ -652,17 +657,19 @@ TEST_F(OnnxIoKindsCli, JsonlIdsMustBeNonNegativeIntegers) {
         int i = 0;
         for (const auto& [value, code] : refused) {
             SCOPED_TRACE(key + " = " + value.dump());
-            const std::string stem = key + "-" + std::to_string(i++);
+            const std::string stem =
+                std::string(target.caseName) + "-" + key + "-" + std::to_string(i++);
             const fs::path wav = dir_ / (stem + ".wav");
             const auto r = jsonl(*c, stem, {"--output_file", wav.string()}, json{{key, value}});
             EXPECT_EQ(r.status, 1) << r.err;
             EXPECT_EQ(linesStartingWith(r.err, "piper-plus: " + key + ": " + code), 1u) << r.err;
             EXPECT_FALSE(fs::exists(wav)) << r.err;
+            EXPECT_TRUE(loggedFeeds(r.err, "synthesis").empty()) << r.err;
         }
         SCOPED_TRACE(key + " = null");
-        const fs::path wav = dir_ / (key + "-null.wav");
-        const auto r =
-            jsonl(*c, key + "-null", {"--output_file", wav.string()}, json{{key, nullptr}});
+        const std::string nullStem = std::string(target.caseName) + "-" + key + "-null";
+        const fs::path wav = dir_ / (nullStem + ".wav");
+        const auto r = jsonl(*c, nullStem, {"--output_file", wav.string()}, json{{key, nullptr}});
         EXPECT_EQ(r.status, 0) << r.err;
         const auto feeds = loggedFeeds(r.err, "synthesis");
         ASSERT_EQ(feeds.size(), 1u) << r.err;
@@ -729,6 +736,122 @@ TEST_F(OnnxIoKindsCli, LanguageIdFollowsTheLanguageResolutionRules) {
                                      : "piper-plus: JSON input: Language id 4 out of range [0, 2)";
         EXPECT_EQ(linesStartingWith(r.err, head), 1u) << r.err;
         EXPECT_TRUE(loggedFeeds(r.err, "synthesis").empty()) << r.err;
+    }
+}
+
+// The rest of [language_resolution] at the CLI entry points, on the fixture
+// models (lid-without-language-map: lid in the graph, no language_id_map and
+// no num_languages in the config):
+//   - a code (--language en) or a numeric id (--language 1, JSONL
+//     language_id 1): one "no language_id_map" warning line, exit 0, the id
+//     is not passed and lid 0 is fed; --quiet removes the warning and keeps
+//     the audio.
+TEST_F(OnnxIoKindsCli, LanguageOnAModelWithoutAMapWarnsAndFeedsLidZero) {
+    const json* c = findCase(fixture_, "lid-without-language-map");
+    ASSERT_NE(c, nullptr);
+    ASSERT_FALSE(c->at("config_has_language_id_map").get<bool>());
+    struct Variant {
+        const char* stem;
+        std::vector<std::string> flag;  // --language ... (or none)
+        json extra;                     // the JSONL fields
+    };
+    const std::vector<Variant> variants = {
+        {"code-flag", {"--language", "en"}, json{{"language_id", nullptr}}},
+        {"id-flag", {"--language", "1"}, json{{"language_id", nullptr}}},
+        {"id-jsonl", {}, json{{"language_id", 1}}},
+    };
+    for (const auto& v : variants) {
+        for (const bool quiet : {false, true}) {
+            const std::string stem = std::string(v.stem) + (quiet ? "-quiet" : "");
+            SCOPED_TRACE(stem);
+            const fs::path wav = dir_ / (stem + ".wav");
+            std::vector<std::string> args = {"--output_file", wav.string()};
+            args.insert(args.end(), v.flag.begin(), v.flag.end());
+            if (quiet) args.push_back("--quiet");
+            // --debug turns logging back on, so the --quiet runs go without it.
+            const auto r = jsonl(*c, stem, args, v.extra, /*debug=*/!quiet);
+            EXPECT_EQ(r.status, 0) << r.err;
+            ASSERT_TRUE(fs::exists(wav)) << r.err;
+            EXPECT_GT(fs::file_size(wav), 44u) << r.err;
+            size_t warnings = 0;
+            for (const auto& line : lines(r.err)) {
+                warnings += line.find("no language_id_map") != std::string::npos;
+            }
+            EXPECT_EQ(warnings, quiet ? 0u : 1u) << r.err;
+            if (!quiet) {
+                const auto feeds = loggedFeeds(r.err, "synthesis");
+                ASSERT_EQ(feeds.size(), 1u) << r.err;
+                EXPECT_EQ(feeds.front().at("lid").at("values"), json::array({0})) << r.err;
+            }
+        }
+    }
+}
+
+// On the fixture model with a language_id_map {ja: 0, en: 1} and
+// num_languages 2 (multilingual-prosody):
+//   - JSONL language_id 1: exit 0, lid 1 fed;
+//   - JSONL language_id 4 / --language 4 (outside [0, 2)): one "out of
+//     range" line, exit 1, no output file (an existing one untouched), no
+//     synthesis run;
+//   - a code the map lacks (--language pt, JSONL "language": "pt"): one
+//     "Unknown language" line, exit 1, no output file, no synthesis run.
+TEST_F(OnnxIoKindsCli, LanguageOnAModelWithAMapStaysInsideIt) {
+    const json* c = findCase(fixture_, "multilingual-prosody");
+    ASSERT_NE(c, nullptr);
+    ASSERT_TRUE(c->at("config_has_language_id_map").get<bool>());
+    {
+        const fs::path wav = dir_ / "id-1.wav";
+        const auto r = jsonl(*c, "id-1", {"--output_file", wav.string()}, json{{"language_id", 1}});
+        EXPECT_EQ(r.status, 0) << r.err;
+        EXPECT_TRUE(fs::exists(wav)) << r.err;
+        const auto feeds = loggedFeeds(r.err, "synthesis");
+        ASSERT_EQ(feeds.size(), 1u) << r.err;
+        EXPECT_EQ(feeds.front().at("lid").at("values"), json::array({1})) << r.err;
+    }
+    struct Refused {
+        const char* stem;
+        std::vector<std::string> flag;
+        json extra;
+        std::string line;  // the one error line
+    };
+    const std::vector<Refused> refused = {
+        {"id-4-jsonl",
+         {},
+         json{{"language_id", 4}},
+         "piper-plus: JSON input: Language id 4 out of range [0, 2)"},
+        {"id-4-flag",
+         {"--language", "4"},
+         json{{"language_id", nullptr}},
+         "piper-plus: --language: Language id 4 out of range [0, 2)"},
+        {"code-pt-flag",
+         {"--language", "pt"},
+         json{{"language_id", nullptr}},
+         "piper-plus: --language: Unknown language 'pt' (available: en, ja)"},
+        {"code-pt-jsonl",
+         {},
+         json{{"language_id", nullptr}, {"language", "pt"}},
+         "piper-plus: JSON input: Unknown language 'pt' (available: en, ja)"},
+    };
+    for (const auto& v : refused) {
+        for (const bool existing : {false, true}) {
+            const std::string stem = std::string(v.stem) + (existing ? "-existing" : "");
+            SCOPED_TRACE(stem);
+            const fs::path wav = dir_ / (stem + ".wav");
+            const std::string kept = "not a wav: must stay as it is";
+            if (existing) std::ofstream(wav, std::ios::binary) << kept;
+            std::vector<std::string> args = {"--output_file", wav.string()};
+            args.insert(args.end(), v.flag.begin(), v.flag.end());
+            const auto r = jsonl(*c, stem, args, v.extra);
+            EXPECT_EQ(r.status, 1) << r.err;
+            EXPECT_EQ(linesStartingWith(r.err, "piper-plus: "), 1u) << r.err;
+            EXPECT_EQ(linesStartingWith(r.err, v.line), 1u) << r.err;
+            if (existing) {
+                EXPECT_EQ(readBytes(wav), kept) << r.err;
+            } else {
+                EXPECT_FALSE(fs::exists(wav)) << r.err;
+            }
+            EXPECT_TRUE(loggedFeeds(r.err, "synthesis").empty()) << r.err;
+        }
     }
 }
 
