@@ -993,6 +993,20 @@ if(TARGET piper)
     )
     add_test(NAME test_speaker_embedding_cli COMMAND test_speaker_embedding_cli)
     set_tests_properties(test_speaker_embedding_cli PROPERTIES TIMEOUT 180)
+
+    # docs/spec/onnx-io-signature.toml [runtime_feed]: the CLI (JSONL
+    # phoneme_ids, warmup on) against every kind of
+    # tests/fixtures/onnx_io_kinds/cases.json, and the JSONL speaker_embedding
+    # width rule for a model with speaker_embedding_mask.
+    add_executable(test_onnx_io_kinds_cli test_onnx_io_kinds_cli.cpp)
+    target_link_libraries(test_onnx_io_kinds_cli gtest_main)
+    add_dependencies(test_onnx_io_kinds_cli piper)
+    target_compile_definitions(test_onnx_io_kinds_cli PRIVATE
+        PIPER_PLUS_CLI_PATH="$<TARGET_FILE:piper>"
+        PIPER_PLUS_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    )
+    add_test(NAME test_onnx_io_kinds_cli COMMAND test_onnx_io_kinds_cli)
+    set_tests_properties(test_onnx_io_kinds_cli PROPERTIES TIMEOUT 180)
 endif()
 
 # Add test_ssml - self-contained SSML parser unit tests + contract fixture parity.
@@ -1324,6 +1338,10 @@ add_executable(test_c_api
     test_input_sanitize_contract.cpp
     test_c_api_scale_range.cpp
     test_pt_dialect_parity.cpp
+    # docs/spec/onnx-io-signature.toml [runtime_feed]: every model kind in
+    # tests/fixtures/onnx_io_kinds/cases.json through warmup, the int16 /
+    # float synthesis paths and piper_plus_create.
+    test_onnx_io_kinds.cpp
     ../piper_plus_c_api.cpp
 )
 

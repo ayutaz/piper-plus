@@ -210,7 +210,17 @@ def _synthesize_piper_plus(
     length_scale: float = 1.0,
     noise_scale_w: float = 0.5,
 ) -> tuple[np.ndarray, float]:
-    """Run ONNX inference and return (int16_audio, inference_seconds)."""
+    """Run ONNX inference and return (int16_audio, inference_seconds).
+
+    The inputs are the ones the graph declares, the outputs are read by name
+    (docs/spec/onnx-io-signature.toml [runtime_feed]); a zero-shot model gets
+    the zero speaker embedding of its graph width.
+    """
+    from piper_train.ort_utils import (  # noqa: PLC0415
+        build_conditioning_feed,
+        run_and_read_outputs,
+    )
+
     text = np.expand_dims(np.array(phoneme_ids, dtype=np.int64), 0)
     text_lengths = np.array([text.shape[1]], dtype=np.int64)
     scales = np.array([noise_scale, length_scale, noise_scale_w], dtype=np.float32)
@@ -221,10 +231,9 @@ def _synthesize_piper_plus(
         "scales": scales,
     }
 
-    if session_info["has_sid"]:
-        inputs["sid"] = np.array([speaker_id], dtype=np.int64)
-    if session_info["has_lid"]:
-        inputs["lid"] = np.array([language_id], dtype=np.int64)
+    inputs.update(
+        build_conditioning_feed(session, speaker_id=speaker_id, language_id=language_id)
+    )
     if session_info["has_prosody"]:
         if prosody_features:
             prosody_array = []
@@ -240,10 +249,11 @@ def _synthesize_piper_plus(
             inputs["prosody_features"] = np.zeros((1, text.shape[1], 3), dtype=np.int64)
 
     start = time.perf_counter()
-    outputs = session.run(None, inputs)
+    # Read by name; a non-float32 audio output raises
+    # "piper-plus: output: wrong-dtype".
+    audio, _durations = run_and_read_outputs(session, inputs)
     elapsed = time.perf_counter() - start
 
-    audio = outputs[0].squeeze(0)
     audio_int16 = _audio_float_to_int16(audio.squeeze())
     return audio_int16, elapsed
 

@@ -71,9 +71,9 @@ public sealed class PiperModel : IDisposable
 
     /// <summary>
     /// <c>true</c> when the model accepts a <c>speaker_embedding</c> tensor
-    /// (<c>[1, 192]</c> float32), indicating a zero-shot speaker conditioning model.
-    /// When both <c>sid</c> and <c>speaker_embedding</c> inputs are present,
-    /// <c>speaker_embedding</c> takes priority.
+    /// (float32 <c>[1, D]</c>, D from the graph: 192 for zero-shot, 256 for
+    /// v1.12 voice cloning). When the model also declares <c>sid</c>, both are
+    /// fed (<c>docs/spec/onnx-io-signature.toml</c> <c>[runtime_feed]</c>).
     /// </summary>
     public bool HasSpeakerEmbedding { get; }
 

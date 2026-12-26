@@ -202,7 +202,8 @@ class PiperPlus:
             language: Override language code.  When *None*, the language
                 is auto-detected from the text for multilingual models.
             speaker_embedding: Speaker embedding (e.g. 192-dim float32) for
-                a zero-shot model, fed with ``speaker_embedding_mask`` = 1.
+                a zero-shot model, fed with ``speaker_embedding_mask`` = 1
+                when the graph declares the mask.
                 *None* (default) keeps the speaker_id conditioning. A model
                 without a ``speaker_embedding`` input ignores it, as
                 :class:`~piper_plus.voice.PiperVoice` does.

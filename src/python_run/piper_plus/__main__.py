@@ -16,6 +16,7 @@ from .const import DEFAULT_SENTENCE_SILENCE
 from .download import ensure_voice_exists, find_voice, get_voices, print_model_notice
 from .inference_config import InferenceConfig, resolve_language_id
 from .scales import check_scale_args
+from .voice import OUTPUT_WRONG_DTYPE_ERROR
 
 
 _FILE = Path(__file__)
@@ -329,6 +330,19 @@ def _run_streaming(
 
 
 def main() -> None:
+    """``python -m piper_plus``: a non-float32 audio output ends the run with
+    the ``piper-plus: output: wrong-dtype ...`` line on stderr and exit
+    status 1, as the Rust, Go, C#, C++ and Node CLIs end it (no traceback)."""
+    try:
+        _main()
+    except ValueError as e:
+        if not str(e).startswith(OUTPUT_WRONG_DTYPE_ERROR):
+            raise
+        print(str(e), file=sys.stderr)
+        sys.exit(1)
+
+
+def _main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "text",
@@ -388,7 +402,12 @@ def main() -> None:
         "--speaker-embedding",
         "--speaker_embedding",
         metavar="FILE",
-        help="Path to speaker embedding file (.npy, 192-dim float32) for zero-shot TTS",
+        help=(
+            "Path to speaker embedding file (.npy, float32) for zero-shot TTS. "
+            "Its length must be the model's speaker_embedding width: 192 for a "
+            "zero-shot model, the model's own width (e.g. 256) for a model "
+            "with speaker_embedding_mask"
+        ),
     )
     parser.add_argument(
         "--length-scale", "--length_scale", type=float, help="Phoneme length"

@@ -213,10 +213,13 @@ describe("piper-plus bin: JSONL / config preflight", () => {
     assert.match(content, /config\?\.audio\?\.sample_rate\s*\?\?\s*22050/);
   });
 
-  it("num_speakers / num_languages defaults in bin source (single-speaker / non-multilingual)", () => {
+  it("sid / lid are not gated on config num_speakers / num_languages", () => {
+    // docs/spec/onnx-io-signature.toml [runtime_feed]: fed whenever the graph
+    // declares them (tests/fixtures/onnx_io_kinds runs them in
+    // test-onnx-io-kinds.js).
     const content = readFileSync(BIN, "utf8");
-    assert.match(content, /num_speakers\s*\?\?\s*1/);
-    assert.match(content, /num_languages\s*\?\?\s*0/);
+    assert.doesNotMatch(content, /num_speakers/);
+    assert.doesNotMatch(content, /num_languages/);
   });
 });
 
@@ -319,11 +322,13 @@ describe("piper-plus bin: bin source structural contract", () => {
 
   it("multi-speaker / multilingual / prosody_features / speaker_embedding の optional inputs を条件付きで feed する", () => {
     const content = readFileSync(BIN, "utf8");
-    // input 名で条件分岐していること
-    assert.match(content, /inputNames\.has\(['"]sid['"]\)/);
-    assert.match(content, /inputNames\.has\(['"]lid['"]\)/);
-    assert.match(content, /inputNames\.has\(['"]prosody_features['"]\)/);
-    assert.match(content, /inputNames\.has\(['"]speaker_embedding['"]\)/);
+    // グラフの宣言 (readInputContract) で分岐し、 src/index.js と同じ関数で feed すること
+    assert.match(content, /readInputContract\(session\)/);
+    assert.match(content, /createIdFeeds\(ort, contract/);
+    assert.match(content, /contract\.prosody/);
+    assert.match(content, /createSpeakerFeeds\(ort, contract\)/);
+    // 出力は名前で読み dtype を確かめる
+    assert.match(content, /readSynthesisOutputs\(/);
   });
 
   it("per-line output_file が --output-file を上書きする経路を保つ", () => {

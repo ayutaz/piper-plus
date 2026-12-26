@@ -179,6 +179,7 @@ jobs:
               # Contract fixtures, test models and golden data the C++ unit tests
               # open (#1108).
               - 'tests/fixtures/ort_session/**'
+              - 'tests/fixtures/onnx_io_kinds/**'
               - 'tests/fixtures/short_text/**'
               - 'tests/fixtures/ssml/**'
               - 'tests/fixtures/phoneme_timing/**'
@@ -237,6 +238,7 @@ jobs:
               # Read by the ORT session, short-text, timing and audio
               # regression tests in test:npm-package:all (#1113).
               - 'tests/fixtures/ort_session/**'
+              - 'tests/fixtures/onnx_io_kinds/**'
               - 'tests/fixtures/short_text/**'
               - 'tests/fixtures/phoneme_timing/**'
               - 'tests/fixtures/g2p/audio-regression-baseline.json'

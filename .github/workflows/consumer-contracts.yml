@@ -14,6 +14,10 @@ on:
       - 'huggingface-space/requirements.txt'
       - 'docker/webui/app.py'
       - 'docker/webui/test_app.py'
+      - 'tests/fixtures/onnx_io_kinds/**'
+      # docker/webui/test_app.py loads it from its file (piper_train is not
+      # installed in environments/webui); app.py builds its feed with it.
+      - 'src/python/piper_train/ort_utils.py'
       - 'pyproject.toml'
       - 'uv.lock'
       - 'scripts/check_cli_consumer_outputs.py'
@@ -47,6 +51,10 @@ on:
       - 'huggingface-space/requirements.txt'
       - 'docker/webui/app.py'
       - 'docker/webui/test_app.py'
+      - 'tests/fixtures/onnx_io_kinds/**'
+      # docker/webui/test_app.py loads it from its file (piper_train is not
+      # installed in environments/webui); app.py builds its feed with it.
+      - 'src/python/piper_train/ort_utils.py'
       - 'pyproject.toml'
       - 'uv.lock'
       - 'scripts/check_cli_consumer_outputs.py'

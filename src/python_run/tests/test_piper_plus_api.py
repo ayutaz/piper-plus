@@ -1054,7 +1054,9 @@ class TestPiperPlusSynthesizeIds:
         assert result.audio.tobytes() == expected
         _assert_same_feeds(session.feeds, voice_session.feeds)
         (feed,) = session.feeds
-        assert feed["sid"].tolist() == [[1]]
+        # sid has the graph's rank-1 shape [batch] ([runtime_feed]); the old
+        # [[1]] was rejected by ORT ("Invalid rank for input: sid").
+        assert feed["sid"].tolist() == [1]
         assert feed["lid"].tolist() == [1]
         assert feed["prosody_features"][0].tolist() == _ROWS
         assert np.array_equal(feed["speaker_embedding"], self.EMBEDDING[None])

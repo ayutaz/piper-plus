@@ -337,6 +337,8 @@ Returns `Promise<AudioResult>`.
 
 The scale defaults come from the model's `config.json` (`inference`) when it has them. Every synthesis method checks the three scales, after those defaults are filled in and before any inference, and rejects a value outside its range (NaN and infinities included) with a `RangeError` such as `piper-plus: scales: length-scale-out-of-range (length_scale=5.01, expected (0, 5])`. The `piper-plus` Node CLI exits 2 with the same message for `--noise-scale` / `--length-scale` / `--noise-w`.
 
+The ONNX inputs follow the loaded model's graph, not `config.json`: `sid` (speaker 0) and `lid` (the language's `language_id_map` entry, or 0 without a language, as in the warmup) are fed whenever the model declares them. A model that declares `speaker_embedding` gets zeros of the declared width (192 when the width is symbolic) when no `speakerEmbedding` is given, and `speaker_embedding_mask` is fed only when the model declares it. The audio is read from the `output` tensor; a model whose `output` (or `durations`) is not float32, such as an export with an FP16 output, is rejected with an `Error` whose message starts with `piper-plus: output: wrong-dtype`, and the Node CLI exits 1 with that message.
+
 ### `tts.synthesizeStreaming(text, options?)`
 
 Streaming synthesis that splits text into sentences and delivers audio chunks via a callback (an SSML text is one chunk, as `synthesizeSsml()` reads it). Each sentence is read as `synthesize()` reads it: with the A1/A2/A3 prosody the G2P gives it and the short-text handling (padding and scale adjustment for very short sentences).

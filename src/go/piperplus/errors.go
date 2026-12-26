@@ -12,6 +12,7 @@ var (
 	_ error = (*InferenceError)(nil)
 	_ error = (*PhonemeError)(nil)
 	_ error = (*PhonemeIDNotFoundError)(nil)
+	_ error = (*OutputDtypeError)(nil)
 )
 
 // Sentinel errors.
@@ -87,4 +88,17 @@ type PhonemeIDNotFoundError struct {
 
 func (e *PhonemeIDNotFoundError) Error() string {
 	return fmt.Sprintf("piperplus: phoneme ID not found for token %q", e.Token)
+}
+
+// OutputDtypeError reports a model whose audio output is not float32
+// (docs/spec/onnx-io-signature.toml [runtime_feed] audio_dtype). The runtime
+// refuses it instead of reinterpreting the bytes. Its message starts with
+// "piper-plus: output: wrong-dtype".
+type OutputDtypeError struct {
+	Output string // output name, "output"
+	Dtype  string // the element type found, e.g. "float16"
+}
+
+func (e *OutputDtypeError) Error() string {
+	return fmt.Sprintf("piper-plus: output: wrong-dtype (%q is %s, want float32)", e.Output, e.Dtype)
 }

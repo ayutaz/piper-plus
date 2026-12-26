@@ -1,3 +1,15 @@
+/**
+ * Feeds follow the loaded ONNX graph (docs/spec/onnx-io-signature.toml
+ * [runtime_feed]): an input is fed if and only if the graph declares it,
+ * with the declared dtype and width, and outputs are read by name.
+ */
+
+/** speaker_embedding width when the graph leaves the axis symbolic. */
+export const DEFAULT_SPEAKER_EMBEDDING_DIM = 192;
+
+/** Message prefix when an output is not float32 ([runtime_feed] audio_dtype_error). */
+export const OUTPUT_DTYPE_ERROR = "piper-plus: output: wrong-dtype";
+
 /** Speaker feeds follow the loaded ONNX graph, including legacy exports. */
 export function readSpeakerInputContract(session) {
   const names = new Set(session.inputNames || []);
@@ -55,12 +67,13 @@ export function createSpeakerFeeds(ort, contract, speakerEmbedding) {
   if (embedding) {
     const declared = embedding.shape[1];
     const dynamic = typeof declared === "string";
-    if (!provided && dynamic) {
-      throw new Error(
-        "speaker_embedding has a dynamic dimension; provide an explicit speakerEmbedding."
-      );
-    }
-    const dim = dynamic ? speakerEmbedding.length : declared;
+    // A symbolic width takes the caller's embedding as is, and the zero
+    // fallback is DEFAULT_SPEAKER_EMBEDDING_DIM wide.
+    const dim = dynamic
+      ? provided
+        ? speakerEmbedding.length
+        : DEFAULT_SPEAKER_EMBEDDING_DIM
+      : declared;
     if (provided && (speakerEmbedding.length === 0 || speakerEmbedding.length !== dim)) {
       throw new Error(`speaker_embedding: expected ${dim} values, got ${speakerEmbedding.length}.`);
     }
@@ -81,4 +94,111 @@ export function createSpeakerFeeds(ort, contract, speakerEmbedding) {
     );
   }
   return feeds;
+}
+
+/**
+ * The id inputs (`sid`, `lid`) the graph declares, with their declared rank.
+ * Legacy upstream exports declare `sid` as [1]; piper-plus exports as
+ * [batch]. Both are fed one value, in a tensor of the declared rank.
+ * Without input metadata (older ORT builds, test doubles) the rank is 1.
+ */
+function readIdInput(session, name) {
+  if (!(session.inputNames || []).includes(name)) {
+    return null;
+  }
+  const meta = Array.isArray(session.inputMetadata)
+    ? session.inputMetadata.find((m) => m.name === name)
+    : undefined;
+  if (meta && meta.isTensor !== false && meta.type !== undefined && meta.type !== "int64") {
+    throw new Error(`${name}: expected int64 tensor, the model declares ${meta.type}.`);
+  }
+  const rank = meta && Array.isArray(meta.shape) && meta.shape.length > 0 ? meta.shape.length : 1;
+  return { shape: new Array(rank).fill(1) };
+}
+
+/**
+ * Every graph-dependent feed of a session: speaker_embedding /
+ * speaker_embedding_mask (see readSpeakerInputContract), sid, lid and
+ * prosody_features.
+ */
+export function readInputContract(session) {
+  const { embedding, mask } = readSpeakerInputContract(session);
+  return {
+    embedding,
+    mask,
+    sid: readIdInput(session, "sid"),
+    lid: readIdInput(session, "lid"),
+    prosody: (session.inputNames || []).includes("prosody_features"),
+  };
+}
+
+/**
+ * The `sid` / `lid` feeds: fed whenever the graph declares them, never gated
+ * on config num_speakers / language_id_map or on a language being passed.
+ * A missing or unknown id is 0.
+ */
+export function createIdFeeds(ort, contract, { speakerId, languageId } = {}) {
+  const feeds = {};
+  const toId = (value, name) => {
+    if (value === undefined || value === null) {
+      return 0n;
+    }
+    if (!Number.isSafeInteger(value) || value < 0) {
+      throw new RangeError(`${name}: expected a non-negative integer, got ${value}.`);
+    }
+    return BigInt(value);
+  };
+  if (contract.sid) {
+    feeds.sid = new ort.Tensor(
+      "int64",
+      new BigInt64Array([toId(speakerId, "sid")]),
+      contract.sid.shape
+    );
+  }
+  if (contract.lid) {
+    feeds.lid = new ort.Tensor(
+      "int64",
+      new BigInt64Array([toId(languageId, "lid")]),
+      contract.lid.shape
+    );
+  }
+  return feeds;
+}
+
+function tensorDtype(tensor) {
+  if (typeof tensor.type === "string") {
+    return tensor.type;
+  }
+  // Test doubles may hand back a bare { data }; ORT tensors always carry type.
+  return tensor.data instanceof Float32Array ? "float32" : typeof tensor.data;
+}
+
+function readFloat32Output(results, name) {
+  const tensor = results[name];
+  if (!tensor) {
+    return null;
+  }
+  const dtype = tensorDtype(tensor);
+  if (dtype !== "float32") {
+    // Reinterpreting float16 bits (Uint16Array / Float16Array) as float32
+    // would give noise instead of an error.
+    throw new Error(`${OUTPUT_DTYPE_ERROR} (${name} is ${dtype}; expected float32)`);
+  }
+  // A copy, as before: the caller trims and keeps the samples.
+  return new Float32Array(tensor.data);
+}
+
+/**
+ * Read the run results by name: `output` (required) and `durations`
+ * (optional). Both must be float32.
+ * @returns {{ audio: Float32Array, durations: Float32Array|null }}
+ */
+export function readSynthesisOutputs(results) {
+  const audio = readFloat32Output(results, "output");
+  if (!audio) {
+    throw new Error(
+      `piper-plus: output: missing (the model returned ${Object.keys(results).join(", ") || "nothing"}; expected "output")`
+    );
+  }
+  return { audio, durations: readFloat32Output(results, "durations") };
 }

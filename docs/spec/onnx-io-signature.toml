@@ -33,9 +33,10 @@
 #   status = "unverified": `reason` says why there is no evidence
 # The tests fail when a kind claims evidence that does not run.
 #
-# Output order is checked (C++ looks for `durations` at output index 1,
-# docker/python-inference and infer_onnx.py read outputs by index). Input
-# order is not: every runtime feeds inputs by name.
+# Output order is checked: every runtime reads the outputs by name
+# ([runtime_feed] below), but a model in the field may still be read by an
+# older release that took them by index. Input order is not: every runtime
+# feeds inputs by name.
 
 [meta]
 schema_version = 1
@@ -261,61 +262,39 @@ overrides = { sid = { shape = [1] }, output = { shape = ["batch", "legacy_axis1"
 #   (int8) export exists.
 
 # ============================================================================
-# Where the runtimes disagree with this file or with each other
-# (recorded for follow-up; runtime code is not changed by Issue #1442)
+# How a runtime feeds and reads a model
 # ============================================================================
+# The graph, not config.json and not the caller, decides what is fed. Every
+# runtime entry point that runs the TTS model (synthesize, streaming, SSML,
+# JSONL / phoneme-ID input, HTTP, warmup) follows these rules for every kind
+# above. tests/fixtures/onnx_io_kinds/ holds one tiny model per kind (made by
+# build_fixtures.py from export_onnx.py) and cases.json lists them; each
+# runtime's tests synthesize every case through a public entry point.
 
-[[runtime_gaps]]
-runtime = "docker/python-inference"
-where = "docker/python-inference/inference.py (session load)"
-issue = "rejects a model that declares speaker_embedding without speaker_embedding_mask, which is every current zero-shot export"
-
-[[runtime_gaps]]
-runtime = "python (api/engine.py)"
-where = "src/python_run/piper_plus/api/engine.py _fill_speaker_embedding_inputs"
-issue = "feeds speaker_embedding_mask without checking that the graph declares it (current zero-shot exports do not)"
-
-[[runtime_gaps]]
-runtime = "python (api/engine.py)"
-where = "src/python_run/piper_plus/api/engine.py (lid feed)"
-issue = "feeds lid only when language_id is not None, although every multilingual kind requires lid"
-
-[[runtime_gaps]]
-runtime = "wasm"
-where = "src/wasm/openjtalk-web/src/index.js _infer / warmup"
-issue = "feeds lid from config + language instead of the graph inputs (warmup passes no language); never feeds sid (legacy kinds)"
-
-[[runtime_gaps]]
-runtime = "rust (wasm.rs)"
-where = "src/rust/piper-core/src/wasm.rs"
-issue = "never feeds speaker_embedding, so the zero-shot kinds fail to run"
-
-[[runtime_gaps]]
-runtime = "go"
-where = "src/go/piperplus/engine.go (session input list)"
-issue = "never feeds speaker_embedding_mask (the v1.12 voice-cloning kinds and fixture-426-sid-mask fail); a missing embedding is zero [1, 192] regardless of the graph size"
-
-[[runtime_gaps]]
-runtime = "csharp"
-where = "src/csharp/PiperPlus.Core/Inference/PiperSession.cs, SessionFactory.cs warmup"
-issue = "drops sid when an embedding is given (fixture-426-sid-mask and v1.12-voice-cloning-multispeaker-* require both); warmup never feeds speaker_embedding_mask"
-
-[[runtime_gaps]]
-runtime = "go / cpp / python (infer_onnx.py)"
-where = "src/go/piperplus/engine.go, src/cpp/piper.cpp (zero-shot path and warmup), src/python/piper_train/infer_onnx.py"
-issue = "feed a 192-wide zero embedding without reading the graph; the v1.12 voice-cloning kinds declare 256"
-
-[[runtime_gaps]]
-runtime = "docker/python-inference"
-where = "docker/python-inference/inference.py (synthesize)"
-issue = "reads the audio as outputs[0] (by index, not by name)"
-
-[[runtime_gaps]]
-runtime = "cpp / wasm"
-where = "src/cpp/piper.cpp GetTensorData<float>, src/wasm/openjtalk-web/src/index.js new Float32Array"
-issue = "read the audio output as float32 without checking its dtype; an FP16 output would be misread silently (Rust / Go / C# raise an error)"
-
-[[runtime_gaps]]
-runtime = "python (infer_onnx.py)"
-where = "src/python/piper_train/infer_onnx.py"
-issue = "reads outputs by index (0 = audio, 1 = durations) instead of by name, and feeds speaker_embedding_mask=1 even for the zero fallback"
+[runtime_feed]
+fixture = "tests/fixtures/onnx_io_kinds/cases.json"
+fixture_builder = "tests/fixtures/onnx_io_kinds/build_fixtures.py"
+# Feed an input if and only if the graph declares it.
+feed_only_declared = true
+# sid: whenever declared (also when a speaker_embedding is given); the
+# caller's speaker id, else 0. Not gated on config num_speakers.
+sid = "declared -> speaker id or 0"
+# lid: whenever declared; the language id, else 0. Not gated on config
+# language_id_map or on a language being passed (warmup included).
+lid = "declared -> language id or 0"
+# speaker_embedding: the caller's embedding, else zeros of the width the
+# graph declares (192 when the axis is symbolic).
+speaker_embedding = "declared -> embedding, else zeros of the graph width (192 if symbolic)"
+# speaker_embedding_mask: only when declared; 1 with a caller embedding,
+# 0 for the zero fallback. Never fed to a graph that does not declare it
+# (every current zero-shot export).
+speaker_embedding_mask = "declared -> 1 with an embedding, 0 for the zero fallback"
+# Outputs are read by name ("output", "durations"), never by index. The
+# audio output must be float32; any other dtype is an error with this
+# message prefix instead of reinterpreting the bytes. A warmup that meets
+# such an output logs the error and the model still loads; the first
+# synthesis raises it (Python / Rust CLI / C# / Go / WASM; the C++ warmup does not read
+# the outputs).
+read_outputs_by_name = true
+audio_dtype = "float32"
+audio_dtype_error = "piper-plus: output: wrong-dtype"

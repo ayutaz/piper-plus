@@ -499,15 +499,15 @@ void loadModel(std::string modelPath, ModelSession &session,
   spdlog::debug("Loaded onnx model in {} second(s)",
                 std::chrono::duration<double>(endTime - startTime).count());
 
-  // Check if model has duration output
+  // Check if model has duration output. Outputs are found by name, not by
+  // position (docs/spec/onnx-io-signature.toml [runtime_feed]).
   size_t numOutputNodes = session.onnx.GetOutputCount();
-  if (numOutputNodes >= 2) {
-    // Check if second output is named "durations"
-    auto outputName = session.onnx.GetOutputNameAllocated(1, session.allocator);
-    if (std::string(outputName.get()) == "durations") {
-      session.hasDurationOutput = true;
-      spdlog::debug("Model supports duration output for phoneme timing");
-    }
+  for (size_t i = 0; i < numOutputNodes; i++) {
+      auto outputName = session.onnx.GetOutputNameAllocated(i, session.allocator);
+      if (std::string(outputName.get()) == "durations") {
+          session.hasDurationOutput = true;
+          spdlog::debug("Model supports duration output for phoneme timing");
+      }
   }
 
   // Check model inputs for optional features.
@@ -549,23 +549,28 @@ void loadModel(std::string modelPath, ModelSession &session,
     }
   }
 
+  if (hasSpeakerEmbeddingTensor) {
+      // Width of speaker_embedding as the graph declares it, for both paths
+      // below; a symbolic axis keeps the 192 default
+      // (docs/spec/onnx-io-signature.toml [runtime_feed].speaker_embedding).
+      auto type_info = session.onnx.GetInputTypeInfo(speakerEmbeddingInputIndex);
+      auto tensor_info = type_info.GetTensorTypeAndShapeInfo();
+      auto shape = tensor_info.GetShape();
+      if (shape.size() >= 2 && shape[1] > 0) {
+          session.speakerEmbeddingDim = shape[1];
+      }
+  }
+
   if (hasSpeakerEmbeddingTensor && hasSpeakerEmbeddingMaskTensor) {
-    // Issue #426 dual-input path: voice cloning with mask-based emb_g fallback
-    session.hasSpeakerEmbeddingInput = true;
-    auto type_info =
-        session.onnx.GetInputTypeInfo(speakerEmbeddingInputIndex);
-    auto tensor_info = type_info.GetTensorTypeAndShapeInfo();
-    auto shape = tensor_info.GetShape();
-    if (shape.size() >= 2 && shape[1] > 0) {
-      session.speakerEmbeddingDim = shape[1];
-    }
-    spdlog::debug(
-        "Model supports speaker_embedding + mask (Issue #426 path, emb_dim={})",
-        session.speakerEmbeddingDim);
+      // Issue #426 dual-input path: voice cloning with mask-based emb_g fallback
+      session.hasSpeakerEmbeddingInput = true;
+      spdlog::debug("Model supports speaker_embedding + mask (Issue #426 path, emb_dim={})",
+                    session.speakerEmbeddingDim);
   } else if (hasSpeakerEmbeddingTensor) {
-    // Zero-shot CSM path (no fallback)
-    session.hasSpeakerEmbedding = true;
-    spdlog::debug("Model supports zero-shot speaker embedding");
+      // Zero-shot CSM path (no fallback)
+      session.hasSpeakerEmbedding = true;
+      spdlog::debug("Model supports zero-shot speaker embedding (emb_dim={})",
+                    session.speakerEmbeddingDim);
   }
 }
 
@@ -723,9 +728,54 @@ void loadVoice(PiperConfig &config, std::string modelPath,
 // ---------------------------------------------------------------------------
 // buildInputTensors — shared tensor construction for synthesize / warmupModel
 // ---------------------------------------------------------------------------
-// Zero vector fed as `speaker_embedding` to a zero-shot model (no mask input)
-// when the caller provides none. 192 = CAM++ embedding size of zs-v1.
-constexpr size_t ZERO_SHOT_FALLBACK_EMBEDDING_DIM = 192;
+// Outputs are requested by name ("output", "durations") and must be float32
+// (docs/spec/onnx-io-signature.toml [runtime_feed].audio_dtype). Any other
+// dtype is an error with the contract's message prefix: GetTensorData<float>
+// does not check the element type, so an FP16 output would otherwise be read
+// as garbage float32 samples.
+static const char* onnxElementTypeName(ONNXTensorElementDataType type) {
+    switch (type) {
+        case ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT:
+            return "float32";
+        case ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16:
+            return "float16";
+        case ONNX_TENSOR_ELEMENT_DATA_TYPE_BFLOAT16:
+            return "bfloat16";
+        case ONNX_TENSOR_ELEMENT_DATA_TYPE_DOUBLE:
+            return "float64";
+        case ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64:
+            return "int64";
+        case ONNX_TENSOR_ELEMENT_DATA_TYPE_INT32:
+            return "int32";
+        default:
+            return "non-float32";
+    }
+}
+
+static const float* float32OutputData(const Ort::Value& tensor, const char* outputName) {
+    const auto type = tensor.GetTensorTypeAndShapeInfo().GetElementType();
+    if (type != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
+        throw std::runtime_error(std::string("piper-plus: output: wrong-dtype (") + outputName +
+                                 " is " + onnxElementTypeName(type) + ", expected float32)");
+    }
+    return tensor.GetTensorData<float>();
+}
+
+// An embedding given by the caller must have the width the graph declares
+// (ModelSession::speakerEmbeddingDim). A wrong length is an error rather than
+// a silent zero fallback (mask 0) or an ORT shape error; the CLI fits its
+// inputs with fitSpeakerEmbeddingForModel() (main.cpp) before they get here.
+static void checkSpeakerEmbeddingWidth(const std::vector<float>& embedding,
+                                       const ModelSession& session) {
+    if (embedding.empty()) {
+        return;
+    }
+    if (static_cast<int64_t>(embedding.size()) != session.speakerEmbeddingDim) {
+        throw std::invalid_argument("piper-plus: speaker_embedding: dimension-mismatch (got " +
+                                    std::to_string(embedding.size()) + " values, model expects " +
+                                    std::to_string(session.speakerEmbeddingDim) + ")");
+    }
+}
 
 // Buffers (phonemeIdsBuf, etc.) are written by this function and MUST remain
 // alive until after session.onnx.Run() returns, because Ort::Value::CreateTensor
@@ -804,12 +854,15 @@ buildInputTensors(
   // Distinct from the VITS Issue #426 path below (hasSpeakerEmbeddingInput),
   // which uses session.speakerEmbeddingDim from the model's declared shape.
   if (session.hasSpeakerEmbedding) {
-    if (inputs.speakerEmbedding.empty()) {
-      std::cerr << "WARNING: Model expects 'speaker_embedding' but none provided; using zero vector" << std::endl;
-      speakerEmbBuf.assign(ZERO_SHOT_FALLBACK_EMBEDDING_DIM, 0.0f);
-    } else {
-      speakerEmbBuf = inputs.speakerEmbedding;  // copy
-    }
+      checkSpeakerEmbeddingWidth(inputs.speakerEmbedding, session);
+      if (inputs.speakerEmbedding.empty()) {
+          std::cerr
+              << "WARNING: Model expects 'speaker_embedding' but none provided; using zero vector"
+              << std::endl;
+          speakerEmbBuf.assign(static_cast<size_t>(session.speakerEmbeddingDim), 0.0f);
+      } else {
+          speakerEmbBuf = inputs.speakerEmbedding;  // copy
+      }
     std::vector<int64_t> speakerEmbShape{1, static_cast<int64_t>(speakerEmbBuf.size())};
     names.push_back("speaker_embedding");
     tensors.push_back(Ort::Value::CreateTensor<float>(
@@ -835,25 +888,18 @@ buildInputTensors(
 
   // speaker_embedding + speaker_embedding_mask (Issue #426).
   // MB-iSTFT-VITS2 + Voice Cloning exports declare these unconditionally.
-  // When `inputs.speakerEmbedding` is non-empty (and matches the expected dim),
-  // it is fed with mask=1 → voice cloning path active.
+  // When `inputs.speakerEmbedding` is non-empty (it must match the declared
+  // dim), it is fed with mask=1 → voice cloning path active.
   // Otherwise feed zero embedding + mask=0 → model falls back to emb_g(sid).
   if (session.hasSpeakerEmbeddingInput) {
-    const int64_t embDim = session.speakerEmbeddingDim;
-    const bool haveProvidedEmb =
-        !inputs.speakerEmbedding.empty() &&
-        static_cast<int64_t>(inputs.speakerEmbedding.size()) == embDim;
-    if (!inputs.speakerEmbedding.empty() && !haveProvidedEmb) {
-      spdlog::warn(
-          "Provided speaker_embedding has {} dims but model expects {}; "
-          "falling back to zero embedding (mask=0).",
-          inputs.speakerEmbedding.size(), embDim);
-    }
-    if (haveProvidedEmb) {
-      speakerEmbeddingBuf = inputs.speakerEmbedding;  // copy
-    } else {
-      speakerEmbeddingBuf.assign(static_cast<size_t>(embDim), 0.0f);
-    }
+      checkSpeakerEmbeddingWidth(inputs.speakerEmbedding, session);
+      const int64_t embDim = session.speakerEmbeddingDim;
+      const bool haveProvidedEmb = !inputs.speakerEmbedding.empty();
+      if (haveProvidedEmb) {
+          speakerEmbeddingBuf = inputs.speakerEmbedding;  // copy
+      } else {
+          speakerEmbeddingBuf.assign(static_cast<size_t>(embDim), 0.0f);
+      }
     std::vector<int64_t> embShape{1, embDim};
     names.push_back("speaker_embedding");
     tensors.push_back(Ort::Value::CreateTensor<float>(
@@ -991,7 +1037,7 @@ void synthesize(std::vector<PhonemeId> &phonemeIds,
   auto inferDuration = std::chrono::duration<double>(endTime - startTime);
   result.inferSeconds = inferDuration.count();
 
-  const float *audio = outputTensors.front().GetTensorData<float>();
+  const float* audio = float32OutputData(outputTensors.front(), "output");
   auto audioShape =
       outputTensors.front().GetTensorTypeAndShapeInfo().GetShape();
   int64_t audioCount = audioShape[audioShape.size() - 1];
@@ -1053,12 +1099,12 @@ void synthesize(std::vector<PhonemeId> &phonemeIds,
   if (session.hasDurationOutput && outputTensors.size() >= 2) {
     auto& durationTensor = outputTensors[1];
     if (durationTensor.IsTensor()) {
-      const float *dPtr = durationTensor.GetTensorData<float>();
-      auto durationShape = durationTensor.GetTensorTypeAndShapeInfo().GetShape();
-      size_t durationCount = 1;
-      for (auto dim : durationShape) {
-        durationCount *= dim;
-      }
+        const float* dPtr = float32OutputData(durationTensor, "durations");
+        auto durationShape = durationTensor.GetTensorTypeAndShapeInfo().GetShape();
+        size_t durationCount = 1;
+        for (auto dim : durationShape) {
+            durationCount *= dim;
+        }
       paddedDurations.assign(dPtr, dPtr + durationCount);
       haveDurations = true;
     }
@@ -1230,7 +1276,7 @@ void synthesizeFloat(std::vector<PhonemeId> &phonemeIds,
   auto inferDuration = std::chrono::duration<double>(endTime - startTime);
   result.inferSeconds = inferDuration.count();
 
-  const float *audio = outputTensors.front().GetTensorData<float>();
+  const float* audio = float32OutputData(outputTensors.front(), "output");
   auto audioShape =
       outputTensors.front().GetTensorTypeAndShapeInfo().GetShape();
   int64_t audioCount = audioShape[audioShape.size() - 1];
@@ -1276,12 +1322,12 @@ void synthesizeFloat(std::vector<PhonemeId> &phonemeIds,
   if (session.hasDurationOutput && outputTensors.size() >= 2) {
     auto& durationTensor = outputTensors[1];
     if (durationTensor.IsTensor()) {
-      const float *dPtr = durationTensor.GetTensorData<float>();
-      auto durationShape = durationTensor.GetTensorTypeAndShapeInfo().GetShape();
-      size_t durationCount = 1;
-      for (auto dim : durationShape) {
-        durationCount *= dim;
-      }
+        const float* dPtr = float32OutputData(durationTensor, "durations");
+        auto durationShape = durationTensor.GetTensorTypeAndShapeInfo().GetShape();
+        size_t durationCount = 1;
+        for (auto dim : durationShape) {
+            durationCount *= dim;
+        }
       paddedDurations.assign(dPtr, dPtr + durationCount);
       haveDurations = true;
     }
@@ -1320,12 +1366,12 @@ void synthesizeFloat(std::vector<PhonemeId> &phonemeIds,
   if (session.hasDurationOutput && outputTensors.size() >= 2 && voice != nullptr) {
     auto& durationTensor = outputTensors[1];
     if (durationTensor.IsTensor()) {
-      const float *durations = durationTensor.GetTensorData<float>();
-      auto durationShape = durationTensor.GetTensorTypeAndShapeInfo().GetShape();
-      size_t durationCount = 1;
-      for (auto dim : durationShape) {
-        durationCount *= dim;
-      }
+        const float* durations = float32OutputData(durationTensor, "durations");
+        auto durationShape = durationTensor.GetTensorTypeAndShapeInfo().GetShape();
+        size_t durationCount = 1;
+        for (auto dim : durationShape) {
+            durationCount *= dim;
+        }
 
       std::vector<float> durationVec(durations, durations + durationCount);
 
@@ -3035,11 +3081,12 @@ int warmupModel(ModelSession& session, int runs) {
                                          WARMUP_PROSODY_FILL);
         }
         // Zero-shot models (speaker_embedding without a mask) have no emb_g
-        // fallback; feed the same zero vector buildInputTensors would, but
-        // explicitly, so warmup does not print the "none provided" warning
-        // meant for a caller that forgot the embedding.
+        // fallback; feed the same zero vector of the graph width that
+        // buildInputTensors would, but explicitly, so warmup does not print
+        // the "none provided" warning meant for a caller that forgot the
+        // embedding.
         if (session.hasSpeakerEmbedding) {
-            dummy.speakerEmbedding.assign(ZERO_SHOT_FALLBACK_EMBEDDING_DIM, 0.0f);
+            dummy.speakerEmbedding.assign(static_cast<size_t>(session.speakerEmbeddingDim), 0.0f);
         }
 
         // Buffers kept alive across all warmup runs

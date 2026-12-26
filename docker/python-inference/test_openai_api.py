@@ -768,36 +768,89 @@ class TestSpeakerEmbeddingFeed:
         engine.synthesize("a")
         assert session.last_feed["speaker_embedding"].shape == (1, 192)
 
-    def test_malformed_export_only_speaker_embedding_raises(self, engine_factory):
-        """PR #320 contract: speaker_embedding and speaker_embedding_mask
-        are declared as a pair. A model that declares only one is a
-        malformed export and must fail loud at load time, not at first
-        request with a cryptic ORT error."""
-        with pytest.raises(RuntimeError, match="Malformed ONNX export"):
-            engine_factory(
-                [
-                    ("input", ["batch", "seq"]),
-                    ("input_lengths", ["batch"]),
-                    ("scales", [3]),
-                    ("sid", ["batch"]),
-                    ("speaker_embedding", ["batch", 256]),
-                    # speaker_embedding_mask intentionally omitted
-                ]
-            )
+    def test_zero_shot_export_without_mask_loads_and_gets_no_mask(self, engine_factory):
+        """The current zero-shot exports declare speaker_embedding without
+        speaker_embedding_mask (docs/spec/onnx-io-signature.toml). They used
+        to be rejected at load time as "malformed" (PR #320 pairing), which
+        made every one of them unusable here. [runtime_feed]: feed the mask
+        only when the graph declares it, never refuse its absence."""
+        engine, session = engine_factory(
+            [
+                ("input", ["batch", "seq"]),
+                ("input_lengths", ["batch"]),
+                ("scales", [3]),
+                ("speaker_embedding", ["batch", 192]),
+                ("lid", ["batch"]),
+                ("prosody_features", ["batch", "seq", 3]),
+            ]
+        )
+        assert engine.has_speaker_embedding is True
+        assert engine.speaker_emb_dim == 192
+        engine.synthesize("a", language="en")
+        assert set(session.last_feed) == {
+            "input",
+            "input_lengths",
+            "scales",
+            "speaker_embedding",
+            "lid",
+            "prosody_features",
+        }
+        assert session.last_feed["speaker_embedding"].shape == (1, 192)
+        assert not session.last_feed["speaker_embedding"].any()
+        assert session.last_feed["lid"].tolist() == [1]
 
-    def test_malformed_export_only_mask_raises(self, engine_factory):
-        """Inverse of the above — mask declared but embedding missing."""
-        with pytest.raises(RuntimeError, match="Malformed ONNX export"):
-            engine_factory(
-                [
-                    ("input", ["batch", "seq"]),
-                    ("input_lengths", ["batch"]),
-                    ("scales", [3]),
-                    ("sid", ["batch"]),
-                    ("speaker_embedding_mask", ["batch", 1]),
-                    # speaker_embedding intentionally omitted
-                ]
-            )
+    def test_mask_without_embedding_is_fed_zero(self, engine_factory):
+        """Every declared input is fed: a graph that declares only the mask
+        gets mask 0 (no embedding) and no speaker_embedding."""
+        engine, session = engine_factory(
+            [
+                ("input", ["batch", "seq"]),
+                ("input_lengths", ["batch"]),
+                ("scales", [3]),
+                ("sid", ["batch"]),
+                ("speaker_embedding_mask", ["batch", 1]),
+            ]
+        )
+        engine.synthesize("a")
+        assert "speaker_embedding" not in session.last_feed
+        assert session.last_feed["speaker_embedding_mask"].tolist() == [[0]]
+        assert session.last_feed["sid"].tolist() == [0]
+
+    def test_non_float32_audio_output_is_an_error(self, engine_factory):
+        """[runtime_feed] audio_dtype_error: an FP16 audio output is refused
+        instead of being read as float32."""
+        engine, _ = engine_factory(
+            _PLAIN_INPUTS_FOR_FEED,
+            run_outputs=lambda _feed: {
+                "output": np.zeros((1, 1, 1024), dtype=np.float16)
+            },
+        )
+        with pytest.raises(ValueError, match=r"^piper-plus: output: wrong-dtype"):
+            engine.synthesize("a")
+
+    def test_audio_is_read_by_name_not_by_index(self, engine_factory):
+        """The audio output is found by its name even when it is not the
+        first output of the graph."""
+        engine, _ = engine_factory(
+            _PLAIN_INPUTS_FOR_FEED,
+            output_names=("durations", "output"),
+            run_outputs=lambda feed: {
+                "durations": np.ones((1, feed["input"].shape[1]), dtype=np.float32),
+                "output": np.full((1, 1, 4096), 0.5, dtype=np.float32),
+            },
+        )
+        audio = engine.synthesize("a")
+        assert audio.dtype == np.int16
+        # durations has one value per ID (a few dozen); read by index it
+        # would come back as a handful of samples instead of the waveform.
+        assert audio.size >= 256
+
+
+_PLAIN_INPUTS_FOR_FEED = [
+    ("input", ["batch", "seq"]),
+    ("input_lengths", ["batch"]),
+    ("scales", [3]),
+]
 
 
 # ---- Audio settings from config.json (issue #1078) ----

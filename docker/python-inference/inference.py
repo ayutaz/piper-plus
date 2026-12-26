@@ -51,7 +51,13 @@ from piper_train.infer_onnx import (
     trim_short_text_output,
 )
 from piper_train.model_manager import print_model_notice
-from piper_train.ort_utils import create_session_with_cache, warmup_onnx_session
+from piper_train.ort_utils import (
+    build_conditioning_feed,
+    create_session_with_cache,
+    run_and_read_outputs,
+    speaker_embedding_width,
+    warmup_onnx_session,
+)
 
 
 # The image installs piper_train + piper_plus_g2p but not the piper_plus
@@ -229,33 +235,13 @@ class PiperInferenceEngine:
         self.has_prosody = "prosody_features" in input_names
         self.has_sid = "sid" in input_names
         self.has_lid = "lid" in input_names
-        # PR #320 declares speaker_embedding AND speaker_embedding_mask as a
-        # pair. Feeding only one to ORT would either raise "Required inputs
-        # missing" (if mask is undeclared) or "Unexpected input" (if mask is
-        # extra). Require both to be declared together — fail loud at load
-        # time on a malformed export rather than silently at first request.
-        has_speaker_embedding = "speaker_embedding" in input_names
-        has_speaker_embedding_mask = "speaker_embedding_mask" in input_names
-        if has_speaker_embedding != has_speaker_embedding_mask:
-            raise RuntimeError(
-                f"Malformed ONNX export: speaker_embedding="
-                f"{has_speaker_embedding} but speaker_embedding_mask="
-                f"{has_speaker_embedding_mask}. PR #320 contract requires "
-                "both inputs to be declared together."
-            )
-        self.has_speaker_embedding = has_speaker_embedding
-        self.speaker_emb_dim: int | None = None
-        if self.has_speaker_embedding:
-            for inp in self.model.get_inputs():
-                if inp.name == "speaker_embedding":
-                    # Shape: (batch, emb_dim) — emb_dim is the second axis.
-                    # export_onnx.py emits it as a fixed int, but stay
-                    # defensive in case a future model uses a dynamic axis.
-                    try:
-                        self.speaker_emb_dim = int(inp.shape[1])
-                    except (TypeError, ValueError):
-                        self.speaker_emb_dim = None
-                    break
+        # speaker_embedding_mask is optional: the current zero-shot exports
+        # declare speaker_embedding without it, the v1.12 voice-cloning and
+        # Issue #426 exports declare both. Each is fed only when declared
+        # (docs/spec/onnx-io-signature.toml [runtime_feed]).
+        self.has_speaker_embedding = "speaker_embedding" in input_names
+        # Graph width of speaker_embedding (192 when the axis is symbolic).
+        self.speaker_emb_dim: int | None = speaker_embedding_width(self.model)
         self.language_id_map = config.get("language_id_map", {})
 
         # Detect whether the ONNX graph exposes a ``durations`` output tensor.
@@ -298,9 +284,6 @@ class PiperInferenceEngine:
             "scales": scales,
         }
 
-        if self.has_sid:
-            inputs["sid"] = np.array([speaker_id], dtype=np.int64)
-
         if self.has_prosody:
             if prosody_features_data:
                 prosody_array = []
@@ -314,22 +297,18 @@ class PiperInferenceEngine:
                 prosody_np = np.zeros((1, text_input.shape[1], 3), dtype=np.int64)
             inputs["prosody_features"] = prosody_np
 
-        if self.has_lid:
-            language_id = self.language_id_map.get(language, 0)
-            inputs["lid"] = np.array([language_id], dtype=np.int64)
-
-        if self.has_speaker_embedding:
-            # MB-iSTFT-VITS2 + Voice Cloning support exposes these inputs
-            # unconditionally (PR #320). Feed a zero vector with mask=0 so
-            # the model falls back to emb_g(sid) — see
-            # `src/python/piper_train/vits/models.py` (`use_se = mask >= 1`)
-            # and the matching runtime path in
-            # `src/python_run/piper_plus/voice.py`.
-            # A symbolic embedding axis gets PiperVoice's CAM++ 192
-            # (issue #1078); a 256-dim ECAPA-TDNN export declares its size.
-            emb_dim = self.speaker_emb_dim or 192
-            inputs["speaker_embedding"] = np.zeros((1, emb_dim), dtype=np.float32)
-            inputs["speaker_embedding_mask"] = np.array([[0]], dtype=np.int64)
+        # sid / lid whenever the graph declares them; the HTTP API takes no
+        # embedding, so speaker_embedding is zeros of the graph width and
+        # speaker_embedding_mask (only when declared) is 0, which routes the
+        # Issue #426 models to emb_g(sid) (`vits/models.py`, `use_se = mask
+        # >= 1`). docs/spec/onnx-io-signature.toml [runtime_feed].
+        inputs.update(
+            build_conditioning_feed(
+                self.model,
+                speaker_id=speaker_id,
+                language_id=self.language_id_map.get(language, 0),
+            )
+        )
 
         return inputs
 
@@ -377,15 +356,10 @@ class PiperInferenceEngine:
         )
 
         start = time.perf_counter()
-        output_names = [o.name for o in self.model.get_outputs()]
-        outputs = self.model.run(None, inputs)
-        audio = outputs[0].squeeze(0)
+        # Outputs by name; a non-float32 audio output raises
+        # "piper-plus: output: wrong-dtype".
+        audio, durations = run_and_read_outputs(self.model, inputs)
         audio = audio_float_to_int16(audio.squeeze())
-        durations = (
-            outputs[output_names.index("durations")]
-            if "durations" in output_names and len(outputs) == len(output_names)
-            else None
-        )
         audio = trim_short_text_output(
             audio,
             durations,
@@ -448,6 +422,7 @@ class PiperInferenceEngine:
         output_names = [o.name for o in self.model.get_outputs()]
         outputs = self.model.run(output_names, inputs)
 
+        # Read by name; the audio output is not used here.
         if "durations" not in output_names:
             return None
         durations = np.asarray(outputs[output_names.index("durations")]).reshape(-1)

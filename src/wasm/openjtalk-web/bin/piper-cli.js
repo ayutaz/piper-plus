@@ -19,7 +19,7 @@
  *
  * Flags:
  *   --model <path>         ONNX model file (required)
- *   --config <path>        config.json (required for sample_rate / num_languages)
+ *   --config <path>        config.json (required for sample_rate / hop_size)
  *   --json-input           Treat stdin as JSONL with phoneme_ids (required)
  *   --output-file <path>   Output WAV path (or "-" for stdout)
  *   --noise-scale <float>  Default 0.4, in [0, 5]
@@ -33,13 +33,19 @@
  *
  * JSONL fields (per line):
  *   phoneme_ids: int[]   required
- *   speaker_id: int?     optional
- *   language_id: int?    optional
+ *   speaker_id: int?     optional, fed as sid when the graph declares it (else 0)
+ *   language_id: int?    optional, fed as lid when the graph declares it (else 0)
  *   output_file: str?    optional (overrides --output-file per line)
  *   prosody_features: optional, one element per phoneme id; each element is
  *     {"a1":..,"a2":..,"a3":..}, [a1, a2, a3] or null (= [0, 0, 0]), and the
  *     forms may be mixed. Absent / null feeds zeros. See
  *     docs/spec/inference-input-contract.toml [prosody_features.jsonl].
+ *
+ * Feeds follow the graph, not config.json (docs/spec/onnx-io-signature.toml
+ * [runtime_feed]): sid / lid whenever declared, speaker_embedding as zeros
+ * of the declared width (192 when symbolic), speaker_embedding_mask = 0 only
+ * when declared. The audio is read from the "output" tensor and must be
+ * float32 (otherwise `piper-plus: output: wrong-dtype`, exit 1).
  */
 
 import { argv, exit, stdin, stdout, stderr } from 'node:process';
@@ -55,6 +61,12 @@ import {
 } from '../src/short-text.js';
 import { parseJsonlProsodyFeatures, prosodyFeedData } from '../src/jsonl-prosody.js';
 import { validateScales } from '../src/scales.js';
+import {
+  createIdFeeds,
+  createSpeakerFeeds,
+  readInputContract,
+  readSynthesisOutputs,
+} from '../src/onnx-input-contract.js';
 import { emitModelNotice, getModelNotice } from '../src/model-manager.js';
 
 const HELP = `Usage: piper-plus --model <onnx> --config <json> --json-input [--output-file <wav>]
@@ -242,12 +254,10 @@ async function main() {
 
   const config = JSON.parse(readFileSync(opts.config, 'utf8'));
   const sampleRate = config?.audio?.sample_rate ?? 22050;
-  const numSpeakers = config?.num_speakers ?? 1;
-  const numLanguages = config?.num_languages ?? 0;
 
   const ort = await loadOrt();
   const session = await ort.InferenceSession.create(opts.model);
-  const inputNames = new Set(session.inputNames);
+  const contract = readInputContract(session);
 
   const lines = await readJsonlLines(stdin);
   if (lines.length === 0) {
@@ -291,37 +301,31 @@ async function main() {
         [3],
       ),
     };
-    if (inputNames.has('sid') && numSpeakers > 1) {
-      const sid = entry.speaker_id ?? 0;
-      feeds.sid = new ort.Tensor('int64', BigInt64Array.from([BigInt(sid)]), [1, 1]);
-    }
-    if (inputNames.has('lid') && numLanguages > 0) {
-      const lid = entry.language_id ?? 0;
-      feeds.lid = new ort.Tensor('int64', BigInt64Array.from([BigInt(lid)]), [1]);
-    }
-    if (inputNames.has('prosody_features')) {
+    Object.assign(feeds, createIdFeeds(ort, contract, {
+      speakerId: entry.speaker_id,
+      languageId: entry.language_id,
+    }));
+    if (contract.prosody) {
       // Zeros when the line carries no prosody.
       feeds.prosody_features = new ort.Tensor('int64',
         prosodyFeedData(prosodyFeatures, phonemeIds.length),
         [1, phonemeIds.length, 3],
       );
     }
-    if (inputNames.has('speaker_embedding')) {
-      const dim = 256;
-      feeds.speaker_embedding = new ort.Tensor(
-        'float32', new Float32Array(dim), [1, dim],
-      );
-      feeds.speaker_embedding_mask = new ort.Tensor(
-        'int64', BigInt64Array.from([0n]), [1, 1],
-      );
-    }
+    // No embedding on this path: zeros of the graph's width, mask 0.
+    Object.assign(feeds, createSpeakerFeeds(ort, contract));
 
-    const outputs = await session.run(feeds);
-    const audioName = session.outputNames.includes('output')
-      ? 'output' : session.outputNames[0];
-    let audioFloat = outputs[audioName].data;
-    const durations = outputs.durations?.data
-      ? new Float32Array(outputs.durations.data) : null;
+    let audioFloat;
+    let durations;
+    try {
+      ({ audio: audioFloat, durations } = readSynthesisOutputs(await session.run(feeds)));
+    } catch (err) {
+      if (!String(err?.message).startsWith('piper-plus: ')) {
+        throw err;
+      }
+      stderr.write(`ERROR: ${err.message}\n`);
+      exit(1);
+    }
     const hopSize = config?.audio?.hop_size > 0 ? config.audio.hop_size : DEFAULT_HOP_SIZE;
     if (wasPadded) {
       audioFloat = durations != null

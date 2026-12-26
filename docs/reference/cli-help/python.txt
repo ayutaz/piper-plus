@@ -49,8 +49,11 @@ options:
                         (default: Latin-script text is read as English, other
                         scripts are detected per character)
   --speaker-embedding, --speaker_embedding FILE
-                        Path to speaker embedding file (.npy, 192-dim float32)
-                        for zero-shot TTS
+                        Path to speaker embedding file (.npy, float32) for
+                        zero-shot TTS. Its length must be the model's
+                        speaker_embedding width: 192 for a zero-shot model,
+                        the model's own width (e.g. 256) for a model with
+                        speaker_embedding_mask
   --length-scale, --length_scale LENGTH_SCALE
                         Phoneme length
   --noise-scale, --noise_scale NOISE_SCALE

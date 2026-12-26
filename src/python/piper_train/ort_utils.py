@@ -329,6 +329,117 @@ def _discard_temp_cache(temp_cache_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Graph-driven input feed and output reading
+# (docs/spec/onnx-io-signature.toml [runtime_feed])
+# ---------------------------------------------------------------------------
+
+# Width of the zero speaker embedding when the graph's embedding axis is
+# symbolic (CAM++). A graph that declares a fixed width (256 for the v1.12
+# ECAPA-TDNN voice-cloning exports) gets that width.
+SPEAKER_EMBEDDING_FALLBACK_DIM = 192
+AUDIO_OUTPUT_NAME = "output"
+DURATIONS_OUTPUT_NAME = "durations"
+OUTPUT_WRONG_DTYPE_ERROR = "piper-plus: output: wrong-dtype"
+OUTPUT_MISSING_ERROR = "piper-plus: output: missing"
+
+
+def declared_input_names(session) -> set[str]:
+    """The input names the ONNX graph declares."""
+    return {inp.name for inp in session.get_inputs()}
+
+
+def speaker_embedding_width(session) -> int | None:
+    """Width of the graph's ``speaker_embedding`` input.
+
+    ``None`` when the graph does not declare the input, 192 when the
+    embedding axis is symbolic.
+    """
+    for inp in session.get_inputs():
+        if inp.name != "speaker_embedding":
+            continue
+        shape = getattr(inp, "shape", None)
+        try:
+            width = shape[1] if shape is not None else None
+        except (TypeError, IndexError, KeyError):
+            width = None
+        if isinstance(width, int) and not isinstance(width, bool) and width > 0:
+            return width
+        return SPEAKER_EMBEDDING_FALLBACK_DIM
+    return None
+
+
+def build_conditioning_feed(
+    session,
+    *,
+    speaker_id: int | None = None,
+    language_id: int | None = None,
+    speaker_embedding: np.ndarray | None = None,
+) -> dict[str, np.ndarray]:
+    """``sid`` / ``lid`` / ``speaker_embedding`` / mask, as the graph declares.
+
+    * ``sid``: whenever declared (also with an embedding), the speaker id or 0.
+    * ``lid``: whenever declared, the language id or 0.
+    * ``speaker_embedding``: the given embedding as ``[1, width]``, else
+      zeros of the graph width (192 when symbolic). An embedding whose size
+      is not the graph width raises ``ValueError``.
+    * ``speaker_embedding_mask``: only when declared (the current zero-shot
+      exports do not); 1 with an embedding, 0 for the zero fallback.
+
+    Nothing is fed that the graph does not declare.
+    """
+    names = declared_input_names(session)
+    feed: dict[str, np.ndarray] = {}
+    if "sid" in names:
+        sid = 0 if speaker_id is None else int(speaker_id)
+        feed["sid"] = np.array([sid], dtype=np.int64)
+    if "lid" in names:
+        lid = 0 if language_id is None else int(language_id)
+        feed["lid"] = np.array([lid], dtype=np.int64)
+    width = speaker_embedding_width(session)
+    if width is not None:
+        if speaker_embedding is None:
+            embedding = np.zeros((1, width), dtype=np.float32)
+        else:
+            embedding = np.asarray(speaker_embedding, dtype=np.float32).reshape(1, -1)
+            if embedding.shape[1] != width:
+                raise ValueError(
+                    "piper-plus: speaker_embedding: wrong-size: the model takes "
+                    f"{width} values, got {embedding.shape[1]}"
+                )
+        feed["speaker_embedding"] = embedding
+    if "speaker_embedding_mask" in names:
+        mask = 1 if width is not None and speaker_embedding is not None else 0
+        feed["speaker_embedding_mask"] = np.array([[mask]], dtype=np.int64)
+    return feed
+
+
+def run_and_read_outputs(
+    session, feed: dict[str, np.ndarray]
+) -> tuple[np.ndarray, np.ndarray | None]:
+    """Run the session and return ``(audio, durations)`` read by name.
+
+    ``durations`` is ``None`` when the graph has no ``durations`` output.
+    An audio output that is not float32 raises ``ValueError`` starting with
+    ``piper-plus: output: wrong-dtype`` instead of being reinterpreted.
+    """
+    output_names = [o.name for o in session.get_outputs()]
+    if AUDIO_OUTPUT_NAME not in output_names:
+        raise ValueError(
+            f"{OUTPUT_MISSING_ERROR}: the model has no {AUDIO_OUTPUT_NAME!r} "
+            f"output (outputs: {output_names})"
+        )
+    results = session.run(output_names, feed)
+    outputs = dict(zip(output_names, results, strict=True))
+    audio = np.asarray(outputs[AUDIO_OUTPUT_NAME])
+    if audio.dtype != np.float32:
+        raise ValueError(
+            f"{OUTPUT_WRONG_DTYPE_ERROR}: {AUDIO_OUTPUT_NAME!r} is {audio.dtype}, "
+            "expected float32"
+        )
+    return audio, outputs.get(DURATIONS_OUTPUT_NAME)
+
+
+# ---------------------------------------------------------------------------
 # Warmup
 # ---------------------------------------------------------------------------
 
@@ -363,44 +474,42 @@ def warmup_onnx_session(
         input_lengths = np.array([phoneme_length], dtype=np.int64)
         scales = np.array([0.4, 1.0, 0.5], dtype=np.float32)
 
-        # Detect optional inputs dynamically
-        input_names = {inp.name for inp in session.get_inputs()}
+        # Only the inputs the graph declares ([runtime_feed]): sid / lid 0,
+        # the zero embedding of the graph width with mask 0 when declared.
         inputs: dict[str, np.ndarray] = {
             "input": phoneme_ids,
             "input_lengths": input_lengths,
             "scales": scales,
+            **build_conditioning_feed(session),
         }
-        if "sid" in input_names:
-            inputs["sid"] = np.array([0], dtype=np.int64)
-        if "lid" in input_names:
-            inputs["lid"] = np.array([0], dtype=np.int64)
-        if "prosody_features" in input_names:
+        if "prosody_features" in declared_input_names(session):
             inputs["prosody_features"] = np.zeros(
                 (1, phoneme_length, 3), dtype=np.int64
             )
-        if "speaker_embedding" in input_names:
-            # PR #222 / DR-008 canonical: CAM++ 192-dim default (fallback for
-            # symbolic / dynamic graphs). Real ONNX models declare emb_dim
-            # explicitly via session.get_inputs()[].shape[1] and will
-            # overwrite this. ECAPA-TDNN 256-dim legacy declares shape[1]=256
-            # in the graph.
-            emb_dim = 192
-            for inp in session.get_inputs():
-                if inp.name == "speaker_embedding":
-                    if len(inp.shape) >= 2 and isinstance(inp.shape[1], int):
-                        emb_dim = inp.shape[1]
-                    break
-            inputs["speaker_embedding"] = np.zeros((1, emb_dim), dtype=np.float32)
-            # zero-shot exports (e.g. v7 / Tsukuyomi FT) may omit
-            # speaker_embedding_mask — only feed it when the session declares it
-            if "speaker_embedding_mask" in input_names:
-                inputs["speaker_embedding_mask"] = np.array([[0]], dtype=np.int64)
 
         output_names = [o.name for o in session.get_outputs()]
         t0 = time.perf_counter()
-        for _i in range(runs):
-            session.run(output_names, inputs)
+        for i in range(runs):
+            results = session.run(output_names, inputs)
+            if i == 0:
+                _check_audio_output_dtype(output_names, results)
         elapsed_ms = (time.perf_counter() - t0) * 1000
         _LOGGER.info("Warmup completed (%d runs in %.0fms)", runs, elapsed_ms)
     except Exception as e:
+        # A non-float32 audio output is logged here like any other warmup
+        # failure ("Warmup failed (non-fatal): piper-plus: output:
+        # wrong-dtype ..."); the load succeeds and synthesis raises the same
+        # error, as the C# / Go / WASM warmups do.
         _LOGGER.warning("Warmup failed (non-fatal): %s", e)
+
+
+def _check_audio_output_dtype(output_names: list[str], results) -> None:
+    """Raise ``piper-plus: output: wrong-dtype`` for a non-float32 audio output."""
+    if AUDIO_OUTPUT_NAME not in output_names:
+        return
+    audio = results[output_names.index(AUDIO_OUTPUT_NAME)]
+    if isinstance(audio, np.ndarray) and audio.dtype != np.float32:
+        raise ValueError(
+            f"{OUTPUT_WRONG_DTYPE_ERROR}: {AUDIO_OUTPUT_NAME!r} is {audio.dtype}, "
+            "expected float32"
+        )

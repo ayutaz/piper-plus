@@ -76,9 +76,14 @@ describe("ONNX speaker input contract", () => {
       TypeError
     );
   });
-  it("uses an explicit embedding for a symbolic dimension, and rejects guessing", () => {
+  it("uses an explicit embedding for a symbolic dimension, and 192 zeros without one", () => {
+    // docs/spec/onnx-io-signature.toml [runtime_feed] speaker_embedding:
+    // zeros of the graph width, 192 when the axis is symbolic.
     const contract = readSpeakerInputContract(session("embedding_dim"));
-    assert.throws(() => createSpeakerFeeds(ort, contract), /speaker_embedding.*dynamic/i);
+    const fallback = createSpeakerFeeds(ort, contract);
+    assert.deepEqual(fallback.speaker_embedding.dims, [1, 192]);
+    assert.ok(fallback.speaker_embedding.data.every((x) => x === 0));
+    assert.equal(fallback.speaker_embedding_mask.data[0], 0n);
     assert.deepEqual(
       createSpeakerFeeds(ort, contract, new Float32Array(320)).speaker_embedding.dims,
       [1, 320]

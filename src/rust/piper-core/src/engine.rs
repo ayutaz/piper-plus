@@ -89,6 +89,75 @@ pub const CACHE_SENTINEL_EXTENSION: &str = "opt.onnx.ok";
 /// センチネルファイルの中身 (cache.sentinel_content)。
 pub const CACHE_SENTINEL_CONTENT: &str = "ok";
 
+/// Width of the zero `speaker_embedding` fed when the graph's embedding axis
+/// is symbolic (`docs/spec/onnx-io-signature.toml` `[runtime_feed]`
+/// `speaker_embedding`). Every current zero-shot export takes 192 values
+/// (CAM++). A graph that declares a fixed width gets that width instead.
+pub const ZERO_SHOT_SPEAKER_EMBEDDING_DIM: usize = 192;
+
+/// Prefix of the error raised when the audio output is not float32
+/// (`docs/spec/onnx-io-signature.toml` `[runtime_feed]` `audio_dtype_error`).
+/// The bytes are never reinterpreted as float32.
+pub const OUTPUT_DTYPE_ERROR_PREFIX: &str = "piper-plus: output: wrong-dtype";
+
+/// The width of the zero `speaker_embedding` for a graph whose embedding
+/// input declares `dim` on axis 1: the declared width, or
+/// [`ZERO_SHOT_SPEAKER_EMBEDDING_DIM`] when the axis is symbolic (ORT gives
+/// a negative value) or absent.
+pub(crate) fn speaker_embedding_width(dim: Option<i64>) -> usize {
+    match dim {
+        Some(d) if d > 0 => d as usize,
+        _ => ZERO_SHOT_SPEAKER_EMBEDDING_DIM,
+    }
+}
+
+/// The declared axis-1 width of the session's `speaker_embedding` input
+/// (see [`speaker_embedding_width`]).
+pub(crate) fn declared_speaker_embedding_width(session: &Session) -> usize {
+    let dim = session
+        .inputs()
+        .iter()
+        .find(|i| i.name() == "speaker_embedding")
+        .and_then(|i| match i.dtype() {
+            ort::value::ValueType::Tensor { shape, .. } => shape.get(1).copied(),
+            _ => None,
+        });
+    speaker_embedding_width(dim)
+}
+
+/// Read the audio output by name (`output`) and check that it is float32.
+///
+/// Any other dtype (an FP16 output, for one) is an
+/// `PiperError::Inference` starting with [`OUTPUT_DTYPE_ERROR_PREFIX`]
+/// instead of reading the bytes as float32.
+pub(crate) fn extract_audio_output<'a>(
+    outputs: &'a ort::session::SessionOutputs<'_>,
+) -> Result<&'a [f32], PiperError> {
+    let output = outputs
+        .get("output")
+        .ok_or_else(|| PiperError::Inference("model has no output named \"output\"".to_string()))?;
+    match output.dtype() {
+        ort::value::ValueType::Tensor {
+            ty: ort::value::TensorElementType::Float32,
+            ..
+        } => {}
+        ort::value::ValueType::Tensor { ty, .. } => {
+            return Err(PiperError::Inference(format!(
+                "{OUTPUT_DTYPE_ERROR_PREFIX} (output \"output\" is {ty}, expected f32)"
+            )));
+        }
+        other => {
+            return Err(PiperError::Inference(format!(
+                "{OUTPUT_DTYPE_ERROR_PREFIX} (output \"output\" is {other:?}, expected an f32 tensor)"
+            )));
+        }
+    }
+    let (_shape, audio) = output
+        .try_extract_tensor::<f32>()
+        .map_err(|e| PiperError::Inference(format!("extract output: {e}")))?;
+    Ok(audio)
+}
+
 /// キャッシュパスに入れるデバイス名。コロンを除く: `"cuda:0"` → `"cuda0"`
 /// (cache.device_label_cpu / cache.device_label_cuda_format、C#/Python と統一)。
 pub fn cache_device_label(device_type: &crate::gpu::DeviceType) -> String {
@@ -245,10 +314,20 @@ pub struct ModelCapabilities {
     /// input. Used by the Issue #426 zero-embedding fallback when the
     /// caller does not supply an explicit embedding.
     ///
-    /// Falls back to 256 (ECAPA-TDNN canonical) when:
+    /// Falls back to [`ZERO_SHOT_SPEAKER_EMBEDDING_DIM`] (192) when:
     /// - the model does NOT declare speaker_embedding, or
     /// - the dim is a dynamic axis (negative / unset in the shape).
     pub speaker_embedding_dim: usize,
+}
+
+impl ModelCapabilities {
+    /// A zero-shot graph: it declares `speaker_embedding` but no
+    /// `speaker_embedding_mask` (every current zero-shot export). The
+    /// v1.12 voice-cloning exports and the Issue #426 fixture declare the
+    /// mask and are not zero-shot.
+    pub fn is_zero_shot(&self) -> bool {
+        self.has_speaker_embedding && !self.has_speaker_embedding_mask
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -822,25 +901,10 @@ impl OnnxEngine {
         let has_input = |name: &str| input_names.iter().any(|n| n == name);
         let has_output = |name: &str| output_names.iter().any(|n| n == name);
 
-        // Read the declared speaker_embedding dim so the Issue #426 fallback
-        // matches the model's input shape exactly. Mirrors voice.py:200-208
-        // and PiperSession.cs:373-378.
-        let speaker_embedding_dim: usize = if has_input("speaker_embedding") {
-            let inputs = session.inputs();
-            let dim = inputs
-                .iter()
-                .find(|i| i.name() == "speaker_embedding")
-                .and_then(|i| match i.dtype() {
-                    ort::value::ValueType::Tensor { shape, .. } => shape.get(1).copied(),
-                    _ => None,
-                });
-            match dim {
-                Some(d) if d > 0 => d as usize,
-                _ => 256, // dynamic axis or unexpected — use ECAPA-TDNN canonical
-            }
-        } else {
-            256
-        };
+        // Read the declared speaker_embedding width so the Issue #426 zero
+        // fallback matches the graph exactly; 192 when the axis is symbolic
+        // (`docs/spec/onnx-io-signature.toml` [runtime_feed]).
+        let speaker_embedding_dim = declared_speaker_embedding_width(&session);
 
         let capabilities = ModelCapabilities {
             has_sid: has_input("sid"),
@@ -911,13 +975,18 @@ impl OnnxEngine {
     /// 1. `input` (phoneme_ids): int64 \[1, phoneme_length\]
     /// 2. `input_lengths`: int64 \[1\]
     /// 3. `scales`: float32 \[3\] = \[noise_scale, length_scale, noise_w\]
-    /// 4. `speaker_embedding` (条件付き): float32 \[1, embedding_dim\]
-    /// 5. `sid` (条件付き): int64 \[1\] -- has_sid が true かつ speaker_embedding が無いとき
-    /// 6. `lid` (条件付き): int64 \[1\] -- has_lid が true のとき
-    /// 7. `prosody_features` (条件付き): int64 \[1, phoneme_length, 3\]
+    /// 4. `speaker_embedding` (宣言時): float32 \[1, embedding_dim\] -- 呼び出し側の
+    ///    埋め込み、無ければグラフ宣言の幅の 0 (symbolic なら 192)
+    /// 5. `speaker_embedding_mask` (宣言時のみ): int64 \[1, 1\] -- 埋め込みありで 1、0 埋めで 0
+    /// 6. `sid` (宣言時は常に、埋め込みを渡すときも): int64 \[1\] -- speaker id、無ければ 0
+    /// 7. `lid` (宣言時は常に): int64 \[1\] -- language id、無ければ 0
+    /// 8. `prosody_features` (宣言時): int64 \[1, phoneme_length, 3\]
     ///
-    /// ONNX 出力:
-    /// - `output`: float32 \[1, 1, audio_samples\]
+    /// 規則: `docs/spec/onnx-io-signature.toml` `[runtime_feed]`。
+    ///
+    /// ONNX 出力 (名前で読む):
+    /// - `output`: float32 \[1, 1, audio_samples\]。float32 でなければ
+    ///   [`OUTPUT_DTYPE_ERROR_PREFIX`] で始まる `PiperError::Inference`
     /// - `durations` (オプション): float32 \[1, phoneme_length\]
     ///
     /// scale が契約の範囲外 (`crate::scales`) なら推論前に
@@ -1063,7 +1132,7 @@ impl OnnxEngine {
         // mask=0 のときモデルは emb_g(sid) にフォールバックする
         // (`src/python/piper_train/vits/models.py:1015-1037`)。
         // emb_dim はモデルの input shape から検出した値を使う
-        // (capabilities.speaker_embedding_dim)。動的軸時は 256 fallback。
+        // (capabilities.speaker_embedding_dim)。動的軸時は 192 fallback。
         let speaker_emb_tensor = if self.capabilities.has_speaker_embedding {
             let (dim, data) = if let Some(ref emb) = request.speaker_embedding {
                 (emb.len(), emb.to_vec())
@@ -1136,10 +1205,9 @@ impl OnnxEngine {
         let infer_seconds = start.elapsed().as_secs_f64();
 
         // --- 出力テンソル処理 ---
-        // output: float32 [1, 1, audio_samples]
-        let (_shape, audio_slice) = outputs["output"]
-            .try_extract_tensor::<f32>()
-            .map_err(|e| PiperError::Inference(format!("extract output: {e}")))?;
+        // output: float32 [1, 1, audio_samples] (legacy upstream: [1, 1, 1, T])。
+        // 名前で読み、float32 でなければ `piper-plus: output: wrong-dtype`。
+        let audio_slice = extract_audio_output(&outputs)?;
 
         // float32 -> int16 ピーク正規化
         let audio_i16_raw = audio_float_to_int16(audio_slice);
@@ -1271,6 +1339,42 @@ impl OnnxEngine {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    // -----------------------------------------------------------------------
+    // speaker_embedding の 0 埋め幅 (onnx-io-signature.toml [runtime_feed])
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn speaker_embedding_width_uses_the_declared_width() {
+        assert_eq!(speaker_embedding_width(Some(192)), 192);
+        assert_eq!(speaker_embedding_width(Some(256)), 256);
+    }
+
+    #[test]
+    fn speaker_embedding_width_is_192_when_symbolic() {
+        // ORT reports a symbolic axis as -1.
+        assert_eq!(speaker_embedding_width(Some(-1)), 192);
+        assert_eq!(speaker_embedding_width(Some(0)), 192);
+        assert_eq!(speaker_embedding_width(None), 192);
+        assert_eq!(ZERO_SHOT_SPEAKER_EMBEDDING_DIM, 192);
+    }
+
+    #[test]
+    fn zero_shot_means_embedding_without_mask() {
+        let caps = |emb, mask| ModelCapabilities {
+            has_sid: false,
+            has_spk_emb: emb,
+            has_lid: true,
+            has_prosody: true,
+            has_duration_output: true,
+            has_speaker_embedding: emb,
+            has_speaker_embedding_mask: mask,
+            speaker_embedding_dim: 192,
+        };
+        assert!(caps(true, false).is_zero_shot());
+        assert!(!caps(true, true).is_zero_shot());
+        assert!(!caps(false, false).is_zero_shot());
+    }
 
     // -----------------------------------------------------------------------
     // COLD-M1: スレッド設定テスト

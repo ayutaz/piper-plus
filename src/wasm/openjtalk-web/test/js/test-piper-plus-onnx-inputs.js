@@ -109,13 +109,14 @@ describe("PiperPlus speaker feeds accepted by real ORT Web WASM", () => {
               speakerEmbedding: emb,
               language: "en",
             });
+          // A symbolic width without an embedding gets 192 zeros
+          // (docs/spec/onnx-io-signature.toml [runtime_feed]).
+          const { audio } = await infer();
+          const expected = supplied ? 0.35 : 0.25;
+          assert.equal(audio.length, 16);
+          assert.ok(audio.every((x) => Number.isFinite(x) && Math.abs(x - expected) < 1e-5));
           if (fixture.dimension === "embedding_dim" && !supplied) {
-            await assert.rejects(infer, /speaker_embedding.*dynamic/i);
-          } else {
-            const { audio } = await infer();
-            const expected = supplied ? 0.35 : 0.25;
-            assert.equal(audio.length, 16);
-            assert.ok(audio.every((x) => Number.isFinite(x) && Math.abs(x - expected) < 1e-5));
+            assert.equal(piper._speakerInputContract.embedding.shape[1], "embedding_dim");
           }
         } finally {
           await session.release();

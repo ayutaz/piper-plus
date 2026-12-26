@@ -18,7 +18,7 @@ struct TestModelSession {
     // Issue #426: MB-iSTFT-VITS2 + Voice Cloning exports declare these
     // unconditionally; runtimes feed zero+mask=0 to fall back to emb_g(sid).
     bool hasSpeakerEmbeddingInput = false;
-    int64_t speakerEmbeddingDim = 256;
+    int64_t speakerEmbeddingDim = 192;  // piper.hpp: symbolic axis -> 192
 };
 
 // Helper function that mirrors the input name building logic from piper.cpp
@@ -261,12 +261,13 @@ TEST(ModelSpeakerDetectionTest, SpeakerEmbeddingOrderAfterProsody) {
     EXPECT_LT(embPos, maskPos);
 }
 
-TEST(ModelSpeakerDetectionTest, SpeakerEmbeddingDefaultDim256) {
-    // ECAPA-TDNN canonical fallback when the ONNX graph uses a dynamic
-    // axis for emb_dim. Mirrors src/python_run/piper_plus/voice.py:200-208 and
-    // docker/python-inference/inference.py.
+TEST(ModelSpeakerDetectionTest, SpeakerEmbeddingDefaultDim192) {
+    // Width used when the ONNX graph declares a symbolic speaker_embedding
+    // axis: 192 (docs/spec/onnx-io-signature.toml [runtime_feed]). The real
+    // ModelSession is checked against the fixture models in
+    // test_onnx_io_kinds.cpp (OnnxIoKinds.SessionReadsDeclaredSignature).
     TestModelSession session;
-    EXPECT_EQ(session.speakerEmbeddingDim, 256);
+    EXPECT_EQ(session.speakerEmbeddingDim, 192);
 }
 
 // ----------------------------------------------------------------------------

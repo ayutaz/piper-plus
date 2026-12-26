@@ -139,6 +139,40 @@ public sealed class SpeakerEmbeddingFileTests
         }
     }
 
+    // ----------------------------------------------------------------
+    // Fitting to the model (docs/spec/inference-input-contract.toml
+    // [speaker_embedding.file]): only a zero-shot model takes 192 values
+    // ----------------------------------------------------------------
+    [Theory]
+    [InlineData(100)]
+    [InlineData(256)]
+    public void FitForModel_ZeroShot_PadsOrTruncatesTo192(int length)
+    {
+        float[] values = Enumerable.Range(1, length).Select(x => (float)x).ToArray();
+
+        float[] fitted = SpeakerEmbeddingFile.FitForModel(values, zeroShot: true, out bool adjusted);
+
+        Assert.True(adjusted);
+        Assert.Equal(SpeakerEmbeddingFile.ExpectedDim, fitted.Length);
+        int kept = Math.Min(length, SpeakerEmbeddingFile.ExpectedDim);
+        Assert.Equal(values.Take(kept), fitted.Take(kept));
+        Assert.All(fitted.Skip(kept), v => Assert.Equal(0f, v));
+    }
+
+    [Theory]
+    [InlineData(100)]
+    [InlineData(192)]
+    [InlineData(256)]
+    public void FitForModel_ModelWithMask_KeepsTheValues(int length)
+    {
+        float[] values = Enumerable.Range(1, length).Select(x => (float)x).ToArray();
+
+        float[] fitted = SpeakerEmbeddingFile.FitForModel(values, zeroShot: false, out bool adjusted);
+
+        Assert.False(adjusted);
+        Assert.Equal(values, fitted);
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(7)]

@@ -140,7 +140,7 @@ internal static partial class Program
         // --speaker-embedding
         var speakerEmbeddingOption = new Option<string?>("--speaker-embedding")
         {
-            Description = "Path to speaker embedding file (192 float32 values, raw binary or .npy) for zero-shot TTS",
+            Description = "Path to speaker embedding file (float32 values, raw binary or .npy). A zero-shot model takes 192 values (fewer are padded with zeros, more truncated); a model with speaker_embedding_mask takes them at its own width (e.g. 256)",
         };
 
         // --noise_scale / --noise-scale
@@ -723,6 +723,7 @@ internal static partial class Program
                 // so by the time we reach here the two inputs are not both set
                 // alongside an explicit --speaker.
                 float[]? speakerEmbedding = null;
+                bool speakerEmbeddingFromFile = false;
                 {
                     string? referenceAudioPath = parseResult.GetValue(referenceAudioOption);
                     string? speakerEmbeddingPath = parseResult.GetValue(speakerEmbeddingOption);
@@ -731,11 +732,13 @@ internal static partial class Program
                     if (!string.IsNullOrEmpty(speakerEmbeddingPath))
                     {
                         // Direct embedding file: NumPy .npy (shared rules, Issue #1422) or raw
-                        // little-endian float32. SpeakerEmbeddingFile reads both and pads to the
-                        // expected dim; a malformed file is an InvalidDataException.
+                        // little-endian float32. SpeakerEmbeddingFile reads both; a malformed
+                        // file is an InvalidDataException. The values are fitted to the model
+                        // once it is loaded (only a zero-shot model is padded to 192).
                         try
                         {
-                            speakerEmbedding = SpeakerEmbeddingFile.Load(speakerEmbeddingPath);
+                            speakerEmbedding = SpeakerEmbeddingFile.ReadValues(File.ReadAllBytes(speakerEmbeddingPath));
+                            speakerEmbeddingFromFile = true;
                             LogInfo(
                                 quiet,
                                 $"Loaded speaker embedding from {speakerEmbeddingPath} ({speakerEmbedding.Length} values)");
@@ -980,11 +983,28 @@ internal static partial class Program
                                $"hasLid={model.HasLanguageId}, " +
                                $"hasProsody={model.HasProsody})");
 
+                // --speaker-embedding file: a zero-shot model (speaker_embedding without
+                // speaker_embedding_mask) takes 192 values, padded or truncated with a
+                // warning; a model with the mask takes the values as they are
+                // (docs/spec/inference-input-contract.toml [speaker_embedding.file]).
+                if (speakerEmbeddingFromFile && speakerEmbedding is not null)
+                {
+                    bool zeroShot = model.HasSpeakerEmbedding && !model.HasSpeakerEmbeddingMask;
+                    int fileLength = speakerEmbedding.Length;
+                    speakerEmbedding = SpeakerEmbeddingFile.FitForModel(speakerEmbedding, zeroShot, out bool adjusted);
+                    if (adjusted)
+                    {
+                        Console.Error.WriteLine(
+                            $"[WRN] Speaker embedding has {fileLength} values, expected "
+                            + $"{SpeakerEmbeddingFile.ExpectedDim}; padding/truncating");
+                    }
+                }
+
                 // Warmup: run dummy inferences to eliminate ORT JIT overhead
                 if (!noWarmup)
                 {
                     LogDebug(debug, quiet, "Running ORT warmup...");
-                    SessionFactory.Warmup(session);
+                    SessionFactory.Warmup(session, logger: new StderrWarningLogger(Console.Error));
                     LogDebug(debug, quiet, "ORT warmup complete");
                 }
 
@@ -1638,12 +1658,13 @@ internal static partial class Program
         Action<List<TimingWriter.PhonemeTimingEntry>>? timingSink = null,
         int hopSize = 256)
     {
-        // When a speaker embedding is supplied, the discrete sid is dropped
-        // (the two are mutually exclusive — see SynthesisInput.Validate). The
-        // CLI mutex check at line 413 already prevents an *explicit* --speaker
-        // alongside cloning options, so the only sid value that can reach this
-        // method when speakerEmbedding != null is the default 0 — which the
-        // record's Validate() also treats as "unset". We still null it out
+        // When a speaker embedding is supplied, the speaker id is 0 (the two
+        // are mutually exclusive — see SynthesisInput.Validate); a graph that
+        // declares sid still gets sid = 0 alongside the embedding
+        // (docs/spec/onnx-io-signature.toml [runtime_feed]). The CLI mutex
+        // check already prevents an *explicit* --speaker alongside cloning
+        // options, so the only sid value that can reach this method when
+        // speakerEmbedding != null is the default 0. We still set it
         // explicitly to make the intent obvious to readers.
         int effectiveSpeaker = speakerEmbedding is null ? speaker : 0;
 

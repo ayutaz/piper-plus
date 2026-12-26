@@ -51,7 +51,7 @@ const (
 	warmupNoiseW        = float32(0.5)
 	// warmupSpeakerEmbeddingDim is used when the model's speaker_embedding
 	// width is symbolic (CAM++ 192-dim, as in Python).
-	warmupSpeakerEmbeddingDim = 192
+	warmupSpeakerEmbeddingDim = symbolicSpeakerEmbeddingDim
 )
 
 // autoDetectIntraOpThreads returns min(logicalCores/2, maxIntraThreads),
@@ -172,18 +172,16 @@ func newWarmupInputData(caps ModelCapabilities, embDim int64) warmupInputData {
 		d.prosody = make([]int64, warmupPhonemeLength*3)
 	}
 	if caps.HasSpeakerEmbedding {
-		if embDim <= 0 {
-			embDim = warmupSpeakerEmbeddingDim
-		}
-		d.speakerEmbedding = make([]float32, embDim)
+		d.speakerEmbedding = make([]float32, speakerEmbeddingFeedDim(embDim))
 	}
 	return d
 }
 
 // warmup runs runs dummy inferences straight through the session (no
-// short-text padding), feeding sid / lid / prosody_features /
-// speaker_embedding as zeros only when the model declares them. It mirrors
-// Python's warmup_onnx_session.
+// short-text padding). It feeds exactly the inputs the graph declares
+// (buildFeed, as Synthesize does): sid / lid 0, zero prosody_features, a
+// zero speaker_embedding of the graph's width and speaker_embedding_mask 0.
+// It mirrors Python's warmup_onnx_session.
 func (e *OnnxEngine) warmup(runs int) error {
 	if e.session == nil {
 		return ErrModelClosed
@@ -191,64 +189,28 @@ func (e *OnnxEngine) warmup(runs int) error {
 	if runs <= 0 {
 		return nil
 	}
+	if err := e.checkAudioDtype(); err != nil {
+		return err
+	}
 	d := newWarmupInputData(e.capabilities, e.speakerEmbeddingDim)
 
-	var tensors []ort.Value
-	defer func() {
-		for _, t := range tensors {
-			_ = t.Destroy()
-		}
-	}()
-	add := func(v ort.Value, err error) error {
-		if err != nil {
-			return err
-		}
-		tensors = append(tensors, v)
-		return nil
-	}
-
-	// Same order as e.inputNames (newOnnxEngine).
-	if err := add(newTensorValue(ort.NewShape(1, warmupPhonemeLength), d.phonemeIDs)); err != nil {
+	tensors, err := e.buildFeed(feedInputs{
+		phonemeIDs:       d.phonemeIDs,
+		scales:           d.scales,
+		prosody:          d.prosody,
+		speakerEmbedding: d.speakerEmbedding,
+		// The zero embedding is the fallback, not a speaker: mask 0.
+		embeddingFromCaller: false,
+	})
+	if err != nil {
 		return err
 	}
-	if err := add(newTensorValue(ort.NewShape(1), []int64{warmupPhonemeLength})); err != nil {
-		return err
-	}
-	if err := add(newTensorValue(ort.NewShape(3), d.scales)); err != nil {
-		return err
-	}
-	if e.capabilities.HasSpeakerID {
-		if err := add(newTensorValue(ort.NewShape(1), []int64{0})); err != nil {
-			return err
-		}
-	}
-	if e.capabilities.HasLanguageID {
-		if err := add(newTensorValue(ort.NewShape(1), []int64{0})); err != nil {
-			return err
-		}
-	}
-	if d.prosody != nil {
-		if err := add(newTensorValue(ort.NewShape(1, warmupPhonemeLength, 3), d.prosody)); err != nil {
-			return err
-		}
-	}
-	if d.speakerEmbedding != nil {
-		if err := add(newTensorValue(ort.NewShape(1, int64(len(d.speakerEmbedding))), d.speakerEmbedding)); err != nil {
-			return err
-		}
-	}
-	if len(tensors) != len(e.inputNames) {
-		return fmt.Errorf("warmup built %d inputs for %d session inputs", len(tensors), len(e.inputNames))
-	}
+	defer destroyValues(tensors)
 
 	for i := 0; i < runs; i++ {
 		outputs := make([]ort.Value, len(e.outputNames))
 		err := e.session.Run(tensors, outputs)
-		for _, o := range outputs {
-			if o != nil {
-				_ = o.Destroy()
-			}
-		}
+		destroyValues(outputs)
 		if err != nil {
 			return err
 		}

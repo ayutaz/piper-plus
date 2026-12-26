@@ -52,6 +52,7 @@ on:
       - 'tests/fixtures/phoneme_input/inline_cases.json'
       - 'tests/fixtures/short_text/**'
       - 'tests/fixtures/ort_session/**'
+      - 'tests/fixtures/onnx_io_kinds/**'
       # Read by the SSML fixture tests (#1091).
       - 'tests/fixtures/ssml/**'
       - 'test/fixtures/speaker_encoder_golden.json'
@@ -129,6 +130,7 @@ on:
       - 'tests/fixtures/phoneme_input/inline_cases.json'
       - 'tests/fixtures/short_text/**'
       - 'tests/fixtures/ort_session/**'
+      - 'tests/fixtures/onnx_io_kinds/**'
       # Read by the SSML fixture tests (#1091).
       - 'tests/fixtures/ssml/**'
       - 'test/fixtures/speaker_encoder_golden.json'

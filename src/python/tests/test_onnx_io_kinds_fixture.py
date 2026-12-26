@@ -1,0 +1,154 @@
+"""tests/fixtures/onnx_io_kinds/ agrees with docs/spec/onnx-io-signature.toml.
+
+The runtimes' tests synthesize every case of cases.json to check that they
+feed exactly the inputs each kind declares ([runtime_feed]). These tests make
+sure the fixture they read says what the models are: each model matches its
+spec kind, cases.json lists the inputs / outputs the graph declares, and the
+negative case really has a float16 audio output.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+import tomllib
+from pathlib import Path
+
+import pytest
+
+
+pytestmark = pytest.mark.unit
+
+onnx = pytest.importorskip("onnx")
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+FIXTURE_DIR = REPO_ROOT / "tests" / "fixtures" / "onnx_io_kinds"
+CASES = json.loads((FIXTURE_DIR / "cases.json").read_text(encoding="utf-8"))
+SPEC = tomllib.loads(
+    (REPO_ROOT / "docs" / "spec" / "onnx-io-signature.toml").read_text(encoding="utf-8")
+)
+VARIANTS = {v["name"]: v for v in SPEC["variants"]}
+
+
+def _load_checker():
+    path = REPO_ROOT / "scripts" / "check_onnx_inputs.py"
+    spec = importlib.util.spec_from_file_location("check_onnx_inputs_kinds", path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["check_onnx_inputs_kinds"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+checker = _load_checker()
+
+
+def test_spec_points_at_this_fixture():
+    feed = SPEC["runtime_feed"]
+    assert feed["fixture"] == "tests/fixtures/onnx_io_kinds/cases.json"
+    assert (REPO_ROOT / feed["fixture_builder"]).is_file()
+    assert CASES["generated_by"] == feed["fixture_builder"]
+    assert feed["audio_dtype_error"].startswith("piper-plus: output: ")
+
+
+def test_case_names_are_unique():
+    names = [case["name"] for case in CASES["cases"]]
+    assert len(names) == len(set(names))
+
+
+def test_extra_repository_models_match_their_kind():
+    for kind, path in CASES["extra_cases_in_repo"].items():
+        ok, msg = checker.check_signature(REPO_ROOT / path, variant=kind)
+        assert ok, msg
+
+
+@pytest.mark.parametrize("case", CASES["cases"], ids=lambda c: c["name"])
+def test_case_describes_its_model(case):
+    model_path = REPO_ROOT / case["model"]
+    assert model_path.is_file(), case["model"]
+    assert (REPO_ROOT / case["config"]).is_file(), case["config"]
+    sig = checker.read_signature(model_path)
+    assert {k: {"dtype": d, "shape": s} for k, (d, s) in sig["inputs"].items()} == case[
+        "inputs"
+    ]
+    assert {
+        k: {"dtype": d, "shape": s} for k, (d, s) in sig["outputs"].items()
+    } == case["outputs"]
+    model = onnx.load(str(model_path), load_external_data=False)
+    assert [v.name for v in model.graph.output] == case["output_order"]
+
+    emb = case["inputs"].get("speaker_embedding")
+    assert case["speaker_embedding_dim"] == (emb["shape"][1] if emb else None)
+    assert (case["language_id"] is not None) == ("lid" in case["inputs"])
+
+    if case["kind"] is not None:
+        ok, msg = checker.check_signature(model_path, variant=case["kind"])
+        assert ok, msg
+        assert set(case["inputs"]) == set(VARIANTS[case["kind"]]["inputs"])
+        assert case["expect"] == "audio"
+    else:
+        # The negative case: same inputs as a real kind, float16 audio.
+        assert case["expect"] == "error"
+        assert case["error"] == "output-dtype"
+        assert case["outputs"]["output"]["dtype"] == "float16"
+
+
+def test_fixture_covers_the_kinds_runtimes_disagreed_on():
+    """Mask-less zero-shot, 256 + mask, sid + mask, lid-only, legacy sid, fp16."""
+    by_name = {case["name"]: case for case in CASES["cases"]}
+    zs = by_name["zero-shot-multilingual-prosody"]["inputs"]
+    assert "speaker_embedding" in zs and "speaker_embedding_mask" not in zs
+    assert "lid" in zs
+    assert (
+        by_name["v1.12-voice-cloning-multilingual-prosody"]["speaker_embedding_dim"]
+        == 256
+    )
+    sid_mask = by_name["fixture-426-sid-mask"]["inputs"]
+    assert {"sid", "speaker_embedding", "speaker_embedding_mask"} <= set(sid_mask)
+    upstream = by_name["legacy-upstream-multispeaker"]
+    assert "durations" not in upstream["outputs"]
+    assert upstream["inputs"]["sid"]["shape"] == [1]
+    assert any(case["expect"] == "error" for case in CASES["cases"])
+
+
+@pytest.mark.inference
+@pytest.mark.parametrize("case", CASES["cases"], ids=lambda c: c["name"])
+def test_case_runs_with_the_declared_feed(case):
+    """Feeding exactly the declared inputs runs; the reference for runtimes."""
+    np = pytest.importorskip("numpy")
+    ort = pytest.importorskip("onnxruntime")
+    session = ort.InferenceSession(
+        str(REPO_ROOT / case["model"]), providers=["CPUExecutionProvider"]
+    )
+    ids = CASES["phoneme_ids"]
+    feed = {
+        "input": np.array([ids], dtype=np.int64),
+        "input_lengths": np.array([len(ids)], dtype=np.int64),
+        "scales": np.array([0.667, 1.0, 0.8], dtype=np.float32),
+    }
+    inputs = case["inputs"]
+    if "sid" in inputs:
+        feed["sid"] = np.array([0], dtype=np.int64)
+    if "lid" in inputs:
+        feed["lid"] = np.array([case["language_id"]], dtype=np.int64)
+    if "prosody_features" in inputs:
+        feed["prosody_features"] = np.zeros((1, len(ids), 3), dtype=np.int64)
+    if "speaker_embedding" in inputs:
+        feed["speaker_embedding"] = np.zeros(
+            (1, case["speaker_embedding_dim"]), dtype=np.float32
+        )
+    if "speaker_embedding_mask" in inputs:
+        feed["speaker_embedding_mask"] = np.zeros((1, 1), dtype=np.int64)
+    outputs = dict(zip(case["output_order"], session.run(None, feed), strict=True))
+    audio = outputs["output"]
+    assert audio.size > 0
+    expected = case["outputs"]["output"]["dtype"]
+    assert audio.dtype == np.dtype(expected)
+    if "speaker_embedding_mask" not in inputs and "speaker_embedding" in inputs:
+        # A mask fed to a graph that does not declare it is an error: what
+        # the runtimes did before (onnx-io-signature.toml [runtime_feed]).
+        with pytest.raises(Exception, match="speaker_embedding_mask"):
+            session.run(
+                None, {**feed, "speaker_embedding_mask": np.zeros((1, 1), np.int64)}
+            )

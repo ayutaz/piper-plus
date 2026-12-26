@@ -35,7 +35,7 @@ max_gaps = 173
 
 [meta]
 spec_version = "1.0"
-last_updated = "2026-12-22"
+last_updated = "2026-12-26"
 canonical_source = "scripts/check_feature_matrix.py"
 forward_compat_policy = "strict"
 
@@ -1640,7 +1640,7 @@ status = "implemented"
 files = ["src/wasm/openjtalk-web/src/index.js", "src/wasm/openjtalk-web/src/onnx-input-contract.js"]
 tests = ["src/wasm/openjtalk-web/test/js/test-piper-plus-speaker-embedding.js", "src/wasm/openjtalk-web/test/js/test-onnx-input-contract.js"]
 refs = ["speakerEmbedding", "createSpeakerFeeds"]
-note = "ライブラリの synthesize / synthesizeStreaming / synthesizeSsml の options.speakerEmbedding (Float32Array)。CLI (bin/piper-cli.js) には --speaker-embedding が無く、speaker_embedding 入力を持つモデルには常にゼロ埋め込み + mask=0 を渡す"
+note = "ライブラリの synthesize / synthesizeStreaming / synthesizeSsml の options.speakerEmbedding (Float32Array)。CLI (bin/piper-cli.js) には --speaker-embedding が無く、speaker_embedding 入力を持つモデルにはグラフの幅のゼロ埋め込みを渡す (mask は宣言があるときだけ 0)"
 
 [feature.cells."WASM npm (G2P)"]
 status = "n/a"
@@ -1669,11 +1669,11 @@ reason = "G2P だけのパッケージ (C API の JNI)。音声合成と CLI の
 
 [feature.cells."Docker python-inference"]
 status = "gap"
-reason = "CLI (--text) にも HTTP API (/v1/audio/speech、/synthesize) にも speaker_embedding を渡す入口が無い。speaker_embedding 入力を持つ zero-shot モデルには常にゼロ埋め込み + mask=0 を渡す (inference.py の PiperInferenceEngine._build_inputs)。同じ Python 系の piper_plus.http_server は JSON の speaker_embedding を受ける"
+reason = "CLI (--text) にも HTTP API (/v1/audio/speech、/synthesize) にも speaker_embedding を渡す入口が無い。speaker_embedding 入力を持つモデルには常にグラフの幅のゼロ埋め込みを渡す (mask は宣言があるときだけ 0。inference.py の PiperInferenceEngine._build_inputs)。同じ Python 系の piper_plus.http_server は JSON の speaker_embedding を受ける"
 
 [feature.cells."Docker webui"]
 status = "gap"
-reason = "UI に埋め込みを渡す欄が無く、speaker_embedding 入力を持つモデルには常にゼロ埋め込み + mask=0 を渡す (app.py の _build_session_inputs)"
+reason = "UI に埋め込みを渡す欄が無く、speaker_embedding 入力を持つモデルには常にグラフの幅のゼロ埋め込みを渡す (mask は宣言があるときだけ 0。app.py の _build_session_inputs)"
 
 [[feature]]
 key = "voice_cloning"
@@ -1781,6 +1781,125 @@ status = "gap"
 reason = "UI に参照音声のアップロード欄が無く、speaker encoder も無い"
 
 [[feature]]
+key = "onnx_runtime_feed"
+label = "ONNX 入力をグラフの宣言どおりに渡し、出力を名前で読む"
+contract = "docs/spec/onnx-io-signature.toml"
+test_pattern = "onnx_?io_?kinds|OnnxIoKinds|onnx-io-kinds|runtime_feed"
+env = []
+cli_flags = []
+
+[feature.cells."Python G2P"]
+status = "n/a"
+reason = "G2P (音素化) だけのパッケージで、ONNX モデルを推論する入口が無い"
+
+[feature.cells."Python runtime"]
+status = "implemented"
+files = ["src/python_run/piper_plus/voice.py", "src/python_run/piper_plus/api/engine.py", "src/python_run/piper_plus/http_server.py", "src/python_run/piper_plus/__main__.py"]
+tests = ["src/python_run/tests/test_onnx_io_kinds_feed.py"]
+refs = ["tests/fixtures/onnx_io_kinds/cases.json"]
+note = "voice.py の fill_declared_inputs / read_audio_and_durations を PiperVoice・PiperPlus (api/engine.py)・warmup (inline と piper_train の共有版) が使う。sid は [id] の形、lid は言語の指定が無くても 0。HTTP サーバーは埋め込みの幅をグラフで検査する。CLI は wrong-dtype を 1 行の stderr と終了コード 1 で返す。テストは fixture の全 case を PiperVoice / PiperPlus / CLI / HTTP / warmup で合成する"
+
+[feature.cells."C# Core"]
+status = "implemented"
+files = ["src/csharp/PiperPlus.Core/Inference/OnnxFeed.cs", "src/csharp/PiperPlus.Core/Inference/PiperSession.cs", "src/csharp/PiperPlus.Core/Inference/SessionFactory.cs"]
+tests = ["src/csharp/PiperPlus.Core.Tests/OnnxIoKindsContractTests.cs"]
+refs = ["tests/fixtures/onnx_io_kinds/cases.json"]
+note = "OnnxFeed が宣言された入力だけを作る。埋め込みを渡しても sid を落とさない。warmup も mask を宣言どおりに渡し、fp16 の出力は警告して読み込みは続ける (合成で wrong-dtype)。幅の違う埋め込みは piper-plus: speaker_embedding: wrong-dim"
+
+[feature.cells."C# CLI"]
+status = "implemented"
+files = ["src/csharp/PiperPlus.Cli/Program.cs", "src/csharp/PiperPlus.Cli/SpeakerEmbeddingFile.cs"]
+tests = ["src/csharp/PiperPlus.Cli.Tests/OnnxIoKindsCliTests.cs"]
+refs = ["tests/fixtures/onnx_io_kinds/cases.json"]
+note = "SpeakerEmbeddingFile.FitForModel: zero-shot モデルだけ 192 に 0 埋め・切り詰め、mask 付きのモデルはそのモデルの幅"
+
+[feature.cells."Rust core"]
+status = "implemented"
+files = ["src/rust/piper-core/src/engine.rs", "src/rust/piper-core/src/wasm.rs"]
+tests = ["src/rust/piper-core/tests/test_onnx_io_kinds.rs"]
+refs = ["tests/fixtures/onnx_io_kinds/cases.json"]
+note = "symbolic な幅の 0 埋めは 192。出力の dtype エラーは OUTPUT_DTYPE_ERROR_PREFIX。WasmVoice に synthesize_ids_with_embedding を足し、zero-shot モデルにも speaker_embedding を渡す"
+
+[feature.cells."Rust CLI"]
+status = "implemented"
+files = ["src/rust/piper-cli/src/main.rs"]
+tests = ["src/rust/piper-cli/tests/test_onnx_io_kinds.rs"]
+refs = ["tests/fixtures/onnx_io_kinds/cases.json"]
+note = "--speaker-embedding のファイルは zero-shot モデルのときだけ 192 に合わせる"
+
+[feature.cells."Rust G2P"]
+status = "n/a"
+reason = "G2P (音素化) だけの crate で、ONNX モデルを推論する入口が無い"
+
+[feature.cells."Rust WASM"]
+status = "n/a"
+reason = "G2P (音素化) と SSML 解析だけを公開する wasm-bindgen パッケージで、ONNX モデルを推論する入口が無い"
+
+[feature.cells."Go runtime"]
+status = "implemented"
+files = ["src/go/piperplus/onnx_feed.go", "src/go/piperplus/engine.go", "src/go/piperplus/ort_session.go", "src/go/piperplus/errors.go"]
+tests = ["src/go/piperplus/onnx_io_kinds_integration_test.go"]
+refs = ["tests/fixtures/onnx_io_kinds/cases.json"]
+note = "buildFeed が宣言された入力だけを作り、checkAudioDtype が float32 以外を OutputDtypeError にする。fp16 の出力で warmup が panic していたのを直した。テストは integration タグ (go-ci の integration-test job)"
+
+[feature.cells."Go CLI"]
+status = "implemented"
+files = ["src/go/cmd/piper-plus/main.go"]
+tests = ["src/go/cmd/piper-plus/onnx_io_kinds_integration_test.go"]
+refs = ["tests/fixtures/onnx_io_kinds/cases.json"]
+note = "--batch の phoneme_ids と --speaker-embedding で fixture の全 case を合成する。ORT が無いと Skip (test-skip-allowlist.toml に記載)"
+
+[feature.cells."Go G2P"]
+status = "n/a"
+reason = "G2P (音素化) だけの Go module で、ONNX モデルを推論する入口が無い"
+
+[feature.cells."WASM npm (TTS)"]
+status = "implemented"
+files = ["src/wasm/openjtalk-web/src/onnx-input-contract.js", "src/wasm/openjtalk-web/src/index.js", "src/wasm/openjtalk-web/bin/piper-cli.js"]
+tests = ["src/wasm/openjtalk-web/test/js/test-onnx-io-kinds.js"]
+refs = ["tests/fixtures/onnx_io_kinds/cases.json"]
+note = "readInputContract / createIdFeeds / readSynthesisOutputs を _buildFeeds と Node CLI が使う。sid は宣言があれば 0 (公開 API に speaker id は無い)。テストは npm run test:onnx-inputs。WebGPU の経路は test:browser"
+
+[feature.cells."WASM npm (G2P)"]
+status = "n/a"
+reason = "G2P (音素化) だけの npm パッケージで、ONNX モデルを推論する入口が無い"
+
+[feature.cells."C API"]
+status = "implemented"
+files = ["src/cpp/piper.cpp", "src/cpp/piper.hpp", "src/cpp/main.cpp", "src/cpp/piper_plus_c_api.cpp"]
+tests = ["src/cpp/tests/test_onnx_io_kinds.cpp", "src/cpp/tests/test_onnx_io_kinds_cli.cpp"]
+refs = ["tests/fixtures/onnx_io_kinds/cases.json"]
+note = "幅をグラフから読み、float32OutputData() で出力の dtype を確かめる。checkSpeakerEmbeddingWidth は dimension-mismatch。CLI は fitSpeakerEmbeddingForModel で zero-shot だけ 192 に合わせ、例外を stderr に出して EXIT_FAILURE。warmup は出力を読まない"
+
+[feature.cells."iOS SPM"]
+status = "implemented"
+via = "C API"
+files = ["Sources/PiperPlus/PiperPlus.swift"]
+note = "C API を包むだけで、入力の組み立ては libpiper_plus"
+
+[feature.cells."Swift G2P"]
+status = "n/a"
+reason = "Rust G2P の FFI ラッパーで G2P だけ。ONNX モデルを推論する入口が無い"
+
+[feature.cells."Kotlin Android"]
+status = "n/a"
+reason = "G2P (音素化) だけの Android ライブラリで、ONNX モデルを推論する入口が無い"
+
+[feature.cells."Docker python-inference"]
+status = "implemented"
+files = ["docker/python-inference/inference.py", "src/python/piper_train/ort_utils.py"]
+tests = ["src/python/tests/test_onnx_runtime_feed_kinds.py"]
+refs = ["tests/fixtures/onnx_io_kinds/cases.json"]
+note = "piper_train.ort_utils の build_conditioning_feed / run_and_read_outputs を使う (infer_onnx.py・huggingface-space・tools/benchmark も同じ)。mask の無い zero-shot モデルを読み込みで拒否していたのをやめた"
+
+[feature.cells."Docker webui"]
+status = "implemented"
+files = ["docker/webui/app.py", "src/python/piper_train/ort_utils.py"]
+tests = ["docker/webui/test_app.py"]
+refs = ["tests/fixtures/onnx_io_kinds/cases.json"]
+note = "_build_session_inputs が build_conditioning_feed を使う。韻律が空のときに prosody_features が欠けていたのも直した"
+
+[[feature]]
 key = "speaker_select"
 label = "話者 ID の指定"
 contract = "docs/spec/inference-input-contract.toml"
@@ -1856,7 +1975,7 @@ reason = "G2P (音素化) だけの Go module で、音声合成と CLI の入�
 
 [feature.cells."WASM npm (TTS)"]
 status = "gap"
-reason = "ライブラリの synthesize に speakerId オプションが無く、推論時に sid テンソルを渡さない (index.js の _infer)。CLI (bin/piper-cli.js) にも --speaker / --speaker-id が無く、JSONL 各行の speaker_id でしか選べない"
+reason = "公開 API では speaker id を指定できない。宣言があれば 0 を渡す (index.js の _buildFeeds)。CLI (bin/piper-cli.js) にも --speaker / --speaker-id が無く、JSONL 各行の speaker_id でしか選べない"
 
 [feature.cells."WASM npm (G2P)"]
 status = "n/a"

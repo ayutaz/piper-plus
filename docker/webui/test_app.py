@@ -7,10 +7,15 @@ module.
 """
 
 import ast
+import importlib.util
+import json
+import shutil
 import textwrap
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
+import onnxruntime
 import pytest
 
 
@@ -18,7 +23,24 @@ import pytest
 # Extract target functions from app.py without importing the module
 # ---------------------------------------------------------------------------
 _APP_PY = Path(__file__).resolve().parent / "app.py"
+_REPO_ROOT = _APP_PY.parents[2]
 _source = _APP_PY.read_text(encoding="utf-8")
+
+
+def _load_ort_utils():
+    """piper_train/ort_utils.py, which app.py imports its feed helpers from.
+
+    piper_train is not installed in the WebUI test environment; the module
+    needs only numpy and onnxruntime, so it is loaded from its file.
+    """
+    path = _REPO_ROOT / "src" / "python" / "piper_train" / "ort_utils.py"
+    spec = importlib.util.spec_from_file_location("webui_test_ort_utils", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_ort_utils = _load_ort_utils()
 
 # Parse the constant
 _tree = ast.parse(_source)
@@ -49,6 +71,8 @@ def _extract_function(name: str) -> str:
 _ns: dict = {
     "_SHORT_TEXT_THRESHOLD": _SHORT_TEXT_THRESHOLD,
     "np": np,
+    "build_conditioning_feed": _ort_utils.build_conditioning_feed,
+    "run_and_read_outputs": _ort_utils.run_and_read_outputs,
 }
 exec(  # noqa: S102
     textwrap.dedent(
@@ -330,55 +354,90 @@ class TestBuildSessionInputs:
         assert inputs["prosody_features"][0, 0].tolist() == [1, 2, 3]
         assert inputs["prosody_features"][0, 1].tolist() == [0, 0, 0]
 
-    def test_malformed_export_only_speaker_embedding_raises(self):
-        """PR #320 declares speaker_embedding + speaker_embedding_mask as a
-        pair. A model with only one declared is a malformed export — fail
-        loud here, not with a cryptic ORT error downstream."""
+    def test_zero_shot_export_without_mask_gets_no_mask(self):
+        """The current zero-shot exports declare speaker_embedding without
+        speaker_embedding_mask. They used to be refused as a "malformed
+        export" (PR #320 pairing), so none of them could run here.
+        docs/spec/onnx-io-signature.toml [runtime_feed]: the mask is fed only
+        when declared and its absence is never refused."""
         session = _FakeOnnxSession(
             [
                 ("input", ["batch", "seq"]),
                 ("input_lengths", ["batch"]),
                 ("scales", [3]),
-                ("speaker_embedding", ["batch", 256]),
-                # speaker_embedding_mask intentionally omitted
+                ("speaker_embedding", ["batch", 192]),
+                ("lid", ["batch"]),
             ]
         )
-        with pytest.raises(RuntimeError, match="Malformed ONNX export"):
-            _build_session_inputs(
-                session=session,
-                phoneme_ids=self._phoneme_ids(),
-                prosody_features_data=[],
-                speaker_id=0,
-                language="ja",
-                language_id_map={"ja": 0},
-                noise_scale=0.4,
-                length_scale=1.0,
-                noise_scale_w=0.5,
-            )
+        inputs = _build_session_inputs(
+            session=session,
+            phoneme_ids=self._phoneme_ids(),
+            prosody_features_data=[],
+            speaker_id=0,
+            language="en",
+            language_id_map={"ja": 0, "en": 1},
+            noise_scale=0.4,
+            length_scale=1.0,
+            noise_scale_w=0.5,
+        )
+        assert set(inputs) == {
+            "input",
+            "input_lengths",
+            "scales",
+            "speaker_embedding",
+            "lid",
+        }
+        assert inputs["speaker_embedding"].shape == (1, 192)
+        assert inputs["lid"].tolist() == [1]
 
-    def test_malformed_export_only_mask_raises(self):
-        """Inverse — mask declared but embedding missing."""
+    def test_mask_without_embedding_is_fed_zero(self):
+        """Every declared input is fed: the mask alone gets 0."""
         session = _FakeOnnxSession(
             [
                 ("input", ["batch", "seq"]),
                 ("input_lengths", ["batch"]),
                 ("scales", [3]),
                 ("speaker_embedding_mask", ["batch", 1]),
-                # speaker_embedding intentionally omitted
             ]
         )
-        with pytest.raises(RuntimeError, match="Malformed ONNX export"):
-            _build_session_inputs(
-                session=session,
-                phoneme_ids=self._phoneme_ids(),
-                prosody_features_data=[],
-                speaker_id=0,
-                language="ja",
-                language_id_map={"ja": 0},
-                noise_scale=0.4,
-                length_scale=1.0,
-                noise_scale_w=0.5,
-            )
+        inputs = _build_session_inputs(
+            session=session,
+            phoneme_ids=self._phoneme_ids(),
+            prosody_features_data=[],
+            speaker_id=0,
+            language="ja",
+            language_id_map={"ja": 0},
+            noise_scale=0.4,
+            length_scale=1.0,
+            noise_scale_w=0.5,
+        )
+        assert "speaker_embedding" not in inputs
+        assert inputs["speaker_embedding_mask"].tolist() == [[0]]
+
+    def test_prosody_declared_without_data_is_fed_zeros(self):
+        """A declared prosody_features input is always fed (zeros when the
+        text gave no prosody), or ORT refuses the call."""
+        session = _FakeOnnxSession(
+            [
+                ("input", ["batch", "seq"]),
+                ("input_lengths", ["batch"]),
+                ("scales", [3]),
+                ("prosody_features", ["batch", "seq", 3]),
+            ]
+        )
+        inputs = _build_session_inputs(
+            session=session,
+            phoneme_ids=self._phoneme_ids(),
+            prosody_features_data=[],
+            speaker_id=0,
+            language="ja",
+            language_id_map={},
+            noise_scale=0.4,
+            length_scale=1.0,
+            noise_scale_w=0.5,
+        )
+        assert inputs["prosody_features"].shape == (1, 5, 3)
+        assert not inputs["prosody_features"].any()
 
 
 # ---------------------------------------------------------------------------
@@ -416,10 +475,9 @@ _PLAN_IDS = [9] + [0] * 6 + [5, 6, 7] + [0] * 4 + [10]
 
 
 def _load_synthesize(phoneme_ids, config, session, calls):
-    from types import SimpleNamespace
-
     ns: dict = {
         "np": np,
+        "run_and_read_outputs": _ort_utils.run_and_read_outputs,
         "_build_session_inputs": _build_session_inputs,
         "_is_short_text": _is_short_text,
         "gr": SimpleNamespace(Warning=lambda *_a, **_kw: None, Error=RuntimeError),
@@ -439,7 +497,14 @@ def _load_synthesize(phoneme_ids, config, session, calls):
         ids, prosody, *, noise_scale, length_scale, noise_scale_w, has_bos_eos=True
     ):
         calls.append(
-            ("prepare", list(ids), noise_scale, length_scale, noise_scale_w, has_bos_eos)
+            (
+                "prepare",
+                list(ids),
+                noise_scale,
+                length_scale,
+                noise_scale_w,
+                has_bos_eos,
+            )
         )
         return SimpleNamespace(
             phoneme_ids=list(_PLAN_IDS),
@@ -499,3 +564,118 @@ class TestSynthesizeShortText:
         assert (hop_size, sample_rate) == (512, 44100)
         assert result[0] == 44100
         assert len(result[1]) == 100
+
+
+# ---------------------------------------------------------------------------
+# synthesize() on every ONNX kind (docs/spec/onnx-io-signature.toml
+# [runtime_feed], shared fixture tests/fixtures/onnx_io_kinds/cases.json)
+# ---------------------------------------------------------------------------
+# The real onnxruntime session runs each fixture model through synthesize();
+# only text -> IDs and the short-text helpers (piper_train, not installed
+# here) are pass-through stand-ins.
+_KINDS_DIR = _REPO_ROOT / "tests" / "fixtures" / "onnx_io_kinds"
+_KINDS = json.loads((_KINDS_DIR / "cases.json").read_text(encoding="utf-8"))
+_KIND_IDS: list[int] = _KINDS["phoneme_ids"]
+_WRONG_DTYPE = "piper-plus: output: wrong-dtype"
+
+
+class _RecordingSession:
+    def __init__(self, session):
+        self._session = session
+        self.feeds: list[dict] = []
+
+    def __getattr__(self, name):
+        return getattr(self._session, name)
+
+    def run(self, output_names, feed, *args, **kwargs):
+        self.feeds.append(dict(feed))
+        return self._session.run(output_names, feed, *args, **kwargs)
+
+
+def _synthesize_for_kind(case: dict, tmp_path: Path):
+    model = tmp_path / Path(case["model"]).name
+    shutil.copyfile(_REPO_ROOT / case["model"], model)
+    config = json.loads((_REPO_ROOT / case["config"]).read_text(encoding="utf-8"))
+    session = _RecordingSession(onnxruntime.InferenceSession(str(model)))
+
+    ns: dict = {
+        "np": np,
+        "run_and_read_outputs": _ort_utils.run_and_read_outputs,
+        "_build_session_inputs": _build_session_inputs,
+        "_is_short_text": _is_short_text,
+        "gr": SimpleNamespace(Warning=lambda *_a, **_kw: None, Error=RuntimeError),
+        "_get_config": lambda _path: config,
+        "_get_session": lambda _path: session,
+        "text_to_phoneme_ids_and_prosody": lambda *_a, **_kw: (
+            list(_KIND_IDS),
+            [None] * len(_KIND_IDS),
+        ),
+        "ids_have_bos_eos": lambda *_a, **_kw: True,
+        "prepare_short_text_input": lambda ids, prosody, **kw: SimpleNamespace(
+            phoneme_ids=list(ids),
+            prosody_features=prosody,
+            noise_scale=kw["noise_scale"],
+            length_scale=kw["length_scale"],
+            noise_scale_w=kw["noise_scale_w"],
+        ),
+        "trim_short_text_output": lambda audio, *_a, **_kw: audio,
+    }
+    exec(_extract_function("audio_float_to_int16"), ns)  # noqa: S102
+    exec(_extract_function("synthesize"), ns)  # noqa: S102
+    return ns["synthesize"], session, config
+
+
+class TestSynthesizeEveryOnnxKind:
+    @pytest.mark.parametrize(
+        "case",
+        [c for c in _KINDS["cases"] if c["expect"] == "audio"],
+        ids=[c["name"] for c in _KINDS["cases"] if c["expect"] == "audio"],
+    )
+    def test_audio_and_declared_feed(self, case, tmp_path):
+        synthesize, session, config = _synthesize_for_kind(case, tmp_path)
+        language = case["language"] or "ja"
+        sample_rate, audio = synthesize(
+            "a longer sentence", "model.onnx", 0, language, 0.667, 1.0, 0.8
+        )
+        assert sample_rate == config["audio"]["sample_rate"]
+        assert audio.dtype == np.int16
+        assert audio.ndim == 1
+        assert audio.size > 0
+
+        feed = session.feeds[-1]
+        declared = case["inputs"]
+        assert set(feed) == set(declared)
+        for name, spec in declared.items():
+            assert feed[name].dtype == np.dtype(spec["dtype"]), name
+        if "sid" in declared:
+            assert feed["sid"].reshape(-1).tolist() == [0]
+        if "lid" in declared:
+            assert feed["lid"].reshape(-1).tolist() == [
+                config.get("language_id_map", {}).get(language, 0)
+            ]
+        if "speaker_embedding" in declared:
+            width = declared["speaker_embedding"]["shape"][1]
+            assert feed["speaker_embedding"].shape == (
+                1,
+                width if isinstance(width, int) else 192,
+            )
+        if "speaker_embedding_mask" in declared:
+            assert feed["speaker_embedding_mask"].reshape(-1).tolist() == [0]
+
+    @pytest.mark.parametrize(
+        "case",
+        [c for c in _KINDS["cases"] if c["expect"] == "error"],
+        ids=[c["name"] for c in _KINDS["cases"] if c["expect"] == "error"],
+    )
+    def test_non_float32_audio_output_is_an_error(self, case, tmp_path):
+        synthesize, _session, _config = _synthesize_for_kind(case, tmp_path)
+        with pytest.raises(ValueError, match=f"^{_WRONG_DTYPE}"):
+            synthesize(
+                "a longer sentence",
+                "model.onnx",
+                0,
+                case["language"] or "ja",
+                0.667,
+                1.0,
+                0.8,
+            )

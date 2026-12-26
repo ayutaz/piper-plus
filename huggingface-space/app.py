@@ -36,6 +36,10 @@ import zero_shot  # noqa: E402
 from download_models import download_models  # noqa: E402
 
 from piper_train.infer_onnx import text_to_phoneme_ids_and_prosody  # noqa: E402
+from piper_train.ort_utils import (  # noqa: E402
+    build_conditioning_feed,
+    run_and_read_outputs,
+)
 
 
 # Ensure models are downloaded
@@ -159,27 +163,22 @@ def synthesize_speech(
     text_lengths = np.array([text_array.shape[1]], dtype=np.int64)
     scales = np.array([noise_scale, length_scale, noise_w], dtype=np.float32)
 
-    # Handle speaker ID for multi-speaker models
-    sid = None
-    if config.get("num_speakers", 1) > 1:
-        sid = np.array([speaker_id], dtype=np.int64)
-
     # Run inference
     try:
+        # sid / lid / speaker_embedding / mask as the graph declares them
+        # (docs/spec/onnx-io-signature.toml [runtime_feed]); this tab takes
+        # no reference audio, so a zero-shot model gets the zero embedding.
         inputs = {
             "input": text_array,
             "input_lengths": text_lengths,
             "scales": scales,
+            **build_conditioning_feed(
+                model,
+                speaker_id=speaker_id,
+                language_id=language_id_map.get(language, 0),
+            ),
         }
-
-        if sid is not None:
-            inputs["sid"] = sid
-
-        # Add language ID (lid) if the model supports multilingual conditioning
         input_names_set = {inp.name for inp in model.get_inputs()}
-        if "lid" in input_names_set:
-            lid_value = language_id_map.get(language, 0)
-            inputs["lid"] = np.array([lid_value], dtype=np.int64)
 
         # Add prosody_features if the model requires them
         if "prosody_features" in input_names_set:
@@ -200,7 +199,9 @@ def synthesize_speech(
                     (1, num_phonemes, 3), dtype=np.int64
                 )
 
-        audio = model.run(None, inputs)[0]
+        # Read by name; a non-float32 audio output is refused
+        # ("piper-plus: output: wrong-dtype").
+        audio, _durations = run_and_read_outputs(model, inputs)
 
         # Remove batch and channel dimensions
         audio = audio.squeeze()

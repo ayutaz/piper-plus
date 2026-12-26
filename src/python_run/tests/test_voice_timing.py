@@ -423,8 +423,10 @@ class TestSynthesizeWithTimingParameters:
         assert call_args is not None
         feeds = call_args[0][1]
         assert "sid" in feeds
-        # shape is [1, 1]
-        assert int(feeds["sid"][0][0]) == 2
+        # The graph's rank-1 [batch] shape ([runtime_feed] of
+        # docs/spec/onnx-io-signature.toml); the old [1, 1] was rejected by
+        # ORT ("Invalid rank for input: sid").
+        assert feeds["sid"].tolist() == [2]
 
 
 class TestSynthesizeWithTimingSpeakerEmbedding:
@@ -743,9 +745,7 @@ class TestSynthesizeWithTimingOffsetAnchoring:
 
         assert timing is not None
         silence_samples = int(silence * self.SAMPLE_RATE)
-        expected_ms = (
-            self.AUDIO_SAMPLES + silence_samples
-        ) / self.SAMPLE_RATE * 1000.0
+        expected_ms = (self.AUDIO_SAMPLES + silence_samples) / self.SAMPLE_RATE * 1000.0
         first_of_second = timing.phonemes[len(self.ORIGINAL_IDS)]
         assert first_of_second.start_ms == pytest.approx(expected_ms, abs=0.05)
 

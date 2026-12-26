@@ -183,6 +183,39 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
                  piper::Voice &voice, piper::SynthesisResult &result,
                  bool jsonInput, std::unique_ptr<piper::CustomDictionary> &customDict);
 
+// The CLI rule for a speaker embedding given by --speaker-embedding or by a
+// JSONL line's "speaker_embedding" (docs/spec/onnx-io-signature.toml
+// [runtime_feed]): a model with speaker_embedding_mask needs exactly the width
+// its graph declares, a zero-shot model (no mask) gets the values padded or
+// truncated to its declared width, as the Rust and C# CLIs do. A wrong width
+// for a mask model throws std::invalid_argument with the core's
+// "piper-plus: speaker_embedding: dimension-mismatch" message; it used to be
+// fitted to 192 and then dropped for the zero fallback (mask 0) without an
+// error. Returns false when the model has no speaker_embedding input.
+static bool fitSpeakerEmbeddingForModel(std::vector<float>& emb, const piper::ModelSession& session,
+                                        const char* source) {
+    if (session.hasSpeakerEmbeddingInput) {
+        if (static_cast<std::int64_t>(emb.size()) != session.speakerEmbeddingDim) {
+            throw std::invalid_argument("piper-plus: speaker_embedding: dimension-mismatch (" +
+                                        std::string(source) + " has " + std::to_string(emb.size()) +
+                                        " values, model expects " +
+                                        std::to_string(session.speakerEmbeddingDim) + ")");
+        }
+        return true;
+    }
+    if (session.hasSpeakerEmbedding) {
+        piper::fitSpeakerEmbeddingDimIn(
+            emb,
+            [source](std::size_t actual, std::int64_t expected) {
+                spdlog::warn("{} has {} values, expected {}; padding/truncating", source, actual,
+                             expected);
+            },
+            session.speakerEmbeddingDim);
+        return true;
+    }
+    return false;
+}
+
 // Print the usage notice of the first candidate that names a model with one
 // (docs/reference/model-resolution.md §9). Goes to stderr directly — not
 // spdlog — so --quiet does not hide it, and stdout stays untouched. Printed at
@@ -474,23 +507,9 @@ int main(int argc, char *argv[]) {
       // with its header bytes as values (issue #1422).
       try {
           auto emb = piper::readSpeakerEmbeddingFileIn(*runConfig.speakerEmbeddingPath);
-          if (voice.session.hasSpeakerEmbeddingInput) {
-              // Voice cloning with a mask: the model's own dimension, exactly.
-              auto expected = static_cast<size_t>(voice.session.speakerEmbeddingDim);
-              if (emb.size() != expected) {
-                  spdlog::error(
-                      "Speaker embedding dimension mismatch: file has {} dims, "
-                      "model expects {}.",
-                      emb.size(), expected);
-                  return EXIT_FAILURE;
-              }
-          } else if (voice.session.hasSpeakerEmbedding) {
-              // Zero-shot: 192 values, padded or truncated as the Rust and C# CLIs.
-              piper::fitSpeakerEmbeddingDimIn(emb, [](std::size_t actual, std::int64_t expected) {
-                  spdlog::warn("Speaker embedding has {} values, expected {}; padding/truncating",
-                               actual, expected);
-              });
-          } else {
+          // Voice cloning with a mask: the model's own dimension, exactly.
+          // Zero-shot: the model's declared width, padded or truncated.
+          if (!fitSpeakerEmbeddingForModel(emb, voice.session, "--speaker-embedding")) {
               // Only a model with no speaker_embedding input ignores it.
               spdlog::warn(
                   "Model has no speaker_embedding input; --speaker-embedding "
@@ -528,15 +547,25 @@ int main(int argc, char *argv[]) {
   string line;
   piper::SynthesisResult result;
 
-  if (runConfig.textInput) {
-    // Single-shot mode: process text from --text and exit
-    line = runConfig.textInput.value();
-    processLine(line, runConfig, piperConfig, voice, result, false, customDict);
-  } else {
-    // Interactive mode: read lines from stdin
-    while (getline(cin, line)) {
-      processLine(line, runConfig, piperConfig, voice, result, runConfig.jsonInput, customDict);
-    }
+  // A synthesis error (e.g. "piper-plus: output: wrong-dtype" for a model
+  // whose audio output is not float32) is printed as is, and the CLI exits
+  // with an error, instead of aborting on an uncaught exception.
+  try {
+      if (runConfig.textInput) {
+          // Single-shot mode: process text from --text and exit
+          line = runConfig.textInput.value();
+          processLine(line, runConfig, piperConfig, voice, result, false, customDict);
+      } else {
+          // Interactive mode: read lines from stdin
+          while (getline(cin, line)) {
+              processLine(line, runConfig, piperConfig, voice, result, runConfig.jsonInput,
+                          customDict);
+          }
+      }
+  } catch (const std::exception& e) {
+      cerr << e.what() << endl;
+      piper::terminate(piperConfig);
+      return EXIT_FAILURE;
   }
 
   piper::terminate(piperConfig);
@@ -742,17 +771,24 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
     }
 
     if (lineRoot.contains("speaker_embedding")) {
-      // Override speaker embedding from JSON array of 192 floats
-      std::vector<float> emb;
-      for (const auto &val : lineRoot["speaker_embedding"]) {
-        emb.push_back(val.get<float>());
-      }
-      if (emb.size() != 192) {
-        spdlog::warn("JSONL speaker_embedding has {} elements, expected 192. Padding/truncating.",
-                     emb.size());
-        emb.resize(192, 0.0f);
-      }
-      voice.synthesisConfig.speakerEmbedding = std::move(emb);
+        // Override speaker embedding from a JSON array of floats, fitted to the
+        // model by the same rule as --speaker-embedding.
+        std::vector<float> emb;
+        for (const auto& val : lineRoot["speaker_embedding"]) {
+            emb.push_back(val.get<float>());
+        }
+        try {
+            if (fitSpeakerEmbeddingForModel(emb, voice.session, "JSONL speaker_embedding")) {
+                voice.synthesisConfig.speakerEmbedding = std::move(emb);
+            } else {
+                spdlog::warn(
+                    "Model has no speaker_embedding input; the JSONL "
+                    "speaker_embedding is ignored.");
+            }
+        } catch (const std::invalid_argument& e) {
+            cerr << e.what() << endl;
+            exit(EXIT_FAILURE);
+        }
     }
 
     // prosody_features: object / [a1,a2,a3] / null per phoneme id, validated
@@ -962,6 +998,26 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
     thread rawOutputThread(rawOutputProc, ref(sharedAudioBuffer),
                            ref(mutAudio), ref(cvAudio), ref(audioReady),
                            ref(audioFinished));
+    // Signals the end of the audio and joins the output thread on every way
+    // out of this block. The synthesis below may throw (e.g. "piper-plus:
+    // output: wrong-dtype"); a joinable std::thread destroyed by the
+    // unwinding calls std::terminate, so main() never printed the error.
+    auto finishRawOutput = [&]() {
+        if (!rawOutputThread.joinable()) {
+            return;
+        }
+        {
+            unique_lock lockAudio(mutAudio);
+            audioReady = true;
+            audioFinished = true;
+            cvAudio.notify_one();
+        }
+        rawOutputThread.join();
+    };
+    struct RawOutputGuard {
+        std::function<void()> finish;
+        ~RawOutputGuard() { finish(); }
+    } rawOutputGuard{finishRawOutput};
     if (runConfig.streamingMode) {
       // Streaming mode - use chunk callback
       spdlog::info("Using streaming mode for synthesis");
@@ -1061,17 +1117,9 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
       }
     }
 
-    // Signal thread that there is no more audio
-    {
-      unique_lock lockAudio(mutAudio);
-      audioReady = true;
-      audioFinished = true;
-      cvAudio.notify_one();
-    }
-
-    // Wait for audio output to finish
+    // Signal thread that there is no more audio and wait for it to finish
     spdlog::info("Waiting for audio to finish playing...");
-    rawOutputThread.join();
+    finishRawOutput();
   }
 
   spdlog::info("Real-time factor: {} (infer={} sec, audio={} sec)",
@@ -1165,7 +1213,9 @@ void printUsage(char *argv[]) {
        << endl;
   cerr << "   -s  NUM   --speaker     NUM   id of speaker (default: 0)" << endl;
   cerr << "   --speaker-embedding     FILE  path to speaker embedding file "
-          "(192 float32 values, raw binary or .npy)"
+          "(float32 values, raw binary or .npy). A zero-shot model takes 192 "
+          "values (fewer are padded with zeros, more truncated); a model with "
+          "speaker_embedding_mask takes them at its own width (e.g. 256)"
        << endl;
   cerr << "   -l  CODE  --language    CODE  language code or id (default: auto)" << endl;
   cerr << "   --noise_scale           NUM   generator noise (default: 0.4)"

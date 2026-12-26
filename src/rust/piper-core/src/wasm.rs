@@ -49,6 +49,14 @@ pub struct WasmModelCapabilities {
     pub has_lid: bool,
     pub has_prosody: bool,
     pub has_duration_output: bool,
+    /// The graph declares a `speaker_embedding` (float32) input.
+    pub has_speaker_embedding: bool,
+    /// The graph declares a `speaker_embedding_mask` (int64) input.
+    pub has_speaker_embedding_mask: bool,
+    /// Width of the zero `speaker_embedding` fed when the caller gives none:
+    /// the width the graph declares, or 192 when the axis is symbolic
+    /// (`docs/spec/onnx-io-signature.toml` `[runtime_feed]`).
+    pub speaker_embedding_dim: usize,
 }
 
 /// WASM-compatible voice synthesizer.
@@ -93,6 +101,9 @@ impl WasmVoice {
             has_lid: has_input("lid"),
             has_prosody: has_input("prosody_features"),
             has_duration_output: has_output("durations"),
+            has_speaker_embedding: has_input("speaker_embedding"),
+            has_speaker_embedding_mask: has_input("speaker_embedding_mask"),
+            speaker_embedding_dim: crate::engine::declared_speaker_embedding_width(&session),
         };
 
         tracing::info!(
@@ -101,11 +112,14 @@ impl WasmVoice {
             output_names,
         );
         tracing::info!(
-            "Capabilities: sid={}, lid={}, prosody={}, durations={}",
+            "Capabilities: sid={}, lid={}, prosody={}, durations={}, speaker_embedding={} (dim {}), mask={}",
             capabilities.has_sid,
             capabilities.has_lid,
             capabilities.has_prosody,
             capabilities.has_duration_output,
+            capabilities.has_speaker_embedding,
+            capabilities.speaker_embedding_dim,
+            capabilities.has_speaker_embedding_mask,
         );
 
         Ok(Self {
@@ -118,6 +132,10 @@ impl WasmVoice {
     /// Synthesize from pre-computed phoneme IDs (no G2P needed).
     /// This is the primary API for WASM since G2P may not be available.
     ///
+    /// Same as [`Self::synthesize_ids_with_embedding`] with no speaker
+    /// embedding: a graph that declares `speaker_embedding` gets zeros of its
+    /// declared width (and `speaker_embedding_mask` 0 when declared).
+    ///
     /// Scales outside the contract range ([`crate::scales`]) are rejected
     /// with `PiperError::InvalidArgument` (`piper-plus: scales: <code>`)
     /// before inference.
@@ -126,6 +144,44 @@ impl WasmVoice {
         phoneme_ids: &[i64],
         speaker_id: Option<i64>,
         language_id: Option<i64>,
+        noise_scale: f32,
+        length_scale: f32,
+        noise_w: f32,
+    ) -> Result<WasmSynthesisResult, PiperError> {
+        self.synthesize_ids_with_embedding(
+            phoneme_ids,
+            speaker_id,
+            language_id,
+            None,
+            noise_scale,
+            length_scale,
+            noise_w,
+        )
+    }
+
+    /// Synthesize from pre-computed phoneme IDs with an optional speaker
+    /// embedding (zero-shot / voice cloning).
+    ///
+    /// Feeds exactly the inputs the graph declares
+    /// (`docs/spec/onnx-io-signature.toml` `[runtime_feed]`):
+    /// - `sid` whenever declared (also with an embedding): `speaker_id`, else 0
+    /// - `lid` whenever declared: `language_id`, else 0
+    /// - `speaker_embedding` when declared: `speaker_embedding`, else zeros of
+    ///   the declared width (192 when symbolic)
+    /// - `speaker_embedding_mask` only when declared: 1 with an embedding,
+    ///   0 for the zero fallback
+    ///
+    /// An embedding for a graph that does not declare `speaker_embedding` is
+    /// not fed (as `OnnxEngine::synthesize`). The audio output is read by name
+    /// and must be float32; any other dtype is a `PiperError::Inference`
+    /// starting with [`crate::engine::OUTPUT_DTYPE_ERROR_PREFIX`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn synthesize_ids_with_embedding(
+        &mut self,
+        phoneme_ids: &[i64],
+        speaker_id: Option<i64>,
+        language_id: Option<i64>,
+        speaker_embedding: Option<&[f32]>,
         noise_scale: f32,
         length_scale: f32,
         noise_w: f32,
@@ -190,9 +246,43 @@ impl WasmVoice {
             None
         };
 
+        // 7. speaker_embedding: float32 [1, dim] (conditional). The caller's
+        //    embedding, else zeros of the declared width (Issue #426 / zero-shot
+        //    graphs fail with "Missing Input" otherwise).
+        let speaker_emb_tensor = if self.capabilities.has_speaker_embedding {
+            let data: Vec<f32> = match speaker_embedding {
+                Some(emb) => emb.to_vec(),
+                None => vec![0.0_f32; self.capabilities.speaker_embedding_dim],
+            };
+            Some(
+                Tensor::from_array(([1_usize, data.len()], data.into_boxed_slice()))
+                    .map_err(|e| PiperError::Inference(format!("speaker_embedding tensor: {e}")))?,
+            )
+        } else {
+            if speaker_embedding.is_some() {
+                tracing::warn!(
+                    "speaker_embedding given but the model declares no speaker_embedding input; not fed"
+                );
+            }
+            None
+        };
+
+        // 8. speaker_embedding_mask: int64 [1, 1] (only when declared)
+        let speaker_emb_mask_tensor = if self.capabilities.has_speaker_embedding_mask {
+            let mask_val: i64 = i64::from(speaker_embedding.is_some());
+            Some(
+                Tensor::from_array(([1_usize, 1_usize], vec![mask_val].into_boxed_slice()))
+                    .map_err(|e| {
+                        PiperError::Inference(format!("speaker_embedding_mask tensor: {e}"))
+                    })?,
+            )
+        } else {
+            None
+        };
+
         // Build input map
         let mut inputs: Vec<(Cow<str>, ort::session::SessionInputValue<'_>)> =
-            Vec::with_capacity(6);
+            Vec::with_capacity(8);
 
         inputs.push(("input".into(), (&input_tensor).into()));
         inputs.push(("input_lengths".into(), (&lengths_tensor).into()));
@@ -207,6 +297,12 @@ impl WasmVoice {
         if let Some(ref t) = prosody_tensor {
             inputs.push(("prosody_features".into(), t.into()));
         }
+        if let Some(ref t) = speaker_emb_tensor {
+            inputs.push(("speaker_embedding".into(), t.into()));
+        }
+        if let Some(ref t) = speaker_emb_mask_tensor {
+            inputs.push(("speaker_embedding_mask".into(), t.into()));
+        }
 
         // --- Run inference ---
         let start = Instant::now();
@@ -219,15 +315,12 @@ impl WasmVoice {
         let infer_seconds = start.elapsed().as_secs_f64();
 
         // --- Extract output ---
-        // output: float32 [1, 1, audio_samples]
-        let (_shape, audio_slice) = outputs["output"]
-            .try_extract_tensor::<f32>()
-            .map_err(|e| PiperError::Inference(format!("extract output: {e}")))?;
-
-        let audio_f32: Vec<f32> = audio_slice.to_vec();
+        // output: float32 [1, 1, audio_samples], read by name; any other
+        // dtype is `piper-plus: output: wrong-dtype`.
+        let audio_slice = crate::engine::extract_audio_output(&outputs)?;
 
         // float32 -> int16 peak normalization
-        let audio_i16 = audio_float_to_int16(&audio_f32);
+        let audio_i16 = audio_float_to_int16(audio_slice);
         let sample_rate = self.config.audio.sample_rate;
         let audio_seconds = audio_i16.len() as f64 / sample_rate as f64;
 
@@ -601,6 +694,9 @@ mod tests {
             has_lid: true,
             has_prosody: false,
             has_duration_output: false,
+            has_speaker_embedding: true,
+            has_speaker_embedding_mask: false,
+            speaker_embedding_dim: 192,
         };
         assert!(caps.has_sid);
         assert!(caps.has_lid);

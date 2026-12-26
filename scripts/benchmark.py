@@ -194,10 +194,11 @@ def _build_inputs(
         seq_len = len(phoneme_ids)
         feeds["prosody_features"] = np.zeros((1, seq_len, 3), dtype=np.int64)
 
-    # Optional Voice Cloning inputs introduced for MB-iSTFT-VITS2 ONNX models.
-    # Pass zero vectors with mask=0 so they remain disabled during the benchmark.
+    # Optional voice-cloning inputs (docs/spec/onnx-io-signature.toml
+    # [runtime_feed]): a zero embedding of the width the graph declares (192
+    # when the axis is symbolic), and mask 0 only when the graph declares it.
     if "speaker_embedding" in input_names:
-        emb_dim = 256
+        emb_dim = 192
         for inp in session.get_inputs():
             if inp.name == "speaker_embedding" and isinstance(inp.shape[1], int):
                 emb_dim = inp.shape[1]
@@ -213,11 +214,26 @@ def _run_inference(
     session: ort.InferenceSession,
     feeds: dict[str, np.ndarray],
 ) -> np.ndarray:
-    """Run inference and return audio samples."""
-    results = session.run(None, feeds)
+    """Run inference and return audio samples.
+
+    The audio is read by its output name ("output") and must be float32
+    (docs/spec/onnx-io-signature.toml [runtime_feed]); any other dtype raises
+    ``ValueError`` starting with ``piper-plus: output: wrong-dtype``.
+    """
+    output_names = [out.name for out in session.get_outputs()]
+    if "output" not in output_names:
+        raise ValueError(
+            f"piper-plus: output: missing: the model has no 'output' ({output_names})"
+        )
+    results = session.run(output_names, feeds)
+    audio = np.asarray(results[output_names.index("output")])
+    if audio.dtype != np.float32:
+        raise ValueError(
+            f"piper-plus: output: wrong-dtype: 'output' is {audio.dtype}, "
+            "expected float32"
+        )
     # Output shape is typically [1, 1, num_samples]
-    audio = results[0].squeeze()
-    return audio
+    return audio.squeeze()
 
 
 def _load_text_voice(model_path: str, config_path: str, threads: int | None = None):

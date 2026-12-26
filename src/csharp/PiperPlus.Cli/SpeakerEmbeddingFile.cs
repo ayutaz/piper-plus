@@ -32,20 +32,37 @@ internal static class SpeakerEmbeddingFile
     private static ReadOnlySpan<byte> NpyMagic => [0x93, (byte)'N', (byte)'U', (byte)'M', (byte)'P', (byte)'Y'];
 
     /// <summary>
-    /// Reads the file and zero-pads / truncates the values to <see cref="ExpectedDim"/>.
+    /// Reads the file and zero-pads / truncates the values to <see cref="ExpectedDim"/>,
+    /// the width a zero-shot model takes.
     /// </summary>
-    internal static float[] Load(string path)
-    {
-        float[] embedding = ReadValues(File.ReadAllBytes(path));
+    internal static float[] Load(string path) =>
+        FitForModel(ReadValues(File.ReadAllBytes(path)), zeroShot: true, out _);
 
-        if (embedding.Length != ExpectedDim)
+    /// <summary>
+    /// The file's values as the model takes them
+    /// (<c>docs/spec/inference-input-contract.toml</c> <c>[speaker_embedding.file]</c>).
+    /// A zero-shot model (<c>speaker_embedding</c> without
+    /// <c>speaker_embedding_mask</c>) takes <see cref="ExpectedDim"/> values, so
+    /// fewer are padded with zeros and more are truncated. Any other model
+    /// (the v1.12 voice-cloning exports with a mask, 256 wide) gets the values
+    /// unchanged; their width is checked against the graph at synthesis.
+    /// </summary>
+    /// <param name="values">The values the file holds (<see cref="ReadValues"/>).</param>
+    /// <param name="zeroShot">The model declares speaker_embedding and no speaker_embedding_mask.</param>
+    /// <param name="adjusted"><c>true</c> when the values were padded or truncated (the caller warns).</param>
+    /// <returns>The values to feed.</returns>
+    internal static float[] FitForModel(float[] values, bool zeroShot, out bool adjusted)
+    {
+        ArgumentNullException.ThrowIfNull(values);
+        adjusted = zeroShot && values.Length != ExpectedDim;
+        if (!adjusted)
         {
-            var padded = new float[ExpectedDim];
-            Array.Copy(embedding, padded, Math.Min(embedding.Length, ExpectedDim));
-            return padded;
+            return values;
         }
 
-        return embedding;
+        var fitted = new float[ExpectedDim];
+        Array.Copy(values, fitted, Math.Min(values.Length, ExpectedDim));
+        return fitted;
     }
 
     /// <summary>

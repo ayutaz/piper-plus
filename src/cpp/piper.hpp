@@ -93,7 +93,9 @@ struct SynthesisConfig {
   // Speaker id from 0 to numSpeakers - 1
   std::optional<SpeakerId> speakerId;
 
-  // Speaker embedding for zero-shot TTS [192 floats]
+  // Speaker embedding for zero-shot TTS / voice cloning. Its length must be
+  // the width the model's graph declares (ModelSession::speakerEmbeddingDim).
+  // Empty / unset = zero fallback (mask 0 when the model has a mask).
   std::optional<std::vector<float>> speakerEmbedding;
 
   // Language id from 0 to numLanguages - 1
@@ -132,7 +134,10 @@ struct ModelSession {
   // (vits/models.py:1015-1037). Without this the session rejects the
   // call with "Required inputs missing".
   bool hasSpeakerEmbeddingInput = false;
-  int64_t speakerEmbeddingDim = 256;  // ECAPA-TDNN canonical fallback
+  // Width of the speaker_embedding input as the graph declares it, read for
+  // both paths above (zero-shot and mask). 192 when the axis is symbolic
+  // (docs/spec/onnx-io-signature.toml [runtime_feed].speaker_embedding).
+  int64_t speakerEmbeddingDim = 192;
 
   ModelSession() : onnx(nullptr){};
 };
@@ -151,7 +156,9 @@ struct InferenceInputs {
   std::vector<int64_t> prosodyFeatures;
   // Voice cloning / zero-shot TTS: when non-empty, fed as `speaker_embedding`
   // input with mask=1 (overriding the default zero/mask=0 fallback). Size must
-  // match ModelSession::speakerEmbeddingDim. Empty = use emb_g(speaker_id) fallback.
+  // match ModelSession::speakerEmbeddingDim, else buildInputTensors throws
+  // "piper-plus: speaker_embedding: dimension-mismatch". Empty = zero
+  // fallback (emb_g(speaker_id) for a model with a mask).
   // Canonical post-v2 rebase: plain vector (not optional). Consumers should
   // check `.empty()` instead of `.has_value()`.
   std::vector<float> speakerEmbedding;

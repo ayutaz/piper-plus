@@ -237,6 +237,13 @@ reason = "Skipped on macOS: DotNetG2P.MeCab 1.8.x opens sys.dic with FileShare.N
 # ---------------------------------------------------------------------------
 
 [[entry]]
+runtime = "go"
+test = "TestCLI_OnnxIOKinds"
+reason_pattern = "^ONNX_RUNTIME_SHARED_LIBRARY_PATH not set$"
+kind = "harmless"
+reason = "Runs the CLI on the shared tests/fixtures/onnx_io_kinds/ models, so it needs ONNX Runtime. It skips only where ONNX_RUNTIME_SHARED_LIBRARY_PATH is unset (a local `go test -tags integration` without ORT); the go-ci integration-test job sets it and runs the test."
+
+[[entry]]
 runtime = "csharp"
 test = "PiperPlus.Core.Tests.CacheStorageTests.Create_ReadOnlyModelDirectory_StillRunsInference"
 kind = "harmless"

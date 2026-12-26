@@ -987,7 +987,7 @@ repos:
         name: Feature matrix contract (every feature has a cell for every runtime)
         entry: uv run --no-sync python scripts/check_feature_matrix.py
         language: system
-        files: ^(src/|Sources/|android/|docker/|tests/(PiperPlusG2PTests|PiperPlusTests|scripts|fixtures/g2p)/|docs/spec/[^/]+\.toml$|scripts/(test_[^/]+|check_feature_matrix|cross_runtime_check|check_cli_flag_parity|gate_source)\.py$)
+        files: ^(src/|Sources/|android/|docker/|tests/(PiperPlusG2PTests|PiperPlusTests|scripts|fixtures/g2p)/|tests/fixtures/onnx_io_kinds/cases\.json$|docs/spec/[^/]+\.toml$|scripts/(test_[^/]+|check_feature_matrix|cross_runtime_check|check_cli_flag_parity|gate_source)\.py$)
         pass_filenames: false
 
       # Mirror of the ort-version-sync steps of .github/workflows/lint-gates.yml. Same Dependabot

@@ -172,3 +172,92 @@ def test_benchmark_without_text_keeps_dummy_input_mode(monkeypatch):
     assert result["input_mode"] == "phoneme_ids"
     assert result["phoneme_ids_length"] == len(benchmark.DUMMY_PHONEME_IDS)
     assert "first_audio_ms" not in result
+
+
+# ---------------------------------------------------------------------------
+# The ONNX feed / output rule (docs/spec/onnx-io-signature.toml [runtime_feed])
+# ---------------------------------------------------------------------------
+
+
+class _Arg:
+    def __init__(self, name: str, shape: list) -> None:
+        self.name = name
+        self.shape = shape
+
+
+class _FeedSession:
+    """A session double that records the feed and returns fixed outputs."""
+
+    def __init__(self, inputs, outputs: dict) -> None:
+        self._inputs = [_Arg(name, shape) for name, shape in inputs]
+        self._outputs = outputs
+        self.requested: list | None = None
+
+    def get_inputs(self):
+        return self._inputs
+
+    def get_outputs(self):
+        return [_Arg(name, []) for name in self._outputs]
+
+    def run(self, output_names, _feeds):
+        self.requested = output_names
+        return [self._outputs[name] for name in output_names]
+
+
+_BASE_INPUTS = [("input", [1, "t"]), ("input_lengths", [1]), ("scales", [3])]
+
+
+def test_build_inputs_symbolic_embedding_width_is_192_without_mask():
+    import numpy as np
+
+    session = _FeedSession(
+        [*_BASE_INPUTS, ("speaker_embedding", ["batch", "dim"]), ("lid", ["batch"])],
+        {"output": np.zeros((1, 1, 8), dtype=np.float32)},
+    )
+    feeds = benchmark._build_inputs(session, [1, 8, 2])
+    assert feeds["speaker_embedding"].shape == (1, 192)
+    assert not feeds["speaker_embedding"].any()
+    assert "speaker_embedding_mask" not in feeds
+    assert feeds["lid"].tolist() == [0]
+
+
+def test_build_inputs_fixed_width_and_mask_zero_when_declared():
+    import numpy as np
+
+    session = _FeedSession(
+        [
+            *_BASE_INPUTS,
+            ("sid", ["batch"]),
+            ("speaker_embedding", ["batch", 256]),
+            ("speaker_embedding_mask", ["batch", 1]),
+        ],
+        {"output": np.zeros((1, 1, 8), dtype=np.float32)},
+    )
+    feeds = benchmark._build_inputs(session, [1, 8, 2], speaker_id=3)
+    assert feeds["speaker_embedding"].shape == (1, 256)
+    assert feeds["speaker_embedding_mask"].tolist() == [[0]]
+    assert feeds["sid"].tolist() == [3]
+
+
+def test_run_inference_reads_the_audio_by_name():
+    import numpy as np
+
+    audio = np.full((1, 1, 8), 0.5, dtype=np.float32)
+    session = _FeedSession(
+        _BASE_INPUTS,
+        {"durations": np.ones((1, 3), dtype=np.float32), "output": audio},
+    )
+    result = benchmark._run_inference(session, {})
+    assert session.requested == ["durations", "output"]
+    assert result.tolist() == audio.squeeze().tolist()
+
+
+def test_run_inference_refuses_a_non_float32_audio_output():
+    import numpy as np
+    import pytest
+
+    session = _FeedSession(
+        _BASE_INPUTS, {"output": np.zeros((1, 1, 8), dtype=np.float16)}
+    )
+    with pytest.raises(ValueError, match=r"^piper-plus: output: wrong-dtype"):
+        benchmark._run_inference(session, {})

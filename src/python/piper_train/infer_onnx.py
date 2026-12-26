@@ -11,7 +11,14 @@ from pathlib import Path
 
 import numpy as np
 
-from .ort_utils import create_session_with_cache, warmup_onnx_session
+from .ort_utils import (
+    SPEAKER_EMBEDDING_FALLBACK_DIM,
+    build_conditioning_feed,
+    create_session_with_cache,
+    run_and_read_outputs,
+    speaker_embedding_width,
+    warmup_onnx_session,
+)
 from .vits.utils import audio_float_to_int16
 from .vits.wavfile import write as write_wav
 
@@ -140,8 +147,10 @@ TRIM_EOS_MAX_FRAMES = 0
 # Default hop length when config.json does not declare audio.hop_size.
 DEFAULT_HOP_SIZE = 256
 
-# Speaker embedding dimension for CAM++ models
-_SPK_EMBED_DIM = 192
+# Speaker embedding dimension for CAM++ models (the width used when the
+# graph's embedding axis is symbolic; a graph that declares its width, e.g.
+# 256 for the v1.12 voice-cloning exports, takes that width).
+_SPK_EMBED_DIM = SPEAKER_EMBEDDING_FALLBACK_DIM
 
 
 def _pad_phoneme_ids(
@@ -659,6 +668,7 @@ def _resolve_speaker_embedding(
     speaker_id: int | None,
     model_path: Path,
     dataset_dir: Path | None,
+    embedding_dim: int = _SPK_EMBED_DIM,
 ) -> np.ndarray | None:
     """Resolve speaker embedding from the various input sources.
 
@@ -667,8 +677,12 @@ def _resolve_speaker_embedding(
       2. --speaker-audio + --speaker-encoder (extract at runtime)
       3. --speaker-id (look up pre-computed per-speaker embedding)
 
+    ``embedding_dim`` is the width the model's ``speaker_embedding`` input
+    declares (192 when symbolic).
+
     Returns:
-        np.ndarray of shape [192] or None if no embedding can be resolved.
+        np.ndarray of shape [embedding_dim] or None if no embedding can be
+        resolved.
     """
     # 1. Direct .npy file
     if speaker_embedding_path is not None:
@@ -677,11 +691,11 @@ def _resolve_speaker_embedding(
             _LOGGER.error("Speaker embedding file not found: %s", emb_path)
             sys.exit(1)
         emb = np.load(str(emb_path)).astype(np.float32)
-        if emb.shape != (_SPK_EMBED_DIM,):
+        if emb.shape != (embedding_dim,):
             _LOGGER.error(
                 "Speaker embedding has wrong shape: %s (expected (%d,))",
                 emb.shape,
-                _SPK_EMBED_DIM,
+                embedding_dim,
             )
             sys.exit(1)
         _LOGGER.info("Loaded speaker embedding from %s", emb_path)
@@ -718,8 +732,8 @@ def _resolve_speaker_embedding(
             npy_path = search_dir / f"speaker_{speaker_id}.npy"
             if npy_path.exists():
                 emb = np.load(str(npy_path)).astype(np.float32)
-                if emb.ndim != 1 or emb.shape[0] != _SPK_EMBED_DIM:
-                    emb = emb.reshape(_SPK_EMBED_DIM)
+                if emb.ndim != 1 or emb.shape[0] != embedding_dim:
+                    emb = emb.reshape(embedding_dim)
                 _LOGGER.info(
                     "Loaded per-speaker embedding for speaker_id=%d from %s",
                     speaker_id,
@@ -1263,6 +1277,8 @@ def main():
     _LOGGER.info(
         "Loaded model from %s (providers: %s)", args.model, model.get_providers()
     )
+    # A non-float32 audio output only logs a warning here; the synthesis
+    # below exits with "piper-plus: output: wrong-dtype".
     warmup_onnx_session(model)
 
     # Check which optional inputs the ONNX model accepts
@@ -1270,7 +1286,6 @@ def main():
     has_prosody = "prosody_features" in input_names
     has_sid = "sid" in input_names
     has_spk_emb = "speaker_embedding" in input_names
-    has_spk_emb_mask = "speaker_embedding_mask" in input_names
     has_lid = "lid" in input_names
     if has_prosody:
         _LOGGER.info("Model supports prosody features (A1/A2/A3)")
@@ -1295,6 +1310,7 @@ def main():
             speaker_id=args.speaker_id,
             model_path=model_path,
             dataset_dir=dataset_dir,
+            embedding_dim=speaker_embedding_width(model) or _SPK_EMBED_DIM,
         )
         if resolved_spk_emb is None and (
             args.speaker_audio is not None or args.speaker_embedding is not None
@@ -1303,12 +1319,13 @@ def main():
             _LOGGER.error("Failed to resolve speaker embedding")
             sys.exit(1)
         if resolved_spk_emb is None:
+            # Left as None: the feed gets zeros of the graph width and,
+            # when the graph declares it, speaker_embedding_mask=0.
             _LOGGER.warning(
                 "Zero-shot model but no speaker embedding provided. "
                 "Using zero embedding (output quality will be poor). "
                 "Use --speaker-audio, --speaker-embedding, or --speaker-id."
             )
-            resolved_spk_emb = np.zeros(_SPK_EMBED_DIM, dtype=np.float32)
     elif args.speaker_audio is not None or args.speaker_embedding is not None:
         _LOGGER.warning(
             "Model does not have speaker_embedding input. "
@@ -1437,37 +1454,33 @@ def main():
             "scales": scales,
         }
 
-        # Handle speaker conditioning: feed each declared input independently.
-        # Modern zero-shot models declare `speaker_embedding`; legacy models
-        # declare `sid`; Issue #426 compat models declare BOTH (sid drives
-        # emb_g fallback when speaker_embedding_mask=0). Mutual exclusion
-        # via if/elif was wrong — caused `Required inputs (['sid']) are
-        # missing` when both inputs were required.
+        # Speaker / language conditioning: each input the graph declares,
+        # independently (docs/spec/onnx-io-signature.toml [runtime_feed]).
+        # Issue #426 compat models declare BOTH sid and speaker_embedding
+        # (sid drives emb_g when speaker_embedding_mask=0). The embedding is
+        # the per-utterance JSONL one, else the CLI-resolved one, else zeros
+        # of the graph width with mask 0.
+        spk_emb = None
         if has_spk_emb:
-            # Per-utterance embedding from JSONL overrides the CLI-resolved one
             utt_spk_emb = utt.get("speaker_embedding")
-            if utt_spk_emb is not None:
-                spk_emb = np.array(utt_spk_emb, dtype=np.float32)
-            else:
-                spk_emb = resolved_spk_emb
-            inputs["speaker_embedding"] = np.expand_dims(spk_emb, 0)  # [1, 192]
-            if has_spk_emb_mask:
-                # Shape [1, 1] (rank-2) to match the ONNX export contract;
-                # matches voice.py:_warmup_session and python_run feed path.
-                inputs["speaker_embedding_mask"] = np.ones((1, 1), dtype=np.int64)
-        if has_sid:
-            sid = None
-            if speaker_id is not None:
-                sid = np.array([speaker_id], dtype=np.int64)
-            # Default sid to 0 for models that require it (e.g. single-speaker multilingual)
-            if sid is None:
-                sid = np.array([0], dtype=np.int64)
-            inputs["sid"] = sid
-
-        # Handle language ID if model supports it
-        if has_lid:
-            language_id = utt.get("language_id", 0)
-            inputs["lid"] = np.array([language_id], dtype=np.int64)
+            spk_emb = (
+                np.array(utt_spk_emb, dtype=np.float32)
+                if utt_spk_emb is not None
+                else resolved_spk_emb
+            )
+        if speaker_id is None:
+            speaker_id = args.speaker_id
+        try:
+            inputs.update(
+                build_conditioning_feed(
+                    model,
+                    speaker_id=speaker_id,
+                    language_id=utt.get("language_id"),
+                    speaker_embedding=spk_emb,
+                )
+            )
+        except ValueError as e:
+            raise SystemExit(f"{e} [utterance {i + 1}]") from None
 
         # Handle prosody features if model supports them
         if has_prosody:
@@ -1486,10 +1499,12 @@ def main():
             inputs["prosody_features"] = prosody_features
 
         start_time = time.perf_counter()
-        outputs = model.run(None, inputs)
-        audio = outputs[0].squeeze(0)
-        # durations output is available for phoneme timing (e.g., lip-sync, karaoke)
-        durations = outputs[1] if len(outputs) > 1 else None
+        # Outputs by name ("output" / "durations"); a non-float32 audio
+        # output raises "piper-plus: output: wrong-dtype".
+        try:
+            audio, durations = run_and_read_outputs(model, inputs)
+        except ValueError as e:
+            raise SystemExit(str(e)) from None
         audio = audio_float_to_int16(audio.squeeze())
 
         # Strategy A post-trim (durations-based when the model exposes

@@ -249,20 +249,24 @@ inline std::vector<float> readSpeakerEmbeddingFileIn(const std::filesystem::path
     return floats;
 }
 
-// Pad with zeros or truncate `embedding` to kSpeakerEmbeddingDim, the length
-// a zero-shot model reads (the Rust and C# CLIs do the same).
+// Pad with zeros or truncate `embedding` to `targetDim`, the width a
+// zero-shot model reads (the Rust and C# CLIs do the same). The CLI passes the
+// width the model's graph declares (ModelSession::speakerEmbeddingDim,
+// docs/spec/onnx-io-signature.toml [runtime_feed]); kSpeakerEmbeddingDim is
+// the default for callers without a model.
 // `onDimensionAdjusted(actual, expected)` is invoked, when set, whenever that
 // resize happens. Padding with zeros produces a valid-looking but wrong voice
 // rather than an error, so the notification is the only signal the caller
 // gets.
 inline void fitSpeakerEmbeddingDimIn(
     std::vector<float>& embedding,
-    const std::function<void(std::size_t, std::int64_t)>& onDimensionAdjusted = nullptr) {
-    if (static_cast<std::int64_t>(embedding.size()) != kSpeakerEmbeddingDim) {
+    const std::function<void(std::size_t, std::int64_t)>& onDimensionAdjusted = nullptr,
+    std::int64_t targetDim = kSpeakerEmbeddingDim) {
+    if (static_cast<std::int64_t>(embedding.size()) != targetDim) {
         if (onDimensionAdjusted) {
-            onDimensionAdjusted(embedding.size(), kSpeakerEmbeddingDim);
+            onDimensionAdjusted(embedding.size(), targetDim);
         }
-        embedding.resize(kSpeakerEmbeddingDim, 0.0f);
+        embedding.resize(static_cast<std::size_t>(targetDim), 0.0f);
     }
 }
 

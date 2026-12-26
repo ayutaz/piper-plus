@@ -410,12 +410,11 @@ fn run_streaming(
     model_path: &Path,
     config_arg: Option<&Path>,
     voice_config: &VoiceConfig,
-    speaker_emb: Option<Vec<f32>>,
+    speaker_emb: Option<SpeakerEmbeddingInput>,
 ) -> Result<()> {
     validate_language_override(cli.language.as_deref(), voice_config)?;
     let custom_dict = load_custom_dict(&cli.custom_dicts);
     let dict = custom_dict.as_ref();
-    let params = build_synthesis_params(cli, speaker_emb)?;
     let mut stdout = std::io::stdout().lock();
     let silence = cli.sentence_silence;
 
@@ -431,6 +430,10 @@ fn run_streaming(
 
     let written = if let Some(inputs) = inputs {
         let mut voice = load_voice(cli, model_path, config_arg)?;
+        let params = build_synthesis_params(
+            cli,
+            embedding_for_model(speaker_emb.as_ref(), voice.engine().capabilities()),
+        )?;
         let mut written = 0;
         for sentences in inputs {
             let chunks = voice.synthesize_sentences(sentences, &params);
@@ -446,6 +449,12 @@ fn run_streaming(
                 tracing::warn!("Warmup failed (non-fatal): {}", e);
             }
         }
+        // The lazily loaded `PiperVoice` for `text` lines is the same model,
+        // so the embedding fitted to this engine fits it too.
+        let params = build_synthesis_params(
+            cli,
+            embedding_for_model(speaker_emb.as_ref(), engine.capabilities()),
+        )?;
         let mut synth = JsonlStreamSynth {
             cli,
             model_path,
@@ -970,25 +979,28 @@ fn main() -> Result<()> {
         anyhow::bail!("--speaker-encoder-model is required when using --reference-audio");
     }
 
-    let speaker_emb: Option<Vec<f32>> = if let Some(ref emb_path) = cli.speaker_embedding {
-        Some(load_speaker_embedding(emb_path)?)
-    } else if let Some(ref ref_audio) = cli.reference_audio {
-        let enc_model = cli.speaker_encoder_model.as_ref().unwrap();
-        tracing::info!("Loading speaker encoder: {}", enc_model.display());
-        let mut encoder = piper_plus::speaker_encoder::SpeakerEncoder::new(enc_model)
-            .context("Failed to load speaker encoder model")?;
-        let emb = encoder
-            .encode_file(ref_audio)
-            .context("Failed to encode reference audio")?;
-        tracing::info!(
-            "Extracted speaker embedding: {} dimensions from {}",
-            emb.len(),
-            ref_audio.display()
-        );
-        Some(emb)
-    } else {
-        None
-    };
+    let speaker_emb: Option<SpeakerEmbeddingInput> =
+        if let Some(ref emb_path) = cli.speaker_embedding {
+            Some(SpeakerEmbeddingInput::File(read_speaker_embedding_values(
+                emb_path,
+            )?))
+        } else if let Some(ref ref_audio) = cli.reference_audio {
+            let enc_model = cli.speaker_encoder_model.as_ref().unwrap();
+            tracing::info!("Loading speaker encoder: {}", enc_model.display());
+            let mut encoder = piper_plus::speaker_encoder::SpeakerEncoder::new(enc_model)
+                .context("Failed to load speaker encoder model")?;
+            let emb = encoder
+                .encode_file(ref_audio)
+                .context("Failed to encode reference audio")?;
+            tracing::info!(
+                "Extracted speaker embedding: {} dimensions from {}",
+                emb.len(),
+                ref_audio.display()
+            );
+            Some(SpeakerEmbeddingInput::Encoded(emb))
+        } else {
+            None
+        };
 
     if cli.streaming() {
         // --streaming: --text / --batch / JSONL stdin を 1 単位ずつ合成して
@@ -1036,7 +1048,10 @@ fn main() -> Result<()> {
             batch_path.display()
         );
 
-        let params = build_synthesis_params(&cli, speaker_emb.clone())?;
+        let params = build_synthesis_params(
+            &cli,
+            embedding_for_model(speaker_emb.as_ref(), voice.engine().capabilities()),
+        )?;
         for (i, line) in lines.iter().enumerate() {
             let idx = i + 1;
             let text_to_synth = if let Some(ref dict) = custom_dict {
@@ -1116,7 +1131,10 @@ fn main() -> Result<()> {
             return Ok(());
         }
 
-        let params = build_synthesis_params(&cli, speaker_emb.clone())?;
+        let params = build_synthesis_params(
+            &cli,
+            embedding_for_model(speaker_emb.as_ref(), voice.engine().capabilities()),
+        )?;
         let result = voice
             .synthesize_with_params(&text_to_synth, &params)
             .context("Failed to synthesize text")?;
@@ -1192,6 +1210,8 @@ fn main() -> Result<()> {
             }
         }
 
+        let speaker_emb = embedding_for_model(speaker_emb.as_ref(), engine.capabilities());
+
         let stdin = std::io::stdin();
         let reader = JsonlReader::new(stdin.lock());
         let mut utt_count = 0u64;
@@ -1264,26 +1284,56 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-/// Load speaker embedding from a raw binary file (192 float32 = 768 bytes)
-/// or a NumPy .npy file (header + 192 float32).
-fn load_speaker_embedding(path: &std::path::Path) -> Result<Vec<f32>> {
-    const EXPECTED_DIM: usize = 192;
+/// The speaker embedding given on the command line, before the model is
+/// loaded.
+#[derive(Debug, Clone)]
+enum SpeakerEmbeddingInput {
+    /// The values of a `--speaker-embedding` file (raw float32 or `.npy`).
+    File(Vec<f32>),
+    /// The output of `--speaker-encoder-model` on `--reference-audio`.
+    Encoded(Vec<f32>),
+}
 
-    let embedding = read_speaker_embedding_values(path)?;
-
-    if embedding.len() != EXPECTED_DIM {
-        tracing::warn!(
-            "Speaker embedding has {} values, expected {}; padding/truncating",
-            embedding.len(),
-            EXPECTED_DIM
-        );
-        let mut padded = vec![0.0f32; EXPECTED_DIM];
-        let copy_len = embedding.len().min(EXPECTED_DIM);
-        padded[..copy_len].copy_from_slice(&embedding[..copy_len]);
-        return Ok(padded);
+/// The embedding as the loaded model takes it.
+///
+/// A `--speaker-embedding` file goes through
+/// [`fit_speaker_embedding_for_model`]; an encoder output is passed as it is.
+fn embedding_for_model(
+    input: Option<&SpeakerEmbeddingInput>,
+    capabilities: &piper_plus::engine::ModelCapabilities,
+) -> Option<Vec<f32>> {
+    match input? {
+        SpeakerEmbeddingInput::File(values) => Some(fit_speaker_embedding_for_model(
+            values.clone(),
+            capabilities.is_zero_shot(),
+        )),
+        SpeakerEmbeddingInput::Encoded(values) => Some(values.clone()),
     }
+}
 
-    Ok(embedding)
+/// A `--speaker-embedding` file's values as the model takes them
+/// (`docs/spec/inference-input-contract.toml` `[speaker_embedding.file]`).
+///
+/// A zero-shot model (`speaker_embedding` input without
+/// `speaker_embedding_mask`) takes 192 values, so a shorter file is padded
+/// with zeros and a longer one truncated, with a warning, as the Go / C# /
+/// C++ CLIs do. Any other model (the v1.12 voice-cloning exports and the
+/// Issue #426 fixture declare the mask; the 256-wide ones take 256) gets the
+/// values unchanged, and a width the graph does not take fails in ORT.
+fn fit_speaker_embedding_for_model(embedding: Vec<f32>, zero_shot: bool) -> Vec<f32> {
+    const DIM: usize = piper_plus::engine::ZERO_SHOT_SPEAKER_EMBEDDING_DIM;
+    if !zero_shot || embedding.len() == DIM {
+        return embedding;
+    }
+    tracing::warn!(
+        "Speaker embedding has {} values, expected {}; padding/truncating",
+        embedding.len(),
+        DIM
+    );
+    let mut fitted = vec![0.0f32; DIM];
+    let copy_len = embedding.len().min(DIM);
+    fitted[..copy_len].copy_from_slice(&embedding[..copy_len]);
+    fitted
 }
 
 /// The values in a `--speaker-embedding` file, before the 192 adjustment.
@@ -1610,7 +1660,10 @@ mod tests {
     fn test_load_speaker_embedding_raw_binary() {
         let values: Vec<f32> = (0..192).map(|i| i as f32 * 0.01).collect();
         let (_file, path) = write_raw_floats(&values);
-        let emb = load_speaker_embedding(&path).expect("load_speaker_embedding");
+        let emb = fit_speaker_embedding_for_model(
+            read_speaker_embedding_values(&path).expect("read_speaker_embedding_values"),
+            true,
+        );
         assert_eq!(emb.len(), 192);
         for (i, &v) in emb.iter().enumerate() {
             assert!(
@@ -1625,10 +1678,13 @@ mod tests {
 
     #[test]
     fn test_load_speaker_embedding_wrong_size_pads() {
-        // Write only 100 floats — should be padded/truncated to 192
+        // Write only 100 floats — a zero-shot model pads them to 192
         let values: Vec<f32> = (0..100).map(|i| i as f32).collect();
         let (_file, path) = write_raw_floats(&values);
-        let emb = load_speaker_embedding(&path).expect("load_speaker_embedding");
+        let emb = fit_speaker_embedding_for_model(
+            read_speaker_embedding_values(&path).expect("read_speaker_embedding_values"),
+            true,
+        );
         assert_eq!(emb.len(), 192, "result must be padded to 192");
         // First 100 values should match the input
         for (i, &v) in emb.iter().take(100).enumerate() {
@@ -1643,6 +1699,24 @@ mod tests {
         // Remaining values should be zero-padded
         for (i, &v) in emb.iter().enumerate().skip(100) {
             assert_eq!(v, 0.0f32, "expected zero padding at index {}, got {}", i, v);
+        }
+    }
+
+    #[test]
+    fn speaker_embedding_file_is_truncated_to_192_for_zero_shot() {
+        let values: Vec<f32> = (0..256).map(|i| i as f32).collect();
+        let emb = fit_speaker_embedding_for_model(values.clone(), true);
+        assert_eq!(emb, values[..192]);
+    }
+
+    #[test]
+    fn speaker_embedding_file_is_unchanged_for_a_model_with_a_mask() {
+        for len in [100, 192, 256] {
+            let values: Vec<f32> = (0..len).map(|i| i as f32).collect();
+            assert_eq!(
+                fit_speaker_embedding_for_model(values.clone(), false),
+                values
+            );
         }
     }
 

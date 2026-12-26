@@ -53,6 +53,14 @@ def _make_session_mock(input_names: list[str]) -> MagicMock:
         m.name = n
         inputs.append(m)
     session.get_inputs.return_value = inputs
+    # The CLI reads the outputs by name (docs/spec/onnx-io-signature.toml
+    # [runtime_feed]), so the graph's output names are declared too.
+    outputs = []
+    for n in ("output", "durations"):
+        m = MagicMock()
+        m.name = n
+        outputs.append(m)
+    session.get_outputs.return_value = outputs
 
     # Return a tiny waveform [B, 1, T] and a durations vector [B, T_text].
     waveform = np.zeros((1, 1, 4096), dtype=np.float32)

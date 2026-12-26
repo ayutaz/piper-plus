@@ -586,7 +586,7 @@ CUDA_VISIBLE_DEVICES="" uv run python -m piper_train.infer_onnx \
   -f output.wav
 ```
 
-The `--speaker-embedding` option accepts a `.npy` file (192 × float32) or a raw binary (768 bytes). It is supported across all native CLIs (C++, C#, Rust, Go) and the Python CLI.
+The `--speaker-embedding` option accepts a `.npy` file of float32 values (192 for a zero-shot model) or, in the native CLIs, a raw float32 little-endian binary (768 bytes for 192 values). It is supported across all native CLIs (C++, C#, Rust, Go) and the Python CLI. The C++, C#, Rust and Go CLIs pad or truncate the values to 192 for a zero-shot model; a model with `speaker_embedding_mask` takes them at its own width (e.g. 256), and the Python CLI passes the file's length through.
 
 Recommended inference defaults for zero-shot models: `noise_scale=0.4`, `noise_scale_w=0.5`.
 

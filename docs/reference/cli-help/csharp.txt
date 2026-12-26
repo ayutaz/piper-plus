@@ -15,7 +15,7 @@ Options:
   -d, --output-dir, --output_dir <output_dir>                Output directory (default: current directory) [default: <RUNNER_PATH>]
   --output-raw, --output_raw                                 Output raw PCM int16 to stdout (no WAV header)
   -s, --speaker <speaker>                                    Speaker ID (default: 0) [default: 0]
-  --speaker-embedding <speaker-embedding>                    Path to speaker embedding file (192 float32 values, raw binary or .npy) for zero-shot TTS
+  --speaker-embedding <speaker-embedding>                    Path to speaker embedding file (float32 values, raw binary or .npy). A zero-shot model takes 192 values (fewer are padded with zeros, more truncated); a model with speaker_embedding_mask takes them at its own width (e.g. 256)
   --noise-scale, --noise_scale <noise_scale>                 Generator noise scale (default: 0.4) [default: 0.4]
   --length-scale, --length_scale <length_scale>              Phoneme length scale (default: 1.0) [default: 1]
   --noise-w, --noise_w <noise_w>                             Duration predictor noise (default: 0.5) [default: 0.5]

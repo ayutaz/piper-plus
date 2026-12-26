@@ -19,7 +19,12 @@ export { ModelManager, MODEL_NOTICE_FOOTER, getModelNotice } from "./model-manag
 export { AudioResult } from "./audio-result.js";
 export { SpeakerEncoder } from "./speaker-encoder.js";
 
-import { readSpeakerInputContract, createSpeakerFeeds } from "./onnx-input-contract.js";
+import {
+  createIdFeeds,
+  createSpeakerFeeds,
+  readInputContract,
+  readSynthesisOutputs,
+} from "./onnx-input-contract.js";
 
 // Re-export the SSML parser from `@piper-plus/g2p` at the top-level so that
 // `piper-plus` consumers do not need a second package dependency to detect /
@@ -264,9 +269,11 @@ export class PiperPlus {
    * @param {number} [options.lengthScale]
    * @param {number} [options.noiseW]
    * @param {Float32Array} [options.speakerEmbedding] - Optional speaker
-   *   embedding (dimension must match the loaded model) for voice cloning. When
-   *   present, the `speaker_embedding` / `speaker_embedding_mask` tensors are
-   *   wired into the VITS ONNX feed alongside the standard inputs. This is the
+   *   embedding (dimension must match the loaded model) for voice cloning. It
+   *   is fed as `speaker_embedding` (with `speaker_embedding_mask` = 1 when the
+   *   model declares a mask). Without it, a model that declares
+   *   `speaker_embedding` gets zeros of the declared width (192 when the
+   *   width is symbolic) and mask 0. This is the
    *   unified entry point — backward compatible with the older
    *   `synthesizeWithVoiceCloning()` method.
    * @returns {Promise<AudioResult>}
@@ -1091,17 +1098,26 @@ export class PiperPlus {
   }
 
   /**
-   * Run ONNX inference.  Builds tensors matching the VITS model inputs:
+   * Run ONNX inference.  Feeds exactly the inputs the loaded graph declares
+   * (docs/spec/onnx-io-signature.toml [runtime_feed]):
    *   - input        (int64)   [1, seq_len]
    *   - input_lengths (int64)  [1]
    *   - scales       (float32) [3]
-   *   - prosody_features (int64, optional) [1, seq_len, 3]
+   *   - sid  (int64, when declared) speaker 0 (this API has no speaker id)
+   *   - lid  (int64, when declared) config.language_id_map[language], or 0
+   *     without a language (warmup) or for one the map does not know
+   *   - speaker_embedding / speaker_embedding_mask (when declared), see
+   *     createSpeakerFeeds
+   *   - prosody_features (int64, when declared) [1, seq_len, 3]
    *
    * `prosody_features` is fed whenever the model declares the input, as the
    * Python runtime does (docs/spec/inference-input-contract.toml
    * [prosody_features]): the A1/A2/A3 row of each phoneme id, or zeros when
    * `prosodyFeatures` is null. Rows that do not match the ids are refused
    * (`wrong-shape-time-dim`).
+   *
+   * The outputs are read by name ("output", "durations") and must be
+   * float32; anything else throws `piper-plus: output: wrong-dtype`.
    *
    * Returns raw Float32Array of audio samples.
    * @private
@@ -1111,58 +1127,14 @@ export class PiperPlus {
     prosodyFeatures,
     { noiseScale, lengthScale, noiseW, language, speakerEmbedding }
   ) {
-    const ort = this._ort;
     if (this._speakerInputSession !== this._session) {
       this._refreshInputContract();
     }
-
-    const inputTensor = new ort.Tensor(
-      "int64",
-      new BigInt64Array(Array.from(phonemeIds, (id) => BigInt(id))),
-      [1, phonemeIds.length]
-    );
-
-    const lengthTensor = new ort.Tensor(
-      "int64",
-      new BigInt64Array([BigInt(phonemeIds.length)]),
-      [1]
-    );
-
-    const scalesTensor = new ort.Tensor(
-      "float32",
-      new Float32Array([noiseScale, lengthScale, noiseW]),
-      [3]
-    );
-
-    const feeds = {
-      input: inputTensor,
-      input_lengths: lengthTensor,
-      scales: scalesTensor,
-    };
-
-    // Attach language ID tensor for multilingual models
-    if (this._config.language_id_map && language) {
-      const langId = this._config.language_id_map[language];
-      if (langId !== undefined) {
-        feeds.lid = new ort.Tensor("int64", new BigInt64Array([BigInt(langId)]), [1]);
-      }
-    }
-
-    Object.assign(feeds, createSpeakerFeeds(ort, this._speakerInputContract, speakerEmbedding));
-
-    // A model that declares prosody_features always gets it: the G2P rows,
-    // or zeros without them (a missing input fails the run).
-    if (this._hasProsodyFeatures) {
-      feeds.prosody_features = new ort.Tensor(
-        "int64",
-        prosodyFeedData(prosodyFeatures, phonemeIds.length),
-        [1, phonemeIds.length, 3]
-      );
-    }
+    const request = { noiseScale, lengthScale, noiseW, language, speakerEmbedding };
 
     let results;
     try {
-      results = await this._session.run(feeds);
+      results = await this._session.run(this._buildFeeds(phonemeIds, prosodyFeatures, request));
     } catch (e) {
       // Detect WebGPU int64 kernel failure and fall back to WASM
       if (
@@ -1180,25 +1152,54 @@ export class PiperPlus {
         // Force WASM by removing GPU reference
         this._sessionManager._gpu = undefined;
         this._session = await this._sessionManager.createSession(this._modelUrl);
+        // The recreated session gets feeds built from its own graph.
         this._refreshInputContract();
-        delete feeds.speaker_embedding;
-        delete feeds.speaker_embedding_mask;
-        Object.assign(feeds, createSpeakerFeeds(ort, this._speakerInputContract, speakerEmbedding));
-        results = await this._session.run(feeds);
+        results = await this._session.run(this._buildFeeds(phonemeIds, prosodyFeatures, request));
       } else {
         throw e;
       }
     }
-    const audioTensor = results.output || results[Object.keys(results)[0]];
-    const audio = new Float32Array(audioTensor.data);
+    return readSynthesisOutputs(results);
+  }
 
-    // Extract durations tensor if the model supports it (optional output)
-    let durations = null;
-    if (results.durations && results.durations.data) {
-      durations = new Float32Array(results.durations.data);
+  /**
+   * The feeds of one run, from the input contract of the current session.
+   * @private
+   */
+  _buildFeeds(
+    phonemeIds,
+    prosodyFeatures,
+    { noiseScale, lengthScale, noiseW, language, speakerEmbedding }
+  ) {
+    const ort = this._ort;
+    const contract = this._speakerInputContract;
+    const feeds = {
+      input: new ort.Tensor(
+        "int64",
+        new BigInt64Array(Array.from(phonemeIds, (id) => BigInt(id))),
+        [1, phonemeIds.length]
+      ),
+      input_lengths: new ort.Tensor("int64", new BigInt64Array([BigInt(phonemeIds.length)]), [1]),
+      scales: new ort.Tensor("float32", new Float32Array([noiseScale, lengthScale, noiseW]), [3]),
+    };
+
+    // sid / lid whenever the graph declares them; the config decides only
+    // the language id's value, never whether lid is fed.
+    const languageId = language ? this._config?.language_id_map?.[language] : undefined;
+    Object.assign(feeds, createIdFeeds(ort, contract, { languageId }));
+
+    Object.assign(feeds, createSpeakerFeeds(ort, contract, speakerEmbedding));
+
+    // A model that declares prosody_features always gets it: the G2P rows,
+    // or zeros without them (a missing input fails the run).
+    if (contract.prosody) {
+      feeds.prosody_features = new ort.Tensor(
+        "int64",
+        prosodyFeedData(prosodyFeatures, phonemeIds.length),
+        [1, phonemeIds.length, 3]
+      );
     }
-
-    return { audio, durations };
+    return feeds;
   }
 
   /**
@@ -1251,10 +1252,12 @@ export class PiperPlus {
 
   /** Refresh capabilities whenever a new ONNX session is installed. */
   _refreshInputContract() {
-    const contract = readSpeakerInputContract(this._session);
+    // speaker_embedding / mask / sid / lid / prosody_features as the graph
+    // declares them (docs/spec/onnx-io-signature.toml [runtime_feed]).
+    const contract = readInputContract(this._session);
     this._speakerInputContract = contract;
     this._speakerInputSession = this._session;
     this._hasSpeakerEmbedding = contract.embedding !== null;
-    this._hasProsodyFeatures = (this._session.inputNames || []).includes("prosody_features");
+    this._hasProsodyFeatures = contract.prosody;
   }
 }

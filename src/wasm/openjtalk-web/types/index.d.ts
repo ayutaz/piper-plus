@@ -129,8 +129,10 @@ export interface SynthesizeOptions {
   noiseW?: number;
   /**
    * Optional speaker embedding for voice cloning (dimension must match the model,
-   * L2-normalized). When present, the VITS `speaker_embedding` and
-   * `speaker_embedding_mask` tensors are wired into the inference feed.
+   * L2-normalized). It is fed as the VITS `speaker_embedding` tensor, with
+   * `speaker_embedding_mask` = 1 when the model declares a mask. Without it,
+   * a model that declares `speaker_embedding` gets zeros of the declared
+   * width (192 when symbolic) and mask 0.
    * Mirrors the `--speaker-embedding` flag in Python / Rust / Go / C# /
    * C++ runtimes.
    */

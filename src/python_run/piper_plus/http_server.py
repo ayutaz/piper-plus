@@ -40,6 +40,7 @@ from .phonemize.ssml import SSMLInputError, SSMLParser
 from .scales import check_scale_args
 from .text_sanitize import strip_control_chars
 from .timing import timing_to_json, timing_to_tsv
+from .voice import DEFAULT_SPEAKER_EMBEDDING_DIM, graph_speaker_embedding_dim
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -169,13 +170,32 @@ class _InvalidEmbedding(Exception):
         self.message = message
 
 
-_EXPECTED_EMBEDDING_DIM = 192
+# Width checked when the loaded model does not declare a fixed one (no
+# ``speaker_embedding`` input, or a symbolic axis): CAM++ 192.
+_EXPECTED_EMBEDDING_DIM = DEFAULT_SPEAKER_EMBEDDING_DIM
 
 
-def _parse_speaker_embedding(value: Any) -> np.ndarray:
+def _voice_embedding_dim(voice: Any) -> int:
+    """The ``speaker_embedding`` width of the loaded model's graph.
+
+    A v1.12 voice-cloning export declares 256, the zero-shot exports 192
+    (``docs/spec/onnx-io-signature.toml``); a model without the input, or
+    with a symbolic width, is checked against 192.
+    """
+    try:
+        dim = graph_speaker_embedding_dim(voice.session)
+    except Exception:  # noqa: BLE001 — a voice without a real session
+        dim = None
+    return dim or _EXPECTED_EMBEDDING_DIM
+
+
+def _parse_speaker_embedding(
+    value: Any, expected_dim: int = _EXPECTED_EMBEDDING_DIM
+) -> np.ndarray:
     """Parse a speaker_embedding payload (list[float] or base64 str) to ndarray.
 
-    Raises ``_InvalidEmbedding`` when dimension is not 192 or value is malformed.
+    Raises ``_InvalidEmbedding`` when the dimension is not *expected_dim*
+    (the loaded model's graph width) or the value is malformed.
     """
     if isinstance(value, str):
         try:
@@ -202,15 +222,16 @@ def _parse_speaker_embedding(value: Any) -> np.ndarray:
             "speaker_embedding must be a list[float] or base64-encoded string"
         )
 
-    if emb.ndim != 1 or emb.shape[-1] != _EXPECTED_EMBEDDING_DIM:
+    if emb.ndim != 1 or emb.shape[-1] != expected_dim:
         raise _InvalidEmbedding(
-            f"speaker_embedding must contain {_EXPECTED_EMBEDDING_DIM} float32 values"
+            f"speaker_embedding must contain {expected_dim} float32 values"
         )
     return emb
 
 
 async def _parse_json_body(
     request: Request,
+    embedding_dim: int = _EXPECTED_EMBEDDING_DIM,
 ) -> tuple[str | None, np.ndarray | None, int | None]:
     """Parse a JSON POST body for ``text``, ``speaker_embedding``, ``speaker_id``.
 
@@ -253,7 +274,7 @@ async def _parse_json_body(
 
     emb: np.ndarray | None = None
     if "speaker_embedding" in payload and payload["speaker_embedding"] is not None:
-        emb = _parse_speaker_embedding(payload["speaker_embedding"])
+        emb = _parse_speaker_embedding(payload["speaker_embedding"], embedding_dim)
 
     sid = payload.get("speaker_id")
     if sid is not None and not isinstance(sid, int):
@@ -278,6 +299,8 @@ def _error_response(status_code: int, message: str) -> JSONResponse:
 
 def create_app(voice: Any, synthesize_args: dict[str, Any]) -> FastAPI:
     """Build a FastAPI app wired to the loaded voice."""
+    # speaker_embedding payloads are checked against the model's graph width.
+    embedding_dim = _voice_embedding_dim(voice)
     app = FastAPI(
         title="Piper TTS HTTP Server",
         description="Synthesize speech and return WAV audio.",
@@ -303,7 +326,9 @@ def create_app(voice: Any, synthesize_args: dict[str, Any]) -> FastAPI:
         request_speaker_id: int | None = None
         body_text: str | None = None
         try:
-            json_text, json_emb, json_sid = await _parse_json_body(request)
+            json_text, json_emb, json_sid = await _parse_json_body(
+                request, embedding_dim
+            )
         except _RequestTooLarge:
             return _error_response(413, f"Request body exceeds {MAX_TEXT_BYTES} bytes")
         except _InvalidEmbedding as exc:
@@ -433,7 +458,9 @@ def create_app(voice: Any, synthesize_args: dict[str, Any]) -> FastAPI:
         request_speaker_id: int | None = None
         body_text: str | None = None
         try:
-            json_text, json_emb, json_sid = await _parse_json_body(request)
+            json_text, json_emb, json_sid = await _parse_json_body(
+                request, embedding_dim
+            )
         except _RequestTooLarge:
             return _error_response(413, f"Request body exceeds {MAX_TEXT_BYTES} bytes")
         except _InvalidEmbedding as exc:

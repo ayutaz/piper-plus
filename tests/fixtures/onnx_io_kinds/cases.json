@@ -1,0 +1,440 @@
+{
+  "schema_version": 1,
+  "generated_by": "tests/fixtures/onnx_io_kinds/build_fixtures.py",
+  "spec": "docs/spec/onnx-io-signature.toml",
+  "rule": "feed exactly the inputs the graph declares, with the declared dtype and width (speaker_embedding width from the graph, mask only when declared, lid whenever declared, sid whenever declared); read the audio output by name and check that it is float32",
+  "phoneme_ids": [
+    1,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    2
+  ],
+  "extra_cases_in_repo": {
+    "zero-shot-prosody": "test/models/zero-shot-test.onnx",
+    "legacy-hifigan-multilingual-prosody": "test/models/multilingual-test-medium.onnx"
+  },
+  "cases": [
+    {
+      "name": "zero-shot-multilingual-prosody",
+      "kind": "zero-shot-multilingual-prosody",
+      "model": "tests/fixtures/onnx_io_kinds/zero-shot-multilingual-prosody.onnx",
+      "config": "tests/fixtures/onnx_io_kinds/zero-shot-multilingual-prosody.onnx.json",
+      "inputs": {
+        "input": {
+          "dtype": "int64",
+          "shape": [
+            "batch_size",
+            "phonemes"
+          ]
+        },
+        "input_lengths": {
+          "dtype": "int64",
+          "shape": [
+            "batch_size"
+          ]
+        },
+        "scales": {
+          "dtype": "float32",
+          "shape": [
+            3
+          ]
+        },
+        "speaker_embedding": {
+          "dtype": "float32",
+          "shape": [
+            "batch_size",
+            192
+          ]
+        },
+        "lid": {
+          "dtype": "int64",
+          "shape": [
+            "batch_size"
+          ]
+        },
+        "prosody_features": {
+          "dtype": "int64",
+          "shape": [
+            "batch_size",
+            "phonemes",
+            3
+          ]
+        }
+      },
+      "outputs": {
+        "output": {
+          "dtype": "float32",
+          "shape": [
+            "batch_size",
+            1,
+            "time"
+          ]
+        },
+        "durations": {
+          "dtype": "float32",
+          "shape": [
+            "batch_size",
+            "phonemes"
+          ]
+        }
+      },
+      "output_order": [
+        "output",
+        "durations"
+      ],
+      "speaker_embedding_dim": 192,
+      "language_id": 1,
+      "language": "en",
+      "expect": "audio"
+    },
+    {
+      "name": "multilingual-prosody",
+      "kind": "multilingual-prosody",
+      "model": "tests/fixtures/onnx_io_kinds/multilingual-prosody.onnx",
+      "config": "tests/fixtures/onnx_io_kinds/multilingual-prosody.onnx.json",
+      "inputs": {
+        "input": {
+          "dtype": "int64",
+          "shape": [
+            "batch_size",
+            "phonemes"
+          ]
+        },
+        "input_lengths": {
+          "dtype": "int64",
+          "shape": [
+            "batch_size"
+          ]
+        },
+        "scales": {
+          "dtype": "float32",
+          "shape": [
+            3
+          ]
+        },
+        "lid": {
+          "dtype": "int64",
+          "shape": [
+            "batch_size"
+          ]
+        },
+        "prosody_features": {
+          "dtype": "int64",
+          "shape": [
+            "batch_size",
+            "phonemes",
+            3
+          ]
+        }
+      },
+      "outputs": {
+        "output": {
+          "dtype": "float32",
+          "shape": [
+            "batch_size",
+            1,
+            "time"
+          ]
+        },
+        "durations": {
+          "dtype": "float32",
+          "shape": [
+            "batch_size",
+            "phonemes"
+          ]
+        }
+      },
+      "output_order": [
+        "output",
+        "durations"
+      ],
+      "speaker_embedding_dim": null,
+      "language_id": 1,
+      "language": "en",
+      "expect": "audio"
+    },
+    {
+      "name": "v1.12-voice-cloning-multilingual-prosody",
+      "kind": "v1.12-voice-cloning-multilingual-prosody",
+      "model": "tests/fixtures/onnx_io_kinds/v1.12-voice-cloning-multilingual-prosody.onnx",
+      "config": "tests/fixtures/onnx_io_kinds/v1.12-voice-cloning-multilingual-prosody.onnx.json",
+      "inputs": {
+        "input": {
+          "dtype": "int64",
+          "shape": [
+            "batch_size",
+            "phonemes"
+          ]
+        },
+        "input_lengths": {
+          "dtype": "int64",
+          "shape": [
+            "batch_size"
+          ]
+        },
+        "scales": {
+          "dtype": "float32",
+          "shape": [
+            3
+          ]
+        },
+        "lid": {
+          "dtype": "int64",
+          "shape": [
+            "batch_size"
+          ]
+        },
+        "prosody_features": {
+          "dtype": "int64",
+          "shape": [
+            "batch_size",
+            "phonemes",
+            3
+          ]
+        },
+        "speaker_embedding": {
+          "dtype": "float32",
+          "shape": [
+            "batch_size",
+            256
+          ]
+        },
+        "speaker_embedding_mask": {
+          "dtype": "int64",
+          "shape": [
+            "batch_size",
+            1
+          ]
+        }
+      },
+      "outputs": {
+        "output": {
+          "dtype": "float32",
+          "shape": [
+            "batch_size",
+            1,
+            "time"
+          ]
+        },
+        "durations": {
+          "dtype": "float32",
+          "shape": [
+            "batch_size",
+            "phonemes"
+          ]
+        }
+      },
+      "output_order": [
+        "output",
+        "durations"
+      ],
+      "speaker_embedding_dim": 256,
+      "language_id": 1,
+      "language": "en",
+      "expect": "audio"
+    },
+    {
+      "name": "fixture-426-sid-mask",
+      "kind": "fixture-426-sid-mask",
+      "model": "tests/fixtures/onnx_io_kinds/fixture-426-sid-mask.onnx",
+      "config": "tests/fixtures/onnx_io_kinds/fixture-426-sid-mask.onnx.json",
+      "inputs": {
+        "input": {
+          "dtype": "int64",
+          "shape": [
+            "batch_size",
+            "phonemes"
+          ]
+        },
+        "input_lengths": {
+          "dtype": "int64",
+          "shape": [
+            "batch_size"
+          ]
+        },
+        "scales": {
+          "dtype": "float32",
+          "shape": [
+            3
+          ]
+        },
+        "sid": {
+          "dtype": "int64",
+          "shape": [
+            "batch_size"
+          ]
+        },
+        "speaker_embedding": {
+          "dtype": "float32",
+          "shape": [
+            "batch_size",
+            192
+          ]
+        },
+        "speaker_embedding_mask": {
+          "dtype": "int64",
+          "shape": [
+            "batch_size",
+            1
+          ]
+        }
+      },
+      "outputs": {
+        "output": {
+          "dtype": "float32",
+          "shape": [
+            "batch_size",
+            1,
+            "time"
+          ]
+        },
+        "durations": {
+          "dtype": "float32",
+          "shape": [
+            "batch_size",
+            "phonemes"
+          ]
+        }
+      },
+      "output_order": [
+        "output",
+        "durations"
+      ],
+      "speaker_embedding_dim": 192,
+      "language_id": null,
+      "language": "en",
+      "expect": "audio"
+    },
+    {
+      "name": "legacy-upstream-multispeaker",
+      "kind": "legacy-upstream-multispeaker",
+      "model": "tests/fixtures/onnx_io_kinds/legacy-upstream-multispeaker.onnx",
+      "config": "tests/fixtures/onnx_io_kinds/legacy-upstream-multispeaker.onnx.json",
+      "inputs": {
+        "input": {
+          "dtype": "int64",
+          "shape": [
+            "batch_size",
+            "phonemes"
+          ]
+        },
+        "input_lengths": {
+          "dtype": "int64",
+          "shape": [
+            "batch_size"
+          ]
+        },
+        "scales": {
+          "dtype": "float32",
+          "shape": [
+            3
+          ]
+        },
+        "sid": {
+          "dtype": "int64",
+          "shape": [
+            1
+          ]
+        }
+      },
+      "outputs": {
+        "output": {
+          "dtype": "float32",
+          "shape": [
+            "batch_size",
+            "legacy_axis1",
+            1,
+            "time"
+          ]
+        }
+      },
+      "output_order": [
+        "output"
+      ],
+      "speaker_embedding_dim": null,
+      "language_id": null,
+      "language": "en",
+      "expect": "audio"
+    },
+    {
+      "name": "fp16-output",
+      "kind": null,
+      "model": "tests/fixtures/onnx_io_kinds/fp16-output.onnx",
+      "config": "tests/fixtures/onnx_io_kinds/fp16-output.onnx.json",
+      "inputs": {
+        "input": {
+          "dtype": "int64",
+          "shape": [
+            "batch_size",
+            "phonemes"
+          ]
+        },
+        "input_lengths": {
+          "dtype": "int64",
+          "shape": [
+            "batch_size"
+          ]
+        },
+        "scales": {
+          "dtype": "float32",
+          "shape": [
+            3
+          ]
+        },
+        "speaker_embedding": {
+          "dtype": "float32",
+          "shape": [
+            "batch_size",
+            192
+          ]
+        },
+        "lid": {
+          "dtype": "int64",
+          "shape": [
+            "batch_size"
+          ]
+        },
+        "prosody_features": {
+          "dtype": "int64",
+          "shape": [
+            "batch_size",
+            "phonemes",
+            3
+          ]
+        }
+      },
+      "outputs": {
+        "output": {
+          "dtype": "float16",
+          "shape": [
+            "batch_size",
+            1,
+            "time"
+          ]
+        },
+        "durations": {
+          "dtype": "float32",
+          "shape": [
+            "batch_size",
+            "phonemes"
+          ]
+        }
+      },
+      "output_order": [
+        "output",
+        "durations"
+      ],
+      "speaker_embedding_dim": 192,
+      "language_id": 1,
+      "language": "en",
+      "expect": "error",
+      "error": "output-dtype",
+      "reason": "audio output declared float16; a runtime must raise instead of reading it as float32"
+    }
+  ]
+}
