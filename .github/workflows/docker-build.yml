@@ -50,6 +50,7 @@ on:
       # their API test reads the splitter contract fixture (#1078).
       - 'src/python_run/piper_plus/text_splitter.py'
       - 'tests/fixtures/text_splitter/contract.json'
+      - 'tests/fixtures/ssml/contract.json'
       # Read by docker/python-inference/test_phoneme_encoding.py (the
       # inference-regression job): CJK punctuation with one Latin language.
       - 'tests/fixtures/g2p/cjk_punctuation_cases.json'
@@ -144,6 +145,7 @@ on:
       # their API test reads the splitter contract fixture (#1078).
       - 'src/python_run/piper_plus/text_splitter.py'
       - 'tests/fixtures/text_splitter/contract.json'
+      - 'tests/fixtures/ssml/contract.json'
       # Read by docker/python-inference/test_phoneme_encoding.py (the
       # inference regression in build-python-inference): CJK punctuation with
       # one Latin language.
@@ -243,6 +245,7 @@ jobs:
               - 'docker/webui/app.py'
               - 'src/python_run/piper_plus/text_splitter.py'
               - 'tests/fixtures/text_splitter/contract.json'
+              - 'tests/fixtures/ssml/contract.json'
               # Read by the inference regression (test_phoneme_encoding.py).
               - 'tests/fixtures/g2p/cjk_punctuation_cases.json'
               - &test_model 'test/models/multilingual-test-medium.onnx*'
@@ -350,6 +353,7 @@ jobs:
               - 'src/python_run/overrides_webui.txt'
               - 'src/python_run/piper_plus/text_splitter.py'
               - 'tests/fixtures/text_splitter/contract.json'
+              - 'tests/fixtures/ssml/contract.json'
               - 'tests/fixtures/g2p/cjk_punctuation_cases.json'
               - 'scripts/fetch_nltk_data.py'
             push_cpp_sources:
@@ -462,6 +466,7 @@ jobs:
           docker run --rm -u root \
             -v ${{ github.workspace }}/docker/python-inference/test_openai_api.py:/app/test_openai_api.py \
             -v ${{ github.workspace }}/tests/fixtures/text_splitter/contract.json:/app/text_splitter_contract.json:ro \
+            -v ${{ github.workspace }}/tests/fixtures/ssml/contract.json:/app/ssml_contract.json:ro \
             -e PYTHONUNBUFFERED=1 \
             piper-python-inference:test \
             bash -c "uv pip install --system --no-cache pytest httpx && python -m pytest /app/test_openai_api.py -v --tb=short"

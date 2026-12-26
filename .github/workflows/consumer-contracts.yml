@@ -28,6 +28,9 @@ on:
       - 'scripts/pytest_plugins/**'
       - 'docs/spec/test-skip-allowlist.toml'
       - 'tests/fixtures/cli_consumer/**'
+      # docker/webui/test_app.py reads the SSML and short-text fixtures (#1080).
+      - 'tests/fixtures/ssml/contract.json'
+      - 'tests/fixtures/short_text/contract.json'
       - '.github/workflows/consumer-contracts.yml'
       # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
       - '.github/actions/go-cache/**'
@@ -60,6 +63,9 @@ on:
       - 'scripts/pytest_plugins/**'
       - 'docs/spec/test-skip-allowlist.toml'
       - 'tests/fixtures/cli_consumer/**'
+      # docker/webui/test_app.py reads the SSML and short-text fixtures (#1080).
+      - 'tests/fixtures/ssml/contract.json'
+      - 'tests/fixtures/short_text/contract.json'
       - '.github/workflows/consumer-contracts.yml'
       # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
       - '.github/actions/go-cache/**'

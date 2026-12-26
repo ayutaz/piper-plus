@@ -23,8 +23,11 @@
 // one too: textToAudio() folds it into each sentence and each SSML segment,
 // and the phoneme_ids / raw-phoneme chunks get it from appendSentenceSilence().
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -71,13 +74,32 @@ inline bool cliStreamingSelectsRawStdout(bool streaming, const StreamingExplicit
     return true;
 }
 
-/// Interleaved samples of `seconds` of silence, counted as textToAudio() does.
+/// Interleaved samples of `seconds` of silence, counted as textToAudio() does
+/// (piper::plainSentenceSilenceSamples): trunc(seconds * sampleRate) frames,
+/// the product in binary64 with `seconds` read as the decimal it was written
+/// as (its shortest round-trip form, so 0.251f gives 4016 frames at 16000 Hz,
+/// not 4015), times `channels` (docs/spec/ssml-contract.toml [synthesis]
+/// plain_sentence_silence_samples, #1080). Header-only so the CLI test needs
+/// no model library.
 inline std::size_t sentenceSilenceSampleCount(float seconds, int sampleRate, int channels) {
-    if (!(seconds > 0.0f) || sampleRate <= 0) {
+    if (!(seconds > 0.0f) || sampleRate <= 0 || !std::isfinite(seconds)) {
         return 0;
     }
-    return static_cast<std::size_t>(seconds * static_cast<float>(sampleRate) *
-                                    static_cast<float>(channels > 0 ? channels : 1));
+    double decimal = static_cast<double>(seconds);
+    char buf[32];
+    for (int precision = 1; precision <= 9; ++precision) {
+        std::snprintf(buf, sizeof(buf), "%.*g", precision, static_cast<double>(seconds));
+        const double d = std::strtod(buf, nullptr);
+        if (static_cast<float>(d) == seconds) {
+            decimal = d;
+            break;
+        }
+    }
+    const double frames = std::trunc(decimal * static_cast<double>(sampleRate));
+    if (!(frames > 0.0)) {
+        return 0;
+    }
+    return static_cast<std::size_t>(frames) * static_cast<std::size_t>(channels > 0 ? channels : 1);
 }
 
 /// Append the sentence silence to a chunk that textToAudio() did not make.

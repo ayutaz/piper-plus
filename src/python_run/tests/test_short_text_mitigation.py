@@ -545,21 +545,33 @@ class TestDynamicScales:
 # ---------------------------------------------------------------
 # Strategy C: shared is_short_cases (tests/fixtures/short_text/contract.json)
 # ---------------------------------------------------------------
-_SHORT_TEXT_FIXTURE = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "short_text" / "contract.json"
-_SHORT_TEXT_CASES = json.loads(_SHORT_TEXT_FIXTURE.read_text(encoding="utf-8"))["is_short_cases"]
+_SHORT_TEXT_FIXTURE = (
+    Path(__file__).resolve().parents[3]
+    / "tests"
+    / "fixtures"
+    / "short_text"
+    / "contract.json"
+)
+_SHORT_TEXT_CASES = json.loads(_SHORT_TEXT_FIXTURE.read_text(encoding="utf-8"))[
+    "is_short_cases"
+]
 
-# Every case, the SSML ones with a tab / newline / U+3000 after "<speak"
-# included: is_short_text detects SSML as ``^\s*<speak[\s>]`` (#1092).
+
 @pytest.mark.unit
-@pytest.mark.parametrize("case", _SHORT_TEXT_CASES, ids=[c["name"] for c in _SHORT_TEXT_CASES])
+@pytest.mark.parametrize(
+    "case", _SHORT_TEXT_CASES, ids=[case["name"] for case in _SHORT_TEXT_CASES]
+)
 def test_is_short_text_matches_shared_cases(case):
+    # #1092 / #1080: is_short_text uses the SSML envelope helper, so
+    # "<speak\t>" / "<speak\n>" / "<speak\u3000>" are SSML as well.
     assert is_short_text(case["text"]) is case["is_short"]
 
 
 @pytest.mark.unit
 def test_shared_is_short_cases_cover_empty_and_ssml_whitespace():
     # #1084 item 6: empty and whitespace-only input are short (no special
-    # case); #1092: any Unicode whitespace after "<speak" makes it SSML.
+    # case). The SSML cases that were strict xfail before #1080 (#1092)
+    # stay in the shared fixture.
     names = {case["name"] for case in _SHORT_TEXT_CASES}
     assert {
         "empty",
@@ -847,7 +859,9 @@ def test_none_feeds_zeros():
 def test_length_mismatch_raises_time_dim():
     ids = [1, 10, 10, 10, 2]
     with pytest.raises(ValueError, match="wrong-shape-time-dim"):
-        PiperVoice._synthesize_ids_core(_prosody_voice(), ids, prosody_features=[[0, 0, 0]] * 4)
+        PiperVoice._synthesize_ids_core(
+            _prosody_voice(), ids, prosody_features=[[0, 0, 0]] * 4
+        )
 
 
 @pytest.mark.unit
@@ -864,4 +878,6 @@ def test_length_mismatch_raises_without_model_input():
 def test_wrong_feature_width_raises_feature_dim():
     ids = [1, 10, 10, 10, 2]
     with pytest.raises(ValueError, match="wrong-shape-feature-dim"):
-        PiperVoice._synthesize_ids_core(_prosody_voice(), ids, prosody_features=[[0, 0]] * 5)
+        PiperVoice._synthesize_ids_core(
+            _prosody_voice(), ids, prosody_features=[[0, 0]] * 5
+        )

@@ -176,11 +176,14 @@ short_text_chars = 10
 # Duration of silence (ms) prepended and appended to short text audio.
 silence_pad_ms = 300
 
-# Strategy C is skipped if the input is SSML (the caller is providing their
-# own SSML): it matches ^\s*<speak[\s>], the detection of the SSML parsers
-# (tests/fixtures/ssml/contract.json `detection`). \s is any Unicode
-# whitespace, before "<speak" and after it, so "<speak\t>" and "\u3000<speak>"
-# are SSML. The prefix check is case-sensitive: "<SPEAK>" is plain text (#1092).
+# Strategy C is skipped if the input is SSML by the detection rule of
+# docs/spec/ssml-contract.toml [detection]: after leading Unicode
+# White_Space (U+3000 included), the lowercase "<speak" followed by
+# White_Space or ">" (i.e. the caller is providing their own SSML). The
+# check is case-sensitive: "<SPEAK>" is plain text, and so are "<speaker>"
+# and a bare "<speak" (#1092). The Docker server and the WebUI use the same
+# rule (#1080). The sentence splitters' SSML envelope rule
+# (ssml-contract.toml [ssml_envelope]) also accepts "/" after "<speak".
 #
 # tests/fixtures/short_text/contract.json `is_short_cases` lists texts and the
 # decision (scripts/regenerate_short_text_fixture.py checks each against this

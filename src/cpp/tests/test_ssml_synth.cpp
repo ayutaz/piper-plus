@@ -32,11 +32,17 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <optional>
+#include <sstream>
+#include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
+#include "../json.hpp"
 #include "../piper.hpp"
+#include "../ssml.hpp"
 #include "../ssml_synth.hpp"
 
 namespace fs = std::filesystem;
@@ -288,5 +294,293 @@ TEST_F(SsmlSynthTest, SegmentFrameOffsetsUseTheConfigHopSize) {
                                       static_cast<double>(sampleRate()) / static_cast<double>(kHop);
         EXPECT_NEAR(static_cast<double>(entry.start_frame), framesFromTime, 2.0)
             << "phoneme " << entry.phoneme << " at " << entry.start_time << " s";
+    }
+}
+
+// The production synthesis loop rejects an SSML document longer than
+// `size_limit.max_code_points` (docs/spec/ssml-contract.toml, #1080) with
+// std::length_error, which main.cpp reports to the user. It must not swallow
+// the error and emit audio of a truncated or plain-text document, and nothing
+// is appended to the buffer or left changed in the voice.
+TEST_F(SsmlSynthTest, OversizedSsmlThrowsLengthError) {
+    const std::string open = "<speak>";
+    const std::string close = "</speak>";
+    // One code point over the limit; each "\xC3\xA9" (U+00E9) is two UTF-8
+    // bytes but one code point, so a byte count would already reject the
+    // at-limit document below.
+    const std::size_t atLimitBody = piper::ssml::kMaxSsmlCodePoints - open.size() - close.size();
+    std::string body;
+    for (std::size_t i = 0; i < atLimitBody; ++i) {
+        body += "\xC3\xA9";
+    }
+    const std::string atLimit = open + body + close;
+    const std::string overLimit = open + body + "a" + close;
+
+    // At the limit the parser accepts it (not synthesized here: 100k
+    // characters would take minutes on the CPU runner).
+    EXPECT_NO_THROW(piper::ssml::parse(atLimit));
+
+    const float lengthScale = voice.synthesisConfig.lengthScale;
+    std::vector<int16_t> audio{1, 2, 3};
+    piper::SynthesisResult result;
+    EXPECT_THROW(piper::synthesizeSsmlToBuffer(overLimit, config, voice, result, audio),
+                 std::length_error);
+    EXPECT_EQ(audio, (std::vector<int16_t>{1, 2, 3}));
+    EXPECT_EQ(voice.synthesisConfig.lengthScale, lengthScale);
+
+    // The CLI checks before it opens the output file, with the same rule.
+    EXPECT_THROW(piper::ssml::checkInputSize(overLimit), std::length_error);
+    EXPECT_NO_THROW(piper::ssml::checkInputSize(atLimit));
+    // Plain text is not SSML and is never checked.
+    EXPECT_NO_THROW(piper::ssml::checkInputSize(std::string(200000, 'a')));
+}
+
+// ---------------------------------------------------------------------------
+// `synthesis_cases` (tests/fixtures/ssml/contract.json, `[synthesis]` in
+// docs/spec/ssml-contract.toml, #1080): the SSML synthesis loop follows the
+// Python runtime (PiperVoice._synthesize_ssml_segments). Each case runs the
+// production loop of synthesizeSsmlToBuffer through its internal seam with a
+// fake model that records the text and rate of every segment and returns a
+// short marker of non-zero samples. The recorded steps and the zero runs in
+// the buffer must match `expected`: {"speech": text, "rate": r} per
+// synthesized segment, {"silence": samples} per break and for the sentence
+// silence that ends the document once. Adjacent silences (a break right
+// before the sentence silence) are one zero run in the buffer, so they are
+// compared summed. Needs no model.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+std::filesystem::path findSsmlFixture() {
+    if (const char* env = std::getenv("PIPER_PLUS_SSML_FIXTURE")) {
+        return std::filesystem::path(env);
+    }
+    std::filesystem::path dir = std::filesystem::current_path();
+    for (int depth = 0; depth < 8; ++depth) {
+        const auto candidate = dir / "tests" / "fixtures" / "ssml" / "contract.json";
+        if (std::filesystem::exists(candidate)) {
+            return candidate;
+        }
+        if (!dir.has_parent_path() || dir.parent_path() == dir) {
+            break;
+        }
+        dir = dir.parent_path();
+    }
+    return {};
+}
+
+struct Step {
+    bool speech;
+    std::string text;         // speech
+    double rate = 0.0;        // speech
+    std::size_t samples = 0;  // silence
+};
+
+std::string describe(const std::vector<Step>& steps) {
+    std::ostringstream out;
+    for (const auto& st : steps) {
+        if (st.speech) {
+            out << "{speech \"" << st.text << "\" rate " << st.rate << "} ";
+        } else {
+            out << "{silence " << st.samples << "} ";
+        }
+    }
+    return out.str();
+}
+
+}  // namespace
+
+TEST(SsmlSynthContract, FixtureSynthesisCases) {
+    const auto fixturePath = findSsmlFixture();
+    ASSERT_FALSE(fixturePath.empty()) << "tests/fixtures/ssml/contract.json not found (set "
+                                         "PIPER_PLUS_SSML_FIXTURE or run from the repo root)";
+    std::ifstream in(fixturePath);
+    std::stringstream buf;
+    buf << in.rdbuf();
+    const auto root = nlohmann::json::parse(buf.str());
+    const auto& cases = root["synthesis_cases"];
+    ASSERT_TRUE(cases.is_array()) << "fixture has no \"synthesis_cases\" array";
+    ASSERT_FALSE(cases.empty());
+
+    constexpr std::size_t kMarkerSamples = 7;
+
+    for (const auto& c : cases) {
+        const std::string id = c["id"].get<std::string>();
+        SCOPED_TRACE("synthesis case id=" + id);
+
+        piper::Voice voice;
+        voice.synthesisConfig.sampleRate = c["sample_rate"].get<int>();
+        voice.synthesisConfig.channels = 1;
+        voice.synthesisConfig.lengthScale = 1.0f;
+        voice.synthesisConfig.sentenceSilenceSeconds = c["sentence_silence"].get<float>();
+        const float sentenceSilence = voice.synthesisConfig.sentenceSilenceSeconds;
+
+        std::vector<Step> calls;
+        int16_t marker = 0;
+        auto fakeModel = [&](const std::string& text, std::vector<int16_t>& out,
+                             piper::SynthesisResult&) {
+            // No per-segment sentence silence: the loop turns it off.
+            EXPECT_EQ(voice.synthesisConfig.sentenceSilenceSeconds, 0.0f) << "case " << id;
+            calls.push_back({true, text, voice.synthesisConfig.lengthScale, 0});
+            ++marker;
+            out.assign(kMarkerSamples, marker);
+        };
+
+        std::vector<int16_t> audio;
+        piper::SynthesisResult result;
+        piper::internal::synthesizeSsmlToBufferWith(c["ssml"].get<std::string>(), voice, result,
+                                                    audio, fakeModel);
+        EXPECT_EQ(voice.synthesisConfig.sentenceSilenceSeconds, sentenceSilence) << "restored";
+        EXPECT_EQ(voice.synthesisConfig.lengthScale, 1.0f) << "restored";
+
+        // The buffer as steps: each marker run is one speech call, each zero
+        // run one (summed) silence.
+        std::vector<Step> actual;
+        std::size_t callIdx = 0;
+        for (std::size_t i = 0; i < audio.size();) {
+            std::size_t j = i;
+            while (j < audio.size() && audio[j] == audio[i]) {
+                ++j;
+            }
+            if (audio[i] == 0) {
+                actual.push_back({false, "", 0.0, j - i});
+            } else {
+                ASSERT_LT(callIdx, calls.size()) << "case " << id << ": audio without a call";
+                EXPECT_EQ(j - i, kMarkerSamples) << "case " << id << ": marker cut or padded";
+                actual.push_back(calls[callIdx++]);
+            }
+            i = j;
+        }
+        EXPECT_EQ(callIdx, calls.size()) << "case " << id << ": a call left no audio";
+
+        std::vector<Step> expected;
+        for (const auto& e : c["expected"]) {
+            if (e.contains("speech")) {
+                expected.push_back(
+                    {true, e["speech"].get<std::string>(), e["rate"].get<double>(), 0});
+            } else if (!expected.empty() && !expected.back().speech) {
+                expected.back().samples += e["silence"].get<std::size_t>();
+            } else {
+                expected.push_back({false, "", 0.0, e["silence"].get<std::size_t>()});
+            }
+        }
+
+        SCOPED_TRACE("expected: " + describe(expected) + "\n  actual:   " + describe(actual));
+        ASSERT_EQ(actual.size(), expected.size()) << "case " << id;
+        for (std::size_t k = 0; k < expected.size(); ++k) {
+            EXPECT_EQ(actual[k].speech, expected[k].speech) << "case " << id << " step " << k;
+            if (expected[k].speech) {
+                EXPECT_EQ(actual[k].text, expected[k].text) << "case " << id << " step " << k;
+                EXPECT_NEAR(actual[k].rate, expected[k].rate, 1e-5)
+                    << "case " << id << " step " << k;
+            } else {
+                EXPECT_EQ(actual[k].samples, expected[k].samples) << "case " << id << " step " << k;
+            }
+        }
+    }
+}
+
+// Break silence is round_half_even(sample_rate * break_ms / 1000): at
+// 22050 Hz 10 ms is 220.5 -> 220 and 30 ms is 661.5 -> 662 (it used to be
+// truncated to 661). Checked through the same seam, without sentence silence.
+TEST(SsmlSynthContract, BreakSamplesRoundHalfToEven) {
+    for (const auto& row : {std::pair<int, std::size_t>{10, 220}, {30, 662}}) {
+        piper::Voice voice;
+        voice.synthesisConfig.sampleRate = 22050;
+        voice.synthesisConfig.channels = 1;
+        voice.synthesisConfig.sentenceSilenceSeconds = 0.0f;
+        std::vector<int16_t> audio;
+        piper::SynthesisResult result;
+        piper::internal::synthesizeSsmlToBufferWith(
+            "<speak><break time=\"" + std::to_string(row.first) + "ms\"/></speak>", voice, result,
+            audio, [](const std::string&, std::vector<int16_t>&, piper::SynthesisResult&) {});
+        EXPECT_EQ(audio.size(), row.second) << row.first << " ms";
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Plain-text sentence silence (#1080, `plain_sentence_silence_cases` of
+// tests/fixtures/ssml/contract.json, contract `[synthesis]`
+// plain_sentence_silence_samples / sentence_silence_float).
+//
+// Outside SSML the silence after each sentence is
+// trunc(sentence_silence * sample_rate) samples, the product taken in binary64
+// with the float sentence_silence read as its shortest decimal (0.03f is
+// 0.03, not 0.0299999993). The old float product gave 0.251f * 16000 = 4015.99
+// -> 4015 and 1.001f * 16000 = 16016 where Python has 4016 and 16015.
+//
+// Each case runs the production plain paths with the fixture's sample rate:
+// textToAudio (CLI), textToAudioFloat (C API one-shot) and
+// phonemesToAudioFloat (C API synth_next). The same text is synthesized with
+// sentence silence 0 and with the case's value; the difference is the
+// silence, and it is all zeros at the end. noise is 0 so both runs have the
+// same speech length. The sample rate only scales the silence here; the
+// model's output is unchanged.
+// ---------------------------------------------------------------------------
+TEST_F(SsmlSynthTest, PlainSentenceSilenceCases) {
+    const auto fixturePath = findSsmlFixture();
+    ASSERT_FALSE(fixturePath.empty()) << "tests/fixtures/ssml/contract.json not found";
+    std::ifstream in(fixturePath);
+    std::stringstream buf;
+    buf << in.rdbuf();
+    const auto root = nlohmann::json::parse(buf.str());
+    const auto& cases = root["plain_sentence_silence_cases"];
+    ASSERT_TRUE(cases.is_array()) << "fixture has no \"plain_sentence_silence_cases\" array";
+    ASSERT_FALSE(cases.empty());
+
+    voice.synthesisConfig.noiseScale = 0.0f;
+    voice.synthesisConfig.noiseW = 0.0f;
+
+    // The three plain paths, each returning the sample count for `text`.
+    auto viaInt16 = [&](const std::string& text, std::vector<int16_t>& out) {
+        piper::SynthesisResult r;
+        out.clear();
+        piper::textToAudio(config, voice, text, out, r, nullptr);
+    };
+    auto viaFloat = [&](const std::string& text, std::vector<float>& out) {
+        piper::SynthesisResult r;
+        out.clear();
+        piper::textToAudioFloat(config, voice, text, out, r, nullptr);
+    };
+    auto viaPhonemes = [&](const std::string& text, std::vector<float>& out) {
+        piper::PhonemizeResult pr;
+        piper::phonemizeText(voice, text, pr);
+        out.clear();
+        for (std::size_t i = 0; i < pr.phonemes.size(); ++i) {
+            const std::vector<piper::ProsodyFeature>* prosody =
+                i < pr.prosody.size() && !pr.prosody[i].empty() ? &pr.prosody[i] : nullptr;
+            piper::SynthesisResult r;
+            piper::phonemesToAudioFloat(config, voice, pr.phonemes[i], prosody, out, r, nullptr,
+                                        i < pr.eos.size() ? pr.eos[i] : U'$');
+        }
+    };
+
+    for (const auto& c : cases) {
+        const std::string id = c["id"].get<std::string>();
+        const std::string text = c["text"].get<std::string>();
+        const std::size_t expected = c["silence_samples"].get<std::size_t>();
+        SCOPED_TRACE("plain case id=" + id);
+        voice.synthesisConfig.sampleRate = c["sample_rate"].get<int>();
+
+        auto check = [&](const char* path, auto run) {
+            using Buffer =
+                std::vector<std::conditional_t<std::is_same_v<decltype(run), decltype(viaInt16)>,
+                                               int16_t, float>>;
+            Buffer without;
+            Buffer with;
+            voice.synthesisConfig.sentenceSilenceSeconds = 0.0f;
+            run(text, without);
+            voice.synthesisConfig.sentenceSilenceSeconds = c["sentence_silence"].get<float>();
+            run(text, with);
+            ASSERT_FALSE(without.empty()) << path;
+            ASSERT_GE(with.size(), without.size()) << path;
+            EXPECT_EQ(with.size() - without.size(), expected) << path;
+            for (std::size_t i = without.size(); i < with.size(); ++i) {
+                ASSERT_EQ(with[i], 0) << path << ": silence sample " << i;
+            }
+        };
+        check("textToAudio", viaInt16);
+        check("textToAudioFloat", viaFloat);
+        check("phonemesToAudioFloat", viaPhonemes);
     }
 }

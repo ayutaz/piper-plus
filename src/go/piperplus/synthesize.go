@@ -4,9 +4,9 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"sort"
 	"time"
-	"unicode/utf8"
 
 	"github.com/ayutaz/piper-plus/src/go/phonemize"
 	"github.com/ayutaz/piper-plus/src/go/piperplus/ssml"
@@ -425,6 +425,15 @@ func applyShortTextPadding(result *SynthesisResult, needsBreakPad bool) {
 // and the C# / C++ non-streaming paths. SynthesizeStream splits the text with
 // SplitSentences and puts SentenceSilence between the sentences.
 //
+// SSML input (ssml.IsSSML) follows the Python runtime's
+// PiperVoice._synthesize_ssml_segments (docs/spec/ssml-contract.toml
+// [synthesis]): each segment is synthesized at LengthScale * its prosody rate
+// with no short-text padding, a <break> is round_half_even(sample_rate * ms
+// / 1000) samples of silence, and when anything was produced the document
+// ends with round_half_even(SentenceSilence * sample_rate) samples of
+// silence. An SSML input over ssml.MaxInputCodePoints code points is an error
+// wrapping ssml.ErrInputTooLarge.
+//
 // The scales (after the config.Inference defaults are filled in) are checked
 // with [SynthesisOptions.Validate] before any work; an out-of-range value
 // returns an error starting with "piper-plus: scales: ".
@@ -482,59 +491,47 @@ func (v *Voice) synthesizeResolved(ctx context.Context, text string, so Synthesi
 // synthesizeSSMLText is the SSML path of both Synthesize and
 // SynthesizeStream (one chunk), so the two read SSML the same way: the input
 // size limit, the parser, the per-segment LengthScale * prosody rate, the
-// Strategy C padding and the breaks. infer runs one segment's inference:
-// Synthesize passes (*Voice).synthesizeRequest and SynthesizeStream passes
-// streamSentenceSynthesize, which tests swap to count inferences.
+// breaks and the closing sentence silence. infer runs one segment's
+// inference: Synthesize passes (*Voice).synthesizeRequest and
+// SynthesizeStream passes streamSentenceSynthesize, which tests swap to count
+// inferences.
 //
 // Each segment is phonemized directly, not passed to Synthesize again, so a
 // segment whose text starts with "<speak" (escaped markup) is not parsed as
-// SSML a second time.
+// SSML a second time, and it gets no Strategy C padding
+// (short_text_padding_per_segment = false in docs/spec/ssml-contract.toml).
 func (v *Voice) synthesizeSSMLText(
 	ctx context.Context,
 	text string,
 	so SynthesisOptions,
 	infer func(*Voice, context.Context, *SynthesisRequest) (*SynthesisResult, error),
 ) (*SynthesisResult, error) {
-	return synthesizeSSML(ctx, text, v.config.Audio.SampleRate, func(part string, rate float32) (*SynthesisResult, error) {
+	return synthesizeSSML(ctx, text, v.config.Audio.SampleRate, so.SentenceSilence, func(part string, rate float32) (*SynthesisResult, error) {
 		segmentSo := so
 		segmentSo.LengthScale = so.LengthScale * rate
-		req, needsBreakPad, err := v.prepareSynthesisRequest(part, segmentSo)
+		req, _, err := v.prepareSynthesisRequest(part, segmentSo)
 		if err != nil {
 			return nil, err
 		}
-		result, err := infer(v, ctx, req)
-		if err != nil {
-			return nil, err
-		}
-		applyShortTextPadding(result, needsBreakPad)
-		return result, nil
+		return infer(v, ctx, req)
 	})
 }
 
-// maxSSMLInputCodePoints is the largest SSML input, in Unicode code points,
-// that synthesis accepts (docs/spec/ssml-contract.toml [size_limit]; Python's
-// _MAX_SSML_SIZE). #1080 moves this check into ssml.ParseChecked.
-const maxSSMLInputCodePoints = 100000
-
-// parseSSMLChecked is ssml.Parse with the input size limit: an SSML input
-// over maxSSMLInputCodePoints code points is an error, raised before any
-// segment is synthesized.
-func parseSSMLChecked(text string) ([]ssml.Segment, error) {
-	if n := utf8.RuneCountInString(text); n > maxSSMLInputCodePoints {
-		return nil, fmt.Errorf("piperplus: ssml: input too large: %d code points (max %d)", n, maxSSMLInputCodePoints)
-	}
-	return ssml.Parse(text), nil
-}
-
-// Segments are synthesized separately so markup never reaches G2P. A joined
-// result has no single model duration tensor; it must not report fabricated
-// phoneme alignment for the inserted breaks.
-func synthesizeSSML(ctx context.Context, text string, sampleRate int, synthesize func(string, float32) (*SynthesisResult, error)) (*SynthesisResult, error) {
-	segments, err := parseSSMLChecked(text)
+// synthesizeSSML renders an SSML document as one result
+// (docs/spec/ssml-contract.toml [synthesis]). synthesize renders the text of
+// one segment at the given prosody rate. Segments are synthesized separately
+// so markup never reaches G2P. A joined result has no single model duration
+// tensor; it must not report fabricated phoneme alignment for the inserted
+// breaks.
+func synthesizeSSML(ctx context.Context, text string, sampleRate int, sentenceSilence float64, synthesize func(string, float32) (*SynthesisResult, error)) (*SynthesisResult, error) {
+	// The checking form: an SSML input over ssml.MaxInputCodePoints code
+	// points is an error (docs/spec/ssml-contract.toml [size_limit], #1080).
+	segments, err := ssml.ParseChecked(text)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("piperplus: %w", err)
 	}
 	result := &SynthesisResult{SampleRate: sampleRate}
+	produced := false // any speech or break, as Python's output_parts
 	for _, segment := range segments {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -549,8 +546,21 @@ func synthesizeSSML(ctx context.Context, text string, sampleRate int, synthesize
 			}
 			result.Audio = append(result.Audio, part.Audio...)
 			result.InferTime += part.InferTime
+			produced = true
 		}
-		result.Audio = append(result.Audio, make([]int16, segment.BreakMs*sampleRate/1000)...)
+		if segment.BreakMs > 0 {
+			// round(sample_rate * ms / 1000) with round half to even, as
+			// the Python runtime (Python's round), C# and WASM do.
+			breakSamples := int(math.RoundToEven(float64(sampleRate) * float64(segment.BreakMs) / 1000))
+			result.Audio = append(result.Audio, make([]int16, breakSamples)...)
+			produced = true
+		}
+	}
+	// The document ends with sentence silence once, added here (the library)
+	// and not by the CLI.
+	if sentenceSilence > 0 && produced {
+		n := int(math.RoundToEven(sentenceSilence * float64(sampleRate)))
+		result.Audio = append(result.Audio, make([]int16, n)...)
 	}
 	result.Duration = time.Duration(float64(len(result.Audio)) / float64(sampleRate) * float64(time.Second))
 	return result, nil

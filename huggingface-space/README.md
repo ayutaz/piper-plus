@@ -87,6 +87,23 @@ The multilingual model supports code-switching within a single utterance. The la
 今日はgood morningですね  →  JA + EN mixed
 ```
 
+### SSML
+
+Both tabs accept a basic SSML subset, rendered the same way as the `piper-plus`
+Python runtime (`PiperVoice`). Text that starts with a `<speak>` tag is parsed;
+anything else is read as plain text.
+
+- `<break time="500ms"/>` (or `strength="weak"` etc.) inserts that much silence.
+- `<prosody rate="slow">...</prosody>` multiplies the Speed setting for that
+  part (`x-slow` 1.5, `slow` 1.25, `fast` 0.8, `x-fast` 0.6, or a percentage
+  such as `50%`).
+- 0.2 s of silence ends the document. SSML longer than 100,000 characters is
+  rejected with an error.
+
+```xml
+<speak>こんにちは<break time="500ms"/><prosody rate="slow">ゆっくり話します。</prosody></speak>
+```
+
 ## Technical Details
 
 - **Framework**: ONNX Runtime (CPU inference)

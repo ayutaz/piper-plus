@@ -19,7 +19,8 @@ namespace PiperPlus.Core.Phonemize;
 /// SSML envelopes (<c>&lt;speak&gt;...&lt;/speak&gt;</c>) are preserved as
 /// single units per the canonical
 /// <c>docs/spec/text-splitter-contract.toml</c> spec. If the input begins
-/// with <c>&lt;speak</c> (after leading whitespace) and contains a matching
+/// with the <c>&lt;speak</c> tag (after leading whitespace; the check is
+/// <see cref="Ssml.SsmlParser.IsSsmlEnvelope"/>) and contains a matching
 /// <c>&lt;/speak&gt;</c> close tag, the entire envelope is yielded as one
 /// unit; only any trailing text after <c>&lt;/speak&gt;</c> is split using
 /// the normal sentence-splitting logic. If the <c>&lt;speak&gt;</c> tag is
@@ -66,12 +67,16 @@ public static class TextSplitter
             return new List<string>();
         }
 
-        // SSML envelope detection: if the text starts with `<speak` (after
-        // leading whitespace), preserve the entire envelope as a single
-        // unit per docs/spec/text-splitter-contract.toml.
-        string trimmedStart = text.TrimStart();
-        if (trimmedStart.StartsWith("<speak", StringComparison.OrdinalIgnoreCase))
+        // SSML envelope detection: if the text starts with the lowercase
+        // `<speak` tag (after leading Unicode White_Space), preserve the
+        // entire envelope as a single unit per
+        // docs/spec/text-splitter-contract.toml and [ssml_envelope] in
+        // docs/spec/ssml-contract.toml. Case-sensitive, like every other
+        // runtime: `<SPEAK>` is plain text (Issue #1080).
+        if (Ssml.SsmlParser.IsSsmlEnvelope(text))
         {
+            // char.IsWhiteSpace is the Unicode White_Space set.
+            string trimmedStart = text.TrimStart();
             int closeIdx = FindSpeakClose(trimmedStart);
             if (closeIdx >= 0)
             {

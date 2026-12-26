@@ -84,6 +84,19 @@ id = "python-g2p"
 tests = ["src/python/g2p/tests/**"]
 runners = [{ workflow = "g2p-python-ci.yml" }]
 
+# The WebUI tests run in consumer-contracts.yml (environments/webui), and the
+# Hugging Face Space tests in test-hf-space.yml; both open shared fixtures
+# (tests/fixtures/ssml, tests/fixtures/short_text, #1080).
+[[roots]]
+id = "docker-webui"
+tests = ["docker/webui/**"]
+runners = [{ workflow = "consumer-contracts.yml" }]
+
+[[roots]]
+id = "hf-space"
+tests = ["huggingface-space/tests/**"]
+runners = [{ workflow = "test-hf-space.yml" }]
+
 [[roots]]
 id = "kotlin"
 tests = ["android/piper-plus-g2p/src/test/**", "android/piper-plus-g2p/src/sharedTest/**", "android/piper-plus-g2p/src/androidTest/**"]

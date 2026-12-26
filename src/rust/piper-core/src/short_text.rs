@@ -4,7 +4,7 @@
 //! `<speak><break time="300ms"/>{text}<break time="300ms"/></speak>` で
 //! ラップして SSML として処理させることで、モデルに十分なコンテキストを与える。
 //!
-//! テキストが既に `<speak>` で始まっている場合は何もしない。
+//! テキストが既に SSML (パーサの検出規則) の場合は何もしない。
 
 /// 短テキストの閾値 (空白除く文字数)。
 /// これ以下の場合に `<break>` を自動挿入する。
@@ -16,7 +16,7 @@ const SILENCE_PAD_MS: u32 = 300;
 /// 短テキストを SSML `<break>` でラップする。
 ///
 /// 条件:
-/// 1. テキストが `<speak>` で始まっていない (既に SSML ではない)
+/// 1. テキストが SSML ではない ([`crate::ssml::SsmlParser::is_ssml`])
 /// 2. 空白を除いた文字数が `SHORT_TEXT_CHARS` 以下
 ///
 /// 両方を満たす場合、テキストを
@@ -28,9 +28,12 @@ const SILENCE_PAD_MS: u32 = 300;
 /// に変換して返す。
 ///
 /// そうでなければ元のテキストをそのまま返す。
-/// 呼び出し側が自前の SSML を渡したか。SSML パーサの検出と同じ
-/// `^\s*<speak[\s>]` (大文字小文字を区別し、`\s` は U+3000 を含む Unicode の
-/// 空白) で判定する (#1092)。`<speak\t>` も SSML とみなし、`<SPEAK>` は平文。
+/// 呼び出し側が自前の SSML を渡したか。SSML パーサの検出
+/// ([`crate::ssml::SsmlParser::is_ssml`]: 先頭の Unicode White_Space を飛ばし、
+/// `<speak` の直後が White_Space か `>`。大文字小文字を区別する) と同じ規則で
+/// 判定する (#1092、#1080)。`<speak\t>` や `<speak　>` は SSML、`<SPEAK>`・
+/// `<speaker>`・裸の `<speak` は平文。文分割の envelope 判定
+/// ([`crate::ssml::is_ssml_envelope`]) はこれより緩いが、短文処理には使わない。
 fn starts_with_speak_tag(text: &str) -> bool {
     crate::ssml::SsmlParser::is_ssml(text)
 }

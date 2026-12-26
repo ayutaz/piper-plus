@@ -84,6 +84,11 @@ TEST(CliStreamingTest, SentenceSilenceIsCountedAsTextToAudioCountsIt) {
     EXPECT_EQ(piper_plus::sentenceSilenceSampleCount(0.5f, 22050, 2), 22050u);
     EXPECT_EQ(piper_plus::sentenceSilenceSampleCount(0.0f, 22050, 1), 0u);
     EXPECT_EQ(piper_plus::sentenceSilenceSampleCount(-1.0f, 22050, 1), 0u);
+    // tests/fixtures/ssml/contract.json plain_sentence_silence_cases: the
+    // product is taken in binary64 from the decimal the float was written as.
+    EXPECT_EQ(piper_plus::sentenceSilenceSampleCount(0.251f, 16000, 1), 4016u);
+    EXPECT_EQ(piper_plus::sentenceSilenceSampleCount(0.03f, 22050, 1), 661u);
+    EXPECT_EQ(piper_plus::sentenceSilenceSampleCount(1.001f, 16000, 1), 16015u);
 }
 
 TEST(CliStreamingTest, AppendSentenceSilenceAddsZerosAfterTheChunk) {
