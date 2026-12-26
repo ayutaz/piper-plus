@@ -1,6 +1,17 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { readSpeakerInputContract, createSpeakerFeeds } from "../../src/onnx-input-contract.js";
+import {
+  checkIdValue,
+  createIdFeeds,
+  createSpeakerFeeds,
+  readInputContract,
+  readSpeakerInputContract,
+  readSynthesisOutputs,
+} from "../../src/onnx-input-contract.js";
+
+/** The error's message starts with the wrong-dim prefix ([runtime_feed]). */
+const WRONG_DIM = (err) =>
+  err instanceof Error && err.message.startsWith("piper-plus: speaker_embedding: wrong-dim");
 
 const ort = {
   Tensor: class {
@@ -57,12 +68,15 @@ describe("ONNX speaker input contract", () => {
       /speaker_embedding.*not.*input/i
     );
   });
-  for (const emb of [
-    new Float32Array(192),
-    new Float32Array(0),
-    new Float32Array(256).fill(NaN),
-    new Float32Array(256).fill(Infinity),
-  ]) {
+  for (const emb of [new Float32Array(192), new Float32Array(0), new Float32Array(257)]) {
+    it(`rejects a ${emb.length}-value embedding for a 256-wide input with wrong-dim`, () => {
+      assert.throws(
+        () => createSpeakerFeeds(ort, readSpeakerInputContract(session()), emb),
+        WRONG_DIM
+      );
+    });
+  }
+  for (const emb of [new Float32Array(256).fill(NaN), new Float32Array(256).fill(Infinity)]) {
     it(`rejects invalid embedding length=${emb.length} first=${emb[0]}`, () => {
       assert.throws(
         () => createSpeakerFeeds(ort, readSpeakerInputContract(session()), emb),
@@ -73,26 +87,36 @@ describe("ONNX speaker input contract", () => {
   it("rejects non-Float32Array input", () => {
     assert.throws(
       () => createSpeakerFeeds(ort, readSpeakerInputContract(session()), [1]),
-      TypeError
+      (err) =>
+        err instanceof TypeError && /^piper-plus: speaker_embedding: wrong-dtype/.test(err.message)
     );
   });
-  it("uses an explicit embedding for a symbolic dimension, and 192 zeros without one", () => {
-    // docs/spec/onnx-io-signature.toml [runtime_feed] speaker_embedding:
-    // zeros of the graph width, 192 when the axis is symbolic.
+  it("a symbolic dimension is 192 wide: 192 zeros without an embedding, 192 values with one", () => {
+    // docs/spec/onnx-io-signature.toml [runtime_feed] speaker_embedding /
+    // symbolic_width: zeros of the graph width, 192 when the axis is
+    // symbolic, and a caller embedding of another width is wrong-dim.
     const contract = readSpeakerInputContract(session("embedding_dim"));
     const fallback = createSpeakerFeeds(ort, contract);
     assert.deepEqual(fallback.speaker_embedding.dims, [1, 192]);
     assert.ok(fallback.speaker_embedding.data.every((x) => x === 0));
     assert.equal(fallback.speaker_embedding_mask.data[0], 0n);
-    assert.deepEqual(
-      createSpeakerFeeds(ort, contract, new Float32Array(320)).speaker_embedding.dims,
-      [1, 320]
-    );
+    const emb = new Float32Array(192).fill(0.1);
+    const given = createSpeakerFeeds(ort, contract, emb);
+    assert.deepEqual(given.speaker_embedding.dims, [1, 192]);
+    assert.strictEqual(given.speaker_embedding.data, emb);
+    assert.equal(given.speaker_embedding_mask.data[0], 1n);
+    for (const width of [0, 191, 193, 256, 320]) {
+      assert.throws(
+        () => createSpeakerFeeds(ort, contract, new Float32Array(width)),
+        WRONG_DIM,
+        `width ${width}`
+      );
+    }
   });
   it("explains missing metadata on older runtimes", () => {
     assert.throws(
       () => readSpeakerInputContract({ inputNames: ["speaker_embedding"] }),
-      /inputMetadata.*1\.22/
+      /inputMetadata.*onnxruntime-node >=1\.22/
     );
   });
   it("rejects an input name whose metadata is absent", () => {
@@ -156,4 +180,94 @@ describe("ONNX speaker input contract", () => {
       assert.throws(() => readSpeakerInputContract(s), /speaker_embedding/);
     });
   }
+});
+
+describe("sid / lid feeds and ids ([runtime_feed], [runtime_feed.jsonl_ids])", () => {
+  const idSession = (sidShape = ["batch"]) => ({
+    inputNames: ["input", "sid", "lid"],
+    inputMetadata: [
+      { name: "sid", isTensor: true, type: "int64", shape: sidShape },
+      { name: "lid", isTensor: true, type: "int64", shape: ["batch"] },
+    ],
+  });
+  it("feeds sid / lid whenever declared: the id, else 0", () => {
+    const contract = readInputContract(idSession());
+    const none = createIdFeeds(ort, contract);
+    assert.deepEqual([none.sid.data[0], none.lid.data[0]], [0n, 0n]);
+    const given = createIdFeeds(ort, contract, { speakerId: 3, languageId: 5 });
+    assert.deepEqual([given.sid.data[0], given.lid.data[0]], [3n, 5n]);
+    assert.deepEqual(given.sid.dims, [1]);
+  });
+  it("feeds a legacy [1] sid with the declared rank", () => {
+    const feeds = createIdFeeds(ort, readInputContract(idSession([1])), { speakerId: 1 });
+    assert.deepEqual(feeds.sid.dims, [1]);
+    assert.equal(feeds.sid.data[0], 1n);
+  });
+  for (const [value, code] of [
+    ["1", "wrong-dtype"],
+    [1.5, "wrong-dtype"],
+    [true, "wrong-dtype"],
+    [[1], "wrong-dtype"],
+    [{}, "wrong-dtype"],
+    [Number.NaN, "wrong-dtype"],
+    [-1, "out-of-range"],
+    [2 ** 53, "out-of-range"],
+  ]) {
+    it(`refuses ${JSON.stringify(value)} with ${code}`, () => {
+      for (const name of ["speaker_id", "language_id"]) {
+        assert.throws(
+          () => checkIdValue(value, name),
+          (err) => err.message.startsWith(`piper-plus: ${name}: ${code}`)
+        );
+      }
+      assert.throws(
+        () => createIdFeeds(ort, readInputContract(idSession()), { speakerId: value }),
+        (err) => err.message.startsWith(`piper-plus: speaker_id: ${code}`)
+      );
+    });
+  }
+  it("null / undefined are not given", () => {
+    assert.equal(checkIdValue(null, "speaker_id"), null);
+    assert.equal(checkIdValue(undefined, "language_id"), null);
+    assert.equal(checkIdValue(0, "speaker_id"), 0);
+  });
+});
+
+describe("readSynthesisOutputs ([runtime_feed] read_outputs_by_name)", () => {
+  const f32 = (n) => ({ type: "float32", data: new Float32Array(n).fill(0.5) });
+  it("reads the audio and durations by name, whatever the order", () => {
+    const { audio, durations, durationsWarning } = readSynthesisOutputs({
+      durations: f32(3),
+      output: f32(8),
+    });
+    assert.equal(audio.length, 8);
+    assert.equal(durations.length, 3);
+    assert.equal(durationsWarning, null);
+  });
+  it("refuses a graph without an output named output", () => {
+    assert.throws(
+      () => readSynthesisOutputs({ audio: f32(8), durations: f32(3) }),
+      /^Error: piper-plus: output: missing|piper-plus: output: missing/
+    );
+  });
+  it("refuses a float16 audio output", () => {
+    assert.throws(
+      () => readSynthesisOutputs({ output: { type: "float16", data: new Uint16Array(8) } }),
+      (err) => err.message.startsWith("piper-plus: output: wrong-dtype")
+    );
+  });
+  it("treats non-float32 durations as absent, with the warning", () => {
+    const { audio, durations, durationsWarning } = readSynthesisOutputs({
+      output: f32(8),
+      durations: { type: "int64", data: new BigInt64Array(3) },
+    });
+    assert.equal(audio.length, 8);
+    assert.equal(durations, null);
+    assert.match(durationsWarning, /^piper-plus: durations: wrong-dtype/);
+  });
+  it("no durations output: null, no warning", () => {
+    const result = readSynthesisOutputs({ output: f32(8) });
+    assert.equal(result.durations, null);
+    assert.equal(result.durationsWarning, null);
+  });
 });

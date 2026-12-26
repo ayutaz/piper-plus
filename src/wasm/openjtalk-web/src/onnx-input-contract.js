@@ -7,8 +7,24 @@
 /** speaker_embedding width when the graph leaves the axis symbolic. */
 export const DEFAULT_SPEAKER_EMBEDDING_DIM = 192;
 
-/** Message prefix when an output is not float32 ([runtime_feed] audio_dtype_error). */
+/** Message prefix when the audio output is not float32 ([runtime_feed] audio_dtype_error). */
 export const OUTPUT_DTYPE_ERROR = "piper-plus: output: wrong-dtype";
+
+/** Message prefix when the graph has no output named "output" ([runtime_feed] audio_missing_error). */
+export const OUTPUT_MISSING_ERROR = "piper-plus: output: missing";
+
+/**
+ * Warning prefix when the durations output is not float32: the durations are
+ * treated as absent ([runtime_feed] durations_dtype_warning).
+ */
+export const DURATIONS_DTYPE_WARNING = "piper-plus: durations: wrong-dtype";
+
+/**
+ * Message prefix when a caller embedding is not as wide as the graph input
+ * (192 when the axis is symbolic): docs/spec/onnx-io-signature.toml
+ * [runtime_feed] speaker_embedding_width_error.
+ */
+export const SPEAKER_EMBEDDING_WRONG_DIM = "piper-plus: speaker_embedding: wrong-dim";
 
 /** Speaker feeds follow the loaded ONNX graph, including legacy exports. */
 export function readSpeakerInputContract(session) {
@@ -19,7 +35,7 @@ export function readSpeakerInputContract(session) {
     }
     if (!Array.isArray(session.inputMetadata)) {
       throw new Error(
-        "ONNX inputMetadata is required for speaker inputs; use onnxruntime-web >=1.22.0."
+        "ONNX inputMetadata is required for speaker inputs; use onnxruntime-web / onnxruntime-node >=1.22.0."
       );
     }
     const meta = session.inputMetadata.find((m) => m.name === name);
@@ -54,28 +70,40 @@ export function readSpeakerInputContract(session) {
   return { embedding, mask };
 }
 
+/**
+ * The width a speaker_embedding feed must have: the graph's declared width,
+ * or DEFAULT_SPEAKER_EMBEDDING_DIM when the axis is symbolic. null when the
+ * graph does not declare speaker_embedding.
+ */
+export function speakerEmbeddingWidth(contract) {
+  if (!contract?.embedding) {
+    return null;
+  }
+  const declared = contract.embedding.shape[1];
+  return typeof declared === "string" ? DEFAULT_SPEAKER_EMBEDDING_DIM : declared;
+}
+
 export function createSpeakerFeeds(ort, contract, speakerEmbedding) {
   const provided = speakerEmbedding !== undefined && speakerEmbedding !== null;
   const { embedding, mask } = contract;
   if (provided && !(speakerEmbedding instanceof Float32Array)) {
-    throw new TypeError("speaker_embedding must be a Float32Array.");
+    throw new TypeError(
+      "piper-plus: speaker_embedding: wrong-dtype (speaker_embedding must be a Float32Array)"
+    );
   }
   if (provided && !embedding) {
     throw new Error("speaker_embedding is not an input of the loaded model.");
   }
   const feeds = {};
   if (embedding) {
-    const declared = embedding.shape[1];
-    const dynamic = typeof declared === "string";
-    // A symbolic width takes the caller's embedding as is, and the zero
-    // fallback is DEFAULT_SPEAKER_EMBEDDING_DIM wide.
-    const dim = dynamic
-      ? provided
-        ? speakerEmbedding.length
-        : DEFAULT_SPEAKER_EMBEDDING_DIM
-      : declared;
-    if (provided && (speakerEmbedding.length === 0 || speakerEmbedding.length !== dim)) {
-      throw new Error(`speaker_embedding: expected ${dim} values, got ${speakerEmbedding.length}.`);
+    const dim = speakerEmbeddingWidth(contract);
+    // Checked here, before the session runs, so a wrong width is never left
+    // to onnxruntime's own error. A symbolic axis takes 192 values, as the
+    // zero fallback does.
+    if (provided && speakerEmbedding.length !== dim) {
+      throw new RangeError(
+        `${SPEAKER_EMBEDDING_WRONG_DIM} (expected ${dim} values, got ${speakerEmbedding.length})`
+      );
     }
     if (provided && !speakerEmbedding.every(Number.isFinite)) {
       throw new Error("speaker_embedding must contain only finite values.");
@@ -139,30 +167,65 @@ export function readInputContract(session) {
  */
 export function createIdFeeds(ort, contract, { speakerId, languageId } = {}) {
   const feeds = {};
-  const toId = (value, name) => {
-    if (value === undefined || value === null) {
-      return 0n;
-    }
-    if (!Number.isSafeInteger(value) || value < 0) {
-      throw new RangeError(`${name}: expected a non-negative integer, got ${value}.`);
-    }
-    return BigInt(value);
-  };
   if (contract.sid) {
     feeds.sid = new ort.Tensor(
       "int64",
-      new BigInt64Array([toId(speakerId, "sid")]),
+      new BigInt64Array([toIdValue(speakerId, "speaker_id")]),
       contract.sid.shape
     );
   }
   if (contract.lid) {
     feeds.lid = new ort.Tensor(
       "int64",
-      new BigInt64Array([toId(languageId, "lid")]),
+      new BigInt64Array([toIdValue(languageId, "language_id")]),
       contract.lid.shape
     );
   }
   return feeds;
+}
+
+/**
+ * Check one speaker / language id (docs/spec/onnx-io-signature.toml
+ * [runtime_feed.jsonl_ids], inference-input-contract.toml [speaker_id] /
+ * [language_id]): undefined / null is "not given" (null is returned); an
+ * integer >= 0 is the id; a negative integer is `out-of-range`; anything
+ * else (a string such as "1", a non-integer number, a boolean) is
+ * `wrong-dtype`.
+ * @param {unknown} value
+ * @param {"speaker_id"|"language_id"} name
+ * @returns {number|null}
+ */
+export function checkIdValue(value, name) {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  if (typeof value !== "number" || !Number.isInteger(value)) {
+    throw new TypeError(
+      `piper-plus: ${name}: wrong-dtype (got ${describeValue(value)}; expected an integer >= 0)`
+    );
+  }
+  if (value < 0 || !Number.isSafeInteger(value)) {
+    throw new RangeError(
+      `piper-plus: ${name}: out-of-range (got ${value}; expected an integer >= 0)`
+    );
+  }
+  return value;
+}
+
+function describeValue(value) {
+  if (typeof value === "string") {
+    return JSON.stringify(value);
+  }
+  if (typeof value === "number" || typeof value === "boolean") {
+    return String(value);
+  }
+  return Array.isArray(value) ? "an array" : `a ${typeof value}`;
+}
+
+/** The int64 value fed for an id: the checked id, or 0 when not given. */
+function toIdValue(value, name) {
+  const id = checkIdValue(value, name);
+  return id === null ? 0n : BigInt(id);
 }
 
 function tensorDtype(tensor) {
@@ -173,32 +236,41 @@ function tensorDtype(tensor) {
   return tensor.data instanceof Float32Array ? "float32" : typeof tensor.data;
 }
 
-function readFloat32Output(results, name) {
-  const tensor = results[name];
-  if (!tensor) {
-    return null;
-  }
-  const dtype = tensorDtype(tensor);
-  if (dtype !== "float32") {
-    // Reinterpreting float16 bits (Uint16Array / Float16Array) as float32
-    // would give noise instead of an error.
-    throw new Error(`${OUTPUT_DTYPE_ERROR} (${name} is ${dtype}; expected float32)`);
-  }
-  // A copy, as before: the caller trims and keeps the samples.
-  return new Float32Array(tensor.data);
-}
-
 /**
- * Read the run results by name: `output` (required) and `durations`
- * (optional). Both must be float32.
- * @returns {{ audio: Float32Array, durations: Float32Array|null }}
+ * Read the run results by name ([runtime_feed] read_outputs_by_name):
+ * `output` is the audio and must be float32 (`piper-plus: output: missing` /
+ * `piper-plus: output: wrong-dtype` otherwise; no other output is read as
+ * the audio). `durations` is optional: when it is not float32 it is treated
+ * as absent and `durationsWarning` carries the
+ * `piper-plus: durations: wrong-dtype` message for the caller to log.
+ * @returns {{ audio: Float32Array, durations: Float32Array|null, durationsWarning: string|null }}
  */
 export function readSynthesisOutputs(results) {
-  const audio = readFloat32Output(results, "output");
-  if (!audio) {
+  const output = results.output;
+  if (!output) {
     throw new Error(
-      `piper-plus: output: missing (the model returned ${Object.keys(results).join(", ") || "nothing"}; expected "output")`
+      `${OUTPUT_MISSING_ERROR} (the model returned ${Object.keys(results).join(", ") || "nothing"}; expected "output")`
     );
   }
-  return { audio, durations: readFloat32Output(results, "durations") };
+  const audioDtype = tensorDtype(output);
+  if (audioDtype !== "float32") {
+    // Reinterpreting float16 bits (Uint16Array / Float16Array) as float32
+    // would give noise instead of an error.
+    throw new Error(`${OUTPUT_DTYPE_ERROR} (output is ${audioDtype}; expected float32)`);
+  }
+  // A copy, as before: the caller trims and keeps the samples.
+  const audio = new Float32Array(output.data);
+  const raw = results.durations;
+  if (!raw) {
+    return { audio, durations: null, durationsWarning: null };
+  }
+  const durationsDtype = tensorDtype(raw);
+  if (durationsDtype !== "float32") {
+    return {
+      audio,
+      durations: null,
+      durationsWarning: `${DURATIONS_DTYPE_WARNING} (durations is ${durationsDtype}; expected float32; no phoneme timing)`,
+    };
+  }
+  return { audio, durations: new Float32Array(raw.data), durationsWarning: null };
 }

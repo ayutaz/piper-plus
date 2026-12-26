@@ -248,18 +248,27 @@ describe("PiperPlus G2P.create() integration", { skip: skip ? "Import failed" : 
     );
   });
 
-  it("config without language_id_map passes undefined languages", async () => {
+  it("config without language_id_map passes every JS G2P language but ja", async () => {
+    // G2P.create() with every language would initialise ja, which needs an
+    // OpenJTalk module this path never has, so no such model could load
+    // (docs/spec/onnx-io-signature.toml [runtime_feed] config_gates_load).
     setMockConfig({ ...BASE_CONFIG });
 
     const piper = await PiperPlus.initialize({ model: "test", ort: globalThis.ort });
-    piper.dispose();
-
-    assert.equal(g2pSpy.calls.length, 1);
-    assert.equal(
-      g2pSpy.calls[0].languages,
-      undefined,
-      "languages should be undefined when no language_id_map"
-    );
+    try {
+      assert.equal(g2pSpy.calls.length, 1);
+      assert.deepEqual(
+        [...g2pSpy.calls[0].languages].sort(),
+        ["en", "es", "fr", "ko", "pt", "pt-PT", "sv", "zh"],
+        "every JS G2P language but ja when no language_id_map"
+      );
+      await assert.rejects(
+        piper.synthesize("こんにちは"),
+        /Cannot synthesize "ja".*language_id_map/
+      );
+    } finally {
+      piper.dispose();
+    }
   });
 
   it("config with ja+zh excludes WASM-required langs from JS G2P on WASM fallback", async () => {

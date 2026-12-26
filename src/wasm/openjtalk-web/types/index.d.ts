@@ -132,7 +132,9 @@ export interface SynthesizeOptions {
    * L2-normalized). It is fed as the VITS `speaker_embedding` tensor, with
    * `speaker_embedding_mask` = 1 when the model declares a mask. Without it,
    * a model that declares `speaker_embedding` gets zeros of the declared
-   * width (192 when symbolic) and mask 0.
+   * width (192 when symbolic) and mask 0. A length other than that width
+   * (192 for a symbolic width) is refused before inference with an Error
+   * whose message starts with `piper-plus: speaker_embedding: wrong-dim`.
    * Mirrors the `--speaker-embedding` flag in Python / Rust / Go / C# /
    * C++ runtimes.
    */

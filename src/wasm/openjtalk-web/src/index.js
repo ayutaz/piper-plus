@@ -159,6 +159,26 @@ export const WARMUP_NOISE_SCALE = DEFAULT_NOISE_SCALE;
 export const WARMUP_LENGTH_SCALE = DEFAULT_LENGTH_SCALE;
 export const WARMUP_NOISE_W = DEFAULT_NOISE_W;
 
+/** _unavailableLanguages reason for ja on a model without language_id_map. */
+const NO_LANGUAGE_MAP_REASON = "no language_id_map";
+
+/**
+ * The JS G2P languages of a model whose config has no language_id_map:
+ * every language @piper-plus/g2p initialises without an extra module (ja
+ * needs an OpenJTalk module, which PiperPlus does not hand the JS G2P).
+ * G2P.create() drops codes an older @piper-plus/g2p does not know.
+ */
+const JS_G2P_LANGUAGES_WITHOUT_LANGUAGE_MAP = Object.freeze([
+  "en",
+  "zh",
+  "ko",
+  "es",
+  "fr",
+  "pt",
+  "pt-PT",
+  "sv",
+]);
+
 // docs/spec/ort-session-contract.toml [env_vars] disable_warmup.
 const DISABLE_WARMUP_ENV = "PIPER_PLUS_DISABLE_WARMUP";
 
@@ -316,6 +336,7 @@ export class PiperPlus {
       ...scales,
       language,
       speakerEmbedding: options.speakerEmbedding,
+      warnings: {},
     });
 
     // 3. Wrap result — include phoneme timing when the model supports it
@@ -359,7 +380,7 @@ export class PiperPlus {
   async _synthesizeIds(
     phonemeIds,
     prosodyFeatures,
-    { noiseScale, lengthScale, noiseW, language, speakerEmbedding }
+    { noiseScale, lengthScale, noiseW, language, speakerEmbedding, warnings }
   ) {
     // --- Strategy B: Dynamic Scales Adjustment for short inputs ---
     const adjusted = adjustScalesForShortInput(phonemeIds.length, noiseScale, noiseW);
@@ -374,6 +395,7 @@ export class PiperPlus {
       noiseW: adjusted.noiseW,
       language,
       speakerEmbedding,
+      warnings,
     });
     let audio = inferResult.audio;
     const durations = inferResult.durations;
@@ -442,7 +464,7 @@ export class PiperPlus {
     resolveSentenceSilence(options);
     this._resolveScales(options);
 
-    const { audio } = await this._renderSsml(ssmlText, options);
+    const { audio } = await this._renderSsml(ssmlText, options, {});
     const sampleRate = this._config.audio?.sample_rate ?? DEFAULT_SAMPLE_RATE;
     return new AudioResult(audio, sampleRate, null);
   }
@@ -457,7 +479,7 @@ export class PiperPlus {
    * @returns {Promise<{ audio: Float32Array, segmentCount: number }>}
    * @private
    */
-  async _renderSsml(ssmlText, options) {
+  async _renderSsml(ssmlText, options, warnings = {}) {
     const sentenceSilence = resolveSentenceSilence(options);
     const segments = parseSsml(ssmlText);
     const sampleRate = this._config.audio?.sample_rate ?? DEFAULT_SAMPLE_RATE;
@@ -488,6 +510,7 @@ export class PiperPlus {
             noiseW: base.noiseW,
             language,
             speakerEmbedding: options.speakerEmbedding,
+            warnings,
           });
           chunks.push(audio);
         }
@@ -550,13 +573,12 @@ export class PiperPlus {
     if (!speakerEmbedding || !(speakerEmbedding instanceof Float32Array)) {
       throw new Error("speakerEmbedding must be a Float32Array");
     }
-    if (speakerEmbedding.length === 0) {
-      throw new Error("speakerEmbedding must be non-empty");
-    }
     // PR #222 split-by-export-mode: 192 (CAM++ canonical) and 256
-    // (ECAPA-TDNN legacy) are both valid. The input contract validates shape
-    // against the model's declared input at inference time, so we don't
-    // hard-code a value here. See docs/spec/inference-input-contract.toml.
+    // (ECAPA-TDNN legacy) are both valid. createSpeakerFeeds checks the
+    // length against the model's declared input (192 when symbolic) before
+    // the session runs, an empty embedding included
+    // (`piper-plus: speaker_embedding: wrong-dim`), so we don't hard-code a
+    // value here. See docs/spec/onnx-io-signature.toml [runtime_feed].
     const scales = this._resolveScales(options);
 
     const language = options.language || this._detectLanguage(text);
@@ -570,6 +592,7 @@ export class PiperPlus {
       ...scales,
       language,
       speakerEmbedding,
+      warnings: {},
     });
 
     // 3. Wrap result — include phoneme timing when the model supports it.
@@ -701,6 +724,8 @@ export class PiperPlus {
     const sentenceSilence = resolveSentenceSilence(options);
     const scales = this._resolveScales(options);
     const onChunk = options.onChunk || (() => {});
+    // One durations warning per call, however many sentences it has.
+    const warnings = {};
     throwIfAborted(signal);
 
     // An SSML text is one chunk, as PiperVoice.synthesize_stream_raw yields
@@ -708,7 +733,7 @@ export class PiperPlus {
     // (none when the document has no segment). `options.ssml = false` reads
     // the text as plain text, as in synthesize().
     if (options.ssml !== false && isSsml(text)) {
-      const { audio, segmentCount } = await this._renderSsml(text, options);
+      const { audio, segmentCount } = await this._renderSsml(text, options, warnings);
       throwIfAborted(signal);
       if (segmentCount > 0) {
         onChunk(audio);
@@ -741,6 +766,7 @@ export class PiperPlus {
           ...scales,
           language,
           speakerEmbedding: options.speakerEmbedding,
+          warnings,
         });
         if (silenceSamples === 0) {
           return audio;
@@ -915,20 +941,22 @@ export class PiperPlus {
       }
 
       // Languages not covered by WASM use JS G2P as fallback.
-      // When languages is undefined (no language_id_map), pass undefined to
-      // JsG2pAdapter so G2P.create() initialises all available languages.
-      const jsLanguages = languages?.filter((l) => !phonemizerMap.has(l));
-      const needsJsAdapter = !jsLanguages || jsLanguages.length > 0;
+      // Without a language_id_map the model still loads
+      // (docs/spec/onnx-io-signature.toml [runtime_feed] config_gates_load):
+      // the JS G2P gets every language it can initialise on its own. Japanese
+      // needs an OpenJTalk module that this path never has (G2P.create()
+      // would throw "openjtalkModule is required" for every such model), so
+      // ja is left out and reported as unavailable.
+      let jsLanguages = languages?.filter((l) => !phonemizerMap.has(l));
+      if (!languages) {
+        jsLanguages = [...JS_G2P_LANGUAGES_WITHOUT_LANGUAGE_MAP];
+        this._unavailableLanguages.set("ja", NO_LANGUAGE_MAP_REASON);
+      }
       let jsAdapter = null;
-      if (needsJsAdapter) {
-        jsAdapter = await JsG2pAdapter.create(
-          jsLanguages, // undefined when no language_id_map
-          this._config.phoneme_id_map
-        );
-        if (jsLanguages) {
-          for (const lang of jsLanguages) {
-            phonemizerMap.set(lang, jsAdapter);
-          }
+      if (jsLanguages.length > 0) {
+        jsAdapter = await JsG2pAdapter.create(jsLanguages, this._config.phoneme_id_map);
+        for (const lang of jsLanguages) {
+          phonemizerMap.set(lang, jsAdapter);
         }
       }
 
@@ -995,7 +1023,9 @@ export class PiperPlus {
       if (unavailable.has("zh")) {
         return "zh";
       }
-      if (unavailable.has("ja")) {
+      // Without a language_id_map only ja is unavailable and the JS G2P
+      // reads Han text as Chinese.
+      if (unavailable.has("ja") && detected !== "zh") {
         return "ja";
       }
     }
@@ -1009,6 +1039,13 @@ export class PiperPlus {
    */
   async _textToPhonemeIds(text, language) {
     const reason = this._unavailableLanguages.get(language);
+    if (reason === NO_LANGUAGE_MAP_REASON) {
+      throw new Error(
+        `[piper-plus] Cannot synthesize "${language}": the model config has no ` +
+          `language_id_map, and Japanese needs the Rust WASM G2P, which is loaded ` +
+          `only for models whose language_id_map lists ja.`
+      );
+    }
     if (reason !== undefined) {
       throw new Error(
         `[piper-plus] Cannot synthesize "${language}": the Rust WASM G2P failed to ` +
@@ -1116,16 +1153,20 @@ export class PiperPlus {
    * `prosodyFeatures` is null. Rows that do not match the ids are refused
    * (`wrong-shape-time-dim`).
    *
-   * The outputs are read by name ("output", "durations") and must be
-   * float32; anything else throws `piper-plus: output: wrong-dtype`.
+   * The outputs are read by name (readSynthesisOutputs): no "output"
+   * throws `piper-plus: output: missing`, a non-float32 "output" throws
+   * `piper-plus: output: wrong-dtype`. A non-float32 "durations" is treated
+   * as absent (null) with a `piper-plus: durations: wrong-dtype` warning,
+   * logged once per `warnings` object (one per synthesis call); `warnings:
+   * null` (the warmup) skips it.
    *
-   * Returns raw Float32Array of audio samples.
+   * @returns {Promise<{ audio: Float32Array, durations: Float32Array|null }>}
    * @private
    */
   async _infer(
     phonemeIds,
     prosodyFeatures,
-    { noiseScale, lengthScale, noiseW, language, speakerEmbedding }
+    { noiseScale, lengthScale, noiseW, language, speakerEmbedding, warnings }
   ) {
     if (this._speakerInputSession !== this._session) {
       this._refreshInputContract();
@@ -1159,7 +1200,16 @@ export class PiperPlus {
         throw e;
       }
     }
-    return readSynthesisOutputs(results);
+    const { audio, durations, durationsWarning } = readSynthesisOutputs(results);
+    if (durationsWarning && warnings !== null) {
+      if (warnings === undefined) {
+        console.warn(`[piper-plus] ${durationsWarning}`);
+      } else if (!warnings.durations) {
+        warnings.durations = true;
+        console.warn(`[piper-plus] ${durationsWarning}`);
+      }
+    }
+    return { audio, durations };
   }
 
   /**
@@ -1230,6 +1280,9 @@ export class PiperPlus {
           noiseScale: WARMUP_NOISE_SCALE,
           lengthScale: WARMUP_LENGTH_SCALE,
           noiseW: WARMUP_NOISE_W,
+          // The warmup does not log the durations warning
+          // ([runtime_feed] durations: "a warmup may skip it").
+          warnings: null,
         });
       } catch (e) {
         if (this._session === session) {

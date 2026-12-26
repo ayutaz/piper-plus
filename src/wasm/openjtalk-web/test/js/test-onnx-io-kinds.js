@@ -1,21 +1,28 @@
 /**
  * Every ONNX model kind runs through the shipped entry points
- * (docs/spec/onnx-io-signature.toml [runtime_feed]).
+ * (docs/spec/onnx-io-signature.toml [runtime_feed], [runtime_feed.cli],
+ * [runtime_feed.jsonl_ids]).
  *
  * The cases, models and configs come from tests/fixtures/onnx_io_kinds
  * (built from export_onnx.py by build_fixtures.py). For each case:
  *   - PiperPlus.initialize() (warmup included) and synthesize() /
- *     synthesizeStreaming() / synthesizeSsml() run on real ORT Web (wasm),
- *     with the G2P replaced by the fixture phoneme ids;
- *   - bin/piper-cli.js runs on onnxruntime-node with a phoneme_ids JSONL line.
- * The feeds must match the graph inputs of cases.json (names, dtypes, the
- * declared speaker_embedding width, sid / lid whenever declared), and an
- * audio output that is not float32 must fail with
- * `piper-plus: output: wrong-dtype`.
+ *     synthesizeStreaming() / synthesizeSsml() / synthesizeWithVoiceCloning()
+ *     run on real ORT Web (wasm), with the G2P replaced by the fixture
+ *     phoneme ids; every session.run is recorded;
+ *   - bin/piper-cli.js runs on onnxruntime-node with phoneme_ids JSONL lines,
+ *     started as shipped with a `node --import` preload
+ *     (helpers/record-ort-node-feeds.mjs) that records every feed it passes.
+ * The recorded feeds are compared, value by value, with the case's
+ * `expected_feed` (made by the training-side reference
+ * piper_train.ort_utils.build_conditioning_feed): exactly the declared
+ * inputs, sid / lid values, the speaker_embedding width and contents, and
+ * the mask's 1 / 0. Error cases must fail with the contract prefix
+ * (`cases.json` `errors` / `warnings`), the CLI as one stderr line and
+ * without leaving an output file.
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -29,42 +36,106 @@ const REPO_ROOT = fileURLToPath(new URL("../../../../../", import.meta.url));
 const CASES_PATH = join(REPO_ROOT, "tests/fixtures/onnx_io_kinds/cases.json");
 const FIXTURE = JSON.parse(readFileSync(CASES_PATH, "utf8"));
 const BIN = fileURLToPath(new URL("../../bin/piper-cli.js", import.meta.url));
-const DTYPE_ERROR_PREFIX = /^piper-plus: output: wrong-dtype/;
-/** The Error's message starts with the contract prefix. */
-const DTYPE_ERROR = (err) => err instanceof Error && DTYPE_ERROR_PREFIX.test(err.message);
+const FEED_RECORDER = fileURLToPath(
+  new URL("./helpers/record-ort-node-feeds.mjs", import.meta.url)
+);
+const CONDITIONING_INPUTS = ["sid", "lid", "speaker_embedding", "speaker_embedding_mask"];
+const WRONG_DIM_PREFIX = FIXTURE.errors["speaker-embedding-wrong-dim"];
+const DURATIONS_WARNING_PREFIX = FIXTURE.warnings["durations-dtype"];
 
-const BIGINT_TYPES = new Set(["int64"]);
+assert.equal(FIXTURE.schema_version, 2, "cases.json schema_version");
+assert.equal(FIXTURE.cases.length, 12, "cases.json lists 12 cases");
 
-/** Compare one run's feeds with the inputs the case's graph declares. */
-function assertFeedsMatchGraph(testCase, feeds, { languageId, embedding }) {
+/** Matcher: an Error whose message starts with `prefix`. */
+function startsWith(prefix) {
+  return (err) => {
+    assert.ok(err instanceof Error, `expected an Error, got ${err}`);
+    assert.ok(
+      err.message.startsWith(prefix),
+      `expected a message starting with "${prefix}", got "${err.message}"`
+    );
+    return true;
+  };
+}
+
+/** The contract message prefix of an error case. */
+function errorPrefix(testCase) {
+  const prefix = FIXTURE.errors[testCase.error];
+  assert.ok(prefix, `${testCase.name}: cases.json errors has ${testCase.error}`);
+  return prefix;
+}
+
+/** Whether the case's graph has a float32 durations output (timing expected). */
+function hasFloat32Durations(testCase) {
+  return testCase.outputs.durations?.dtype === "float32";
+}
+
+/** The caller embedding of cases.json: 1/sqrt(width) in every element. */
+function callerEmbedding(width) {
+  return new Float32Array(width).fill(1 / Math.sqrt(width));
+}
+
+/** An expected value as a comparable bigint (int64) or float32 number. */
+function expectedValue(dtype, value) {
+  return dtype === "int64" ? BigInt(value) : Math.fround(value);
+}
+
+function actualValues(dtype, data) {
+  return Array.from(data, (v) => (dtype === "int64" ? BigInt(v) : v));
+}
+
+/**
+ * Compare one run's feeds (ORT tensors, or the CLI's recorded
+ * { type, dims, data }) with the case's graph and expected_feed[scenario].
+ * `overrides` replaces the fill of an expected input (lid 0 when no language
+ * is passed: the expected_feed values assume one).
+ */
+function assertFeedsMatchExpected(testCase, feeds, scenario, overrides = {}) {
+  const label = `${testCase.name} [${scenario}]`;
   assert.deepEqual(
     Object.keys(feeds).sort(),
     Object.keys(testCase.inputs).sort(),
-    `${testCase.name}: feed exactly the declared inputs`
+    `${label}: feed exactly the declared inputs`
   );
   for (const [name, decl] of Object.entries(testCase.inputs)) {
     const tensor = feeds[name];
-    assert.equal(tensor.type, decl.dtype, `${testCase.name}: ${name} dtype`);
-    assert.equal(tensor.dims.length, decl.shape.length, `${testCase.name}: ${name} rank`);
+    assert.equal(tensor.type, decl.dtype, `${label}: ${name} dtype`);
+    assert.equal(tensor.dims.length, decl.shape.length, `${label}: ${name} rank`);
     decl.shape.forEach((dim, i) => {
       if (typeof dim === "number") {
-        assert.equal(tensor.dims[i], dim, `${testCase.name}: ${name} dim ${i}`);
+        assert.equal(tensor.dims[i], dim, `${label}: ${name} dim ${i}`);
       }
     });
   }
-  if (feeds.speaker_embedding) {
-    assert.deepEqual(feeds.speaker_embedding.dims, [1, testCase.speaker_embedding_dim]);
+  const expected = testCase.expected_feed[scenario];
+  assert.ok(expected, `${label}: cases.json has expected_feed.${scenario}`);
+  assert.deepEqual(
+    CONDITIONING_INPUTS.filter((n) => n in feeds),
+    CONDITIONING_INPUTS.filter((n) => n in expected),
+    `${label}: conditioning inputs`
+  );
+  for (const [name, want] of Object.entries(expected)) {
+    const tensor = feeds[name];
+    assert.equal(tensor.type, want.dtype, `${label}: ${name} dtype`);
+    assert.deepEqual(Array.from(tensor.dims), want.shape, `${label}: ${name} shape`);
+    const size = want.shape.reduce((a, b) => a * b, 1);
+    const got = actualValues(want.dtype, tensor.data);
+    assert.equal(got.length, size, `${label}: ${name} element count`);
+    let wantValues;
+    if (name in overrides) {
+      wantValues = new Array(size).fill(expectedValue(want.dtype, overrides[name]));
+    } else if ("fill" in want) {
+      wantValues = new Array(size).fill(expectedValue(want.dtype, want.fill));
+    } else {
+      wantValues = want.values.flat(Infinity).map((v) => expectedValue(want.dtype, v));
+    }
+    assert.deepEqual(got, wantValues, `${label}: ${name} values`);
   }
-  if (feeds.speaker_embedding_mask) {
-    assert.equal(feeds.speaker_embedding_mask.data[0], embedding ? 1n : 0n);
-  }
-  if (feeds.sid) {
-    assert.equal(feeds.sid.data[0], 0n, `${testCase.name}: sid defaults to 0`);
-  }
-  if (feeds.lid) {
-    assert.ok(BIGINT_TYPES.has(feeds.lid.type));
-    assert.equal(feeds.lid.data[0], BigInt(languageId), `${testCase.name}: lid value`);
-  }
+}
+
+/** lid 0 when the run passes no language (warmup, a JSONL line without ids). */
+function noLanguageOverrides(testCase) {
+  return testCase.expected_feed.default.lid ? { lid: 0 } : {};
 }
 
 /**
@@ -117,14 +188,27 @@ async function initializeCase(testCase) {
     phonemeIds: [...FIXTURE.phoneme_ids],
     prosodyFeatures: null,
   });
-  // Only the warmup's own warnings: initialize() also warns when an optional
-  // G2P backend (e.g. an unbuilt dist/rust-wasm) is missing.
   return {
     piper,
     runs,
-    warnings: warnings.filter((w) => w.includes("warmup")),
+    // The warmup's own warnings: initialize() also warns when an optional
+    // G2P backend (e.g. an unbuilt dist/rust-wasm) is missing.
+    warmupWarnings: warnings.filter((w) => w.includes("warmup")),
+    durationsWarnings: warnings.filter((w) => w.includes(DURATIONS_WARNING_PREFIX)),
     warmupErrors,
   };
+}
+
+/** Run `fn` with console.warn recorded; returns the result and the warnings. */
+async function withWarnings(fn) {
+  const warnings = [];
+  const savedWarn = console.warn;
+  console.warn = (...args) => warnings.push(args.map(String).join(" "));
+  try {
+    return { result: await fn(), warnings };
+  } finally {
+    console.warn = savedWarn;
+  }
 }
 
 function assertAudio(samples) {
@@ -132,28 +216,45 @@ function assertAudio(samples) {
   assert.ok(samples.every(Number.isFinite), "audio samples are finite");
 }
 
+/** The durations warning of one synthesis call: once for int64-durations, never otherwise. */
+function assertDurationsWarnings(testCase, warnings) {
+  const found = warnings.filter((w) => w.includes(DURATIONS_WARNING_PREFIX));
+  if (testCase.warning === "durations-dtype") {
+    assert.equal(found.length, 1, `one durations warning per call: ${warnings.join("\n")}`);
+    assert.match(found[0], /^\[piper-plus\] piper-plus: durations: wrong-dtype/);
+  } else {
+    assert.deepEqual(found, [], "no durations warning");
+  }
+}
+
 describe("onnx_io_kinds: PiperPlus public API on real ORT Web", () => {
   for (const testCase of FIXTURE.cases) {
     const options = testCase.language ? { language: testCase.language } : {};
-    const languageId = testCase.language_id ?? 0;
+    const width = testCase.speaker_embedding_width;
 
     it(`${testCase.name}: initialize (warmup) feeds the graph inputs`, async () => {
-      const { piper, runs, warnings, warmupErrors } = await initializeCase(testCase);
+      const { piper, runs, warmupWarnings, durationsWarnings, warmupErrors } =
+        await initializeCase(testCase);
       try {
         assert.ok(runs.length > 0, "warmup ran");
         if (testCase.expect === "error") {
-          // The warmup must not read the float16 bits as float32 audio: its
-          // run fails with the contract error (warned, as warmup failures are).
+          // The warmup must not read another output, or float16 bits, as
+          // float32 audio: its run fails with the contract error (warned, as
+          // warmup failures are) and the model still loads.
           assert.equal(runs.length, 1, "warmup stops at the failing run");
           assert.ok(
-            warmupErrors.some(DTYPE_ERROR),
-            `warmup reports the dtype error: ${warnings.join("\n")}`
+            warmupErrors.some(startsWith(errorPrefix(testCase))),
+            `warmup reports ${testCase.error}: ${warmupWarnings.join("\n")}`
           );
         } else {
-          assert.deepEqual(warnings, [], "warmup does not fail");
+          assert.deepEqual(warmupWarnings, [], "warmup does not fail");
         }
+        // The warmup skips the durations warning ([runtime_feed]).
+        assert.deepEqual(durationsWarnings, [], "warmup logs no durations warning");
         // Warmup passes no language: lid is 0 when declared.
-        assertFeedsMatchGraph(testCase, runs[0], { languageId: 0, embedding: false });
+        for (const run of runs) {
+          assertFeedsMatchExpected(testCase, run, "default", noLanguageOverrides(testCase));
+        }
       } finally {
         piper.dispose();
       }
@@ -164,31 +265,77 @@ describe("onnx_io_kinds: PiperPlus public API on real ORT Web", () => {
       try {
         runs.length = 0;
         if (testCase.expect === "error") {
-          await assert.rejects(piper.synthesize("abc", options), DTYPE_ERROR);
+          await assert.rejects(piper.synthesize("abc", options), startsWith(errorPrefix(testCase)));
         } else {
-          const result = await piper.synthesize("abc", options);
+          const { result, warnings } = await withWarnings(() => piper.synthesize("abc", options));
           assertAudio(result.samples);
+          assertDurationsWarnings(testCase, warnings);
+          // Durations that are not float32 are absent: no timing.
+          if (hasFloat32Durations(testCase)) {
+            assert.ok(result.timing, "float32 durations give a timing");
+          } else {
+            assert.equal(result.timing, null, "no timing without float32 durations");
+          }
         }
         assert.equal(runs.length, 1);
-        assertFeedsMatchGraph(testCase, runs[0], { languageId, embedding: false });
+        assertFeedsMatchExpected(testCase, runs[0], "default");
       } finally {
         piper.dispose();
       }
     });
 
-    if (testCase.speaker_embedding_dim) {
-      it(`${testCase.name}: synthesize() with a speaker embedding`, async () => {
+    if (width) {
+      it(`${testCase.name}: synthesize() with a ${width}-wide speaker embedding`, async () => {
         const { piper, runs } = await initializeCase(testCase);
         try {
           runs.length = 0;
-          const speakerEmbedding = new Float32Array(testCase.speaker_embedding_dim).fill(0.05);
+          const speakerEmbedding = callerEmbedding(width);
           const run = () => piper.synthesize("abc", { ...options, speakerEmbedding });
           if (testCase.expect === "error") {
-            await assert.rejects(run, DTYPE_ERROR);
+            await assert.rejects(run, startsWith(errorPrefix(testCase)));
           } else {
             assertAudio((await run()).samples);
           }
-          assertFeedsMatchGraph(testCase, runs[0], { languageId, embedding: true });
+          assert.equal(runs.length, 1);
+          assertFeedsMatchExpected(testCase, runs[0], "with_embedding");
+        } finally {
+          piper.dispose();
+        }
+      });
+
+      it(`${testCase.name}: synthesizeWithVoiceCloning()`, async () => {
+        const { piper, runs } = await initializeCase(testCase);
+        try {
+          runs.length = 0;
+          const run = () =>
+            piper.synthesizeWithVoiceCloning("abc", callerEmbedding(width), options);
+          if (testCase.expect === "error") {
+            await assert.rejects(run, startsWith(errorPrefix(testCase)));
+          } else {
+            assertAudio((await run()).samples);
+          }
+          assert.equal(runs.length, 1);
+          assertFeedsMatchExpected(testCase, runs[0], "with_embedding");
+        } finally {
+          piper.dispose();
+        }
+      });
+
+      it(`${testCase.name}: a ${testCase.wrong_dim_width}-wide embedding is wrong-dim before the session runs`, async () => {
+        const { piper, runs } = await initializeCase(testCase);
+        try {
+          runs.length = 0;
+          const speakerEmbedding = callerEmbedding(testCase.wrong_dim_width);
+          const calls = [
+            () => piper.synthesize("abc", { ...options, speakerEmbedding }),
+            () => piper.synthesizeStreaming("abc.", { ...options, speakerEmbedding }),
+            () => piper.synthesizeSsml("<speak>abc</speak>", { ...options, speakerEmbedding }),
+            () => piper.synthesizeWithVoiceCloning("abc", speakerEmbedding, options),
+          ];
+          for (const call of calls) {
+            await assert.rejects(call, startsWith(WRONG_DIM_PREFIX));
+          }
+          assert.equal(runs.length, 0, "no session.run with a wrong-dim embedding");
         } finally {
           piper.dispose();
         }
@@ -200,19 +347,25 @@ describe("onnx_io_kinds: PiperPlus public API on real ORT Web", () => {
       try {
         runs.length = 0;
         const chunks = [];
+        // Two sentences: two runs, and at most one durations warning.
         const run = () =>
-          piper.synthesizeStreaming("abc.", {
+          piper.synthesizeStreaming("abc. abc.", {
             ...options,
             onChunk: (chunk) => chunks.push(chunk),
           });
         if (testCase.expect === "error") {
-          await assert.rejects(run, DTYPE_ERROR);
+          await assert.rejects(run, startsWith(errorPrefix(testCase)));
+          assert.equal(runs.length, 1, "the first sentence fails");
         } else {
-          await run();
-          assert.ok(chunks.length > 0);
-          assertAudio(chunks[0]);
+          const { warnings } = await withWarnings(run);
+          assert.equal(chunks.length, 2);
+          chunks.forEach(assertAudio);
+          assertDurationsWarnings(testCase, warnings);
+          assert.equal(runs.length, 2);
         }
-        assertFeedsMatchGraph(testCase, runs[0], { languageId, embedding: false });
+        for (const feeds of runs) {
+          assertFeedsMatchExpected(testCase, feeds, "default");
+        }
       } finally {
         piper.dispose();
       }
@@ -224,11 +377,14 @@ describe("onnx_io_kinds: PiperPlus public API on real ORT Web", () => {
         runs.length = 0;
         const run = () => piper.synthesizeSsml("<speak>abc</speak>", options);
         if (testCase.expect === "error") {
-          await assert.rejects(run, DTYPE_ERROR);
+          await assert.rejects(run, startsWith(errorPrefix(testCase)));
         } else {
-          assertAudio((await run()).samples);
+          const { result, warnings } = await withWarnings(run);
+          assertAudio(result.samples);
+          assertDurationsWarnings(testCase, warnings);
         }
-        assertFeedsMatchGraph(testCase, runs[0], { languageId, embedding: false });
+        assert.equal(runs.length, 1);
+        assertFeedsMatchExpected(testCase, runs[0], "default");
       } finally {
         piper.dispose();
       }
@@ -236,48 +392,226 @@ describe("onnx_io_kinds: PiperPlus public API on real ORT Web", () => {
   }
 });
 
+/**
+ * Run bin/piper-cli.js as shipped, with the feed recorder preloaded.
+ * @returns {{ status: number|null, stderr: string, feeds: object[] }}
+ */
+function runCli(testCase, jsonlLines, outputFile) {
+  const dir = mkdtempSync(join(tmpdir(), "onnx-io-kinds-feeds-"));
+  const feedLog = join(dir, "feeds.jsonl");
+  try {
+    const result = spawnSync(
+      process.execPath,
+      [
+        "--import",
+        FEED_RECORDER,
+        BIN,
+        "--model",
+        join(REPO_ROOT, testCase.model),
+        "--config",
+        join(REPO_ROOT, testCase.config),
+        "--json-input",
+        "--output-file",
+        outputFile,
+      ],
+      {
+        input: jsonlLines.map((l) => `${JSON.stringify(l)}\n`).join(""),
+        encoding: "utf8",
+        timeout: 60_000,
+        env: { ...process.env, PIPER_PLUS_FEED_LOG: feedLog },
+      }
+    );
+    const feeds = existsSync(feedLog)
+      ? readFileSync(feedLog, "utf8")
+          .split("\n")
+          .filter(Boolean)
+          .map((l) => JSON.parse(l))
+      : [];
+    return { status: result.status, stderr: result.stderr, feeds };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** A CLI error: non-zero exit, one stderr line with the prefix, no stack trace. */
+function assertCliErrorLine(result, prefix) {
+  assert.notEqual(result.status, 0, `non-zero exit; stderr:\n${result.stderr}`);
+  const lines = result.stderr.split("\n").filter((l) => l.length > 0);
+  assert.equal(lines.length, 1, `one stderr line, got:\n${result.stderr}`);
+  assert.ok(lines[0].startsWith(prefix), `"${lines[0]}" starts with "${prefix}"`);
+  assert.doesNotMatch(result.stderr, /^\s+at /m, "no stack trace");
+}
+
 describe("onnx_io_kinds: bin/piper-cli.js JSONL phoneme_ids on onnxruntime-node", () => {
   for (const testCase of FIXTURE.cases) {
-    // A line without ids, and one with the language's id. Kinds whose graph
-    // declares no lid get the config's id for cases.json "language" too: it
-    // must not be fed.
     const config = JSON.parse(readFileSync(join(REPO_ROOT, testCase.config), "utf8"));
-    const lineLanguageId = testCase.language_id ?? config.language_id_map[testCase.language];
-    const lines = [
-      { phoneme_ids: FIXTURE.phoneme_ids },
-      { phoneme_ids: FIXTURE.phoneme_ids, language_id: lineLanguageId },
+    // The language's id. Kinds whose graph declares no lid get the config's
+    // id for cases.json "language" too: it must not be fed.
+    const lineLanguageId = testCase.language_id ?? config.language_id_map?.[testCase.language];
+    const scenarios = [
+      {
+        label: "without ids",
+        entry: { phoneme_ids: FIXTURE.phoneme_ids },
+        expected: "default",
+        overrides: noLanguageOverrides(testCase),
+      },
+      {
+        label: "with language_id",
+        entry: { phoneme_ids: FIXTURE.phoneme_ids, language_id: lineLanguageId },
+        expected: "default",
+        overrides: {},
+      },
     ];
-    for (const entry of lines) {
-      const label = "language_id" in entry ? "with language_id" : "without ids";
+    if (testCase.expected_feed.with_speaker_id_1) {
+      scenarios.push({
+        label: "with speaker_id 1",
+        entry: { phoneme_ids: FIXTURE.phoneme_ids, speaker_id: 1, language_id: lineLanguageId },
+        expected: "with_speaker_id_1",
+        overrides: {},
+      });
+    }
+    for (const { label, entry, expected, overrides } of scenarios) {
       it(`${testCase.name}: ${label}`, () => {
         const dir = mkdtempSync(join(tmpdir(), "onnx-io-kinds-"));
         const out = join(dir, "out.wav");
         try {
-          const result = spawnSync(
-            process.execPath,
-            [
-              BIN,
-              "--model",
-              join(REPO_ROOT, testCase.model),
-              "--config",
-              join(REPO_ROOT, testCase.config),
-              "--json-input",
-              "--output-file",
-              out,
-            ],
-            { input: `${JSON.stringify(entry)}\n`, encoding: "utf8", timeout: 60_000 }
-          );
+          const result = runCli(testCase, [entry], out);
+          assert.equal(result.feeds.length, 1, `one recorded run; stderr:\n${result.stderr}`);
+          assertFeedsMatchExpected(testCase, result.feeds[0], expected, overrides);
           if (testCase.expect === "error") {
-            assert.notEqual(result.status, 0, "fp16 audio output must fail");
-            assert.match(result.stderr, /piper-plus: output: wrong-dtype/);
+            assertCliErrorLine(result, errorPrefix(testCase));
+            assert.equal(existsSync(out), false, "a failed synthesis leaves no output file");
           } else {
             assert.equal(result.status, 0, `stderr:\n${result.stderr}`);
             assert.ok(statSync(out).size > 44, "WAV carries samples");
+            const warnings = result.stderr
+              .split("\n")
+              .filter((l) => l.startsWith(DURATIONS_WARNING_PREFIX));
+            assert.equal(
+              warnings.length,
+              testCase.warning === "durations-dtype" ? 1 : 0,
+              `durations warnings:\n${result.stderr}`
+            );
           }
         } finally {
           rmSync(dir, { recursive: true, force: true });
         }
       });
     }
+
+    if (testCase.expect === "error") {
+      it(`${testCase.name}: an existing output file is not truncated`, () => {
+        const dir = mkdtempSync(join(tmpdir(), "onnx-io-kinds-"));
+        const out = join(dir, "out.wav");
+        const before = Buffer.from("existing contents");
+        writeFileSync(out, before);
+        try {
+          const result = runCli(testCase, [{ phoneme_ids: FIXTURE.phoneme_ids }], out);
+          assertCliErrorLine(result, errorPrefix(testCase));
+          assert.deepEqual(readFileSync(out), before, "the existing file is unchanged");
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      });
+    }
   }
+});
+
+describe("bin/piper-cli.js JSONL speaker_id / language_id ([runtime_feed.jsonl_ids])", () => {
+  // The sid of fixture-426-sid-mask and the lid of zero-shot-multilingual-prosody.
+  const sidCase = FIXTURE.cases.find((c) => c.name === "fixture-426-sid-mask");
+  const lidCase = FIXTURE.cases.find((c) => c.name === "zero-shot-multilingual-prosody");
+  const ids = FIXTURE.phoneme_ids;
+  const refused = [
+    [sidCase, "speaker_id", '"1"', "piper-plus: speaker_id: wrong-dtype"],
+    [sidCase, "speaker_id", "1.0", "piper-plus: speaker_id: wrong-dtype"],
+    [sidCase, "speaker_id", "1.5", "piper-plus: speaker_id: wrong-dtype"],
+    [sidCase, "speaker_id", "true", "piper-plus: speaker_id: wrong-dtype"],
+    [sidCase, "speaker_id", "[1]", "piper-plus: speaker_id: wrong-dtype"],
+    [sidCase, "speaker_id", "-1", "piper-plus: speaker_id: out-of-range"],
+    [lidCase, "language_id", '"1"', "piper-plus: language_id: wrong-dtype"],
+    [lidCase, "language_id", "1e0", "piper-plus: language_id: wrong-dtype"],
+    [lidCase, "language_id", "-1", "piper-plus: language_id: out-of-range"],
+  ];
+  for (const [testCase, key, raw, prefix] of refused) {
+    it(`${key} ${raw} is refused with ${prefix.slice("piper-plus: ".length)}`, () => {
+      const dir = mkdtempSync(join(tmpdir(), "onnx-io-kinds-ids-"));
+      const out = join(dir, "out.wav");
+      try {
+        const result = spawnSync(
+          process.execPath,
+          [
+            BIN,
+            "--model",
+            join(REPO_ROOT, testCase.model),
+            "--config",
+            join(REPO_ROOT, testCase.config),
+            "--json-input",
+            "--output-file",
+            out,
+          ],
+          {
+            input: `{"phoneme_ids": ${JSON.stringify(ids)}, "${key}": ${raw}}\n`,
+            encoding: "utf8",
+            timeout: 60_000,
+          }
+        );
+        assertCliErrorLine(result, prefix);
+        assert.equal(existsSync(out), false, "no output file");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
+
+  it("null ids are not given: sid 0 / lid 0", () => {
+    const dir = mkdtempSync(join(tmpdir(), "onnx-io-kinds-ids-"));
+    try {
+      for (const testCase of [sidCase, lidCase]) {
+        const out = join(dir, `${testCase.name}.wav`);
+        const result = runCli(
+          testCase,
+          [{ phoneme_ids: ids, speaker_id: null, language_id: null }],
+          out
+        );
+        assert.equal(result.status, 0, `stderr:\n${result.stderr}`);
+        assertFeedsMatchExpected(
+          testCase,
+          result.feeds[0],
+          "default",
+          noLanguageOverrides(testCase)
+        );
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a refused line keeps the files of the lines before it and writes none after", () => {
+    const dir = mkdtempSync(join(tmpdir(), "onnx-io-kinds-ids-"));
+    const first = join(dir, "first.wav");
+    const second = join(dir, "second.wav");
+    const third = join(dir, "third.wav");
+    try {
+      const result = runCli(
+        sidCase,
+        [
+          { phoneme_ids: ids, output_file: first },
+          { phoneme_ids: ids, speaker_id: "1", output_file: second },
+          { phoneme_ids: ids, output_file: third },
+        ],
+        join(dir, "unused.wav")
+      );
+      assert.notEqual(result.status, 0);
+      const errors = result.stderr.split("\n").filter((l) => l.startsWith("piper-plus: "));
+      assert.equal(errors.length, 1, result.stderr);
+      assert.match(errors[0], /^piper-plus: speaker_id: wrong-dtype/);
+      assert.ok(statSync(first).size > 44, "the line before the failure was written");
+      assert.equal(existsSync(second), false);
+      assert.equal(existsSync(third), false);
+      assert.equal(result.feeds.length, 1, "the refused line runs no session");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

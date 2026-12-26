@@ -41,15 +41,30 @@
  *     forms may be mixed. Absent / null feeds zeros. See
  *     docs/spec/inference-input-contract.toml [prosody_features.jsonl].
  *
+ *   speaker_id / language_id must be JSON integers >= 0: a string ("1"), a
+ *   float (1.0 included), a boolean or another type exits 2 with
+ *   `piper-plus: speaker_id: wrong-dtype` (language_id alike), a negative
+ *   integer with `...: out-of-range`; null or no key means "not given"
+ *   (docs/spec/onnx-io-signature.toml [runtime_feed.jsonl_ids]).
+ *
  * Feeds follow the graph, not config.json (docs/spec/onnx-io-signature.toml
  * [runtime_feed]): sid / lid whenever declared, speaker_embedding as zeros
  * of the declared width (192 when symbolic), speaker_embedding_mask = 0 only
  * when declared. The audio is read from the "output" tensor and must be
- * float32 (otherwise `piper-plus: output: wrong-dtype`, exit 1).
+ * float32 (`piper-plus: output: missing` / `piper-plus: output: wrong-dtype`,
+ * exit 1). A "durations" output that is not float32 is ignored with a
+ * `piper-plus: durations: wrong-dtype` warning (no duration-based trim).
+ *
+ * Errors ([runtime_feed.cli]): one line on stderr that starts with
+ * `piper-plus: `, no stack trace, non-zero exit. A WAV file is written only
+ * after its line synthesized (through a temporary file renamed into place),
+ * so a failing line leaves no file behind and does not truncate an existing
+ * one; the files of the lines before it stay.
  */
 
-import { argv, exit, stdin, stdout, stderr } from 'node:process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import process, { argv, exit, stdin, stdout, stderr } from 'node:process';
+import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import {
   DEFAULT_HOP_SIZE,
@@ -62,6 +77,7 @@ import {
 import { parseJsonlProsodyFeatures, prosodyFeedData } from '../src/jsonl-prosody.js';
 import { validateScales } from '../src/scales.js';
 import {
+  checkIdValue,
   createIdFeeds,
   createSpeakerFeeds,
   readInputContract,
@@ -141,6 +157,82 @@ function parseArgs(args) {
   return opts;
 }
 
+const ERROR_PREFIX = 'piper-plus: ';
+
+/** Thrown for an error the CLI reports as one line with its exit code. */
+class CliError extends Error {
+  constructor(message, exitCode = 1) {
+    super(message);
+    this.exitCode = exitCode;
+  }
+}
+
+/**
+ * One stderr line that starts with `piper-plus: ` ([runtime_feed.cli]):
+ * line breaks in a message (onnxruntime's errors carry some) are folded.
+ */
+function errorLine(message) {
+  const text = String(message ?? 'unknown error').replace(/\s*[\r\n]+\s*/g, ' ').trim();
+  return `${text.startsWith(ERROR_PREFIX) ? text : ERROR_PREFIX + text}\n`;
+}
+
+/**
+ * Parse one JSONL line. Besides the value, returns the source text of the
+ * top-level speaker_id / language_id, so that 1.0 (a JSON float that
+ * JSON.parse gives as the number 1) is told apart from 1.
+ */
+function parseJsonlLine(line, lineNo) {
+  const sources = new Map();
+  let entry;
+  try {
+    entry = JSON.parse(line, function reviver(key, value, context) {
+      if ((key === 'speaker_id' || key === 'language_id') && typeof context?.source === 'string') {
+        if (!sources.has(this)) {
+          sources.set(this, {});
+        }
+        sources.get(this)[key] = context.source;
+      }
+      return value;
+    });
+  } catch (err) {
+    throw new CliError(`jsonl: invalid JSON on line ${lineNo} (${err.message})`, 2);
+  }
+  if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
+    throw new CliError(`jsonl: line ${lineNo} is not a JSON object`, 2);
+  }
+  return { entry, idSources: sources.get(entry) ?? {} };
+}
+
+/**
+ * speaker_id / language_id of a JSONL line ([runtime_feed.jsonl_ids]):
+ * a JSON integer >= 0, or undefined when null / absent.
+ */
+function readJsonlId(entry, key, source, lineNo) {
+  const value = entry[key];
+  try {
+    if (typeof value === 'number' && typeof source === 'string' && /[.eE]/.test(source)) {
+      throw new TypeError(
+        `piper-plus: ${key}: wrong-dtype (got ${source}; expected an integer >= 0)`,
+      );
+    }
+    return checkIdValue(value, key) ?? undefined;
+  } catch (err) {
+    throw new CliError(`${err.message} (line ${lineNo})`, 2);
+  }
+}
+
+/** Write a file whole: a temporary file in the same directory, renamed into place. */
+function writeFileAtomic(path, data) {
+  const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.tmp`);
+  try {
+    writeFileSync(tmp, data);
+    renameSync(tmp, path);
+  } catch (err) {
+    rmSync(tmp, { force: true });
+    throw err;
+  }
+}
+
 function writeWav(samples, sampleRate, sink) {
   const numChannels = 1;
   const bitsPerSample = 16;
@@ -180,7 +272,7 @@ function writeWav(samples, sampleRate, sink) {
     pcm.writeInt16LE(samples[i], i * 2);
   }
   if (typeof sink === 'string') {
-    writeFileSync(sink, Buffer.concat([header, pcm]));
+    writeFileAtomic(sink, Buffer.concat([header, pcm]));
   } else {
     sink.write(header);
     sink.write(pcm);
@@ -202,11 +294,10 @@ async function loadOrt() {
   try {
     return await import('onnxruntime-node');
   } catch (err) {
-    stderr.write(
-      'ERROR: onnxruntime-node not installed. Install with `npm i onnxruntime-node`.\n',
+    throw new CliError(
+      'onnxruntime-node not installed. Install with `npm i onnxruntime-node` ' +
+        `(import failed: ${err.message})`,
     );
-    stderr.write(`(import failed: ${err.message})\n`);
-    exit(1);
   }
 }
 
@@ -225,7 +316,7 @@ async function main() {
   try {
     opts = parseArgs(argv.slice(2));
   } catch (err) {
-    stderr.write(`ERROR: ${err.message}\n\n${HELP}`);
+    stderr.write(`${errorLine(err.message)}\n${HELP}`);
     exit(2);
   }
   if (opts.help) {
@@ -233,8 +324,8 @@ async function main() {
     return 0;
   }
   if (!opts.model || !opts.config || !opts.jsonInput) {
-    stderr.write('ERROR: --model, --config and --json-input are required.\n\n');
-    stderr.write(HELP);
+    stderr.write(errorLine('--model, --config and --json-input are required.'));
+    stderr.write(`\n${HELP}`);
     exit(2);
   }
   // The flags as given; the short-text Strategy B values derived from them
@@ -242,8 +333,7 @@ async function main() {
   try {
     validateScales(opts);
   } catch (err) {
-    stderr.write(`ERROR: ${err.message}\n`);
-    exit(2);
+    throw new CliError(err.message, 2);
   }
 
   // Usage notice for models with terms, on stderr (stdout may carry the WAV).
@@ -252,35 +342,48 @@ async function main() {
     logger: (message) => console.error(message),
   });
 
-  const config = JSON.parse(readFileSync(opts.config, 'utf8'));
+  let config;
+  try {
+    config = JSON.parse(readFileSync(opts.config, 'utf8'));
+  } catch (err) {
+    throw new CliError(`config: cannot read ${opts.config} (${err.message})`);
+  }
   const sampleRate = config?.audio?.sample_rate ?? 22050;
 
   const ort = await loadOrt();
-  const session = await ort.InferenceSession.create(opts.model);
-  const contract = readInputContract(session);
+  let session;
+  let contract;
+  try {
+    session = await ort.InferenceSession.create(opts.model);
+    contract = readInputContract(session);
+  } catch (err) {
+    throw new CliError(`model: cannot load ${opts.model} (${err.message})`);
+  }
 
   const lines = await readJsonlLines(stdin);
   if (lines.length === 0) {
-    stderr.write('ERROR: no JSONL input received on stdin.\n');
-    exit(2);
+    throw new CliError('jsonl: no JSONL input received on stdin.', 2);
   }
 
   let wroteAny = false;
-  for (const line of lines) {
-    const entry = JSON.parse(line);
+  for (const [index, line] of lines.entries()) {
+    const lineNo = index + 1;
+    const { entry, idSources } = parseJsonlLine(line, lineNo);
     const originalIds = entry.phoneme_ids;
     if (!Array.isArray(originalIds) || originalIds.length === 0) {
-      stderr.write(`ERROR: line missing phoneme_ids: ${line}\n`);
-      exit(2);
+      throw new CliError(`phoneme_ids: missing or empty (line ${lineNo})`, 2);
     }
+    // Before anything is fed (docs/spec/onnx-io-signature.toml
+    // [runtime_feed.jsonl_ids]).
+    const speakerId = readJsonlId(entry, 'speaker_id', idSources.speaker_id, lineNo);
+    const languageId = readJsonlId(entry, 'language_id', idSources.language_id, lineNo);
     // Validate before padding and whether or not the model takes the input
     // (docs/spec/inference-input-contract.toml [prosody_features.jsonl]).
     let prosodyRows;
     try {
       prosodyRows = parseJsonlProsodyFeatures(entry.prosody_features, originalIds.length);
     } catch (err) {
-      stderr.write(`ERROR: ${err.message}\n`);
-      exit(2);
+      throw new CliError(err.message, 2);
     }
     // Same short-text handling as PiperPlus.synthesize() in src/index.js
     // (Strategy B, then Strategy A), so this bin measures what the npm
@@ -301,10 +404,7 @@ async function main() {
         [3],
       ),
     };
-    Object.assign(feeds, createIdFeeds(ort, contract, {
-      speakerId: entry.speaker_id,
-      languageId: entry.language_id,
-    }));
+    Object.assign(feeds, createIdFeeds(ort, contract, { speakerId, languageId }));
     if (contract.prosody) {
       // Zeros when the line carries no prosody.
       feeds.prosody_features = new ort.Tensor('int64',
@@ -315,17 +415,14 @@ async function main() {
     // No embedding on this path: zeros of the graph's width, mask 0.
     Object.assign(feeds, createSpeakerFeeds(ort, contract));
 
-    let audioFloat;
-    let durations;
-    try {
-      ({ audio: audioFloat, durations } = readSynthesisOutputs(await session.run(feeds)));
-    } catch (err) {
-      if (!String(err?.message).startsWith('piper-plus: ')) {
-        throw err;
-      }
-      stderr.write(`ERROR: ${err.message}\n`);
-      exit(1);
+    const { audio: rawAudio, durations, durationsWarning } = readSynthesisOutputs(
+      await session.run(feeds),
+    );
+    if (durationsWarning) {
+      // Once per line (one synthesis); the durations are treated as absent.
+      stderr.write(errorLine(durationsWarning));
     }
+    let audioFloat = rawAudio;
     const hopSize = config?.audio?.hop_size > 0 ? config.audio.hop_size : DEFAULT_HOP_SIZE;
     if (wasPadded) {
       audioFloat = durations != null
@@ -340,7 +437,11 @@ async function main() {
     if (!sink || sink === '-') {
       writeWav(audio, sampleRate, stdout);
     } else {
-      writeWav(audio, sampleRate, sink);
+      try {
+        writeWav(audio, sampleRate, sink);
+      } catch (err) {
+        throw new CliError(`output: cannot write ${sink} (${err.message})`);
+      }
       stderr.write(`Wrote ${sink}\n`);
     }
     wroteAny = true;
@@ -351,7 +452,8 @@ async function main() {
 main().then(
   (rc) => exit(rc ?? 0),
   (err) => {
-    stderr.write(`FATAL: ${err.stack ?? err.message ?? err}\n`);
-    exit(1);
+    // One line, no stack trace ([runtime_feed.cli]).
+    stderr.write(errorLine(err?.message ?? err));
+    exit(err instanceof CliError ? err.exitCode : 1);
   },
 );

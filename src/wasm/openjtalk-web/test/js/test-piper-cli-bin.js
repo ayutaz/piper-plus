@@ -29,6 +29,22 @@ function runBin(args, stdin = "") {
   });
 }
 
+/**
+ * docs/spec/onnx-io-signature.toml [runtime_feed.cli]: an error is one
+ * stderr line that starts with "piper-plus: ", with no stack trace.
+ * @returns {string} the line
+ */
+function assertOneErrorLine(out) {
+  assert.notEqual(out.status, 0);
+  const err = out.stderr.toString();
+  const lines = err.split("\n").filter((l) => l.length > 0);
+  assert.equal(lines.length, 1, `one stderr line, got:\n${err}`);
+  assert.match(lines[0], /^piper-plus: /);
+  assert.doesNotMatch(err, /^\s+at /m, "no stack trace");
+  assert.doesNotMatch(err, /FATAL|ERROR:/);
+  return lines[0];
+}
+
 describe("piper-plus bin: argv parser", () => {
   it("--help prints usage and exits 0", () => {
     const out = runBin(["--help"]);
@@ -48,14 +64,14 @@ describe("piper-plus bin: argv parser", () => {
     const out = runBin([]);
     assert.equal(out.status, 2);
     const err = out.stderr.toString();
-    assert.match(err, /required/);
+    assert.match(err, /^piper-plus: .*required/);
     assert.match(err, /Usage: piper-plus/);
   });
 
   it("unknown flag exits 2", () => {
     const out = runBin(["--bogus"]);
     assert.equal(out.status, 2);
-    assert.match(out.stderr.toString(), /Unknown flag: --bogus/);
+    assert.match(out.stderr.toString(), /^piper-plus: Unknown flag: --bogus/);
   });
 
   it("flag value missing exits 2 (--model)", () => {
@@ -162,18 +178,12 @@ describe("piper-plus bin: JSONL / config preflight", () => {
       ["--model", fakeModel, "--config", config, "--json-input", "--output-file", `${tmp}/out.wav`],
       "",
     );
-    // onnxruntime-node が現環境で未 install なら ERROR を返して exit 1。
-    // install 済みでも空モデルは load 失敗で FATAL → exit 1。
-    // 空 stdin に到達するためには ORT load を通過する必要があるため、
-    // 「ORT 未 install / モデル不正」 のどちらかで exit 1 になるのが期待挙動。
-    assert.notEqual(out.status, 0);
-    const err = out.stderr.toString();
-    assert.ok(
-      err.includes("onnxruntime-node") ||
-        err.includes("FATAL") ||
-        err.includes("no JSONL input"),
-      `unexpected stderr: ${err}`,
-    );
+    // onnxruntime-node が現環境で未 install なら import 失敗、 install 済み
+    // でも空モデルは load 失敗で exit 1。 空 stdin に到達するためには ORT
+    // load を通過する必要があるため、 「ORT 未 install / モデル不正」 の
+    // どちらかで、 `piper-plus: ` で始まる 1 行になるのが期待挙動。
+    const line = assertOneErrorLine(out);
+    assert.match(line, /onnxruntime-node|^piper-plus: model: |no JSONL input/);
   });
 
   it("missing config file results in non-zero exit (ENOENT propagated)", () => {
@@ -188,11 +198,11 @@ describe("piper-plus bin: JSONL / config preflight", () => {
       ],
       '{"phoneme_ids":[1,2]}\n',
     );
-    assert.notEqual(out.status, 0);
-    assert.match(out.stderr.toString(), /FATAL|ENOENT|no such file/);
+    const line = assertOneErrorLine(out);
+    assert.match(line, /^piper-plus: config: .*(ENOENT|no such file)/);
   });
 
-  it("invalid JSON in config file → non-zero exit with FATAL", () => {
+  it("invalid JSON in config file → non-zero exit with one piper-plus: line", () => {
     const tmp = mkdtempSync(`${tmpdir()}/piper-cli-test-`);
     const config = `${tmp}/config.json`;
     const fakeModel = `${tmp}/model.onnx`;
@@ -202,8 +212,7 @@ describe("piper-plus bin: JSONL / config preflight", () => {
       ["--model", fakeModel, "--config", config, "--json-input"],
       '{"phoneme_ids":[1,2]}\n',
     );
-    assert.notEqual(out.status, 0);
-    assert.match(out.stderr.toString(), /FATAL/);
+    assert.match(assertOneErrorLine(out), /^piper-plus: config: /);
   });
 
   it("config missing audio.sample_rate falls back to default in bin source", () => {
@@ -246,16 +255,10 @@ describe("piper-plus bin: JSONL handling edge cases", () => {
       ["--model", fakeModel, "--config", config, "--json-input"],
       '{"phoneme_ids":[]}\n',
     );
-    assert.notEqual(out.status, 0);
-    // ORT 不在なら "onnxruntime-node"、 install 済みなら model 読み込み失敗で FATAL。
+    // ORT 不在なら "onnxruntime-node"、 install 済みなら model 読み込み失敗。
     // どちらか一方が出れば preflight が path 上で 0 を返していないことを担保。
-    const err = out.stderr.toString();
-    assert.ok(
-      err.includes("onnxruntime-node") ||
-        err.includes("FATAL") ||
-        err.includes("missing phoneme_ids"),
-      `unexpected stderr: ${err}`,
-    );
+    const line = assertOneErrorLine(out);
+    assert.match(line, /onnxruntime-node|^piper-plus: model: |^piper-plus: phoneme_ids: missing/);
   });
 
   it("phoneme_ids is not an array (object) → ORT path で fail", () => {
@@ -267,19 +270,15 @@ describe("piper-plus bin: JSONL handling edge cases", () => {
     assert.notEqual(out.status, 0);
   });
 
-  it("malformed JSON line → FATAL with non-zero exit", () => {
+  it("malformed JSON line → one piper-plus: line with non-zero exit", () => {
     const { config, fakeModel } = makeStubFiles();
     const out = runBin(
       ["--model", fakeModel, "--config", config, "--json-input"],
       "{not valid\n",
     );
-    assert.notEqual(out.status, 0);
     // ORT 不在環境では preflight 段で先に fail するので、 どちらの error 経路でも regression を捉えられればよい。
-    const err = out.stderr.toString();
-    assert.ok(
-      err.includes("FATAL") || err.includes("onnxruntime-node"),
-      `unexpected stderr: ${err}`,
-    );
+    const line = assertOneErrorLine(out);
+    assert.match(line, /onnxruntime-node|^piper-plus: model: |^piper-plus: jsonl: invalid JSON/);
   });
 
   it("blank lines in JSONL are skipped (whitespace tolerance)", () => {
@@ -290,14 +289,8 @@ describe("piper-plus bin: JSONL handling edge cases", () => {
       ["--model", fakeModel, "--config", config, "--json-input"],
       "\n   \n\t\n",
     );
-    assert.notEqual(out.status, 0);
-    const err = out.stderr.toString();
-    assert.ok(
-      err.includes("onnxruntime-node") ||
-        err.includes("FATAL") ||
-        err.includes("no JSONL input"),
-      `unexpected stderr: ${err}`,
-    );
+    const line = assertOneErrorLine(out);
+    assert.match(line, /onnxruntime-node|^piper-plus: model: |no JSONL input/);
   });
 });
 
@@ -350,7 +343,7 @@ describe("piper-plus bin: bin source structural contract", () => {
   it("phoneme_ids array validation を実装している", () => {
     const content = readFileSync(BIN, "utf8");
     assert.match(content, /Array\.isArray\(originalIds\)/);
-    assert.match(content, /missing phoneme_ids/);
+    assert.match(content, /phoneme_ids: missing/);
   });
 
   it("PiperPlus.synthesize() と同じ短文対策と EOS trim を src/short-text.js から使う", () => {

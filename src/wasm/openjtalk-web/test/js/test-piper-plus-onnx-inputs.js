@@ -98,7 +98,7 @@ describe("PiperPlus speaker feeds accepted by real ORT Web WASM", () => {
         try {
           const emb = supplied
             ? new Float32Array(
-                typeof fixture.dimension === "number" ? fixture.dimension : 256
+                typeof fixture.dimension === "number" ? fixture.dimension : 192
               ).fill(0.1)
             : undefined;
           const infer = () =>
@@ -109,8 +109,9 @@ describe("PiperPlus speaker feeds accepted by real ORT Web WASM", () => {
               speakerEmbedding: emb,
               language: "en",
             });
-          // A symbolic width without an embedding gets 192 zeros
-          // (docs/spec/onnx-io-signature.toml [runtime_feed]).
+          // A symbolic width takes 192 values: the caller's embedding, or
+          // 192 zeros without one (docs/spec/onnx-io-signature.toml
+          // [runtime_feed] symbolic_width).
           const { audio } = await infer();
           const expected = supplied ? 0.35 : 0.25;
           assert.equal(audio.length, 16);

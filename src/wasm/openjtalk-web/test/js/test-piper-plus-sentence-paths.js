@@ -178,7 +178,7 @@ describe("synthesizeSsml passes speakerEmbedding to every segment", () => {
     }
   });
 
-  it("a model with a dynamic dimension accepts the embedding", async () => {
+  it("a model with a dynamic dimension takes a 192-wide embedding", async () => {
     const { piper, runs } = makePiper({
       inputNames: ["input", "input_lengths", "scales", "speaker_embedding"],
       inputMetadata: [
@@ -191,12 +191,22 @@ describe("synthesizeSsml passes speakerEmbedding to every segment", () => {
       ],
       encode,
     });
-    const speakerEmbedding = new Float32Array([0.1, 0.2, 0.3]);
+    // A symbolic width is 192 (docs/spec/onnx-io-signature.toml
+    // [runtime_feed] symbolic_width); another width is wrong-dim before any
+    // inference.
+    const speakerEmbedding = new Float32Array(192).fill(0.1);
     await piper.synthesizeSsml(ssml, { speakerEmbedding });
     assert.equal(runs.length, 2);
     for (const feeds of runs) {
-      assert.deepEqual(feeds.speaker_embedding.dims, [1, 3]);
+      assert.deepEqual(feeds.speaker_embedding.dims, [1, 192]);
+      assert.deepEqual([...feeds.speaker_embedding.data], [...speakerEmbedding]);
     }
+    runs.length = 0;
+    await assert.rejects(
+      piper.synthesizeSsml(ssml, { speakerEmbedding: new Float32Array([0.1, 0.2, 0.3]) }),
+      (err) => err.message.startsWith("piper-plus: speaker_embedding: wrong-dim")
+    );
+    assert.equal(runs.length, 0);
   });
 });
 

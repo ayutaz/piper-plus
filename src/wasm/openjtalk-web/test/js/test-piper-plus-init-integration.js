@@ -117,7 +117,10 @@ function createMockG2P({ encodeFn } = {}) {
   // JsG2pAdapter calls g2p.encode(text, phonemeIdMap, { language }),
   // so we use the old 3-arg API here.
   return {
-    detectLanguage: () => "ja",
+    // BASE_CONFIG has no language_id_map, so the JS G2P has every language
+    // but ja (docs/spec/onnx-io-signature.toml [runtime_feed]
+    // config_gates_load): detect one it has.
+    detectLanguage: () => "en",
     encode:
       encodeFn ||
       ((_text, _phonemeIdMap, _opts) => ({
