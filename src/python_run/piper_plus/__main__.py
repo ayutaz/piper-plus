@@ -449,6 +449,18 @@ def main() -> None:
             raise
         print(message.splitlines()[0], file=sys.stderr)
         sys.exit(1)
+    finally:
+        _remove_durations_warning_filters()
+
+
+def _remove_durations_warning_filters() -> None:
+    """Take off the ``--output-timing`` filter of :func:`_main`, so an
+    in-process caller of :func:`main` gets the library's ``piper-plus:
+    durations:`` warning again once the run is over."""
+    voice_logger = logging.getLogger("piper_plus.voice")
+    for log_filter in list(voice_logger.filters):
+        if isinstance(log_filter, _DropDurationsWarnings):
+            voice_logger.removeFilter(log_filter)
 
 
 def _main() -> None:

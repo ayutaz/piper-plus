@@ -21,6 +21,7 @@ against the test model, which has a ``durations`` output.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -440,6 +441,14 @@ def test_output_timing_needs_a_model_with_durations(
     assert rec.phonemes != []
     assert not (tmp_path / "t.json").exists()
     assert (tmp_path / "out.wav").stat().st_size > 44
+    # The filter that drops the library's durations warning is the run's
+    # only: after main() returns, piper_plus.voice logs it again (an
+    # in-process caller, or the next test, sees the warning).
+    assert not [
+        f
+        for f in logging.getLogger("piper_plus.voice").filters
+        if isinstance(f, cli._DropDurationsWarnings)
+    ]
 
 
 @requires_model

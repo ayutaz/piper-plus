@@ -508,10 +508,13 @@ def synthesize_float(
     length_scale: float = 1.0,
     noise_w: float = 0.5,
     prosody_features: list[dict | None] | None = None,
+    speaker_embedding: np.ndarray | None = None,
 ) -> np.ndarray:
     """Like :func:`synthesize` but return **float32** audio in [-1, 1].
 
     Useful when the caller needs to do further DSP before final conversion.
+    *speaker_embedding* is fed as :func:`synthesize` feeds it (``piper-plus:
+    speaker_embedding: wrong-dim`` at another width).
     """
     if not phoneme_ids:
         return np.array([], dtype=np.float32)
@@ -527,4 +530,5 @@ def synthesize_float(
         noise_w=noise_w,
         prosody_features=prosody_features,
         convert=_clip_float,
+        speaker_embedding=speaker_embedding,
     )

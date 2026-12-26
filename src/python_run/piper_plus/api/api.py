@@ -242,7 +242,10 @@ class PiperPlus:
         if SSMLParser.is_ssml(text):
             return AudioResult(
                 audio=self._synthesize_ssml(
-                    text, speaker_id=speaker_id, language=language
+                    text,
+                    speaker_id=speaker_id,
+                    language=language,
+                    speaker_embedding=speaker_embedding,
                 ),
                 sample_rate=self._sample_rate,
             )
@@ -313,7 +316,10 @@ class PiperPlus:
                 # Rendered as SSML (no Strategy C padding), as PiperVoice does.
                 yield AudioResult(
                     audio=self._synthesize_ssml(
-                        sentence, speaker_id=speaker_id, language=language
+                        sentence,
+                        speaker_id=speaker_id,
+                        language=language,
+                        speaker_embedding=speaker_embedding,
                     ),
                     sample_rate=self._sample_rate,
                 )
@@ -508,13 +514,17 @@ class PiperPlus:
         *,
         speaker_id: int = 0,
         language: str | None = None,
+        speaker_embedding: np.ndarray | None = None,
     ) -> np.ndarray:
         """Render SSML by PiperVoice's rules over ``engine.synthesize``.
 
         ``PiperVoice._render_ssml`` parses the document and lays out the
         segments and silences; each segment's text is synthesized here, at
         ``length_scale * rate``, with the language ID resolved as in
-        :meth:`_synthesize_raw`.
+        :meth:`_synthesize_raw`. Every segment gets *speaker_embedding*
+        (``[runtime_feed]`` of ``docs/spec/onnx-io-signature.toml``: the
+        caller's embedding with mask 1, refused with ``piper-plus:
+        speaker_embedding: wrong-dim`` at another width), as plain text does.
         """
         language_id = None
         if language and self._language_id_map:
@@ -541,6 +551,7 @@ class PiperPlus:
                 length_scale=length_scale,
                 noise_w=self.noise_scale_w,
                 prosody_features=prosody,
+                speaker_embedding=speaker_embedding,
             )
             return np.asarray(audio, dtype=np.int16).tobytes()
 

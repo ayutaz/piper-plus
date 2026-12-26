@@ -514,6 +514,76 @@ def test_feed_piper_plus(name, scenario, feed_spy):
     _assert_all_feeds(feed_spy, case, scenario)
 
 
+@pytest.mark.parametrize(("name", "scenario"), FEED_SCENARIOS)
+def test_feed_engine(name, scenario, feed_spy):
+    """``engine.synthesize`` and ``engine.synthesize_float`` take the same
+    speaker_id / language_id / speaker_embedding."""
+    from piper_plus.api.engine import synthesize, synthesize_float
+
+    case = CASES[name]
+    tts = _load_piper_plus(name)
+    args = {"language_id": _language_id(case), **_scenario_args(case, scenario)}
+    synthesize(tts._session, list(PHONEME_IDS), config=tts.config, **args)
+    synthesize_float(tts._session, list(PHONEME_IDS), config=tts.config, **args)
+    assert len(feed_spy) == 2, len(feed_spy)
+    _assert_all_feeds(feed_spy, case, scenario)
+
+
+# Two text segments around a <break>: one inference per segment.
+SSML_TEXT = '<speak>abc<break time="100ms"/>def</speak>'
+SSML_SEGMENTS = 2
+
+
+def _patch_ssml_phonemize(voice) -> None:
+    # The SSML renderer (PiperVoice._render_ssml, also under PiperPlus)
+    # phonemizes each segment with _phonemize_one_factory; hand it the
+    # fixture's ASCII symbols (the feed under test starts after the G2P).
+    voice._phonemize_one_factory = lambda language_id=None: (
+        lambda sentence, language_hint=None: ["a", "b", "c", "d"]
+    )
+
+
+@pytest.mark.parametrize(("name", "scenario"), FEED_SCENARIOS)
+def test_feed_piper_plus_ssml(name, scenario, feed_spy):
+    """SSML through synthesize, synthesize_stream and synthesize_ssml: every
+    segment's inference gets the scenario's feed (the caller's embedding
+    with mask 1, not the zero fallback)."""
+    case = CASES[name]
+    tts = _load_piper_plus(name)
+    _patch_ssml_phonemize(tts._voice)
+    args = _scenario_args(case, scenario)
+    tts.synthesize(SSML_TEXT, language=case["language"], **args)
+    assert len(feed_spy) == SSML_SEGMENTS, len(feed_spy)
+    list(tts.synthesize_stream(SSML_TEXT, language=case["language"], **args))
+    assert len(feed_spy) == 2 * SSML_SEGMENTS, len(feed_spy)
+    tts.synthesize_ssml(SSML_TEXT, language=case["language"], **args)
+    assert len(feed_spy) == 3 * SSML_SEGMENTS, len(feed_spy)
+    _assert_all_feeds(feed_spy, case, scenario)
+
+
+@pytest.mark.parametrize("name", EMBEDDING_CASES)
+def test_piper_plus_ssml_with_embedding(name, caplog):
+    """SSML with the caller's embedding: audio, or the case's synthesis
+    error (``output: wrong-dtype`` / ``missing``) as plain text gives."""
+    case = CASES[name]
+    tts = _load_piper_plus(name)
+    _patch_ssml_phonemize(tts._voice)
+    emb = _caller_embedding(case)
+    _expect_audio_or_error(
+        case, lambda: tts.synthesize(SSML_TEXT, speaker_embedding=emb).audio, caplog
+    )
+    _expect_audio_or_error(
+        case,
+        lambda: np.concatenate(
+            [
+                chunk.audio
+                for chunk in tts.synthesize_stream(SSML_TEXT, speaker_embedding=emb)
+            ]
+        ),
+        caplog,
+    )
+
+
 def _run_cli_in_process(monkeypatch, argv: list[str], stdin: str = "") -> int:
     """``python -m piper_plus`` in this process; returns the exit status."""
     from piper_plus.__main__ import main
@@ -666,22 +736,34 @@ def test_feed_warmup(name, entry, feed_spy, monkeypatch):
 @pytest.mark.parametrize("name", EMBEDDING_CASES)
 def test_wrong_dim_public_api(name, feed_spy):
     """Every public API refuses it before the session runs."""
-    from piper_plus.api.engine import synthesize
+    from piper_plus.api.engine import synthesize, synthesize_float
 
     case = CASES[name]
     wrong = _wrong_dim_embedding(case)
     voice = _load_voice(name)
     _fake_phonemize(voice)
+    _patch_ssml_phonemize(voice)
     tts = _load_piper_plus(name)
     _patch_phonemize(tts)
+    _patch_ssml_phonemize(tts._voice)
     calls = [
         lambda: voice.synthesize_ids_to_raw(list(PHONEME_IDS), speaker_embedding=wrong),
         lambda: voice.synthesize_with_timing("abcd", speaker_embedding=wrong),
         lambda: b"".join(voice.synthesize_stream_raw("abcd", speaker_embedding=wrong)),
+        lambda: voice.synthesize_with_timing(SSML_TEXT, speaker_embedding=wrong),
+        lambda: b"".join(
+            voice.synthesize_stream_raw(SSML_TEXT, speaker_embedding=wrong)
+        ),
         lambda: tts.synthesize_ids(list(PHONEME_IDS), speaker_embedding=wrong),
         lambda: tts.synthesize("abcd", speaker_embedding=wrong),
         lambda: list(tts.synthesize_stream("abcd", speaker_embedding=wrong)),
+        lambda: tts.synthesize(SSML_TEXT, speaker_embedding=wrong),
+        lambda: list(tts.synthesize_stream(SSML_TEXT, speaker_embedding=wrong)),
+        lambda: tts.synthesize_ssml(SSML_TEXT, speaker_embedding=wrong),
         lambda: synthesize(
+            tts._session, list(PHONEME_IDS), config=tts.config, speaker_embedding=wrong
+        ),
+        lambda: synthesize_float(
             tts._session, list(PHONEME_IDS), config=tts.config, speaker_embedding=wrong
         ),
     ]
@@ -1375,7 +1457,10 @@ def test_dynamic_width_takes_the_config_dim(tmp_path, monkeypatch, feed_spy, cap
     assert voice.speaker_embedding_dim == 256
     assert warmup_widths() == {(1, 256)}
     monkeypatch.setattr(voice_module, "_HAS_SHARED_ORT_UTILS", False)
-    assert voice_module.PiperVoice.load(model, config_path=config).speaker_embedding_dim == 256
+    assert (
+        voice_module.PiperVoice.load(model, config_path=config).speaker_embedding_dim
+        == 256
+    )
     assert warmup_widths() == {(1, 256)}
     from piper_plus.api import PiperPlus
 
@@ -1387,7 +1472,9 @@ def test_dynamic_width_takes_the_config_dim(tmp_path, monkeypatch, feed_spy, cap
     emb192 = np.full(192, 0.1, dtype=np.float32)
     pattern = "^" + re.escape(WRONG_DIM)
     for call in (
-        lambda: voice.synthesize_ids_to_raw(list(PHONEME_IDS), speaker_embedding=emb192),
+        lambda: voice.synthesize_ids_to_raw(
+            list(PHONEME_IDS), speaker_embedding=emb192
+        ),
         lambda: tts.synthesize_ids(list(PHONEME_IDS), speaker_embedding=emb192),
         lambda: synthesize(
             tts._session, list(PHONEME_IDS), config=tts.config, speaker_embedding=emb192
@@ -1476,7 +1563,9 @@ def test_http_without_embedding_input_ignores_the_embedding():
     _fake_phonemize(voice)
     client = TestClient(create_app(voice, synthesize_args={}))
     for size in (7, 192, 256):
-        resp = client.post("/", json={"text": "abcd", "speaker_embedding": [0.1] * size})
+        resp = client.post(
+            "/", json={"text": "abcd", "speaker_embedding": [0.1] * size}
+        )
         assert resp.status_code == 200, (size, resp.text)
 
 
@@ -1495,7 +1584,9 @@ def test_http_checks_the_config_width(tmp_path):
     _fake_phonemize(voice)
     client = TestClient(create_app(voice, synthesize_args={}))
     for path in ("/", "/api/phoneme-timing"):
-        resp = client.post(path, json={"text": "abcd", "speaker_embedding": [0.1] * 192})
+        resp = client.post(
+            path, json={"text": "abcd", "speaker_embedding": [0.1] * 192}
+        )
         assert resp.status_code == 400, resp.text
         error = resp.json()["error"]
         assert error.startswith(WRONG_DIM), error
@@ -1556,9 +1647,9 @@ def test_output_timing_line_per_timing_file(name, code, tmp_path):
         assert match, line
         assert match.group(1) == code, line
         paths.append(match.group("path"))
-    assert paths == [
-        str(tmp_path / f"timing_{n:03d}.json") for n in (1, 2, 3)
-    ], proc.stderr
+    assert paths == [str(tmp_path / f"timing_{n:03d}.json") for n in (1, 2, 3)], (
+        proc.stderr
+    )
     assert len(list(out_dir.glob("*.wav"))) == 3
     assert not list(tmp_path.glob("timing*.json"))
 
