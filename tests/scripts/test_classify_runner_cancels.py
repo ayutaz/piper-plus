@@ -652,3 +652,35 @@ def test_decision_serialises_for_the_summary(mod):
     text = mod.format_summary(_run(), decision)
     assert "build (macos-latest)" in text
     json.dumps(decision._asdict())
+
+
+# --- only_runner_cancels(): the verdict on any attempt's jobs (#1397) ----------
+
+
+def test_only_runner_cancels_on_a_later_attempt(mod):
+    """The dev failure notifier asks this of a re-run that failed again: every
+    failed job of the latest attempt never got a runner (macOS capacity)."""
+    jobs = [
+        _ran(1, "build-and-test (ubuntu-latest)", "success"),
+        _cancelled_without_runner(2, "build-and-test (macos-latest)"),
+    ]
+    assert mod.only_runner_cancels("C# CI", jobs, _annotations(2)) is True
+
+
+def test_a_job_that_ran_and_failed_is_not_only_runner_cancels(mod):
+    jobs = [
+        _ran(1, "build-and-test (ubuntu-latest)", "failure"),
+        _cancelled_without_runner(2, "build-and-test (macos-latest)"),
+    ]
+    assert mod.only_runner_cancels("C# CI", jobs, _annotations(2)) is False
+
+
+def test_a_superseded_cancel_is_not_a_runner_cancel(mod):
+    jobs = [_cancelled_without_runner(2, "build-and-test (macos-latest)")]
+    annotations = _annotations(2, message=SUPERSEDED)
+    assert mod.only_runner_cancels("C# CI", jobs, annotations) is False
+
+
+def test_no_failed_job_is_not_only_runner_cancels(mod):
+    jobs = [_ran(1, "build-and-test (ubuntu-latest)", "success")]
+    assert mod.only_runner_cancels("C# CI", jobs, {}) is False
