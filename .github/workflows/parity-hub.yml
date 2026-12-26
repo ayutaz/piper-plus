@@ -59,6 +59,11 @@ on:
       # ssml canonical
       - 'src/python/g2p/piper_plus_g2p/ssml.py'
       - 'src/wasm/g2p/src/ssml.js'
+      # ssml envelope readers outside src/ (scripts/check_ssml_contract.py)
+      - 'docker/python-inference/test_openai_api.py'
+      - 'docker/webui/app.py'
+      - 'docker/webui/test_app.py'
+      - 'huggingface-space/tests/test_ssml_synthesis.py'
       # text-splitter canonical
       - 'src/python_run/piper_plus/text_splitter.py'
       # voice-catalog mirrors
@@ -181,6 +186,11 @@ on:
       - 'src/python/piper_train/ort_utils.py'
       - 'src/python/g2p/piper_plus_g2p/ssml.py'
       - 'src/wasm/g2p/src/ssml.js'
+      # ssml envelope readers outside src/ (scripts/check_ssml_contract.py)
+      - 'docker/python-inference/test_openai_api.py'
+      - 'docker/webui/app.py'
+      - 'docker/webui/test_app.py'
+      - 'huggingface-space/tests/test_ssml_synthesis.py'
       - 'src/python_run/piper_plus/text_splitter.py'
       - 'src/python_run/piper_plus/download.py'
       - 'src/cpp/piper_plus_voices.json'

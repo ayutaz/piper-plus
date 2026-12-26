@@ -1,5 +1,5 @@
 #![no_main]
-//! Fuzz target for `SsmlParser::parse` and `is_ssml`.
+//! Fuzz target for `SsmlParser::parse`, `SsmlParser::try_parse` and `is_ssml`.
 //!
 //! Aims to catch:
 //!   - panics on malformed XML
@@ -28,9 +28,10 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
 
-    // Bound input size to avoid OOM on pathological cases. The Python
-    // implementation enforces 100KB; mirror that here.
-    if text.len() > 100_000 {
+    // Bound input size to avoid OOM on pathological cases. Every runtime
+    // rejects SSML over MAX_SSML_CODE_POINTS code points (#1080); at most
+    // that many bytes is at most that many code points.
+    if text.len() > piper_plus_g2p::ssml::MAX_SSML_CODE_POINTS {
         return;
     }
 
@@ -41,6 +42,14 @@ fuzz_target!(|data: &[u8]| {
 
     // Invariant 1: parse never panics.
     let segments = SsmlParser::parse(text);
+
+    // Within the size limit the checking form agrees with `parse`.
+    assert_eq!(
+        SsmlParser::try_parse(text).as_ref(),
+        Ok(&segments),
+        "try_parse differs from parse for input len={}",
+        text.len()
+    );
 
     // Invariant 3: rates are positive and finite.
     //

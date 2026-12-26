@@ -10,6 +10,10 @@
  *      resulting audio with `<break>` silence between segments.
  *   4. The cross-runtime fixture (`tests/fixtures/ssml/contract.json`) is
  *      consistent with the constants the runtime relies on (byte-for-byte).
+ *   5. The fixture's `envelope_cases`: the sentence splitter (`TextChunker`)
+ *      and `synthesizeStreaming` keep an SSML document as one unit exactly
+ *      when the input is an SSML envelope (#1080), and the synthesis entry
+ *      points refuse an SSML input over the size limit (`size_cases`).
  *
  * Run with: node --test test/js/test-piper-plus-ssml.js
  */
@@ -38,6 +42,7 @@ globalThis.ort = {
 // ---------------------------------------------------------------------------
 
 let PiperPlus, AudioResult, isSsml, parseSsml, SsmlParser;
+let isSsmlEnvelope, TextChunker, stripControlChars;
 let importError = null;
 
 try {
@@ -47,6 +52,9 @@ try {
   isSsml = mod.isSsml;
   parseSsml = mod.parseSsml;
   SsmlParser = mod.SsmlParser;
+  isSsmlEnvelope = mod.isSsmlEnvelope;
+  TextChunker = mod.TextChunker;
+  stripControlChars = mod.stripControlChars;
 } catch (e) {
   importError = e;
 }
@@ -316,5 +324,339 @@ describe("piper-plus: SSML contract fixture parity", { skip }, () => {
     assert.equal(isSsml("  <speak>x</speak>"), true);
     assert.equal(isSsml("<SPEAK>x</SPEAK>"), false); // case-sensitive
     assert.equal(isSsml("<speakers>x</speakers>"), false);
+  });
+});
+
+// ===========================================================================
+// 5. SSML envelope and size limit through the public API (#1080)
+// ===========================================================================
+//
+// `envelope_cases` of tests/fixtures/ssml/contract.json: every text is a
+// complete `<speak>` document whose body has two sentences ("A. B."). With
+// whole_unit=true the splitter must hand it on as one unit (equal to the
+// text once both are trimmed of Unicode White_Space); with whole_unit=false
+// it is plain text and splits into two or more sentences.
+
+describe("piper-plus: SSML envelope (fixture envelope_cases)", { skip }, () => {
+  const fixturePath = fileURLToPath(
+    new URL("../../../../../tests/fixtures/ssml/contract.json", import.meta.url)
+  );
+  const fixture = JSON.parse(readFileSync(fixturePath, "utf-8"));
+  const envelopeCases = fixture.envelope_cases;
+  const whiteSpace = new Set(fixture.whitespace.code_points.map((cp) => String.fromCodePoint(cp)));
+  const trimWhiteSpace = (s) => {
+    let start = 0;
+    let end = s.length;
+    while (start < end && whiteSpace.has(s[start])) {
+      start++;
+    }
+    while (end > start && whiteSpace.has(s[end - 1])) {
+      end--;
+    }
+    return s.slice(start, end);
+  };
+
+  it("has envelope cases", () => {
+    assert.ok(Array.isArray(envelopeCases) && envelopeCases.length > 0);
+    assert.equal(fixture.ssml_envelope.prefix, "<speak");
+    assert.equal(fixture.ssml_envelope.case_sensitive, true);
+  });
+
+  it("isSsmlEnvelope is exported and agrees with every case", () => {
+    assert.equal(typeof isSsmlEnvelope, "function");
+    const failures = envelopeCases
+      .filter((c) => isSsmlEnvelope(c.text) !== c.whole_unit)
+      .map((c) => c.id);
+    assert.deepEqual(failures, []);
+  });
+
+  it("TextChunker.split keeps an SSML envelope as one unit", () => {
+    const failures = [];
+    for (const c of envelopeCases) {
+      const chunks = TextChunker.split(c.text, "en");
+      const ok = c.whole_unit
+        ? chunks.length === 1 && trimWhiteSpace(chunks[0]) === trimWhiteSpace(c.text)
+        : chunks.length >= 2;
+      if (!ok) {
+        failures.push(`${c.id}: whole_unit=${c.whole_unit}, got ${JSON.stringify(chunks)}`);
+      }
+    }
+    assert.deepEqual(failures, []);
+  });
+
+  it("synthesizeStreaming yields one chunk exactly for an SSML envelope", async () => {
+    const failures = [];
+    for (const c of envelopeCases) {
+      // synthesizeStreaming strips control characters first
+      // (docs/spec/input-sanitize-contract.toml: U+001C is removed, NEL
+      // becomes a space), so a case whose text has one reads as the fixture
+      // case with the same text once both are trimmed of White_Space.
+      const sanitized = stripControlChars(c.text);
+      const reference =
+        sanitized === c.text
+          ? c
+          : envelopeCases.find((e) => trimWhiteSpace(e.text) === trimWhiteSpace(sanitized));
+      if (reference === undefined) {
+        failures.push(`${c.id}: no envelope case for the sanitized text`);
+        continue;
+      }
+      const { instance } = createMockInstance();
+      const chunks = [];
+      await instance.synthesizeStreaming(c.text, {
+        sentenceSilence: 0,
+        onChunk: (audio) => chunks.push(audio),
+      });
+      const ok = reference.whole_unit ? chunks.length === 1 : chunks.length >= 2;
+      if (!ok) {
+        failures.push(`${c.id}: whole_unit=${reference.whole_unit}, got ${chunks.length} chunk(s)`);
+      }
+    }
+    assert.deepEqual(failures, []);
+  });
+
+  it("synthesizeStreaming keeps an envelope that is not SSML as one plain chunk", async () => {
+    // [ssml_envelope] tag_name_boundary_required = true: `<speak` must be
+    // followed by White_Space, `>` or `/`. `<speak/>` is an envelope that
+    // isSsml (no `/`) reads as plain text, so it is one plain chunk;
+    // `<speakers>` and a bare `<speak` are plain text that is split.
+    assert.equal(fixture.ssml_envelope.tag_name_boundary_required, true);
+    const text = "<speak/>A. B.";
+    assert.equal(isSsml(text), false);
+    assert.equal(isSsmlEnvelope(text), true);
+    assert.deepEqual(TextChunker.split(text, "en"), [text]);
+    const { instance, calls } = createMockInstance();
+    const chunks = [];
+    await instance.synthesizeStreaming(text, {
+      sentenceSilence: 0,
+      onChunk: (audio) => chunks.push(audio),
+    });
+    assert.equal(chunks.length, 1, "one chunk");
+    // The whole text is read once, as plain text (length is in the ids).
+    assert.deepEqual(
+      calls.map((call) => call.phonemeIds[3]),
+      [text.length],
+      "read whole"
+    );
+    for (const plain of ["<speakers>A. B.</speakers>", "<speak A. B."]) {
+      assert.equal(isSsmlEnvelope(plain), plain === "<speak A. B.", plain);
+    }
+    assert.equal(isSsmlEnvelope("<speak"), false);
+    assert.ok(TextChunker.split("<speakers>A. B.</speakers>", "en").length >= 2);
+  });
+
+  it("synthesize / synthesizeSsml refuse an SSML input over the size limit", async () => {
+    const sizeCases = fixture.size_cases.filter((c) => c.error);
+    assert.ok(sizeCases.length > 0, "fixture size_cases with error=true");
+    for (const c of sizeCases) {
+      const { prefix, repeat, count, suffix } = c.ssml_parts;
+      const input = prefix + repeat.repeat(count) + suffix;
+      const { instance, calls } = createMockInstance();
+      await assert.rejects(() => instance.synthesize(input), RangeError, `${c.id}: synthesize`);
+      await assert.rejects(
+        () => instance.synthesizeSsml(input),
+        RangeError,
+        `${c.id}: synthesizeSsml`
+      );
+      assert.equal(calls.length, 0, `${c.id}: nothing is inferred`);
+    }
+    // At the limit (counted in code points, not UTF-16 units) is accepted.
+    for (const c of fixture.size_cases.filter((e) => !e.error && e.ssml_parts.prefix !== "")) {
+      const { prefix, repeat, count, suffix } = c.ssml_parts;
+      const { instance, calls } = createMockInstance();
+      await instance.synthesizeSsml(prefix + repeat.repeat(count) + suffix, { sentenceSilence: 0 });
+      assert.equal(calls.length, 1, `${c.id}: one text segment`);
+    }
+  });
+});
+
+// ===========================================================================
+// 6. SSML synthesis steps (fixture synthesis_cases, #1080)
+// ===========================================================================
+//
+// `synthesis_cases` of tests/fixtures/ssml/contract.json pin the synthesis
+// path of the Python runtime (`PiperVoice._synthesize_ssml_segments`): one
+// model call per text segment at length_scale x the segment's rate, a
+// <break> of round_half_even(sample_rate * ms / 1000) zero samples, and
+// round_half_even(sentence_silence * sample_rate) zero samples once at the
+// end when there is any output. The fake model is the per-segment synthesis
+// seam (`_synthesizeIds`): it records the text and length_scale and returns
+// a short marker run (a value unique to the call), so the output reads back
+// as speech runs and zero runs.
+
+describe("piper-plus.synthesizeSsml(): fixture synthesis_cases", { skip }, () => {
+  const fixturePath = fileURLToPath(
+    new URL("../../../../../tests/fixtures/ssml/contract.json", import.meta.url)
+  );
+  const fixture = JSON.parse(readFileSync(fixturePath, "utf-8"));
+  const MARKER_SAMPLES = 5;
+
+  /** Merge adjacent silence steps: zero runs cannot be told apart. */
+  const mergeSilences = (steps) => {
+    const merged = [];
+    for (const step of steps) {
+      const last = merged[merged.length - 1];
+      if (step.silence !== undefined && last && last.silence !== undefined) {
+        last.silence += step.silence;
+      } else {
+        merged.push({ ...step });
+      }
+    }
+    return merged;
+  };
+
+  it("has synthesis cases and the [synthesis] rules", () => {
+    assert.ok(Array.isArray(fixture.synthesis_cases) && fixture.synthesis_cases.length > 0);
+    assert.equal(fixture.synthesis.short_text_padding_per_segment, false);
+    assert.equal(fixture.synthesis.sentence_silence_added_by, "library");
+  });
+
+  it("every case gives the expected speech and silence steps", async () => {
+    const failures = [];
+    for (const c of fixture.synthesis_cases) {
+      const { instance } = createMockInstance({
+        config: {
+          audio: { sample_rate: c.sample_rate },
+          inference: { noise_scale: 0.667, length_scale: 1.0, noise_w: 0.8 },
+        },
+      });
+      const texts = [];
+      const calls = [];
+      instance._textToPhonemeIds = async (text) => {
+        texts.push(text);
+        return { phonemeIds: [1, texts.length - 1, 2], prosodyFeatures: null };
+      };
+      instance._synthesizeIds = async (phonemeIds, _prosody, opts) => {
+        calls.push({ text: texts[phonemeIds[1]], lengthScale: opts.lengthScale });
+        return {
+          audio: new Float32Array(MARKER_SAMPLES).fill(calls.length),
+          durations: null,
+        };
+      };
+      const result = await instance.synthesizeSsml(c.ssml, {
+        sentenceSilence: c.sentence_silence,
+      });
+      assert.equal(result.sampleRate, c.sample_rate, c.id);
+
+      // Read the output back as steps.
+      const steps = [];
+      const samples = result.samples;
+      let i = 0;
+      while (i < samples.length) {
+        const value = samples[i];
+        let j = i;
+        while (j < samples.length && samples[j] === value) {
+          j++;
+        }
+        if (value === 0) {
+          steps.push({ silence: j - i });
+        } else {
+          for (let k = i; k < j; k += MARKER_SAMPLES) {
+            const call = calls[value - 1];
+            steps.push({ speech: call.text, rate: call.lengthScale });
+          }
+        }
+        i = j;
+      }
+      const expected = mergeSilences(c.expected);
+      const same =
+        steps.length === expected.length &&
+        steps.every((s, n) =>
+          expected[n].silence !== undefined
+            ? s.silence === expected[n].silence
+            : s.speech === expected[n].speech && Math.abs(s.rate - expected[n].rate) <= 1e-9
+        ) &&
+        calls.length === c.expected.filter((e) => e.speech !== undefined).length;
+      if (!same) {
+        failures.push(
+          `${c.id}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(steps)}`
+        );
+      }
+    }
+    assert.deepEqual(failures, [], `SSML synthesis_cases failed:\n${failures.join("\n")}`);
+  });
+});
+
+// ===========================================================================
+// 7. Plain-text sentence silence and the control-character entry (#1080)
+// ===========================================================================
+//
+// `plain_sentence_silence_cases` of tests/fixtures/ssml/contract.json: the
+// plain-text path of the Python runtime (`PiperVoice.synthesize_stream_raw`)
+// ends every sentence with int(sentence_silence * sample_rate) zero samples,
+// the product in binary64 and truncated (not the SSML path's half-even
+// round). In this package the plain path that adds it is
+// synthesizeStreaming (synthesize() adds no sentence silence to plain text).
+
+describe("piper-plus: plain sentence silence and entry sanitizing", { skip }, () => {
+  const fixturePath = fileURLToPath(
+    new URL("../../../../../tests/fixtures/ssml/contract.json", import.meta.url)
+  );
+  const fixture = JSON.parse(readFileSync(fixturePath, "utf-8"));
+  const MARKER_SAMPLES = 7;
+
+  it("synthesizeStreaming ends a plain sentence with the fixture's silence samples", async () => {
+    const cases = fixture.plain_sentence_silence_cases;
+    assert.ok(Array.isArray(cases) && cases.length > 0, "plain_sentence_silence_cases");
+    const failures = [];
+    for (const c of cases) {
+      const { instance } = createMockInstance({
+        config: {
+          audio: { sample_rate: c.sample_rate },
+          inference: { noise_scale: 0.667, length_scale: 1.0, noise_w: 0.8 },
+        },
+      });
+      const texts = [];
+      instance._textToPhonemeIds = async (text) => {
+        texts.push(text);
+        return { phonemeIds: [1, 2, 3], prosodyFeatures: null };
+      };
+      // The fake model: a marker run of non-zero samples per sentence.
+      instance._synthesizeIds = async () => ({
+        audio: new Float32Array(MARKER_SAMPLES).fill(1),
+        durations: null,
+      });
+      const chunks = [];
+      await instance.synthesizeStreaming(c.text, {
+        sentenceSilence: c.sentence_silence,
+        onChunk: (audio) => chunks.push(audio),
+      });
+      const ok =
+        texts.length === 1 &&
+        texts[0] === c.text &&
+        chunks.length === 1 &&
+        chunks[0].length === MARKER_SAMPLES + c.silence_samples &&
+        chunks[0].subarray(0, MARKER_SAMPLES).every((v) => v === 1) &&
+        chunks[0].subarray(MARKER_SAMPLES).every((v) => v === 0);
+      if (!ok) {
+        const got = chunks.map((chunk) => chunk.length - MARKER_SAMPLES);
+        failures.push(
+          `${c.id}: expected ${c.silence_samples} silence samples, got ${JSON.stringify(got)}`
+        );
+      }
+    }
+    assert.deepEqual(failures, [], `plain_sentence_silence_cases failed:\n${failures.join("\n")}`);
+  });
+
+  it("synthesizeStreaming reads leading_info_separator as one SSML unit after sanitizing", async () => {
+    // isSsmlEnvelope alone is false for it (U+001C is not White_Space), but
+    // the entry strips control characters first
+    // (docs/spec/input-sanitize-contract.toml), leaving `<speak>A. B.</speak>`.
+    const c = fixture.envelope_cases.find((e) => e.id === "leading_info_separator");
+    assert.ok(c, "envelope case leading_info_separator");
+    assert.equal(c.whole_unit, false);
+    assert.equal(isSsmlEnvelope(c.text), false);
+    const { instance } = createMockInstance();
+    const texts = [];
+    instance._textToPhonemeIds = async (text) => {
+      texts.push(text);
+      return { phonemeIds: [1, 2, 3], prosodyFeatures: null };
+    };
+    const chunks = [];
+    await instance.synthesizeStreaming(c.text, {
+      sentenceSilence: 0,
+      onChunk: (audio) => chunks.push(audio),
+    });
+    assert.equal(chunks.length, 1, "one chunk");
+    assert.deepEqual(texts, ["A. B."], "the SSML body is read once");
   });
 });

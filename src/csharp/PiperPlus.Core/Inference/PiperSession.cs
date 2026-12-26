@@ -165,13 +165,21 @@ public sealed class PiperSession
         ArgumentNullException.ThrowIfNull(input);
         input.Validate();
 
-        // Normalise the whole model output, then trim the int16 (#1084).
-        short[] pcm = input.PhonemeIds.Length == 0
+        return AppendSentenceSilence(SynthesizeUtterance(input), SentenceSilenceSeconds, _model.SampleRate);
+    }
+
+    /// <summary>
+    /// The int16 audio of one validated input without the sentence silence:
+    /// the whole model output is normalised, then the int16 is trimmed
+    /// (#1084). <see cref="Synthesize"/> and each SSML segment of
+    /// <see cref="SynthesizeText"/> share it, so a segment gets the same
+    /// post-processing as plain text, as Python's
+    /// <c>synthesize_ids_to_raw</c> does for both.
+    /// </summary>
+    private short[] SynthesizeUtterance(SynthesisInput input)
+        => input.PhonemeIds.Length == 0
             ? []
             : NormalizeAndTrim(RunInferenceCore(input, includeDurations: false));
-
-        return AppendSentenceSilence(pcm);
-    }
 
     /// <summary>
     /// Synthesize audio from phoneme IDs and return raw float32 samples
@@ -225,14 +233,15 @@ public sealed class PiperSession
         RawInference raw = RunInferenceCore(input, includeDurations: true);
 
         // Normalise the whole model output, then trim the int16 (#1084).
-        short[] pcm = AppendSentenceSilence(NormalizeAndTrim(raw));
+        short[] pcm = AppendSentenceSilence(NormalizeAndTrim(raw), SentenceSilenceSeconds, _model.SampleRate);
 
         return new SynthesisResult(pcm, raw.Durations);
     }
 
     /// <summary>
-    /// The int16 post-processing shared by <see cref="Synthesize"/> and
-    /// <see cref="SynthesizeWithDurations"/>: <see cref="ShortTextProcessor.NormalizeAndTrim"/>
+    /// The int16 post-processing shared by <see cref="Synthesize"/>,
+    /// <see cref="SynthesizeWithDurations"/> and the SSML segments of
+    /// <see cref="SynthesizeText"/>: <see cref="ShortTextProcessor.NormalizeAndTrim"/>
     /// on the untrimmed model output.
     /// </summary>
     private short[] NormalizeAndTrim(RawInference raw)
@@ -240,21 +249,65 @@ public sealed class PiperSession
             raw.Audio, raw.TrimDurations, raw.WasPadded, raw.FrontPad, raw.BackPad, _model.HopSize);
 
     /// <summary>
-    /// Append <see cref="SentenceSilenceSeconds"/> of zero samples, if configured.
+    /// Synthesize text as one utterance, or an SSML document segment by
+    /// segment (Issue #1080).
     /// </summary>
-    private short[] AppendSentenceSilence(short[] pcm)
+    /// <remarks>
+    /// <para>
+    /// Control characters are removed first
+    /// (<see cref="Phonemize.TextSanitizer.StripControlChars"/>), then the
+    /// text is checked with <see cref="Ssml.SsmlParser.IsSsml"/>. Plain text
+    /// is <see cref="Synthesize"/> of <c>encode(text)</c>, as before.
+    /// </para>
+    /// <para>
+    /// SSML goes through <see cref="SsmlSynthesizer.Synthesize"/>: each
+    /// segment is <c>encode(segment text)</c> synthesized with its
+    /// <see cref="SynthesisInput.LengthScale"/> multiplied by the segment's
+    /// rate, a <c>&lt;break&gt;</c> is silence, and
+    /// <see cref="SentenceSilenceSeconds"/> follows the document once, as
+    /// Python <c>PiperVoice._synthesize_ssml_segments</c>, Go
+    /// <c>Voice.Synthesize</c> and Rust <c>PiperVoice::synthesize_with_params</c>
+    /// do. Markup never reaches <paramref name="encode"/>.
+    /// </para>
+    /// </remarks>
+    /// <param name="text">Plain text or an SSML document.</param>
+    /// <param name="encode">
+    /// Turns a text (the whole plain text, or one SSML segment) into a
+    /// <see cref="SynthesisInput"/>: G2P plus the speaker, language and scales.
+    /// </param>
+    /// <returns>Mono int16 PCM audio at the model's sample rate.</returns>
+    /// <exception cref="ArgumentNullException">An argument is <c>null</c>.</exception>
+    /// <exception cref="ArgumentException">
+    /// The text is SSML longer than the size limit of the SSML contract
+    /// (100000 code points); nothing is synthesized.
+    /// </exception>
+    public short[] SynthesizeText(string text, Func<string, SynthesisInput> encode)
     {
-        if (SentenceSilenceSeconds <= 0)
+        ArgumentNullException.ThrowIfNull(text);
+        ArgumentNullException.ThrowIfNull(encode);
+
+        text = Phonemize.TextSanitizer.StripControlChars(text);
+        if (!Ssml.SsmlParser.IsSsml(text))
         {
-            return pcm;
+            return Synthesize(encode(text));
         }
 
-        int silenceSamples = (int)(_model.SampleRate * SentenceSilenceSeconds);
-        var result = new short[pcm.Length + silenceSamples];
-        pcm.CopyTo(result.AsSpan());
+        return SsmlSynthesizer.Synthesize(
+            text,
+            _model.SampleRate,
+            SentenceSilenceSeconds,
+            (segment, rate) =>
+            {
+                SynthesisInput input = encode(segment);
+                input = input with { LengthScale = input.LengthScale * rate };
+                input.Validate();
 
-        // Remaining elements are already zero-initialized.
-        return result;
+                // The int16 path of Synthesize (normalise, then trim; #1084),
+                // not ConvertToInt16(SynthesizeToFloat(...)), which trims
+                // before it normalises. The sentence silence follows the
+                // document once (SsmlSynthesizer), not each segment.
+                return SynthesizeUtterance(input);
+            });
     }
 
     /// <summary>
@@ -280,8 +333,13 @@ public sealed class PiperSession
     public IEnumerable<SentenceAudio> SynthesizeStream(string text, Func<string, SynthesisInput> encodeSentence)
     {
         ArgumentNullException.ThrowIfNull(text);
+
+        // Control characters go before sentence splitting, so a leading one
+        // does not hide an SSML envelope (input-sanitize contract, #1080).
         return SentenceStreamSynthesizer.Synthesize(
-            Phonemize.TextSplitter.SplitSentences(text), encodeSentence, Synthesize);
+            Phonemize.TextSplitter.SplitSentences(Phonemize.TextSanitizer.StripControlChars(text)),
+            encodeSentence,
+            Synthesize);
     }
 
     /// <summary>
@@ -305,8 +363,37 @@ public sealed class PiperSession
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(text);
+
+        // Control characters go before sentence splitting, so a leading one
+        // does not hide an SSML envelope (input-sanitize contract, #1080).
         return SentenceStreamSynthesizer.SynthesizeAsync(
-            Phonemize.TextSplitter.SplitSentences(text), encodeSentence, Synthesize, cancellationToken);
+            Phonemize.TextSplitter.SplitSentences(Phonemize.TextSanitizer.StripControlChars(text)),
+            encodeSentence,
+            Synthesize,
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// <paramref name="pcm"/> followed by the sentence silence of plain text:
+    /// <see cref="SentenceSilence.PlainSamples"/> zero samples.
+    /// </summary>
+    /// <param name="pcm">The synthesized audio.</param>
+    /// <param name="seconds">Sentence silence in seconds; 0 or less adds nothing.</param>
+    /// <param name="sampleRate">Sample rate of the audio.</param>
+    /// <returns>The audio with the silence appended.</returns>
+    internal static short[] AppendSentenceSilence(short[] pcm, float seconds, int sampleRate)
+    {
+        int silenceSamples = SentenceSilence.PlainSamples(seconds, sampleRate);
+        if (silenceSamples <= 0)
+        {
+            return pcm;
+        }
+
+        var result = new short[pcm.Length + silenceSamples];
+        pcm.CopyTo(result.AsSpan());
+
+        // Remaining elements are already zero-initialized.
+        return result;
     }
 
     // ------------------------------------------------------------------

@@ -125,6 +125,11 @@ pub fn is_ssml(text: &str) -> bool {
 /// Returns plain text wrapped as a single segment when the input is not SSML
 /// or fails to parse — same fallback semantics as the other 4 runtimes.
 ///
+/// Throws a `RangeError` when the SSML input has more than
+/// `MAX_SSML_CODE_POINTS` (100000) Unicode code points, like the JS parser
+/// in `@piper-plus/g2p` (`docs/spec/ssml-contract.toml` `[size_limit]`,
+/// #1080). Plain text is not size-checked.
+///
 /// ```js
 /// const json = parseSsml('<speak>hi<break time="500ms"/>there</speak>');
 /// const segments = JSON.parse(json);
@@ -133,7 +138,8 @@ pub fn is_ssml(text: &str) -> bool {
 /// ```
 #[wasm_bindgen(js_name = parseSsml)]
 pub fn parse_ssml(text: &str) -> Result<String, JsValue> {
-    let segments = CoreSsmlParser::parse(text);
+    let segments = CoreSsmlParser::try_parse(text)
+        .map_err(|e| JsValue::from(js_sys::RangeError::new(&e.to_string())))?;
     let json_segments: Vec<serde_json::Value> = segments
         .into_iter()
         .map(|s| {
@@ -1857,6 +1863,22 @@ mod wasm_tests {
         assert!(!is_ssml("plain text"));
         assert!(!is_ssml(""));
         assert!(!is_ssml("<other>not ssml</other>"));
+    }
+
+    #[wasm_bindgen_test]
+    fn test_wasm_parse_ssml_over_size_limit_throws_range_error() {
+        // #1080: an SSML input over MAX_SSML_CODE_POINTS code points throws
+        // RangeError; at the limit (astral characters count once) it parses.
+        use wasm_bindgen::JsCast;
+        let limit = piper_plus::ssml::MAX_SSML_CODE_POINTS;
+        let frame = "<speak></speak>".chars().count();
+        let at_limit = format!("<speak>{}</speak>", "\u{20BB7}".repeat(limit - frame));
+        assert!(parse_ssml(&at_limit).is_ok());
+        let over = format!("<speak>{}</speak>", "a".repeat(limit - frame + 1));
+        let err = parse_ssml(&over).unwrap_err();
+        assert!(err.is_instance_of::<js_sys::RangeError>());
+        // Plain text is not checked.
+        assert!(parse_ssml(&"a".repeat(limit + 1)).is_ok());
     }
 
     #[wasm_bindgen_test]

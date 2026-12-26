@@ -628,7 +628,11 @@ public static class SessionFactory
         }
 
         var envValue = Environment.GetEnvironmentVariable(GpuDeviceIdEnvVar);
-        if (!string.IsNullOrEmpty(envValue) && int.TryParse(envValue, out int envDeviceId))
+        if (!string.IsNullOrEmpty(envValue) && int.TryParse(
+                envValue,
+                System.Globalization.NumberStyles.Integer,
+                System.Globalization.CultureInfo.InvariantCulture,
+                out int envDeviceId))
         {
             logger.LogDebug(
                 "GPU device ID set from {EnvVar}: {DeviceId}",

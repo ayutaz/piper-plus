@@ -321,3 +321,59 @@ public class SsmlAttackDriftSentinelTests
         }
     }
 }
+
+/// <summary>
+/// <c>&lt;speak&gt;</c> followed by a run of <c>&lt;</c> fails XML parsing and
+/// takes the [fallback] strip. A backtracking <c>&lt;[^&gt;]*&gt;</c> can retry
+/// at every <c>&lt;</c>, which is quadratic (Python's re took seconds here).
+/// .NET's generated regex stays fast; this pins it.
+/// </summary>
+public class SsmlAttackFallbackStripTests
+{
+    [Fact]
+    public void LtRunAtTheSizeLimit_IsFast()
+    {
+        int run = SsmlParser.MaxSsmlCodePoints - "<speak>".Length;
+        string payload = "<speak>" + new string('<', run);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var segments = SsmlParser.Parse(payload);
+        clock.Stop();
+        Assert.True(clock.Elapsed < System.TimeSpan.FromSeconds(2), $"took {clock.Elapsed}");
+        Assert.Equal(new string('<', run), string.Concat(segments.Select(s => s.Text)));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("plain")]
+    [InlineData("<speak>a</speak>")]
+    [InlineData("a<b")]
+    [InlineData("a>b<c>d")]
+    [InlineData("<<<a>>>")]
+    [InlineData("<a><b")]
+    [InlineData("x<>y")]
+    [InlineData("<speak>\u3053<break/>\u3093<")]
+    public void StripTags_MatchesTheContractRegex(string input)
+    {
+        string expected = System.Text.RegularExpressions.Regex.Replace(input, "<[^>]*>", string.Empty);
+        Assert.Equal(expected, SsmlParser.StripTags(input));
+    }
+
+    [Fact]
+    public void StripTags_MatchesTheContractRegex_OnRandomInput()
+    {
+        var rng = new System.Random(1080);
+        const string alphabet = "<>a /";
+        for (int n = 0; n < 2000; n++)
+        {
+            var chars = new char[rng.Next(0, 24)];
+            for (int k = 0; k < chars.Length; k++)
+            {
+                chars[k] = alphabet[rng.Next(alphabet.Length)];
+            }
+
+            string input = new string(chars);
+            string expected = System.Text.RegularExpressions.Regex.Replace(input, "<[^>]*>", string.Empty);
+            Assert.Equal(expected, SsmlParser.StripTags(input));
+        }
+    }
+}

@@ -694,11 +694,14 @@ public static class ShortTextProcessor
     }
 
     /// <summary>
-    /// SSML envelope check for Strategy C: the SSML detection of
-    /// <see cref="PiperPlus.Core.Ssml.SsmlParser.IsSsml"/>, <c>^\s*&lt;speak[\s&gt;]</c>.
-    /// Case-sensitive, and <c>\s</c> is any Unicode whitespace (U+3000
-    /// included), so <c>"&lt;speak\t&gt;"</c> is SSML and <c>"&lt;SPEAK&gt;"</c>
-    /// is plain text, like Rust and Go (Issue #1092).
+    /// SSML check for Strategy C: the SSML detection of
+    /// <see cref="PiperPlus.Core.Ssml.SsmlParser.IsSsml"/> (<c>[detection]</c>
+    /// in the SSML contract). Case-sensitive; the leading characters and the
+    /// one after <c>&lt;speak</c> may be any Unicode White_Space (U+3000
+    /// included), so <c>"&lt;speak\t&gt;"</c> is SSML while <c>"&lt;SPEAK&gt;"</c>,
+    /// <c>"&lt;speaker&gt;"</c> and a bare <c>"&lt;speak"</c> are plain text
+    /// (Issues #1092, #1080). This is stricter than the sentence splitter's
+    /// envelope check (<see cref="PiperPlus.Core.Ssml.SsmlParser.IsSsmlEnvelope"/>).
     /// </summary>
     private static bool StartsWithSpeakTag(string text)
         => PiperPlus.Core.Ssml.SsmlParser.IsSsml(text);

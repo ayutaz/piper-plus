@@ -489,16 +489,12 @@ foreach(test_source ${TEST_SOURCES})
             ../openjtalk_security.c
             ../openjtalk_optimized.c
             ../openjtalk_api.c
+            # piper.cpp's textToAudioStreaming synthesizes an SSML envelope
+            # through the SSML loop (#1080), so every target that compiles
+            # piper.cpp needs the parser and the loop.
+            ../ssml.cpp
+            ../ssml_synth.cpp
         )
-
-        # SSML synthesis loop (issue #659) — only the SSML test drives it,
-        # so the other targets in this block keep their existing source set.
-        if(${test_name} STREQUAL "test_ssml_synth")
-            target_sources(${test_name} PRIVATE
-                ../ssml_synth.cpp
-                ../ssml.cpp
-            )
-        endif()
 
         # Include directories
         target_include_directories(${test_name} PRIVATE
@@ -609,6 +605,11 @@ foreach(test_source ${TEST_SOURCES})
             ../openjtalk_security.c
             ../openjtalk_optimized.c
             ../openjtalk_api.c
+            # piper.cpp's textToAudioStreaming synthesizes an SSML envelope
+            # through the SSML loop (#1080), so every target that compiles
+            # piper.cpp needs the parser and the loop.
+            ../ssml.cpp
+            ../ssml_synth.cpp
         )
 
         # Include directories
@@ -762,6 +763,11 @@ foreach(test_source ${TEST_SOURCES})
             ../openjtalk_security.c
             ../openjtalk_optimized.c
             ../openjtalk_api.c
+            # piper.cpp's textToAudioStreaming synthesizes an SSML envelope
+            # through the SSML loop (#1080), so every target that compiles
+            # piper.cpp needs the parser and the loop.
+            ../ssml.cpp
+            ../ssml_synth.cpp
         )
 
         # Include directories
@@ -1343,6 +1349,7 @@ add_executable(test_c_api
     test_c_api.cpp
     test_c_api_g2p.cpp
     test_c_api_g2p_golden.cpp
+    test_c_api_ssml_envelope.cpp
     test_cjk_punctuation_contract.cpp
     test_input_sanitize_contract.cpp
     test_c_api_scale_range.cpp
@@ -1362,7 +1369,8 @@ target_compile_definitions(test_c_api PRIVATE
     # test_c_api_g2p_golden.cpp reads the shared golden fixture, the PUA
     # table and the CMU / pinyin dictionaries from the source tree;
     # test_cjk_punctuation_contract.cpp reads the CJK punctuation fixture
-    # (Issue #823); test_pt_dialect_parity.cpp the Portuguese BR / EU fixture.
+    # (Issue #823); test_pt_dialect_parity.cpp the Portuguese BR / EU fixture;
+    # test_c_api_ssml_envelope.cpp the SSML contract fixture (Issue #1080).
     PIPER_PLUS_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
 )
 

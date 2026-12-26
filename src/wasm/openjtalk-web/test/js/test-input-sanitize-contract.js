@@ -143,12 +143,21 @@ describe("PiperPlus input sanitizing", () => {
   });
 
   it("strips the control characters a character reference puts in an SSML segment", async () => {
-    // parseSsml decodes &#0; and &#x0C;, after the text was stripped.
+    // parseSsml decodes &#x7F; (DEL) and &#x85; (NEL), after the text was
+    // stripped. &#0; and &#x0C; are not XML characters, so such a document
+    // is not well-formed and reads as its tag-stripped text, as in the
+    // Python canonical parser (docs/spec/ssml-contract.toml, #1080).
     for (const method of ["synthesize", "synthesizeSsml"]) {
       const clean = await record(method, "<speak>hola adiós</speak>");
-      for (const dirty of ["<speak>ho&#0;la adiós</speak>", "<speak>hola&#x0C;adiós</speak>"]) {
+      for (const dirty of ["<speak>ho&#x7F;la adiós</speak>", "<speak>hola&#x85;adiós</speak>"]) {
         assert.deepEqual(await record(method, dirty), clean, `${method} ${dirty}`);
       }
+      const notXml = await record(method, "<speak>ho&#0;la adiós</speak>");
+      assert.deepEqual(
+        notXml.filter(([kind]) => kind === "phonemize").map(([, text]) => text),
+        ["ho&#0;la adiós"],
+        `${method} &#0;`
+      );
     }
   });
 
