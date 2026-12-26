@@ -28,6 +28,11 @@ Contract pinned here:
 
 from __future__ import annotations
 
+import os
+import signal
+import subprocess
+import sys
+
 import pytest
 
 
@@ -253,8 +258,52 @@ def test_freeze_flag_does_not_change_forward_values(use_sdp):
     assert torch.equal(loss_train.detach(), loss_frozen.detach())
 
 
-@SDP_AND_DP
-def test_bf16_autocast_grad_is_finite(use_sdp):
+@pytest.mark.parametrize(
+    "returncode,expected",
+    [
+        (0, "pass"),
+        (-4, "skip"),  # POSIX SIGILL
+        (3221225501, "skip"),  # Windows STATUS_ILLEGAL_INSTRUCTION (0xC000001D)
+        (-1073741795, "skip"),  # the same status read as a signed 32-bit int
+        (1, "fail"),  # assert failure or exception in the child
+        (2, "fail"),
+        (-11, "fail"),  # SIGSEGV is a real crash, not a missing instruction
+        (3221225477, "fail"),  # Windows access violation (0xC0000005)
+    ],
+)
+def test_bf16_child_outcome(returncode, expected):
+    assert _bf16_child_outcome(returncode) == expected
+
+
+# How a process that hit an illegal instruction ends: SIGILL on POSIX
+# (subprocess reports -signum), STATUS_ILLEGAL_INSTRUCTION (0xC000001D) on
+# Windows, which can also come back as the signed 32-bit value.
+_WINDOWS_ILLEGAL_INSTRUCTION = 0xC000001D
+_ILLEGAL_INSTRUCTION_RETURNCODES = frozenset(
+    {
+        -int(signal.SIGILL),
+        _WINDOWS_ILLEGAL_INSTRUCTION,
+        _WINDOWS_ILLEGAL_INSTRUCTION - (1 << 32),
+    }
+)
+
+
+def _bf16_child_outcome(returncode: int) -> str:
+    """Map the bf16 child's exit code to ``"pass"``, ``"skip"`` or ``"fail"``.
+
+    Only an illegal instruction is a skip: the CPU cannot run torch's bf16
+    kernels. Any other non-zero exit (assert failure, exception, other
+    crash) is a failure.
+    """
+    if returncode == 0:
+        return "pass"
+    if returncode in _ILLEGAL_INSTRUCTION_RETURNCODES:
+        return "skip"
+    return "fail"
+
+
+def _bf16_autocast_check(use_sdp: bool) -> None:
+    """Runs in the child process started by ``test_bf16_autocast_grad_is_finite``."""
     model = _make_model(use_sdp)
     with torch.autocast("cpu", dtype=torch.bfloat16):
         _duration_backward(model, _batch([0, 0, 0]))
@@ -262,6 +311,57 @@ def test_bf16_autocast_grad_is_finite(use_sdp):
     assert grad is not None
     assert torch.isfinite(grad).all()
     assert grad.abs().sum() > 0
+
+
+_BF16_CHILD_CODE = """
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("_dp_prosody_bf16_child", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+module._bf16_autocast_check(sys.argv[2] == "sdp")
+"""
+
+
+@SDP_AND_DP
+def test_bf16_autocast_grad_is_finite(use_sdp):
+    """bf16 autocast still trains ``prosody_proj`` with finite gradients.
+
+    Runs in a child process: on some CI runners (seen on windows-latest) the
+    CPU advertises bf16 support that it does not execute, and torch's bf16
+    kernels kill the process with an illegal instruction (0xC000001D), which
+    would take the whole pytest run down with it. Asking torch whether the CPU
+    supports bf16 does not help, because that answer comes from the same
+    CPUID report. Only that exit becomes a skip; every other failure fails.
+    """
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(p for p in sys.path if p)
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            _BF16_CHILD_CODE,
+            os.path.abspath(__file__),
+            "sdp" if use_sdp else "dp",
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=600,
+        check=False,
+    )
+    outcome = _bf16_child_outcome(proc.returncode)
+    if outcome == "skip":
+        pytest.skip(
+            "bf16 autocast on CPU died with an illegal instruction "
+            f"(exit code {proc.returncode}); this CPU does not execute "
+            "torch's bf16 kernels"
+        )
+    if outcome == "fail":
+        pytest.fail(
+            f"bf16 autocast child exited with {proc.returncode}\n"
+            f"--- stdout ---\n{proc.stdout}\n--- stderr ---\n{proc.stderr}",
+            pytrace=False,
+        )
 
 
 @pytest.mark.parametrize(
