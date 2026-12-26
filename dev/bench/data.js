@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798285496998,
+  "lastUpdate": 1798299493081,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -4692,6 +4692,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 218.2,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "200b7c499edc65eb351a2a95f25fe568ec828c6a",
+          "message": "fix(audio): align int16, trims and hop size across runtimes (#1084) (#1419)\n\n* fix(cpp): take the timing JSON frame shift from the config hop size\n\nThe C++ CLI wrote frame_shift_ms with the constant 256; it now reads audio.hop_size through one shared configHopSize helper, which the SSML loop also uses (#1084 item 2).\n\n* fix(audio): align int16 conversion and the RMS trim with the canonical code\n\nEvery runtime converts float output to int16 bit for bit like piper_train's audio_float_to_int16 and trims silence like the Python runtime's _trim_silence; shared fixtures pin both in every runtime (#1084 items 3 and 6).\n\n* ci(pua): check the named PUA constants of the language phonemizers\n\nThe PUA gate now reads the PUA_* constants of the C++, Rust and WASM zh/ko/sv/fr/es/pt phonemizers: each must be a pua.json codepoint whose token starts its comment (#1084 item 7).\n\n* docs(changelog): record the #1084 int16, RMS trim, hop and PUA gate fixes\n\nAdds the Unreleased entries for the canonical int16 conversion and RMS trim, the C++ timing hop, and the PUA constant gate.\n\n* fix(audio): normalise before the post trim and resolve the hop alike\n\nEvery runtime now cuts the int16 audio of the whole model output, as the Python runtime does, and reads audio.hop_size as 256 when it is missing or not positive; the CLIs' timing uses that hop too (#1084).\n\n* fix(cpp): drop the unused NEON int16 copy and align the C API examples\n\nThe examples write the C API floats with the canonical int16 rule, the contract names each runtime's normalise-then-trim code and records the WASM SSML gap for #1080.\n\n* docs(spec): point the WASM SSML trim-order gap at #1415\n\nThe SSML synthesis contract that settles the gap is in #1415, and the contract also names resolveHopSize as the WASM hop resolver.\n\n* fix(ci): key the PUA language constants by /-separated paths on Windows\n\n- _rel joined the parts with the OS separator, so on windows-latest the\n  language constant keys were src\\cpp\\... and no longer matched the\n  expected src/cpp/... paths (5 tests in tests/scripts failed)\n- _rel now returns as_posix(), so keys and messages are the same on\n  every OS\n- a PureWindowsPath test reproduces the failure on any OS\n\n* ci(bundle): set the PiperPlus.Core baseline to the size this branch builds\n\n- dev already builds PiperPlus.Core 4.7% over the old baseline (149527\n  bytes locally against 142866) as features landed; this PR's C# changes\n  add about 1 KB, which crossed the 5% gate (+5.35%)\n- use observed_bytes from the CI bundle-size-report.json (150508)\n\n* test(ci): use the shared bundle size baselines of the open PRs\n\n- dev's piper-plus crate already measures about 370 KB, 5% over the\n  351988 baseline, and five open PRs each raise the crate and\n  PiperPlus.Core rows to their own measurement; different values on the\n  same JSON line would conflict as soon as one of them merges\n- every open PR now writes the same values, the largest measurement:\n  cargo::piper-plus 375170 and nuget::PiperPlus.Core 152563, both within\n  the 5% tolerance of each PR's CI measurement\n\n* chore(changelog): move this PR's [Unreleased] entries to changelog.d\n\n- dev now takes CHANGELOG entries as changelog.d/<name>.<category>.md fragments, so pull requests no longer conflict on CHANGELOG.md [Unreleased].\n- The entries move unchanged, one fragment per section.\n\n* test(webui): stub resolve_hop_size in the SSML synthesize harness\n\n- The merge with #1415 made synthesize() call resolve_hop_size (#1419),\n  but _load_app_synthesize did not provide it, so the SSML tests failed\n  with NameError on CircleCI bundle-python.",
+          "timestamp": "2026-12-26T10:22:00-05:00",
+          "tree_id": "ebd107111425b361947fc5abcb70ab6d99adc573",
+          "url": "https://github.com/ayutaz/piper-plus/commit/200b7c499edc65eb351a2a95f25fe568ec828c6a"
+        },
+        "date": 1798299490235,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0768,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 18.7,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 24.5,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 394.5,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 229.9,
             "unit": "MB"
           },
           {
