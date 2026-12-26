@@ -20,6 +20,7 @@ on:
       - 'src/python/piper_train/vits/wavfile.py'
       - '.github/workflows/test-hf-space.yml'
       - 'scripts/fetch_nltk_data.py'
+      - '.github/actions/nltk-data/**'
       - '.github/workflows/deploy-huggingface.yml'
       - 'scripts/check_hf_space_frontmatter.py'
       # 依存の同期ゲートと、 deploy と共有する import 検査 (#1098)。
@@ -74,6 +75,7 @@ on:
       # (= trigger の変更が CI で検証されないまま merge できた)。
       - '.github/workflows/test-hf-space.yml'
       - 'scripts/fetch_nltk_data.py'
+      - '.github/actions/nltk-data/**'
   workflow_dispatch:
 
 concurrency:
@@ -168,10 +170,11 @@ jobs:
       - name: "Layer 2: Install HF Space requirements"
         run: |
           pip install -r hf-space-deploy/requirements.txt
-          # Pinned nltk_data commit with sha256 checks (#1076). app.py
-          # fetches the same pin into NLTK_DATA, so it finds these copies.
-          python3 scripts/fetch_nltk_data.py --dest "$RUNNER_TEMP/nltk_data"
-          echo "NLTK_DATA=$RUNNER_TEMP/nltk_data" >> "$GITHUB_ENV"
+
+      # Pinned nltk_data commit with sha256 checks (#1076). app.py fetches
+      # the same pin into NLTK_DATA, so it finds these copies.
+      - name: "Layer 2: Fetch pinned NLTK data"
+        uses: ./.github/actions/nltk-data
 
       - name: "Layer 2.1: pip check (dependency resolution)"
         # `pip install` only warns on unresolved transitive conflicts; the

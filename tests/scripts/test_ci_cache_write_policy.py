@@ -809,13 +809,14 @@ def test_cache_keys_are_shared_between_pr_and_dev():
 
 # Local composite actions that restore a cache, with the inputs that select
 # the entry. `mode` (go-cache / npm-cache) is "restore" on the reading side;
-# the provider must run `mode: save`. ort-cache and fetch-campplus save on
-# dev themselves, so any use on dev provides the entry.
+# the provider must run `mode: save`. ort-cache, fetch-campplus and nltk-data
+# save on dev themselves, so any use on dev provides the entry.
 COMPOSITE_CACHES = {
     "./.github/actions/go-cache": ("save", ("key-prefix", "dependency-path")),
     "./.github/actions/npm-cache": ("save", ("dependency-path",)),
     "./.github/actions/ort-cache": (None, ("package", "version", "platform")),
     "./.github/actions/fetch-campplus": (None, ()),
+    "./.github/actions/nltk-data": (None, ()),
 }
 
 # A restore in a workflow that never runs on dev, whose entry no schedule or
