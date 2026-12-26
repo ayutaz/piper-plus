@@ -1,6 +1,9 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Text;
+using Microsoft.Extensions.Logging;
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
 
@@ -25,7 +28,9 @@ namespace PiperPlus.Core.Inference;
 ///   the width the graph declares (192 when the axis is symbolic);</item>
 ///   <item><c>speaker_embedding_mask</c>: only when declared; 1 with a
 ///   caller embedding, 0 for the zero fallback;</item>
-///   <item>outputs are read by name; the audio output must be float32.</item>
+///   <item>outputs are read by name; the audio output must be named
+///   <c>output</c> and be float32; a <c>durations</c> output that is not
+///   float32 is treated as absent, with a warning.</item>
 /// </list>
 /// <para>
 /// <see cref="PiperSession"/> and <see cref="SessionFactory.Warmup"/> both
@@ -40,8 +45,18 @@ internal sealed class OnnxFeed : IDisposable
     /// <summary>Message prefix of the error for a non-float32 audio output.</summary>
     internal const string WrongDtypeError = "piper-plus: output: wrong-dtype";
 
+    /// <summary>Message prefix of the error for a graph without an output named <c>output</c>.</summary>
+    internal const string MissingOutputError = "piper-plus: output: missing";
+
     /// <summary>Message prefix of the error for an embedding of another width than the graph's.</summary>
     internal const string WrongDimError = "piper-plus: speaker_embedding: wrong-dim";
+
+    /// <summary>Message prefix of the warning for a <c>durations</c> output that is not float32.</summary>
+    internal const string DurationsWrongDtypeWarning = "piper-plus: durations: wrong-dtype";
+
+    /// <summary>The inputs <see cref="Describe"/> prints the values of.</summary>
+    private static readonly string[] S_conditioningInputs =
+        ["sid", "lid", "speaker_embedding", "speaker_embedding_mask"];
 
     private readonly List<string> _names = new(8);
     private readonly List<OrtValue> _values = new(8);
@@ -72,7 +87,8 @@ internal sealed class OnnxFeed : IDisposable
     /// <param name="speakerEmbedding">The caller's embedding, or <c>null</c> / empty for none.</param>
     /// <returns>The feed; the caller disposes it after the run.</returns>
     /// <exception cref="ArgumentException">
-    /// The embedding's length differs from the fixed width the graph declares.
+    /// The embedding's length differs from the width the graph declares
+    /// (<see cref="DefaultSpeakerEmbeddingDim"/> when the axis is symbolic).
     /// The message starts with <see cref="WrongDimError"/>.
     /// </exception>
     internal static OnnxFeed Build(
@@ -91,13 +107,17 @@ internal sealed class OnnxFeed : IDisposable
         int phonemeLength = phonemeIds.Length;
         bool hasEmbedding = speakerEmbedding is { Length: > 0 };
 
-        if (hasEmbedding && inputs.TryGetValue("speaker_embedding", out NodeMetadata? embMeta)
-            && embMeta.Dimensions.Length >= 2 && embMeta.Dimensions[1] > 0
-            && embMeta.Dimensions[1] != speakerEmbedding!.Length)
+        // A symbolic width is checked against 192 as well: the graph needs
+        // 192 (CAM++), and ORT's own error would not carry the prefix.
+        if (hasEmbedding && inputs.ContainsKey("speaker_embedding"))
         {
-            throw new ArgumentException(
-                $"{WrongDimError} (got {speakerEmbedding.Length} values, the model takes {embMeta.Dimensions[1]})",
-                nameof(speakerEmbedding));
+            int width = SpeakerEmbeddingDim(inputs);
+            if (width != speakerEmbedding!.Length)
+            {
+                throw new ArgumentException(
+                    $"{WrongDimError} (got {speakerEmbedding.Length} values, the model takes {width})",
+                    nameof(speakerEmbedding));
+            }
         }
 
         var feed = new OnnxFeed();
@@ -189,9 +209,20 @@ internal sealed class OnnxFeed : IDisposable
     /// </summary>
     /// <param name="outputs">The session's output metadata.</param>
     /// <returns>The names, audio first.</returns>
+    /// <exception cref="InvalidOperationException">
+    /// The graph has no output named <c>output</c>. The message starts with
+    /// <see cref="MissingOutputError"/>; no other output is read as the audio.
+    /// </exception>
     internal static string[] OutputNames(IReadOnlyDictionary<string, NodeMetadata> outputs)
     {
         ArgumentNullException.ThrowIfNull(outputs);
+        if (!outputs.ContainsKey("output"))
+        {
+            throw new InvalidOperationException(
+                $"{MissingOutputError} (the model has no output named \"output\"; it has: "
+                + string.Join(", ", outputs.Keys) + ")");
+        }
+
         return outputs.ContainsKey("durations") ? ["output", "durations"] : ["output"];
     }
 
@@ -211,7 +242,7 @@ internal sealed class OnnxFeed : IDisposable
         if (type != TensorElementType.Float)
         {
             throw new InvalidOperationException(
-                $"{WrongDtypeError} (the audio output \"output\" is {type}, expected float32)");
+                $"{WrongDtypeError} (the audio output \"output\" is {DtypeName(type)}, expected float32)");
         }
 
         return output.GetTensorDataAsSpan<float>().ToArray();
@@ -219,17 +250,81 @@ internal sealed class OnnxFeed : IDisposable
 
     /// <summary>
     /// Copies the durations output out of <paramref name="output"/>, or
-    /// returns <c>null</c> when it is not float32 (the trims then fall back
-    /// to the RMS-based ones).
+    /// returns <c>null</c> when it is not float32: the synthesis goes on as
+    /// for a graph without durations (no timing, the trims fall back to the
+    /// RMS-based ones) and <paramref name="logger"/> gets a warning that
+    /// starts with <see cref="DurationsWrongDtypeWarning"/>.
     /// </summary>
     /// <param name="output">The value returned for the output named <c>durations</c>.</param>
+    /// <param name="logger">Receives the warning for a non-float32 output.</param>
     /// <returns>The durations, or <c>null</c>.</returns>
-    internal static float[]? ReadDurations(OrtValue output)
+    internal static float[]? ReadDurations(OrtValue output, ILogger logger)
     {
         ArgumentNullException.ThrowIfNull(output);
-        return output.GetTensorTypeAndShape().ElementDataType == TensorElementType.Float
-            ? output.GetTensorDataAsSpan<float>().ToArray()
-            : null;
+        ArgumentNullException.ThrowIfNull(logger);
+        TensorElementType type = output.GetTensorTypeAndShape().ElementDataType;
+        if (type == TensorElementType.Float)
+        {
+            return output.GetTensorDataAsSpan<float>().ToArray();
+        }
+
+        logger.LogWarning(
+            "{Prefix} (the durations output is {Type}, expected float32; synthesizing without durations)",
+            DurationsWrongDtypeWarning,
+            DtypeName(type));
+        return null;
+    }
+
+    /// <summary>
+    /// One line naming every input of the feed with its dtype and shape, and
+    /// for <c>sid</c> / <c>lid</c> / <c>speaker_embedding</c> /
+    /// <c>speaker_embedding_mask</c> its values (<c>fill v</c> when all
+    /// elements are equal, else <c>values a,b,...</c>), e.g.
+    /// <c>input int64[1,9]; lid int64[1] fill 1; speaker_embedding float32[1,192] fill 0</c>.
+    /// Logged at debug level before each run (the CLI prints it with
+    /// <c>--debug</c>).
+    /// </summary>
+    /// <returns>The description.</returns>
+    internal string Describe()
+    {
+        var sb = new StringBuilder();
+        for (int i = 0; i < _names.Count; i++)
+        {
+            if (i > 0)
+            {
+                sb.Append("; ");
+            }
+
+            OrtTensorTypeAndShapeInfo info = _values[i].GetTensorTypeAndShape();
+            sb.Append(_names[i]).Append(' ').Append(DtypeName(info.ElementDataType))
+                .Append('[').Append(string.Join(",", info.Shape)).Append(']');
+
+            if (Array.IndexOf(S_conditioningInputs, _names[i]) < 0)
+            {
+                continue;
+            }
+
+            string[] values = info.ElementDataType switch
+            {
+                TensorElementType.Int64 => Array.ConvertAll(
+                    _values[i].GetTensorDataAsSpan<long>().ToArray(),
+                    v => v.ToString(CultureInfo.InvariantCulture)),
+                TensorElementType.Float => Array.ConvertAll(
+                    _values[i].GetTensorDataAsSpan<float>().ToArray(),
+                    v => v.ToString("R", CultureInfo.InvariantCulture)),
+                _ => [],
+            };
+            if (values.Length > 0 && Array.TrueForAll(values, v => v == values[0]))
+            {
+                sb.Append(" fill ").Append(values[0]);
+            }
+            else
+            {
+                sb.Append(" values ").Append(string.Join(",", values));
+            }
+        }
+
+        return sb.ToString();
     }
 
     /// <inheritdoc/>
@@ -255,6 +350,17 @@ internal sealed class OnnxFeed : IDisposable
             _rentedProsody = null;
         }
     }
+
+    /// <summary>The ONNX name of an element type (<c>float32</c>, <c>float16</c>, <c>int64</c>, ...).</summary>
+    private static string DtypeName(TensorElementType type) => type switch
+    {
+        TensorElementType.Float => "float32",
+        TensorElementType.Float16 => "float16",
+        TensorElementType.Double => "float64",
+        TensorElementType.Int64 => "int64",
+        TensorElementType.Int32 => "int32",
+        _ => type.ToString().ToLowerInvariant(),
+    };
 
     private void Add(string name, OrtValue value)
     {

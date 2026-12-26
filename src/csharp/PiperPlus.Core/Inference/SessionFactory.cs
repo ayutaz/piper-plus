@@ -398,7 +398,22 @@ public static class SessionFactory
     public static void Warmup(
         InferenceSession session,
         int runs = DefaultWarmupRuns,
-        ILogger? logger = null)
+        ILogger? logger = null) => Warmup(session, runs, logger, feedObserver: null);
+
+    /// <summary>
+    /// <see cref="Warmup(InferenceSession, int, ILogger?)"/>, also handing the
+    /// input names and tensors of each run to <paramref name="feedObserver"/>
+    /// (tests check them against <c>tests/fixtures/onnx_io_kinds/cases.json</c>).
+    /// </summary>
+    /// <param name="session">A configured <see cref="InferenceSession"/>.</param>
+    /// <param name="runs">Number of warmup inferences to execute.</param>
+    /// <param name="logger">Optional logger for diagnostic messages.</param>
+    /// <param name="feedObserver">Called before each run, or <c>null</c>.</param>
+    internal static void Warmup(
+        InferenceSession session,
+        int runs,
+        ILogger? logger,
+        Action<IReadOnlyList<string>, IReadOnlyList<OrtValue>>? feedObserver)
     {
         ArgumentNullException.ThrowIfNull(session);
         logger ??= NullLogger.Instance;
@@ -443,10 +458,20 @@ public static class SessionFactory
                 languageId: 0,
                 prosodyFlat: null,
                 speakerEmbedding: null);
+
+            // A graph without "output" fails the warmup here with
+            // "piper-plus: output: missing" in the warning; the load goes on
+            // and the first synthesis raises it.
             string[] outputNames = OnnxFeed.OutputNames(session.OutputMetadata);
+
+            if (logger.IsEnabled(LogLevel.Debug))
+            {
+                logger.LogDebug("ONNX feed (warmup): {Feed}", feed.Describe());
+            }
 
             for (int i = 0; i < runs; i++)
             {
+                feedObserver?.Invoke(feed.Names, feed.Values);
                 using var runOptions = new RunOptions();
                 using IDisposableReadOnlyCollection<OrtValue> results = session.Run(
                     runOptions, feed.Names, feed.Values, outputNames);

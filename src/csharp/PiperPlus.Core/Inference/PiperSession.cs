@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.ML.OnnxRuntime;
 
 namespace PiperPlus.Core.Inference;
@@ -118,8 +120,12 @@ public record SynthesisInput(
 ///         <c>speaker_embedding</c> / <c>speaker_embedding_mask</c> when declared;
 ///         <c>docs/spec/onnx-io-signature.toml</c> <c>[runtime_feed]</c>).</item>
 ///   <item>Run <c>session.Run()</c>.</item>
-///   <item>Read the <c>output</c> tensor by name, check that it is float32
-///         (otherwise <c>piper-plus: output: wrong-dtype</c>), and flatten it.</item>
+///   <item>Read the <c>output</c> tensor by name (a graph without it is
+///         <c>piper-plus: output: missing</c>), check that it is float32
+///         (otherwise <c>piper-plus: output: wrong-dtype</c>), and flatten it.
+///         A <c>durations</c> output that is not float32 is treated as absent
+///         and <see cref="Logger"/> gets a warning that starts with
+///         <c>piper-plus: durations: wrong-dtype</c>.</item>
 ///   <item>Peak-normalize and convert to int16 PCM.</item>
 /// </list>
 /// </para>
@@ -127,6 +133,7 @@ public record SynthesisInput(
 public sealed class PiperSession
 {
     private readonly PiperModel _model;
+    private ILogger _logger = NullLogger.Instance;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="PiperSession"/> class.
@@ -148,6 +155,27 @@ public sealed class PiperSession
     /// Set to <c>0</c> to disable.
     /// </summary>
     public float SentenceSilenceSeconds { get; set; } = 0.2f;
+
+    /// <summary>
+    /// Receives the warning for a <c>durations</c> output that is not
+    /// float32 (<c>piper-plus: durations: wrong-dtype</c>; the audio is still
+    /// returned, without durations) and, at debug level, the inputs fed to
+    /// each run (<c>ONNX feed: ...</c>). Defaults to
+    /// <see cref="NullLogger.Instance"/>; setting <c>null</c> restores it.
+    /// </summary>
+    public ILogger Logger
+    {
+        get => _logger;
+        set => _logger = value ?? NullLogger.Instance;
+    }
+
+    /// <summary>
+    /// Called with the input names and tensors of every ONNX run, just
+    /// before the run. Tests set it to check the values fed through the
+    /// public entry points against <c>tests/fixtures/onnx_io_kinds/cases.json</c>
+    /// <c>expected_feed</c>; production code leaves it <c>null</c>.
+    /// </summary>
+    internal Action<IReadOnlyList<string>, IReadOnlyList<OrtValue>>? FeedObserver { get; set; }
 
     /// <summary>
     /// Called with the input of every ONNX run, just before the run. Tests
@@ -367,9 +395,17 @@ public sealed class PiperSession
         // Always request durations when the model has them: the
         // Strategy A and Issue #499 EOS-region trims below depend on
         // them. Gating this on includeDurations left Synthesize() and
-        // SynthesizeToFloat() untrimmed.
+        // SynthesizeToFloat() untrimmed. A graph without "output" is
+        // "piper-plus: output: missing"; no other output is the audio.
         string[] outputNames = OnnxFeed.OutputNames(_model.Session.OutputMetadata);
         bool requestDurations = outputNames.Length == 2;
+
+        if (Logger.IsEnabled(LogLevel.Debug))
+        {
+            Logger.LogDebug("ONNX feed: {Feed}", feed.Describe());
+        }
+
+        FeedObserver?.Invoke(feed.Names, feed.Values);
 
         // ----- Run inference -----
         using var runOptions = new RunOptions();
@@ -387,9 +423,11 @@ public sealed class PiperSession
         // Extract durations BEFORE post-trim so the precise trimmer can
         // use them. Always copy out the full padded-sequence durations
         // first; the value returned to callers is truncated below to the
-        // original phoneme length so timing alignment is preserved.
+        // original phoneme length so timing alignment is preserved. A
+        // non-float32 durations output is null here, with a warning: the
+        // synthesis goes on as for a graph without durations.
         float[]? paddedDurations = requestDurations && results.Count >= 2
-            ? OnnxFeed.ReadDurations(results[1])
+            ? OnnxFeed.ReadDurations(results[1], Logger)
             : null;
 
         // ----- Strategy A: Post-inference padding-induced trim -----

@@ -22,11 +22,21 @@ internal sealed class JsonlUtterance
     [JsonPropertyName("phoneme_ids")]
     public int[]? PhonemeIds { get; set; }
 
+    /// <summary>
+    /// Kept raw here and read by <see cref="JsonlIdParser"/>: a JSON integer
+    /// &gt;= 0, else <c>piper-plus: speaker_id: wrong-dtype</c> /
+    /// <c>out-of-range</c> (<c>docs/spec/onnx-io-signature.toml</c>
+    /// <c>[runtime_feed.jsonl_ids]</c>).
+    /// </summary>
     [JsonPropertyName("speaker_id")]
-    public int? SpeakerId { get; set; }
+    public JsonElement? SpeakerId { get; set; }
 
+    /// <summary>
+    /// Kept raw here and read by <see cref="JsonlIdParser"/>, as
+    /// <see cref="SpeakerId"/>.
+    /// </summary>
     [JsonPropertyName("language_id")]
-    public int? LanguageId { get; set; }
+    public JsonElement? LanguageId { get; set; }
 
     [JsonPropertyName("output_file")]
     public string? OutputFile { get; set; }
@@ -747,15 +757,13 @@ internal static partial class Program
                                 quiet,
                                 $"Loaded speaker embedding: {speakerEmbedding.Length} dims from {speakerEmbeddingPath}");
                         }
-                        catch (InvalidDataException ex)
+                        catch (Exception ex) when (
+                            ex is InvalidDataException or IOException or UnauthorizedAccessException)
                         {
-                            LogError(ex.Message);
-                            Environment.ExitCode = 1;
-                            return Environment.ExitCode;
-                        }
-                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                        {
-                            LogError($"Failed to read --speaker-embedding file: {ex.Message}");
+                            // One "piper-plus: speaker_embedding: file-not-found" /
+                            // "unreadable" line, no "[ERR] " (docs/spec/onnx-io-signature.toml
+                            // [runtime_feed.cli]).
+                            Console.Error.WriteLine(SpeakerEmbeddingFile.ErrorLine(ex, speakerEmbeddingPath));
                             Environment.ExitCode = 1;
                             return Environment.ExitCode;
                         }
@@ -897,6 +905,20 @@ internal static partial class Program
                             JsonlUtterance? utterance = JsonSerializer.Deserialize(
                                 line, CliJsonContext.Default.JsonlUtterance);
 
+                            // speaker_id / language_id are checked as inference
+                            // checks them (JsonlIdParser).
+                            try
+                            {
+                                _ = JsonlIdParser.Read(utterance?.SpeakerId, "speaker_id");
+                                _ = JsonlIdParser.Read(utterance?.LanguageId, "language_id");
+                            }
+                            catch (FormatException ex)
+                            {
+                                Console.Error.WriteLine($"{ex.Message} on line {lineNum}");
+                                Environment.ExitCode = 1;
+                                return Environment.ExitCode;
+                            }
+
                             if (utterance?.PhonemeIds is not null)
                             {
                                 // prosody_features is checked as inference checks it
@@ -1000,11 +1022,16 @@ internal static partial class Program
                     }
                 }
 
+                // Warnings of the core (warmup, "piper-plus: durations:
+                // wrong-dtype") go to stderr; with --debug also the inputs
+                // fed to each run ("ONNX feed: ...").
+                var coreLogger = new StderrWarningLogger(Console.Error, debug && !quiet);
+
                 // Warmup: run dummy inferences to eliminate ORT JIT overhead
                 if (!noWarmup)
                 {
                     LogDebug(debug, quiet, "Running ORT warmup...");
-                    SessionFactory.Warmup(session, logger: new StderrWarningLogger(Console.Error));
+                    SessionFactory.Warmup(session, logger: coreLogger);
                     LogDebug(debug, quiet, "ORT warmup complete");
                 }
 
@@ -1017,7 +1044,7 @@ internal static partial class Program
                 }
 
                 // Create PiperSession for inference
-                var piperSession = new PiperSession(model);
+                var piperSession = new PiperSession(model) { Logger = coreLogger };
 
                 int sampleRate = model.SampleRate;
                 piperSession.SentenceSilenceSeconds = sentenceSilence;
@@ -1157,7 +1184,7 @@ internal static partial class Program
                             }
                             catch (Exception ex)
                             {
-                                LogError($"Synthesis failed for sentence: {ex.Message}");
+                                ReportSynthesisError(ex, "Synthesis failed for sentence", line: null);
                                 Environment.ExitCode = 1;
                                 return Environment.ExitCode;
                             }
@@ -1205,6 +1232,7 @@ internal static partial class Program
 
                     // Synthesize (with optional --phoneme_silence splitting)
                     var timingEntries = new List<TimingWriter.PhonemeTimingEntry>();
+                    bool timingUnavailable = false;
                     short[] audio;
                     try
                     {
@@ -1212,11 +1240,11 @@ internal static partial class Program
                             piperSession, phonemeIdsLong, prosodyFlat,
                             speaker, languageId, noiseScale, lengthScale, noiseW,
                             phonemeSilenceMap, config.PhonemeIdMap, sampleRate,
-                            speakerEmbedding, string.IsNullOrEmpty(outputTimingPath) ? null : timingEntries.AddRange, model.HopSize);
+                            speakerEmbedding, string.IsNullOrEmpty(outputTimingPath) ? null : timingEntries.AddRange, model.HopSize, () => timingUnavailable = true);
                     }
                     catch (Exception ex)
                     {
-                        LogError($"Synthesis failed: {ex.Message}");
+                        ReportSynthesisError(ex, "Synthesis failed", line: null);
                         Environment.ExitCode = 1;
                         return Environment.ExitCode;
                     }
@@ -1236,7 +1264,7 @@ internal static partial class Program
                         timingEntries = timingEntries.Select(e => e with { StartMs = e.StartMs + offsetMs, EndMs = e.EndMs + offsetMs }).ToList();
                     }
 
-                    WriteTimingOutput(outputTimingPath, timingFormat, timingEntries, sampleRate);
+                    WriteTimingOutput(outputTimingPath, timingFormat, timingEntries, sampleRate, timingUnavailable, model.HasDurationOutput);
 
                     WriteTextModeOutput(
                         outputMode, outputFile, outputDir,
@@ -1295,6 +1323,7 @@ internal static partial class Program
                                 $"{phonemeIdsLong.Length} IDs, speaker={speaker}");
 
                             var timingEntries = new List<TimingWriter.PhonemeTimingEntry>();
+                            bool timingUnavailable = false;
                             short[] audio;
                             try
                             {
@@ -1302,11 +1331,11 @@ internal static partial class Program
                                     piperSession, phonemeIdsLong, null,
                                     speaker, languageId, noiseScale, lengthScale, noiseW,
                                     phonemeSilenceMap, config.PhonemeIdMap, sampleRate,
-                                    speakerEmbedding, string.IsNullOrEmpty(outputTimingPath) ? null : timingEntries.AddRange, model.HopSize);
+                                    speakerEmbedding, string.IsNullOrEmpty(outputTimingPath) ? null : timingEntries.AddRange, model.HopSize, () => timingUnavailable = true);
                             }
                             catch (Exception ex)
                             {
-                                LogError($"Synthesis failed on line {utteranceIndex + 1}: {ex.Message}");
+                                ReportSynthesisError(ex, $"Synthesis failed on line {utteranceIndex + 1}", line: utteranceIndex + 1);
                                 Environment.ExitCode = 1;
                                 return Environment.ExitCode;
                             }
@@ -1321,7 +1350,7 @@ internal static partial class Program
                                     $"Streamed utterance {utteranceIndex + 1} ({audio.Length} samples)");
                             }
 
-                            WriteTimingOutput(TimingPathForUtterance(outputTimingPath, utteranceIndex + 1), timingFormat, timingEntries, sampleRate);
+                            WriteTimingOutput(TimingPathForUtterance(outputTimingPath, utteranceIndex + 1), timingFormat, timingEntries, sampleRate, timingUnavailable, model.HasDurationOutput);
                             utteranceIndex++;
                         }
 
@@ -1384,14 +1413,32 @@ internal static partial class Program
                                 return Environment.ExitCode;
                             }
 
+                            // speaker_id / language_id: a JSON integer >= 0, null or
+                            // missing (docs/spec/onnx-io-signature.toml
+                            // [runtime_feed.jsonl_ids]); anything else is one
+                            // "piper-plus: <field>: <code>" line and exit 1.
+                            int? lineSpeakerId;
+                            int? lineLanguageId;
+                            try
+                            {
+                                lineSpeakerId = JsonlIdParser.Read(utterance?.SpeakerId, "speaker_id");
+                                lineLanguageId = JsonlIdParser.Read(utterance?.LanguageId, "language_id");
+                            }
+                            catch (FormatException ex)
+                            {
+                                Console.Error.WriteLine($"{ex.Message} on line {utteranceIndex + 1}");
+                                Environment.ExitCode = 1;
+                                return Environment.ExitCode;
+                            }
+
                             // ---------------------------------------------------
                             // Resolve speaker: speaker_id > "speaker" name > CLI default
                             // (C++ compatible: speaker_id takes precedence)
                             // ---------------------------------------------------
                             int uttSpeaker;
-                            if (utterance?.SpeakerId.HasValue == true)
+                            if (lineSpeakerId is int jsonlSpeakerId)
                             {
-                                uttSpeaker = utterance.SpeakerId.Value;
+                                uttSpeaker = jsonlSpeakerId;
                             }
                             else if (!string.IsNullOrEmpty(utterance?.Speaker)
                                 && config.SpeakerIdMap is not null)
@@ -1418,7 +1465,7 @@ internal static partial class Program
                             }
 
                             // Resolve language_id from JSONL (overrides CLI default)
-                            int uttLanguageId = utterance?.LanguageId ?? languageId;
+                            int uttLanguageId = lineLanguageId ?? languageId;
 
                             // Resolve speaker_embedding: JSONL > CLI default
                             float[]? uttSpeakerEmbedding = utterance?.SpeakerEmbedding ?? speakerEmbedding;
@@ -1499,7 +1546,7 @@ internal static partial class Program
                                     }
                                     catch (Exception ex)
                                     {
-                                        LogError($"Synthesis failed on line {utteranceIndex + 1}: {ex.Message}");
+                                        ReportSynthesisError(ex, $"Synthesis failed on line {utteranceIndex + 1}", line: utteranceIndex + 1);
                                         Environment.ExitCode = 1;
                                         return Environment.ExitCode;
                                     }
@@ -1558,6 +1605,7 @@ internal static partial class Program
 
                             // Run inference (with optional --phoneme_silence splitting)
                             var timingEntries = new List<TimingWriter.PhonemeTimingEntry>();
+                            bool timingUnavailable = false;
                             short[] audio;
                             try
                             {
@@ -1565,11 +1613,11 @@ internal static partial class Program
                                     piperSession, phonemeIdsLong, prosodyFlat,
                                     uttSpeaker, uttLanguageId, noiseScale, lengthScale, noiseW,
                                     phonemeSilenceMap, config.PhonemeIdMap, sampleRate,
-                                    uttSpeakerEmbedding, string.IsNullOrEmpty(outputTimingPath) ? null : timingEntries.AddRange, model.HopSize);
+                                    uttSpeakerEmbedding, string.IsNullOrEmpty(outputTimingPath) ? null : timingEntries.AddRange, model.HopSize, () => timingUnavailable = true);
                             }
                             catch (Exception ex)
                             {
-                                LogError($"Synthesis failed on line {utteranceIndex + 1}: {ex.Message}");
+                                ReportSynthesisError(ex, $"Synthesis failed on line {utteranceIndex + 1}", line: utteranceIndex + 1);
                                 Environment.ExitCode = 1;
                                 return Environment.ExitCode;
                             }
@@ -1599,7 +1647,7 @@ internal static partial class Program
                                 timingEntries = timingEntries.Select(e => e with { StartMs = e.StartMs + offsetMs, EndMs = e.EndMs + offsetMs }).ToList();
                             }
 
-                            WriteTimingOutput(TimingPathForUtterance(outputTimingPath, utteranceIndex + 1), timingFormat, timingEntries, sampleRate);
+                            WriteTimingOutput(TimingPathForUtterance(outputTimingPath, utteranceIndex + 1), timingFormat, timingEntries, sampleRate, timingUnavailable, model.HasDurationOutput);
                             utteranceIndex++;
                         }
 
@@ -1656,7 +1704,8 @@ internal static partial class Program
         int sampleRate,
         float[]? speakerEmbedding = null,
         Action<List<TimingWriter.PhonemeTimingEntry>>? timingSink = null,
-        int hopSize = 256)
+        int hopSize = 256,
+        Action? timingUnavailable = null)
     {
         // When a speaker embedding is supplied, the speaker id is 0 (the two
         // are mutually exclusive — see SynthesisInput.Validate); a graph that
@@ -1688,7 +1737,10 @@ internal static partial class Program
             var synthesis = piperSession.SynthesizeWithDurations(input);
             if (synthesis.Durations is null)
             {
-                throw new InvalidOperationException("Timing requested but model has no durations output.");
+                // No durations (no output, or not float32): the audio is
+                // still written; the caller writes no timing file and warns.
+                timingUnavailable?.Invoke();
+                return synthesis.Audio;
             }
 
             timingSink(TimingWriter.CalculateTiming(phonemeIdsLong, synthesis.Durations, phonemeIdMap, sampleRate, hopSize));
@@ -1733,12 +1785,15 @@ internal static partial class Program
                 var synthesis = piperSession.SynthesizeWithDurations(input);
                 if (synthesis.Durations is null)
                 {
-                    throw new InvalidOperationException("Timing requested but model has no durations output.");
+                    timingUnavailable?.Invoke();
+                }
+                else
+                {
+                    float offsetMs = (float)totalLength / sampleRate * 1000;
+                    var entries = TimingWriter.CalculateTiming(phraseIds, synthesis.Durations, phonemeIdMap, sampleRate, hopSize);
+                    timingSink(entries.Select(e => e with { StartMs = e.StartMs + offsetMs, EndMs = e.EndMs + offsetMs }).ToList());
                 }
 
-                float offsetMs = (float)totalLength / sampleRate * 1000;
-                var entries = TimingWriter.CalculateTiming(phraseIds, synthesis.Durations, phonemeIdMap, sampleRate, hopSize);
-                timingSink(entries.Select(e => e with { StartMs = e.StartMs + offsetMs, EndMs = e.EndMs + offsetMs }).ToList());
                 phraseAudio = synthesis.Audio;
             }
 

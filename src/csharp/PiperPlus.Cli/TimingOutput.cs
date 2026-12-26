@@ -15,6 +15,43 @@ internal static partial class Program
         return path[..^extension.Length] + $"_{index:D3}" + extension;
     }
 
+    /// <summary>Prefix of the warning for <c>--output-timing</c> with a model that has no durations output.</summary>
+    internal const string DurationsMissingWarning = "piper-plus: durations: missing";
+
+    /// <summary>
+    /// Writes the timing file, or, when the synthesis had no durations
+    /// (<paramref name="timingUnavailable"/>), writes none and exits 0 with
+    /// the audio already written. A model without a durations output gets one
+    /// <see cref="DurationsMissingWarning"/> line here; one whose durations
+    /// are not float32 already got <c>piper-plus: durations: wrong-dtype</c>
+    /// from the session, so nothing more is said.
+    /// </summary>
+    internal static void WriteTimingOutput(
+        string? path,
+        string format,
+        List<TimingWriter.PhonemeTimingEntry> entries,
+        int sampleRate,
+        bool timingUnavailable,
+        bool modelHasDurations)
+    {
+        if (string.IsNullOrEmpty(path))
+        {
+            return;
+        }
+
+        if (!timingUnavailable)
+        {
+            WriteTimingOutput(path, format, entries, sampleRate);
+            return;
+        }
+
+        if (!modelHasDurations)
+        {
+            Console.Error.WriteLine(
+                $"{DurationsMissingWarning} (the model has no durations output, so the timing file {path} was not written)");
+        }
+    }
+
     internal static void WriteTimingOutput(string? path, string format, List<TimingWriter.PhonemeTimingEntry> entries, int sampleRate)
     {
         if (string.IsNullOrEmpty(path))

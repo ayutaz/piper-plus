@@ -55,3 +55,5 @@ PiperPlus.Core.Inference.SentenceAudio.Text.get -> string!
 PiperPlus.Core.Inference.SentenceAudio.Text.init -> void
 static PiperPlus.Core.Inference.SentenceAudio.operator !=(PiperPlus.Core.Inference.SentenceAudio? left, PiperPlus.Core.Inference.SentenceAudio? right) -> bool
 static PiperPlus.Core.Inference.SentenceAudio.operator ==(PiperPlus.Core.Inference.SentenceAudio? left, PiperPlus.Core.Inference.SentenceAudio? right) -> bool
+PiperPlus.Core.Inference.PiperSession.Logger.get -> Microsoft.Extensions.Logging.ILogger!
+PiperPlus.Core.Inference.PiperSession.Logger.set -> void

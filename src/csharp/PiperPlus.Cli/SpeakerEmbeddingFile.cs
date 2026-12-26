@@ -65,6 +65,34 @@ internal static class SpeakerEmbeddingFile
         return fitted;
     }
 
+    /// <summary>Error line for a <c>--speaker-embedding</c> path that does not exist.</summary>
+    internal const string FileNotFoundError = "piper-plus: speaker_embedding: file-not-found";
+
+    /// <summary>
+    /// Error line for a <c>--speaker-embedding</c> file that cannot be opened or
+    /// read (a malformed <c>.npy</c>, a raw file whose size is not a multiple of 4).
+    /// </summary>
+    internal const string UnreadableError = "piper-plus: speaker_embedding: unreadable";
+
+    /// <summary>
+    /// The one stderr line for a <c>--speaker-embedding</c> file the CLI cannot
+    /// use: <see cref="FileNotFoundError"/> when the path does not exist,
+    /// otherwise <see cref="UnreadableError"/>, each followed by the path and
+    /// the reason (<c>docs/spec/onnx-io-signature.toml</c> <c>[runtime_feed.cli]</c>).
+    /// </summary>
+    /// <param name="ex">The <see cref="InvalidDataException"/>, <see cref="IOException"/> or <see cref="UnauthorizedAccessException"/> reading the file threw.</param>
+    /// <param name="path">The path given to <c>--speaker-embedding</c>.</param>
+    /// <returns>The line, without the newline.</returns>
+    internal static string ErrorLine(Exception ex, string path)
+    {
+        ArgumentNullException.ThrowIfNull(ex);
+        string code = ex is FileNotFoundException or DirectoryNotFoundException
+            ? FileNotFoundError
+            : UnreadableError;
+        string reason = ex.Message.ReplaceLineEndings(" ");
+        return $"{code} ({path}: {reason})";
+    }
+
     /// <summary>
     /// The values the file holds, before the adjustment to <see cref="ExpectedDim"/>.
     /// </summary>

@@ -63,9 +63,11 @@ piper-plus --model tsukuyomi \
 | `--use-cuda` / `--gpu-device-id` | Enable CUDA execution provider |
 | `--no-warmup` | Skip ORT warmup (dummy inference at startup) |
 | `--list-models [LANG]` / `--download-model NAME` | Catalog management |
-| `--debug` / `--quiet` / `--version` | Misc. controls |
+| `--debug` / `--quiet` / `--version` | Misc. controls (`--debug` also prints the inputs fed to each ONNX run: `[DBG] ONNX feed: ...`) |
 
 Run `piper-plus --help` for the full set (model resolution, JSONL stdin, `--test-mode`, etc.).
+
+A model the CLI cannot synthesize with ends with one stderr line that starts with `piper-plus: ` (`piper-plus: output: wrong-dtype`, `piper-plus: output: missing`, `piper-plus: speaker_embedding: wrong-dim` for an embedding of another width than the model's, `piper-plus: speaker_embedding: file-not-found` / `unreadable` for a `--speaker-embedding` file that does not exist or cannot be read, JSONL `piper-plus: speaker_id: wrong-dtype` / `out-of-range` and the same for `language_id`), no stack trace, exit code 1, and no output file for the input that failed (an existing one is left as it was; files of earlier JSONL lines stay). With `--output-timing` and a model whose durations cannot be used (no `durations` output, or not float32), the audio is written, no timing file is created, one `piper-plus: durations: missing` / `wrong-dtype` warning line is printed and the exit code is 0. In JSONL, `speaker_id` / `language_id` must be JSON integers >= 0; `null` or a missing key means "not given". Rule: `docs/spec/onnx-io-signature.toml` `[runtime_feed.cli]` / `[runtime_feed.jsonl_ids]`.
 
 ## Voice cloning (Speaker Encoder)
 
