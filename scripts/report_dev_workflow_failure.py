@@ -5,7 +5,8 @@ Every dev failure goes into one tracking Issue (``ISSUE_TITLE``): its body
 is a table of the workflows whose latest dev ``push`` / ``schedule`` run
 failed, rewritten in place on each report (never one Issue per workflow and
 never a comment per failure). Rows whose workflow has since passed on dev
-are dropped, using the recent runs of the Actions API.
+are dropped: each row's workflow (and the reported one) is looked up in its
+own runs, ``GET /actions/workflows/{file}/runs`` (#1397).
 
 The workflow supplies a protected ``workflow_run`` event, or -- when
 ``rerun-runner-cancels.yml`` hands a run back with ``workflow_dispatch`` --
@@ -16,9 +17,12 @@ A first-attempt dev push failure whose every failed job never got a runner
 is left to ``rerun-runner-cancels.yml`` (#1100): it re-runs the jobs, and
 ``rerun-runner-cancels-followup.yml`` (every 5 minutes, without holding a
 runner while the re-run goes) dispatches this reporter with the run id once
-the re-run finished or 180 minutes passed. A re-run started with
-``GITHUB_TOKEN`` fires no ``workflow_run`` event, so without that hand-back a
-second failure would never be reported.
+the re-run finished or 180 minutes passed. The hand-back does not rely on
+a ``workflow_run`` event for the re-run; when one arrives as well (run
+51855416778 did), both report the same run and the table keeps one row.
+
+A row is marked ``no_runner`` when every failed job of the run's latest
+attempt never got a runner, on either path (#1397).
 """
 
 from __future__ import annotations
@@ -30,8 +34,9 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from urllib.parse import quote
 
 from dev_failure_notification_policy import (
     REPOSITORY,
@@ -40,9 +45,9 @@ from dev_failure_notification_policy import (
     inventory_by_name,
     issue_body,
     issue_title,
-    latest_dev_runs,
     may_defer_to_rerun,
     merge_state,
+    newest_dev_result,
     parse_state,
     rerun_inventory,
     run_entry,
@@ -59,7 +64,14 @@ MAX_WRITE_ATTEMPTS = 3
 # Wait before reading the body back, so that a report writing at about the
 # same time is seen.
 SETTLE_SECONDS = 5.0
-RUN_PAGES = 2
+# Runs of one workflow read per lookup, newest first. A counted run is
+# usually near the top; concurrency cancels can fill a page, so up to 300
+# runs are read. Nothing counted within these pages keeps the row. A page of
+# 100 runs is over 1 MB and takes about 2 seconds.
+WORKFLOW_RUNS_PER_PAGE = 30
+WORKFLOW_RUN_PAGES = 10
+# Body reads that find rows not yet looked up, before writing anyway.
+MAX_LOOKUP_ROUNDS = 3
 
 
 def _gh(args: list[str]) -> subprocess.CompletedProcess[str]:
@@ -78,6 +90,22 @@ def _latest_attempt_runner_only(repository: str, run: dict) -> bool:
 
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN", "")
     return latest_attempt_runner_only(repository, run, token)
+
+
+def no_runner_mark(
+    repository: str, run: dict, *, check: Callable[[str, dict], bool] | None = None
+) -> bool:
+    """True when every failed job of the run's latest attempt never got a runner.
+
+    Any doubt (an API error, more jobs than one page) leaves the row
+    unmarked: the mark only explains a failure, it never hides one.
+    """
+    if run.get("conclusion") != "failure":
+        return False
+    try:
+        return (check or _latest_attempt_runner_only)(repository, run) is True
+    except Exception:  # noqa: BLE001 - a doubt only drops the mark
+        return False
 
 
 def rerun_owns_run(
@@ -160,10 +188,32 @@ def report_failure(
     title = issue_title()
     entry = run_entry(run, run_url, unfinished=unfinished, no_runner=no_runner)
     inventory_names = frozenset(inventory)
-    latest = fetch_latest_dev_runs(repository, inventory_names, runner=runner)
+    latest: dict[str, dict] = {}
+    looked_up: set[str] = set()
     for _ in range(MAX_WRITE_ATTEMPTS):
-        number, body = _find_issue(repository, title, runner=runner)
-        previous = parse_state(body) if number is not None else {}
+        # Look up the rows of the body and the reported workflow, then read
+        # the body again: the write is based on a read with no lookup after
+        # it, so a row another report wrote meanwhile is not erased (the
+        # read-back below cannot catch a report that read early and wrote
+        # late). Each workflow is looked up once, also across retries.
+        for _ in range(MAX_LOOKUP_ROUNDS):
+            number, body = _find_issue(repository, title, runner=runner)
+            previous = parse_state(body) if number is not None else {}
+            wanted = sorted(({*previous, workflow_name} & inventory_names) - looked_up)
+            if not wanted:
+                break
+            latest.update(
+                fetch_latest_dev_runs(
+                    repository,
+                    {name: inventory[name].workflow for name in wanted},
+                    runner=runner,
+                )
+            )
+            looked_up.update(wanted)
+        else:
+            # Rows kept appearing; the ones not looked up stay as they are.
+            number, body = _find_issue(repository, title, runner=runner)
+            previous = parse_state(body) if number is not None else {}
         state = merge_state(
             previous,
             workflow_name,
@@ -190,22 +240,39 @@ def report_failure(
 
 
 def fetch_latest_dev_runs(
-    repository: str, inventory_names: frozenset[str], *, runner: GhRunner = _gh
-) -> dict[str, dict] | None:
-    """Newest completed dev push/schedule run per workflow, or None on error.
+    repository: str, workflows: Mapping[str, str], *, runner: GhRunner = _gh
+) -> dict[str, dict]:
+    """Newest completed dev push/schedule run per workflow name.
 
-    Reads at most ``RUN_PAGES`` pages of 100 runs. Any API or JSON error
-    returns None: the report then keeps the stored rows instead of failing.
+    ``workflows`` maps a workflow name to its file. A workflow whose runs
+    could not be read, or with no counted run in the pages read, is left
+    out: its row is then kept as it is.
     """
-    runs: list[dict] = []
-    for page in range(1, RUN_PAGES + 1):
-        result = runner(
-            [
-                "api",
-                f"repos/{repository}/actions/runs"
-                f"?branch=dev&status=completed&per_page=100&page={page}",
-            ]
-        )
+    latest: dict[str, dict] = {}
+    for name, workflow_file in workflows.items():
+        run = fetch_workflow_result(repository, workflow_file, runner=runner)
+        if run is not None:
+            latest[name] = run
+    return latest
+
+
+def fetch_workflow_result(
+    repository: str, workflow_file: str, *, runner: GhRunner = _gh
+) -> dict | None:
+    """Newest completed dev push/schedule run of one workflow, or None.
+
+    Reads ``GET /actions/workflows/{file}/runs`` newest first, at most
+    ``WORKFLOW_RUN_PAGES`` pages of ``WORKFLOW_RUNS_PER_PAGE``, stopping at the first page with a counted
+    run (``newest_dev_result``: not cancelled or skipped). Any API or JSON
+    error returns None.
+    """
+    endpoint = (
+        f"repos/{repository}/actions/workflows/{quote(workflow_file, safe='')}/runs"
+        f"?branch=dev&status=completed&exclude_pull_requests=true"
+        f"&per_page={WORKFLOW_RUNS_PER_PAGE}"
+    )
+    for page in range(1, WORKFLOW_RUN_PAGES + 1):
+        result = runner(["api", f"{endpoint}&page={page}"])
         if result.returncode:
             return None
         try:
@@ -215,10 +282,12 @@ def fetch_latest_dev_runs(
         batch = payload.get("workflow_runs") if isinstance(payload, dict) else None
         if not isinstance(batch, list):
             return None
-        runs.extend(batch)
-        if len(batch) < 100:
-            break
-    return latest_dev_runs(runs, inventory_names)
+        found = newest_dev_result(batch)
+        if found is not None:
+            return found
+        if len(batch) < WORKFLOW_RUNS_PER_PAGE:
+            return None
+    return None
 
 
 def _find_issue(
@@ -324,14 +393,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.repository, args.run_id, args.expect_workflow
             )
             rerun_owned = False
-            # The re-run failed again: say when no job of it got a runner
-            # either (#1397). Any doubt leaves the row unmarked.
-            try:
-                no_runner = run.get("conclusion") == "failure" and (
-                    _latest_attempt_runner_only(args.repository, run)
-                )
-            except Exception:  # noqa: BLE001 - a doubt only drops the mark
-                no_runner = False
         else:
             run = json.loads(args.event.read_text(encoding="utf-8")).get(
                 "workflow_run", {}
@@ -339,7 +400,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             rerun_owned = rerun_owns_run(
                 run, args.workflows, repository=args.repository
             )
-            no_runner = False
+        # Say when no failed job of the latest attempt got a runner (#1397).
+        # The workflow_run event of a re-run attempt arrives here too
+        # (Swift G2P CI run 51855416778, attempt 2), not only the hand-back.
+        no_runner = not rerun_owned and no_runner_mark(args.repository, run)
         failed_steps: list[str] | None = None
         dedicated_reported = False
         if run.get("name") == "Lint and gates" and run.get("event") == "schedule":
