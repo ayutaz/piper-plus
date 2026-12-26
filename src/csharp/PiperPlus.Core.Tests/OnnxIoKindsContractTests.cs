@@ -6,8 +6,10 @@
 //                           whatever config num_speakers says)
 //   lid                     declared -> language id or 0 (also without a
 //                           language_id_map in the config, and in the warmup)
-//   speaker_embedding       declared -> embedding, else zeros of the graph width
-//                           (192 when the axis is symbolic); another width is
+//   speaker_embedding       declared -> embedding, else zeros of the width
+//                           resolved at load (the graph's axis, else config.json
+//                           speaker_embedding_dim, else the load fails with
+//                           dim-unknown); another width is
 //                           "piper-plus: speaker_embedding: wrong-dim"
 //   speaker_embedding_mask  declared -> 1 with an embedding, 0 for the fallback
 //   audio output            named "output" (else "piper-plus: output: missing"),
@@ -18,7 +20,7 @@
 // Cases: tests/fixtures/onnx_io_kinds/cases.json (one small ONNX + config per
 // model kind, built from export_onnx.py by build_fixtures.py). Every case
 // goes through the production entry points: SessionFactory.Create +
-// SessionFactory.Warmup, then the public PiperSession synthesis methods.
+// PiperModel.Warmup, then the public PiperSession synthesis methods.
 // The values fed are captured at the run (PiperSession.FeedObserver, the
 // warmup's feed observer) and compared with the case's expected_feed, which
 // build_fixtures.py computed with the training-side reference
@@ -52,6 +54,11 @@ public sealed class OnnxIoKindsContractTests
 
     public static TheoryData<string> AllCases() => CasesWhere(_ => true);
 
+    /// <summary>The cases whose model loads (every case but <c>expect: load-error</c>).</summary>
+    public static TheoryData<string> LoadableCases() => CasesWhere(c => c.GetProperty("expect").GetString() != "load-error");
+
+    public static TheoryData<string> LoadErrorCases() => CasesWhere(c => c.GetProperty("expect").GetString() == "load-error");
+
     public static TheoryData<string> ErrorCases() => CasesWhere(c => c.GetProperty("expect").GetString() == "error");
 
     public static TheoryData<string> EmbeddingCases() => CasesWhere(c => c.TryGetProperty("speaker_embedding_width", out JsonElement d)
@@ -63,7 +70,12 @@ public sealed class OnnxIoKindsContractTests
         var data = new TheoryData<string, string>();
         foreach (JsonElement c in S_fixture.Value.RootElement.GetProperty("cases").EnumerateArray())
         {
-            foreach (JsonProperty scenario in c.GetProperty("expected_feed").EnumerateObject())
+            if (!c.TryGetProperty("expected_feed", out JsonElement feeds))
+            {
+                continue;
+            }
+
+            foreach (JsonProperty scenario in feeds.EnumerateObject())
             {
                 data.Add(c.GetProperty("name").GetString()!, scenario.Name);
             }
@@ -88,6 +100,7 @@ public sealed class OnnxIoKindsContractTests
             "sid-single-speaker-config",
             "lid-without-language-map",
             "symbolic-embedding-width",
+            "symbolic-embedding-width-no-config-dim",
             "int64-durations",
             "missing-output",
         ];
@@ -108,7 +121,7 @@ public sealed class OnnxIoKindsContractTests
     /// on either way.
     /// </summary>
     [Theory]
-    [MemberData(nameof(AllCases))]
+    [MemberData(nameof(LoadableCases))]
     public void Warmup_FeedsWhatTheGraphDeclares(string name)
     {
         using var model = Load(name, out JsonElement c, out string dir);
@@ -116,7 +129,7 @@ public sealed class OnnxIoKindsContractTests
         {
             var log = new RecordingLogger();
             var feeds = new List<Dictionary<string, Captured>>();
-            SessionFactory.Warmup(model.Session, runs: 1, logger: log, feedObserver: (n, v) => feeds.Add(Capture(n, v)));
+            model.Warmup(runs: 1, logger: log, feedObserver: (n, v) => feeds.Add(Capture(n, v)));
 
             if (c.GetProperty("expect").GetString() == "error")
             {
@@ -139,6 +152,157 @@ public sealed class OnnxIoKindsContractTests
             }
 
             AssertFeed(WarmupExpectation(c), Assert.Single(feeds), $"{name} warmup");
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// A <c>load-error</c> case (a symbolic <c>speaker_embedding</c> width and
+    /// no <c>speaker_embedding_dim</c> in config.json) fails the load, in the
+    /// <see cref="PiperModel"/> constructor, with the case's error prefix: no
+    /// width is assumed.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(LoadErrorCases))]
+    public void PublicApi_LoadErrorCase_FailsTheLoad(string name)
+    {
+        JsonElement c = Case(name);
+        string prefix = ErrorPrefix(c);
+        string dir = CopyCase(c, out string modelPath, out string configPath);
+        try
+        {
+            PiperConfig config = PiperConfig.LoadFromFile(configPath);
+            using InferenceSession session = SessionFactory.Create(modelPath);
+            InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => new PiperModel(session, config));
+            Assert.StartsWith(prefix, ex.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// With a symbolic axis the width is config.json's
+    /// <c>speaker_embedding_dim</c>, whatever it is (193 here, which this graph
+    /// cannot run): the zero fallback of the warmup is that wide. Without a
+    /// config (<see cref="SessionFactory.Warmup(InferenceSession, int, ILogger?)"/>)
+    /// the width is unknown and the warmup fails with dim-unknown before any
+    /// run, instead of assuming 192.
+    /// </summary>
+    [Fact]
+    public void SymbolicWidth_ComesFromTheConfig_AndIsNeverAssumed()
+    {
+        JsonElement c = Case("symbolic-embedding-width");
+        string dir = CopyCase(c, out string modelPath, out string configPath, dim: "193");
+        try
+        {
+            using var model = new PiperModel(SessionFactory.Create(modelPath), PiperConfig.LoadFromFile(configPath));
+            Assert.Equal(193, model.SpeakerEmbeddingDim);
+
+            var feeds = new List<Dictionary<string, Captured>>();
+            model.Warmup(runs: 1, logger: new RecordingLogger(), feedObserver: (n, v) => feeds.Add(Capture(n, v)));
+            Assert.Equal([1L, 193L], Assert.Single(feeds)["speaker_embedding"].Shape);
+
+            var log = new RecordingLogger();
+            SessionFactory.Warmup(model.Session, runs: 1, logger: log);
+            Assert.Contains(log.Entries, e => e.Level == LogLevel.Warning
+                && e.Message.Contains("Warmup failed", StringComparison.Ordinal)
+                && e.Message.Contains("piper-plus: speaker_embedding: dim-unknown", StringComparison.Ordinal));
+            Assert.DoesNotContain(log.Entries, e => e.Message.Contains("Warmup completed", StringComparison.Ordinal));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// config.json's <c>speaker_embedding_dim</c> at load: equal to a static
+    /// axis or absent is fine; another value is <c>config-dim-mismatch</c>; a
+    /// value that is not a positive JSON integer is <c>invalid-config-dim</c>
+    /// (not a JSON type error); a graph without <c>speaker_embedding</c>
+    /// ignores the key.
+    /// </summary>
+    [Theory]
+    [InlineData("zero-shot-multilingual-prosody", "192", null, 192)]
+    [InlineData("zero-shot-multilingual-prosody", "null", null, 192)]
+    [InlineData("zero-shot-multilingual-prosody", "256", "config-dim-mismatch", null)]
+    [InlineData("zero-shot-multilingual-prosody", "0", "invalid-config-dim", null)]
+    [InlineData("zero-shot-multilingual-prosody", "-1", "invalid-config-dim", null)]
+    [InlineData("zero-shot-multilingual-prosody", "192.5", "invalid-config-dim", null)]
+    [InlineData("zero-shot-multilingual-prosody", "\"192\"", "invalid-config-dim", null)]
+    [InlineData("zero-shot-multilingual-prosody", "true", "invalid-config-dim", null)]
+    [InlineData("v1.12-voice-cloning-multilingual-prosody", "256", null, 256)]
+    [InlineData("v1.12-voice-cloning-multilingual-prosody", "192", "config-dim-mismatch", null)]
+    [InlineData("symbolic-embedding-width", "0", "invalid-config-dim", null)]
+    [InlineData("symbolic-embedding-width", "\"192\"", "invalid-config-dim", null)]
+    [InlineData("symbolic-embedding-width", "false", "invalid-config-dim", null)]
+    [InlineData("multilingual-prosody", "\"x\"", null, null)]
+    public void ConfigSpeakerEmbeddingDim_IsCheckedAtLoad(string name, string dimJson, string? code, int? width)
+    {
+        string dir = CopyCase(Case(name), out string modelPath, out string configPath, dim: dimJson);
+        try
+        {
+            PiperConfig config = PiperConfig.LoadFromFile(configPath);
+            using InferenceSession session = SessionFactory.Create(modelPath);
+            if (code is null)
+            {
+                using var model = new PiperModel(session, config);
+                Assert.Equal(width, model.SpeakerEmbeddingDim);
+                return;
+            }
+
+            InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => new PiperModel(session, config));
+            Assert.StartsWith($"piper-plus: speaker_embedding: {code} (", ex.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// A graph that declares both <c>sid</c> and <c>speaker_embedding</c>
+    /// gets both when the caller gives both: speaker id 1 and the embedding
+    /// go to the run, with mask 1 (<c>[runtime_feed]</c> <c>sid</c>: declared
+    /// -&gt; the speaker id, also with an embedding). The expected values are
+    /// the fixture's <c>with_embedding</c> feed with the <c>sid</c> of
+    /// <c>with_speaker_id_1</c>.
+    /// </summary>
+    [Fact]
+    public void PublicApi_SpeakerIdWithEmbedding_FeedsBoth()
+    {
+        using var model = Load("fixture-426-sid-mask", out JsonElement c, out string dir);
+        try
+        {
+            var feeds = new List<Dictionary<string, Captured>>();
+            var session = new PiperSession(model)
+            {
+                SentenceSilenceSeconds = 0,
+                FeedObserver = (n, v) => feeds.Add(Capture(n, v)),
+            };
+            int width = c.GetProperty("speaker_embedding_width").GetInt32();
+            SynthesisInput input = Input(c, Enumerable.Repeat(1f / MathF.Sqrt(width), width).ToArray(), speakerId: 1);
+            input.Validate();
+
+            AssertAudio(session.Synthesize(input));
+            AssertAudio(session.SynthesizeWithDurations(input).Audio);
+
+            JsonElement feedsOfCase = c.GetProperty("expected_feed");
+            IEnumerable<string> members = feedsOfCase.GetProperty("with_embedding").EnumerateObject().Select(p => p.Name == "sid"
+                ? $"\"sid\": {feedsOfCase.GetProperty("with_speaker_id_1").GetProperty("sid").GetRawText()}"
+                : $"\"{p.Name}\": {p.Value.GetRawText()}");
+            JsonElement expected = JsonDocument.Parse("{" + string.Join(", ", members) + "}").RootElement;
+            Assert.Equal(2, feeds.Count);
+            foreach (Dictionary<string, Captured> feed in feeds)
+            {
+                AssertFeed(expected, feed, "sid 1 + embedding");
+                Assert.Equal([1.0], feed["sid"].Values);
+            }
         }
         finally
         {
@@ -215,8 +379,9 @@ public sealed class OnnxIoKindsContractTests
     }
 
     /// <summary>
-    /// An embedding of another width than the graph's (192 when the axis is
-    /// symbolic) is rejected before the run with
+    /// An embedding of another width than the one resolved at load (the
+    /// graph's axis, else config.json's speaker_embedding_dim) is rejected
+    /// before the run with
     /// <c>piper-plus: speaker_embedding: wrong-dim</c>
     /// (docs/spec/inference-input-contract.toml [speaker_embedding.error_codes]),
     /// on every public synthesis method.
@@ -433,15 +598,33 @@ public sealed class OnnxIoKindsContractTests
     private static PiperModel Load(string name, out JsonElement c, out string dir)
     {
         c = Case(name);
-        dir = Path.Join(Path.GetTempPath(), "piper-onnx-io-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(dir);
-        string modelPath = Path.Join(dir, "model.onnx");
-        string configPath = Path.Join(dir, "model.onnx.json");
-        File.Copy(RepoFile(c.GetProperty("model").GetString()!), modelPath);
-        File.Copy(RepoFile(c.GetProperty("config").GetString()!), configPath);
-
+        dir = CopyCase(c, out string modelPath, out string configPath);
         InferenceSession session = SessionFactory.Create(modelPath);
         return new PiperModel(session, PiperConfig.LoadFromFile(configPath));
+    }
+
+    /// <summary>
+    /// Copies the case's model and config into a fresh directory; with
+    /// <paramref name="dim"/>, the config's top-level
+    /// <c>speaker_embedding_dim</c> is set to that raw JSON value.
+    /// </summary>
+    private static string CopyCase(JsonElement c, out string modelPath, out string configPath, string? dim = null)
+    {
+        string dir = Path.Join(Path.GetTempPath(), "piper-onnx-io-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        modelPath = Path.Join(dir, "model.onnx");
+        configPath = Path.Join(dir, "model.onnx.json");
+        File.Copy(RepoFile(c.GetProperty("model").GetString()!), modelPath);
+        string config = File.ReadAllText(RepoFile(c.GetProperty("config").GetString()!));
+        if (dim is not null)
+        {
+            var node = (System.Text.Json.Nodes.JsonObject)System.Text.Json.Nodes.JsonNode.Parse(config)!;
+            node["speaker_embedding_dim"] = System.Text.Json.Nodes.JsonNode.Parse(dim);
+            config = node.ToJsonString();
+        }
+
+        File.WriteAllText(configPath, config);
+        return dir;
     }
 
     private static long[] PhonemeIds() =>

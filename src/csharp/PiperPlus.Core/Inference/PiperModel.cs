@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using Microsoft.ML.OnnxRuntime;
 using PiperPlus.Core.Config;
 
@@ -30,10 +31,20 @@ public sealed class PiperModel : IDisposable
     /// <param name="config">
     /// The parsed <c>config.json</c> that accompanies the ONNX model.
     /// </param>
+    /// <exception cref="InvalidOperationException">
+    /// The <c>speaker_embedding</c> width cannot be resolved
+    /// (<c>piper-plus: speaker_embedding: dim-unknown</c> /
+    /// <c>config-dim-mismatch</c> / <c>invalid-config-dim</c>). The session is
+    /// not disposed in that case; the caller still owns it.
+    /// </exception>
     public PiperModel(InferenceSession session, PiperConfig config)
     {
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(config);
+
+        // Resolve the speaker_embedding width at load (#1082): an unresolvable
+        // width fails here, not at the first synthesis, and no width is assumed.
+        SpeakerEmbeddingDim = SpeakerEmbeddingWidth.Resolve(session.InputMetadata, config.SpeakerEmbeddingDimJson);
 
         _session = session;
 
@@ -71,11 +82,20 @@ public sealed class PiperModel : IDisposable
 
     /// <summary>
     /// <c>true</c> when the model accepts a <c>speaker_embedding</c> tensor
-    /// (float32 <c>[1, D]</c>, D from the graph: 192 for zero-shot, 256 for
-    /// v1.12 voice cloning). When the model also declares <c>sid</c>, both are
-    /// fed (<c>docs/spec/onnx-io-signature.toml</c> <c>[runtime_feed]</c>).
+    /// (float32 <c>[1, <see cref="SpeakerEmbeddingDim"/>]</c>: 192 for
+    /// zero-shot, 256 for v1.12 voice cloning). When the model also declares
+    /// <c>sid</c>, both are fed (<c>docs/spec/onnx-io-signature.toml</c>
+    /// <c>[runtime_feed]</c>).
     /// </summary>
     public bool HasSpeakerEmbedding { get; }
+
+    /// <summary>
+    /// Width of the <c>speaker_embedding</c> input, resolved when the model is
+    /// loaded: the graph's static second axis, or config.json's
+    /// <c>speaker_embedding_dim</c> when the axis is dynamic. <c>null</c> when
+    /// the model has no <c>speaker_embedding</c> input.
+    /// </summary>
+    public int? SpeakerEmbeddingDim { get; }
 
     /// <summary>
     /// <c>true</c> when the model accepts a <c>speaker_embedding_mask</c>
@@ -138,6 +158,31 @@ public sealed class PiperModel : IDisposable
             return _session;
         }
     }
+
+    /// <summary>
+    /// Warms up the session like <see cref="SessionFactory.Warmup(InferenceSession, int, ILogger?)"/>,
+    /// feeding a zero <c>speaker_embedding</c> of <see cref="SpeakerEmbeddingDim"/>
+    /// values (the width resolved when the model was loaded). Never throws:
+    /// a failure is logged as a warning.
+    /// </summary>
+    /// <param name="runs">Number of warmup inferences (default: <see cref="SessionFactory.DefaultWarmupRuns"/>).</param>
+    /// <param name="logger">Optional logger for diagnostic messages.</param>
+    public void Warmup(int runs = SessionFactory.DefaultWarmupRuns, ILogger? logger = null) =>
+        Warmup(runs, logger, feedObserver: null);
+
+    /// <summary>
+    /// <see cref="Warmup(int, ILogger?)"/>, also handing the input names and
+    /// tensors of each run to <paramref name="feedObserver"/> (tests check
+    /// them against <c>tests/fixtures/onnx_io_kinds/cases.json</c>).
+    /// </summary>
+    /// <param name="runs">Number of warmup inferences.</param>
+    /// <param name="logger">Optional logger for diagnostic messages.</param>
+    /// <param name="feedObserver">Called before each run, or <c>null</c>.</param>
+    internal void Warmup(
+        int runs,
+        ILogger? logger,
+        Action<IReadOnlyList<string>, IReadOnlyList<OrtValue>>? feedObserver) =>
+        SessionFactory.WarmupCore(Session, () => SpeakerEmbeddingDim, runs, logger, feedObserver);
 
     // ----------------------------------------------------------------
     // IDisposable

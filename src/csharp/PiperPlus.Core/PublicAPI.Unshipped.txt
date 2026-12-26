@@ -60,3 +60,7 @@ PiperPlus.Core.Inference.PiperSession.Logger.set -> void
 PiperPlus.Core.Inference.PiperSession.SynthesizeText(string! text, System.Func<string!, PiperPlus.Core.Inference.SynthesisInput!>! encode) -> short[]!
 PiperPlus.Core.Inference.SsmlSynthesizer
 static PiperPlus.Core.Inference.SsmlSynthesizer.Synthesize(string! ssml, int sampleRate, float sentenceSilenceSeconds, System.Func<string!, float, short[]!>! synthesizeSegment) -> short[]!
+PiperPlus.Core.Config.PiperConfig.SpeakerEmbeddingDim.get -> int?
+PiperPlus.Core.Config.PiperConfig.SpeakerEmbeddingDim.set -> void
+PiperPlus.Core.Inference.PiperModel.SpeakerEmbeddingDim.get -> int?
+PiperPlus.Core.Inference.PiperModel.Warmup(int runs = 2, Microsoft.Extensions.Logging.ILogger? logger = null) -> void

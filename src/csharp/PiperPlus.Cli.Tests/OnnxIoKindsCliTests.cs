@@ -20,8 +20,9 @@ namespace PiperPlus.Cli.Tests;
 /// read from the <c>[DBG] ONNX feed: ...</c> line <c>--debug</c> prints before
 /// each run (and <c>[DBG] ONNX feed (warmup): ...</c> for the warmup) and
 /// compared with the case's <c>expected_feed</c>. The
-/// <c>--speaker-embedding</c> file is fitted to 192 values only for a zero-shot
-/// model (speaker_embedding without speaker_embedding_mask,
+/// <c>--speaker-embedding</c> file is fitted to the width resolved at load
+/// (the graph's axis, else config.json's <c>speaker_embedding_dim</c>) only for
+/// a zero-shot model (speaker_embedding without speaker_embedding_mask,
 /// <c>docs/spec/inference-input-contract.toml</c> <c>[speaker_embedding.file]</c>);
 /// a model with the mask takes the values as they are, and a width that is
 /// not the graph's is <c>piper-plus: speaker_embedding: wrong-dim</c>.
@@ -38,6 +39,13 @@ public sealed partial class OnnxIoKindsCliTests
     private const string ContractPrefix = "piper-plus: ";
     private const string WrongDimPrefix = "piper-plus: speaker_embedding: wrong-dim";
     private const string DurationsDtypePrefix = "piper-plus: durations: wrong-dtype";
+    private const string DurationsLinePrefix = "piper-plus: durations:";
+
+    /// <summary>An SSML document of two segments (two syntheses).</summary>
+    private const string Ssml = "<speak>One.<break time=\"100ms\"/>Two.</speak>";
+
+    /// <summary><see cref="Ssml"/> as a JSONL <c>text</c> line.</summary>
+    private const string SsmlJsonl = "{\"text\": \"<speak>One.<break time=\\\"100ms\\\"/>Two.</speak>\"}";
 
     private static readonly string[] S_conditioningInputs =
         ["sid", "lid", "speaker_embedding", "speaker_embedding_mask"];
@@ -50,10 +58,14 @@ public sealed partial class OnnxIoKindsCliTests
     public static TheoryData<string> ErrorCases() => CasesWhere(c => c.GetProperty("expect").GetString() == "error");
 
     /// <summary>Cases whose graph takes an embedding without a mask is not fitted: those with a mask.</summary>
-    public static TheoryData<string> MaskCases() => CasesWhere(c => c.GetProperty("inputs").TryGetProperty("speaker_embedding_mask", out _));
+    public static TheoryData<string> MaskCases() => CasesWhere(c => c.GetProperty("inputs").TryGetProperty("speaker_embedding_mask", out _)
+        && c.GetProperty("expect").GetString() != "load-error");
 
     public static TheoryData<string> EmbeddingCases() => CasesWhere(c => c.TryGetProperty("speaker_embedding_width", out JsonElement w)
-        && w.ValueKind == JsonValueKind.Number);
+        && w.ValueKind == JsonValueKind.Number
+        && c.GetProperty("expect").GetString() != "load-error");
+
+    public static TheoryData<string> LoadErrorCases() => CasesWhere(c => c.GetProperty("expect").GetString() == "load-error");
 
     /// <summary>Every (case, scenario) pair of <c>expected_feed</c>.</summary>
     public static TheoryData<string, string> FeedScenarios()
@@ -61,7 +73,12 @@ public sealed partial class OnnxIoKindsCliTests
         var data = new TheoryData<string, string>();
         foreach (JsonElement c in S_fixture.Value.RootElement.GetProperty("cases").EnumerateArray())
         {
-            foreach (JsonProperty scenario in c.GetProperty("expected_feed").EnumerateObject())
+            if (!c.TryGetProperty("expected_feed", out JsonElement feeds))
+            {
+                continue;
+            }
+
+            foreach (JsonProperty scenario in feeds.EnumerateObject())
             {
                 data.Add(c.GetProperty("name").GetString()!, scenario.Name);
             }
@@ -256,13 +273,16 @@ public sealed partial class OnnxIoKindsCliTests
     }
 
     /// <summary>
-    /// A zero-shot model (no mask) still gets a shorter file padded to 192:
-    /// the file's values, then zeros.
+    /// A zero-shot model (no mask) still gets a shorter file padded to its
+    /// width: the file's values, then zeros. For the symbolic graph the width
+    /// is config.json's <c>speaker_embedding_dim</c> (192).
     /// </summary>
-    [Fact]
-    public void SpeakerEmbeddingFile_Shorter_IsPaddedForZeroShot()
+    [Theory]
+    [InlineData("zero-shot-multilingual-prosody")]
+    [InlineData("symbolic-embedding-width")]
+    public void SpeakerEmbeddingFile_Shorter_IsPaddedForZeroShot(string name)
     {
-        JsonElement c = Case("zero-shot-multilingual-prosody");
+        JsonElement c = Case(name);
         using var dir = new CaseDir(c);
         string emb = dir.WriteEmbedding(Enumerable.Repeat(0.1f, 100).ToArray());
 
@@ -274,9 +294,75 @@ public sealed partial class OnnxIoKindsCliTests
 
         Dictionary<string, Fed> feed = Assert.Single(FeedLines(stderr, warmup: false));
         Fed embedding = feed["speaker_embedding"];
-        Assert.Equal([1L, 192L], embedding.Shape);
+        Assert.Equal([1L, c.GetProperty("speaker_embedding_width").GetInt64()], embedding.Shape);
         Assert.All(embedding.Values.Take(100), v => Assert.Equal(0.1f, (float)v));
         Assert.All(embedding.Values.Skip(100), v => Assert.Equal(0.0, v));
+        Assert.Contains(
+            $"[WRN] Speaker embedding has 100 values, expected {c.GetProperty("speaker_embedding_width").GetInt32()}; padding/truncating",
+            Lines(stderr));
+    }
+
+    /// <summary>
+    /// A <c>load-error</c> case (symbolic width, no <c>speaker_embedding_dim</c>
+    /// in config.json) ends the CLI at load with one
+    /// <c>piper-plus: speaker_embedding: dim-unknown</c> line, exit 1, no
+    /// stack trace and no file, in JSONL and <c>--text</c>, with no run.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(LoadErrorCases))]
+    public void LoadErrorCase_FailsWithOneLineAndNoFile(string name)
+    {
+        JsonElement c = Case(name);
+        string prefix = ErrorPrefix(c);
+        using var dir = new CaseDir(c);
+
+        (int exit, string stderr) = CliRunner.Run(
+            [$"{{\"phoneme_ids\": {IdsJson()}}}"], [.. dir.BaseArgs, "--json-input", "--output-dir", dir.OutDir]);
+        AssertContractFailure(exit, stderr, prefix, dir);
+        Assert.Equal(1, exit);
+        Assert.Empty(FeedLines(stderr, warmup: false));
+        Assert.Empty(FeedLines(stderr, warmup: true));
+
+        (exit, stderr) = CliRunner.Run([], [.. dir.BaseArgs, "--text", "One.", "--output-file", Path.Join(dir.OutDir, "t.wav")]);
+        AssertContractFailure(exit, stderr, prefix, dir);
+        Assert.Equal(1, exit);
+    }
+
+    /// <summary>
+    /// A graph that declares <c>sid</c> and <c>speaker_embedding</c>
+    /// (fixture-426-sid-mask) gets both from a JSONL line with
+    /// <c>"speaker_id": 1</c> and a <c>speaker_embedding</c> (or the
+    /// <c>--speaker-embedding</c> file): sid 1, the embedding, mask 1. The
+    /// expected values are the fixture's <c>with_embedding</c> feed with the
+    /// <c>sid</c> of <c>with_speaker_id_1</c>.
+    /// </summary>
+    [Fact]
+    public void JsonlSpeakerIdWithEmbedding_FeedsBoth()
+    {
+        JsonElement c = Case("fixture-426-sid-mask");
+        using var dir = new CaseDir(c);
+        int width = c.GetProperty("speaker_embedding_width").GetInt32();
+        JsonElement feeds = c.GetProperty("expected_feed");
+        IEnumerable<string> members = feeds.GetProperty("with_embedding").EnumerateObject().Select(p => p.Name == "sid"
+            ? $"\"sid\": {feeds.GetProperty("with_speaker_id_1").GetProperty("sid").GetRawText()}"
+            : $"\"{p.Name}\": {p.Value.GetRawText()}");
+        JsonElement expected = JsonDocument.Parse("{" + string.Join(", ", members) + "}").RootElement;
+
+        (int exit, string stderr) = CliRunner.Run(
+            [$"{{\"phoneme_ids\": {IdsJson()}, \"speaker_id\": 1, \"speaker_embedding\": {EmbeddingJson(width)}}}"],
+            [.. dir.BaseArgs, "--json-input", "--output-dir", dir.OutDir]);
+        Assert.True(exit == 0, $"CLI exited {exit}: {stderr}");
+        AssertWav(Path.Join(dir.OutDir, "0.wav"), stderr);
+        Dictionary<string, Fed> feed = Assert.Single(FeedLines(stderr, warmup: false));
+        AssertFeed(expected, feed, "jsonl speaker_id 1 + speaker_embedding");
+        Assert.Equal([1.0], feed["sid"].Values);
+
+        string emb = dir.WriteEmbedding(Enumerable.Repeat(1f / MathF.Sqrt(width), width).ToArray());
+        (exit, stderr) = CliRunner.Run(
+            [$"{{\"phoneme_ids\": {IdsJson()}, \"speaker_id\": 1}}"],
+            [.. dir.BaseArgs, "--json-input", "--output-dir", dir.OutDir, "--speaker-embedding", emb]);
+        Assert.True(exit == 0, $"CLI exited {exit}: {stderr}");
+        AssertFeed(expected, Assert.Single(FeedLines(stderr, warmup: false)), "jsonl speaker_id 1 + --speaker-embedding");
     }
 
     /// <summary>
@@ -372,6 +458,7 @@ public sealed partial class OnnxIoKindsCliTests
     [InlineData("npy-bad-version", "unreadable")]
     [InlineData("npy-truncated", "unreadable")]
     [InlineData("directory", "unreadable")]
+    [InlineData("npy-shape-0", "unreadable")]
     public void SpeakerEmbeddingFile_ThatCannotBeRead_IsOneErrorLine(string kind, string code)
     {
         JsonElement c = Case("zero-shot-multilingual-prosody");
@@ -400,6 +487,13 @@ public sealed partial class OnnxIoKindsCliTests
                 path = Path.Join(dir.Root, "a-directory");
                 Directory.CreateDirectory(path);
                 break;
+            case "npy-shape-0":
+                // A valid .npy whose shape holds no values.
+                string header = "{'descr': '<f4', 'fortran_order': False, 'shape': (0,), }";
+                header = header.PadRight(64 - 10 - 1) + "\n";
+                File.WriteAllBytes(path, [0x93, (byte)'N', (byte)'U', (byte)'M', (byte)'P', (byte)'Y', 1, 0,
+                    (byte)header.Length, 0, .. System.Text.Encoding.ASCII.GetBytes(header)]);
+                break;
         }
 
         string prefix = $"piper-plus: speaker_embedding: {code}";
@@ -415,47 +509,152 @@ public sealed partial class OnnxIoKindsCliTests
     /// <summary>
     /// <c>--output-timing</c> when the durations cannot be used (int64
     /// durations, or no durations output): the audio is written, no timing
-    /// file is created, one <c>piper-plus: durations: </c> warning line, exit
-    /// 0 (JSONL, <c>--text</c>). A model with float32 durations writes it.
+    /// file is created (an existing one is left as it was), exit 0, and stderr
+    /// has exactly one line with <c>piper-plus: durations:</c>, of the form
+    /// <c>piper-plus: durations: &lt;code&gt; (&lt;reason&gt;); no timing written to &lt;path&gt;</c>
+    /// (no session wrong-dtype warning besides it), also with <c>--quiet</c>.
+    /// JSONL and <c>--text</c>. A model with float32 durations writes it.
     /// </summary>
     [Theory]
-    [InlineData("int64-durations", "piper-plus: durations: wrong-dtype")]
-    [InlineData("legacy-upstream-multispeaker", "piper-plus: durations: missing")]
-    [InlineData("zero-shot-multilingual-prosody", null)]
-    public void OutputTiming_WithoutUsableDurations_WritesTheAudioAndWarns(string name, string? warning)
+    [InlineData("int64-durations", "wrong-dtype", false)]
+    [InlineData("int64-durations", "wrong-dtype", true)]
+    [InlineData("legacy-upstream-multispeaker", "missing", false)]
+    [InlineData("legacy-upstream-multispeaker", "missing", true)]
+    [InlineData("zero-shot-multilingual-prosody", null, false)]
+    public void OutputTiming_WithoutUsableDurations_WritesTheAudioAndOneLine(string name, string? code, bool quiet)
     {
         JsonElement c = Case(name);
         using var dir = new CaseDir(c);
+        string[] baseArgs = quiet ? [.. dir.BaseArgs.Where(a => a != "--debug"), "--quiet"] : dir.BaseArgs;
         string timing = Path.Join(dir.OutDir, "timing.json");
 
         string wav = Path.Join(dir.OutDir, "text.wav");
-        (int exit, string stderr) = CliRunner.Run([], [.. dir.BaseArgs, "--text", "One.", "--output-file", wav, "--output-timing", timing]);
+        (int exit, string stderr) = CliRunner.Run([], [.. baseArgs, "--text", "One.", "--output-file", wav, "--output-timing", timing]);
         Assert.True(exit == 0, $"--text exited {exit}: {stderr}");
         AssertWav(wav, stderr);
-        AssertTimingOutcome(stderr, timing, warning);
+        AssertTimingOutcome(stderr, timing, code);
 
         (exit, stderr) = CliRunner.Run(
             [$"{{\"phoneme_ids\": {IdsJson()}}}"],
-            [.. dir.BaseArgs, "--json-input", "--output-dir", dir.OutDir, "--output-timing", timing]);
+            [.. baseArgs, "--json-input", "--output-dir", dir.OutDir, "--output-timing", timing]);
         Assert.True(exit == 0, $"JSONL exited {exit}: {stderr}");
         AssertWav(Path.Join(dir.OutDir, "0.wav"), stderr);
-        AssertTimingOutcome(stderr, Path.Join(dir.OutDir, "timing_001.json"), warning);
+        AssertTimingOutcome(stderr, Path.Join(dir.OutDir, "timing_001.json"), code);
+    }
 
-        static void AssertTimingOutcome(string stderr, string timingPath, string? warning)
+    /// <summary>
+    /// JSONL with N lines and <c>--output-timing</c>: one
+    /// <c>piper-plus: durations:</c> line per timing file not written, and an
+    /// existing timing file is left as it was.
+    /// </summary>
+    [Fact]
+    public void OutputTiming_Jsonl_OneLinePerTimingFileNotWritten()
+    {
+        JsonElement c = Case("int64-durations");
+        using var dir = new CaseDir(c);
+        string timing = Path.Join(dir.Root, "timing.json");
+        string kept = Path.Join(dir.Root, "timing_002.json");
+        File.WriteAllText(kept, "old");
+        string line = $"{{\"phoneme_ids\": {IdsJson()}}}";
+
+        (int exit, string stderr) = CliRunner.Run(
+            [line, line, line], [.. dir.BaseArgs, "--json-input", "--output-dir", dir.OutDir, "--output-timing", timing]);
+        Assert.True(exit == 0, $"JSONL exited {exit}: {stderr}");
+        string[] lines = Lines(stderr).Where(l => l.Contains(DurationsLinePrefix, StringComparison.Ordinal)).ToArray();
+        Assert.Equal(3, lines.Length);
+        for (int i = 0; i < 3; i++)
         {
-            string[] lines = Lines(stderr);
-            Assert.DoesNotContain(lines, l => l.StartsWith("[ERR]", StringComparison.Ordinal));
-            if (warning is null)
-            {
-                Assert.True(File.Exists(timingPath), $"no {Path.GetFileName(timingPath)}: {stderr}");
-                Assert.DoesNotContain(lines, l => l.StartsWith("piper-plus: ", StringComparison.Ordinal));
-                return;
-            }
-
-            Assert.False(File.Exists(timingPath), $"{Path.GetFileName(timingPath)} was written");
-            Assert.Single(lines, l => l.StartsWith("piper-plus: ", StringComparison.Ordinal));
-            Assert.Single(lines, l => l.StartsWith(warning, StringComparison.Ordinal));
+            string path = Path.Join(dir.Root, $"timing_{i + 1:D3}.json");
+            Assert.Equal(
+                $"piper-plus: durations: wrong-dtype (the model's durations output is int64, expected float32); no timing written to {path}",
+                lines[i]);
         }
+
+        Assert.Equal("old", File.ReadAllText(kept));
+        Assert.False(File.Exists(Path.Join(dir.Root, "timing_001.json")));
+    }
+
+    /// <summary>
+    /// SSML input is synthesized segment by segment, so with
+    /// <c>--output-timing</c> no timing is written: the audio is, exit 0, and
+    /// one line says why: <c>unavailable</c> for a model with float32
+    /// durations, <c>wrong-dtype</c> / <c>missing</c> for a model without
+    /// usable durations (one line, not one per segment). <c>--text</c> and
+    /// JSONL <c>text</c>, also with <c>--quiet</c>.
+    /// </summary>
+    [Theory]
+    [InlineData("zero-shot-multilingual-prosody", "unavailable", false)]
+    [InlineData("zero-shot-multilingual-prosody", "unavailable", true)]
+    [InlineData("int64-durations", "wrong-dtype", false)]
+    [InlineData("legacy-upstream-multispeaker", "missing", false)]
+    public void OutputTiming_Ssml_WritesTheAudioAndOneLine(string name, string code, bool quiet)
+    {
+        JsonElement c = Case(name);
+        using var dir = new CaseDir(c);
+        string[] baseArgs = quiet ? [.. dir.BaseArgs.Where(a => a != "--debug"), "--quiet"] : dir.BaseArgs;
+        string timing = Path.Join(dir.OutDir, "timing.json");
+
+        string wav = Path.Join(dir.OutDir, "ssml.wav");
+        (int exit, string stderr) = CliRunner.Run([], [.. baseArgs, "--text", Ssml, "--output-file", wav, "--output-timing", timing]);
+        Assert.True(exit == 0, $"--text SSML exited {exit}: {stderr}");
+        AssertWav(wav, stderr);
+        AssertTimingOutcome(stderr, timing, code);
+
+        (exit, stderr) = CliRunner.Run(
+            [SsmlJsonl],
+            [.. baseArgs, "--json-input", "--output-dir", dir.OutDir, "--output-timing", timing]);
+        Assert.True(exit == 0, $"JSONL SSML exited {exit}: {stderr}");
+        AssertWav(Path.Join(dir.OutDir, "0.wav"), stderr);
+        AssertTimingOutcome(stderr, Path.Join(dir.OutDir, "timing_001.json"), code);
+    }
+
+    /// <summary>
+    /// SSML without <c>--output-timing</c>: the segments go through the CLI's
+    /// logger, so a non-float32 durations output warns once per segment
+    /// synthesis, as the other paths do (int64-durations).
+    /// </summary>
+    [Fact]
+    public void Ssml_NonFloat32Durations_WarnsPerSegment()
+    {
+        JsonElement c = Case("int64-durations");
+        using var dir = new CaseDir(c);
+        string wav = Path.Join(dir.OutDir, "ssml.wav");
+
+        (int exit, string stderr) = CliRunner.Run([], [.. dir.BaseArgs, "--text", Ssml, "--output-file", wav]);
+        Assert.True(exit == 0, $"--text SSML exited {exit}: {stderr}");
+        AssertWav(wav, stderr);
+        Assert.Equal(2, Lines(stderr).Count(l => l.StartsWith(DurationsDtypePrefix, StringComparison.Ordinal)));
+
+        (exit, stderr) = CliRunner.Run(
+            [SsmlJsonl],
+            [.. dir.BaseArgs, "--json-input", "--output-dir", dir.OutDir]);
+        Assert.True(exit == 0, $"JSONL SSML exited {exit}: {stderr}");
+        Assert.Equal(2, Lines(stderr).Count(l => l.StartsWith(DurationsDtypePrefix, StringComparison.Ordinal)));
+    }
+
+    /// <summary>
+    /// The timing file is written and no durations line is printed
+    /// (<paramref name="code"/> null), or no file and exactly one
+    /// <c>piper-plus: durations: &lt;code&gt; (...); no timing written to &lt;path&gt;</c>
+    /// line, with nothing in front of it, and no other line that mentions
+    /// <c>piper-plus: durations:</c>.
+    /// </summary>
+    private static void AssertTimingOutcome(string stderr, string timingPath, string? code)
+    {
+        string[] lines = Lines(stderr);
+        Assert.DoesNotContain(lines, l => l.StartsWith("[ERR]", StringComparison.Ordinal));
+        if (code is null)
+        {
+            Assert.True(File.Exists(timingPath), $"no {Path.GetFileName(timingPath)}: {stderr}");
+            Assert.DoesNotContain(lines, l => l.Contains(DurationsLinePrefix, StringComparison.Ordinal));
+            return;
+        }
+
+        Assert.False(File.Exists(timingPath), $"{Path.GetFileName(timingPath)} was written");
+        string line = Assert.Single(lines, l => l.Contains(DurationsLinePrefix, StringComparison.Ordinal));
+        Assert.StartsWith($"{DurationsLinePrefix} {code} (", line, StringComparison.Ordinal);
+        Assert.EndsWith($"); no timing written to {timingPath}", line, StringComparison.Ordinal);
+        Assert.Single(lines, l => l.StartsWith(ContractPrefix, StringComparison.Ordinal));
     }
 
     [Theory]

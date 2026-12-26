@@ -25,7 +25,9 @@ namespace PiperPlus.Core.Inference;
 ///   given; the speaker id, else 0;</item>
 ///   <item><c>lid</c>: whenever declared; the language id, else 0;</item>
 ///   <item><c>speaker_embedding</c>: the caller's embedding, else zeros of
-///   the width the graph declares (192 when the axis is symbolic);</item>
+///   the width resolved when the model was loaded
+///   (<see cref="SpeakerEmbeddingWidth"/>: the graph's static axis, else
+///   config.json's <c>speaker_embedding_dim</c>; no width is assumed);</item>
 ///   <item><c>speaker_embedding_mask</c>: only when declared; 1 with a
 ///   caller embedding, 0 for the zero fallback;</item>
 ///   <item>outputs are read by name; the audio output must be named
@@ -39,9 +41,6 @@ namespace PiperPlus.Core.Inference;
 /// </remarks>
 internal sealed class OnnxFeed : IDisposable
 {
-    /// <summary>Width of the zero embedding when the graph leaves the axis symbolic (CAM++).</summary>
-    internal const int DefaultSpeakerEmbeddingDim = 192;
-
     /// <summary>Message prefix of the error for a non-float32 audio output.</summary>
     internal const string WrongDtypeError = "piper-plus: output: wrong-dtype";
 
@@ -85,11 +84,19 @@ internal sealed class OnnxFeed : IDisposable
     /// A1/A2/A3 rows, <c>T * 3</c> values; anything else (or <c>null</c>) feeds zeros.
     /// </param>
     /// <param name="speakerEmbedding">The caller's embedding, or <c>null</c> / empty for none.</param>
+    /// <param name="speakerEmbeddingDim">
+    /// The <c>speaker_embedding</c> width resolved at load
+    /// (<see cref="PiperModel.SpeakerEmbeddingDim"/>); <c>null</c> when the
+    /// graph declares no <c>speaker_embedding</c>.
+    /// </param>
     /// <returns>The feed; the caller disposes it after the run.</returns>
     /// <exception cref="ArgumentException">
-    /// The embedding's length differs from the width the graph declares
-    /// (<see cref="DefaultSpeakerEmbeddingDim"/> when the axis is symbolic).
+    /// The embedding's length differs from <paramref name="speakerEmbeddingDim"/>.
     /// The message starts with <see cref="WrongDimError"/>.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">
+    /// The graph declares <c>speaker_embedding</c> and no width was given
+    /// (<c>piper-plus: speaker_embedding: dim-unknown</c>).
     /// </exception>
     internal static OnnxFeed Build(
         IReadOnlyDictionary<string, NodeMetadata> inputs,
@@ -98,7 +105,8 @@ internal sealed class OnnxFeed : IDisposable
         long speakerId,
         long languageId,
         long[]? prosodyFlat,
-        float[]? speakerEmbedding)
+        float[]? speakerEmbedding,
+        int? speakerEmbeddingDim)
     {
         ArgumentNullException.ThrowIfNull(inputs);
         ArgumentNullException.ThrowIfNull(phonemeIds);
@@ -106,12 +114,19 @@ internal sealed class OnnxFeed : IDisposable
 
         int phonemeLength = phonemeIds.Length;
         bool hasEmbedding = speakerEmbedding is { Length: > 0 };
-
-        // A symbolic width is checked against 192 as well: the graph needs
-        // 192 (CAM++), and ORT's own error would not carry the prefix.
-        if (hasEmbedding && inputs.ContainsKey("speaker_embedding"))
+        bool declaresEmbedding = inputs.ContainsKey("speaker_embedding");
+        if (declaresEmbedding && speakerEmbeddingDim is not > 0)
         {
-            int width = SpeakerEmbeddingDim(inputs);
+            throw new InvalidOperationException(
+                SpeakerEmbeddingWidth.ErrorPrefix + "dim-unknown (the model's speaker_embedding width "
+                + "was not resolved; set speaker_embedding_dim in config.json)");
+        }
+
+        // The caller's embedding must have the resolved width, also when the
+        // graph's axis is symbolic: ORT's own error would not carry the prefix.
+        if (hasEmbedding && declaresEmbedding)
+        {
+            int width = speakerEmbeddingDim!.Value;
             if (width != speakerEmbedding!.Length)
             {
                 throw new ArgumentException(
@@ -164,11 +179,11 @@ internal sealed class OnnxFeed : IDisposable
                     [1, phonemeLength, 3]));
             }
 
-            if (inputs.ContainsKey("speaker_embedding"))
+            if (declaresEmbedding)
             {
                 float[] embedding = hasEmbedding
                     ? speakerEmbedding!
-                    : new float[SpeakerEmbeddingDim(inputs)];
+                    : new float[speakerEmbeddingDim!.Value];
                 feed.Add("speaker_embedding", OrtValue.CreateTensorValueFromMemory(
                     embedding, [1, embedding.Length]));
             }
@@ -186,21 +201,6 @@ internal sealed class OnnxFeed : IDisposable
             feed.Dispose();
             throw;
         }
-    }
-
-    /// <summary>
-    /// The width of <c>speaker_embedding</c> the graph declares, or
-    /// <see cref="DefaultSpeakerEmbeddingDim"/> when the axis is symbolic.
-    /// </summary>
-    /// <param name="inputs">The session's input metadata.</param>
-    /// <returns>The embedding width.</returns>
-    internal static int SpeakerEmbeddingDim(IReadOnlyDictionary<string, NodeMetadata> inputs)
-    {
-        ArgumentNullException.ThrowIfNull(inputs);
-        return inputs.TryGetValue("speaker_embedding", out NodeMetadata? meta)
-            && meta.Dimensions.Length >= 2 && meta.Dimensions[1] > 0
-            ? meta.Dimensions[1]
-            : DefaultSpeakerEmbeddingDim;
     }
 
     /// <summary>

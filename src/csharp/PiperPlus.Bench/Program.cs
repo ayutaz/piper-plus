@@ -31,7 +31,7 @@ var sw0 = Stopwatch.StartNew();
 var config = PiperConfig.LoadFromFile(configPath);
 var session = SessionFactory.Create(modelPath);
 using var model = new PiperModel(session, config);
-SessionFactory.Warmup(session);
+model.Warmup();
 var piperSession = new PiperSession(model);
 sw0.Stop();
 Console.WriteLine($"[bench] model loaded + warmup in {sw0.Elapsed.TotalMilliseconds:F1} ms");

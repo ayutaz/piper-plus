@@ -39,11 +39,9 @@ public sealed class SpeakerEmbeddingFileTests
 
         Assert.Equal(expected, values);
 
-        // The CLI entry point adds the 192-dim adjustment on top.
-        float[] loaded = SpeakerEmbeddingFile.Load(FixturePath(file));
-        Assert.Equal(SpeakerEmbeddingFile.ExpectedDim, loaded.Length);
-        Assert.Equal(expected, loaded.Take(expected.Length));
-        Assert.All(loaded.Skip(expected.Length), v => Assert.Equal(0f, v));
+        // Load returns the values as stored; FitForModel adjusts them to the
+        // model's resolved width once the model is loaded.
+        Assert.Equal(expected, SpeakerEmbeddingFile.Load(FixturePath(file)));
     }
 
     [Theory]
@@ -120,18 +118,14 @@ public sealed class SpeakerEmbeddingFileTests
     }
 
     [Fact]
-    public void Raw_ShorterThan192_LoadPadsWithZeros()
+    public void Raw_ShorterThan192_LoadKeepsTheValues()
     {
         float[] partial = Enumerable.Range(1, 10).Select(x => (float)x).ToArray();
         string path = Path.Join(Path.GetTempPath(), $"piper_spk_{Guid.NewGuid():N}.bin");
         File.WriteAllBytes(path, RawLe(partial));
         try
         {
-            float[] result = SpeakerEmbeddingFile.Load(path);
-
-            Assert.Equal(192, result.Length);
-            Assert.Equal(partial, result.Take(10));
-            Assert.All(result.Skip(10), v => Assert.Equal(0f, v));
+            Assert.Equal(partial, SpeakerEmbeddingFile.Load(path));
         }
         finally
         {
@@ -139,22 +133,41 @@ public sealed class SpeakerEmbeddingFileTests
         }
     }
 
+    [Theory]
+    [InlineData("(0,)")]
+    [InlineData("(1, 0)")]
+    public void Npy_WithNoValues_IsAnError(string shape)
+    {
+        // A file with no values is unreadable, not a zero embedding to pad.
+        string header = $"{{'descr': '<f4', 'fortran_order': False, 'shape': {shape}, }}";
+        int total = 10 + header.Length + 1;
+        header = header.PadRight(header.Length + ((64 - (total % 64)) % 64)) + "\n";
+        byte[] npy = [0x93, (byte)'N', (byte)'U', (byte)'M', (byte)'P', (byte)'Y', 1, 0,
+            (byte)(header.Length & 0xFF), (byte)(header.Length >> 8), .. System.Text.Encoding.ASCII.GetBytes(header)];
+
+        InvalidDataException ex = Assert.Throws<InvalidDataException>(() => SpeakerEmbeddingFile.ReadValues(npy));
+        Assert.Contains("no values", ex.Message, StringComparison.Ordinal);
+    }
+
     // ----------------------------------------------------------------
     // Fitting to the model (docs/spec/inference-input-contract.toml
-    // [speaker_embedding.file]): only a zero-shot model takes 192 values
+    // [speaker_embedding.file]): only a zero-shot model is fitted, to the
+    // width resolved when the model was loaded
     // ----------------------------------------------------------------
     [Theory]
-    [InlineData(100)]
-    [InlineData(256)]
-    public void FitForModel_ZeroShot_PadsOrTruncatesTo192(int length)
+    [InlineData(100, 192)]
+    [InlineData(256, 192)]
+    [InlineData(100, 64)]
+    [InlineData(10, 64)]
+    public void FitForModel_ZeroShot_PadsOrTruncatesToTheModelWidth(int length, int width)
     {
         float[] values = Enumerable.Range(1, length).Select(x => (float)x).ToArray();
 
-        float[] fitted = SpeakerEmbeddingFile.FitForModel(values, zeroShot: true, out bool adjusted);
+        float[] fitted = SpeakerEmbeddingFile.FitForModel(values, zeroShot: true, width, out bool adjusted);
 
         Assert.True(adjusted);
-        Assert.Equal(SpeakerEmbeddingFile.ExpectedDim, fitted.Length);
-        int kept = Math.Min(length, SpeakerEmbeddingFile.ExpectedDim);
+        Assert.Equal(width, fitted.Length);
+        int kept = Math.Min(length, width);
         Assert.Equal(values.Take(kept), fitted.Take(kept));
         Assert.All(fitted.Skip(kept), v => Assert.Equal(0f, v));
     }
@@ -167,7 +180,7 @@ public sealed class SpeakerEmbeddingFileTests
     {
         float[] values = Enumerable.Range(1, length).Select(x => (float)x).ToArray();
 
-        float[] fitted = SpeakerEmbeddingFile.FitForModel(values, zeroShot: false, out bool adjusted);
+        float[] fitted = SpeakerEmbeddingFile.FitForModel(values, zeroShot: false, 192, out bool adjusted);
 
         Assert.False(adjusted);
         Assert.Equal(values, fitted);

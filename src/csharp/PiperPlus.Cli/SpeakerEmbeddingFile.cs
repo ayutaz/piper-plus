@@ -27,41 +27,42 @@ namespace PiperPlus.Cli;
 /// </remarks>
 internal static class SpeakerEmbeddingFile
 {
-    internal const int ExpectedDim = 192;
-
     private static ReadOnlySpan<byte> NpyMagic => [0x93, (byte)'N', (byte)'U', (byte)'M', (byte)'P', (byte)'Y'];
 
     /// <summary>
-    /// Reads the file and zero-pads / truncates the values to <see cref="ExpectedDim"/>,
-    /// the width a zero-shot model takes.
+    /// Reads the file and returns its values as stored;
+    /// <see cref="FitForModel"/> adjusts them to the model once it is loaded.
     /// </summary>
-    internal static float[] Load(string path) =>
-        FitForModel(ReadValues(File.ReadAllBytes(path)), zeroShot: true, out _);
+    /// <exception cref="InvalidDataException">The file is malformed or holds no values.</exception>
+    internal static float[] Load(string path) => ReadValues(File.ReadAllBytes(path));
 
     /// <summary>
     /// The file's values as the model takes them
     /// (<c>docs/spec/inference-input-contract.toml</c> <c>[speaker_embedding.file]</c>).
     /// A zero-shot model (<c>speaker_embedding</c> without
-    /// <c>speaker_embedding_mask</c>) takes <see cref="ExpectedDim"/> values, so
+    /// <c>speaker_embedding_mask</c>) takes <paramref name="width"/> values, the
+    /// width resolved when the model was loaded (<c>PiperModel.SpeakerEmbeddingDim</c>:
+    /// the graph's axis, else config.json's <c>speaker_embedding_dim</c>), so
     /// fewer are padded with zeros and more are truncated. Any other model
     /// (the v1.12 voice-cloning exports with a mask, 256 wide) gets the values
-    /// unchanged; their width is checked against the graph at synthesis.
+    /// unchanged; their width is checked at synthesis (<c>wrong-dim</c>).
     /// </summary>
     /// <param name="values">The values the file holds (<see cref="ReadValues"/>).</param>
     /// <param name="zeroShot">The model declares speaker_embedding and no speaker_embedding_mask.</param>
+    /// <param name="width">The model's resolved <c>speaker_embedding</c> width, or <c>null</c> without that input.</param>
     /// <param name="adjusted"><c>true</c> when the values were padded or truncated (the caller warns).</param>
     /// <returns>The values to feed.</returns>
-    internal static float[] FitForModel(float[] values, bool zeroShot, out bool adjusted)
+    internal static float[] FitForModel(float[] values, bool zeroShot, int? width, out bool adjusted)
     {
         ArgumentNullException.ThrowIfNull(values);
-        adjusted = zeroShot && values.Length != ExpectedDim;
+        adjusted = zeroShot && width is int w && values.Length != w;
         if (!adjusted)
         {
             return values;
         }
 
-        var fitted = new float[ExpectedDim];
-        Array.Copy(values, fitted, Math.Min(values.Length, ExpectedDim));
+        var fitted = new float[width!.Value];
+        Array.Copy(values, fitted, Math.Min(values.Length, fitted.Length));
         return fitted;
     }
 
@@ -70,7 +71,8 @@ internal static class SpeakerEmbeddingFile
 
     /// <summary>
     /// Error line for a <c>--speaker-embedding</c> file that cannot be opened or
-    /// read (a malformed <c>.npy</c>, a raw file whose size is not a multiple of 4).
+    /// read (a malformed <c>.npy</c>, a raw file whose size is not a multiple of 4,
+    /// a file that holds no values).
     /// </summary>
     internal const string UnreadableError = "piper-plus: speaker_embedding: unreadable";
 
@@ -94,15 +96,25 @@ internal static class SpeakerEmbeddingFile
     }
 
     /// <summary>
-    /// The values the file holds, before the adjustment to <see cref="ExpectedDim"/>.
+    /// The values the file holds, before <see cref="FitForModel"/>. A file
+    /// with no values (an empty raw file, or a <c>.npy</c> whose <c>shape</c>
+    /// holds 0 values) is an error, not an embedding to zero-pad.
     /// </summary>
+    /// <exception cref="InvalidDataException">The file is malformed or holds no values.</exception>
     internal static float[] ReadValues(byte[] bytes)
     {
         ArgumentNullException.ThrowIfNull(bytes);
 
         if (bytes.AsSpan().StartsWith(NpyMagic))
         {
-            return ReadNpy(bytes);
+            float[] npyValues = ReadNpy(bytes);
+            if (npyValues.Length == 0)
+            {
+                throw new InvalidDataException(
+                    "--speaker-embedding .npy holds no values: its shape has 0 elements");
+            }
+
+            return npyValues;
         }
 
         if (bytes.Length == 0 || bytes.Length % sizeof(float) != 0)

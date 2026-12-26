@@ -1,5 +1,7 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using PiperPlus.Core.Inference;
 
 namespace PiperPlus.Core.Config;
 
@@ -38,6 +40,36 @@ public sealed class PiperConfig
     /// </summary>
     [JsonPropertyName("phoneme_type")]
     public string? PhonemeType { get; set; }
+
+    /// <summary>
+    /// Optional width of the model's <c>speaker_embedding</c> input
+    /// (<c>null</c> when config.json has no <c>speaker_embedding_dim</c>). The
+    /// graph's static width wins and this value is checked against it; when
+    /// the graph's axis is dynamic, this value is the width (Issue #1082).
+    /// </summary>
+    /// <exception cref="InvalidOperationException">
+    /// On get, when config.json's value is not a JSON integer (a fraction, a
+    /// string, a boolean), with the code <c>invalid-config-dim</c>. Loading a
+    /// model with a <c>speaker_embedding</c> input fails the same way.
+    /// </exception>
+    [JsonIgnore]
+    public int? SpeakerEmbeddingDim
+    {
+        get => SpeakerEmbeddingWidth.ConfigValue(SpeakerEmbeddingDimJson);
+        set => SpeakerEmbeddingDimJson = value is int dim ? JsonInt(dim) : default;
+    }
+
+    /// <summary>
+    /// config.json's <c>speaker_embedding_dim</c> as written: the default
+    /// (<see cref="JsonValueKind.Undefined"/>) when the key is absent. Kept
+    /// raw so a value of the wrong JSON type fails with
+    /// <c>invalid-config-dim</c> only when the model has a
+    /// <c>speaker_embedding</c> input, like the Python runtime.
+    /// </summary>
+    [JsonInclude]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    [JsonPropertyName("speaker_embedding_dim")]
+    internal JsonElement SpeakerEmbeddingDimJson { get; set; }
 
     /// <summary>
     /// Legacy espeak-ng phonemizer config. piper-plus does NOT depend on
@@ -189,6 +221,12 @@ public sealed class PiperConfig
             throw new InvalidOperationException(
                 $"inference section is missing in: {path}");
         }
+    }
+
+    private static JsonElement JsonInt(int value)
+    {
+        using JsonDocument document = JsonDocument.Parse(value.ToString(CultureInfo.InvariantCulture));
+        return document.RootElement.Clone();
     }
 }
 

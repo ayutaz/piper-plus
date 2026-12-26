@@ -111,19 +111,28 @@ public sealed class SsmlCliTests
     }
 
     [Fact]
-    public void Text_SsmlWithOutputTiming_IsAnError()
+    public void Text_SsmlWithOutputTiming_WritesTheAudioAndNoTiming()
     {
-        // Segmented SSML has no aligned durations, as in the Go and Rust CLIs.
+        // Segmented SSML has no aligned durations: the audio is written, no
+        // timing file, exit 0, and one "piper-plus: durations: unavailable"
+        // line, also with --quiet (docs/spec/onnx-io-signature.toml
+        // [runtime_feed.cli]).
         string timing = Path.Join(Path.GetTempPath(), $"piper-ssml-{Guid.NewGuid():N}.json");
         try
         {
             (int exit, string stderr, byte[]? wav) = Synthesize(
                 [], "--output-timing", timing, "--text", $"<speak>{Sentence}</speak>");
 
-            Assert.True(exit == 1, $"CLI exited {exit}: {stderr}");
-            Assert.Contains("SSML", stderr, StringComparison.Ordinal);
-            Assert.Null(wav);
+            Assert.True(exit == 0, $"CLI exited {exit}: {stderr}");
+            Assert.NotNull(wav);
             Assert.False(File.Exists(timing));
+            string line = Assert.Single(
+                stderr.Split('\n').Select(l => l.TrimEnd('\r')),
+                l => l.Contains("piper-plus: durations:", StringComparison.Ordinal));
+            Assert.Equal(
+                "piper-plus: durations: unavailable (SSML input is synthesized segment by segment, "
+                + $"so there are no aligned durations); no timing written to {timing}",
+                line);
         }
         finally
         {

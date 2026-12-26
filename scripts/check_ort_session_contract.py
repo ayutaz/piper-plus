@@ -233,7 +233,9 @@ DETECTORS: dict[str, dict[str, list[str | tuple[str, ...]]]] = {
             + r"(?:warmup_onnx_session|_warmup_session|_shared_warmup|warmup_session)\(\s*\w"
         ],
         "rs": [r"\.warmup\(\s*(?:piper_plus::)?DEFAULT_WARMUP_RUNS\s*\)"],
-        "cs": [r"\bSessionFactory\.Warmup\("],
+        # PiperModel.Warmup() (the width resolved at load, #1082) or the
+        # config-less SessionFactory.Warmup().
+        "cs": [r"\b(?:SessionFactory|[mM]odel)\.Warmup\("],
         "cpp": [r"\bwarmupModel\(\s*[\w.>-]+\s*[,)]"],
         "go": [r"(?<!func )\bwarmupAfterLoad\("],
         "js": [r"\bthis\._runWarmup\("],

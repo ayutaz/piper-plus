@@ -91,7 +91,7 @@ public static class SessionFactory
     /// Default number of warmup inference runs.
     /// ORT JIT cache stabilises in 1-2 runs; 2 provides a safety margin.
     /// </summary>
-    private const int DefaultWarmupRuns = 2;
+    internal const int DefaultWarmupRuns = 2;
 
     /// <summary>
     /// Length of the dummy phoneme input used during warmup.
@@ -381,6 +381,11 @@ public static class SessionFactory
     /// (<c>docs/spec/onnx-io-signature.toml</c> <c>[runtime_feed]</c>), so it
     /// works for single-speaker, multi-speaker, multilingual, prosody,
     /// zero-shot and voice-cloning (<c>speaker_embedding_mask</c>) models alike.
+    /// The zero <c>speaker_embedding</c> takes the graph's static width; with
+    /// no config at hand a dynamic width cannot be resolved and the warmup
+    /// fails (logged, <c>piper-plus: speaker_embedding: dim-unknown</c>).
+    /// <see cref="PiperModel.Warmup(int, ILogger?)"/> uses the width resolved
+    /// from the graph and config.json when the model was loaded.
     /// </para>
     /// <para>
     /// ダミー入力は本番と同程度の長さ (100 トークン) を使用する。ORT は形状変更時に
@@ -398,24 +403,41 @@ public static class SessionFactory
     public static void Warmup(
         InferenceSession session,
         int runs = DefaultWarmupRuns,
-        ILogger? logger = null) => Warmup(session, runs, logger, feedObserver: null);
-
-    /// <summary>
-    /// <see cref="Warmup(InferenceSession, int, ILogger?)"/>, also handing the
-    /// input names and tensors of each run to <paramref name="feedObserver"/>
-    /// (tests check them against <c>tests/fixtures/onnx_io_kinds/cases.json</c>).
-    /// </summary>
-    /// <param name="session">A configured <see cref="InferenceSession"/>.</param>
-    /// <param name="runs">Number of warmup inferences to execute.</param>
-    /// <param name="logger">Optional logger for diagnostic messages.</param>
-    /// <param name="feedObserver">Called before each run, or <c>null</c>.</param>
-    internal static void Warmup(
-        InferenceSession session,
-        int runs,
-        ILogger? logger,
-        Action<IReadOnlyList<string>, IReadOnlyList<OrtValue>>? feedObserver)
+        ILogger? logger = null)
     {
         ArgumentNullException.ThrowIfNull(session);
+
+        // Without a config the speaker_embedding width comes from the graph
+        // alone; a dynamic axis cannot be resolved, which the try below logs
+        // as a warmup failure instead of guessing 192 (#1082).
+        // PiperModel.Warmup() warms up with the width resolved at load.
+        WarmupCore(session, () => SpeakerEmbeddingWidth.Resolve(session.InputMetadata, configDim: default), runs, logger);
+    }
+
+    /// <summary>
+    /// The body of <see cref="Warmup(InferenceSession, int, ILogger?)"/> and
+    /// <see cref="PiperModel.Warmup(int, ILogger?)"/>: <paramref name="speakerEmbeddingDim"/>
+    /// gives the width of the zero <c>speaker_embedding</c> (<c>null</c> when
+    /// the model has no such input) and is called inside the try, so a width
+    /// that cannot be resolved fails the warmup without throwing.
+    /// </summary>
+    /// <param name="session">A configured <see cref="InferenceSession"/>.</param>
+    /// <param name="speakerEmbeddingDim">Gives the resolved <c>speaker_embedding</c> width.</param>
+    /// <param name="runs">Number of warmup inferences to execute.</param>
+    /// <param name="logger">Optional logger for diagnostic messages.</param>
+    /// <param name="feedObserver">
+    /// Called with the input names and tensors before each run, or <c>null</c>
+    /// (tests check them against <c>tests/fixtures/onnx_io_kinds/cases.json</c>).
+    /// </param>
+    internal static void WarmupCore(
+        InferenceSession session,
+        Func<int?> speakerEmbeddingDim,
+        int runs,
+        ILogger? logger,
+        Action<IReadOnlyList<string>, IReadOnlyList<OrtValue>>? feedObserver = null)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        ArgumentNullException.ThrowIfNull(speakerEmbeddingDim);
         logger ??= NullLogger.Instance;
 
         // PIPER_PLUS_DISABLE_WARMUP: 環境変数で warmup をスキップ
@@ -436,6 +458,9 @@ public static class SessionFactory
         {
             var sw = Stopwatch.StartNew();
 
+            // Resolved before any tensor is pinned, so a failure leaks nothing.
+            int? resolvedEmbDim = speakerEmbeddingDim();
+
             // Dummy phoneme IDs with production-like length: BOS(1) + dummy phonemes(8) + EOS(2)
             long[] phonemeIds = new long[WarmupPhonemeLength];
             phonemeIds[0] = 1; // BOS
@@ -449,7 +474,7 @@ public static class SessionFactory
             // ---- Build the feed the graph declares ----
             // The same builder PiperSession uses (docs/spec/onnx-io-signature.toml
             // [runtime_feed]): sid / lid = 0 when declared, zero prosody, a
-            // zero speaker_embedding of the graph width, and mask 0 when declared.
+            // zero speaker_embedding of the resolved width, and mask 0 when declared.
             using OnnxFeed feed = OnnxFeed.Build(
                 session.InputMetadata,
                 phonemeIds,
@@ -457,7 +482,8 @@ public static class SessionFactory
                 speakerId: 0,
                 languageId: 0,
                 prosodyFlat: null,
-                speakerEmbedding: null);
+                speakerEmbedding: null,
+                speakerEmbeddingDim: resolvedEmbDim);
 
             // A graph without "output" fails the warmup here with
             // "piper-plus: output: missing" in the warning; the load goes on

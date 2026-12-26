@@ -33,10 +33,11 @@ public record SynthesisResult(short[] Audio, float[]? Durations);
 /// <param name="NoiseW">Noise scale W for the stochastic duration predictor. Range <c>[0, 5]</c>.</param>
 /// <param name="SpeakerEmbedding">
 /// Optional speaker embedding for voice cloning, as wide as the model's
-/// <c>speaker_embedding</c> input declares (192 for zero-shot CAM++ exports,
-/// 256 for v1.12 voice-cloning exports). A model that also declares
-/// <c>sid</c> still gets <c>sid</c> (<see cref="SpeakerId"/>, which must then
-/// be 0), and a declared <c>speaker_embedding_mask</c> gets 1
+/// <c>speaker_embedding</c> input is wide (<see cref="PiperModel.SpeakerEmbeddingDim"/>:
+/// 192 for zero-shot CAM++ exports, 256 for v1.12 voice-cloning exports). A
+/// model that also declares <c>sid</c> still gets <c>sid</c>
+/// (<see cref="SpeakerId"/>, which may be non-zero), and a declared
+/// <c>speaker_embedding_mask</c> gets 1
 /// (<c>docs/spec/onnx-io-signature.toml</c> <c>[runtime_feed]</c>).
 /// </param>
 public record SynthesisInput(
@@ -50,24 +51,17 @@ public record SynthesisInput(
     float[]? SpeakerEmbedding = null)
 {
     /// <summary>
-    /// Validates that the scales are in range and that <see cref="SpeakerId"/>
-    /// and <see cref="SpeakerEmbedding"/> are not both used in the same
-    /// synthesis call. Every <see cref="PiperSession"/> synthesis method calls
-    /// this first.
+    /// Validates that the scales are in range. Every <see cref="PiperSession"/>
+    /// synthesis method calls this first.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Speaker selection is mutually exclusive: a model is conditioned on either
-    /// a discrete speaker index (<c>sid</c>) or a continuous speaker embedding
-    /// vector (<c>speaker_embedding</c>), never both. Mixing them yields an
-    /// undefined identity and is treated as a caller error rather than silently
-    /// preferring one branch. <see cref="SpeakerId"/> is considered "set" when
-    /// it is non-zero (the record's default is <c>0</c>); a non-empty
-    /// <see cref="SpeakerEmbedding"/> array is considered "set".
-    /// </para>
-    /// <para>
-    /// Mirrors the same check applied by the Python / Rust / Go runtimes when
-    /// the user passes both <c>speaker_id</c> and a reference audio / embedding.
+    /// <see cref="SpeakerId"/> and <see cref="SpeakerEmbedding"/> may be given
+    /// together: each goes to the input the graph declares for it, so a graph
+    /// with both <c>sid</c> and <c>speaker_embedding</c> (the #426 and v1.12
+    /// exports) gets both (<c>docs/spec/onnx-io-signature.toml</c>
+    /// <c>[runtime_feed]</c> <c>sid</c>), and a graph without <c>sid</c>
+    /// ignores the id as it always has.
     /// </para>
     /// <para>
     /// Scale ranges (Issue #1084, <c>docs/spec/inference-input-contract.toml</c>
@@ -81,23 +75,9 @@ public record SynthesisInput(
     /// with <c>piper-plus: scales: &lt;code&gt;</c> followed by the value, e.g.
     /// <c>piper-plus: scales: length-scale-out-of-range (length_scale=5.01, expected (0, 5])</c>.
     /// </exception>
-    /// <exception cref="ArgumentException">
-    /// Thrown when both a non-zero <see cref="SpeakerId"/> and a non-empty
-    /// <see cref="SpeakerEmbedding"/> are supplied.
-    /// </exception>
     public void Validate()
     {
         ScaleRange.Validate(NoiseScale, LengthScale, NoiseW);
-
-        bool hasSpeakerId = SpeakerId != 0;
-        bool hasSpeakerEmbedding = SpeakerEmbedding is not null && SpeakerEmbedding.Length > 0;
-
-        if (hasSpeakerId && hasSpeakerEmbedding)
-        {
-            throw new ArgumentException(
-                "SpeakerId and SpeakerEmbedding are mutually exclusive",
-                nameof(SpeakerEmbedding));
-        }
     }
 }
 
@@ -452,7 +432,7 @@ public sealed class PiperSession
         // ----- Build input tensors -----
         // The feed follows the graph (docs/spec/onnx-io-signature.toml
         // [runtime_feed]): sid / lid whenever declared (sid also alongside an
-        // embedding), speaker_embedding or zeros of the graph width, and the
+        // embedding), speaker_embedding or zeros of the resolved width, and the
         // mask only when declared. The OrtValues pin managed arrays; the feed
         // disposes them after Run().
         using OnnxFeed feed = OnnxFeed.Build(
@@ -462,7 +442,8 @@ public sealed class PiperSession
             input.SpeakerId,
             input.LanguageId,
             prosodyFlat,
-            input.SpeakerEmbedding);
+            input.SpeakerEmbedding,
+            _model.SpeakerEmbeddingDim);
 
         // ----- Build output names -----
         // Always request durations when the model has them: the

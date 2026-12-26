@@ -22,6 +22,9 @@ internal sealed class StderrWarningLogger : ILogger
     /// <summary>The prefix of a contract message, written without a level prefix.</summary>
     internal const string ContractPrefix = "piper-plus: ";
 
+    /// <summary>The prefix of the core's durations warning (<c>piper-plus: durations: wrong-dtype</c>).</summary>
+    internal const string DurationsPrefix = "piper-plus: durations:";
+
     private readonly TextWriter _output;
     private readonly bool _debug;
 
@@ -30,6 +33,15 @@ internal sealed class StderrWarningLogger : ILogger
         _output = output;
         _debug = debug;
     }
+
+    /// <summary>
+    /// Leave out the core's <c>piper-plus: durations:</c> warnings. Set with
+    /// <c>--output-timing</c>: the CLI then prints one
+    /// <c>piper-plus: durations: &lt;code&gt; (...); no timing written to &lt;path&gt;</c>
+    /// line per timing file it could not write, which replaces the warning of
+    /// each synthesis (<c>docs/spec/onnx-io-signature.toml</c> <c>[runtime_feed.cli]</c>).
+    /// </summary>
+    internal bool DropDurationsWarnings { get; init; }
 
     public IDisposable? BeginScope<TState>(TState state)
         where TState : notnull => null;
@@ -51,6 +63,11 @@ internal sealed class StderrWarningLogger : ILogger
         }
 
         string message = formatter(state, exception);
+        if (DropDurationsWarnings && message.StartsWith(DurationsPrefix, StringComparison.Ordinal))
+        {
+            return;
+        }
+
         if (message.StartsWith(ContractPrefix, StringComparison.Ordinal))
         {
             _output.WriteLine(message);

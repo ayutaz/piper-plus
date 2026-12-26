@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
+using Microsoft.Extensions.Logging;
 using Microsoft.ML.OnnxRuntime;
 
 using PiperPlus.Core.Config;
@@ -184,7 +185,7 @@ internal static partial class Program
         // --speaker-embedding
         var speakerEmbeddingOption = new Option<string?>("--speaker-embedding")
         {
-            Description = "Path to speaker embedding file (float32 values, raw binary or .npy). A zero-shot model takes 192 values (fewer are padded with zeros, more truncated); a model with speaker_embedding_mask takes them at its own width (e.g. 256)",
+            Description = "Path to speaker embedding file (float32 values, raw binary or .npy). A zero-shot model takes as many values as its speaker_embedding input is wide (fewer are padded with zeros, more truncated); a model with speaker_embedding_mask takes them at its own width (e.g. 256)",
         };
 
         // --noise_scale / --noise-scale
@@ -782,7 +783,7 @@ internal static partial class Program
                         // Direct embedding file: NumPy .npy (shared rules, Issue #1422) or raw
                         // little-endian float32. SpeakerEmbeddingFile reads both; a malformed
                         // file is an InvalidDataException. The values are fitted to the model
-                        // once it is loaded (only a zero-shot model is padded to 192).
+                        // once it is loaded (only a zero-shot model is padded to its width).
                         try
                         {
                             speakerEmbedding = SpeakerEmbeddingFile.ReadValues(File.ReadAllBytes(speakerEmbeddingPath));
@@ -1037,39 +1038,67 @@ internal static partial class Program
                     return Environment.ExitCode;
                 }
 
-                using var model = new PiperModel(session, config);
+                // PiperModel resolves the speaker_embedding width at load (#1082):
+                // dim-unknown / config-dim-mismatch / invalid-config-dim end the run
+                // with that one "piper-plus: speaker_embedding: " line, exit 1.
+                PiperModel loadedModel;
+                try
+                {
+                    loadedModel = new PiperModel(session, config);
+                }
+                catch (InvalidOperationException ex)
+                {
+                    session.Dispose();
+                    ReportSynthesisError(ex, "Failed to load model", line: null);
+                    Environment.ExitCode = 1;
+                    return Environment.ExitCode;
+                }
+
+                using PiperModel model = loadedModel;
                 LogInfo(quiet, $"Model loaded (speakers={config.NumSpeakers}, " +
                                $"hasSid={model.HasSpeakerId}, " +
                                $"hasLid={model.HasLanguageId}, " +
                                $"hasProsody={model.HasProsody})");
 
                 // --speaker-embedding file: a zero-shot model (speaker_embedding without
-                // speaker_embedding_mask) takes 192 values, padded or truncated with a
-                // warning; a model with the mask takes the values as they are
+                // speaker_embedding_mask) takes as many values as its width resolved at
+                // load (model.SpeakerEmbeddingDim), padded or truncated with a warning;
+                // a model with the mask takes the values as they are
                 // (docs/spec/inference-input-contract.toml [speaker_embedding.file]).
                 if (speakerEmbeddingFromFile && speakerEmbedding is not null)
                 {
                     bool zeroShot = model.HasSpeakerEmbedding && !model.HasSpeakerEmbeddingMask;
                     int fileLength = speakerEmbedding.Length;
-                    speakerEmbedding = SpeakerEmbeddingFile.FitForModel(speakerEmbedding, zeroShot, out bool adjusted);
+                    speakerEmbedding = SpeakerEmbeddingFile.FitForModel(
+                        speakerEmbedding, zeroShot, model.SpeakerEmbeddingDim, out bool adjusted);
                     if (adjusted)
                     {
                         Console.Error.WriteLine(
                             $"[WRN] Speaker embedding has {fileLength} values, expected "
-                            + $"{SpeakerEmbeddingFile.ExpectedDim}; padding/truncating");
+                            + $"{model.SpeakerEmbeddingDim}; padding/truncating");
                     }
                 }
 
                 // Warnings of the core (warmup, "piper-plus: durations:
                 // wrong-dtype") go to stderr; with --debug also the inputs
-                // fed to each run ("ONNX feed: ...").
-                var coreLogger = new StderrWarningLogger(Console.Error, debug && !quiet);
+                // fed to each run ("ONNX feed: ..."). With --output-timing the
+                // durations warning of each synthesis is left out: the CLI prints
+                // one "piper-plus: durations: <code>" line per timing file it does
+                // not write instead (docs/spec/onnx-io-signature.toml [runtime_feed.cli]).
+                var coreLogger = new StderrWarningLogger(Console.Error, debug && !quiet)
+                {
+                    DropDurationsWarnings = !string.IsNullOrEmpty(outputTimingPath),
+                };
+
+                // Why a timing file cannot be written for this model: missing /
+                // wrong-dtype, or null when it has a float32 durations output.
+                string? durationsProblem = DurationsProblem(session.OutputMetadata);
 
                 // Warmup: run dummy inferences to eliminate ORT JIT overhead
                 if (!noWarmup)
                 {
                     LogDebug(debug, quiet, "Running ORT warmup...");
-                    SessionFactory.Warmup(session, logger: coreLogger);
+                    model.Warmup(logger: coreLogger);
                     LogDebug(debug, quiet, "ORT warmup complete");
                 }
 
@@ -1249,13 +1278,6 @@ internal static partial class Program
                     // automatic (docs/spec/ssml-contract.toml [detection]).
                     if (SsmlParser.IsSsml(textInput))
                     {
-                        if (!string.IsNullOrEmpty(outputTimingPath))
-                        {
-                            LogError(SsmlTimingError);
-                            Environment.ExitCode = 1;
-                            return Environment.ExitCode;
-                        }
-
                         short[] ssmlAudio;
                         try
                         {
@@ -1264,14 +1286,21 @@ internal static partial class Program
                                 segment => InlinePhonemeAssembler.EncodeText(segment, phonemizer, phonemeIdMap),
                                 speaker, languageId, noiseScale, lengthScale, noiseW,
                                 phonemeSilenceMap, config.PhonemeIdMap, sentenceSilence,
-                                speakerEmbedding);
+                                speakerEmbedding, coreLogger);
                         }
                         catch (Exception ex)
                         {
-                            LogError($"Synthesis failed: {ex.Message}");
+                            ReportSynthesisError(ex, "Synthesis failed", line: null);
                             Environment.ExitCode = 1;
                             return Environment.ExitCode;
                         }
+
+                        // Segmented synthesis has no aligned durations: the audio is
+                        // written and --output-timing gets one "unavailable" line (or
+                        // missing / wrong-dtype for a model without usable durations).
+                        WriteTimingOutput(
+                            outputTimingPath, timingFormat, [], sampleRate,
+                            unavailableReason: SsmlTimingUnavailable, durationsProblem);
 
                         WriteTextModeOutput(
                             outputMode, outputFile, outputDir,
@@ -1355,7 +1384,7 @@ internal static partial class Program
                         timingEntries = timingEntries.Select(e => e with { StartMs = e.StartMs + offsetMs, EndMs = e.EndMs + offsetMs }).ToList();
                     }
 
-                    WriteTimingOutput(outputTimingPath, timingFormat, timingEntries, sampleRate, timingUnavailable, model.HasDurationOutput);
+                    WriteTimingOutput(outputTimingPath, timingFormat, timingEntries, sampleRate, timingUnavailable ? NoDurationsReturned : null, durationsProblem);
 
                     WriteTextModeOutput(
                         outputMode, outputFile, outputDir,
@@ -1441,7 +1470,7 @@ internal static partial class Program
                                     $"Streamed utterance {utteranceIndex + 1} ({audio.Length} samples)");
                             }
 
-                            WriteTimingOutput(TimingPathForUtterance(outputTimingPath, utteranceIndex + 1), timingFormat, timingEntries, sampleRate, timingUnavailable, model.HasDurationOutput);
+                            WriteTimingOutput(TimingPathForUtterance(outputTimingPath, utteranceIndex + 1), timingFormat, timingEntries, sampleRate, timingUnavailable ? NoDurationsReturned : null, durationsProblem);
                             utteranceIndex++;
                         }
 
@@ -1659,13 +1688,6 @@ internal static partial class Program
 
                                 if (SsmlParser.IsSsml(textToPhon))
                                 {
-                                    if (!string.IsNullOrEmpty(outputTimingPath))
-                                    {
-                                        LogError($"{SsmlTimingError} (line {utteranceIndex + 1})");
-                                        Environment.ExitCode = 1;
-                                        return Environment.ExitCode;
-                                    }
-
                                     uttSsml = textToPhon;
                                     phonemeIdsLong = [];
                                     LogDebug(debug, quiet, $"JSONL text line {utteranceIndex}: SSML input");
@@ -1731,7 +1753,10 @@ internal static partial class Program
                                             jsonlPhonemizer!.GetPhonemeIdMap() ?? config.PhonemeIdMap),
                                         uttSpeaker, uttLanguageId, noiseScale, lengthScale, noiseW,
                                         phonemeSilenceMap, config.PhonemeIdMap, sentenceSilence,
-                                        uttSpeakerEmbedding);
+                                        uttSpeakerEmbedding, coreLogger);
+
+                                    // Segmented: no aligned durations for this line's timing file.
+                                    timingUnavailable = true;
                                 }
                                 else
                                 {
@@ -1774,7 +1799,15 @@ internal static partial class Program
                                 timingEntries = timingEntries.Select(e => e with { StartMs = e.StartMs + offsetMs, EndMs = e.EndMs + offsetMs }).ToList();
                             }
 
-                            WriteTimingOutput(TimingPathForUtterance(outputTimingPath, utteranceIndex + 1), timingFormat, timingEntries, sampleRate, timingUnavailable, model.HasDurationOutput);
+                            string? uttUnavailable = null;
+                            if (timingUnavailable)
+                            {
+                                uttUnavailable = uttSsml is not null ? SsmlTimingUnavailable : NoDurationsReturned;
+                            }
+
+                            WriteTimingOutput(
+                                TimingPathForUtterance(outputTimingPath, utteranceIndex + 1), timingFormat, timingEntries, sampleRate,
+                                uttUnavailable, durationsProblem);
                             utteranceIndex++;
                         }
 
@@ -1815,8 +1848,16 @@ internal static partial class Program
     /// of the segments and breaks has no single duration tensor (as in the Go
     /// and Rust CLIs).
     /// </summary>
-    private const string SsmlTimingError =
-        "--output-timing is not available for SSML input: segmented synthesis has no aligned phoneme timing";
+    /// <summary>
+    /// The <c>unavailable</c> reason for SSML input with <c>--output-timing</c>:
+    /// the document is synthesized segment by segment, so no durations line
+    /// up with its phonemes.
+    /// </summary>
+    private const string SsmlTimingUnavailable =
+        "SSML input is synthesized segment by segment, so there are no aligned durations";
+
+    /// <summary>The <c>unavailable</c> reason when a synthesis returned no durations.</summary>
+    private const string NoDurationsReturned = "the synthesis returned no durations";
 
     /// <summary>
     /// Synthesize an SSML document (Issue #1080) with
@@ -1830,7 +1871,7 @@ internal static partial class Program
     /// Each segment goes through <see cref="SynthesizeWithPhonemeSilence"/>,
     /// so <c>--phoneme-silence</c> applies inside a segment, as in the Go and
     /// Rust CLIs. The segments are synthesized by a session with no sentence
-    /// silence of its own.
+    /// silence of its own, reporting through <paramref name="logger"/>.
     /// </remarks>
     /// <returns>Mono int16 PCM audio.</returns>
     /// <exception cref="ArgumentException">The document is over the SSML size limit.</exception>
@@ -1846,9 +1887,12 @@ internal static partial class Program
         Dictionary<string, float>? phonemeSilenceMap,
         Dictionary<string, int[]> phonemeIdMap,
         float sentenceSilence,
-        float[]? speakerEmbedding)
+        float[]? speakerEmbedding,
+        ILogger logger)
     {
-        var segmentSession = new PiperSession(model) { SentenceSilenceSeconds = 0f };
+        // The CLI's logger, so a non-float32 durations output warns here as in
+        // the other paths (and is left out with --output-timing).
+        var segmentSession = new PiperSession(model) { SentenceSilenceSeconds = 0f, Logger = logger };
         return SsmlSynthesizer.Synthesize(
             ssml,
             model.SampleRate,
@@ -1888,15 +1932,12 @@ internal static partial class Program
         int hopSize = 256,
         Action? timingUnavailable = null)
     {
-        // When a speaker embedding is supplied, the speaker id is 0 (the two
-        // are mutually exclusive — see SynthesisInput.Validate); a graph that
-        // declares sid still gets sid = 0 alongside the embedding
-        // (docs/spec/onnx-io-signature.toml [runtime_feed]). The CLI mutex
-        // check already prevents an *explicit* --speaker alongside cloning
-        // options, so the only sid value that can reach this method when
-        // speakerEmbedding != null is the default 0. We still set it
-        // explicitly to make the intent obvious to readers.
-        int effectiveSpeaker = speakerEmbedding is null ? speaker : 0;
+        // A graph that declares sid gets the speaker id also alongside an
+        // embedding (docs/spec/onnx-io-signature.toml [runtime_feed] sid): a
+        // JSONL line may carry both speaker_id and speaker_embedding. The
+        // --speaker flag together with --speaker-embedding / --reference-audio
+        // is still refused up front, as in the Rust and Go CLIs.
+        int effectiveSpeaker = speaker;
 
         // Normal (non-split) path
         if (phonemeSilenceMap is null || phonemeSilenceMap.Count == 0)

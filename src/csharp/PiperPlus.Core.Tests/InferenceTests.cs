@@ -340,7 +340,7 @@ public class InferenceTests
     }
 
     // ----------------------------------------------------------------
-    // SpeakerId × SpeakerEmbedding mutual-exclusion validation
+    // SpeakerId × SpeakerEmbedding validation (both may be given)
     //
     // PiperSession routes every Synthesize* entry point through
     // SynthesisInput.Validate(), which enforces that callers cannot
@@ -388,12 +388,11 @@ public class InferenceTests
     }
 
     [Fact]
-    public void Synthesize_BothSet_ThrowsArgumentException()
+    public void Synthesize_BothSet_IsAccepted()
     {
-        // Non-default SpeakerId AND non-empty SpeakerEmbedding -> the
-        // mutex contract fires. The message is asserted to keep the
-        // diagnostic stable across runtimes (Python / Rust / Go raise
-        // the same wording).
+        // A non-default SpeakerId AND a non-empty SpeakerEmbedding are both
+        // fed to a graph that declares sid and speaker_embedding
+        // (docs/spec/onnx-io-signature.toml [runtime_feed] sid).
         float[] embedding = new float[256];
         embedding[0] = 0.5f;
 
@@ -402,8 +401,7 @@ public class InferenceTests
             SpeakerId: 5,
             SpeakerEmbedding: embedding);
 
-        ArgumentException ex = Assert.Throws<ArgumentException>(() => input.Validate());
-        Assert.Contains("mutually exclusive", ex.Message);
+        Assert.Null(Record.Exception(() => input.Validate()));
     }
 
     [Fact]
