@@ -113,15 +113,19 @@ func (c *VoiceConfig) languageCount() int64 {
 func (c *VoiceConfig) CheckLanguageID(id int64) (send bool, err error) {
 	if len(c.LanguageIDMap) == 0 && c.NumLanguages <= 1 {
 		if id < 0 {
-			return false, &JSONLIDError{Field: "language_id", Code: JSONLIDErrOutOfRange,
-				Value: strconv.FormatInt(id, 10)}
+			return false, &JSONLIDError{
+				Field: "language_id", Code: JSONLIDErrOutOfRange,
+				Value: strconv.FormatInt(id, 10),
+			}
 		}
 		return false, nil
 	}
 	if n := c.languageCount(); id < 0 || id >= n {
-		return false, &JSONLIDError{Field: "language_id", Code: JSONLIDErrOutOfRange,
+		return false, &JSONLIDError{
+			Field: "language_id", Code: JSONLIDErrOutOfRange,
 			Value: strconv.FormatInt(id, 10),
-			Want:  fmt.Sprintf("the model takes 0 to %d", n-1)}
+			Want:  fmt.Sprintf("the model takes 0 to %d", n-1),
+		}
 	}
 	return true, nil
 }

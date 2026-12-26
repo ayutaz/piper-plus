@@ -153,6 +153,27 @@ internal static partial class Program
         return 0f;
     }
 
+    /// <summary>
+    /// Reads the process working directory (a test replaces it to stand for a
+    /// deleted one, where Linux getcwd fails with ENOENT).
+    /// </summary>
+    internal static Func<string> CurrentDirectory { get; set; } = Directory.GetCurrentDirectory;
+
+    /// <summary>
+    /// The --output_dir of a parse, else the working directory. The working
+    /// directory is read here, when a synthesis needs it, and not by a
+    /// default-value factory: System.CommandLine runs those during Parse(),
+    /// also for --version / --help, and on Linux getcwd fails with ENOENT in
+    /// a deleted directory (#784 / #735).
+    /// </summary>
+    internal static DirectoryInfo OutputDirectory(ParseResult parseResult)
+    {
+        Option<DirectoryInfo?> option = parseResult.RootCommandResult.Command.Options
+            .OfType<Option<DirectoryInfo?>>()
+            .Single(o => o.Name == "--output_dir");
+        return parseResult.GetValue(option) ?? new DirectoryInfo(CurrentDirectory());
+    }
+
     internal static RootCommand BuildRootCommand()
     {
         // --model / -m
@@ -168,10 +189,12 @@ internal static partial class Program
         { Description = "Output WAV file path ('-' for stdout)" };
 
         // --output_dir / --output-dir / -d
-        var outputDirOption = new Option<DirectoryInfo>("--output_dir", "--output-dir", "-d")
+        // No default-value factory: the working directory is read only when a
+        // synthesis needs it (OutputDirectory), so --version and --help work
+        // from a deleted working directory (#784).
+        var outputDirOption = new Option<DirectoryInfo?>("--output_dir", "--output-dir", "-d")
         {
             Description = "Output directory (default: current directory)",
-            DefaultValueFactory = _ => new DirectoryInfo(Directory.GetCurrentDirectory()),
         };
 
         // --output_raw / --output-raw
@@ -761,7 +784,7 @@ internal static partial class Program
                 }
 
                 string? outputFile = parseResult.GetValue(outputFileOption);
-                DirectoryInfo outputDir = parseResult.GetValue(outputDirOption)!;
+                DirectoryInfo outputDir = OutputDirectory(parseResult);
 
                 // Validate --text and --json-input are mutually exclusive
                 if (!string.IsNullOrEmpty(textInput) && jsonInput)

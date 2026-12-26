@@ -289,8 +289,10 @@ func caseRuns(t *testing.T, fx cliOnnxFixture, c cliOnnxCase, dir string) []cliR
 			line["speaker_id"] = 1
 			line["speaker_embedding"] = unitEmbeddingValues(*c.SpeakerEmbeddingWidth)
 			if c.Language != nil {
-				textLine := map[string]any{"text": "a bad cab", "language": *c.Language,
-					"speaker_id": 1, "speaker_embedding": line["speaker_embedding"]}
+				textLine := map[string]any{
+					"text": "a bad cab", "language": *c.Language,
+					"speaker_id": 1, "speaker_embedding": line["speaker_embedding"],
+				}
 				textBatch := writeLines(t, dir, scenario+"-text.jsonl", textLine)
 				d := outDir()
 				runs = append(runs, cliRun{
