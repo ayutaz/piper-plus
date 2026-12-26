@@ -117,6 +117,30 @@ public sealed class SsmlSessionInferenceTests : IDisposable
     }
 
     [Fact]
+    public void SynthesizeText_ProsodyRate_MultipliesTheConfigLengthScale_WhenUnset()
+    {
+        // #1071 x #1080: an encode that leaves LengthScale unset takes the
+        // config.json inference value, and the segment's rate multiplies
+        // that value (null * rate must not drop the rate).
+        string modelPath = FindRepoFile("test", "models", "multilingual-test-medium.onnx");
+        PiperConfig config = PiperConfig.LoadFromFile(modelPath + ".json");
+        config.Inference.LengthScale = 0.8f;
+        using var model = new PiperModel(new InferenceSession(modelPath, new SessionOptions()), config);
+        var session = new PiperSession(model);
+
+        short[] audio = session.SynthesizeText(
+            "<speak><prosody rate=\"x-slow\">uno</prosody></speak>",
+            _ => Input(0.9f) with { LengthScale = null });
+
+        short[] expected =
+        [
+            .. PiperSession.ConvertToInt16(session.SynthesizeToFloat(Input(0.8f * 1.5f))),
+            .. new short[(int)Math.Round(model.SampleRate * 0.2, MidpointRounding.ToEven)],
+        ];
+        Assert.Equal(expected, audio);
+    }
+
+    [Fact]
     public void SynthesizeText_Break_InsertsSilenceBetweenSegments()
     {
         var encoded = new List<string>();

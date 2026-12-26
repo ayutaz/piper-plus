@@ -747,8 +747,10 @@ class TestCreateOrtSessionCache:
 
 
 @pytest.mark.unit
-class TestSpeakerEmbeddingDefaultDim:
-    """A graph whose embedding axis is symbolic gets PiperVoice's 192 (CAM++)."""
+class TestSpeakerEmbeddingDimFromConfig:
+    """A graph whose embedding axis is symbolic takes the config's
+    ``speaker_embedding_dim``; without one it fails instead of assuming 192
+    (#1082, tests/fixtures/config/config_interpretation_cases.json)."""
 
     @staticmethod
     def _dynamic_dim_session() -> MagicMock:
@@ -758,21 +760,40 @@ class TestSpeakerEmbeddingDefaultDim:
                 inp.shape = ["batch", "emb_dim"]
         return session
 
-    def test_warmup_feeds_192_dims(self):
+    @pytest.mark.parametrize("dim", [192, 256])
+    def test_warmup_feeds_config_dim(self, dim):
         session = self._dynamic_dim_session()
 
-        warmup_session(session)
+        warmup_session(session, {"speaker_embedding_dim": dim})
 
         feed = session.run.call_args[0][1]
-        assert feed["speaker_embedding"].shape == (1, 192)
+        assert feed["speaker_embedding"].shape == (1, dim)
 
-    def test_synthesize_feeds_192_dims(self):
+    @pytest.mark.parametrize("dim", [192, 256])
+    def test_synthesize_feeds_config_dim(self, dim):
         session = self._dynamic_dim_session()
 
-        synthesize(session, [1, 8, 2])
+        synthesize(session, [1, 8, 2], config={"speaker_embedding_dim": dim})
 
         feed = session.run.call_args[0][1]
-        assert feed["speaker_embedding"].shape == (1, 192)
+        assert feed["speaker_embedding"].shape == (1, dim)
+
+    def test_no_config_dim_is_an_error(self):
+        session = self._dynamic_dim_session()
+
+        with pytest.raises(ValueError, match="speaker_embedding: dim-unknown"):
+            warmup_session(session, {})
+        with pytest.raises(ValueError, match="speaker_embedding: dim-unknown"):
+            synthesize(session, [1, 8, 2], config={})
+        session.run.assert_not_called()
+
+    def test_config_dim_must_match_static_graph(self):
+        session = _make_mock_session(
+            has_speaker_embedding=True, speaker_embedding_dim=192
+        )
+
+        with pytest.raises(ValueError, match="speaker_embedding: config-dim-mismatch"):
+            synthesize(session, [1, 8, 2], config={"speaker_embedding_dim": 256})
 
 
 _BOS, _EOS, _PAD = 1, 2, 0

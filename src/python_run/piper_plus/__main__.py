@@ -435,16 +435,37 @@ def main() -> None:
         "--speaker-embedding",
         "--speaker_embedding",
         metavar="FILE",
-        help="Path to speaker embedding file (.npy, 192-dim float32) for zero-shot TTS",
+        help=(
+            "Path to speaker embedding file (.npy float32, as many values as "
+            "the model's speaker_embedding input) for zero-shot TTS"
+        ),
     )
     parser.add_argument(
-        "--length-scale", "--length_scale", type=float, help="Phoneme length"
+        "--length-scale",
+        "--length_scale",
+        type=float,
+        help=(
+            "Phoneme length (default: the model config's inference.length_scale, "
+            "else 1.0)"
+        ),
     )
     parser.add_argument(
-        "--noise-scale", "--noise_scale", type=float, help="Generator noise"
+        "--noise-scale",
+        "--noise_scale",
+        type=float,
+        help=(
+            "Generator noise (default: the model config's inference.noise_scale, "
+            "else 0.4)"
+        ),
     )
     parser.add_argument(
-        "--noise-w", "--noise_w", type=float, help="Phoneme width noise"
+        "--noise-w",
+        "--noise_w",
+        type=float,
+        help=(
+            "Phoneme width noise (default: the model config's inference.noise_w, "
+            "else 0.5)"
+        ),
     )
     parser.add_argument("--cuda", action="store_true", help="Use GPU")
     parser.add_argument(

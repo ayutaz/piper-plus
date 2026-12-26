@@ -1,5 +1,7 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using PiperPlus.Core.Inference;
 
 namespace PiperPlus.Core.Config;
 
@@ -25,19 +27,57 @@ public sealed class PiperConfig
     [JsonPropertyName("audio")]
     public AudioConfig Audio { get; set; } = null!;
 
+    /// <summary>
+    /// The <c>inference</c> section. Optional: a config without it reads as an
+    /// empty section, so every scale falls back (see <see cref="InferenceScales"/>).
+    /// </summary>
     [JsonPropertyName("inference")]
-    public InferenceConfig Inference { get; set; } = null!;
+    public InferenceConfig Inference { get; set; } = new();
 
     // ----------------------------------------------------------------
     // Optional fields
     // ----------------------------------------------------------------
 
     /// <summary>
-    /// Phoneme type recorded in config.json (e.g. "openjtalk" or "multilingual").
-    /// Deserialized for completeness only; the C# runtime does not branch on it.
+    /// Phoneme type recorded in config.json. Accepted values are exactly
+    /// <c>openjtalk</c>, <c>bilingual</c> and <c>multilingual</c>; only an
+    /// absent key means <c>multilingual</c>. Anything else, including a JSON
+    /// <c>null</c> or a number, fails the load (see
+    /// <see cref="ParsePhonemeType"/>, Issue #1082).
     /// </summary>
     [JsonPropertyName("phoneme_type")]
+    [JsonConverter(typeof(PhonemeTypeJsonConverter))]
     public string? PhonemeType { get; set; }
+
+    /// <summary>
+    /// Optional width of the model's <c>speaker_embedding</c> input
+    /// (<c>null</c> when config.json has no <c>speaker_embedding_dim</c>). The
+    /// graph's static width wins and this value is checked against it; when
+    /// the graph's axis is dynamic, this value is the width (Issue #1082).
+    /// </summary>
+    /// <exception cref="InvalidOperationException">
+    /// On get, when config.json's value is not a JSON integer (a fraction, a
+    /// string, a boolean), with the code <c>invalid-config-dim</c>. Loading a
+    /// model with a <c>speaker_embedding</c> input fails the same way.
+    /// </exception>
+    [JsonIgnore]
+    public int? SpeakerEmbeddingDim
+    {
+        get => SpeakerEmbeddingWidth.ConfigValue(SpeakerEmbeddingDimJson);
+        set => SpeakerEmbeddingDimJson = value is int dim ? JsonInt(dim) : default;
+    }
+
+    /// <summary>
+    /// config.json's <c>speaker_embedding_dim</c> as written: the default
+    /// (<see cref="JsonValueKind.Undefined"/>) when the key is absent. Kept
+    /// raw so a value of the wrong JSON type fails with
+    /// <c>invalid-config-dim</c> only when the model has a
+    /// <c>speaker_embedding</c> input, like the Python runtime.
+    /// </summary>
+    [JsonInclude]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    [JsonPropertyName("speaker_embedding_dim")]
+    internal JsonElement SpeakerEmbeddingDimJson { get; set; }
 
     /// <summary>
     /// Legacy espeak-ng phonemizer config. piper-plus does NOT depend on
@@ -184,10 +224,101 @@ public sealed class PiperConfig
                 $"audio section is missing in: {path}");
         }
 
-        if (config.Inference is null)
+        // The inference section is optional (#1071): "inference": null or no
+        // key reads as an empty section, so every scale falls back.
+        config.Inference ??= new InferenceConfig();
+
+        ResolvePhonemeType(config.PhonemeType);
+    }
+
+    /// <summary>Error prefix of a config.json value the runtime cannot use.</summary>
+    internal const string ErrorPrefix = "piper-plus: config: ";
+
+    /// <summary>
+    /// The phonemizer config.json's raw <c>phoneme_type</c> selects, like
+    /// <see cref="ResolvePhonemeType"/>: the default
+    /// <see cref="JsonElement"/> (<see cref="JsonValueKind.Undefined"/>) is
+    /// an absent key and means <c>multilingual</c>; a value that is not a
+    /// string (<c>null</c>, a number) is unsupported.
+    /// </summary>
+    /// <param name="phonemeType">The raw JSON value, or the default when the key is absent.</param>
+    /// <returns><c>"openjtalk"</c> or <c>"multilingual"</c>.</returns>
+    /// <exception cref="InvalidOperationException">
+    /// The value is not accepted, with the code <c>unsupported-phoneme-type</c>.
+    /// </exception>
+    internal static string ParsePhonemeType(JsonElement phonemeType) => phonemeType.ValueKind switch
+    {
+        JsonValueKind.Undefined => ResolvePhonemeType(null),
+        JsonValueKind.String => ResolvePhonemeType(phonemeType.GetString()),
+        _ => throw UnsupportedPhonemeType(phonemeType.GetRawText()),
+    };
+
+    /// <summary>
+    /// The phonemizer a <c>phoneme_type</c> value selects: <c>openjtalk</c>,
+    /// or <c>multilingual</c> for <c>multilingual</c>, the legacy alias
+    /// <c>bilingual</c> and an absent key.
+    /// </summary>
+    /// <param name="phonemeType">The config's <c>phoneme_type</c>, or <c>null</c> when absent.</param>
+    /// <returns><c>"openjtalk"</c> or <c>"multilingual"</c>.</returns>
+    /// <exception cref="InvalidOperationException">
+    /// Any other value (<c>espeak</c>, <c>text</c>, an unknown or empty
+    /// string, other casing), with the code <c>unsupported-phoneme-type</c>.
+    /// </exception>
+    internal static string ResolvePhonemeType(string? phonemeType) => phonemeType switch
+    {
+        null or "multilingual" or "bilingual" => "multilingual",
+        "openjtalk" => "openjtalk",
+        _ => throw UnsupportedPhonemeType("\"" + phonemeType + "\""),
+    };
+
+    /// <summary>The load error for a <c>phoneme_type</c> written as <paramref name="shown"/>.</summary>
+    /// <param name="shown">The value as it appears in config.json.</param>
+    /// <returns>The exception to throw.</returns>
+    internal static InvalidOperationException UnsupportedPhonemeType(string shown) => new(
+        ErrorPrefix + "unsupported-phoneme-type (phoneme_type " + shown
+        + " is not supported; use openjtalk, bilingual or multilingual)");
+
+    private static JsonElement JsonInt(int value)
+    {
+        using JsonDocument document = JsonDocument.Parse(value.ToString(CultureInfo.InvariantCulture));
+        return document.RootElement.Clone();
+    }
+}
+
+/// <summary>
+/// Reads <c>phoneme_type</c>: a string as is (checked by
+/// <see cref="PiperConfig.ResolvePhonemeType"/> after the load); a JSON
+/// <c>null</c> or any other type fails with <c>unsupported-phoneme-type</c>
+/// instead of reading as an absent key or failing with a JSON type error.
+/// </summary>
+internal sealed class PhonemeTypeJsonConverter : JsonConverter<string>
+{
+    /// <inheritdoc/>
+    public override bool HandleNull => true;
+
+    /// <inheritdoc/>
+    public override string? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType == JsonTokenType.String)
         {
-            throw new InvalidOperationException(
-                $"inference section is missing in: {path}");
+            return reader.GetString();
+        }
+
+        using JsonDocument value = JsonDocument.ParseValue(ref reader);
+        throw PiperConfig.UnsupportedPhonemeType(value.RootElement.GetRawText());
+    }
+
+    /// <inheritdoc/>
+    public override void Write(Utf8JsonWriter writer, string? value, JsonSerializerOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(writer);
+        if (value is null)
+        {
+            writer.WriteNullValue();
+        }
+        else
+        {
+            writer.WriteStringValue(value);
         }
     }
 }
@@ -210,16 +341,55 @@ public sealed class AudioConfig
 /// <summary>
 /// "inference" section of config.json.
 /// </summary>
+/// <remarks>
+/// A key the config omits reads as the fallback of
+/// <see cref="InferenceScales"/>; <see cref="NoiseW"/> reads the legacy key
+/// <c>noise_scale_w</c> when <c>noise_w</c> is absent. Synthesis resolves the
+/// scales with <see cref="InferenceScales.Resolve"/>, where a value the
+/// caller gives wins over these.
+/// </remarks>
 public sealed class InferenceConfig
 {
+    [JsonIgnore]
+    public float NoiseScale
+    {
+        get => InferenceScales.Resolve(null, null, null, this).NoiseScale;
+        set => ConfiguredNoiseScale = value;
+    }
+
+    [JsonIgnore]
+    public float LengthScale
+    {
+        get => InferenceScales.Resolve(null, null, null, this).LengthScale;
+        set => ConfiguredLengthScale = value;
+    }
+
+    [JsonIgnore]
+    public float NoiseW
+    {
+        get => InferenceScales.Resolve(null, null, null, this).NoiseW;
+        set => ConfiguredNoiseW = value;
+    }
+
+    /// <summary>The config's <c>noise_scale</c>, or <c>null</c> when absent.</summary>
+    [JsonInclude]
     [JsonPropertyName("noise_scale")]
-    public float NoiseScale { get; set; } = 0.4f;
+    internal float? ConfiguredNoiseScale { get; set; }
 
+    /// <summary>The config's <c>length_scale</c>, or <c>null</c> when absent.</summary>
+    [JsonInclude]
     [JsonPropertyName("length_scale")]
-    public float LengthScale { get; set; } = 1.0f;
+    internal float? ConfiguredLengthScale { get; set; }
 
+    /// <summary>The config's <c>noise_w</c>, or <c>null</c> when absent.</summary>
+    [JsonInclude]
     [JsonPropertyName("noise_w")]
-    public float NoiseW { get; set; } = 0.5f;
+    internal float? ConfiguredNoiseW { get; set; }
+
+    /// <summary>The legacy key <c>noise_scale_w</c>, read only when <c>noise_w</c> is absent.</summary>
+    [JsonInclude]
+    [JsonPropertyName("noise_scale_w")]
+    internal float? ConfiguredNoiseScaleW { get; set; }
 }
 
 /// <summary>

@@ -18,11 +18,11 @@ Options:
   -s, --speaker <SPEAKER>
           話者 ID (デフォルト: 0)
       --noise-scale <NOISE_SCALE>
-          生成ノイズスケール [default: 0.4]
+          生成ノイズスケール (未指定なら config.json の inference 節、無ければ 0.4)
       --length-scale <LENGTH_SCALE>
-          音素長さスケール [default: 1]
+          音素長さスケール (未指定なら config.json の inference 節、無ければ 1.0)
       --noise-w <NOISE_W>
-          音素幅ノイズ [default: 0.5]
+          音素幅ノイズ (未指定なら config.json の inference 節の noise_w / noise_scale_w、無ければ 0.5)
       --device <DEVICE>
           実行デバイス [default: auto]
       --debug

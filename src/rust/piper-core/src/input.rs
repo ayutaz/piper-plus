@@ -192,6 +192,11 @@ impl JsonlUtterance {
     }
 
     /// SynthesisRequest に変換 (move semantics — self を消費して clone を回避)
+    ///
+    /// scales は呼び出し側が明示した値としてそのまま使う。指定の無い scale を
+    /// config.json の `inference` 節から取るには、
+    /// [`crate::engine::OnnxEngine::resolve_scales`] で決めた値を渡す
+    /// (Issue #1071)。
     pub fn to_request(self, noise_scale: f32, length_scale: f32, noise_w: f32) -> SynthesisRequest {
         let prosody_features = self.prosody_features.map(|features| {
             features

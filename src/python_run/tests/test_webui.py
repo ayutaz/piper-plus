@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 try:
     import gradio as gr
+
     from piper_plus.sample_texts import SAMPLE_TEXTS, get_sample_by_category
     from piper_plus.training_manager import CHECKPOINT_FLAGS
     from piper_plus.webui import (
@@ -27,8 +28,10 @@ try:
         find_checkpoints,
         get_available_models,
         get_language_from_model,
+        get_model_scales,
         start_training,
         synthesize_speech,
+        update_scale_sliders,
         update_start_mode,
         update_templates,
         validate_dataset,
@@ -40,7 +43,11 @@ except ImportError:
 
 
 TRAINER_MAIN = (
-    Path(__file__).resolve().parents[3] / "src" / "python" / "piper_train" / "__main__.py"
+    Path(__file__).resolve().parents[3]
+    / "src"
+    / "python"
+    / "piper_train"
+    / "__main__.py"
 )
 
 
@@ -319,9 +326,7 @@ class TestTrainingStartOptions:
     def test_finetune_needs_the_base_phoneme_ids(self, tmp_path):
         """A released base ships config.json next to base.ckpt (releases/zs-v1)."""
         dataset = _preprocessed(tmp_path / "data")
-        base = _preprocessed(
-            tmp_path / "base", phoneme_id_map={**PHONEMES, "a": [4]}
-        )
+        base = _preprocessed(tmp_path / "base", phoneme_id_map={**PHONEMES, "a": [4]})
         checkpoint = base / "base.ckpt"
         checkpoint.touch()
 
@@ -329,7 +334,9 @@ class TestTrainingStartOptions:
 
         assert "prepare_single_speaker_finetune.py" in error
 
-        aligned = _preprocessed(tmp_path / "aligned", phoneme_id_map={**PHONEMES, "a": [4]})
+        aligned = _preprocessed(
+            tmp_path / "aligned", phoneme_id_map={**PHONEMES, "a": [4]}
+        )
         assert check_start_options("finetune", str(checkpoint), str(aligned)) is None
 
     def test_find_checkpoints_lists_newest_first(self, tmp_path):
@@ -389,3 +396,105 @@ class TestTrainingStartOptions:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+_CONFIG_CASES = json.loads(
+    (
+        Path(__file__).resolve().parents[3]
+        / "tests/fixtures/config/config_interpretation_cases.json"
+    ).read_text(encoding="utf-8")
+)
+
+
+def _write_model(tmp_path: Path, config: dict, *, name: str = "voice.onnx") -> Path:
+    model = tmp_path / name
+    model.write_bytes(b"")
+    (tmp_path / f"{name}.json").write_text(json.dumps(config), encoding="utf-8")
+    return model
+
+
+@pytest.mark.skipif(not WEBUI_AVAILABLE, reason="WebUI dependencies not installed")
+class TestScaleSliders:
+    """The scale sliders start at the model config's values (Issue #1071).
+
+    A slider always sends a value, so it has to start where PiperVoice would
+    be without one: the config's ``inference`` section, else 0.4 / 1.0 / 0.5.
+    """
+
+    @pytest.mark.parametrize(
+        "case",
+        [c for c in _CONFIG_CASES["scales"]["cases"] if not c["explicit"]],
+        ids=lambda c: c["name"],
+    )
+    def test_get_model_scales_follows_the_config(self, tmp_path, case):
+        config = {"audio": {"sample_rate": 22050}}
+        if case["config_inference"] is not None:
+            config["inference"] = case["config_inference"]
+        model = _write_model(tmp_path, config)
+        expected = case["expected"]
+        assert get_model_scales(str(model)) == pytest.approx(
+            (expected["length_scale"], expected["noise_scale"], expected["noise_w"])
+        )
+
+    def test_zs_v1_config(self, tmp_path):
+        model = _write_model(
+            tmp_path,
+            {"inference": {"noise_scale": 0.667, "length_scale": 1.0, "noise_w": 0.8}},
+        )
+        assert get_model_scales(str(model)) == pytest.approx((1.0, 0.667, 0.8))
+
+    def test_without_inference_section(self, tmp_path):
+        model = _write_model(tmp_path, {"audio": {"sample_rate": 22050}})
+        assert get_model_scales(str(model)) == pytest.approx((1.0, 0.4, 0.5))
+
+    def test_config_json_next_to_the_model(self, tmp_path):
+        model = tmp_path / "voice.onnx"
+        model.write_bytes(b"")
+        (tmp_path / "config.json").write_text(
+            json.dumps({"inference": {"noise_scale": 0.6}}), encoding="utf-8"
+        )
+        assert get_model_scales(str(model)) == pytest.approx((1.0, 0.6, 0.5))
+
+    def test_no_model_or_unreadable_config_gives_fallback(self, tmp_path):
+        assert get_model_scales("") == pytest.approx((1.0, 0.4, 0.5))
+        model = tmp_path / "voice.onnx"
+        model.write_bytes(b"")
+        (tmp_path / "voice.onnx.json").write_text("{not json", encoding="utf-8")
+        assert get_model_scales(str(model)) == pytest.approx((1.0, 0.4, 0.5))
+
+    def test_values_outside_the_sliders_are_clamped(self, tmp_path):
+        model = _write_model(
+            tmp_path,
+            {"inference": {"noise_scale": 1.5, "length_scale": 3.0, "noise_w": -1}},
+        )
+        assert get_model_scales(str(model)) == pytest.approx((2.0, 1.0, 0.0))
+
+    def test_update_scale_sliders(self, tmp_path):
+        model = _write_model(
+            tmp_path,
+            {"inference": {"noise_scale": 0.667, "length_scale": 1.0, "noise_w": 0.8}},
+        )
+        updates = update_scale_sliders(str(model))
+        assert [u["value"] for u in updates] == pytest.approx([1.0, 0.667, 0.8])
+
+    def test_interface_starts_at_the_first_model_config(self, tmp_path):
+        _write_model(
+            tmp_path,
+            {
+                "language": {"code": "en"},
+                "inference": {
+                    "noise_scale": 0.667,
+                    "length_scale": 1.0,
+                    "noise_w": 0.8,
+                },
+            },
+        )
+        interface = create_interface(tmp_path)
+        sliders = {
+            block.label: block.value
+            for block in interface.blocks.values()
+            if isinstance(block, gr.Slider)
+        }
+        assert sliders["Speed (Length Scale)"] == pytest.approx(1.0)
+        assert sliders["Noise Scale"] == pytest.approx(0.667)
+        assert sliders["Noise Width"] == pytest.approx(0.8)

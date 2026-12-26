@@ -50,6 +50,7 @@ on:
       # their API test reads the splitter contract fixture (#1078).
       - 'src/python_run/piper_plus/text_splitter.py'
       - 'tests/fixtures/text_splitter/contract.json'
+      - 'tests/fixtures/config/config_interpretation_cases.json'
       # Mounted into the image for the API test's pt dialect cases (#1399).
       - 'tests/fixtures/g2p/pt_dialect_parity.json'
       - 'tests/fixtures/ssml/contract.json'
@@ -147,6 +148,7 @@ on:
       # their API test reads the splitter contract fixture (#1078).
       - 'src/python_run/piper_plus/text_splitter.py'
       - 'tests/fixtures/text_splitter/contract.json'
+      - 'tests/fixtures/config/config_interpretation_cases.json'
       # Mounted into the image for the API test's pt dialect cases (#1399).
       - 'tests/fixtures/g2p/pt_dialect_parity.json'
       - 'tests/fixtures/ssml/contract.json'
@@ -249,6 +251,7 @@ jobs:
               - 'docker/webui/app.py'
               - 'src/python_run/piper_plus/text_splitter.py'
               - 'tests/fixtures/text_splitter/contract.json'
+              - 'tests/fixtures/config/config_interpretation_cases.json'
               # Mounted for the API test's pt dialect cases (#1399).
               - 'tests/fixtures/g2p/pt_dialect_parity.json'
               - 'tests/fixtures/ssml/contract.json'
@@ -359,6 +362,7 @@ jobs:
               - 'src/python_run/overrides_webui.txt'
               - 'src/python_run/piper_plus/text_splitter.py'
               - 'tests/fixtures/text_splitter/contract.json'
+              - 'tests/fixtures/config/config_interpretation_cases.json'
               - 'tests/fixtures/g2p/pt_dialect_parity.json'
               - 'tests/fixtures/ssml/contract.json'
               - 'tests/fixtures/g2p/cjk_punctuation_cases.json'
@@ -475,6 +479,7 @@ jobs:
           docker run --rm -u root \
             -v ${{ github.workspace }}/docker/python-inference/test_openai_api.py:/app/test_openai_api.py \
             -v ${{ github.workspace }}/tests/fixtures/text_splitter/contract.json:/app/text_splitter_contract.json:ro \
+            -v ${{ github.workspace }}/tests/fixtures/config/config_interpretation_cases.json:/app/config_interpretation_cases.json:ro \
             -v ${{ github.workspace }}/tests/fixtures/g2p:/app/tests/fixtures/g2p:ro \
             -v ${{ github.workspace }}/tests/fixtures/ssml/contract.json:/app/ssml_contract.json:ro \
             -e PYTHONUNBUFFERED=1 \

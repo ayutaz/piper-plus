@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using Microsoft.ML.OnnxRuntime;
 using PiperPlus.Core.Config;
 
@@ -30,10 +31,24 @@ public sealed class PiperModel : IDisposable
     /// <param name="config">
     /// The parsed <c>config.json</c> that accompanies the ONNX model.
     /// </param>
+    /// <exception cref="InvalidOperationException">
+    /// The config's <c>phoneme_type</c> is not supported
+    /// (<c>piper-plus: config: unsupported-phoneme-type</c>), or the
+    /// <c>speaker_embedding</c> width cannot be resolved
+    /// (<c>piper-plus: speaker_embedding: &lt;code&gt;</c>). The session is not
+    /// disposed in that case; the caller still owns it.
+    /// </exception>
     public PiperModel(InferenceSession session, PiperConfig config)
     {
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(config);
+
+        // Interpret the config at load time (#1071 / #1082): an unsupported
+        // phoneme_type or an unresolvable speaker_embedding width fails here,
+        // not at the first synthesis.
+        PiperConfig.ResolvePhonemeType(config.PhonemeType);
+        SpeakerEmbeddingDim = SpeakerEmbeddingWidth.Resolve(session.InputMetadata, config.SpeakerEmbeddingDimJson);
+        Inference = config.Inference;
 
         _session = session;
 
@@ -70,11 +85,20 @@ public sealed class PiperModel : IDisposable
 
     /// <summary>
     /// <c>true</c> when the model accepts a <c>speaker_embedding</c> tensor
-    /// (<c>[1, 192]</c> float32), indicating a zero-shot speaker conditioning model.
+    /// (<c>[1, <see cref="SpeakerEmbeddingDim"/>]</c> float32), indicating a
+    /// zero-shot speaker conditioning model.
     /// When both <c>sid</c> and <c>speaker_embedding</c> inputs are present,
     /// <c>speaker_embedding</c> takes priority.
     /// </summary>
     public bool HasSpeakerEmbedding { get; }
+
+    /// <summary>
+    /// Width of the <c>speaker_embedding</c> input, resolved when the model is
+    /// loaded: the graph's static second axis, or config.json's
+    /// <c>speaker_embedding_dim</c> when the axis is dynamic. <c>null</c> when
+    /// the model has no <c>speaker_embedding</c> input.
+    /// </summary>
+    public int? SpeakerEmbeddingDim { get; }
 
     /// <summary>
     /// <c>true</c> when the model accepts a <c>speaker_embedding_mask</c>
@@ -135,6 +159,12 @@ public sealed class PiperModel : IDisposable
     /// </summary>
     public IReadOnlyList<string> InputNames { get; }
 
+    /// <summary>
+    /// The config's <c>inference</c> section, for
+    /// <see cref="InferenceScales.Resolve"/> when the caller leaves a scale unset.
+    /// </summary>
+    internal InferenceConfig? Inference { get; }
+
     // ----------------------------------------------------------------
     // Internal access for the inference pipeline
     // ----------------------------------------------------------------
@@ -151,6 +181,17 @@ public sealed class PiperModel : IDisposable
             return _session;
         }
     }
+
+    /// <summary>
+    /// Warms up the session like <see cref="SessionFactory.Warmup(InferenceSession, int, ILogger?)"/>,
+    /// feeding a zero <c>speaker_embedding</c> of <see cref="SpeakerEmbeddingDim"/>
+    /// values (the width resolved when the model was loaded). Never throws:
+    /// a failure is logged as a warning.
+    /// </summary>
+    /// <param name="runs">Number of warmup inferences (default: <see cref="SessionFactory.DefaultWarmupRuns"/>).</param>
+    /// <param name="logger">Optional logger for diagnostic messages.</param>
+    public void Warmup(int runs = SessionFactory.DefaultWarmupRuns, ILogger? logger = null) =>
+        SessionFactory.WarmupCore(Session, () => SpeakerEmbeddingDim, runs, logger);
 
     // ----------------------------------------------------------------
     // IDisposable

@@ -21,6 +21,12 @@ import 'package:ffi/ffi.dart';
 
 import 'piper_plus_bindings.dart';
 
+/// `PIPER_PLUS_SCALE_FROM_CONFIG` of piper_plus.h: a noise / length scale left
+/// to the voice -- the model config's `inference` section, else 0.4 / 1.0 /
+/// 0.5. Used for a `noiseScale` / `lengthScale` / `noiseW` argument that is
+/// not given.
+const double scaleFromConfig = -1.0;
+
 /// Exception thrown when a piper-plus C API call fails.
 class PiperPlusException implements Exception {
   final int statusCode;
@@ -131,14 +137,18 @@ class PiperPlus {
 
   /// Synthesize text to a WAV byte buffer (16-bit PCM mono).
   ///
+  /// [noiseScale] / [lengthScale] / [noiseW] left out are taken from the
+  /// model config's `inference` section, else 0.4 / 1.0 / 0.5; a value given
+  /// wins (0 for the noises is deterministic).
+  ///
   /// Returns the complete WAV file as [Uint8List].
   Uint8List synthesize(
     String text, {
     int speakerId = 0,
     int languageId = -1,
-    double noiseScale = 0.0,
-    double lengthScale = 0.0,
-    double noiseW = 0.0,
+    double? noiseScale,
+    double? lengthScale,
+    double? noiseW,
   }) {
     _ensureNotDisposed();
 
@@ -146,9 +156,9 @@ class PiperPlus {
     final opts = calloc<PiperPlusSynthOptions>();
     opts.ref.speaker_id = speakerId;
     opts.ref.language_id = languageId;
-    opts.ref.noise_scale = noiseScale;
-    opts.ref.length_scale = lengthScale;
-    opts.ref.noise_w = noiseW;
+    opts.ref.noise_scale = noiseScale ?? scaleFromConfig;
+    opts.ref.length_scale = lengthScale ?? scaleFromConfig;
+    opts.ref.noise_w = noiseW ?? scaleFromConfig;
 
     final outSamples = calloc<Pointer<Float>>();
     final outNumSamples = calloc<Int32>();
@@ -206,9 +216,9 @@ class PiperPlus {
     String text, {
     int speakerId = 0,
     int languageId = -1,
-    double noiseScale = 0.0,
-    double lengthScale = 0.0,
-    double noiseW = 0.0,
+    double? noiseScale,
+    double? lengthScale,
+    double? noiseW,
   }) {
     _ensureNotDisposed();
 
@@ -256,9 +266,9 @@ class PiperPlus {
       final opts = calloc<PiperPlusSynthOptions>();
       opts.ref.speaker_id = speakerId;
       opts.ref.language_id = languageId;
-      opts.ref.noise_scale = noiseScale;
-      opts.ref.length_scale = lengthScale;
-      opts.ref.noise_w = noiseW;
+      opts.ref.noise_scale = noiseScale ?? scaleFromConfig;
+      opts.ref.length_scale = lengthScale ?? scaleFromConfig;
+      opts.ref.noise_w = noiseW ?? scaleFromConfig;
 
       try {
         final rc = _bindings.piper_plus_synthesize_streaming(

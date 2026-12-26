@@ -830,6 +830,315 @@ fn output_timing_writes_the_timing_file() {
 }
 
 // ---------------------------------------------------------------------------
+// config.json interpretation through the CLI (Issues #1071 / #1082).
+// Rules and cases: tests/fixtures/config/config_interpretation_cases.json
+// (piper-core/tests/test_config_interpretation.rs runs every case).
+// ---------------------------------------------------------------------------
+
+/// Write `test/models/<name>.onnx.json` edited by `edit` to `dir/config.json`.
+fn edited_config(
+    name: &str,
+    dir: &std::path::Path,
+    edit: impl FnOnce(&mut serde_json::Value),
+) -> PathBuf {
+    let source = repo_root()
+        .join("test")
+        .join("models")
+        .join(format!("{name}.onnx.json"));
+    let mut json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(source).unwrap()).unwrap();
+    edit(&mut json);
+    let path = dir.join("config.json");
+    std::fs::write(&path, json.to_string()).unwrap();
+    path
+}
+
+/// Copy a test model into `dir` so its optimized-model cache stays private.
+fn isolated_model(name: &str, dir: &std::path::Path) -> Option<PathBuf> {
+    let source = repo_root()
+        .join("test")
+        .join("models")
+        .join(format!("{name}.onnx"));
+    if !source.is_file() {
+        return None;
+    }
+    let copy = dir.join("model.onnx");
+    std::fs::copy(source, &copy).unwrap();
+    Some(copy)
+}
+
+fn run_jsonl(
+    model: &std::path::Path,
+    config: &std::path::Path,
+    out: &std::path::Path,
+    flags: &[&str],
+) -> Vec<u8> {
+    cli()
+        .args([
+            "--model",
+            model.to_str().unwrap(),
+            "--config",
+            config.to_str().unwrap(),
+            "--output-file",
+            out.to_str().unwrap(),
+            "--sentence-silence",
+            "0",
+            "--no-warmup",
+        ])
+        .args(flags)
+        .write_stdin(CANONICAL_JSONL.to_string() + "\n")
+        .assert()
+        .success();
+    std::fs::read(out).expect("output wav")
+}
+
+/// With no `--noise-scale` / `--length-scale` / `--noise-w`, the CLI takes the
+/// scales from the config's `inference` section (zs-v1 style config): the
+/// audio equals the one made with the same values as explicit flags. Noise 0
+/// keeps ORT deterministic; `length_scale` 2.0 is audible in the length.
+#[test]
+fn cli_without_scale_flags_uses_config_inference_section() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(model) = isolated_model("multilingual-test-medium", tmp.path()) else {
+        eprintln!("SKIP: test model not found");
+        return;
+    };
+    let cfg_dir = tmp.path().join("cfg");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    let config = edited_config("multilingual-test-medium", &cfg_dir, |c| {
+        c["inference"] =
+            serde_json::json!({"noise_scale": 0.0, "length_scale": 2.0, "noise_w": 0.0});
+    });
+
+    let implicit = run_jsonl(&model, &config, &tmp.path().join("implicit.wav"), &[]);
+    let explicit = run_jsonl(
+        &model,
+        &test_config_path(),
+        &tmp.path().join("explicit.wav"),
+        &[
+            "--noise-scale",
+            "0",
+            "--length-scale",
+            "2.0",
+            "--noise-w",
+            "0",
+        ],
+    );
+    assert!(
+        implicit == explicit,
+        "unset flags must take noise_scale 0 / length_scale 2.0 / noise_w 0 from config.json"
+    );
+
+    // An explicit flag wins over the config, even when it equals the fallback.
+    let short = run_jsonl(
+        &model,
+        &config,
+        &tmp.path().join("short.wav"),
+        &["--length-scale", "1.0"],
+    );
+    assert!(
+        short.len() < implicit.len(),
+        "--length-scale 1.0 must win over the config's 2.0 ({} vs {})",
+        short.len(),
+        implicit.len()
+    );
+}
+
+/// `phoneme_type: espeak` fails while the config is read, before any
+/// synthesis, with the contract code.
+#[test]
+fn cli_rejects_unsupported_phoneme_type() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(model) = isolated_model("multilingual-test-medium", tmp.path()) else {
+        eprintln!("SKIP: test model not found");
+        return;
+    };
+    let config = edited_config("multilingual-test-medium", tmp.path(), |c| {
+        c["phoneme_type"] = serde_json::json!("espeak");
+    });
+    cli()
+        .args([
+            "--model",
+            model.to_str().unwrap(),
+            "--config",
+            config.to_str().unwrap(),
+            "--output-file",
+            tmp.path().join("out.wav").to_str().unwrap(),
+            "--no-warmup",
+        ])
+        .write_stdin(CANONICAL_JSONL.to_string() + "\n")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "piper-plus: config: unsupported-phoneme-type",
+        ));
+}
+
+/// A config `speaker_embedding_dim` that disagrees with the model's static
+/// `speaker_embedding` width (192 in `zero-shot-test.onnx`) fails the load.
+#[test]
+fn cli_rejects_config_dim_mismatch_at_load() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(model) = isolated_model("zero-shot-test", tmp.path()) else {
+        eprintln!("SKIP: zero-shot test model not found");
+        return;
+    };
+    let config = edited_config("zero-shot-test", tmp.path(), |c| {
+        c["speaker_embedding_dim"] = serde_json::json!(256);
+    });
+    cli()
+        .args([
+            "--model",
+            model.to_str().unwrap(),
+            "--config",
+            config.to_str().unwrap(),
+            "--output-file",
+            tmp.path().join("out.wav").to_str().unwrap(),
+            "--no-warmup",
+        ])
+        .write_stdin("{\"phoneme_ids\": [1, 8, 8, 8, 8, 8, 2]}\n")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "piper-plus: speaker_embedding: config-dim-mismatch",
+        ));
+}
+
+/// `--speaker-embedding` with a file shorter or longer than the zero-shot
+/// model's width (192 in `zero-shot-test.onnx`, no `speaker_embedding_mask`)
+/// is fitted to that width with a warning: zeros are appended to a short file
+/// and a long one is cut. The audio equals the one from a file that already
+/// holds the fitted 192 values.
+#[test]
+fn cli_fits_a_speaker_embedding_file_to_the_zero_shot_width() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(model) = isolated_model("zero-shot-test", tmp.path()) else {
+        eprintln!("SKIP: zero-shot test model not found");
+        return;
+    };
+    let config = edited_config("zero-shot-test", tmp.path(), |_| {});
+    let write = |name: &str, values: &[f32]| {
+        let path = tmp.path().join(name);
+        let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+        std::fs::write(&path, bytes).unwrap();
+        path
+    };
+    let values: Vec<f32> = (0..300).map(|i| (i as f32 * 0.37).sin() * 0.1).collect();
+    let mut padded = values[..100].to_vec();
+    padded.resize(192, 0.0);
+    let cases = [
+        ("short.bin", values[..100].to_vec(), padded, 100),
+        ("long.bin", values.clone(), values[..192].to_vec(), 300),
+    ];
+    for (name, file_values, fitted, count) in cases {
+        let file = write(name, &file_values);
+        let exact = write(&format!("exact-{name}"), &fitted);
+        let run = |embedding: &std::path::Path, out: &str| {
+            let out = tmp.path().join(out);
+            let assert = cli()
+                .args([
+                    "--model",
+                    model.to_str().unwrap(),
+                    "--config",
+                    config.to_str().unwrap(),
+                    "--speaker-embedding",
+                    embedding.to_str().unwrap(),
+                    "--output-file",
+                    out.to_str().unwrap(),
+                    "--no-warmup",
+                    "--noise-scale",
+                    "0",
+                    "--noise-w",
+                    "0",
+                ])
+                .write_stdin("{\"phoneme_ids\": [1, 8, 8, 8, 8, 8, 2]}\n")
+                .assert()
+                .success();
+            let stderr = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
+            (std::fs::read(&out).unwrap(), stderr)
+        };
+        let (audio, stderr) = run(&file, &format!("{name}.wav"));
+        assert!(
+            stderr.contains(&format!(
+                "Speaker embedding has {count} values, expected 192; padding/truncating"
+            )),
+            "{name}: missing the fit warning in {stderr}"
+        );
+        let (exact_audio, exact_stderr) = run(&exact, &format!("exact-{name}.wav"));
+        assert!(
+            !exact_stderr.contains("padding/truncating"),
+            "{name}: a 192-value file needs no fit"
+        );
+        assert_eq!(audio, exact_audio, "{name}: fitted file = exact file");
+    }
+}
+
+/// An empty `--speaker-embedding` file (no values) is rejected, even for a
+/// zero-shot model: padding it would synthesize an all-zero speaker and hide
+/// the broken file. Only a file with at least one value is fitted.
+#[test]
+fn cli_rejects_an_empty_speaker_embedding_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(model) = isolated_model("zero-shot-test", tmp.path()) else {
+        eprintln!("SKIP: zero-shot test model not found");
+        return;
+    };
+    let config = edited_config("zero-shot-test", tmp.path(), |_| {});
+    let empty = tmp.path().join("empty.bin");
+    std::fs::write(&empty, b"").unwrap();
+    let out = tmp.path().join("out.wav");
+    cli()
+        .args([
+            "--model",
+            model.to_str().unwrap(),
+            "--config",
+            config.to_str().unwrap(),
+            "--speaker-embedding",
+            empty.to_str().unwrap(),
+            "--output-file",
+            out.to_str().unwrap(),
+            "--no-warmup",
+        ])
+        .write_stdin("{\"phoneme_ids\": [1, 8, 8, 8, 8, 8, 2]}\n")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("Speaker embedding file is empty"));
+    assert!(!out.exists(), "no audio for an empty speaker embedding");
+}
+
+/// A JSONL line's own `speaker_embedding` is not fitted: its length must be
+/// the model's width (`wrong-dim`), even for the zero-shot model.
+#[test]
+fn cli_rejects_a_jsonl_speaker_embedding_of_the_wrong_width() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(model) = isolated_model("zero-shot-test", tmp.path()) else {
+        eprintln!("SKIP: zero-shot test model not found");
+        return;
+    };
+    let config = edited_config("zero-shot-test", tmp.path(), |_| {});
+    let line = serde_json::json!({
+        "phoneme_ids": [1, 8, 8, 8, 8, 8, 2],
+        "speaker_embedding": vec![0.1f32; 100],
+    });
+    cli()
+        .args([
+            "--model",
+            model.to_str().unwrap(),
+            "--config",
+            config.to_str().unwrap(),
+            "--output-file",
+            tmp.path().join("out.wav").to_str().unwrap(),
+            "--no-warmup",
+        ])
+        .write_stdin(format!("{line}\n"))
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "piper-plus: speaker_embedding: wrong-dim",
+        ));
+}
+
+// ---------------------------------------------------------------------------
 // --language (Issue #1019 / #1399, docs/spec/pt-dialect-contract.toml
 // [language_codes])
 //
@@ -1560,8 +1869,8 @@ fn streaming_whitespace_text_writes_nothing() {
 
 /// Rule 6: `--speaker-embedding` reaches the streamed synthesis: the stream
 /// equals the non-streaming synthesis with the same embedding and differs
-/// from the stream without it. (The zero-shot test model has an espeak
-/// config, so it is driven with a JSONL `phoneme_ids` line.)
+/// from the stream without it. (The zero-shot test model is driven with a
+/// JSONL `phoneme_ids` line.)
 #[test]
 #[ignore = "requires test model + ORT runtime; runs via `cargo test -- --ignored` or runtime-parity-deep workflow"]
 fn streaming_passes_speaker_embedding() {

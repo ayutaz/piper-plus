@@ -16,14 +16,17 @@
  */
 
 #include <gtest/gtest.h>
+
 #include <cmath>
-#include <cstring>
 #include <cstdio>
+#include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <set>
 #include <string>
 #include <thread>
-#include <filesystem>
+
+#include "config_interpretation.hpp"
 #include "piper_plus.h"
 
 // ===== Version tests =====
@@ -49,9 +52,12 @@ TEST(CApiDefaultOptions, HasExpectedDefaults) {
     PiperPlusSynthOptions opts = piper_plus_default_options();
     EXPECT_EQ(opts.speaker_id, 0);
     EXPECT_EQ(opts.language_id, -1);
-    EXPECT_FLOAT_EQ(opts.noise_scale, 0.4f);
-    EXPECT_FLOAT_EQ(opts.length_scale, 1.0f);
-    EXPECT_FLOAT_EQ(opts.noise_w, 0.5f);
+    // The scales are left to the voice's config.json `inference` section
+    // (then 0.4 / 1.0 / 0.5), not fixed here (#1071).
+    EXPECT_FLOAT_EQ(opts.noise_scale, PIPER_PLUS_SCALE_FROM_CONFIG);
+    EXPECT_FLOAT_EQ(opts.length_scale, PIPER_PLUS_SCALE_FROM_CONFIG);
+    EXPECT_FLOAT_EQ(opts.noise_w, PIPER_PLUS_SCALE_FROM_CONFIG);
+    EXPECT_LT(PIPER_PLUS_SCALE_FROM_CONFIG, 0.0f);
     EXPECT_FLOAT_EQ(opts.sentence_silence_sec, 0.2f);
 }
 
@@ -281,7 +287,7 @@ TEST(CApiDefaultOptions, ReturnValueIsIndependentCopy) {
     opts1.noise_scale = 0.0f;
     PiperPlusSynthOptions opts2 = piper_plus_default_options();
     EXPECT_EQ(opts2.speaker_id, 0);
-    EXPECT_FLOAT_EQ(opts2.noise_scale, 0.4f);
+    EXPECT_FLOAT_EQ(opts2.noise_scale, PIPER_PLUS_SCALE_FROM_CONFIG);
 }
 
 TEST(CApiStatusCodes, SpecificValuesMatchHeader) {
@@ -527,15 +533,16 @@ TEST(CApiZeroInit, ZeroInitOptsNotCrash) {
 
 TEST(CApiZeroInit, DefaultOptionsNotZero) {
     // piper_plus_default_options() の noise_scale, length_scale, noise_w がゼロでないことを確認
+    // (noise 0 は「決定的に推論する」という指定になるため)
     PiperPlusSynthOptions opts = piper_plus_default_options();
     EXPECT_NE(opts.noise_scale, 0.0f);
     EXPECT_NE(opts.length_scale, 0.0f);
     EXPECT_NE(opts.noise_w, 0.0f);
 
-    // 具体的なデフォルト値も検証
-    EXPECT_FLOAT_EQ(opts.noise_scale, 0.4f);
-    EXPECT_FLOAT_EQ(opts.length_scale, 1.0f);
-    EXPECT_FLOAT_EQ(opts.noise_w, 0.5f);
+    // 具体的な値: config の inference 節に任せる値 (#1071)
+    EXPECT_FLOAT_EQ(opts.noise_scale, PIPER_PLUS_SCALE_FROM_CONFIG);
+    EXPECT_FLOAT_EQ(opts.length_scale, PIPER_PLUS_SCALE_FROM_CONFIG);
+    EXPECT_FLOAT_EQ(opts.noise_w, PIPER_PLUS_SCALE_FROM_CONFIG);
 }
 
 // ===== Phase 5: Status enum tests (M5-13) =====
@@ -1026,9 +1033,14 @@ TEST(CApiShortTextRegression, NoiseWDefaultProtectsAgainstIssue356) {
     // canonical default 0.5 (v1.12.0 全 runtime 統一; was 0.8 in v1.11)
     // stays above that floor — effective short-text noise_w is
     // 0.5 * max(0.4, ratio) >= 0.5 * 0.4 = 0.2 in worst case.
+    //
+    // Since #1071 the default options leave noise_w to the voice's config
+    // (`inference.noise_w`, else this fallback), so the fallback the engine
+    // resolves to is what is pinned here.
     PiperPlusSynthOptions opts = piper_plus_default_options();
-    EXPECT_GE(opts.noise_w, 0.4f);  // canonical default >= min_ratio floor
-    EXPECT_FLOAT_EQ(opts.noise_w, 0.5f);
+    EXPECT_FLOAT_EQ(opts.noise_w, PIPER_PLUS_SCALE_FROM_CONFIG);
+    EXPECT_GE(piper::DEFAULT_NOISE_W, 0.4f);  // canonical default >= min_ratio floor
+    EXPECT_FLOAT_EQ(piper::DEFAULT_NOISE_W, 0.5f);
 }
 
 TEST(CApiShortTextRegression, NoiseScaleDefaultProtectsAgainstIssue356) {
@@ -1038,8 +1050,10 @@ TEST(CApiShortTextRegression, NoiseScaleDefaultProtectsAgainstIssue356) {
     // short-text formula `noise_scale * max(0.5, ratio)` ensures effective
     // scale never collapses below 0.4 * 0.5 = 0.2, far above the Issue #356
     // regression threshold (silent / front-edge artifact band).
+    // The default options leave it to the voice's config, then this fallback.
     PiperPlusSynthOptions opts = piper_plus_default_options();
-    EXPECT_FLOAT_EQ(opts.noise_scale, 0.4f);
+    EXPECT_FLOAT_EQ(opts.noise_scale, PIPER_PLUS_SCALE_FROM_CONFIG);
+    EXPECT_FLOAT_EQ(piper::DEFAULT_NOISE_SCALE, 0.4f);
 }
 
 // ===== Iterator state safety: synth_next without synth_start =====
@@ -1082,9 +1096,12 @@ TEST(CApiDefaultOptions, AllFloatDefaultsAreFiniteAndPositive) {
     EXPECT_TRUE(std::isfinite(opts.length_scale));
     EXPECT_TRUE(std::isfinite(opts.noise_w));
     EXPECT_TRUE(std::isfinite(opts.sentence_silence_sec));
-    EXPECT_GT(opts.noise_scale, 0.0f);
-    EXPECT_GT(opts.length_scale, 0.0f);
-    EXPECT_GT(opts.noise_w, 0.0f);
+    // The scales are PIPER_PLUS_SCALE_FROM_CONFIG (-1): left to the voice's
+    // config, then 0.4 / 1.0 / 0.5 (#1071). A real value would override the
+    // config, so none may sit here.
+    EXPECT_FLOAT_EQ(opts.noise_scale, PIPER_PLUS_SCALE_FROM_CONFIG);
+    EXPECT_FLOAT_EQ(opts.length_scale, PIPER_PLUS_SCALE_FROM_CONFIG);
+    EXPECT_FLOAT_EQ(opts.noise_w, PIPER_PLUS_SCALE_FROM_CONFIG);
     EXPECT_GE(opts.sentence_silence_sec, 0.0f);
 }
 

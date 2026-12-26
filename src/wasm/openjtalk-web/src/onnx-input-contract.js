@@ -1,5 +1,19 @@
-/** Speaker feeds follow the loaded ONNX graph, including legacy exports. */
-export function readSpeakerInputContract(session) {
+import { resolveSpeakerEmbeddingDim, speakerEmbeddingError } from "./config-contract.js";
+
+/**
+ * Speaker feeds follow the loaded ONNX graph, including legacy exports.
+ *
+ * The width of `speaker_embedding` is resolved here, when the voice is
+ * loaded (docs/spec/inference-input-contract.toml, Issue #1082): the graph's
+ * static width, checked against config.json's optional
+ * `speaker_embedding_dim`; a dynamic width takes the config value, and with
+ * neither the load fails with `piper-plus: speaker_embedding: dim-unknown`.
+ *
+ * @param {object} session - ORT session (inputNames / inputMetadata).
+ * @param {object|null} [config] - config.json contents.
+ * @returns {{embedding: {shape: Array, dim: number}|null, mask: {shape: Array}|null}}
+ */
+export function readSpeakerInputContract(session, config = null) {
   const names = new Set(session.inputNames || []);
   const read = (name, type, ranks) => {
     if (!names.has(name)) {
@@ -30,10 +44,7 @@ export function readSpeakerInputContract(session) {
   };
   const embedding = read("speaker_embedding", "float32", [2]);
   if (embedding) {
-    const dim = embedding.shape[1];
-    if (typeof dim !== "string" && (!Number.isSafeInteger(dim) || dim <= 0)) {
-      throw new Error(`speaker_embedding: invalid declared dimension ${dim}.`);
-    }
+    embedding.dim = resolveSpeakerEmbeddingDim(embedding.shape[1], config, { hasInput: true });
   }
   const mask = read("speaker_embedding_mask", "int64", [1, 2]);
   if (mask && mask.shape.length === 2 && mask.shape[1] !== 1) {
@@ -53,16 +64,13 @@ export function createSpeakerFeeds(ort, contract, speakerEmbedding) {
   }
   const feeds = {};
   if (embedding) {
-    const declared = embedding.shape[1];
-    const dynamic = typeof declared === "string";
-    if (!provided && dynamic) {
-      throw new Error(
-        "speaker_embedding has a dynamic dimension; provide an explicit speakerEmbedding."
+    // Resolved by readSpeakerInputContract when the voice was loaded.
+    const dim = embedding.dim;
+    if (provided && speakerEmbedding.length !== dim) {
+      throw speakerEmbeddingError(
+        "wrong-dim",
+        `expected ${dim} values, got ${speakerEmbedding.length}`
       );
-    }
-    const dim = dynamic ? speakerEmbedding.length : declared;
-    if (provided && (speakerEmbedding.length === 0 || speakerEmbedding.length !== dim)) {
-      throw new Error(`speaker_embedding: expected ${dim} values, got ${speakerEmbedding.length}.`);
     }
     if (provided && !speakerEmbedding.every(Number.isFinite)) {
       throw new Error("speaker_embedding must contain only finite values.");

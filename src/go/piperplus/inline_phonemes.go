@@ -122,8 +122,8 @@ const (
 	// other non-OpenJTalk models: BOS, PAD, (id, PAD)..., EOS, where an id
 	// that is PAD gets no extra PAD.
 	inlineLayoutPadded inlineLayout = iota
-	// inlineLayoutOpenJTalk is the training layout of single-language
-	// OpenJTalk models: BOS, id..., EOS with no PAD (Issue #1068).
+	// inlineLayoutOpenJTalk is the training layout of phoneme_type
+	// "openjtalk" models: BOS, id..., EOS with no PAD (Issue #1068).
 	inlineLayoutOpenJTalk
 )
 

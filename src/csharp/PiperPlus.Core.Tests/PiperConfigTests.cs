@@ -542,8 +542,10 @@ public sealed class PiperConfigTests : IDisposable
     }
 
     [Fact]
-    public void MissingInference_ThrowsException()
+    public void MissingInference_FallsBackToDefaults()
     {
+        // The inference section is optional (#1071): without it every scale
+        // falls back to 0.4 / 1.0 / 0.5.
         const string json = """
         {
           "num_speakers": 1,
@@ -553,8 +555,11 @@ public sealed class PiperConfigTests : IDisposable
         """;
 
         var path = WriteTempConfig(json, "missing_inference.json");
-        InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => PiperConfig.LoadFromFile(path));
-        Assert.Contains("inference", ex.Message, StringComparison.OrdinalIgnoreCase);
+        var config = PiperConfig.LoadFromFile(path);
+
+        Assert.Equal(0.4f, config.Inference.NoiseScale);
+        Assert.Equal(1.0f, config.Inference.LengthScale);
+        Assert.Equal(0.5f, config.Inference.NoiseW);
     }
 
     [Fact]

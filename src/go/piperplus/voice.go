@@ -89,18 +89,12 @@ func LoadVoice(ctx context.Context, modelPath string, opts ...LoadOption) (*Voic
 	}
 	dicts := loadDictionaries(dictSearchDir, dictionaryLanguages(config), logger)
 
-	// Try to create a phonemizer. For "text" phoneme type, failure is non-fatal
-	// since the user provides pre-computed phoneme IDs. For all other types,
-	// a working phonemizer is required.
-	var ph phonemize.Phonemizer
-	var ptDialects map[string]phonemize.Phonemizer
-	ph, ptDialects, err = createPhonemizers(config, dicts)
+	// A working phonemizer is required. LoadConfig has already rejected the
+	// phoneme types without one ("espeak", "text", ...; #1082).
+	ph, ptDialects, err := createPhonemizers(config, dicts)
 	if err != nil {
-		if config.PhonemeType != PhonemeTypeText {
-			return nil, fmt.Errorf("piperplus: phonemizer required for phoneme_type %q: %w", config.PhonemeType, err)
-		}
-		logger.Warn("phonemizer not available; use SynthesizeFromIDs for direct phoneme input",
-			"reason", err.Error())
+		_ = engine.Close()
+		return nil, fmt.Errorf("piperplus: phonemizer required for phoneme_type %q: %w", config.PhonemeType, err)
 	}
 
 	// Load custom dictionary for text substitution if paths provided.
@@ -212,4 +206,11 @@ func (v *Voice) Capabilities() ModelCapabilities {
 // OnnxEngine.IsZeroShot).
 func (v *Voice) IsZeroShot() bool {
 	return v.engine.IsZeroShot()
+}
+
+// SpeakerEmbeddingDim returns the width of the model's speaker_embedding
+// input resolved when the voice was loaded, or 0 when the model has no such
+// input (see OnnxEngine.SpeakerEmbeddingDim).
+func (v *Voice) SpeakerEmbeddingDim() int {
+	return v.engine.SpeakerEmbeddingDim()
 }

@@ -6,13 +6,17 @@ package piperplus
 // message names the reason.
 
 import (
+	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	ort "github.com/yalue/onnxruntime_go"
 )
 
 type speakerEmbeddingCase struct {
@@ -205,6 +209,34 @@ func TestFitSpeakerEmbedding(t *testing.T) {
 	}
 }
 
+// An embedding given to the library is used as read: one whose count is not
+// the width resolved when the voice is loaded is wrong-dim, never padded or
+// truncated to it (#1082, docs/spec/inference-input-contract.toml). Only the
+// CLI fits a --speaker-embedding file to a zero-shot model's width.
+func TestSpeakerEmbeddingOfAnotherWidthIsWrongDim(t *testing.T) {
+	// A non-nil session that is never run: the check comes before inference.
+	e := &OnnxEngine{
+		session:             &ort.DynamicAdvancedSession{},
+		capabilities:        ModelCapabilities{HasSpeakerEmbedding: true},
+		speakerEmbeddingDim: 192,
+	}
+	for _, n := range []int{4, 191, 193, 256} {
+		req := &SynthesisRequest{
+			PhonemeIDs:       []int64{1, 2, 3},
+			NoiseScale:       DefaultNoiseScale,
+			LengthScale:      DefaultLengthScale,
+			NoiseW:           DefaultNoiseW,
+			SpeakerEmbedding: make([]float32, n),
+		}
+		_, err := e.Synthesize(context.Background(), req)
+		var serr *SpeakerEmbeddingError
+		if err == nil || !errors.As(err, &serr) || serr.Code != SpeakerEmbeddingErrWrongDim ||
+			!strings.Contains(err.Error(), "piper-plus: speaker_embedding: wrong-dim") {
+			t.Fatalf("%d values on a 192-wide model: error = %v, want wrong-dim", n, err)
+		}
+	}
+}
+
 func TestIsZeroShotInputs(t *testing.T) {
 	cases := []struct {
 		name string
@@ -227,5 +259,16 @@ func TestIsZeroShotInputs(t *testing.T) {
 				t.Fatalf("Voice.IsZeroShot() = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// Voice.SpeakerEmbeddingDim is the width resolved at load time, the one the
+// CLI fits a --speaker-embedding file to on a zero-shot model.
+func TestVoiceSpeakerEmbeddingDim(t *testing.T) {
+	for _, dim := range []int64{0, 192, 256} {
+		v := &Voice{engine: &OnnxEngine{speakerEmbeddingDim: dim}}
+		if got := v.SpeakerEmbeddingDim(); got != int(dim) {
+			t.Fatalf("SpeakerEmbeddingDim() = %d, want %d", got, dim)
+		}
 	}
 }

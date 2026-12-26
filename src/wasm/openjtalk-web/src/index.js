@@ -20,6 +20,24 @@ export { AudioResult } from "./audio-result.js";
 export { SpeakerEncoder } from "./speaker-encoder.js";
 
 import { readSpeakerInputContract, createSpeakerFeeds } from "./onnx-input-contract.js";
+import {
+  DEFAULT_LENGTH_SCALE,
+  DEFAULT_NOISE_SCALE,
+  DEFAULT_NOISE_W,
+  resolvePhonemeType,
+  resolveScales,
+} from "./config-contract.js";
+
+// The config.json rules every runtime shares (scales precedence,
+// phoneme_type, speaker_embedding width; Issues #1071 / #1082).
+export {
+  DEFAULT_LENGTH_SCALE,
+  DEFAULT_NOISE_SCALE,
+  DEFAULT_NOISE_W,
+  resolvePhonemeType,
+  resolveScales,
+  resolveSpeakerEmbeddingDim,
+} from "./config-contract.js";
 
 // Re-export the SSML parser from `@piper-plus/g2p` at the top-level so that
 // `piper-plus` consumers do not need a second package dependency to detect /
@@ -73,9 +91,6 @@ import { PT_EU, languageId, phonemizerLanguage, resolveLanguageCode } from "./la
 // Constants
 // ---------------------------------------------------------------------------
 
-const DEFAULT_NOISE_SCALE = 0.4;
-const DEFAULT_LENGTH_SCALE = 1.0;
-const DEFAULT_NOISE_W = 0.5;
 const DEFAULT_SAMPLE_RATE = 22050;
 // Seconds of silence after each streamed sentence: Python's
 // DEFAULT_SENTENCE_SILENCE (docs/spec/cli-flag-contract.toml, #1074), which
@@ -212,6 +227,7 @@ export class PiperPlus {
   constructor() {
     this._session = null;
     this._config = null;
+    this._phonemeType = null;
     this._phonemizer = null;
     // Language code -> reason, for languages dropped when the Rust WASM G2P
     // failed to load, and Japanese for a model without language_id_map.
@@ -341,9 +357,11 @@ export class PiperPlus {
   }
 
   /**
-   * noise_scale / length_scale / noise_w from the options, then config.json,
-   * then the defaults, refused when outside the range of
-   * docs/spec/inference-input-contract.toml [scales] (see src/scales.js).
+   * noise_scale / length_scale / noise_w from the options, then config.json's
+   * `inference` section (`noise_w`, else the legacy `noise_scale_w`), then
+   * 0.4 / 1.0 / 0.5 — the shared rule of src/config-contract.js — refused
+   * when outside the range of docs/spec/inference-input-contract.toml
+   * [scales] (see src/scales.js).
    * Every public synthesis method calls it before it phonemizes, so the
    * values it derives later (the SSML rate product, Strategy B) are not
    * checked.
@@ -351,12 +369,7 @@ export class PiperPlus {
    * @private
    */
   _resolveScales(options) {
-    return validateScales({
-      noiseScale: options.noiseScale ?? this._config.inference?.noise_scale ?? DEFAULT_NOISE_SCALE,
-      lengthScale:
-        options.lengthScale ?? this._config.inference?.length_scale ?? DEFAULT_LENGTH_SCALE,
-      noiseW: options.noiseW ?? this._config.inference?.noise_w ?? DEFAULT_NOISE_W,
-    });
+    return validateScales(resolveScales(this._config, options));
   }
 
   /**
@@ -561,9 +574,11 @@ export class PiperPlus {
       throw new Error("speakerEmbedding must be non-empty");
     }
     // PR #222 split-by-export-mode: 192 (CAM++ canonical) and 256
-    // (ECAPA-TDNN legacy) are both valid. The input contract validates shape
-    // against the model's declared input at inference time, so we don't
-    // hard-code a value here. See docs/spec/inference-input-contract.toml.
+    // (ECAPA-TDNN legacy) are both valid. The width was resolved when the
+    // voice was loaded (the model's, or config.json speaker_embedding_dim for
+    // a dynamic one), and the input contract refuses any other length
+    // (wrong-dim), so no value is hard-coded here. See
+    // docs/spec/inference-input-contract.toml.
     const scales = this._resolveScales(options);
 
     const language = this._requestLanguage(options.language, text);
@@ -808,6 +823,17 @@ export class PiperPlus {
     return this._config;
   }
 
+  /**
+   * The phonemizer kind config.json's `phoneme_type` selects: "multilingual"
+   * (also for the legacy "bilingual" and when the key is absent) or
+   * "openjtalk", which reads every text with the Japanese phonemizer of the
+   * Rust WASM G2P whatever `language` is given. Null before initialization.
+   * @returns {"multilingual"|"openjtalk"|null}
+   */
+  get phonemeType() {
+    return this._phonemeType;
+  }
+
   // -------------------------------------------------------------------------
   // Internals
   // -------------------------------------------------------------------------
@@ -850,6 +876,9 @@ export class PiperPlus {
         );
       }
       this._config = await configResponse.json();
+      // An unsupported phoneme_type (espeak, text, ...) fails the load
+      // instead of being read as multilingual (Issue #1082).
+      this._phonemeType = resolvePhonemeType(this._config);
 
       // --- PUA compatibility check ------------------------------------------
       const puaCheck = checkPuaCompat(this._config.pua_compat_version);
@@ -880,9 +909,15 @@ export class PiperPlus {
 
       progress({ stage: "phonemizer", progress: 0, message: "Initializing phonemizer..." });
 
-      let languages = this._config.language_id_map
-        ? Object.keys(this._config.language_id_map)
-        : undefined;
+      // phoneme_type "openjtalk" (#1082): a Japanese-only model. As in the
+      // Python runtime, every text is read by the Japanese phonemizer (the
+      // Rust WASM, which then uses the openjtalk id layout), whatever
+      // language_id_map holds; piper_train.preprocess writes none for it.
+      let languages = this._isOpenJTalk()
+        ? ["ja"]
+        : this._config.language_id_map
+          ? Object.keys(this._config.language_id_map)
+          : undefined;
 
       const phonemizerMap = new Map();
       let wasmAdapter = null;
@@ -1005,6 +1040,14 @@ export class PiperPlus {
   }
 
   /**
+   * Whether config.json's `phoneme_type` is "openjtalk" (Issue #1082).
+   * @private
+   */
+  _isOpenJTalk() {
+    return this._phonemeType === "openjtalk";
+  }
+
+  /**
    * The phonemizer language of a request: `language` (options.language)
    * checked against the model, or the language detected in `text` when it
    * is not given (unchanged).
@@ -1016,6 +1059,10 @@ export class PiperPlus {
    *   does not hold.
    * - Without it (a single-language model): a console.warn, once per
    *   instance, then the code goes to the phonemizer; no `lid` is fed.
+   *
+   * An openjtalk model (#1082) is checked the same way, since the code
+   * still picks the `lid`, but _textToPhonemeIds reads its text in Japanese
+   * whatever the code is (inference-input-contract.toml [phoneme_type]).
    *
    * @param {string|undefined} language
    * @param {string} [text]
@@ -1034,17 +1081,24 @@ export class PiperPlus {
       this._warnedLanguageWithoutIdMap = true;
       console.warn(
         `[piper-plus] language "${language}" was given, but the model has no ` +
-          `language_id_map (a single-language model); it only picks the phonemizer.`
+          `language_id_map (a single-language model); ` +
+          (this._isOpenJTalk()
+            ? `an openjtalk model reads the text in Japanese.`
+            : `it only picks the phonemizer.`)
       );
     }
     return phonemizerLanguage(language);
   }
 
   /**
-   * Detect language of text via the composite phonemizer.
+   * Detect language of text via the composite phonemizer ("ja" for an
+   * openjtalk model).
    * @private
    */
   _detectLanguage(text) {
+    if (this._isOpenJTalk()) {
+      return "ja";
+    }
     const detected = this._phonemizer.detectLanguage(text);
     // When ja/zh were dropped by a failed WASM load, the remaining JS
     // detector no longer knows kana or CJK and reports such text as the
@@ -1073,6 +1127,11 @@ export class PiperPlus {
    * @private
    */
   async _textToPhonemeIds(text, language) {
+    // An openjtalk model reads every text in Japanese, whatever language the
+    // caller named (Python's PiperVoice ignores it too).
+    if (this._isOpenJTalk()) {
+      return this._phonemizer.encode(text, "ja");
+    }
     const reason = this._unavailableLanguages.get(language);
     if (reason !== undefined) {
       throw new Error(`[piper-plus] Cannot synthesize "${language}": ${reason}`);
@@ -1340,7 +1399,7 @@ export class PiperPlus {
 
   /** Refresh capabilities whenever a new ONNX session is installed. */
   _refreshInputContract() {
-    const contract = readSpeakerInputContract(this._session);
+    const contract = readSpeakerInputContract(this._session, this._config);
     this._speakerInputContract = contract;
     this._speakerInputSession = this._session;
     this._hasSpeakerEmbedding = contract.embedding !== null;

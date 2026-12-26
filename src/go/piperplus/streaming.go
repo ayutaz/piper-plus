@@ -101,12 +101,13 @@ func (v *Voice) SynthesizeStream(
 	// (docs/spec/input-sanitize-contract.toml).
 	text = phonemize.StripControlChars(text)
 
-	// Resolve options once, with the same config.Inference defaults as
-	// Synthesize, so streaming behaves identically to synthesizing each
-	// sentence independently. Out-of-range scales are rejected before any
-	// G2P, inference or WriteAudio, and before the SSML path below; the sink
-	// is still closed, as on the other error paths.
-	so := v.resolveSynthesisOptions(opts)
+	// Resolve options once, as Synthesize does: explicit options >
+	// config.json "inference" > fallback (#1071), so streaming behaves
+	// identically to synthesizing each sentence independently. Out-of-range
+	// scales are rejected before any G2P, inference or WriteAudio, and before
+	// the SSML path below; the sink is still closed, as on the other error
+	// paths.
+	so := ResolveSynthesisOptions(v.config, opts...)
 	if err := so.Validate(); err != nil {
 		_ = sink.Close()
 		return err

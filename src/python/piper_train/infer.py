@@ -8,6 +8,7 @@ from pathlib import Path
 
 import torch
 
+from .ort_utils import resolve_scales
 from .vits.lightning import VitsModel
 from .vits.utils import audio_float_to_int16
 from .vits.wavfile import write as write_wav
@@ -43,10 +44,24 @@ def main():
     )
     parser.add_argument("--output-dir", required=True, help="Path to write WAV files")
     parser.add_argument("--sample-rate", type=int, default=22050)
-    parser.add_argument("--noise-scale", type=float, default=0.4)
-    parser.add_argument("--length-scale", type=float, default=1.0)
-    parser.add_argument("--noise-scale-w", type=float, default=0.5)
+    # No argparse default: a checkpoint has no config.json, so an omitted
+    # flag takes 0.4 / 1.0 / 0.5 from ort_utils.resolve_scales (Issue #1071).
+    parser.add_argument(
+        "--noise-scale", type=float, default=None, help="Noise scale (default: 0.4)"
+    )
+    parser.add_argument(
+        "--length-scale", type=float, default=None, help="Length scale (default: 1.0)"
+    )
+    parser.add_argument(
+        "--noise-scale-w", type=float, default=None, help="Noise width (default: 0.5)"
+    )
     args = parser.parse_args()
+    noise_scale, length_scale, noise_scale_w = resolve_scales(
+        None,
+        noise_scale=args.noise_scale,
+        length_scale=args.length_scale,
+        noise_w=args.noise_scale_w,
+    )
 
     args.output_dir = Path(args.output_dir)
     args.output_dir.mkdir(parents=True, exist_ok=True)
@@ -79,7 +94,7 @@ def main():
 
         text = torch.LongTensor(phoneme_ids).unsqueeze(0)
         text_lengths = torch.LongTensor([len(phoneme_ids)])
-        scales = [args.noise_scale, args.length_scale, args.noise_scale_w]
+        scales = [noise_scale, length_scale, noise_scale_w]
         sid = torch.LongTensor([speaker_id]) if speaker_id is not None else None
 
         # Prepare prosody features if model supports them

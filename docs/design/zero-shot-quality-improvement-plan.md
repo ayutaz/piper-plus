@@ -260,7 +260,7 @@ A の Multi-scale FiLM は本文書 50 行目「**TestGeneratorFiLMConditioning*
 5. ✅ DINO center dtype ミスマッチ修正（FP16 学習時） — **DONE**
 6. ✅ SCL dtype ミスマッチ修正（CamPP FP32 vs FP16） — **DONE**
 7. ✅ TextEncoder speaker conditioning の `x_mask` 未適用修正 — **DONE**
-8. ✅ `noise_scale` デフォルト全言語更新 0.667/0.8 → 0.4/0.5 — **DONE**
+8. ✅ `noise_scale` の fallback (config に `inference` 節が無いときの値) を 0.667/0.8 → 0.4/0.5 に更新 — **DONE**。ただし配布中の zs-v1 の config は `inference` 節に `noise_scale` 0.667 / `noise_w` 0.8 を持ち、全ランタイムは「明示した値 > config の `inference` 節 > 0.4 / 1.0 / 0.5」の順に解決する (#1071、`docs/spec/inference-input-contract.toml` の `[scales.resolution]`)。scale を指定しない zs-v1 の合成は 0.667 / 0.8 になる
 
 ### Phase 2: 学習改善 + 評価基盤
 

@@ -14,8 +14,10 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import re
 import struct
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -505,29 +507,28 @@ class TestWyomingDockerConfig:
 
     @pytest.mark.integration
     def test_default_port_is_10200(self):
-        """Default --uri uses port 10200."""
-        import argparse
-
-
-        # Inspect the argparse defaults without running the server
-        parser = argparse.ArgumentParser()
-        parser.add_argument("--uri", default="tcp://0.0.0.0:10200")
-        parser.add_argument("--port", type=int, default=None)
-        args = parser.parse_args([])
-        assert "10200" in args.uri
+        """Without --uri, --port and PIPER_PORT the server uses port 10200."""
+        args = _WYOMING_MAIN.parse_args([], environ={})
+        assert args.uri == "tcp://0.0.0.0:10200"
         assert args.port is None
 
     @pytest.mark.integration
     def test_port_flag_overrides_uri(self):
-        """--port flag overrides the port in --uri."""
-        # This tests the logic from __main__.py lines 173-175:
-        #   if args.port is not None:
-        #       uri = f"tcp://0.0.0.0:{args.port}"
-        port = 10300
-        uri = "tcp://0.0.0.0:10200"
-        if port is not None:
-            uri = f"tcp://0.0.0.0:{port}"
-        assert uri == "tcp://0.0.0.0:10300"
+        """--port flag overrides the port in --uri (and PIPER_PORT)."""
+        args = _WYOMING_MAIN.parse_args(
+            ["--uri", "tcp://0.0.0.0:10200", "--port", "10300"],
+            environ={"PIPER_PORT": "10400"},
+        )
+        assert args.uri == "tcp://0.0.0.0:10300"
+
+    @pytest.mark.integration
+    def test_image_cmd_uri_wins_over_piper_port(self):
+        """The image's CMD passes --uri; the ENV PIPER_PORT must not replace it."""
+        args = _WYOMING_MAIN.parse_args(
+            ["--model", "tsukuyomi", "--uri", "tcp://0.0.0.0:10200"],
+            environ={"PIPER_PORT": "10300"},
+        )
+        assert args.uri == "tcp://0.0.0.0:10200"
 
     @pytest.mark.integration
     def test_default_language_is_ja(self):
@@ -568,6 +569,25 @@ class TestWyomingDockerConfig:
         # These are the values from .env.example -- verify the contract
         for var, default in expected_defaults.items():
             assert default, f"{var} should have a non-empty default"
+
+    @pytest.mark.integration
+    def test_image_leaves_scales_to_the_model_config(self):
+        """The image sets no scale: a value would override config.json (#1071).
+
+        ``python -m piper_wyoming`` reads PIPER_NOISE_SCALE / PIPER_LENGTH_SCALE
+        / PIPER_NOISE_W only when set; unset, PiperPlus takes the config's
+        ``inference`` section, else 0.4 / 1.0 / 0.5.
+        """
+        here = Path(__file__).resolve().parent
+        dockerfile = (here / "Dockerfile").read_text(encoding="utf-8")
+        assert not re.search(
+            r"^\s*ENV\s+PIPER_(NOISE_SCALE|LENGTH_SCALE|NOISE_W)\b",
+            dockerfile,
+            re.MULTILINE,
+        )
+        compose = (here / "docker-compose.yml").read_text(encoding="utf-8")
+        for var in ("PIPER_NOISE_SCALE", "PIPER_LENGTH_SCALE", "PIPER_NOISE_W"):
+            assert f"{var}=${{{var}:-}}" in compose
 
 
 # ---------------------------------------------------------------------------

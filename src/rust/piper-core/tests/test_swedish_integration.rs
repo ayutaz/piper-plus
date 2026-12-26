@@ -316,6 +316,7 @@ mod engine_integration {
                 .into_iter()
                 .collect(),
             speaker_id_map: HashMap::new(),
+            ..Default::default()
         };
         let result = PiperVoice::create_phonemizer(&config, None);
         assert!(
@@ -347,6 +348,7 @@ mod engine_integration {
                 .into_iter()
                 .collect(),
             speaker_id_map: HashMap::new(),
+            ..Default::default()
         };
         let result = PiperVoice::create_phonemizer(&config, None);
         assert!(
@@ -373,6 +375,7 @@ mod engine_integration {
                 .into_iter()
                 .collect(),
             speaker_id_map: HashMap::new(),
+            ..Default::default()
         };
         let result = PiperVoice::create_phonemizer(&config, None);
         assert!(

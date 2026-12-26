@@ -11,7 +11,14 @@ from pathlib import Path
 
 import numpy as np
 
-from .ort_utils import create_session_with_cache, warmup_onnx_session
+from .ort_utils import (
+    check_speaker_embedding_dim,
+    create_session_with_cache,
+    parse_phoneme_type,
+    resolve_scales,
+    resolve_session_speaker_embedding_dim,
+    warmup_onnx_session,
+)
 from .vits.utils import audio_float_to_int16
 from .vits.wavfile import write as write_wav
 
@@ -160,10 +167,6 @@ def resolve_hop_size(config: dict | None) -> int:
     ):
         return int(hop)
     return DEFAULT_HOP_SIZE
-
-
-# Speaker embedding dimension for CAM++ models
-_SPK_EMBED_DIM = 192
 
 
 def _pad_phoneme_ids(
@@ -803,6 +806,25 @@ def _find_speaker_encoder(model_path: Path) -> Path | None:
     return None
 
 
+def _check_embedding_dim(emb: np.ndarray, dim: int, source: str) -> None:
+    """Exit with ``piper-plus: speaker_embedding: wrong-dim`` on a width mismatch."""
+    try:
+        check_speaker_embedding_dim(emb, dim, source)
+    except ValueError as e:
+        raise SystemExit(str(e)) from None
+
+
+def _load_config(path: Path) -> dict:
+    """Read config.json and check ``phoneme_type`` (Issue #1082)."""
+    with open(path, encoding="utf-8") as f:
+        config = json.load(f)
+    try:
+        parse_phoneme_type(config)
+    except ValueError as e:
+        raise SystemExit(f"{e} [{path}]") from None
+    return config
+
+
 def _resolve_speaker_embedding(
     *,
     speaker_audio: str | None,
@@ -811,6 +833,7 @@ def _resolve_speaker_embedding(
     speaker_id: int | None,
     model_path: Path,
     dataset_dir: Path | None,
+    embedding_dim: int,
 ) -> np.ndarray | None:
     """Resolve speaker embedding from the various input sources.
 
@@ -819,8 +842,12 @@ def _resolve_speaker_embedding(
       2. --speaker-audio + --speaker-encoder (extract at runtime)
       3. --speaker-id (look up pre-computed per-speaker embedding)
 
+    ``embedding_dim`` is the width resolved when the model was loaded; an
+    embedding of another width fails with ``wrong-dim``.
+
     Returns:
-        np.ndarray of shape [192] or None if no embedding can be resolved.
+        np.ndarray of shape [embedding_dim] or None if no embedding can be
+        resolved.
     """
     # 1. Direct .npy file
     if speaker_embedding_path is not None:
@@ -829,13 +856,7 @@ def _resolve_speaker_embedding(
             _LOGGER.error("Speaker embedding file not found: %s", emb_path)
             sys.exit(1)
         emb = np.load(str(emb_path)).astype(np.float32)
-        if emb.shape != (_SPK_EMBED_DIM,):
-            _LOGGER.error(
-                "Speaker embedding has wrong shape: %s (expected (%d,))",
-                emb.shape,
-                _SPK_EMBED_DIM,
-            )
-            sys.exit(1)
+        _check_embedding_dim(emb, embedding_dim, str(emb_path))
         _LOGGER.info("Loaded speaker embedding from %s", emb_path)
         return emb
 
@@ -856,7 +877,9 @@ def _resolve_speaker_embedding(
                 "Specify --speaker-encoder or place campplus.onnx near the model."
             )
             sys.exit(1)
-        return _extract_speaker_embedding_from_audio(audio_path, encoder_path)
+        emb = _extract_speaker_embedding_from_audio(audio_path, encoder_path)
+        _check_embedding_dim(emb, embedding_dim, f"the embedding of {audio_path}")
+        return emb
 
     # 3. Look up by speaker_id in pre-computed embeddings
     if speaker_id is not None:
@@ -869,9 +892,8 @@ def _resolve_speaker_embedding(
         for search_dir in search_dirs:
             npy_path = search_dir / f"speaker_{speaker_id}.npy"
             if npy_path.exists():
-                emb = np.load(str(npy_path)).astype(np.float32)
-                if emb.ndim != 1 or emb.shape[0] != _SPK_EMBED_DIM:
-                    emb = emb.reshape(_SPK_EMBED_DIM)
+                emb = np.load(str(npy_path)).astype(np.float32).reshape(-1)
+                _check_embedding_dim(emb, embedding_dim, str(npy_path))
                 _LOGGER.info(
                     "Loaded per-speaker embedding for speaker_id=%d from %s",
                     speaker_id,
@@ -1045,8 +1067,17 @@ def encode_phonemes(
     return EncodedPhonemes(ids, prosody_out, id_tokens)
 
 
-def phonemizer_language(language: str, language_id_map: dict[str, int] | None) -> str:
+def phonemizer_language(
+    language: str,
+    language_id_map: dict[str, int] | None,
+    phoneme_type: str | None = None,
+) -> str:
     """The language code to build the G2P with.
+
+    An openjtalk model (``phoneme_type`` of config.json) reads the whole text
+    with the Japanese G2P, whatever its ``language_id_map`` and the requested
+    language are, as ``PiperVoice`` does (``docs/spec/inference-input-contract.toml``
+    ``[phoneme_type]``).
 
     For multilingual models a Japanese text goes through the multilingual G2P
     of all the model's languages, as in ``piper_train.preprocess``, so that
@@ -1054,6 +1085,8 @@ def phonemizer_language(language: str, language_id_map: dict[str, int] | None) -
     keep their own G2P: promoting them would let ``UnicodeLanguageDetector``
     send Latin-script text to English.
     """
+    if phoneme_type == "openjtalk":
+        return "ja"
     if (
         language_id_map
         and "-" not in language
@@ -1069,8 +1102,15 @@ def phonemizer_language(language: str, language_id_map: dict[str, int] | None) -
 _LATIN_DEFAULT_ORDER = ("en", "es", "pt", "pt-PT", "fr", "sv")
 
 
-def get_text_phonemizer(language: str, language_id_map: dict[str, int] | None):
+def get_text_phonemizer(
+    language: str,
+    language_id_map: dict[str, int] | None,
+    phoneme_type: str | None = None,
+):
     """The G2P for ``language`` (see :func:`phonemizer_language`).
+
+    An openjtalk ``phoneme_type`` reads the whole text with the Japanese G2P
+    (Issue #1082), whatever the language code is.
 
     A combination with a pt dialect code (``ja-pt-PT``) reads Portuguese
     with that dialect (Issue #1399 rule 9); ``piper_plus_g2p``'s registry
@@ -1079,7 +1119,7 @@ def get_text_phonemizer(language: str, language_id_map: dict[str, int] | None):
     """
     from piper_plus_g2p import get_phonemizer  # noqa: PLC0415
 
-    code = phonemizer_language(language, language_id_map)
+    code = phonemizer_language(language, language_id_map, phoneme_type)
     codes = split_language_codes(code)
     if len(codes) > 1 and any(c in PT_DIALECT_CODES for c in codes if c != "pt"):
         from piper_plus_g2p.multilingual import (  # noqa: PLC0415
@@ -1144,12 +1184,14 @@ def text_to_phoneme_ids_and_prosody(
         language: Language code dispatched via piper_plus_g2p.get_phonemizer().
             Supported: ja/en/zh/ko/es/pt (BR)/pt-PT (EU)/fr/sv. Multi-language
             inputs (e.g. "ja-en-zh-es-fr-pt") auto-promote to MultilingualPhonemizer.
-        language_id_map: Language-to-ID mapping from config. When the model
-            has more than one language, Japanese text goes through the
-            multilingual phonemizer (see :func:`phonemizer_language`).
+        language_id_map: Language-to-ID mapping from config. When a
+            multilingual model has more than one language, Japanese text goes
+            through the multilingual phonemizer (see :func:`phonemizer_language`).
         phoneme_type: ``phoneme_type`` of config.json. ``"openjtalk"`` selects
-            the layout without PAD. When ``None``, a Japanese model with at
-            most one language is taken for an openjtalk model.
+            the Japanese phonemizer for any ``language`` and the layout
+            without PAD, whatever ``language_id_map`` holds. When ``None``, a
+            Japanese model with at most one language is taken for an
+            openjtalk model.
 
     Returns:
         tuple of (phoneme_ids, prosody_features)
@@ -1159,7 +1201,7 @@ def text_to_phoneme_ids_and_prosody(
     encoded = encode_text(
         text,
         phoneme_id_map,
-        get_text_phonemizer(language, language_id_map),
+        get_text_phonemizer(language, language_id_map, phoneme_type),
         language=language,
         language_id_map=language_id_map,
         phoneme_type=phoneme_type,
@@ -1312,9 +1354,26 @@ def main():
             "Defaults to 256."
         ),
     )
-    parser.add_argument("--noise-scale", type=float, default=0.4)
-    parser.add_argument("--noise-scale-w", type=float, default=0.5)
-    parser.add_argument("--length-scale", type=float, default=1.0)
+    # No argparse default: an omitted flag takes config.json's ``inference``
+    # section, then 0.4 / 1.0 / 0.5 (ort_utils.resolve_scales, Issue #1071).
+    parser.add_argument(
+        "--noise-scale",
+        type=float,
+        default=None,
+        help="Noise scale (default: config.json inference.noise_scale, else 0.4)",
+    )
+    parser.add_argument(
+        "--noise-scale-w",
+        type=float,
+        default=None,
+        help="Noise width (default: config.json inference.noise_w, else 0.5)",
+    )
+    parser.add_argument(
+        "--length-scale",
+        type=float,
+        default=None,
+        help="Length scale (default: config.json inference.length_scale, else 1.0)",
+    )
     # Text input options
     parser.add_argument(
         "--text",
@@ -1323,7 +1382,9 @@ def main():
     parser.add_argument(
         "--config",
         help="Path to config.json with phoneme_id_map (required with --text). "
-        "If not specified, looks for config.json next to the model.",
+        "If not specified, looks for config.json next to the model. Read in "
+        "JSONL mode too when present (inference scales, phoneme_type, "
+        "speaker_embedding_dim).",
     )
     parser.add_argument(
         "--language",
@@ -1360,7 +1421,8 @@ def main():
     parser.add_argument(
         "--speaker-embedding",
         default=None,
-        help="Path to pre-computed speaker embedding .npy file (192-dim float32).",
+        help="Path to pre-computed speaker embedding .npy file (float32, as "
+        "wide as the model's speaker_embedding input).",
     )
     parser.add_argument(
         "--dataset-dir",
@@ -1485,12 +1547,45 @@ def main():
     args.output_dir = Path(args.output_dir)
     args.output_dir.mkdir(parents=True, exist_ok=True)
 
+    # config.json: required with --text, optional for JSONL input (it then
+    # supplies the inference scales and speaker_embedding_dim). An explicit
+    # --config must exist.
+    config_path = resolve_config_path(args.model, args.config)
+    config: dict | None = None
+    if config_path.exists():
+        config = _load_config(config_path)
+    elif args.text or args.config:
+        _LOGGER.error(
+            "config.json not found at %s. Use --config to specify path.",
+            config_path,
+        )
+        sys.exit(1)
+
     _LOGGER.debug("Loading model from %s", args.model)
     model = create_session_with_cache(args.model, device=args.device)
     _LOGGER.info(
         "Loaded model from %s (providers: %s)", args.model, model.get_providers()
     )
-    warmup_onnx_session(model)
+    # Width of the speaker_embedding input, fixed at load time (Issue #1082).
+    try:
+        spk_emb_dim = resolve_session_speaker_embedding_dim(model, config)
+    except ValueError as e:
+        raise SystemExit(str(e)) from None
+    warmup_onnx_session(model, speaker_embedding_dim=spk_emb_dim)
+
+    # Explicit flags > config.json "inference" > 0.4 / 1.0 / 0.5 (Issue #1071).
+    noise_scale, length_scale, noise_scale_w = resolve_scales(
+        config.get("inference") if config else None,
+        noise_scale=args.noise_scale,
+        length_scale=args.length_scale,
+        noise_w=args.noise_scale_w,
+    )
+    _LOGGER.info(
+        "Scales: noise_scale=%s length_scale=%s noise_w=%s",
+        noise_scale,
+        length_scale,
+        noise_scale_w,
+    )
 
     # Check which optional inputs the ONNX model accepts
     input_names = [inp.name for inp in model.get_inputs()]
@@ -1522,6 +1617,7 @@ def main():
             speaker_id=args.speaker_id,
             model_path=model_path,
             dataset_dir=dataset_dir,
+            embedding_dim=spk_emb_dim,
         )
         if resolved_spk_emb is None and (
             args.speaker_audio is not None or args.speaker_embedding is not None
@@ -1535,7 +1631,7 @@ def main():
                 "Using zero embedding (output quality will be poor). "
                 "Use --speaker-audio, --speaker-embedding, or --speaker-id."
             )
-            resolved_spk_emb = np.zeros(_SPK_EMBED_DIM, dtype=np.float32)
+            resolved_spk_emb = np.zeros(spk_emb_dim, dtype=np.float32)
     elif args.speaker_audio is not None or args.speaker_embedding is not None:
         _LOGGER.warning(
             "Model does not have speaker_embedding input. "
@@ -1550,19 +1646,7 @@ def main():
     # Handle --text mode: convert text to phoneme_ids and prosody_features
     phoneme_id_map = None
     if args.text:
-        # Load config.json for phoneme_id_map
-        config_path = resolve_config_path(args.model, args.config)
-
-        if not config_path.exists():
-            _LOGGER.error(
-                "config.json not found at %s. Use --config to specify path.",
-                config_path,
-            )
-            sys.exit(1)
-
-        with open(config_path, encoding="utf-8") as f:
-            config = json.load(f)
-
+        assert config is not None  # checked above
         phoneme_id_map = config.get("phoneme_id_map")
         if not phoneme_id_map:
             _LOGGER.error("phoneme_id_map not found in config.json")
@@ -1611,7 +1695,7 @@ def main():
             phoneme_id_map,
             language=language,
             language_id_map=language_id_map,
-            phoneme_type=config.get("phoneme_type"),
+            phoneme_type=parse_phoneme_type(config),
         )
         _LOGGER.info(
             "Converted text to %d phoneme IDs: %s",
@@ -1656,6 +1740,13 @@ def main():
             prosody_rows.append(parse_jsonl_prosody_features(utt))
         except ValueError as e:
             raise SystemExit(f"{e} [JSONL line {line_number}]") from None
+        # A per-line speaker_embedding must be as wide as the model's input.
+        if spk_emb_dim is not None and utt.get("speaker_embedding") is not None:
+            _check_embedding_dim(
+                np.asarray(utt["speaker_embedding"], dtype=np.float32),
+                spk_emb_dim,
+                f"JSONL line {line_number} speaker_embedding",
+            )
 
     for i, utt in enumerate(utterances):
         utt_id = str(i)
@@ -1668,9 +1759,9 @@ def main():
         plan = prepare_short_text_input(
             phoneme_ids,
             prosody_features_data,
-            noise_scale=args.noise_scale,
-            length_scale=args.length_scale,
-            noise_scale_w=args.noise_scale_w,
+            noise_scale=noise_scale,
+            length_scale=length_scale,
+            noise_scale_w=noise_scale_w,
         )
         phoneme_ids = plan.phoneme_ids
         prosody_features_data = plan.prosody_features
@@ -1702,7 +1793,7 @@ def main():
                 spk_emb = np.array(utt_spk_emb, dtype=np.float32)
             else:
                 spk_emb = resolved_spk_emb
-            inputs["speaker_embedding"] = np.expand_dims(spk_emb, 0)  # [1, 192]
+            inputs["speaker_embedding"] = np.expand_dims(spk_emb, 0)  # [1, dim]
             if has_spk_emb_mask:
                 # Shape [1, 1] (rank-2) to match the ONNX export contract;
                 # matches voice.py:_warmup_session and python_run feed path.

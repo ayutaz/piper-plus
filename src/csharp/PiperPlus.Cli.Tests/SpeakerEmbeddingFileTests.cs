@@ -39,11 +39,13 @@ public sealed class SpeakerEmbeddingFileTests
 
         Assert.Equal(expected, values);
 
-        // The CLI entry point adds the 192-dim adjustment on top.
-        float[] loaded = SpeakerEmbeddingFile.Load(FixturePath(file));
-        Assert.Equal(SpeakerEmbeddingFile.ExpectedDim, loaded.Length);
-        Assert.Equal(expected, loaded.Take(expected.Length));
-        Assert.All(loaded.Skip(expected.Length), v => Assert.Equal(0f, v));
+        // The CLI entry point adds the adjustment to a zero-shot model's
+        // width (192 for zs-v1) on top.
+        float[] loaded = FitZeroShot(SpeakerEmbeddingFile.Load(FixturePath(file)), 192, out _);
+        int kept = Math.Min(expected.Length, 192);
+        Assert.Equal(192, loaded.Length);
+        Assert.Equal(expected.Take(kept), loaded.Take(kept));
+        Assert.All(loaded.Skip(kept), v => Assert.Equal(0f, v));
     }
 
     [Theory]
@@ -127,16 +129,81 @@ public sealed class SpeakerEmbeddingFileTests
         File.WriteAllBytes(path, RawLe(partial));
         try
         {
-            float[] result = SpeakerEmbeddingFile.Load(path);
+            float[] result = FitZeroShot(SpeakerEmbeddingFile.Load(path), 192, out List<string> warnings);
 
             Assert.Equal(192, result.Length);
             Assert.Equal(partial, result.Take(10));
             Assert.All(result.Skip(10), v => Assert.Equal(0f, v));
+            Assert.Equal(["Speaker embedding has 10 values, expected 192; padding/truncating"], warnings);
         }
         finally
         {
             File.Delete(path);
         }
+    }
+
+    [Fact]
+    public void Raw_LongerThan192_LoadIsTruncated()
+    {
+        float[] longer = Enumerable.Range(1, 256).Select(x => (float)x).ToArray();
+        string path = Path.Join(Path.GetTempPath(), $"piper_spk_{Guid.NewGuid():N}.bin");
+        File.WriteAllBytes(path, RawLe(longer));
+        try
+        {
+            float[] result = FitZeroShot(SpeakerEmbeddingFile.Load(path), 192, out List<string> warnings);
+
+            Assert.Equal(longer.Take(192), result);
+            Assert.Equal(["Speaker embedding has 256 values, expected 192; padding/truncating"], warnings);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    // ----------------------------------------------------------------
+    // Fitting to the model (#1422 / #1429; width from #1082)
+    // ----------------------------------------------------------------
+
+    /// <summary>
+    /// The width is the model's resolved one, not a fixed 192: a dynamic
+    /// graph's config <c>speaker_embedding_dim</c> of 256 pads to 256.
+    /// </summary>
+    [Fact]
+    public void ZeroShot_FitsToTheResolvedWidth()
+    {
+        float[] result = FitZeroShot([1f, 2f], 256, out List<string> warnings);
+
+        Assert.Equal(256, result.Length);
+        Assert.Equal([1f, 2f], result.Take(2));
+        Assert.Equal(["Speaker embedding has 2 values, expected 256; padding/truncating"], warnings);
+    }
+
+    [Fact]
+    public void ZeroShot_SameWidth_IsUnchangedWithoutWarning()
+    {
+        float[] values = Enumerable.Range(0, 192).Select(i => (float)i).ToArray();
+
+        float[] result = FitZeroShot(values, 192, out List<string> warnings);
+
+        Assert.Same(values, result);
+        Assert.Empty(warnings);
+    }
+
+    /// <summary>
+    /// A model with <c>speaker_embedding_mask</c> is not zero-shot: the
+    /// values stay as they are, so the CLI fails with <c>wrong-dim</c>.
+    /// </summary>
+    [Fact]
+    public void ModelWithMask_IsNotFitted()
+    {
+        float[] values = Enumerable.Range(1, 10).Select(x => (float)x).ToArray();
+        var warnings = new List<string>();
+
+        float[] result = SpeakerEmbeddingFile.FitToModel(values, zeroShot: false, 192, warnings.Add);
+
+        Assert.Same(values, result);
+        Assert.Empty(warnings);
     }
 
     [Theory]
@@ -153,6 +220,14 @@ public sealed class SpeakerEmbeddingFileTests
     // ----------------------------------------------------------------
     // Helpers
     // ----------------------------------------------------------------
+    private static float[] FitZeroShot(float[] values, int width, out List<string> warnings)
+    {
+        var collected = new List<string>();
+        float[] result = SpeakerEmbeddingFile.FitToModel(values, zeroShot: true, width, collected.Add);
+        warnings = collected;
+        return result;
+    }
+
     private static TheoryData<string> CaseFiles(bool error)
     {
         var data = new TheoryData<string>();

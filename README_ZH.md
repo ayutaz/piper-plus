@@ -215,7 +215,7 @@ uv run python -m piper_train.infer_onnx \
 
 主要选项：`--speaker-id`（说话人 ID）、`--device auto|cpu|gpu`、`--noise-scale`（语音变化）、`--length-scale`（语速）、`--noise-scale-w`（音素时长变化，默认：0.5）
 
-> **WavLM 模型的推荐设置：** 使用 WavLM Discriminator 训练的模型（如 Tsukuyomi-chan 等）在 `--noise-scale 0.5` 时音质最佳（默认值为 0.4）。
+> **WavLM 模型的推荐设置：** 使用 WavLM Discriminator 训练的模型（如 Tsukuyomi-chan 等）在 `--noise-scale 0.5` 时音质最佳（未指定时使用模型 config 中 `inference` 的值，没有则为 0.4）。
 
 #### Python CLI 模型管理
 

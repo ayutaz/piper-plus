@@ -14,11 +14,11 @@ options:
    -d  DIR   --output_dir  DIR   path to output directory (default: cwd)
    --output_raw                  output raw audio to stdout as it becomes available
    -s  NUM   --speaker     NUM   id of speaker (default: 0)
-   --speaker-embedding     FILE  path to speaker embedding file (192 float32 values, raw binary or .npy)
+   --speaker-embedding     FILE  path to speaker embedding file (float32 values as wide as the model's speaker_embedding input, raw binary or .npy)
    -l  CODE  --language    CODE  language code or id (default: auto)
-   --noise_scale           NUM   generator noise (default: 0.4)
-   --length_scale          NUM   phoneme length (default: 1.0)
-   --noise_w               NUM   phoneme width noise (default: 0.5)
+   --noise_scale           NUM   generator noise (default: config inference.noise_scale, else 0.4)
+   --length_scale          NUM   phoneme length (default: config inference.length_scale, else 1.0)
+   --noise_w               NUM   phoneme width noise (default: config inference.noise_w, else 0.5)
    --sentence_silence      NUM   seconds of silence after each sentence (default: 0.2)
    --phoneme-silence PHONEME:SECONDS  Set silence for a specific phoneme (alias: --phoneme_silence; legacy: PHONEME SECONDS)
    --custom-dict       FILE       path to custom dictionary file(s), comma-separated

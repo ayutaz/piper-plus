@@ -54,7 +54,8 @@ internal sealed class JsonlUtterance
     public string? Speaker { get; set; }
 
     /// <summary>
-    /// 192-dimensional speaker embedding for zero-shot TTS.
+    /// Speaker embedding for zero-shot TTS, as many values as the model's
+    /// <c>speaker_embedding</c> input is wide (192 for the zs-v1 CAM++ models).
     /// When present, takes priority over <see cref="SpeakerId"/>.
     /// </summary>
     [JsonPropertyName("speaker_embedding")]
@@ -174,31 +175,30 @@ internal static partial class Program
         // --speaker-embedding
         var speakerEmbeddingOption = new Option<string?>("--speaker-embedding")
         {
-            Description = "Path to speaker embedding file (192 float32 values, raw binary or .npy) for zero-shot TTS",
+            Description = "Path to speaker embedding file (float32 values, raw binary or .npy; as many as the model's speaker_embedding input is wide, e.g. 192) for zero-shot TTS",
         };
 
         // --noise_scale / --noise-scale
-        var noiseScaleOption = new Option<float>("--noise_scale", "--noise-scale")
+        // The three scales have no option default: unset means config.json's
+        // inference section, else 0.4 / 1.0 / 0.5 (InferenceScales, #1071).
+        var noiseScaleOption = new Option<float?>("--noise_scale", "--noise-scale")
         {
-            Description = "Generator noise scale (default: 0.4)",
-            DefaultValueFactory = _ => 0.4f,
-            CustomParser = ParseInvariantFloat,
+            Description = "Generator noise scale (default: inference.noise_scale in config.json, else 0.4)",
+            CustomParser = ParseInvariantNullableFloat,
         };
 
         // --length_scale / --length-scale
-        var lengthScaleOption = new Option<float>("--length_scale", "--length-scale")
+        var lengthScaleOption = new Option<float?>("--length_scale", "--length-scale")
         {
-            Description = "Phoneme length scale (default: 1.0)",
-            DefaultValueFactory = _ => 1.0f,
-            CustomParser = ParseInvariantFloat,
+            Description = "Phoneme length scale (default: inference.length_scale in config.json, else 1.0)",
+            CustomParser = ParseInvariantNullableFloat,
         };
 
         // --noise_w / --noise-w
-        var noiseWOption = new Option<float>("--noise_w", "--noise-w")
+        var noiseWOption = new Option<float?>("--noise_w", "--noise-w")
         {
-            Description = "Duration predictor noise (default: 0.5)",
-            DefaultValueFactory = _ => 0.5f,
-            CustomParser = ParseInvariantFloat,
+            Description = "Duration predictor noise (default: inference.noise_w in config.json, else 0.5)",
+            CustomParser = ParseInvariantNullableFloat,
         };
 
         // --sentence_silence / --sentence-silence
@@ -542,26 +542,11 @@ internal static partial class Program
                 // (Issue #1084) before resolving or downloading the model.
                 // SynthesisInput.Validate holds the ranges; an empty input
                 // runs only that check.
-                try
+                if (!CheckScaleRanges(
+                    parseResult.GetValue(noiseScaleOption),
+                    parseResult.GetValue(lengthScaleOption),
+                    parseResult.GetValue(noiseWOption)))
                 {
-                    new SynthesisInput(
-                        PhonemeIds: [],
-                        NoiseScale: parseResult.GetValue(noiseScaleOption),
-                        LengthScale: parseResult.GetValue(lengthScaleOption),
-                        NoiseW: parseResult.GetValue(noiseWOption)).Validate();
-                }
-                catch (ArgumentOutOfRangeException ex)
-                {
-                    // No "[ERR] " so the line starts with "piper-plus: scales: ",
-                    // and without the " (Parameter '...')" that .NET appends.
-                    string message = ex.Message;
-                    string parameterSuffix = $" (Parameter '{ex.ParamName}')";
-                    if (message.EndsWith(parameterSuffix, StringComparison.Ordinal))
-                    {
-                        message = message[..^parameterSuffix.Length];
-                    }
-
-                    Console.Error.WriteLine(message);
                     Environment.ExitCode = 1;
                     return Environment.ExitCode;
                 }
@@ -713,9 +698,11 @@ internal static partial class Program
                 }
 
                 // Gather synthesis parameters
-                float noiseScale = parseResult.GetValue(noiseScaleOption);
-                float lengthScale = parseResult.GetValue(lengthScaleOption);
-                float noiseW = parseResult.GetValue(noiseWOption);
+                // null = not given: PiperSession resolves it from the config's
+                // inference section, else the fallback (#1071).
+                float? noiseScale = parseResult.GetValue(noiseScaleOption);
+                float? lengthScale = parseResult.GetValue(lengthScaleOption);
+                float? noiseW = parseResult.GetValue(noiseWOption);
                 int speaker = parseResult.GetValue(speakerOption);
                 float sentenceSilence = parseResult.GetValue(sentenceSilenceOption);
                 bool outputRaw = parseResult.GetValue(outputRawOption);
@@ -782,6 +769,10 @@ internal static partial class Program
                 // so by the time we reach here the two inputs are not both set
                 // alongside an explicit --speaker.
                 float[]? speakerEmbedding = null;
+
+                // true when speakerEmbedding came from --speaker-embedding: only that
+                // file is fitted to a zero-shot model's width (#1422 / #1429).
+                bool speakerEmbeddingFromFile = false;
                 {
                     string? referenceAudioPath = parseResult.GetValue(referenceAudioOption);
                     string? speakerEmbeddingPath = parseResult.GetValue(speakerEmbeddingOption);
@@ -790,11 +781,14 @@ internal static partial class Program
                     if (!string.IsNullOrEmpty(speakerEmbeddingPath))
                     {
                         // Direct embedding file: NumPy .npy (shared rules, Issue #1422) or raw
-                        // little-endian float32. SpeakerEmbeddingFile reads both and pads to the
-                        // expected dim; a malformed file is an InvalidDataException.
+                        // little-endian float32. SpeakerEmbeddingFile reads both and returns the
+                        // values as stored; a malformed file is an InvalidDataException. Once the
+                        // model is loaded they are fitted to a zero-shot model's width, or checked
+                        // against it (wrong-dim, #1082).
                         try
                         {
                             speakerEmbedding = SpeakerEmbeddingFile.Load(speakerEmbeddingPath);
+                            speakerEmbeddingFromFile = true;
                             LogInfo(
                                 quiet,
                                 $"Loaded speaker embedding from {speakerEmbeddingPath} ({speakerEmbedding.Length} values)");
@@ -1041,7 +1035,48 @@ internal static partial class Program
                     return Environment.ExitCode;
                 }
 
-                using var model = new PiperModel(session, config);
+                // PiperModel interprets the config at load: phoneme_type and the
+                // speaker_embedding width (#1082) fail here with their code.
+                PiperModel loadedModel;
+                try
+                {
+                    loadedModel = new PiperModel(session, config);
+                }
+                catch (InvalidOperationException ex)
+                {
+                    session.Dispose();
+                    LogError(ex.Message);
+                    Environment.ExitCode = 1;
+                    return Environment.ExitCode;
+                }
+
+                using PiperModel model = loadedModel;
+
+                // A --speaker-embedding file is padded / cut to a zero-shot model's
+                // width with a warning (#1422 / #1429); a model with
+                // speaker_embedding_mask and an encoded --reference-audio embedding
+                // are checked as they are.
+                if (speakerEmbedding is not null && speakerEmbeddingFromFile)
+                {
+                    speakerEmbedding = SpeakerEmbeddingFile.FitToModel(
+                        speakerEmbedding,
+                        zeroShot: model.HasSpeakerEmbedding && !model.HasSpeakerEmbeddingMask,
+                        model.SpeakerEmbeddingDim,
+                        message => LogWarn(quiet, message));
+                }
+
+                if (speakerEmbedding is not null
+                    && model.HasSpeakerEmbedding
+                    && speakerEmbedding.Length != model.SpeakerEmbeddingDim)
+                {
+                    LogError(
+                        "piper-plus: speaker_embedding: wrong-dim "
+                        + $"(got {speakerEmbedding.Length} values, the model's speaker_embedding input is "
+                        + $"{model.SpeakerEmbeddingDim} wide)");
+                    Environment.ExitCode = 1;
+                    return Environment.ExitCode;
+                }
+
                 LogInfo(quiet, $"Model loaded (speakers={config.NumSpeakers}, " +
                                $"hasSid={model.HasSpeakerId}, " +
                                $"hasLid={model.HasLanguageId}, " +
@@ -1051,7 +1086,7 @@ internal static partial class Program
                 if (!noWarmup)
                 {
                     LogDebug(debug, quiet, "Running ORT warmup...");
-                    SessionFactory.Warmup(session);
+                    model.Warmup();
                     LogDebug(debug, quiet, "ORT warmup complete");
                 }
 
@@ -1112,9 +1147,21 @@ internal static partial class Program
                 }
 
                 LogDebug(debug, quiet, $"Output mode: {outputMode}");
+                (float effectiveNoiseScale, float effectiveLengthScale, float effectiveNoiseW) =
+                    InferenceScales.Resolve(noiseScale, lengthScale, noiseW, config.Inference);
+
+                // The flags were checked above; a scale filled from the config's
+                // inference section is checked here, as the contract checks the
+                // values after unset ones are filled from the model config (#1084).
+                if (!CheckScaleRanges(effectiveNoiseScale, effectiveLengthScale, effectiveNoiseW))
+                {
+                    Environment.ExitCode = 1;
+                    return Environment.ExitCode;
+                }
+
                 LogDebug(debug, quiet,
-                    $"Params: noise_scale={noiseScale}, length_scale={lengthScale}, " +
-                    $"noise_w={noiseW}, speaker={speaker}");
+                    $"Params: noise_scale={effectiveNoiseScale}, length_scale={effectiveLengthScale}, " +
+                    $"noise_w={effectiveNoiseW}, speaker={speaker}");
 
                 // ================================================================
                 // --text mode: phonemize text directly
@@ -1244,7 +1291,7 @@ internal static partial class Program
                             ssmlAudio = SynthesizeSsml(
                                 model, textInput,
                                 segment => InlinePhonemeAssembler.EncodeText(segment, phonemizer, phonemeIdMap),
-                                speaker, languageId, noiseScale, lengthScale, noiseW,
+                                speaker, languageId, effectiveNoiseScale, effectiveLengthScale, effectiveNoiseW,
                                 phonemeSilenceMap, config.PhonemeIdMap, sentenceSilence,
                                 speakerEmbedding);
                         }
@@ -1699,7 +1746,7 @@ internal static partial class Program
                                         segment => PhonemeEncoder.EncodeDirect(
                                             jsonlPhonemizer!, segment,
                                             jsonlPhonemizer!.GetPhonemeIdMap() ?? config.PhonemeIdMap),
-                                        uttSpeaker, uttLanguageId, noiseScale, lengthScale, noiseW,
+                                        uttSpeaker, uttLanguageId, effectiveNoiseScale, effectiveLengthScale, effectiveNoiseW,
                                         phonemeSilenceMap, config.PhonemeIdMap, sentenceSilence,
                                         uttSpeakerEmbedding);
                                 }
@@ -1847,9 +1894,9 @@ internal static partial class Program
         long[]? prosodyFlat,
         int speaker,
         int languageId,
-        float noiseScale,
-        float lengthScale,
-        float noiseW,
+        float? noiseScale,
+        float? lengthScale,
+        float? noiseW,
         Dictionary<string, float>? phonemeSilenceMap,
         Dictionary<string, int[]> phonemeIdMap,
         int sampleRate,
@@ -2163,6 +2210,46 @@ internal static partial class Program
         stream.Flush();
     }
 
+    /// <summary>
+    /// Checks the scales against docs/spec/inference-input-contract.toml
+    /// [scales] (Issue #1084) through <see cref="SynthesisInput.Validate"/>
+    /// (an empty input runs only that check). On failure prints
+    /// <c>piper-plus: scales: &lt;code&gt; (...)</c> to stderr and returns false.
+    /// </summary>
+    private static bool CheckScaleRanges(float? noiseScale, float? lengthScale, float? noiseW)
+    {
+        try
+        {
+            new SynthesisInput(
+                PhonemeIds: [],
+                NoiseScale: noiseScale,
+                LengthScale: lengthScale,
+                NoiseW: noiseW).Validate();
+            return true;
+        }
+        catch (ArgumentOutOfRangeException ex)
+        {
+            // No "[ERR] " so the line starts with "piper-plus: scales: ",
+            // and without the " (Parameter '...')" that .NET appends.
+            string message = ex.Message;
+            string parameterSuffix = $" (Parameter '{ex.ParamName}')";
+            if (message.EndsWith(parameterSuffix, StringComparison.Ordinal))
+            {
+                message = message[..^parameterSuffix.Length];
+            }
+
+            Console.Error.WriteLine(message);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// <see cref="ParseInvariantFloat"/> for the scale flags, which have no
+    /// option default: unset stays <c>null</c> so the config.json
+    /// <c>inference</c> section can fill it (#1071).
+    /// </summary>
+    private static float? ParseInvariantNullableFloat(ArgumentResult result) => ParseInvariantFloat(result);
+
     // ----------------------------------------------------------------
     // Logging helpers — all output goes to stderr
     // ----------------------------------------------------------------
@@ -2185,6 +2272,14 @@ internal static partial class Program
         if (!quiet)
         {
             Console.Error.WriteLine($"[INF] {message}");
+        }
+    }
+
+    private static void LogWarn(bool quiet, string message)
+    {
+        if (!quiet)
+        {
+            Console.Error.WriteLine($"[WRN] {message}");
         }
     }
 

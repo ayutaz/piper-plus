@@ -47,10 +47,10 @@ short[] audio = piper.Synthesize(new SynthesisInput(
     PhonemeIds: phonemeIds,
     SpeakerId: 0,
     LanguageId: 0,
-    ProsodyFeatures: model.HasProsody ? prosody : null,
-    NoiseScale: 0.4f,
-    LengthScale: 1.0f,
-    NoiseW: 0.5f));
+    ProsodyFeatures: model.HasProsody ? prosody : null));
+// NoiseScale / LengthScale / NoiseW left unset use config.json's `inference`
+// section, else 0.4 / 1.0 / 0.5 (InferenceScales.Resolve). Pass a value to
+// override it, e.g. LengthScale: 1.2f.
 
 // 4. Persist as WAV (16-bit PCM, sample rate from config)
 WavWriter.Write("hello.wav", audio, model.SampleRate);
@@ -84,6 +84,11 @@ Capabilities like multi-speaker (`HasSpeakerId`), multilingual (`HasLanguageId`)
 - **ZH-EN code-switching** — Chinese text containing embedded English (acronyms / loanwords / per-letter fallback) is rerouted to Mandarin pinyin via `ChinesePhonemizer.PhonemizeEmbeddedEnglish`; the canonical dictionary `zh_en_loanword.json` is shipped as an embedded resource and kept byte-for-byte in sync with the other 9 runtime mirrors (Python + Rust ×2 / Go / WASM / C++ / Kotlin Android / Swift G2P).
 - **OpenJTalk dictionary auto-download** — `DictionaryManager` mirrors the C++ `openjtalk_dictionary_manager.c` behavior so Japanese G2P "just works" out of the box.
 - **Optimized ORT sessions** — `SessionFactory.Create` applies the unified Tier-1/Tier-2 settings (graph optimization, intra-op thread tuning, optimized model cache) defined in `docs/spec/ort-session-contract.toml`. Call `SessionFactory.Warmup` once after creation to eliminate JIT delay.
+
+## Upgrading
+
+- `SynthesisInput`'s `NoiseScale` / `LengthScale` / `NoiseW` are `float?` (#1071). This is a breaking change: the constructor parameters, `Deconstruct` and the init setters changed type, so code built against an older version must be rebuilt, and code that reads them as `float` must handle `null`. A `float` you pass still works and wins over the config; `null` (or leaving it out) uses config.json's `inference` section, else 0.4 / 1.0 / 0.5.
+- Loading a model fails when config.json's `phoneme_type` is not `openjtalk` / `bilingual` / `multilingual` (absent means `multilingual`), and when the `speaker_embedding` width cannot be resolved (`dim-unknown`, `config-dim-mismatch`, `invalid-config-dim`) (#1082). See the [migration guide](https://github.com/ayutaz/piper-plus/blob/dev/docs/migration/v2.1-to-v2.2.md) (section "config interpretation").
 
 ## Target framework
 

@@ -27,9 +27,9 @@ type SynthesisRequest struct {
 	PhonemeIDs       []int64            // phoneme ID sequence (required)
 	SpeakerID        int64              // speaker ID (default 0)
 	LanguageID       int64              // language ID (default 0)
-	NoiseScale       float32            // generation noise (default 0.4)
-	LengthScale      float32            // speech rate (default 1.0)
-	NoiseW           float32            // duration predictor noise (default 0.5)
+	NoiseScale       float32            // generation noise, used as given (see ResolveSynthesisOptions for the config / DefaultNoiseScale fallback)
+	LengthScale      float32            // speech rate, used as given (fallback DefaultLengthScale)
+	NoiseW           float32            // duration predictor noise, used as given (fallback DefaultNoiseW)
 	ProsodyFeatures  [][3]int64         // A1/A2/A3 per phoneme ID, one row per ID (nil = zero-fill; see Validate)
 	PhonemeSilence   map[string]float64 // phoneme -> seconds of silence to insert after it (nil = use the WithPhonemeSilenceLoad default; empty = disabled)
 	SpeakerEmbedding []float32          // speaker embedding from encoder (nil = use SpeakerID)
@@ -303,14 +303,47 @@ func WithPhonemeSilenceLoad(m map[string]float64) LoadOption {
 // Helpers
 // ---------------------------------------------------------------------------
 
-// defaultSynthesisOptions returns SynthesisOptions with sensible defaults.
+// Fallback scales, used when neither the caller nor config.json's
+// "inference" section gives a value (docs/spec/inference-input-contract.toml,
+// tests/fixtures/config/config_interpretation_cases.json).
+const (
+	DefaultNoiseScale  float32 = 0.4
+	DefaultLengthScale float32 = 1.0
+	DefaultNoiseW      float32 = 0.5
+)
+
+// defaultSynthesisOptions returns SynthesisOptions with the fallback scales.
 func defaultSynthesisOptions() SynthesisOptions {
 	return SynthesisOptions{
-		NoiseScale:      0.4,
-		LengthScale:     1.0,
-		NoiseW:          0.5,
+		NoiseScale:      DefaultNoiseScale,
+		LengthScale:     DefaultLengthScale,
+		NoiseW:          DefaultNoiseW,
 		SentenceSilence: 0.2,
 	}
+}
+
+// ResolveSynthesisOptions resolves the synthesis options of a voice with the
+// given config (#1071). Each scale is the value an option gives
+// ([WithNoiseScale], [WithLengthScale], [WithNoiseW]: CLI flags, API
+// arguments, HTTP request fields), else config.json's "inference" section,
+// else DefaultNoiseScale / DefaultLengthScale / DefaultNoiseW. An option
+// that is given wins even when it equals the fallback.
+//
+// LoadConfig fills the keys the "inference" section lacks with the fallback,
+// so config.Inference already holds "config, else fallback". A nil config
+// uses the fallback. Voice.Synthesize, Voice.SynthesizeStream, the HTTP
+// server and the CLI all resolve through this function.
+func ResolveSynthesisOptions(config *VoiceConfig, opts ...SynthesisOption) SynthesisOptions {
+	so := defaultSynthesisOptions()
+	if config != nil {
+		so.NoiseScale = config.Inference.NoiseScale
+		so.LengthScale = config.Inference.LengthScale
+		so.NoiseW = config.Inference.NoiseW
+	}
+	for _, fn := range opts {
+		fn(&so)
+	}
+	return so
 }
 
 // applySynthesisOptions starts from defaults and applies each option.
@@ -324,7 +357,9 @@ func applySynthesisOptions(opts []SynthesisOption) SynthesisOptions {
 
 // NewSynthesisRequest creates a SynthesisRequest from phoneme IDs and
 // optional SynthesisOption values. Fields from SynthesisOptions are mapped
-// onto the returned SynthesisRequest.
+// onto the returned SynthesisRequest. Scales that no option gives take the
+// fallback (DefaultNoiseScale etc.), not a config's "inference" section: use
+// [ResolveSynthesisOptions] with the voice's config to honor it.
 func NewSynthesisRequest(phonemeIDs []int64, opts ...SynthesisOption) *SynthesisRequest {
 	so := applySynthesisOptions(opts)
 	return &SynthesisRequest{

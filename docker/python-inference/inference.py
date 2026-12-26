@@ -54,7 +54,13 @@ from piper_train.infer_onnx import (
     trim_short_text_output,
 )
 from piper_train.model_manager import print_model_notice
-from piper_train.ort_utils import create_session_with_cache, warmup_onnx_session
+from piper_train.ort_utils import (
+    create_session_with_cache,
+    parse_phoneme_type,
+    resolve_scales,
+    resolve_session_speaker_embedding_dim,
+    warmup_onnx_session,
+)
 
 
 # The image installs piper_train + piper_plus_g2p but not the piper_plus
@@ -194,9 +200,10 @@ def _encode(
     PAD between the IDs, or ``BOS, id..., EOS`` for openjtalk models), so
     the short-text padding and trims of ``synthesize`` apply.
     """
+    # openjtalk: the Japanese G2P for any language (phonemizer_language).
     # get_text_phonemizer also reads a combination with a pt dialect code
     # (ja-pt-PT) with that dialect (Issue #1399 rule 9).
-    phonemizer = get_text_phonemizer(language, language_id_map)
+    phonemizer = get_text_phonemizer(language, language_id_map, phoneme_type)
     return encode_text(
         text,
         phoneme_id_map,
@@ -242,8 +249,11 @@ class PiperInferenceEngine:
         with open(config_path, encoding="utf-8") as f:
             config = json.load(f)
         self.phoneme_id_map = config["phoneme_id_map"]
-        # Selects the ID layout (openjtalk: no PAD between the IDs).
-        self.phoneme_type: str | None = config.get("phoneme_type")
+        # Selects the ID layout (openjtalk: no PAD between the IDs). An
+        # unsupported value (espeak, text, ...) fails the load (Issue #1082).
+        self.phoneme_type: str = parse_phoneme_type(config)
+        # Scales a request does not give come from here (Issue #1071).
+        self.inference: dict | None = config.get("inference")
 
         # The model's own audio settings (issue #1078). ``sample_rate`` is an
         # explicit override; otherwise the WAV header and the phoneme timing
@@ -261,7 +271,6 @@ class PiperInferenceEngine:
 
         # Load ONNX model with optimized session options + cache
         self.model = create_session_with_cache(model_path, device=device)
-        warmup_onnx_session(self.model)
 
         active_providers = self.model.get_providers()
         _LOGGER.info("ONNX Runtime providers: %s", active_providers)
@@ -285,18 +294,13 @@ class PiperInferenceEngine:
                 "both inputs to be declared together."
             )
         self.has_speaker_embedding = has_speaker_embedding
-        self.speaker_emb_dim: int | None = None
-        if self.has_speaker_embedding:
-            for inp in self.model.get_inputs():
-                if inp.name == "speaker_embedding":
-                    # Shape: (batch, emb_dim) — emb_dim is the second axis.
-                    # export_onnx.py emits it as a fixed int, but stay
-                    # defensive in case a future model uses a dynamic axis.
-                    try:
-                        self.speaker_emb_dim = int(inp.shape[1])
-                    except (TypeError, ValueError):
-                        self.speaker_emb_dim = None
-                    break
+        # Width of speaker_embedding, fixed at load (Issue #1082): the graph's
+        # static axis, checked against config.json speaker_embedding_dim; a
+        # dynamic axis needs that key (no 192 / 256 is guessed).
+        self.speaker_emb_dim: int | None = resolve_session_speaker_embedding_dim(
+            self.model, config
+        )
+        warmup_onnx_session(self.model, speaker_embedding_dim=self.speaker_emb_dim)
         self.language_id_map = config.get("language_id_map", {})
         # A model without a language_id_map warns once that a requested
         # language cannot select a language id (Issue #1019).
@@ -317,6 +321,20 @@ class PiperInferenceEngine:
             self.has_lid,
             f"dim={self.speaker_emb_dim}" if self.has_speaker_embedding else False,
             self.has_durations,
+        )
+
+    def resolve_scales(
+        self,
+        noise_scale: float | None = None,
+        length_scale: float | None = None,
+        noise_scale_w: float | None = None,
+    ) -> tuple[float, float, float]:
+        """Given values > config.json ``inference`` > 0.4 / 1.0 / 0.5 (Issue #1071)."""
+        return resolve_scales(
+            self.inference,
+            noise_scale=noise_scale,
+            length_scale=length_scale,
+            noise_w=noise_scale_w,
         )
 
     def _build_inputs(
@@ -368,10 +386,10 @@ class PiperInferenceEngine:
             # `src/python/piper_train/vits/models.py` (`use_se = mask >= 1`)
             # and the matching runtime path in
             # `src/python_run/piper_plus/voice.py`.
-            # A symbolic embedding axis gets PiperVoice's CAM++ 192
-            # (issue #1078); a 256-dim ECAPA-TDNN export declares its size.
-            emb_dim = self.speaker_emb_dim or 192
-            inputs["speaker_embedding"] = np.zeros((1, emb_dim), dtype=np.float32)
+            # The width resolved at load (Issue #1082).
+            inputs["speaker_embedding"] = np.zeros(
+                (1, self.speaker_emb_dim), dtype=np.float32
+            )
             inputs["speaker_embedding_mask"] = np.array([[0]], dtype=np.int64)
 
         return inputs
@@ -410,9 +428,9 @@ class PiperInferenceEngine:
         text: str,
         language: str | None = None,
         speaker_id: int = 0,
-        noise_scale: float = 0.4,
-        length_scale: float = 1.0,
-        noise_scale_w: float = 0.5,
+        noise_scale: float | None = None,
+        length_scale: float | None = None,
+        noise_scale_w: float | None = None,
     ) -> np.ndarray:
         """Synthesize text (plain or SSML) to an int16 audio array.
 
@@ -441,7 +459,7 @@ class PiperInferenceEngine:
         self,
         text: str,
         *,
-        length_scale: float = 1.0,
+        length_scale: float | None = None,
         **kwargs,
     ) -> np.ndarray:
         """Render SSML by the rules of ``PiperVoice._render_ssml`` (#1080).
@@ -452,12 +470,14 @@ class PiperInferenceEngine:
         ``<break>`` adds ``round(sample_rate * ms / 1000)`` zero samples
         (half to even), and when anything was output
         ``round(ssml_sentence_silence * sample_rate)`` zero samples end the
-        document.
+        document. A ``length_scale`` left ``None`` is config.json's
+        ``inference`` value (#1071), resolved before the rate multiplies it.
         """
         try:
             segments = SSMLParser.parse(text)
         except ValueError as exc:
             raise SSMLInputError(str(exc)) from exc
+        _, length_scale, _ = self.resolve_scales(length_scale=length_scale)
         parts: list[np.ndarray] = []
         for segment in segments:
             if segment.text:
@@ -493,9 +513,9 @@ class PiperInferenceEngine:
         text: str,
         language: str | None = None,
         speaker_id: int = 0,
-        noise_scale: float = 0.4,
-        length_scale: float = 1.0,
-        noise_scale_w: float = 0.5,
+        noise_scale: float | None = None,
+        length_scale: float | None = None,
+        noise_scale_w: float | None = None,
         short_text: bool = True,
     ) -> np.ndarray:
         """Synthesize plain text (one utterance) to an int16 audio array.
@@ -507,11 +527,15 @@ class PiperInferenceEngine:
         (``docs/spec/short-text-contract.toml``, issue #1078): Strategy B
         always, Strategy A and the post-trims when the IDs are bracketed by
         BOS/EOS (see ``piper_train.infer_onnx.ids_have_bos_eos``), which the
-        training layout always is.
+        training layout always is. A scale left ``None`` comes from
+        config.json's ``inference`` section, else 0.4 / 1.0 / 0.5.
 
         ``language`` is a language code (see :meth:`language_id`); ``None``
         reads the text as Japanese.
         """
+        noise_scale, length_scale, noise_scale_w = self.resolve_scales(
+            noise_scale, length_scale, noise_scale_w
+        )
         language_id = self.language_id(language)
         phoneme_ids, prosody_features_data = text_to_phoneme_ids_and_prosody(
             text,
@@ -610,9 +634,9 @@ class PiperInferenceEngine:
         text: str,
         language: str | None = None,
         speaker_id: int = 0,
-        noise_scale: float = 0.4,
-        length_scale: float = 1.0,
-        noise_scale_w: float = 0.5,
+        noise_scale: float | None = None,
+        length_scale: float | None = None,
+        noise_scale_w: float | None = None,
     ) -> dict | None:
         """Synthesize and return phoneme timing metadata.
 
@@ -626,6 +650,9 @@ class PiperInferenceEngine:
         """
         if not self.has_durations:
             return None
+        noise_scale, length_scale, noise_scale_w = self.resolve_scales(
+            noise_scale, length_scale, noise_scale_w
+        )
 
         language_id = self.language_id(language)
         encoded = _encode(
@@ -693,9 +720,9 @@ class PiperInferenceEngine:
         text: str,
         language: str | None = None,
         speaker_id: int = 0,
-        noise_scale: float = 0.4,
-        length_scale: float = 1.0,
-        noise_scale_w: float = 0.5,
+        noise_scale: float | None = None,
+        length_scale: float | None = None,
+        noise_scale_w: float | None = None,
     ) -> Iterator[bytes]:
         """Yield raw PCM (int16, little-endian) per sentence.
 
@@ -775,9 +802,26 @@ def main():
         "the model has no such language; a model without a language_id_map "
         "warns and goes on (default: ja)",
     )
-    parser.add_argument("--noise-scale", type=float, default=0.4)
-    parser.add_argument("--length-scale", type=float, default=1.0)
-    parser.add_argument("--noise-w", type=float, default=0.5)
+    # No argparse default: an omitted flag takes config.json's ``inference``
+    # section, then 0.4 / 1.0 / 0.5 (Issue #1071).
+    parser.add_argument(
+        "--noise-scale",
+        type=float,
+        default=None,
+        help="Noise scale (default: config.json inference.noise_scale, else 0.4)",
+    )
+    parser.add_argument(
+        "--length-scale",
+        type=float,
+        default=None,
+        help="Length scale (default: config.json inference.length_scale, else 1.0)",
+    )
+    parser.add_argument(
+        "--noise-w",
+        type=float,
+        default=None,
+        help="Noise width (default: config.json inference.noise_w, else 0.5)",
+    )
     parser.add_argument(
         "--sample-rate",
         type=int,
@@ -930,14 +974,16 @@ def create_app(engine: PiperInferenceEngine, model_path: str):
         input: str
         voice: str = "default"
         response_format: str = "wav"
-        speed: float = Field(default=1.0, gt=0.0, le=4.0)
+        # Omitted speed / noise_scale / noise_w take config.json's
+        # ``inference`` section, then 0.4 / 1.0 / 0.5 (Issue #1071).
+        speed: float | None = Field(default=None, gt=0.0, le=4.0)
         # piper-plus extensions
         speaker_id: int = 0
         # A code of the model's language_id_map (or a pt dialect code);
         # unset reads the text as Japanese. Unknown codes get 400.
         language: str | None = None
-        noise_scale: float = 0.4
-        noise_w: float = 0.5
+        noise_scale: float | None = None
+        noise_w: float | None = None
         # ``stream=true`` (piper-plus extension) → chunked WAV response: a
         # streaming WAV header followed by per-sentence PCM frames. Defaults
         # to ``false`` so the response is a buffered WAV (original behaviour),
@@ -956,9 +1002,11 @@ def create_app(engine: PiperInferenceEngine, model_path: str):
         language: str | None = None
         voice: str = "default"
         speaker_id: int = 0
-        noise_scale: float = 0.4
-        length_scale: float = 1.0
-        noise_w: float = 0.5
+        # Omitted scales take config.json's ``inference`` section, then
+        # 0.4 / 1.0 / 0.5 (Issue #1071).
+        noise_scale: float | None = None
+        length_scale: float | None = None
+        noise_w: float | None = None
 
     # --- Auth / rate-limit configuration (resolved at app-build time) ---
     api_keys: set[str] = _parse_api_keys(os.environ.get("PIPER_PLUS_API_KEYS"))
@@ -1082,9 +1130,11 @@ def create_app(engine: PiperInferenceEngine, model_path: str):
         text: str = Query(...),
         speaker_id: int = Query(0),
         language: str | None = Query(None),
-        noise_scale: float = Query(0.4),
-        length_scale: float = Query(1.0),
-        noise_w: float = Query(0.5),
+        # Omitted scales take config.json's ``inference`` section, then
+        # 0.4 / 1.0 / 0.5 (Issue #1071).
+        noise_scale: float | None = Query(None),
+        length_scale: float | None = Query(None),
+        noise_w: float | None = Query(None),
     ):
         _check_language(language)
         try:
@@ -1126,7 +1176,7 @@ def create_app(engine: PiperInferenceEngine, model_path: str):
                 detail=f"Unsupported response_format: {req.response_format}. Only 'wav' is supported.",
             )
 
-        length_scale = 1.0 / req.speed
+        length_scale = 1.0 / req.speed if req.speed is not None else None
         _check_language(req.language)
 
         headers: dict[str, str] = {}

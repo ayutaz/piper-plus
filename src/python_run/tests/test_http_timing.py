@@ -52,6 +52,8 @@ def _make_voice(
     mock_voice = MagicMock()
     mock_voice.config.language_id_map = language_id_map
     mock_voice.config.sample_rate = sample_rate
+    # The width PiperVoice resolves when it loads a zero-shot model (#1082).
+    mock_voice.speaker_embedding_dim = 192
     mock_voice.synthesize_with_timing.return_value = (b"fake-wav", timing_result)
 
     def _fake_synth(text, wav_file, **_kwargs):
@@ -554,7 +556,7 @@ class TestStreamingLanguageIdPassthrough:
 
 
 class TestTimingEndpointSpeakerEmbedding:
-    """POST JSON body may carry a 192-dim speaker_embedding for zero-shot TTS.
+    """POST JSON body may carry a speaker_embedding of the model's width.
 
     These tests describe the intended contract for the /api/phoneme-timing
     endpoint when accepting a JSON request body. The current production
@@ -563,8 +565,9 @@ class TestTimingEndpointSpeakerEmbedding:
     parsing (with ``speaker_embedding`` forwarding) is added.
     """
 
-    def _build(self, mock_timing_result):
+    def _build(self, mock_timing_result, embedding_dim: int | None = 192):
         voice = _make_voice(mock_timing_result)
+        voice.speaker_embedding_dim = embedding_dim
         captured: dict = {}
 
         def _synth(text, **kwargs):
@@ -597,8 +600,24 @@ class TestTimingEndpointSpeakerEmbedding:
 
         assert resp.status_code == 400
         body = resp.json()
-        detail = (body.get("error") or body.get("detail") or "").lower()
-        assert "192" in detail or "dimension" in detail
+        detail = body.get("error") or body.get("detail") or ""
+        assert "piper-plus: speaker_embedding: wrong-dim" in detail
+        assert "192" in detail
+
+    def test_speaker_embedding_width_follows_the_model(self, mock_timing_result):
+        """The size check uses the width the voice resolved (graph or config
+        ``speaker_embedding_dim``), not a fixed 192 (#1082)."""
+        client, captured = self._build(mock_timing_result, embedding_dim=256)
+        ok = client.post(
+            "/api/phoneme-timing", json={"text": "hi", "speaker_embedding": [0.0] * 256}
+        )
+        assert ok.status_code == 200
+        assert captured["speaker_embedding"].shape == (256,)
+        bad = client.post(
+            "/api/phoneme-timing", json={"text": "hi", "speaker_embedding": [0.0] * 192}
+        )
+        assert bad.status_code == 400
+        assert "wrong-dim" in bad.json()["error"]
 
     def test_speaker_embedding_invalid_base64_uses_fixed_message(
         self, mock_timing_result

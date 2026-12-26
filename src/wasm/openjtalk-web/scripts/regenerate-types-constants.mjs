@@ -54,6 +54,14 @@ const DESCRIPTIONS = {
   MIN_BODY_FOR_STRATEGY_A: 'Minimum body length required to apply Strategy A padding.',
   TRIM_EOS_MAX_FRAMES: 'Maximum number of trailing frames trimmed when collapsing EOS silence.',
 
+  // config.json scales fallback (docs/spec/inference-input-contract.toml)
+  DEFAULT_NOISE_SCALE:
+    'noise_scale fed when neither the caller nor config.json inference.noise_scale gives one.',
+  DEFAULT_LENGTH_SCALE:
+    'length_scale fed when neither the caller nor config.json inference.length_scale gives one.',
+  DEFAULT_NOISE_W:
+    'noise_w fed when neither the caller nor config.json inference.noise_w (or noise_scale_w) gives one.',
+
   // Audio / VITS
   DEFAULT_HOP_SIZE: 'STFT hop length used by VITS medium-quality models (alias of DEFAULT_HOP_LENGTH).',
 };
@@ -79,7 +87,9 @@ function parseExports(source) {
 // too. short-text.js holds the short-text constants that used to be declared
 // in src/index.js. timing.js is not listed: DEFAULT_HOP_LENGTH is declared by
 // hand next to the timing types in types/index.d.ts.
-const RE_EXPORT_MODULES = new Set(['./short-text.js']);
+// config-contract.js holds the scales fallback of the config.json rules
+// (docs/spec/inference-input-contract.toml, Issue #1071).
+const RE_EXPORT_MODULES = new Set(['./short-text.js', './config-contract.js']);
 
 /**
  * Constants that src/index.js re-exports from RE_EXPORT_MODULES

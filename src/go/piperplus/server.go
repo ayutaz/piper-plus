@@ -28,6 +28,31 @@ type synthesizeRequest struct {
 	NoiseW      *float32 `json:"noise_w,omitempty"`
 }
 
+// synthesisOptions returns the options of the fields the request gives.
+// Absent scale fields are left out, so Voice.Synthesize takes them from the
+// config's "inference" section, then the fallback (ResolveSynthesisOptions,
+// #1071). An empty language ("language": "" or ?lang=) is no language: the
+// model's automatic detection, as when the field is absent.
+func (req *synthesizeRequest) synthesisOptions() []SynthesisOption {
+	var opts []SynthesisOption
+	if req.Language != "" {
+		opts = append(opts, WithLanguage(req.Language))
+	}
+	if req.SpeakerID != nil {
+		opts = append(opts, WithSpeakerID(*req.SpeakerID))
+	}
+	if req.NoiseScale != nil {
+		opts = append(opts, WithNoiseScale(*req.NoiseScale))
+	}
+	if req.LengthScale != nil {
+		opts = append(opts, WithLengthScale(*req.LengthScale))
+	}
+	if req.NoiseW != nil {
+		opts = append(opts, WithNoiseW(*req.NoiseW))
+	}
+	return opts
+}
+
 type healthResponse struct {
 	Status string `json:"status"`
 }
@@ -122,7 +147,7 @@ func (s *Server) handleSynthesize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	opts := synthesizeOptions(req)
+	opts := req.synthesisOptions()
 
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
@@ -160,27 +185,10 @@ func (s *Server) handleSynthesize(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// synthesizeOptions builds the synthesis options of a request. An empty
-// language ("language": "" or ?lang=) is no language: the model's automatic
-// detection, as when the field is absent.
+// synthesizeOptions builds the synthesis options of a request; see
+// synthesizeRequest.synthesisOptions.
 func synthesizeOptions(req synthesizeRequest) []SynthesisOption {
-	var opts []SynthesisOption
-	if req.Language != "" {
-		opts = append(opts, WithLanguage(req.Language))
-	}
-	if req.SpeakerID != nil {
-		opts = append(opts, WithSpeakerID(*req.SpeakerID))
-	}
-	if req.NoiseScale != nil {
-		opts = append(opts, WithNoiseScale(*req.NoiseScale))
-	}
-	if req.LengthScale != nil {
-		opts = append(opts, WithLengthScale(*req.LengthScale))
-	}
-	if req.NoiseW != nil {
-		opts = append(opts, WithNoiseW(*req.NoiseW))
-	}
-	return opts
+	return req.synthesisOptions()
 }
 
 func parseSynthesizeQuery(r *http.Request) (synthesizeRequest, error) {

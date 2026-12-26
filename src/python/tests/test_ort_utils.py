@@ -491,21 +491,31 @@ class TestWarmup:
         assert feeds["speaker_embedding_mask"].shape == (1, 1)
         assert feeds["speaker_embedding_mask"].dtype == np.int64
 
-    def test_speaker_embedding_symbolic_shape_uses_default_dim(self):
-        """ONNX 入力 shape が symbolic の場合、デフォルト 192 次元 (CAM++) を使う.
+    def test_speaker_embedding_symbolic_shape_without_dim_fails(self):
+        """symbolic な軸で幅が渡されないときは 192 を推測せず dim-unknown (Issue #1082).
 
-        PR #222 / DR-008 canonical: zero_shot_cam_plus 192-dim が新規 v2
-        export の canonical。 ECAPA-TDNN 256-dim legacy は graph で shape[1]=256
-        を declare するため fallback には影響しない。
+        幅はモデル読み込み時に config.json の speaker_embedding_dim から解決して
+        warmup に渡す (ort_utils.resolve_session_speaker_embedding_dim)。
         """
         session = _make_mock_session(has_speaker_embedding=True)
         for inp in session.get_inputs.return_value:
             if inp.name == "speaker_embedding":
                 inp.shape = ["batch_size", "emb_dim"]
                 break
-        warmup_onnx_session(session)
+        with pytest.raises(ValueError, match="dim-unknown"):
+            warmup_onnx_session(session)
+        session.run.assert_not_called()
+
+    def test_speaker_embedding_symbolic_shape_uses_the_resolved_dim(self):
+        """symbolic な軸には呼び出し側が解決した幅を使う."""
+        session = _make_mock_session(has_speaker_embedding=True)
+        for inp in session.get_inputs.return_value:
+            if inp.name == "speaker_embedding":
+                inp.shape = ["batch_size", "emb_dim"]
+                break
+        warmup_onnx_session(session, speaker_embedding_dim=256)
         inputs = session.run.call_args[0][1]
-        assert inputs["speaker_embedding"].shape == (1, 192)
+        assert inputs["speaker_embedding"].shape == (1, 256)
 
 
 # ---------------------------------------------------------------------------

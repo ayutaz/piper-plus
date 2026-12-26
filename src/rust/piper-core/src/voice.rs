@@ -140,6 +140,12 @@ where
 /// ```
 ///
 /// > **Note:** 低レベルの音素ID入力には既存の [`SynthesisRequest`] を使用してください。
+///
+/// `noise_scale` / `length_scale` / `noise_w` は呼び出し側が明示した値として
+/// 推論に渡し、config.json の `inference` 節より優先する。`Default` の値は
+/// 既定値 0.4 / 1.0 / 0.5。指定しなかった scale を config の `inference` 節
+/// から取るには、[`PiperVoice::resolve_scales`] で決めた値を
+/// [`SynthesisParams::with_scales`] で入れる (Issue #1071)。
 #[derive(Debug, Clone)]
 pub struct SynthesisParams {
     /// Insert silence by splitting synthesis at configured phoneme boundaries.
@@ -175,12 +181,23 @@ impl Default for SynthesisParams {
             phoneme_silence: std::collections::HashMap::new(),
             speaker_id: None,
             language_override: None,
-            noise_scale: 0.4,
-            length_scale: 1.0,
-            noise_w: 0.5,
+            noise_scale: crate::config::DEFAULT_NOISE_SCALE,
+            length_scale: crate::config::DEFAULT_LENGTH_SCALE,
+            noise_w: crate::config::DEFAULT_NOISE_W,
             speaker_embedding: None,
             sentence_silence: 0.2,
         }
+    }
+}
+
+impl SynthesisParams {
+    /// `scales` (ふつうは [`PiperVoice::resolve_scales`] で決めた値) を
+    /// `noise_scale` / `length_scale` / `noise_w` に入れる。
+    pub fn with_scales(mut self, scales: crate::config::Scales) -> Self {
+        self.noise_scale = scales.noise_scale;
+        self.length_scale = scales.length_scale;
+        self.noise_w = scales.noise_w;
+        self
     }
 }
 
@@ -256,11 +273,17 @@ impl PiperVoice {
         config: &VoiceConfig,
         model_dir: Option<&Path>,
     ) -> Result<Box<dyn Phonemizer>, PiperError> {
+        // `phoneme_type` was checked when the config was read: only openjtalk /
+        // bilingual / multilingual come from config.json (#1082).
         match config.phoneme_type {
             #[cfg(feature = "japanese")]
             crate::config::PhonemeType::OpenJTalk => Ok(Box::new(G2pAdapter::new(Box::new(
                 Self::create_japanese_phonemizer()?,
             )))),
+            #[cfg(not(feature = "japanese"))]
+            crate::config::PhonemeType::OpenJTalk => Err(PiperError::UnsupportedLanguage {
+                code: "openjtalk (built without the `japanese` feature)".to_string(),
+            }),
             crate::config::PhonemeType::Bilingual | crate::config::PhonemeType::Multilingual => {
                 let mut languages: Vec<String> = config.language_id_map.keys().cloned().collect();
                 languages.sort();
@@ -301,6 +324,9 @@ impl PiperVoice {
                     ),
                 ))))
             }
+            // The deprecated `Espeak` / `Text` (never read from a config: the
+            // load fails with `unsupported-phoneme-type`), when a caller builds
+            // the config by hand.
             _ => Err(PiperError::UnsupportedLanguage {
                 code: format!("{:?}", config.phoneme_type),
             }),
@@ -836,7 +862,10 @@ impl PiperVoice {
         self.phonemizer.is_zh_en_dispatch_enabled()
     }
 
-    /// テキストを WAV ファイルに出力 (デフォルトパラメータ使用)
+    /// テキストを WAV ファイルに出力 (scales は指定なしとして扱う)
+    ///
+    /// scales を受け取らないので、config.json の `inference` 節、無ければ
+    /// 既定値 0.4 / 1.0 / 0.5 で合成する ([`Self::resolve_scales`]、Issue #1071)。
     pub fn text_to_wav_file(
         &mut self,
         text: &str,
@@ -844,14 +873,13 @@ impl PiperVoice {
         speaker_id: Option<i64>,
         speaker_embedding: Option<Vec<f32>>,
     ) -> Result<SynthesisResult, PiperError> {
-        let result = self.synthesize_with_params(
-            text,
-            &SynthesisParams {
-                speaker_id,
-                speaker_embedding,
-                ..Default::default()
-            },
-        )?;
+        let params = SynthesisParams {
+            speaker_id,
+            speaker_embedding,
+            ..Default::default()
+        }
+        .with_scales(self.resolve_scales(None, None, None));
+        let result = self.synthesize_with_params(text, &params)?;
         crate::audio::write_wav(output, result.sample_rate, &result.audio)?;
         Ok(result)
     }
@@ -906,6 +934,28 @@ impl PiperVoice {
     /// config への参照を返す
     pub fn config(&self) -> &VoiceConfig {
         &self.config
+    }
+
+    /// 推論に渡す scales を決める (Issue #1071)。
+    ///
+    /// 呼び出し側が明示した値 (`Some`) > config.json の `inference` 節
+    /// (`noise_w` が無ければ旧キー `noise_scale_w`) > 既定値 0.4 / 1.0 / 0.5
+    /// ([`crate::config::resolve_scales`])。明示した値が既定値と同じでも明示が
+    /// 勝つ。結果は [`SynthesisParams::with_scales`] で渡す:
+    ///
+    /// ```ignore
+    /// let params = SynthesisParams::default()
+    ///     .with_scales(voice.resolve_scales(None, Some(1.2), None));
+    /// let result = voice.synthesize_with_params("こんにちは", &params)?;
+    /// ```
+    pub fn resolve_scales(
+        &self,
+        noise_scale: Option<f32>,
+        length_scale: Option<f32>,
+        noise_w: Option<f32>,
+    ) -> crate::config::Scales {
+        self.config
+            .resolve_scales(noise_scale, length_scale, noise_w)
     }
 
     /// engine への参照を返す
@@ -1089,25 +1139,18 @@ mod tests {
     // 2. phoneme_type matching logic — all unsupported types return error
     // -----------------------------------------------------------------------
     #[test]
-    fn test_create_phonemizer_unsupported_espeak() {
-        let config = VoiceConfig {
-            audio: Default::default(),
-            num_speakers: 1,
-            num_symbols: 0,
-            phoneme_type: PhonemeType::Espeak,
-            phoneme_id_map: HashMap::new(),
-            num_languages: 1,
-            language_id_map: HashMap::new(),
-            speaker_id_map: HashMap::new(),
-        };
-        match expect_err(PiperVoice::create_phonemizer(&config, None)) {
-            PiperError::UnsupportedLanguage { code } => {
-                assert!(
-                    code.contains("Espeak"),
-                    "expected 'Espeak' in code, got: {code}"
-                );
+    fn test_unsupported_phoneme_types_fail_when_the_config_is_read() {
+        // espeak / text never reach create_phonemizer: the config fails to
+        // load with the contract code (#1082), so no phonemizer is guessed.
+        for value in ["espeak", "text"] {
+            let json = format!(r#"{{"phoneme_type": "{value}", "phoneme_id_map": {{"^": [1]}}}}"#);
+            match VoiceConfig::from_json_str(&json) {
+                Err(PiperError::InvalidConfig { reason }) => assert!(
+                    reason.contains("piper-plus: config: unsupported-phoneme-type"),
+                    "{value}: {reason}"
+                ),
+                other => panic!("{value}: expected InvalidConfig, got: {other:?}"),
             }
-            other => panic!("expected UnsupportedLanguage, got: {other:?}"),
         }
     }
 
@@ -1123,6 +1166,7 @@ mod tests {
             num_languages: 2,
             language_id_map: HashMap::new(),
             speaker_id_map: HashMap::new(),
+            ..Default::default()
         };
         match expect_err(PiperVoice::create_phonemizer(&config, None)) {
             PiperError::InvalidConfig { reason } => {
@@ -1150,6 +1194,7 @@ mod tests {
                 .into_iter()
                 .collect(),
             speaker_id_map: HashMap::new(),
+            ..Default::default()
         };
         let result = PiperVoice::create_phonemizer(&config, None);
         assert!(result.is_ok(), "expected Ok, got: {:?}", result.err());
@@ -1179,6 +1224,7 @@ mod tests {
             .into_iter()
             .collect(),
             speaker_id_map: HashMap::new(),
+            ..Default::default()
         };
         let result = PiperVoice::create_phonemizer(&config, None);
         assert!(result.is_ok(), "expected Ok, got: {:?}", result.err());
@@ -1201,6 +1247,7 @@ mod tests {
                 .into_iter()
                 .collect(),
             speaker_id_map: HashMap::new(),
+            ..Default::default()
         };
         let phonemizer = PiperVoice::create_phonemizer(&config, None).unwrap();
         let (spanish, _) = piper_plus_g2p::Phonemizer::phonemize_with_prosody(
@@ -1232,6 +1279,7 @@ mod tests {
             num_languages: 6,
             language_id_map: HashMap::new(),
             speaker_id_map: HashMap::new(),
+            ..Default::default()
         };
         match expect_err(PiperVoice::create_phonemizer(&config, None)) {
             PiperError::InvalidConfig { reason } => {
@@ -1259,6 +1307,7 @@ mod tests {
                 .into_iter()
                 .collect(),
             speaker_id_map: HashMap::new(),
+            ..Default::default()
         };
         let result = PiperVoice::create_phonemizer(&config, None);
         assert!(result.is_ok(), "expected Ok, got: {:?}", result.err());
@@ -1282,35 +1331,13 @@ mod tests {
                 .into_iter()
                 .collect(),
             speaker_id_map: HashMap::new(),
+            ..Default::default()
         };
         let phonemizer = PiperVoice::create_phonemizer(&config, None).unwrap();
         // English text should be detected as "en"
         assert_eq!(phonemizer.detect_primary_language("Hello world"), "en");
         // Chinese text should be detected as "zh"
         assert_eq!(phonemizer.detect_primary_language("你好世界"), "zh");
-    }
-
-    #[test]
-    fn test_create_phonemizer_unsupported_text() {
-        let config = VoiceConfig {
-            audio: Default::default(),
-            num_speakers: 1,
-            num_symbols: 0,
-            phoneme_type: PhonemeType::Text,
-            phoneme_id_map: HashMap::new(),
-            num_languages: 1,
-            language_id_map: HashMap::new(),
-            speaker_id_map: HashMap::new(),
-        };
-        match expect_err(PiperVoice::create_phonemizer(&config, None)) {
-            PiperError::UnsupportedLanguage { code } => {
-                assert!(
-                    code.contains("Text"),
-                    "expected 'Text' in code, got: {code}"
-                );
-            }
-            other => panic!("expected UnsupportedLanguage, got: {other:?}"),
-        }
     }
 
     // -----------------------------------------------------------------------
@@ -1327,6 +1354,7 @@ mod tests {
             num_languages: 1,
             language_id_map: HashMap::new(),
             speaker_id_map: HashMap::new(),
+            ..Default::default()
         };
         // Single language: needs_lid() should return false
         assert!(!config.needs_lid());
@@ -1353,6 +1381,7 @@ mod tests {
             .into_iter()
             .collect(),
             speaker_id_map: HashMap::new(),
+            ..Default::default()
         };
         assert!(config.needs_lid());
         assert_eq!(config.language_id_map.get("ja"), Some(&0));
@@ -1375,10 +1404,104 @@ mod tests {
                 .into_iter()
                 .collect(),
             speaker_id_map: HashMap::new(),
+            ..Default::default()
         };
         assert!(config.needs_lid());
         assert_eq!(config.language_id_map.get("ja"), Some(&0));
         assert_eq!(config.language_id_map.get("en"), Some(&1));
+    }
+
+    /// The openjtalk cases of the shared fixture
+    /// (tests/fixtures/config/config_interpretation_cases.json), one of them
+    /// with `num_languages` 2 and a `language_id_map` of ja / en, go through
+    /// the synthesis path: `create_phonemizer` gives the Japanese phonemizer
+    /// whatever the language count, it reads the whole text (no language
+    /// detection, the hint ignored), and the ids are BOS, id..., EOS with no
+    /// PAD between them (Python `PiperVoice.phonemes_to_ids` for openjtalk,
+    /// #1082). The lid of a two-language config is that of "ja".
+    #[test]
+    fn test_openjtalk_fixture_cases_ignore_the_language_count()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let read = |relative: &str| -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+            Ok(serde_json::from_str(&std::fs::read_to_string(
+                root.join(relative),
+            )?)?)
+        };
+        let fixture = read("tests/fixtures/config/config_interpretation_cases.json")?;
+        // A full map with the Japanese phonemes and "_" (PAD).
+        let model = read("test/models/multilingual-test-medium.onnx.json")?;
+        let cases = fixture["phoneme_type"]["cases"]
+            .as_array()
+            .ok_or("phoneme_type.cases must be an array")?;
+        let mut language_counts = Vec::new();
+        #[cfg(feature = "japanese")]
+        let mut first_ids: Option<Vec<i64>> = None;
+        for case in cases.iter().filter(|c| c["expected_kind"] == "openjtalk") {
+            let name = case["name"].as_str().ok_or("case name")?;
+            let mut json = serde_json::json!({
+                "phoneme_id_map": model["phoneme_id_map"].clone(),
+                "phoneme_type": case["value"].clone(),
+            });
+            if let Some(extra) = case.get("config").and_then(|v| v.as_object()) {
+                for (key, value) in extra {
+                    json[key] = value.clone();
+                }
+            }
+            let config = VoiceConfig::from_json_str(&json.to_string())?;
+            language_counts.push(config.num_languages);
+            let phonemizer = PiperVoice::create_phonemizer(&config, None);
+
+            #[cfg(feature = "japanese")]
+            {
+                let phonemizer = phonemizer?;
+                assert_eq!(phonemizer.language_code(), "ja", "{name}");
+                for text in ["hello world", "\u{4F60}\u{597D}", "hola"] {
+                    assert_eq!(phonemizer.detect_primary_language(text), "ja", "{name}");
+                }
+                if config.needs_lid() {
+                    assert_eq!(config.language_id_map.get("ja"), Some(&0), "{name}");
+                }
+
+                let map = &config.phoneme_id_map;
+                let id = |token: &str| map.get(token).and_then(|ids| ids.first()).copied();
+                let pad = id("_").ok_or("map has no PAD")?;
+                // No pause in the text, so no "_" phoneme from the G2P.
+                let text = "こんにちはhello";
+                let (ids, _) = text_to_ids_and_prosody(phonemizer.as_ref(), &config, text, None)?;
+                assert!(!ids.contains(&pad), "{name}: PAD in {ids:?}");
+                assert_eq!(ids.first().copied(), id("^"), "{name}: BOS");
+                assert_eq!(ids.last().copied(), id("$"), "{name}: EOS");
+                // Exactly the ids of the phonemes, in order: nothing inserted.
+                let (tokens, _, _) = phonemizer.phonemize_with_eos(text, None)?;
+                let mut want = Vec::new();
+                for token in &tokens {
+                    want.extend_from_slice(map.get(token).ok_or("token not in map")?);
+                }
+                assert_eq!(ids, want, "{name}: {tokens:?}");
+                for hint in ["en", "ja", "zh", "es"] {
+                    let (hinted, _) =
+                        text_to_ids_and_prosody(phonemizer.as_ref(), &config, text, Some(hint))?;
+                    assert_eq!(hinted, ids, "{name}: hint {hint}");
+                }
+                match &first_ids {
+                    None => first_ids = Some(ids),
+                    Some(first) => assert_eq!(&ids, first, "{name}: ids depend on the config"),
+                }
+            }
+            #[cfg(not(feature = "japanese"))]
+            assert!(
+                matches!(phonemizer, Err(PiperError::UnsupportedLanguage { .. })),
+                "{name}: openjtalk needs the `japanese` feature, whatever the language count"
+            );
+        }
+        // Both a single-language and a two-language openjtalk config ran.
+        assert!(language_counts.contains(&1), "{language_counts:?}");
+        assert!(
+            language_counts.iter().any(|&n| n >= 2),
+            "{language_counts:?}"
+        );
+        Ok(())
     }
 
     // -----------------------------------------------------------------------

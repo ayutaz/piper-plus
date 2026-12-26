@@ -13,9 +13,8 @@ import (
 	"github.com/ayutaz/piper-plus/src/go/piperplus/ssml"
 )
 
-// createPhonemizer builds the appropriate Phonemizer based on VoiceConfig.
-// For multilingual models, creates MultilingualPhonemizer.
-// For single-language models, creates the language-specific phonemizer.
+// createPhonemizer builds the appropriate Phonemizer based on VoiceConfig;
+// see createPhonemizers.
 func createPhonemizer(config *VoiceConfig, dicts *dictData) (phonemize.Phonemizer, error) {
 	ph, _, err := createPhonemizers(config, dicts)
 	return ph, err
@@ -26,24 +25,23 @@ func createPhonemizer(config *VoiceConfig, dicts *dictData) (phonemize.Phonemize
 // ptDialectEU) that Voice.phonemizerFor picks by language code
 // (docs/spec/pt-dialect-contract.toml [language_codes]). The dialect map is
 // nil for a model without Portuguese.
+//
+// phoneme_type "openjtalk" always gets the Japanese phonemizer, whatever
+// num_languages / language_id_map say, as the Python runtime reads it
+// (docs/spec/inference-input-contract.toml [phoneme_type]). Other
+// multilingual models get a MultilingualPhonemizer over the
+// language_id_map; other single-language models the phonemizer of the
+// config's language code. A single-language "multilingual" / "bilingual"
+// config with no language code gets a MultilingualPhonemizer over
+// defaultMultilingualLanguages, as the Python runtime does.
 func createPhonemizers(config *VoiceConfig, dicts *dictData) (phonemize.Phonemizer, map[string]phonemize.Phonemizer, error) {
-	if config.IsMultilingual() {
-		phonemizers, err := languagePhonemizers(config, dicts)
-		if err != nil {
-			return nil, nil, err
+	if config.PhonemeType != PhonemeTypeOpenJTalk {
+		if config.IsMultilingual() {
+			return createMultilingualPhonemizers(config.LanguageIDMap, dicts)
 		}
-		base := newMultilingualPhonemizer(phonemizers)
-		if _, ok := phonemizers["pt"]; !ok {
-			return base, nil, nil
+		if singleLanguageCode(config) == "" {
+			return createMultilingualPhonemizers(defaultMultilingualLanguages(config), dicts)
 		}
-		// language_id_map has "pt" only; the European reading is the same
-		// set of phonemizers with "pt" read as pt-PT.
-		eu := maps.Clone(phonemizers)
-		eu["pt"] = phonemize.NewEuropeanPortuguesePhonemizer()
-		return base, map[string]phonemize.Phonemizer{
-			ptDialectBR: base,
-			ptDialectEU: newMultilingualPhonemizer(eu),
-		}, nil
 	}
 
 	code := singleLanguageCode(config)
@@ -60,22 +58,63 @@ func createPhonemizers(config *VoiceConfig, dicts *dictData) (phonemize.Phonemiz
 	}, nil
 }
 
-// createMultilingualPhonemizer builds a MultilingualPhonemizer from the config's
-// LanguageIDMap. Japanese is skipped if no G2P engine is available.
-func createMultilingualPhonemizer(config *VoiceConfig, dicts *dictData) (phonemize.Phonemizer, error) {
-	phonemizers, err := languagePhonemizers(config, dicts)
+// createMultilingualPhonemizers builds a MultilingualPhonemizer over the
+// given languages and, when they include "pt", the Portuguese dialect
+// phonemizers of createPhonemizers.
+func createMultilingualPhonemizers(languageIDMap map[string]int64, dicts *dictData) (phonemize.Phonemizer, map[string]phonemize.Phonemizer, error) {
+	phonemizers, err := languagePhonemizers(languageIDMap, dicts)
+	if err != nil {
+		return nil, nil, err
+	}
+	base := newMultilingualPhonemizer(phonemizers)
+	if _, ok := phonemizers["pt"]; !ok {
+		return base, nil, nil
+	}
+	// The language set has "pt" only; the European reading is the same
+	// set of phonemizers with "pt" read as pt-PT.
+	eu := maps.Clone(phonemizers)
+	eu["pt"] = phonemize.NewEuropeanPortuguesePhonemizer()
+	return base, map[string]phonemize.Phonemizer{
+		ptDialectBR: base,
+		ptDialectEU: newMultilingualPhonemizer(eu),
+	}, nil
+}
+
+// defaultMultilingualLanguages is the language set of a single-language
+// "multilingual" / "bilingual" config that names no language, as Python's
+// PiperVoice._multilingual_languages: ja + en for "bilingual", the six
+// trained languages otherwise. nil when the config names a language.
+func defaultMultilingualLanguages(config *VoiceConfig) map[string]int64 {
+	if config.IsMultilingual() || singleLanguageCode(config) != "" {
+		return nil
+	}
+	codes := []string{"ja", "en", "zh", "es", "fr", "pt"}
+	if config.PhonemeType == PhonemeTypeBilingual {
+		codes = []string{"ja", "en"}
+	}
+	langs := make(map[string]int64, len(codes))
+	for _, code := range codes {
+		langs[code] = 0
+	}
+	return langs
+}
+
+// createMultilingualPhonemizer builds a MultilingualPhonemizer over the given
+// languages. Japanese is skipped if no G2P engine is available.
+func createMultilingualPhonemizer(languageIDMap map[string]int64, dicts *dictData) (phonemize.Phonemizer, error) {
+	phonemizers, err := languagePhonemizers(languageIDMap, dicts)
 	if err != nil {
 		return nil, err
 	}
 	return newMultilingualPhonemizer(phonemizers), nil
 }
 
-// languagePhonemizers builds one phonemizer per language of the config's
-// LanguageIDMap. A language whose phonemizer cannot be built is skipped
-// (Japanese without a G2P engine silently).
-func languagePhonemizers(config *VoiceConfig, dicts *dictData) (map[string]phonemize.Phonemizer, error) {
-	phonemizers := make(map[string]phonemize.Phonemizer, len(config.LanguageIDMap))
-	for lang := range config.LanguageIDMap {
+// languagePhonemizers builds one phonemizer per language of languageIDMap.
+// A language whose phonemizer cannot be built is skipped (Japanese without
+// a G2P engine silently).
+func languagePhonemizers(languageIDMap map[string]int64, dicts *dictData) (map[string]phonemize.Phonemizer, error) {
+	phonemizers := make(map[string]phonemize.Phonemizer, len(languageIDMap))
+	for lang := range languageIDMap {
 		p, err := phonemizerForLanguage(lang, dicts)
 		if err != nil {
 			if lang == "ja" && phonemize.NewOpenJTalkEngine == nil {
@@ -90,8 +129,8 @@ func languagePhonemizers(config *VoiceConfig, dicts *dictData) (map[string]phone
 	}
 
 	if len(phonemizers) == 0 {
-		allLangs := make([]string, 0, len(config.LanguageIDMap))
-		for lang := range config.LanguageIDMap {
+		allLangs := make([]string, 0, len(languageIDMap))
+		for lang := range languageIDMap {
 			allLangs = append(allLangs, lang)
 		}
 		return nil, fmt.Errorf("no phonemizers could be created for languages %v", allLangs)
@@ -115,32 +154,34 @@ func newMultilingualPhonemizer(phonemizers map[string]phonemize.Phonemizer) phon
 }
 
 // singleLanguageCode is the language a single-language model is read in:
-// PhonemeType first, then the config's language code.
+// Japanese for phoneme_type "openjtalk", otherwise the config's language
+// code ("" when it has none). Unsupported phoneme types never get here:
+// LoadConfig rejects them (#1082).
 func singleLanguageCode(config *VoiceConfig) string {
-	lang := ""
-	if config.Language != nil {
-		lang = config.Language.Code
-	}
-	switch config.PhonemeType {
-	case PhonemeTypeOpenJTalk:
+	if config.PhonemeType == PhonemeTypeOpenJTalk {
 		return "ja"
-	case PhonemeTypeEspeak:
-		if lang == "" {
-			return "en"
-		}
 	}
-	return lang
+	if config.Language != nil {
+		return config.Language.Code
+	}
+	return ""
 }
 
 // dictionaryLanguages lists the languages whose dictionaries LoadVoice
 // loads: the language_id_map of a multilingual model, plus, for a
-// single-language model, the language its phonemizer reads. A
-// single-language openjtalk config has no language_id_map
-// (piper_train.preprocess does not write one) and still needs the OpenJTalk
-// dictionary.
+// single-language model or an openjtalk one, the language its phonemizer
+// reads. A single-language openjtalk config has no language_id_map
+// (piper_train.preprocess does not write one), and a multi-language one
+// may lack "ja"; both still need the OpenJTalk dictionary.
 func dictionaryLanguages(config *VoiceConfig) map[string]int64 {
-	if config.IsMultilingual() {
+	if config.IsMultilingual() && config.PhonemeType != PhonemeTypeOpenJTalk {
 		return config.LanguageIDMap
+	}
+	if defaults := defaultMultilingualLanguages(config); defaults != nil {
+		for code, id := range config.LanguageIDMap {
+			defaults[code] = id
+		}
+		return defaults
 	}
 	langs := make(map[string]int64, len(config.LanguageIDMap)+1)
 	for code, id := range config.LanguageIDMap {
@@ -271,19 +312,21 @@ func hasInlinePhonemes(segments []phonemize.TextSegment) bool {
 	return false
 }
 
-// inlineLayout is the ID layout text and [[ phonemes ]] input is framed in: a
-// single-language OpenJTalk model takes the training layout BOS, id..., EOS
-// with no PAD (Issue #1068); others take the PostProcessIDs layout.
+// inlineLayout is the ID layout text and [[ phonemes ]] input is framed in:
+// an OpenJTalk model takes the training layout BOS, id..., EOS with no PAD
+// (Issue #1068) whatever num_languages says, as Python
+// PiperVoice.phonemes_to_ids decides by phoneme_type alone; others take the
+// PostProcessIDs layout.
 func (v *Voice) inlineLayout() inlineLayout {
-	if !v.config.IsMultilingual() && v.config.PhonemeType == PhonemeTypeOpenJTalk {
+	if v.config.PhonemeType == PhonemeTypeOpenJTalk {
 		return inlineLayoutOpenJTalk
 	}
 	return inlineLayoutPadded
 }
 
-// openJTalkPhonemeIDs converts the Japanese G2P result of a single-language
-// OpenJTalk model to the training layout BOS, id..., EOS with no PAD, as
-// Python PiperVoice.phonemes_to_ids does (Issue #1068). A leading "^" is
+// openJTalkPhonemeIDs converts the Japanese G2P result of an OpenJTalk
+// model to the training layout BOS, id..., EOS with no PAD, as Python
+// PiperVoice.phonemes_to_ids does (Issue #1068). A leading "^" is
 // the frame's BOS. The utterance ends with its last token when that is a
 // sentence end marker ("$", "?", "?!", "?.", "?~") the map has; otherwise
 // "$" is added. A token missing from the map is dropped. The returned
@@ -527,26 +570,14 @@ func (v *Voice) Synthesize(ctx context.Context, text string, opts ...SynthesisOp
 		return nil, ErrModelClosed
 	}
 
-	so := v.resolveSynthesisOptions(opts)
+	// Explicit options > config.json "inference" > fallback (#1071).
+	so := ResolveSynthesisOptions(v.config, opts...)
 	// The caller's scales are checked once here; the SSML segments below
 	// scale length_scale by the prosody rate and are not checked again.
 	if err := so.Validate(); err != nil {
 		return nil, err
 	}
 	return v.synthesizeResolved(ctx, text, so)
-}
-
-// resolveSynthesisOptions starts from the defaults, fills the scales from
-// config.Inference and applies opts.
-func (v *Voice) resolveSynthesisOptions(opts []SynthesisOption) SynthesisOptions {
-	so := defaultSynthesisOptions()
-	so.NoiseScale = v.config.Inference.NoiseScale
-	so.LengthScale = v.config.Inference.LengthScale
-	so.NoiseW = v.config.Inference.NoiseW
-	for _, fn := range opts {
-		fn(&so)
-	}
-	return so
 }
 
 // synthesizeResolved is Synthesize after the options are resolved and

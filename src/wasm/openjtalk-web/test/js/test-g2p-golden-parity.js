@@ -197,6 +197,13 @@ const LAYOUT_FIXTURE = loadJson("tests/fixtures/g2p/encode_training_layout.json"
 const LAYOUT_CONFIG = loadJson(LAYOUT_FIXTURE.phoneme_id_map);
 const LAYOUT_MODEL_URL = "https://training-layout.invalid/model.onnx";
 
+// The openjtalk check uses the single-language openjtalk config of the
+// Python fixtures and the ids the Python runtime writes with it.
+const OPENJTALK_IDS = loadJson("tests/fixtures/g2p/ja_openjtalk_runtime_ids.json");
+const OPENJTALK_CONFIG = loadJson("tests/fixtures/preprocess/legacy_paths_golden.json").cases.ja
+  .config;
+const OPENJTALK_MODEL_URL = "https://openjtalk-layout.invalid/model.onnx";
+
 async function servePackageFiles(input) {
   const url = new URL(typeof input === "object" && input.url ? input.url : String(input));
   if (url.href === `${MODEL_URL}.json`) {
@@ -206,6 +213,11 @@ async function servePackageFiles(input) {
   }
   if (url.href === `${LAYOUT_MODEL_URL}.json`) {
     return new globalThis.Response(JSON.stringify(LAYOUT_CONFIG), {
+      headers: { "content-type": "application/json" },
+    });
+  }
+  if (url.href === `${OPENJTALK_MODEL_URL}.json`) {
+    return new globalThis.Response(JSON.stringify(OPENJTALK_CONFIG), {
       headers: { "content-type": "application/json" },
     });
   }
@@ -406,5 +418,84 @@ describe("training layout: piper-plus npm text -> phoneme IDs (Issue #1069)", ()
       compared++;
     }
     assert.ok(compared >= 5, `only ${compared} fixture texts compared`);
+  });
+});
+
+/**
+ * A config with `phoneme_type: "openjtalk"` (Issue #1082): the package reads
+ * every text with the Japanese phonemizer of the Rust WASM G2P, whatever
+ * language the caller names, and writes the openjtalk layout `BOS, id...,
+ * EOS` with no PAD, as the Python runtime does (`PiperVoice.phonemize` ->
+ * `phonemes_to_ids`). The expected ids and prosody rows are those of
+ * tests/fixtures/g2p/ja_openjtalk_runtime_ids.json, one per sentence.
+ *
+ * The sentences in JA_G2P_DIVERGENCES differ in the G2P itself: the Rust
+ * Japanese phonemizer (jpreprocess) places accents and reads numbers, pauses
+ * and fillers unlike pyopenjtalk-plus. The layout of those sentences is
+ * checked on the Python phonemes by the piper-plus-wasm crate test
+ * `test_openjtalk_layout_matches_the_python_runtime`, which lists the same
+ * sentences in `test_openjtalk_ids_match_the_python_runtime`.
+ */
+const JA_G2P_DIVERGENCES = new Set([
+  "今日はいい天気ですね、散歩に行きましょう。",
+  "そうなんですか…",
+  "3度",
+  "2026年12月18日、気温は-3度でした。",
+  "ギットハブ",
+  "ゴーゲンゴ入門",
+  "apiキー",
+  "こんにちは こんにちは",
+  "数字は 1、 2、 3 です。",
+]);
+
+describe("phoneme_type openjtalk: piper-plus npm text -> phoneme IDs (Issue #1082)", () => {
+  let piper;
+  const origFetch = globalThis.fetch;
+
+  before(async () => {
+    assert.equal(OPENJTALK_CONFIG.phoneme_type, "openjtalk");
+    globalThis.fetch = servePackageFiles;
+    piper = await PiperPlus.initialize({ model: OPENJTALK_MODEL_URL, ort: fakeOrt });
+  });
+
+  after(() => {
+    globalThis.fetch = origFetch;
+    piper?.dispose();
+  });
+
+  it("routes every language to the Rust WASM Japanese phonemizer", () => {
+    assert.equal(piper.phonemeType, "openjtalk");
+    assert.deepEqual(piper._phonemizer.supportedLanguages, ["ja"]);
+    assert.ok(piper._phonemizer._phonemizers.get("ja") instanceof RustWasmAdapter);
+    for (const text of ["hello", "你好", "こんにちは"]) {
+      assert.equal(piper._detectLanguage(text), "ja", text);
+    }
+  });
+
+  it("writes the Python runtime's ids and prosody for the fixture sentences", async () => {
+    let compared = 0;
+    for (const c of OPENJTALK_IDS.cases) {
+      for (const sentence of c.sentences) {
+        if (JA_G2P_DIVERGENCES.has(sentence.text)) {
+          continue;
+        }
+        // "en" and "zh" must not pick another phonemizer.
+        for (const language of [undefined, "en", "zh"]) {
+          const { phonemeIds, prosodyFeatures } = await piper._textToPhonemeIds(
+            sentence.text,
+            language
+          );
+          const label = `${sentence.text} (language ${language})`;
+          assert.deepEqual(Array.from(phonemeIds), sentence.phoneme_ids, label);
+          assert.deepEqual(
+            prosodyFeatures.map((row) => Array.from(row)),
+            sentence.prosody,
+            label
+          );
+        }
+        compared++;
+      }
+    }
+    assert.ok(compared >= 8, `only ${compared} fixture sentences compared`);
   });
 });

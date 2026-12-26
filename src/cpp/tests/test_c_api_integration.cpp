@@ -620,6 +620,41 @@ TEST_F(CApiIntegrationTest, SetLanguageUnknownCodeKeepsTheState) {
     piper_plus_free(engine);
 }
 
+// The engine's language (#1399) does not bypass the scale rules (#1071):
+// PIPER_PLUS_SCALE_FROM_CONFIG and length_scale = 0 take the config's values,
+// another negative value is rejected before inference, and a rejection leaves
+// the engine's language as it was.
+TEST_F(CApiIntegrationTest, SetLanguageKeepsTheScaleRules) {
+    auto* engine = createEngine();
+    ASSERT_NE(engine, nullptr);
+    const auto& ex = ptDialectFixture()["test_cases"][0]["examples"][0];
+    const auto word = ex["word"].get<std::string>();
+    const auto eu = ptExpectedInModel(ex["eu"], modelPhonemeIdMap());
+    ASSERT_EQ(piper_plus_set_language(engine, "pt-PT"), PIPER_PLUS_OK);
+
+    PiperPlusSynthOptions opts = piper_plus_default_options();
+    ASSERT_EQ(opts.noise_scale, PIPER_PLUS_SCALE_FROM_CONFIG);
+    EXPECT_EQ(synthesizedPhonemes(engine, word, &opts), eu) << "default (config) scales";
+    opts.length_scale = 0.0f;
+    EXPECT_EQ(synthesizedPhonemes(engine, word, &opts), eu) << "length_scale = 0";
+
+    opts = piper_plus_default_options();
+    opts.noise_scale = -2.0f;
+    float* samples = nullptr;
+    int32_t n = 0, sr = 0;
+    EXPECT_EQ(piper_plus_synthesize(engine, word.c_str(), &opts, &samples, &n, &sr),
+              PIPER_PLUS_ERR_TEXT);
+    std::string err = piper_plus_get_last_error() ? piper_plus_get_last_error() : "";
+    EXPECT_NE(err.find("noise-scale-out-of-range"), std::string::npos) << err;
+    EXPECT_EQ(piper_plus_synth_start(engine, word.c_str(), &opts), PIPER_PLUS_ERR_TEXT);
+    err = piper_plus_get_last_error() ? piper_plus_get_last_error() : "";
+    EXPECT_NE(err.find("noise-scale-out-of-range"), std::string::npos) << err;
+
+    EXPECT_EQ(synthesizedPhonemes(engine, word), eu) << "the rejection changed the language";
+    EXPECT_EQ(streamedPhonemes(engine, word), eu) << "the rejection changed the language";
+    piper_plus_free(engine);
+}
+
 // piper_plus_phonemize without a language reads the engine's language, as
 // synthesis does; an explicit language wins; "" is the same as NULL.
 TEST_F(CApiIntegrationTest, SetLanguageAppliesToPhonemizeWithoutLanguage) {

@@ -719,7 +719,7 @@ repos:
         name: Inference input contract (cross-runtime parity)
         entry: uv run --no-sync python scripts/check_inference_input_contract.py
         language: system
-        files: ^(docs/spec/inference-input-contract\.toml|scripts/check_inference_input_contract\.py|src/python_run/piper_plus/(voice|config|inference_config)\.py|src/rust/piper-core/src/engine\.rs|src/go/piperplus/synthesize\.go|src/csharp/PiperPlus\.Core/Inference/PiperSession\.cs|src/python/piper_train/infer_onnx\.py|src/python/piper_train/speaker_encoder/ecapa_tdnn\.py|src/python_run/piper_plus/http_server\.py)$
+        files: ^(docs/spec/inference-input-contract\.toml|scripts/check_inference_input_contract\.py|tests/fixtures/config/config_interpretation_cases\.json|src/python_run/piper_plus/(voice|config|inference_config)\.py|src/rust/piper-core/src/engine\.rs|src/go/piperplus/synthesize\.go|src/csharp/PiperPlus\.Core/Inference/PiperSession\.cs|src/python/piper_train/infer_onnx\.py|src/python/piper_train/speaker_encoder/ecapa_tdnn\.py|src/python_run/piper_plus/http_server\.py)$
         pass_filenames: false
 
       # Audio output format (sample_rate / 16-bit / mono / LE) の
@@ -1004,7 +1004,7 @@ repos:
         name: Feature matrix contract (every feature has a cell for every runtime)
         entry: uv run --no-sync python scripts/check_feature_matrix.py
         language: system
-        files: ^(src/|Sources/|android/|docker/|tests/(PiperPlusG2PTests|PiperPlusTests|scripts|fixtures/g2p)/|docs/spec/[^/]+\.toml$|scripts/(test_[^/]+|check_feature_matrix|cross_runtime_check|check_cli_flag_parity|gate_source)\.py$)
+        files: ^(src/|Sources/|android/|docker/|tests/(PiperPlusG2PTests|PiperPlusTests|scripts|fixtures/g2p|fixtures/config)/|docs/spec/[^/]+\.toml$|scripts/(test_[^/]+|check_feature_matrix|cross_runtime_check|check_cli_flag_parity|gate_source)\.py$)
         pass_filenames: false
 
       # Mirror of the ort-version-sync steps of .github/workflows/lint-gates.yml. Same Dependabot

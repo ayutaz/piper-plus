@@ -62,7 +62,7 @@ const FRAMES_PER_ID = 4;
  * feeds and returns FRAMES_PER_ID frames per id, each frame filled with the
  * id's position so trims are visible in the samples.
  */
-function makePiper({ inputNames, inputMetadata = [], encode, onRun = () => {} }) {
+function makePiper({ inputNames, inputMetadata = [], encode, config = {}, onRun = () => {} }) {
   const runs = [];
   const piper = new PiperPlus();
   piper._ort = { Tensor: FakeTensor };
@@ -70,6 +70,7 @@ function makePiper({ inputNames, inputMetadata = [], encode, onRun = () => {} })
     audio: { sample_rate: 22050, hop_size: HOP },
     language_id_map: { ja: 0, en: 1 },
     inference: { noise_scale: 0.667, length_scale: 1, noise_w: 0.8 },
+    ...config,
   };
   piper._session = {
     inputNames,
@@ -178,8 +179,10 @@ describe("synthesizeSsml passes speakerEmbedding to every segment", () => {
     }
   });
 
-  it("a model with a dynamic dimension accepts the embedding", async () => {
+  it("a model with a dynamic dimension reads the width from config.json", async () => {
+    // A dynamic width takes config.json's speaker_embedding_dim (Issue #1082).
     const { piper, runs } = makePiper({
+      config: { speaker_embedding_dim: 3 },
       inputNames: ["input", "input_lengths", "scales", "speaker_embedding"],
       inputMetadata: [
         {

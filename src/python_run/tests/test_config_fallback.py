@@ -277,8 +277,9 @@ class TestZeroNoiseScale:
         assert cfg.noise_w == 0.0, f"noise_w should be 0.0, got {cfg.noise_w}"
 
     @pytest.mark.unit
-    def test_none_noise_scale_uses_default(self):
-        """When argparse provides None (flag omitted), defaults should apply."""
+    def test_none_noise_scale_stays_none(self):
+        """A flag left out stays None, so PiperVoice uses the config's
+        ``inference`` section before 0.4 / 1.0 / 0.5 (#1071)."""
         args = SimpleNamespace(
             model="dummy.onnx",
             config=None,
@@ -297,9 +298,9 @@ class TestZeroNoiseScale:
             text=None,
         )
         cfg = InferenceConfig.from_args(args)
-        assert cfg.noise_scale == 0.4
-        assert cfg.length_scale == 1.0
-        assert cfg.noise_w == 0.5
+        assert cfg.noise_scale is None
+        assert cfg.length_scale is None
+        assert cfg.noise_w is None
 
 
 # ------------------------------------------------------------------

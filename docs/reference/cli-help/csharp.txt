@@ -15,10 +15,10 @@ Options:
   -d, --output-dir, --output_dir <output_dir>                Output directory (default: current directory) [default: <RUNNER_PATH>]
   --output-raw, --output_raw                                 Output raw PCM int16 to stdout (no WAV header)
   -s, --speaker <speaker>                                    Speaker ID (default: 0) [default: 0]
-  --speaker-embedding <speaker-embedding>                    Path to speaker embedding file (192 float32 values, raw binary or .npy) for zero-shot TTS
-  --noise-scale, --noise_scale <noise_scale>                 Generator noise scale (default: 0.4) [default: 0.4]
-  --length-scale, --length_scale <length_scale>              Phoneme length scale (default: 1.0) [default: 1]
-  --noise-w, --noise_w <noise_w>                             Duration predictor noise (default: 0.5) [default: 0.5]
+  --speaker-embedding <speaker-embedding>                    Path to speaker embedding file (float32 values, raw binary or .npy; as many as the model's speaker_embedding input is wide, e.g. 192) for zero-shot TTS
+  --noise-scale, --noise_scale <noise_scale>                 Generator noise scale (default: inference.noise_scale in config.json, else 0.4)
+  --length-scale, --length_scale <length_scale>              Phoneme length scale (default: inference.length_scale in config.json, else 1.0)
+  --noise-w, --noise_w <noise_w>                             Duration predictor noise (default: inference.noise_w in config.json, else 0.5)
   --sentence-silence, --sentence_silence <sentence_silence>  Seconds of silence after each sentence (default: 0.2) [default: 0.2]
   -t, --text <text>                                          Text to synthesize (alternative to JSONL stdin input)
   --language <language>                                      Language of the G2P for --text mode: ja, en, zh, ko, es, fr, pt (Brazilian; also pt-BR / pt-br), pt-PT / pt-pt (European), sv, or combined (e.g. ja-en-zh-ko-es-fr-pt-sv). A code the model's language_id_map does not have is an error. A multilingual or bilingual model gets the phoneme ID layout it was trained on whatever the language (default: from the config: all the languages of its language_id_map, ja when it has none)

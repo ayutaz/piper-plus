@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import json
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -529,6 +531,196 @@ class TestResolveLanguageEdgeCases:
         """空のvoice.nameでデフォルトを返すべき."""
         event = SimpleNamespace(voice=SimpleNamespace(language=None, name=""))
         assert resolve_language(event) == "ja"
+
+
+# ---------------------------------------------------------------------------
+# TestWyomingMainSettings -- scales and env vars reach PiperPlus (#1071)
+# ---------------------------------------------------------------------------
+
+# The shared cases of docs/spec/inference-input-contract.toml: an explicit
+# scale (flag or env var) is passed on as given, an unset one as None so that
+# PiperPlus takes it from the model config's inference section.
+_CONFIG_CASES_PATH = (
+    Path(__file__).resolve().parents[3]
+    / "tests/fixtures/config/config_interpretation_cases.json"
+)
+_SCALE_CASES = json.loads(_CONFIG_CASES_PATH.read_text(encoding="utf-8"))["scales"][
+    "cases"
+]
+_SCALE_FLAGS = {
+    "noise_scale": ("--noise-scale", "PIPER_NOISE_SCALE", "noise_scale"),
+    "length_scale": ("--length-scale", "PIPER_LENGTH_SCALE", "length_scale"),
+    # PiperPlus names the third scale noise_scale_w.
+    "noise_w": ("--noise-w", "PIPER_NOISE_W", "noise_scale_w"),
+}
+_WYOMING_ENV_VARS = (
+    "PIPER_MODEL",
+    "PIPER_LANGUAGE",
+    "PIPER_SPEAKER_ID",
+    "PIPER_DEVICE",
+    "PIPER_PORT",
+    "PIPER_NOISE_SCALE",
+    "PIPER_LENGTH_SCALE",
+    "PIPER_NOISE_W",
+)
+
+
+@pytest.fixture()
+def run_main(monkeypatch):
+    """Run ``piper_wyoming.__main__.main(argv)`` with PiperPlus and the
+    server stubbed; return the PiperPlus call and the served URI."""
+    for name in _WYOMING_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+    piper_plus_cls = MagicMock()
+    piper_plus_cls.return_value.model_notice = None
+    # The 6lang map, so main()'s --language check (Issue #1019) accepts the
+    # languages these tests pass.
+    piper_plus_cls.return_value.language_id_map = {
+        "ja": 0,
+        "en": 1,
+        "zh": 2,
+        "es": 3,
+        "fr": 4,
+        "pt": 5,
+    }
+    server_cls = MagicMock()
+    monkeypatch.setattr(_WYOMING_MAIN, "PiperPlus", piper_plus_cls)
+    monkeypatch.setattr(_WYOMING_MAIN, "AsyncServer", server_cls)
+    monkeypatch.setattr(
+        _WYOMING_MAIN, "asyncio", SimpleNamespace(run=lambda _coro: None)
+    )
+    download = MagicMock()
+    pp = MagicMock()
+    pp.download = download
+    monkeypatch.setitem(sys.modules, "piper_plus", pp)
+    monkeypatch.setitem(sys.modules, "piper_plus.download", download)
+
+    def _run(argv: list[str]):
+        # Through sys.argv, as `python -m piper_wyoming` runs it.
+        monkeypatch.setattr(sys, "argv", ["piper_wyoming", *argv])
+        _WYOMING_MAIN.main()
+        piper_plus_cls.assert_called_once()
+        server_cls.from_uri.assert_called_once()
+        return piper_plus_cls.call_args, server_cls.from_uri.call_args.args[0]
+
+    return _run
+
+
+class TestWyomingMainSettings:
+    """``main()`` passes the scales and the env vars on to PiperPlus."""
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize("case", _SCALE_CASES, ids=lambda c: c["name"])
+    def test_scale_flags_pass_explicit_values_only(self, run_main, case):
+        argv: list[str] = []
+        for key, value in case["explicit"].items():
+            argv += [_SCALE_FLAGS[key][0], str(value)]
+        call, _uri = run_main(argv)
+        for key, (_flag, _env, kwarg) in _SCALE_FLAGS.items():
+            assert call.kwargs[kwarg] == case["explicit"].get(key)
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize("case", _SCALE_CASES, ids=lambda c: c["name"])
+    def test_scale_env_vars_pass_explicit_values_only(
+        self, run_main, monkeypatch, case
+    ):
+        for key, value in case["explicit"].items():
+            monkeypatch.setenv(_SCALE_FLAGS[key][1], str(value))
+        call, _uri = run_main([])
+        for key, (_flag, _env, kwarg) in _SCALE_FLAGS.items():
+            assert call.kwargs[kwarg] == case["explicit"].get(key)
+
+    @pytest.mark.unit
+    def test_flag_wins_over_env_var(self, run_main, monkeypatch):
+        monkeypatch.setenv("PIPER_NOISE_SCALE", "0.9")
+        call, _uri = run_main(["--noise-scale", "0.4"])
+        assert call.kwargs["noise_scale"] == 0.4
+
+    @pytest.mark.unit
+    def test_blank_env_var_is_unset(self, run_main, monkeypatch):
+        monkeypatch.setenv("PIPER_NOISE_SCALE", "")
+        monkeypatch.setenv("PIPER_NOISE_W", "  ")
+        call, _uri = run_main([])
+        assert call.kwargs["noise_scale"] is None
+        assert call.kwargs["noise_scale_w"] is None
+
+    @pytest.mark.unit
+    def test_non_numeric_env_var_is_an_error(self, run_main, monkeypatch):
+        monkeypatch.setenv("PIPER_LENGTH_SCALE", "fast")
+        with pytest.raises(SystemExit):
+            run_main([])
+
+    @pytest.mark.unit
+    def test_other_env_vars_are_read(self, run_main, monkeypatch):
+        monkeypatch.setenv("PIPER_MODEL", "/app/models/voice.onnx")
+        monkeypatch.setenv("PIPER_DEVICE", "gpu")
+        monkeypatch.setenv("PIPER_PORT", "10300")
+        call, uri = run_main([])
+        assert call.args[0] == "/app/models/voice.onnx"
+        assert call.kwargs["device"] == "gpu"
+        assert uri == "tcp://0.0.0.0:10300"
+
+    @pytest.mark.unit
+    def test_language_and_speaker_env_vars(self, run_main, monkeypatch):
+        monkeypatch.setenv("PIPER_LANGUAGE", "en")
+        monkeypatch.setenv("PIPER_SPEAKER_ID", "3")
+        handler_kwargs: list[dict] = []
+        monkeypatch.setattr(
+            _WYOMING_MAIN,
+            "partial",
+            lambda _cls, **kwargs: handler_kwargs.append(kwargs),
+        )
+        run_main([])
+        assert handler_kwargs[-1]["default_language"] == "en"
+        assert handler_kwargs[-1]["speaker_id"] == 3
+
+    @pytest.mark.unit
+    def test_flags_win_over_language_and_speaker_env_vars(self, monkeypatch):
+        monkeypatch.setenv("PIPER_LANGUAGE", "en")
+        monkeypatch.setenv("PIPER_SPEAKER_ID", "3")
+        args = _WYOMING_MAIN.parse_args(["--language", "fr", "--speaker-id", "1"])
+        assert args.language == "fr"
+        assert args.speaker_id == 1
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize("code", ["pt-PT", "pt-br"])
+    def test_pt_dialect_language_env_var(self, run_main, monkeypatch, code):
+        """PIPER_LANGUAGE takes the pt dialect codes of --language (#1399)."""
+        monkeypatch.setenv("PIPER_LANGUAGE", code)
+        handler_kwargs: list[dict] = []
+        monkeypatch.setattr(
+            _WYOMING_MAIN,
+            "partial",
+            lambda _cls, **kwargs: handler_kwargs.append(kwargs),
+        )
+        run_main([])
+        assert handler_kwargs[-1]["default_language"] == code
+
+    @pytest.mark.unit
+    def test_unsupported_language_env_var_is_an_error(self, run_main, monkeypatch):
+        monkeypatch.setenv("PIPER_LANGUAGE", "de")
+        with pytest.raises(SystemExit):
+            run_main([])
+
+    @pytest.mark.unit
+    def test_explicit_uri_wins_over_piper_port(self, run_main, monkeypatch):
+        # The image's CMD passes --uri; PIPER_PORT must not replace it.
+        monkeypatch.setenv("PIPER_PORT", "10300")
+        _call, uri = run_main(["--uri", "tcp://0.0.0.0:10200"])
+        assert uri == "tcp://0.0.0.0:10200"
+
+    @pytest.mark.unit
+    def test_port_flag_wins(self, run_main, monkeypatch):
+        monkeypatch.setenv("PIPER_PORT", "10300")
+        _call, uri = run_main(["--uri", "tcp://0.0.0.0:10200", "--port", "10400"])
+        assert uri == "tcp://0.0.0.0:10400"
+
+    @pytest.mark.unit
+    def test_defaults_without_env(self, run_main):
+        call, uri = run_main([])
+        assert call.args[0] == "tsukuyomi"
+        assert call.kwargs["device"] == "cpu"
+        assert uri == "tcp://0.0.0.0:10200"
 
 
 # ---------------------------------------------------------------------------

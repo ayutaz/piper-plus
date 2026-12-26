@@ -27,11 +27,23 @@ public record SynthesisResult(short[] Audio, float[]? Durations);
 /// Layout: <c>[a1_0, a2_0, a3_0, a1_1, a2_1, a3_1, ...]</c>.
 /// Pass <c>null</c> to use zeros (the model default).
 /// </param>
-/// <param name="NoiseScale">Noise scale for the stochastic duration predictor (higher = more variation). Range <c>[0, 5]</c>.</param>
-/// <param name="LengthScale">Length / speed scale (higher = slower speech). Range <c>(0, 5]</c>.</param>
-/// <param name="NoiseW">Noise scale W for the stochastic duration predictor. Range <c>[0, 5]</c>.</param>
+/// <param name="NoiseScale">
+/// Noise scale for the stochastic duration predictor (higher = more variation).
+/// <c>null</c> (the default) uses the config's <c>inference.noise_scale</c>,
+/// else 0.4 (<see cref="Config.InferenceScales"/>). Range <c>[0, 5]</c>.
+/// </param>
+/// <param name="LengthScale">
+/// Length / speed scale (higher = slower speech). <c>null</c> (the default)
+/// uses the config's <c>inference.length_scale</c>, else 1.0. Range <c>(0, 5]</c>.
+/// </param>
+/// <param name="NoiseW">
+/// Noise scale W for the stochastic duration predictor. <c>null</c> (the
+/// default) uses the config's <c>inference.noise_w</c> (or the legacy
+/// <c>noise_scale_w</c>), else 0.5. Range <c>[0, 5]</c>.
+/// </param>
 /// <param name="SpeakerEmbedding">
-/// Optional 192-dimensional speaker embedding for zero-shot TTS.
+/// Optional speaker embedding for zero-shot TTS, exactly
+/// <see cref="PiperModel.SpeakerEmbeddingDim"/> values long.
 /// When provided and the model has a <c>speaker_embedding</c> input,
 /// this takes priority over <see cref="SpeakerId"/>.
 /// </param>
@@ -40,9 +52,9 @@ public record SynthesisInput(
     int SpeakerId = 0,
     int LanguageId = 0,
     long[]? ProsodyFeatures = null,
-    float NoiseScale = 0.4f,
-    float LengthScale = 1.0f,
-    float NoiseW = 0.5f,
+    float? NoiseScale = null,
+    float? LengthScale = null,
+    float? NoiseW = null,
     float[]? SpeakerEmbedding = null)
 {
     /// <summary>
@@ -69,7 +81,9 @@ public record SynthesisInput(
     /// Scale ranges (Issue #1084, <c>docs/spec/inference-input-contract.toml</c>
     /// <c>[scales]</c>): <see cref="NoiseScale"/> and <see cref="NoiseW"/> in
     /// <c>[0, 5]</c>, <see cref="LengthScale"/> in <c>(0, 5]</c>; NaN and the
-    /// infinities are rejected.
+    /// infinities are rejected. A scale left <c>null</c> is not checked here:
+    /// the session fills it from the config's <c>inference</c> section (#1071)
+    /// and checks the filled value before running the model.
     /// </para>
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException">
@@ -83,7 +97,12 @@ public record SynthesisInput(
     /// </exception>
     public void Validate()
     {
-        ScaleRange.Validate(NoiseScale, LengthScale, NoiseW);
+        // Unset scales are filled from the config later and checked there;
+        // the fallbacks stand in here because they are in range.
+        ScaleRange.Validate(
+            NoiseScale ?? Config.InferenceScales.DefaultNoiseScale,
+            LengthScale ?? Config.InferenceScales.DefaultLengthScale,
+            NoiseW ?? Config.InferenceScales.DefaultNoiseW);
 
         bool hasSpeakerId = SpeakerId != 0;
         bool hasSpeakerEmbedding = SpeakerEmbedding is not null && SpeakerEmbedding.Length > 0;
@@ -299,7 +318,13 @@ public sealed class PiperSession
             (segment, rate) =>
             {
                 SynthesisInput input = encode(segment);
-                input = input with { LengthScale = input.LengthScale * rate };
+
+                // An unset length scale is the config.json inference value
+                // (#1071); resolve it before the rate, or null * rate stays
+                // null and the segment loses its rate.
+                (_, float baseLengthScale, _) = Config.InferenceScales.Resolve(
+                    input.NoiseScale, input.LengthScale, input.NoiseW, _model.Inference);
+                input = input with { LengthScale = baseLengthScale * rate };
                 input.Validate();
 
                 // The int16 path of Synthesize (normalise, then trim; #1084),
@@ -450,8 +475,27 @@ public sealed class PiperSession
         InferenceObserver?.Invoke(input);
         long[] phonemeIds = input.PhonemeIds;
         long[]? prosodyFlat = input.ProsodyFeatures;
-        float noiseScale = input.NoiseScale;
-        float noiseW = input.NoiseW;
+
+        // Explicit > config.json inference > fallback (#1071).
+        (float noiseScale, float lengthScale, float noiseW) = Config.InferenceScales.Resolve(
+            input.NoiseScale, input.LengthScale, input.NoiseW, _model.Inference);
+
+        // The contract checks the values after unset ones are filled from the
+        // config (inference-input-contract.toml [scales], #1084).
+        ScaleRange.Validate(noiseScale, lengthScale, noiseW);
+
+        // A caller's embedding must have the width resolved at load (#1082).
+        // Checked before any tensor is pinned.
+        if (_model.HasSpeakerEmbedding
+            && input.SpeakerEmbedding is { Length: > 0 } callerEmbedding
+            && callerEmbedding.Length != _model.SpeakerEmbeddingDim)
+        {
+            throw new ArgumentException(
+                SpeakerEmbeddingWidth.ErrorPrefix
+                + $"wrong-dim (got {callerEmbedding.Length} values, "
+                + $"the model's speaker_embedding input is {_model.SpeakerEmbeddingDim} wide)",
+                nameof(input));
+        }
 
         // ----- Strategy A: Silence Padding -----
         bool wasPadded = ShortTextProcessor.NeedsPadding(phonemeIds);
@@ -486,7 +530,7 @@ public sealed class PiperSession
             lengths, new long[] { 1 });
 
         // scales: [3] -- noise_scale, length_scale, noise_w
-        float[] scales = new float[] { noiseScale, input.LengthScale, noiseW };
+        float[] scales = new float[] { noiseScale, lengthScale, noiseW };
         using var scalesTensor = OrtValue.CreateTensorValueFromMemory(
             scales, new long[] { 3 });
 
@@ -551,14 +595,15 @@ public sealed class PiperSession
             inputValues.Add(prosodyTensor);
         }
 
-        // speaker_embedding (optional): [1, embedding_dim]
+        // speaker_embedding (optional): [1, embedding_dim], the width
+        // resolved when the model was loaded (#1082).
         OrtValue? speakerEmbTensor = null;
         bool hasEmbedding = input.SpeakerEmbedding is not null && input.SpeakerEmbedding.Length > 0;
         if (_model.HasSpeakerEmbedding)
         {
+            int embDim = _model.SpeakerEmbeddingDim!.Value;
             if (hasEmbedding)
             {
-                int embDim = input.SpeakerEmbedding!.Length;
                 speakerEmbTensor = OrtValue.CreateTensorValueFromMemory(
                     input.SpeakerEmbedding, [1, embDim]);
                 inputNames.Add("speaker_embedding");
@@ -567,15 +612,6 @@ public sealed class PiperSession
             else
             {
                 // Model supports it but no embedding provided — send zeros.
-                // Read embedding dimension from model input metadata; default 192 (CAM++).
-                int embDim = 192;
-                IReadOnlyDictionary<string, NodeMetadata> meta = _model.Session.InputMetadata;
-                if (meta.TryGetValue("speaker_embedding", out NodeMetadata? embMeta)
-                    && embMeta.Dimensions.Length >= 2 && embMeta.Dimensions[1] > 0)
-                {
-                    embDim = embMeta.Dimensions[1];
-                }
-
                 float[] zeroEmb = new float[embDim];
                 speakerEmbTensor = OrtValue.CreateTensorValueFromMemory(zeroEmb, [1, embDim]);
                 inputNames.Add("speaker_embedding");

@@ -24,7 +24,10 @@ use ort::session::builder::GraphOptimizationLevel;
 use ort::value::Tensor;
 
 use crate::audio::audio_float_to_int16;
-use crate::config::VoiceConfig;
+use crate::config::{
+    DEFAULT_LENGTH_SCALE, DEFAULT_NOISE_SCALE, DEFAULT_NOISE_W, InferenceConfig, Scales,
+    SpeakerEmbeddingAxis, VoiceConfig,
+};
 use crate::error::PiperError;
 
 /// VITS 小モデルの intra-op スレッド上限。
@@ -136,6 +139,15 @@ const TRIM_WINDOW_SIZE: usize = 256;
 const PAUSE_TOKEN_ID: i64 = 0;
 
 /// 合成パラメータ
+///
+/// `noise_scale` / `length_scale` / `noise_w` は呼び出し側が明示した値として
+/// そのまま推論に渡し、config.json の `inference` 節より優先する。
+/// `Default` の値は既定値 0.4 / 1.0 / 0.5
+/// ([`crate::config::DEFAULT_NOISE_SCALE`] ほか)。
+///
+/// 呼び出し側が指定しなかった scale を config の `inference` 節から取るには、
+/// [`OnnxEngine::resolve_scales`] で決めた値を [`SynthesisRequest::with_scales`]
+/// で入れる (Issue #1071)。
 #[derive(Debug, Clone)]
 pub struct SynthesisRequest {
     pub phoneme_ids: Vec<i64>,
@@ -156,14 +168,23 @@ impl Default for SynthesisRequest {
             speaker_id: None,
             speaker_embedding: None,
             language_id: None,
-            noise_scale: 0.4,
-            length_scale: 1.0,
-            noise_w: 0.5,
+            noise_scale: DEFAULT_NOISE_SCALE,
+            length_scale: DEFAULT_LENGTH_SCALE,
+            noise_w: DEFAULT_NOISE_W,
         }
     }
 }
 
 impl SynthesisRequest {
+    /// `scales` (ふつうは [`OnnxEngine::resolve_scales`] で決めた値) を
+    /// `noise_scale` / `length_scale` / `noise_w` に入れる。
+    pub fn with_scales(mut self, scales: Scales) -> Self {
+        self.noise_scale = scales.noise_scale;
+        self.length_scale = scales.length_scale;
+        self.noise_w = scales.noise_w;
+        self
+    }
+
     /// 入力組み合わせの整合性を検証する。
     ///
     /// `speaker_id` と `speaker_embedding` は仕様上排他である:
@@ -246,13 +267,15 @@ pub struct ModelCapabilities {
     /// must be checked separately from `has_speaker_embedding`.
     pub has_speaker_embedding_mask: bool,
 
-    /// Embedding dimension declared by the ONNX `speaker_embedding`
-    /// input. Used by the Issue #426 zero-embedding fallback when the
-    /// caller does not supply an explicit embedding.
-    ///
-    /// Falls back to 256 (ECAPA-TDNN canonical) when:
-    /// - the model does NOT declare speaker_embedding, or
-    /// - the dim is a dynamic axis (negative / unset in the shape).
+    /// Width of the `speaker_embedding` input, resolved when the model is
+    /// loaded ([`crate::config::resolve_speaker_embedding_dim`], Issue #1082):
+    /// the graph's static width (checked against config.json
+    /// `speaker_embedding_dim`), or the config value when the axis is
+    /// dynamic. A dynamic axis without the config value fails the load
+    /// (`dim-unknown`); no 192 / 256 is assumed. `0` when the model has no
+    /// `speaker_embedding` input (`has_speaker_embedding` is false).
+    /// Used for the Issue #426 zero embedding, the warmup and the length
+    /// check of a caller's embedding (`wrong-dim`).
     pub speaker_embedding_dim: usize,
 }
 
@@ -601,9 +624,51 @@ pub struct OnnxEngine {
     /// VITS hop length (samples per acoustic frame), used by the
     /// durations-based Strategy A post-trim (#356).
     hop_size: u32,
+    /// config.json の `inference` 節 ([`OnnxEngine::resolve_scales`] が使う)。
+    inference: Option<InferenceConfig>,
     /// Number of ONNX session runs since load (warmup included). Shared so a
     /// caller can read it while a `SentenceStream` holds `&mut PiperVoice`.
     session_runs: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+/// The second axis of the session's `speaker_embedding` input.
+pub(crate) fn speaker_embedding_axis(session: &Session) -> SpeakerEmbeddingAxis {
+    session
+        .inputs()
+        .iter()
+        .find(|i| i.name() == "speaker_embedding")
+        .map_or(SpeakerEmbeddingAxis::Absent, |input| {
+            SpeakerEmbeddingAxis::from_declared_dim(match input.dtype() {
+                ort::value::ValueType::Tensor { shape, .. } => shape.get(1).copied(),
+                _ => None,
+            })
+        })
+}
+
+/// Check a caller's `speaker_embedding` against the resolved width, or
+/// build the zero embedding (mask = 0) when the caller gave none. `dim` is
+/// the width resolved at load (`0` = not resolved).
+pub(crate) fn speaker_embedding_values(
+    supplied: Option<&[f32]>,
+    dim: usize,
+) -> Result<Vec<f32>, PiperError> {
+    if dim == 0 {
+        return Err(PiperError::Inference(format!(
+            "{}dim-unknown (the speaker_embedding width was not resolved at load)",
+            crate::config::SPEAKER_EMBEDDING_ERROR_PREFIX
+        )));
+    }
+    match supplied {
+        Some(emb) if emb.len() != dim => Err(PiperError::InvalidArgument {
+            reason: format!(
+                "{}wrong-dim (got {} values, the model expects {dim})",
+                crate::config::SPEAKER_EMBEDDING_ERROR_PREFIX,
+                emb.len()
+            ),
+        }),
+        Some(emb) => Ok(emb.to_vec()),
+        None => Ok(vec![0.0_f32; dim]),
+    }
 }
 
 impl OnnxEngine {
@@ -881,25 +946,14 @@ impl OnnxEngine {
         let has_input = |name: &str| input_names.iter().any(|n| n == name);
         let has_output = |name: &str| output_names.iter().any(|n| n == name);
 
-        // Read the declared speaker_embedding dim so the Issue #426 fallback
-        // matches the model's input shape exactly. Mirrors voice.py:200-208
-        // and PiperSession.cs:373-378.
-        let speaker_embedding_dim: usize = if has_input("speaker_embedding") {
-            let inputs = session.inputs();
-            let dim = inputs
-                .iter()
-                .find(|i| i.name() == "speaker_embedding")
-                .and_then(|i| match i.dtype() {
-                    ort::value::ValueType::Tensor { shape, .. } => shape.get(1).copied(),
-                    _ => None,
-                });
-            match dim {
-                Some(d) if d > 0 => d as usize,
-                _ => 256, // dynamic axis or unexpected — use ECAPA-TDNN canonical
-            }
-        } else {
-            256
-        };
+        // Resolve the speaker_embedding width now, so a bad config or a
+        // dynamic axis without `speaker_embedding_dim` fails the load
+        // instead of the first synthesis (Issue #1082; no 192 / 256 guess).
+        let speaker_embedding_dim = crate::config::resolve_speaker_embedding_dim(
+            speaker_embedding_axis(&session),
+            config.speaker_embedding_dim.as_ref(),
+        )?
+        .unwrap_or(0);
 
         let capabilities = ModelCapabilities {
             has_sid: has_input("sid"),
@@ -935,6 +989,7 @@ impl OnnxEngine {
             capabilities,
             sample_rate: config.audio.sample_rate,
             hop_size,
+            inference: config.inference.clone(),
             session_runs: std::sync::Arc::default(),
         })
     }
@@ -958,6 +1013,21 @@ impl OnnxEngine {
     /// サンプルレートを返す
     pub fn sample_rate(&self) -> u32 {
         self.sample_rate
+    }
+
+    /// 推論に渡す scales を決める (Issue #1071)。
+    ///
+    /// 呼び出し側が明示した値 (`Some`) > 読み込んだ config.json の `inference`
+    /// 節 (`noise_w` が無ければ旧キー `noise_scale_w`) > 既定値 0.4 / 1.0 / 0.5
+    /// ([`crate::config::resolve_scales`])。結果は
+    /// [`SynthesisRequest::with_scales`] でリクエストに入れる。
+    pub fn resolve_scales(
+        &self,
+        noise_scale: Option<f32>,
+        length_scale: Option<f32>,
+        noise_w: Option<f32>,
+    ) -> Scales {
+        crate::config::resolve_scales(self.inference.as_ref(), noise_scale, length_scale, noise_w)
     }
 
     /// ONNX 推論を実行して音声を生成する。
@@ -1117,15 +1187,15 @@ impl OnnxEngine {
         // "Required inputs missing" を返す (Issue #426)。
         // mask=0 のときモデルは emb_g(sid) にフォールバックする
         // (`src/python/piper_train/vits/models.py:1015-1037`)。
-        // emb_dim はモデルの input shape から検出した値を使う
-        // (capabilities.speaker_embedding_dim)。動的軸時は 256 fallback。
+        // 幅は読み込み時に決めた capabilities.speaker_embedding_dim
+        // (グラフの静的な幅、動的なら config の speaker_embedding_dim)。
+        // 呼び出し側の埋め込みの長さが違えば wrong-dim で止める。
         let speaker_emb_tensor = if self.capabilities.has_speaker_embedding {
-            let (dim, data) = if let Some(ref emb) = request.speaker_embedding {
-                (emb.len(), emb.to_vec())
-            } else {
-                let d = self.capabilities.speaker_embedding_dim;
-                (d, vec![0.0_f32; d])
-            };
+            let data = speaker_embedding_values(
+                request.speaker_embedding.as_deref(),
+                self.capabilities.speaker_embedding_dim,
+            )?;
+            let dim = data.len();
             Some(
                 Tensor::from_array(([1_usize, dim], data.into_boxed_slice()))
                     .map_err(|e| PiperError::Inference(format!("speaker_embedding tensor: {e}")))?,
@@ -1461,7 +1531,7 @@ mod tests {
             has_duration_output: false,
             has_speaker_embedding: false,
             has_speaker_embedding_mask: false,
-            speaker_embedding_dim: 256,
+            speaker_embedding_dim: 0,
         };
         let debug = format!("{:?}", caps);
         assert!(debug.contains("has_sid: true"));
@@ -1613,7 +1683,7 @@ mod tests {
             has_duration_output: false,
             has_speaker_embedding: false,
             has_speaker_embedding_mask: false,
-            speaker_embedding_dim: 256,
+            speaker_embedding_dim: 0,
         };
         assert!(!caps.has_sid);
         assert!(!caps.has_spk_emb);

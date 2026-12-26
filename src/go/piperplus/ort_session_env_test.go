@@ -9,6 +9,7 @@ package piperplus
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -189,7 +190,10 @@ func TestWarmupInputData(t *testing.T) {
 		{},
 		{HasSpeakerID: true, HasLanguageID: true, HasProsody: true, HasSpeakerEmbedding: true},
 	} {
-		d := newWarmupInputData(caps, 256)
+		d, err := newWarmupInputData(caps, 256)
+		if err != nil {
+			t.Fatalf("newWarmupInputData: %v", err)
+		}
 		if len(d.phonemeIDs) != warmupPhonemeLength {
 			t.Fatalf("phonemeIDs len = %d, want %d", len(d.phonemeIDs), warmupPhonemeLength)
 		}
@@ -233,14 +237,19 @@ func TestWarmupInputData(t *testing.T) {
 	}
 }
 
-func TestWarmupInputData_SymbolicEmbeddingDimFallsBack(t *testing.T) {
+// TestWarmupInputData_UnresolvedEmbeddingDimFails: warmup uses the width
+// resolved at load time and never guesses one (#1082).
+func TestWarmupInputData_UnresolvedEmbeddingDimFails(t *testing.T) {
 	caps := ModelCapabilities{HasSpeakerEmbedding: true}
 	for _, dim := range []int64{0, -1} {
-		d := newWarmupInputData(caps, dim)
-		if len(d.speakerEmbedding) != warmupSpeakerEmbeddingDim {
-			t.Errorf("dim %d: speaker_embedding len = %d, want fallback %d",
-				dim, len(d.speakerEmbedding), warmupSpeakerEmbeddingDim)
+		_, err := newWarmupInputData(caps, dim)
+		var serr *SpeakerEmbeddingError
+		if !errors.As(err, &serr) || serr.Code != SpeakerEmbeddingErrDimUnknown {
+			t.Errorf("dim %d: error = %v, want dim-unknown", dim, err)
 		}
+	}
+	if _, err := newWarmupInputData(ModelCapabilities{}, 0); err != nil {
+		t.Errorf("no speaker_embedding input: %v", err)
 	}
 }
 

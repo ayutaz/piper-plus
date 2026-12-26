@@ -28,6 +28,10 @@ on:
       - 'scripts/pytest_plugins/**'
       - 'docs/spec/test-skip-allowlist.toml'
       - 'tests/fixtures/cli_consumer/**'
+      - 'tests/fixtures/config/config_interpretation_cases.json'
+      # docker/webui/test_app.py loads piper_train.ort_utils (the config.json
+      # helpers app.py imports) from the file (#1071 / #1082).
+      - 'src/python/piper_train/ort_utils.py'
       # docker/webui/test_app.py reads the SSML and short-text fixtures (#1080).
       - 'tests/fixtures/ssml/contract.json'
       - 'tests/fixtures/short_text/contract.json'
@@ -66,6 +70,10 @@ on:
       - 'scripts/pytest_plugins/**'
       - 'docs/spec/test-skip-allowlist.toml'
       - 'tests/fixtures/cli_consumer/**'
+      - 'tests/fixtures/config/config_interpretation_cases.json'
+      # docker/webui/test_app.py loads piper_train.ort_utils (the config.json
+      # helpers app.py imports) from the file (#1071 / #1082).
+      - 'src/python/piper_train/ort_utils.py'
       # docker/webui/test_app.py reads the SSML and short-text fixtures (#1080).
       - 'tests/fixtures/ssml/contract.json'
       - 'tests/fixtures/short_text/contract.json'

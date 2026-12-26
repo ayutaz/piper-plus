@@ -1,8 +1,8 @@
 """
 E2E zero-shot inference tests using the real test ONNX model.
 
-Tests run direct ONNX inference (bypassing PiperVoice) so that the
-phoneme_type='espeak' config in zero-shot-test.onnx.json is not a concern.
+Tests run direct ONNX inference (bypassing PiperVoice and its G2P), feeding
+phoneme ids straight to the model.
 
 Model files are expected at:
   <repo-root>/test/models/zero-shot-test.onnx

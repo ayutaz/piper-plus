@@ -13,7 +13,13 @@ import numpy as np
 import onnxruntime
 
 from .infer_onnx import parse_jsonl_prosody_features
-from .ort_utils import create_session_options, warmup_onnx_session
+from .ort_utils import (
+    create_session_options,
+    parse_phoneme_type,
+    resolve_scales,
+    resolve_session_speaker_embedding_dim,
+    warmup_onnx_session,
+)
 
 
 _LOGGER = logging.getLogger("piper_train.infer_onnx")
@@ -52,6 +58,7 @@ class SpeechStreamer:
         sample_rate,
         chunk_size=45,
         chunk_padding=10,
+        config=None,
     ):
         sess_options = create_session_options()
         _LOGGER.debug("Loading encoder model from %s", encoder_path)
@@ -63,8 +70,14 @@ class SpeechStreamer:
             decoder_path, sess_options=sess_options
         )
 
-        # Warmup encoder only (decoder requires encoder output as input)
-        warmup_onnx_session(self.encoder)
+        # Warmup encoder only (decoder requires encoder output as input).
+        # The speaker_embedding width is fixed here, at load (Issue #1082).
+        warmup_onnx_session(
+            self.encoder,
+            speaker_embedding_dim=resolve_session_speaker_embedding_dim(
+                self.encoder, config
+            ),
+        )
 
         self.sample_rate = sample_rate
         self.chunk_size = chunk_size
@@ -192,9 +205,31 @@ def main():
         "--decoder", required=True, help="Path to decoder  model (.onnx)"
     )
     parser.add_argument("--sample-rate", type=int, default=22050)
-    parser.add_argument("--noise-scale", type=float, default=0.4)
-    parser.add_argument("--noise-scale-w", type=float, default=0.5)
-    parser.add_argument("--length-scale", type=float, default=1.0)
+    # No argparse default: an omitted flag takes --config's ``inference``
+    # section, then 0.4 / 1.0 / 0.5 (ort_utils.resolve_scales, Issue #1071).
+    parser.add_argument(
+        "--noise-scale",
+        type=float,
+        default=None,
+        help="Noise scale (default: config inference.noise_scale, else 0.4)",
+    )
+    parser.add_argument(
+        "--noise-scale-w",
+        type=float,
+        default=None,
+        help="Noise width (default: config inference.noise_w, else 0.5)",
+    )
+    parser.add_argument(
+        "--length-scale",
+        type=float,
+        default=None,
+        help="Length scale (default: config inference.length_scale, else 1.0)",
+    )
+    parser.add_argument(
+        "--config",
+        default=None,
+        help="config.json of the model (inference scales, phoneme_type)",
+    )
     parser.add_argument(
         "--chunk-size",
         type=int,
@@ -210,12 +245,28 @@ def main():
 
     args = parser.parse_args()
 
+    config = None
+    if args.config:
+        with open(args.config, encoding="utf-8") as f:
+            config = json.load(f)
+        try:
+            parse_phoneme_type(config)
+        except ValueError as e:
+            raise SystemExit(f"{e} [{args.config}]") from None
+    noise_scale, length_scale, noise_scale_w = resolve_scales(
+        config.get("inference") if config else None,
+        noise_scale=args.noise_scale,
+        length_scale=args.length_scale,
+        noise_w=args.noise_scale_w,
+    )
+
     streamer = SpeechStreamer(
         encoder_path=os.fspath(args.encoder),
         decoder_path=os.fspath(args.decoder),
         sample_rate=args.sample_rate,
         chunk_size=args.chunk_size,
         chunk_padding=args.chunk_padding,
+        config=config,
     )
 
     output_buffer = sys.stdout.buffer
@@ -229,7 +280,7 @@ def main():
 
         utt = json.loads(line)
         scales = np.array(
-            [args.noise_scale, args.length_scale, args.noise_scale_w],
+            [noise_scale, length_scale, noise_scale_w],
             dtype=np.float32,
         )
         try:

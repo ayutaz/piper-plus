@@ -71,8 +71,12 @@ class PhonemeType(StrEnum):
 # Language selection (Issue #995)
 #
 # Preprocessing uses the native G2P (piper_plus_g2p) only. The eSpeak and
-# codepoint workers of upstream Piper were removed: no
-# piper-plus runtime loads a config whose phoneme_type is "espeak" or "text".
+# codepoint workers of upstream Piper were removed: every piper-plus runtime
+# refuses to load a config whose phoneme_type is "espeak" or "text"
+# ("piper-plus: config: unsupported-phoneme-type", [phoneme_type] in
+# docs/spec/inference-input-contract.toml, Issue #1082). Before #1082 the Go
+# runtime synthesized "espeak" with its English G2P and the C++ runtime warned
+# and used the multilingual G2P, so such a config did load there.
 # -----------------------------------------------------------------------------
 
 

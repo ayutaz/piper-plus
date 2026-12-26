@@ -52,7 +52,7 @@ piper-plus --model tsukuyomi \
 | `--output_dir`, `-d` | Output directory (default: cwd) |
 | `--output_raw` | Raw 16-bit PCM stdout (no WAV header) |
 | `--streaming` | Sentence-level streaming raw PCM to stdout (not with `-f` / `-d` / `--output-timing` / `--test-mode`) |
-| `--noise_scale` / `--length_scale` / `--noise_w` | Synthesis params (defaults `0.4 / 1.0 / 0.5`). Ranges: noise scale and noise w `[0, 5]`, length scale `(0, 5]`; out of range, NaN or infinity exits 1 with `piper-plus: scales: <code> (...)` |
+| `--noise_scale` / `--length_scale` / `--noise_w` | Synthesis params. Unset: the config.json `inference` section (`noise_w` falls back to the legacy `noise_scale_w`), else `0.4 / 1.0 / 0.5`. Ranges: noise scale and noise w `[0, 5]`, length scale `(0, 5]`; out of range, NaN or infinity exits 1 with `piper-plus: scales: <code> (...)` |
 | `--sentence_silence` | Silence after each sentence (default: `0.2` s) |
 | `--phoneme_silence` | Insert silence around specific phonemes (`"<phoneme> <seconds>"`) |
 | `--custom-dict` | Comma-separated custom dictionary files (JSON v1.0/v2.0 + TSV) |
@@ -85,7 +85,21 @@ piper-plus --model models/zs-v1/base.onnx \
 
 The embedding dimension is declared by the loaded ONNX model. The public
 zs-v1 model uses a 192-dim L2-normalized CAM++ embedding; legacy models may
-use a 256-dim ECAPA-TDNN embedding.
+use a 256-dim ECAPA-TDNN embedding. A model whose `speaker_embedding` width is
+dynamic needs `speaker_embedding_dim` in config.json. That value must be a
+positive JSON integer: a fraction, a string such as `"192"` or a boolean fails
+the load with `piper-plus: speaker_embedding: invalid-config-dim`. For a
+zero-shot model (a `speaker_embedding` input and no `speaker_embedding_mask`),
+a `--speaker-embedding` file of another width is zero-padded or cut to the
+model's width, with the warning `Speaker embedding has N values, expected D;
+padding/truncating`. A model with `speaker_embedding_mask`, a JSONL
+`speaker_embedding` and an encoded `--reference-audio` embedding of another
+width fail with `piper-plus: speaker_embedding: wrong-dim`.
+
+The model fails to load when config.json's `phoneme_type` is not the string
+`openjtalk`, `bilingual` or `multilingual`, with
+`piper-plus: config: unsupported-phoneme-type`. Only an absent key means
+`multilingual`; `"phoneme_type": null` and numbers fail too.
 
 With a 192-dimensional encoder such as `campplus.onnx`, `--reference-audio`
 computes the embedding with the zs-v1 recipe (Kaiser resampling, Kaldi fbank,

@@ -20,6 +20,8 @@
 #include "phoneme_parser.hpp"
 // DEFAULT_WARMUP_RUNS and the other docs/spec/ort-session-contract.toml values
 #include "ort_session_constants.hpp"
+// DEFAULT_NOISE_SCALE etc. and the config.json resolvers (#1071 / #1082)
+#include "config_interpretation.hpp"
 
 // kDefaultHopSize, the default `hopSize` of the timing writers below
 #include "hop_size.hpp"
@@ -83,34 +85,36 @@ inline PhonemeIdConfig phonemeIdConfigFor(const PhonemizeConfig& phonemizeConfig
 }
 
 struct SynthesisConfig {
-  // VITS inference settings
-  float noiseScale = 0.4f;
-  float lengthScale = 1.0f;
-  float noiseW = 0.5f;
+    // VITS inference settings. loadVoice() sets them from the config's
+    // `inference` section (resolveInferenceScales, config_interpretation.hpp).
+    float noiseScale = DEFAULT_NOISE_SCALE;
+    float lengthScale = DEFAULT_LENGTH_SCALE;
+    float noiseW = DEFAULT_NOISE_W;
 
-  // Audio settings
-  int sampleRate = 22050;
-  int sampleWidth = 2; // 16-bit
-  int channels = 1;    // mono
+    // Audio settings
+    int sampleRate = 22050;
+    int sampleWidth = 2;  // 16-bit
+    int channels = 1;     // mono
 
-  // Speaker id from 0 to numSpeakers - 1
-  std::optional<SpeakerId> speakerId;
+    // Speaker id from 0 to numSpeakers - 1
+    std::optional<SpeakerId> speakerId;
 
-  // Speaker embedding for zero-shot TTS [192 floats]
-  std::optional<std::vector<float>> speakerEmbedding;
+    // Speaker embedding for zero-shot TTS / voice cloning. Its length must be
+    // ModelSession::speakerEmbeddingDim (else synthesis fails with
+    // "piper-plus: speaker_embedding: wrong-dim").
+    std::optional<std::vector<float>> speakerEmbedding;
 
-  // Language id from 0 to numLanguages - 1
-  std::optional<LanguageId> languageId;
+    // Language id from 0 to numLanguages - 1
+    std::optional<LanguageId> languageId;
 
-  // Portuguese segments use the European phonemizer (language code pt-PT /
-  // pt-pt) instead of the Brazilian one. The language id stays the one of
-  // "pt" (docs/spec/pt-dialect-contract.toml, language_code.hpp).
-  bool europeanPortuguese = false;
+    // Portuguese segments use the European phonemizer (language code pt-PT /
+    // pt-pt) instead of the Brazilian one. The language id stays the one of
+    // "pt" (docs/spec/pt-dialect-contract.toml, language_code.hpp).
+    bool europeanPortuguese = false;
 
-  // Extra silence
-  float sentenceSilenceSeconds = 0.2f;
-  std::optional<std::map<piper::Phoneme, float>> phonemeSilenceSeconds;
-
+    // Extra silence
+    float sentenceSilenceSeconds = 0.2f;
+    std::optional<std::map<piper::Phoneme, float>> phonemeSilenceSeconds;
 };
 
 struct ModelConfig {
@@ -140,7 +144,15 @@ struct ModelSession {
   // (vits/models.py:1015-1037). Without this the session rejects the
   // call with "Required inputs missing".
   bool hasSpeakerEmbeddingInput = false;
-  int64_t speakerEmbeddingDim = 256;  // ECAPA-TDNN canonical fallback
+  // Second axis of the speaker_embedding input as the graph declares it, read
+  // by loadModel(): std::nullopt = no such input, <= 0 = dynamic axis.
+  std::optional<int64_t> speakerEmbeddingGraphDim;
+  // Width every embedding fed to the model has, resolved by loadVoice() from
+  // the graph and config.json's speaker_embedding_dim
+  // (resolveSpeakerEmbeddingDim, config_interpretation.hpp). 0 = the model
+  // has no speaker_embedding input. Used for the zero vector fed when the
+  // caller gives none, the warmup and the length check of the caller's one.
+  int64_t speakerEmbeddingDim = 0;
 
   ModelSession() : onnx(nullptr){};
 };
@@ -150,9 +162,9 @@ struct ModelSession {
 // duplicating tensor-construction logic.
 struct InferenceInputs {
   std::vector<int64_t> phonemeIds;
-  float noiseScale  = 0.4f;
-  float lengthScale = 1.0f;
-  float noiseW      = 0.5f;
+  float noiseScale = DEFAULT_NOISE_SCALE;
+  float lengthScale = DEFAULT_LENGTH_SCALE;
+  float noiseW = DEFAULT_NOISE_W;
   std::optional<int64_t> speakerId;
   std::optional<int64_t> languageId;
   // Flat [a1,a2,a3, a1,a2,a3, ...] per phoneme. Empty = no prosody.

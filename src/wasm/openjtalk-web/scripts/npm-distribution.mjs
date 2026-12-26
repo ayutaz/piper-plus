@@ -37,6 +37,7 @@ export function verifyDistribution(nodeModules, expectedVersion) {
   const required = [
     ...exports,
     "src/onnx-input-contract.js",
+    "src/config-contract.js",
     "assets/pinyin_single.json",
     "assets/pinyin_phrases.json",
     "dist/rust-wasm/piper_plus_wasm.js",

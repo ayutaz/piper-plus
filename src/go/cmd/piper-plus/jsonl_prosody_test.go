@@ -59,7 +59,7 @@ func TestParseJSONLInput_ProsodyParityLines(t *testing.T) {
 		if err != nil {
 			t.Fatalf("line %d: %v", i+1, err)
 		}
-		req := buildRequest(input)
+		req := buildRequest(nil, input)
 		if len(req.ProsodyFeatures) != len(req.PhonemeIDs) {
 			t.Fatalf("line %d: %d prosody rows for %d phoneme ids", i+1, len(req.ProsodyFeatures), len(req.PhonemeIDs))
 		}

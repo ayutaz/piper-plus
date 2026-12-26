@@ -114,10 +114,12 @@ class InferenceConfig:
     language: str | None = None
     language_id: int | None = None
 
-    # Synthesis parameters
-    noise_scale: float = 0.4
-    length_scale: float = 1.0
-    noise_w: float = 0.5
+    # Synthesis parameters. None (flag not given) is passed on as None, so
+    # PiperVoice uses the config's ``inference`` section, else 0.4 / 1.0 /
+    # 0.5 (piper_plus.config.resolve_scales, Issue #1071).
+    noise_scale: float | None = None
+    length_scale: float | None = None
+    noise_w: float | None = None
 
     # Audio parameters
     volume: float = 1.0
@@ -178,9 +180,9 @@ class InferenceConfig:
             model_path=args.model,
             config_path=args.config,
             speaker_id=args.speaker,
-            noise_scale=args.noise_scale if args.noise_scale is not None else 0.4,
-            length_scale=args.length_scale if args.length_scale is not None else 1.0,
-            noise_w=args.noise_w if args.noise_w is not None else 0.5,
+            noise_scale=args.noise_scale,
+            length_scale=args.length_scale,
+            noise_w=args.noise_w,
             volume=args.volume,
             sentence_silence=args.sentence_silence,
             output_format="raw" if args.output_raw else "wav",

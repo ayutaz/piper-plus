@@ -19,6 +19,7 @@ from __future__ import annotations
 from unittest.mock import MagicMock
 
 import numpy as np
+import pytest
 from piper_plus.config import PhonemeType, PiperConfig
 from piper_plus.voice import PiperVoice
 
@@ -31,7 +32,10 @@ def _make_input_mock(name: str, shape):
 
 
 def _make_voice_with_inputs(
-    input_specs, *, sample_rate: int = 22050
+    input_specs,
+    *,
+    sample_rate: int = 22050,
+    config_speaker_embedding_dim: int | None = None,
 ) -> tuple[PiperVoice, MagicMock]:
     """Build a PiperVoice backed by a MagicMock session declaring the
     given inputs. Returns (voice, session) so tests can inspect the
@@ -50,6 +54,7 @@ def _make_voice_with_inputs(
             "a": [10],
         },
         phoneme_type=PhonemeType.MULTILINGUAL,
+        speaker_embedding_dim=config_speaker_embedding_dim,
     )
 
     session = MagicMock()
@@ -118,25 +123,28 @@ class TestSynthesizeAudioFeedsSpeakerEmbedding:
         # mask=0 → fall back to emb_g(sid) (vits/models.py:1015-1037).
         assert mask[0, 0] == 0
 
-    def test_dynamic_emb_dim_falls_back_to_192(self):
-        """If the ONNX graph uses a dynamic axis for emb_dim, the runtime
-        must fall back to the CAM++ canonical 192 (PR #222 / DR-008).
+    _DYNAMIC_INPUTS = [
+        ("input", ["batch", "seq"]),
+        ("input_lengths", ["batch"]),
+        ("scales", [3]),
+        ("speaker_embedding", ["batch", "emb_dim"]),  # non-int axis
+        ("speaker_embedding_mask", ["batch", 1]),
+    ]
 
-        ECAPA-TDNN 256-dim legacy exports still work because their graphs
-        declare shape[1]=256 explicitly (overrides this fallback).
-        """
+    def test_dynamic_emb_dim_uses_config_dim(self):
+        """A dynamic emb_dim axis takes config.json's ``speaker_embedding_dim``
+        (#1082, tests/fixtures/config/config_interpretation_cases.json)."""
         voice, session = _make_voice_with_inputs(
-            [
-                ("input", ["batch", "seq"]),
-                ("input_lengths", ["batch"]),
-                ("scales", [3]),
-                ("speaker_embedding", ["batch", "emb_dim"]),  # non-int axis
-                ("speaker_embedding_mask", ["batch", 1]),
-            ]
+            self._DYNAMIC_INPUTS, config_speaker_embedding_dim=256
         )
         self._run_synth(voice)
         feed = session.run.call_args[0][1]
-        assert feed["speaker_embedding"].shape == (1, 192)
+        assert feed["speaker_embedding"].shape == (1, 256)
+
+    def test_dynamic_emb_dim_without_config_fails(self):
+        """No silent 192 / 256: the voice fails when it is built."""
+        with pytest.raises(ValueError, match="speaker_embedding: dim-unknown"):
+            _make_voice_with_inputs(self._DYNAMIC_INPUTS)
 
     def test_speaker_embedding_with_prosody_and_lid(self):
         """All optional inputs coexist without the speaker_embedding feed

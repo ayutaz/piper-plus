@@ -262,6 +262,9 @@ func (f *fakeJSONLStreamer) SynthesizeFromIDs(_ context.Context, req *piperplus.
 	return &piperplus.SynthesisResult{Audio: f.idAudio, SampleRate: f.rate}, nil
 }
 
+// Config is a voice without a config.json "inference" section.
+func (f *fakeJSONLStreamer) Config() *piperplus.VoiceConfig { return nil }
+
 // TestStreamLine_BlankTextWritesNothing (rule 8): blank text, as --text or
 // a {"text": "   "} JSONL entry, gives no chunk and no silence, and is not
 // an error. (A blank --batch line is skipped before it is streamed.)

@@ -2,10 +2,14 @@ package piperplus
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"log/slog"
 	"math"
+	"regexp"
+	"strconv"
+	"strings"
 	"time"
 
 	ort "github.com/yalue/onnxruntime_go"
@@ -33,8 +37,10 @@ type OnnxEngine struct {
 	inputNames   []string
 	outputNames  []string
 	logger       *slog.Logger
-	// speakerEmbeddingDim is the declared width of the speaker_embedding
-	// input (0 when absent or symbolic); used by warmup.
+	// speakerEmbeddingDim is the width of the speaker_embedding input,
+	// resolved at load time by resolveSpeakerEmbeddingDim (0 when the model
+	// has no such input). Used by the zero placeholder, warmup and the check
+	// of the caller's embedding.
 	speakerEmbeddingDim int64
 	// hasSpeakerEmbeddingMask is true when the model has a
 	// speaker_embedding_mask input; IsZeroShot reads it.
@@ -51,9 +57,10 @@ func containsName(infos []ort.InputOutputInfo, name string) bool {
 	return false
 }
 
-// inspectModel returns the model's capabilities, the declared width of its
-// speaker_embedding input (0 when the input is absent or its width is
-// symbolic) and whether it has a speaker_embedding_mask input.
+// inspectModel returns the model's capabilities, the second axis of its
+// speaker_embedding input (the static width, or -1 when the axis is
+// symbolic or missing; 0 when the model has no speaker_embedding input) and
+// whether it has a speaker_embedding_mask input.
 func inspectModel(modelPath string) (*ModelCapabilities, int64, bool, error) {
 	inputs, outputs, err := ort.GetInputOutputInfo(modelPath)
 	if err != nil {
@@ -72,18 +79,91 @@ func inspectModel(modelPath string) (*ModelCapabilities, int64, bool, error) {
 	}
 	var embDim int64
 	for _, info := range inputs {
-		if info.Name == "speaker_embedding" && len(info.Dimensions) >= 2 && info.Dimensions[1] > 0 {
+		if info.Name != "speaker_embedding" {
+			continue
+		}
+		embDim = -1
+		if len(info.Dimensions) >= 2 && info.Dimensions[1] > 0 {
 			embDim = info.Dimensions[1]
 		}
 	}
 	return caps, embDim, containsName(inputs, "speaker_embedding_mask"), nil
 }
 
+// jsonIntegerPattern is the JSON grammar of an integer: no fraction, no
+// exponent, no quotes.
+var jsonIntegerPattern = regexp.MustCompile(`^-?(0|[1-9][0-9]*)$`)
+
+// parseConfigSpeakerEmbeddingDim reads config.json's raw
+// speaker_embedding_dim. present is false when the key is absent or null.
+// A value that is not a positive JSON integer (0, -1, 192.5, 1e2, "192",
+// true, ...) is invalid-config-dim.
+func parseConfigSpeakerEmbeddingDim(raw json.RawMessage) (dim int64, present bool, err error) {
+	text := strings.TrimSpace(string(raw))
+	if text == "" || text == "null" {
+		return 0, false, nil
+	}
+	invalid := &SpeakerEmbeddingError{
+		Code:   SpeakerEmbeddingErrInvalidConfigDim,
+		Detail: fmt.Sprintf("config speaker_embedding_dim = %s, must be a positive integer", text),
+	}
+	if !jsonIntegerPattern.MatchString(text) {
+		return 0, true, invalid
+	}
+	// bitSize 32: a width that does not fit an int32 is invalid, so the
+	// resolved width always converts to int without overflow.
+	dim, perr := strconv.ParseInt(text, 10, 32)
+	if perr != nil || dim <= 0 {
+		return 0, true, invalid
+	}
+	return dim, true, nil
+}
+
+// resolveSpeakerEmbeddingDim resolves the width of the speaker_embedding
+// input when the voice is loaded (#1082, docs/spec/inference-input-contract.toml,
+// tests/fixtures/config/config_interpretation_cases.json). configDim is
+// config.json's raw speaker_embedding_dim (VoiceConfig.SpeakerEmbeddingDim):
+//   - no speaker_embedding input: no width (0), whatever the config says;
+//   - a config value that is not a positive JSON integer: invalid-config-dim;
+//   - a static graph width (graphDim > 0): that width, checked against the
+//     config value when there is one (config-dim-mismatch);
+//   - a dynamic graph width (graphDim <= 0): the config value, else
+//     dim-unknown. No width is assumed.
+func resolveSpeakerEmbeddingDim(hasInput bool, graphDim int64, configDim json.RawMessage) (int64, error) {
+	if !hasInput {
+		return 0, nil
+	}
+	cfgDim, present, err := parseConfigSpeakerEmbeddingDim(configDim)
+	if err != nil {
+		return 0, err
+	}
+	if graphDim > 0 {
+		if present && cfgDim != graphDim {
+			return 0, &SpeakerEmbeddingError{
+				Code:   SpeakerEmbeddingErrConfigDimMismatch,
+				Detail: fmt.Sprintf("model declares %d, config speaker_embedding_dim is %d", graphDim, cfgDim),
+			}
+		}
+		return graphDim, nil
+	}
+	if !present {
+		return 0, &SpeakerEmbeddingError{
+			Code:   SpeakerEmbeddingErrDimUnknown,
+			Detail: "the model's speaker_embedding width is dynamic and config.json has no speaker_embedding_dim",
+		}
+	}
+	return cfgDim, nil
+}
+
 // newOnnxEngine creates a new OnnxEngine for the given model and config.
 func newOnnxEngine(modelPath string, config *VoiceConfig, sessOpts *ort.SessionOptions, logger *slog.Logger) (*OnnxEngine, error) {
-	caps, embDim, hasMask, err := inspectModel(modelPath)
+	caps, graphEmbDim, hasMask, err := inspectModel(modelPath)
 	if err != nil {
 		return nil, err
+	}
+	embDim, err := resolveSpeakerEmbeddingDim(caps.HasSpeakerEmbedding, graphEmbDim, config.SpeakerEmbeddingDim)
+	if err != nil {
+		return nil, &ModelLoadError{Path: modelPath, Err: err}
 	}
 
 	// Build input names: always include base inputs, conditionally add optional ones.
@@ -156,6 +236,13 @@ func (e *OnnxEngine) Synthesize(ctx context.Context, req *SynthesisRequest) (*Sy
 	// fast, deterministic error matching the Python/Rust runtimes.
 	if err := req.Validate(); err != nil {
 		return nil, err
+	}
+	if e.capabilities.HasSpeakerEmbedding && len(req.SpeakerEmbedding) > 0 &&
+		int64(len(req.SpeakerEmbedding)) != e.speakerEmbeddingDim {
+		return nil, &SpeakerEmbeddingError{
+			Code:   SpeakerEmbeddingErrWrongDim,
+			Detail: fmt.Sprintf("got %d values, the model takes %d", len(req.SpeakerEmbedding), e.speakerEmbeddingDim),
+		}
 	}
 
 	// Check for pre-canceled context.
@@ -288,9 +375,10 @@ func (e *OnnxEngine) Synthesize(ctx context.Context, req *SynthesisRequest) (*Sy
 			tensors = append(tensors, embTensor)
 			inputs = append(inputs, embTensor)
 		} else {
-			// No embedding provided — warn and send a zero vector of shape [1, 192] as placeholder.
+			// No embedding provided — warn and send a zero vector of the
+			// width resolved at load time as placeholder.
 			log.Println("WARNING: Model expects 'speaker_embedding' but none was provided; using zero vector")
-			placeholderTensor, err := ort.NewTensor(ort.NewShape(1, 192), make([]float32, 192))
+			placeholderTensor, err := ort.NewTensor(ort.NewShape(1, e.speakerEmbeddingDim), make([]float32, e.speakerEmbeddingDim))
 			if err != nil {
 				return nil, &InferenceError{Msg: "failed to create speaker_embedding placeholder", Err: err}
 			}
@@ -450,10 +538,18 @@ func (e *OnnxEngine) Capabilities() ModelCapabilities {
 }
 
 // IsZeroShot reports whether the model is zero-shot: it has a
-// speaker_embedding input and no speaker_embedding_mask input. Such a model
-// takes ZeroShotSpeakerEmbeddingDim embedding values.
+// speaker_embedding input and no speaker_embedding_mask input. The width of
+// that input is the one resolved at load time (SpeakerEmbeddingDim); an
+// embedding of another width given to Synthesize is wrong-dim (#1082).
 func (e *OnnxEngine) IsZeroShot() bool {
 	return e.capabilities.HasSpeakerEmbedding && !e.hasSpeakerEmbeddingMask
+}
+
+// SpeakerEmbeddingDim returns the width of the speaker_embedding input
+// resolved at load time (the graph's static width, else the config's
+// speaker_embedding_dim), or 0 when the model has no such input.
+func (e *OnnxEngine) SpeakerEmbeddingDim() int {
+	return int(e.speakerEmbeddingDim)
 }
 
 // Close destroys the ONNX session and releases resources.

@@ -215,7 +215,7 @@ uv run python -m piper_train.infer_onnx \
 
 Options principales : `--speaker-id` (ID du locuteur), `--device auto|cpu|gpu`, `--noise-scale` (variation de la voix), `--length-scale` (débit de parole), `--noise-scale-w` (variation de la durée des phonèmes, défaut : 0.5)
 
-> **Réglage recommandé pour les modèles WavLM :** les modèles entraînés avec WavLM Discriminator (Tsukuyomi-chan, etc.) offrent la meilleure qualité avec `--noise-scale 0.5` (défaut : 0.4).
+> **Réglage recommandé pour les modèles WavLM :** les modèles entraînés avec WavLM Discriminator (Tsukuyomi-chan, etc.) offrent la meilleure qualité avec `--noise-scale 0.5` (sans l'option, la valeur de la section `inference` de la configuration du modèle, sinon 0.4).
 
 #### Gestion des modèles avec la CLI Python
 

@@ -58,6 +58,12 @@ pub struct WasmVoice {
     config: VoiceConfig,
     session: Session,
     capabilities: WasmModelCapabilities,
+    /// Width of the `speaker_embedding` input, resolved at load
+    /// ([`crate::config::resolve_speaker_embedding_dim`]); `None` when the
+    /// model has no such input. The zero embedding (mask = 0) uses it.
+    speaker_embedding_dim: Option<usize>,
+    /// Whether the model declares a `speaker_embedding_mask` input.
+    has_speaker_embedding_mask: bool,
 }
 
 impl WasmVoice {
@@ -88,12 +94,19 @@ impl WasmVoice {
         let has_input = |name: &str| input_names.iter().any(|n| n == name);
         let has_output = |name: &str| output_names.iter().any(|n| n == name);
 
+        // Same load-time width rule as OnnxEngine (Issue #1082).
+        let speaker_embedding_dim = crate::config::resolve_speaker_embedding_dim(
+            crate::engine::speaker_embedding_axis(&session),
+            config.speaker_embedding_dim.as_ref(),
+        )?;
+
         let capabilities = WasmModelCapabilities {
             has_sid: has_input("sid"),
             has_lid: has_input("lid"),
             has_prosody: has_input("prosody_features"),
             has_duration_output: has_output("durations"),
         };
+        let has_speaker_embedding_mask = has_input("speaker_embedding_mask");
 
         tracing::info!(
             "WasmVoice loaded: inputs={:?}, outputs={:?}",
@@ -112,11 +125,18 @@ impl WasmVoice {
             config,
             session,
             capabilities,
+            speaker_embedding_dim,
+            has_speaker_embedding_mask,
         })
     }
 
     /// Synthesize from pre-computed phoneme IDs (no G2P needed).
     /// This is the primary API for WASM since G2P may not be available.
+    ///
+    /// The scales are used as given (explicit values win over the config's
+    /// `inference` section). To take the scales the caller did not give from
+    /// the config, pass the values of [`WasmVoice::resolve_scales`]
+    /// (Issue #1071).
     ///
     /// Scales outside the contract range ([`crate::scales`]) are rejected
     /// with `PiperError::InvalidArgument` (`piper-plus: scales: <code>`)
@@ -190,9 +210,30 @@ impl WasmVoice {
             None
         };
 
+        // 7. speaker_embedding: zeros of the width resolved at load, with
+        //    speaker_embedding_mask = 0 (the model falls back to sid).
+        let speaker_emb_tensor = if let Some(dim) = self.speaker_embedding_dim {
+            let data = crate::engine::speaker_embedding_values(None, dim)?;
+            Some(
+                Tensor::from_array(([1_usize, data.len()], data.into_boxed_slice()))
+                    .map_err(|e| PiperError::Inference(format!("speaker_embedding tensor: {e}")))?,
+            )
+        } else {
+            None
+        };
+        let speaker_emb_mask_tensor = if self.has_speaker_embedding_mask {
+            Some(
+                Tensor::from_array(([1_usize, 1_usize], vec![0_i64].into_boxed_slice())).map_err(
+                    |e| PiperError::Inference(format!("speaker_embedding_mask tensor: {e}")),
+                )?,
+            )
+        } else {
+            None
+        };
+
         // Build input map
         let mut inputs: Vec<(Cow<str>, ort::session::SessionInputValue<'_>)> =
-            Vec::with_capacity(6);
+            Vec::with_capacity(8);
 
         inputs.push(("input".into(), (&input_tensor).into()));
         inputs.push(("input_lengths".into(), (&lengths_tensor).into()));
@@ -206,6 +247,12 @@ impl WasmVoice {
         }
         if let Some(ref t) = prosody_tensor {
             inputs.push(("prosody_features".into(), t.into()));
+        }
+        if let Some(ref t) = speaker_emb_tensor {
+            inputs.push(("speaker_embedding".into(), t.into()));
+        }
+        if let Some(ref t) = speaker_emb_mask_tensor {
+            inputs.push(("speaker_embedding_mask".into(), t.into()));
         }
 
         // --- Run inference ---
@@ -263,6 +310,26 @@ impl WasmVoice {
     pub fn capabilities(&self) -> &WasmModelCapabilities {
         &self.capabilities
     }
+
+    /// Width of the model's `speaker_embedding` input, resolved at load
+    /// (Issue #1082); `None` when the model has no such input.
+    pub fn speaker_embedding_dim(&self) -> Option<usize> {
+        self.speaker_embedding_dim
+    }
+
+    /// The scales to pass to [`WasmVoice::synthesize_ids`] (Issue #1071):
+    /// an explicit value (`Some`) > the config's `inference` section
+    /// (`noise_w`, else the legacy `noise_scale_w`) > 0.4 / 1.0 / 0.5
+    /// ([`crate::config::resolve_scales`]).
+    pub fn resolve_scales(
+        &self,
+        noise_scale: Option<f32>,
+        length_scale: Option<f32>,
+        noise_w: Option<f32>,
+    ) -> crate::config::Scales {
+        self.config
+            .resolve_scales(noise_scale, length_scale, noise_w)
+    }
 }
 
 /// Convert i16 PCM samples to f32 normalized audio (-1.0 to 1.0)
@@ -312,9 +379,11 @@ pub fn samples_to_wav_bytes(samples: &[i16], sample_rate: u32) -> Vec<u8> {
 }
 
 /// Parse config JSON string into VoiceConfig
+///
+/// `phoneme_type` is checked here, like [`VoiceConfig::load`]
+/// (`unsupported-phoneme-type`, Issue #1082).
 pub fn parse_config(config_json: &str) -> Result<VoiceConfig, PiperError> {
-    let config: VoiceConfig = serde_json::from_str(config_json)?;
-    Ok(config)
+    VoiceConfig::from_json_str(config_json)
 }
 
 // ---------------------------------------------------------------------------
