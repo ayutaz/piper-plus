@@ -154,7 +154,10 @@ pub struct SynthesisParams {
     pub length_scale: f32,
     /// ノイズスケール W (持続時間の変動量)
     pub noise_w: f32,
-    /// Speaker embedding vector for voice cloning (overrides speaker_id).
+    /// Speaker embedding vector for voice cloning. May be set together with
+    /// `speaker_id`: a graph that declares `sid` gets both (`sid` = `speaker_id`,
+    /// else 0), the embedding and mask 1 (`docs/spec/onnx-io-signature.toml`
+    /// `[runtime_feed]`).
     pub speaker_embedding: Option<Vec<f32>>,
     /// 文末の無音 (秒)。SSML の合成経路で、出力があれば文書の最後に 1 回
     /// round_half_even(sentence_silence * sample_rate) サンプルを足す

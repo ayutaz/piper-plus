@@ -280,7 +280,8 @@ impl PiperVoice {
     ///     text: Input text to synthesize.
     ///     speaker_id: Speaker index for multi-speaker models (default: None).
     ///     speaker_embedding: Speaker embedding for zero-shot TTS, as wide as the model's speaker_embedding input (default: None).
-    ///         When provided and the model supports it, takes priority over speaker_id.
+    ///         May be given together with speaker_id: a model that declares ``sid`` gets
+    ///         both (``sid`` = speaker_id, else 0), the embedding and mask 1.
     ///     language: Language code override (e.g. ``"ja"``, ``"en"``).
     ///         If omitted, the phonemizer auto-detects the language.
     ///     noise_scale: Noise scale for VITS stochastic synthesis (default: 0.4).
@@ -354,7 +355,8 @@ impl PiperVoice {
     ///     texts: List of input texts to synthesize.
     ///     speaker_id: Speaker index for multi-speaker models (default: None).
     ///     speaker_embedding: Speaker embedding for zero-shot TTS, as wide as the model's speaker_embedding input (default: None).
-    ///         When provided and the model supports it, takes priority over speaker_id.
+    ///         May be given together with speaker_id: a model that declares ``sid`` gets
+    ///         both (``sid`` = speaker_id, else 0), the embedding and mask 1.
     ///     language: Language code override (e.g. ``"ja"``, ``"en"``).
     ///         If omitted, the phonemizer auto-detects each text's language.
     ///     noise_scale: Noise scale for VITS stochastic synthesis (default: 0.4).

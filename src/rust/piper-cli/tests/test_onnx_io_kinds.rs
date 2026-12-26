@@ -641,6 +641,117 @@ fn speaker_embedding_file_every_embedding_case() {
     assert!(ran >= 8, "expected the embedding cases");
 }
 
+/// The feed for a speaker id of 1 together with the caller embedding:
+/// `expected_feed.with_embedding` with the `sid` of
+/// `expected_feed.with_speaker_id_1` (`[runtime_feed]`: `sid` is fed
+/// whenever declared, also with an embedding). A graph without `sid` gets
+/// `with_embedding` as it is.
+fn id_and_embedding_feed(case: &Case) -> Value {
+    let mut feed = case
+        .expected_feed("with_embedding")
+        .expect("with_embedding")
+        .clone();
+    match case
+        .expected_feed("with_speaker_id_1")
+        .and_then(|f| f.get("sid"))
+    {
+        Some(sid) => feed["sid"] = sid.clone(),
+        None => assert!(
+            case.raw["inputs"].get("sid").is_none(),
+            "[{}] declares sid but lists no with_speaker_id_1",
+            case.name
+        ),
+    }
+    feed
+}
+
+/// A JSONL line with both `speaker_id` and `speaker_embedding` (and
+/// `--speaker 1` with a line `speaker_embedding`) is not refused: the
+/// graph gets `sid` = 1 when it declares it, the embedding and mask 1, on
+/// the JSONL stdin path and on `--streaming` JSONL.
+#[test]
+fn jsonl_speaker_id_with_embedding_feeds_both() {
+    let (ids, cases) = load_cases();
+    let tmp = tempfile::tempdir().unwrap();
+    let mut ran = 0;
+    let mut with_sid = 0;
+    for case in &cases {
+        let Some(width) = case.width else {
+            continue;
+        };
+        let expected = id_and_embedding_feed(case);
+        let emb: Value = caller_embedding(width).into();
+        let both = jsonl_line(
+            &ids,
+            case.language_id,
+            &[("speaker_id", 1.into()), ("speaker_embedding", emb.clone())],
+        );
+
+        let out = tmp.path().join(format!("{}-sid-emb.wav", case.name));
+        let output = run(
+            case,
+            &["--output-file", out.to_str().unwrap(), "--no-warmup"],
+            Some(both.clone()),
+        );
+        check_run(
+            "jsonl speaker_id+embedding",
+            case,
+            &output,
+            Some(&out),
+            None,
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_last_feed("jsonl speaker_id+embedding", case, &stderr, &expected);
+
+        let output = run(case, &["--streaming", "--no-warmup"], Some(both));
+        check_run(
+            "--streaming speaker_id+embedding",
+            case,
+            &output,
+            None,
+            None,
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_last_feed("--streaming speaker_id+embedding", case, &stderr, &expected);
+
+        let out = tmp.path().join(format!("{}-flag-sid-emb.wav", case.name));
+        let output = run(
+            case,
+            &[
+                "--output-file",
+                out.to_str().unwrap(),
+                "--no-warmup",
+                "--speaker",
+                "1",
+            ],
+            Some(jsonl_line(
+                &ids,
+                case.language_id,
+                &[("speaker_embedding", emb)],
+            )),
+        );
+        check_run(
+            "--speaker 1 + jsonl embedding",
+            case,
+            &output,
+            Some(&out),
+            None,
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_last_feed("--speaker 1 + jsonl embedding", case, &stderr, &expected);
+
+        ran += 1;
+        if case.raw["inputs"].get("sid").is_some() {
+            with_sid += 1;
+        }
+    }
+    assert!(ran >= 8, "expected the embedding cases");
+    assert!(
+        with_sid >= 2,
+        "expected fixture-426-sid-mask and sid-single-speaker-config"
+    );
+}
+
 /// A zero-shot graph (no mask) takes the file padded / truncated to the
 /// width resolved at load: the graph's static width, or config.json
 /// `speaker_embedding_dim` when the axis is symbolic.

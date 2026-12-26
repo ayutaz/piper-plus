@@ -461,22 +461,20 @@ impl Default for SynthesisRequest {
 impl SynthesisRequest {
     /// 入力組み合わせの整合性を検証する。
     ///
-    /// `speaker_id` と `speaker_embedding` は仕様上排他である:
-    /// - `speaker_id` のみ → multi-speaker モデルの ID 指定モード
-    /// - `speaker_embedding` のみ → voice cloning モード (encoder 由来の埋め込み)
-    /// - 両方 set → どちらの conditioning を採用するか曖昧で silent に
-    ///   両 tensor が ONNX へ流れてしまうため明示的に reject する。
-    /// - 両方 None → multi-speaker モデルでは sid=0 がデフォルトで使われる。
+    /// `speaker_id` と `speaker_embedding` は両方指定してよい
+    /// (`docs/spec/onnx-io-signature.toml` `[runtime_feed]`、学習側の正本
+    /// `piper_train.ort_utils.build_conditioning_feed` も両方を受ける):
+    /// - `sid` はグラフが宣言していれば常に渡す (埋め込みがあっても)。値は
+    ///   `speaker_id`、無ければ 0。宣言していなければ `speaker_id` は使わない。
+    /// - `speaker_embedding` は宣言していれば渡す (無ければ零ベクトル)。
+    ///   `speaker_embedding_mask` は宣言していれば、埋め込みがあるとき 1。
     ///
-    /// 他ランタイム (CLI / Python / C# / Go) でも同等の排他チェックを行う。
+    /// Python runtime / C++ / C# も両方を受けて同じ値を渡す。CLI の
+    /// `--speaker` と `--speaker-embedding` / `--reference-audio` の同時指定は
+    /// フラグの規則として CLI 側で拒む (このメソッドの対象ではない)。
+    ///
+    /// 今は拒む組み合わせが無く、常に `Ok(())` を返す (公開 API なので残す)。
     pub fn validate(&self) -> Result<(), PiperError> {
-        if self.speaker_id.is_some() && self.speaker_embedding.is_some() {
-            return Err(PiperError::InvalidArgument {
-                reason: "speaker_id and speaker_embedding are mutually exclusive; \
-                         specify one or the other, not both"
-                    .to_string(),
-            });
-        }
         Ok(())
     }
 }
@@ -1287,7 +1285,7 @@ impl OnnxEngine {
         request: &SynthesisRequest,
     ) -> Result<SynthesisResult, PiperError> {
         self.last_durations_warning = None;
-        // 入力組み合わせ検証 (speaker_id × speaker_embedding 排他など)。
+        // 入力組み合わせ検証 (speaker_id と speaker_embedding は両方可)。
         request.validate()?;
 
         let original_len = request.phoneme_ids.len();
@@ -1691,7 +1689,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // SynthesisRequest::validate() — speaker_id × speaker_embedding 排他
+    // SynthesisRequest::validate() — speaker_id と speaker_embedding は両方可
     // -----------------------------------------------------------------------
 
     #[test]
@@ -1714,27 +1712,17 @@ mod tests {
         assert!(req.validate().is_ok());
     }
 
+    /// `[runtime_feed]`: a speaker id and an embedding together are not
+    /// refused (`sid` is fed whenever declared, also with an embedding).
+    /// The values fed are checked in `tests/test_onnx_io_kinds.rs`.
     #[test]
-    fn test_validate_both_set_returns_error() {
+    fn test_validate_both_set_ok() {
         let req = SynthesisRequest {
-            speaker_id: Some(0),
+            speaker_id: Some(1),
             speaker_embedding: Some(vec![0.1f32; 256]),
             ..SynthesisRequest::default()
         };
-        let err = req.validate().expect_err("both set must error");
-        match err {
-            PiperError::InvalidArgument { reason } => {
-                assert!(
-                    reason.contains("speaker_id") && reason.contains("speaker_embedding"),
-                    "error message should reference both fields, got: {reason}"
-                );
-                assert!(
-                    reason.contains("mutually exclusive"),
-                    "error message should mention exclusivity, got: {reason}"
-                );
-            }
-            other => panic!("expected InvalidArgument, got {other:?}"),
-        }
+        assert!(req.validate().is_ok());
     }
 
     #[test]

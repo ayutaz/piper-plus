@@ -1019,13 +1019,19 @@ fn run() -> Result<()> {
         );
     }
 
-    // Speaker conditioning の排他チェック (model 読み込みより前に fail-fast)。
-    // engine 側 `SynthesisRequest::validate()` と仕様一致。
+    // Speaker conditioning フラグの排他チェック (model 読み込みより前に fail-fast)。
+    // これはフラグの規則 (C# / Go の CLI も同じ)。ライブラリの
+    // `SynthesisRequest` と JSONL の 1 行は speaker_id と speaker_embedding を
+    // 両方受け、sid を宣言するグラフには両方を渡す
+    // (`docs/spec/onnx-io-signature.toml` `[runtime_feed]`)。
     if cli.reference_audio.is_some() && cli.speaker_embedding.is_some() {
         anyhow::bail!("--reference-audio and --speaker-embedding are mutually exclusive");
     }
     if cli.speaker.is_some() && cli.speaker_embedding.is_some() {
         anyhow::bail!("--speaker-id and --speaker-embedding are mutually exclusive");
+    }
+    if cli.speaker.is_some() && cli.reference_audio.is_some() {
+        anyhow::bail!("--speaker-id and --reference-audio are mutually exclusive");
     }
 
     // --noise-scale / --length-scale / --noise-w の範囲検査 (#1084、

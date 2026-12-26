@@ -451,6 +451,136 @@ fn engine_synthesize_feeds_expected_values_every_case() {
     }
 }
 
+/// The feed for a speaker id of 1 together with the caller embedding
+/// (`[runtime_feed]`: `sid` is fed whenever declared, also with an
+/// embedding): `expected_feed.with_embedding` with the `sid` of
+/// `expected_feed.with_speaker_id_1`. A graph without `sid` gets
+/// `with_embedding` as it is (the id is not used).
+fn id_and_embedding_feed(case: &Case) -> Value {
+    let scenarios = case.scenarios();
+    let mut feed = scenarios["with_embedding"].clone();
+    match scenarios
+        .get("with_speaker_id_1")
+        .and_then(|f| f.get("sid"))
+    {
+        Some(sid) => feed["sid"] = sid.clone(),
+        None => assert!(
+            !case.declares("sid"),
+            "[{}] declares sid but lists no with_speaker_id_1",
+            case.name
+        ),
+    }
+    feed
+}
+
+/// A speaker id and a speaker embedding together are not refused: every
+/// entry point that takes both feeds `sid` = the id (when the graph
+/// declares it), the embedding and mask 1 (#426 / `[runtime_feed]`; the
+/// training side `build_conditioning_feed` takes both too).
+#[test]
+fn speaker_id_with_embedding_feeds_both_every_case() {
+    let (ids, cases) = load_cases();
+    let mut ran = 0;
+    let mut with_sid = 0;
+    for case in cases.iter().filter(|c| c.width.is_some()) {
+        let expected = id_and_embedding_feed(case);
+        let embedding = case.caller_embedding().expect("width");
+
+        let mut engine = load_engine(case);
+        let entry = "OnnxEngine::synthesize(id+embedding)";
+        let result = engine.synthesize(&SynthesisRequest {
+            phoneme_ids: ids.clone(),
+            language_id: case.language_id,
+            speaker_id: Some(1),
+            speaker_embedding: Some(embedding.clone()),
+            ..SynthesisRequest::default()
+        });
+        check_outcome(entry, case, result.map(|r| (r.audio, r.durations)), true);
+        let feed = engine
+            .last_conditioning_feed()
+            .unwrap_or_else(|| panic!("{entry} [{}]: no feed", case.name));
+        assert_feed_matches(entry, case, feed, &expected);
+
+        let mut voice = load_voice(case);
+        let params = SynthesisParams {
+            speaker_id: Some(1),
+            speaker_embedding: Some(embedding.clone()),
+            language_override: case.language.clone(),
+            ..SynthesisParams::default()
+        };
+        let check = |entry: &str, voice: &PiperVoice, result: Outcome, durations: bool| {
+            let entry = format!("{entry}(id+embedding)");
+            check_outcome(&entry, case, result, durations);
+            let feed = voice
+                .engine()
+                .last_conditioning_feed()
+                .unwrap_or_else(|| panic!("{entry} [{}]: no feed", case.name));
+            assert_feed_matches(&entry, case, feed, &expected);
+        };
+        let r = voice.synthesize_with_params("hello world", &params);
+        check(
+            "PiperVoice::synthesize_with_params",
+            &voice,
+            r.map(|r| (r.audio, r.durations)),
+            true,
+        );
+        let r = voice.synthesize_with_params("<speak>hello world</speak>", &params);
+        check(
+            "PiperVoice::synthesize_with_params(ssml)",
+            &voice,
+            r.map(|r| (r.audio, r.durations)),
+            false,
+        );
+        let r = voice
+            .synthesize_stream("hello world.", &params)
+            .next()
+            .expect("one chunk")
+            .map(|c| (c.result.audio, c.result.durations));
+        check("PiperVoice::synthesize_stream", &voice, r, true);
+        let r = voice.synthesize_sentence_of_input("hello world.", &params, false);
+        check(
+            "PiperVoice::synthesize_sentence_of_input",
+            &voice,
+            r.map(|r| (r.audio, r.durations)),
+            true,
+        );
+
+        let mut wasm = load_wasm(case);
+        let entry = "WasmVoice::synthesize_ids_with_embedding(id+embedding)";
+        let result = wasm.synthesize_ids_with_embedding(
+            &ids,
+            Some(1),
+            case.language_id,
+            Some(&embedding),
+            0.667,
+            1.0,
+            0.8,
+        );
+        match &case.expect {
+            Expect::Error(prefix) => assert_error_prefix(entry, case, prefix, result),
+            Expect::LoadError(_) => unreachable!("filtered out by load_cases"),
+            Expect::Audio => {
+                let r = result.unwrap_or_else(|e| panic!("{entry} [{}]: {e}", case.name));
+                assert!(!r.audio_samples.is_empty(), "{entry} [{}]", case.name);
+            }
+        }
+        let feed = wasm
+            .last_conditioning_feed()
+            .unwrap_or_else(|| panic!("{entry} [{}]: no feed", case.name));
+        assert_feed_matches(entry, case, feed, &expected);
+
+        ran += 1;
+        if case.declares("sid") {
+            with_sid += 1;
+        }
+    }
+    assert!(ran >= 8, "expected the embedding cases");
+    assert!(
+        with_sid >= 2,
+        "expected fixture-426-sid-mask and sid-single-speaker-config"
+    );
+}
+
 /// An embedding whose width is not the graph's is refused before the
 /// session runs, through every entry point that takes an embedding.
 #[test]
