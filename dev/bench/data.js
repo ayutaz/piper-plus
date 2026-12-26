@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798299493081,
+  "lastUpdate": 1798310941198,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -4746,6 +4746,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 229.9,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "1f3a5d4b342d2a4785c49406edbc44d6a085fc2f",
+          "message": "fix(config): read config.json the same way in every runtime (#1071, #1082) (#1418)\n\n* fix(config): read config.json the same way in every runtime\n\nUnset scales come from the config's inference section before 0.4 / 1.0 / 0.5, phoneme_type defaults to multilingual and rejects other values at load, and the speaker_embedding width comes from the model input (#1071, #1082). The contract, shared fixture and gate pin the rules.\n\n* docs(config): describe the config.json reading rules and migration\n\nThe CHANGELOG, migration guide, READMEs and guides say that unset scales come from the config's inference section, and the zero-shot plan no longer claims zs-v1 synthesizes with 0.4 / 0.5 (#1071, #1082).\n\n* fix(config): keep public APIs additive and switch openjtalk in WASM\n\nRust and Go keep their old scale types and removed items as deprecated, every runtime rejects null or non-string phoneme_type and non-integer speaker_embedding_dim, and the npm library and WasmPhonemizer use the Japanese phonemizer for openjtalk configs.\n\n* docs(config): split the config change into breaking, changed, deprecated\n\nOnly C# SynthesisInput and the new Rust VoiceConfig fields are breaking; the zs-v1 default output change and the C API default options are listed under Changed, and the kept Go/Rust items under Deprecated.\n\n* ci(build-cli): rebuild the Rust CLI when the config fixture changes\n\npiper-wasm's tests embed tests/fixtures/config/config_interpretation_cases.json with include_str!, so the Rust cache key must hash it like the PUA table.\n\n* test(cpp): load each config once so the config tests fit the timeout\n\ntest_config_interpretation shares a voice per (model, config) instead of loading it in every case, and loadVoice resolves the speaker_embedding width before the CMU / pinyin dictionaries, so a config that cannot load fails without reading them.\n\n* fix(webui): give the extracted app functions an onnxruntime name on Python < 3.14\n\n- _get_session is annotated \"-> onnxruntime.InferenceSession\", and Python\n  3.11-3.13 evaluate that annotation when exec defines the function, so\n  every TestConfigSpeakerEmbeddingDim case failed with NameError in the\n  WebUI environment (3.14 defers annotations, so it passed locally)\n- the namespace now holds a stand-in onnxruntime; the tests never open\n  a real session\n- move the SimpleNamespace import to the top of the file\n\n* docs(skill): list the config interpretation rows in the feature summary\n\nThe feature matrix gained config_scales_resolution, config_phoneme_type and speaker_embedding_width, so the summary table in check-cross-runtime is regenerated.\n\n* fix(config): read openjtalk configs with several languages as openjtalk\n\nAn openjtalk config whose language_id_map has two or more languages now uses the Japanese phonemizer and the unpadded ids in Go, the C# CLI and piper_train.infer_onnx, as Python PiperVoice does; a shared fixture case pins it in every runtime.\n\n* style(go): lay out the TestDictionaryLanguages cases the gofumpt way\n\n- Two table entries opened on one line and closed on the next, which\n  gofumpt (golangci-lint in Go CI) rejects; each field now has its own line\n\n* ci(docker): mount the config fixture for the in-image API tests\n\n- test_openai_api.py reads tests/fixtures/config/config_interpretation_cases.json\n  and, inside the image, looks for it next to itself; the docker run step\n  mounted only the text splitter contract, so collection failed with\n  FileNotFoundError in build-python-inference\n\n* test: raise the PiperPlus.Core and cargo piper-plus bundle baselines for config parsing\n\n- Reading config.json the same way in every runtime adds code to PiperPlus.Core\n  (142866 -> 152563 bytes, +6.79%) and to the piper-plus crate\n  (351988 -> 375170 bytes, +6.59%), past the 5% tolerance of the bundle size gate.\n- The new baselines are observed_bytes from the CI job's bundle-size-report.json\n  (run 51317626592). The other packages stay within tolerance and keep theirs.\n\n* docs(csharp): link the v2.2 migration guide without the new section's anchor\n\n- the PR's external link check fetches blob/dev, where the \"config\n  interpretation\" section does not exist until this PR merges, so the\n  fragment check failed; the link now names the section in the text\n\n* ci(links): skip nature.com, which answers 503 to every non-browser client\n\n- the external link check failed on the DiffGAN-ZSTTS reference in\n  docs/design/zero-shot-quality-improvement-plan.md: nature.com returns 503\n  for its front page, article pages and doi.org redirects to curl and lychee,\n  from CI and from a workstation, so retries never help\n- excluded with the reason next to the shields.io entry\n\n* chore(changelog): move this PR's [Unreleased] entries to changelog.d\n\n- dev now takes CHANGELOG entries as changelog.d/<name>.<category>.md fragments, so pull requests no longer conflict on CHANGELOG.md [Unreleased].\n- The entries move unchanged, one fragment per section.\n\n* fix(cli): keep padding zero-shot speaker embedding files to the graph width\n\nThe dev merge dropped the zero-shot fit that #1422 / #1429 added to the\nGo, C++ and C# CLIs and made every other length wrong-dim. Restore it:\n\n- A --speaker-embedding file given to a zero-shot model (speaker_embedding\n  without speaker_embedding_mask) is padded with zeros or truncated, with\n  the dev warning, to the width resolved at load (the graph's, else the\n  config's speaker_embedding_dim) instead of a fixed 192. Rust follows\n  the same rule (it padded every model to 192).\n- A model with the mask, a JSONL speaker_embedding and an embedding given\n  to a library API stay wrong-dim (#1082).\n- An empty file is rejected in every CLI instead of padded to zeros.\n- Restore the dev tests (Go FitSpeakerEmbedding / CLI fit, C++ fit,\n  C# Raw_ShorterThan192 padding) and add CLI tests for the fit and the\n  empty file.\n- Add C# tests for out-of-range scales from config.json through\n  PiperSession and the CLI.\n- Contract [speaker_embedding.file], feature matrix, changelog fragment\n  and migration guide describe the rule again.\n\n* fix(go): read config speaker_embedding_dim as a 32-bit width\n\n- CodeQL flagged the int64 -> int conversion of the resolved width with no upper bound\n- a config width that does not fit an int32 is now invalid-config-dim, so the conversion cannot overflow\n\n* test(bundle): raise the piper-plus crate baseline for the config interpretation code\n\n- #1418 の config の読み方 (config_interpretation、scale の解決、phoneme_type の検査) を piper-core に足したため、crate が 375,170 B から 396,678 B (+5.73%) に増え、±5% の gate を超えた\n- 値は CI の bundle-size-report.json (run 51964563029) の observed_bytes を写した",
+          "timestamp": "2026-12-26T13:47:33-05:00",
+          "tree_id": "8cb3a3d48f5a8392a66625aeea045c45334ad8ad",
+          "url": "https://github.com/ayutaz/piper-plus/commit/1f3a5d4b342d2a4785c49406edbc44d6a085fc2f"
+        },
+        "date": 1798310939094,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0725,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 18.3,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 20,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 390.6,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 229.8,
             "unit": "MB"
           },
           {
