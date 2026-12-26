@@ -40,15 +40,84 @@
 #   - migration: src/python/piper_train/vits/commons.py
 #   - hook:      piper_train.vits.lightning.VitsModel.on_load_checkpoint
 #   - tests:     src/python/tests/test_checkpoint_film_migration.py
+#   - PQMF bank: src/python/piper_train/tools/detect_pqmf_variant.py
+#                (rules in [pqmf_variant] below; tests:
+#                src/python/tests/test_detect_pqmf_variant.py)
 
 [meta]
-spec_version = "1.0.0"
-last_updated = "2026-08-23"
+spec_version = "1.1.0"
+last_updated = "2026-12-26"
 contract_version = 1
 canonical_source = "https://huggingface.co/ayousanz/piper-plus-base"
 status = "active"
 applies_to = ["piper-train (Python training + ONNX export)"]
 forward_compat_policy = "strict"
+
+# PQMF filter bank variant (issue #1444)
+# --------------------------------------
+# The MB-iSTFT PQMF bank was fixed in 2026-08 (`PQMF` docstring in
+# src/python/piper_train/vits/mb_istft.py). The buffer SHAPES did not change,
+# so a checkpoint trained before the fix loads strictly, restores its legacy
+# coefficients through state_dict, and every export of it keeps them. Neither
+# the checkpoint nor config.json records the bank; the shape snapshot above
+# cannot tell the two apart either. `detect_pqmf_variant` reads the values.
+#
+# Rules (enforced by src/python/tests/test_detect_pqmf_variant.py, which also
+# checks that this table matches the tool):
+#   - References are built from code, never stored as numbers: `legacy` from
+#     `legacy_pqmf_coefficients()`, `canonical` from `PQMF()`.
+#   - Checkpoint: each `<prefix>{analysis,synthesis,updown}_filter` group of
+#     the model state_dict is compared filter by filter. A Lightning
+#     checkpoint has the two groups in `checkpoint_key_groups`, written from
+#     one shared module. Groups that disagree, an incomplete group, or a
+#     filter of another shape give `unknown` with the reason (loading such a
+#     checkpoint into VitsModel keeps the `pqmf.*` values, which the reason
+#     states). EMA state is not consulted: EMA copies parameters only, and
+#     the filters are buffers. Pickled generators (export_generator) and
+#     TorchScript archives are read through their module state_dict.
+#   - An input that cannot be read is exit 2 with an `error` entry, never
+#     `absent`: an empty or non-model file is not "a model without PQMF".
+#   - ONNX: initializers and Constant node tensors (subgraphs included) are
+#     selected by shape, never by node name (folded constants get automatic
+#     names such as `onnx::Conv_39`). A filter-shaped tensor is compared with
+#     the synthesis and analysis filters, an updown-shaped one with updown x1
+#     and x4 (the synthesis scale is folded in). `legacy` / `canonical`
+#     needs both a filter and an updown tensor and every PQMF-shaped tensor
+#     matching that one bank; any non-matching PQMF-shaped tensor makes the
+#     result `unknown`, so an unrelated tensor of that shape is never
+#     reported as `absent`.
+#   - Tolerance: max|x - ref| <= max(atol, 2 * eps(dtype) * max|ref|).
+#     atol = 1e-3: FP16 rounding of these coefficients is <= ~1.2e-4, the two
+#     banks are >= 0.34 apart, and near misses (Kaiser beta 8: 2.2e-3 off;
+#     phase-correct cutoff 0.15: 1.3e-2 off) are rejected. 1e-2 would accept
+#     the beta-8 bank as canonical.
+#
+# Policy: report only, never replace automatically (`auto_replace = false`).
+# Swapping a trained decoder's synthesis filter for the canonical one made the
+# relative spectral error worse on all 24 utterances measured in issue #1444,
+# because the decoder was trained against the legacy bank. Moving a legacy
+# model to the canonical bank means retraining or fine-tuning, decided per
+# model; load, resume, fine-tuning from it and export all keep the
+# checkpoint's own coefficients.
+[pqmf_variant]
+tool = "src/python/piper_train/tools/detect_pqmf_variant.py"
+tests = "src/python/tests/test_detect_pqmf_variant.py"
+verdicts = ["legacy", "canonical", "unknown", "absent"]
+reference_legacy = "piper_train.vits.mb_istft.legacy_pqmf_coefficients"
+reference_canonical = "piper_train.vits.mb_istft.PQMF"
+checkpoint_key_groups = ["model_g.dec.pqmf.", "pqmf."]
+checkpoint_filters = ["analysis_filter", "synthesis_filter", "updown_filter"]
+onnx_filter_shapes = ["1x4x63", "4x1x63", "4x63"]
+onnx_updown_shapes = ["4x1x4"]
+atol = 1e-3
+tolerance_rule = "max(atol, 2 * eps(dtype) * max|ref|)"
+group_disagreement = "unknown"
+auto_replace = false
+
+[pqmf_variant.exit_codes]
+known = 0
+unknown = 1
+unreadable = 2
 
 [[checkpoints]]
 name = "ayousanz/piper-plus-base@model.ckpt"

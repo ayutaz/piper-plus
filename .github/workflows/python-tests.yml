@@ -101,6 +101,8 @@ on:
       - 'docs/spec/swedish-lid-mirrors.toml'
       # Files the tests open (scripts/check_helper_fixture_triggers.py, #1113).
       - 'scripts/check_checkpoint_compat.py'
+      # [pqmf_variant] is read by src/python/tests/test_detect_pqmf_variant.py (#1444).
+      - 'docs/spec/checkpoint-compat-contract.toml'
       - 'scripts/check_onnx_inputs.py'
       - 'scripts/prepare_single_speaker_finetune.py'
       - 'tests/fixtures/audio-corpus/parity/deterministic_phoneme_ids.jsonl'
@@ -203,6 +205,8 @@ on:
       - 'docs/spec/swedish-lid-mirrors.toml'
       # Files the tests open (scripts/check_helper_fixture_triggers.py, #1113).
       - 'scripts/check_checkpoint_compat.py'
+      # [pqmf_variant] is read by src/python/tests/test_detect_pqmf_variant.py (#1444).
+      - 'docs/spec/checkpoint-compat-contract.toml'
       - 'scripts/check_onnx_inputs.py'
       - 'scripts/prepare_single_speaker_finetune.py'
       - 'tests/fixtures/audio-corpus/parity/deterministic_phoneme_ids.jsonl'
