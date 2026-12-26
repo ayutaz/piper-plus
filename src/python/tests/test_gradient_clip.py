@@ -2,8 +2,9 @@
 
 VITS は ``automatic_optimization=False`` で動作するため、Lightning Trainer の
 自動 gradient clipping は MisconfigurationException で禁止されている。
-代わりに ``vits/lightning.py:589-604`` の training_step 内で
-``torch.nn.utils.clip_grad_norm_`` を呼び出す実装。
+代わりに ``vits/lightning.py`` の ``VitsModel.on_before_optimizer_step`` で
+``torch.nn.utils.clip_grad_norm_`` を呼び出す実装 (16-mixed の unscale は
+``test_fp16_grad_clip.py``)。
 
 CLI --gradient-clip-val は ``_resolve_grad_clip`` を経て VitsModel(grad_clip=...) に渡る。
 """

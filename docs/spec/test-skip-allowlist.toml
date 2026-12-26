@@ -563,6 +563,14 @@ reason = "Windows CI does not install the train extra (needs torch)."
 
 [[entry]]
 runtime = "python"
+test = "src/python/tests/test_fp16_grad_clip.py*"
+reason_pattern = "^could not import '(?:torch|pytorch_lightning)': "
+kind = "harmless"
+platforms = ["windows"]
+reason = "Windows CI does not install the train extra (could not import 'torch': No module named 'torch')."
+
+[[entry]]
+runtime = "python"
 test = "src/python/tests/test_freeze_dp.py*"
 reason_pattern = "^torch required$|^Training dependencies not available: No module named '"
 kind = "harmless"

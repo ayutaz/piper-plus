@@ -740,7 +740,6 @@ class VitsModel(pl.LightningModule):
         # D:G update ratio: G forward is always needed (produces _y, _y_hat for D),
         # but G backward+step only runs every d_update_interval steps.
         d_update_interval = self.hparams.d_update_interval
-        grad_clip = getattr(self.hparams, "grad_clip", None)
         schedule_batch_idx = _schedule_batch_index(self, batch_idx)
         self._schedule_batch_idx = schedule_batch_idx
         update_generator = schedule_batch_idx % d_update_interval == 0
@@ -788,8 +787,7 @@ class VitsModel(pl.LightningModule):
             # Train generator: backward + optimizer step
             opt_g.zero_grad()
             self.manual_backward(loss_g)
-            if grad_clip is not None:
-                torch.nn.utils.clip_grad_norm_(self.model_g.parameters(), grad_clip)
+            # Clipping runs in on_before_optimizer_step, after AMP unscaling.
             opt_g.step()
         else:
             # Skip G update on this step (D-only step)
@@ -815,11 +813,6 @@ class VitsModel(pl.LightningModule):
             return
 
         self.manual_backward(loss_d)
-        if grad_clip is not None:
-            d_params = list(self.model_d.parameters())
-            if self.model_d_wavlm is not None:
-                d_params = d_params + list(self.model_d_wavlm.parameters())
-            torch.nn.utils.clip_grad_norm_(d_params, grad_clip)
         opt_d.step()
 
         # Clear instance variables to release references
@@ -840,6 +833,59 @@ class VitsModel(pl.LightningModule):
                     )
                 else:
                     _LOGGER.debug(f"Memory cache cleared at iteration {batch_idx}")
+
+    def _grad_clip_parameters(self, optimizer) -> list | None:
+        """Parameters clipped together before ``optimizer`` steps.
+
+        G clips every generator parameter, D the discriminator plus WavLM
+        (the same sets ``training_step`` clipped before). ``None`` for an
+        optimizer that is neither.
+        """
+        optimizer = getattr(optimizer, "optimizer", optimizer)
+        opt_g, opt_d = self.optimizers(use_pl_optimizer=False)
+        if optimizer is opt_g:
+            return list(self.model_g.parameters())
+        if optimizer is opt_d:
+            params = list(self.model_d.parameters())
+            if self.model_d_wavlm is not None:
+                params += list(self.model_d_wavlm.parameters())
+            return params
+        if not getattr(self, "_warned_unknown_clip_optimizer", False):
+            self._warned_unknown_clip_optimizer = True
+            _LOGGER.warning(
+                "gradient clipping skipped: %s is neither the generator nor the "
+                "discriminator optimizer",
+                type(optimizer).__name__,
+            )
+        return None
+
+    def on_before_optimizer_step(self, optimizer) -> None:
+        """Clip gradients (``--gradient-clip-val``) on their unscaled values.
+
+        Under ``16-mixed`` the GradScaler multiplies the loss before backward,
+        so right after ``manual_backward`` the gradients are ``scale`` times
+        too large. Lightning calls this hook from inside ``opt.step()``:
+        ``MixedPrecision.optimizer_step`` has already run ``scaler.unscale_``
+        for a regular optimizer, but leaves a fused one (``AdamW(fused=True)``,
+        the GPU default) to unscale inside its kernel, so this hook unscales
+        it here first. ``scaler.step`` then sees the optimizer as unscaled,
+        keeps the inf check from ``unscale_`` and passes no ``grad_scale`` to
+        the kernel. ``LightningModule.clip_gradients`` is not used: it does
+        not unscale and refuses a fused optimizer under 16-mixed. Without a
+        scaler (32-true, bf16-mixed) this clips exactly what ``training_step``
+        used to clip before ``opt.step()``.
+        """
+        grad_clip = getattr(self.hparams, "grad_clip", None)
+        if grad_clip is None:
+            return
+        params = self._grad_clip_parameters(optimizer)
+        if params is None:
+            return
+        raw = getattr(optimizer, "optimizer", optimizer)
+        scaler = getattr(self.trainer.precision_plugin, "scaler", None)
+        if scaler is not None and getattr(raw, "_step_supports_amp_scaling", False):
+            scaler.unscale_(raw)
+        torch.nn.utils.clip_grad_norm_(params, grad_clip)
 
     def _wavlm_due(self, *, generator: bool = False) -> bool:
         """Whether this batch runs the WavLM discriminator.
