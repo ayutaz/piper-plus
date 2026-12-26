@@ -1,35 +1,36 @@
 #!/usr/bin/env python3
-"""Drift check for docs/reference/speaker-encoder-contract.md.
+"""Drift check for docs/spec/speaker-encoder-contract.toml.
 
-The contract is markdown (not TOML). The gate reads its two runtime tables
-("Layer 1 — runtime status" and "Layer 2 — runtime status") and checks every
-test they list. Layer 2 tests are intentionally opt-in (skip when the fixture
-lacks the `e2e_cosine_gate` block or the env var is unset), so the gate
-checks that each runtime still HAS a test that reads the fixture -- not that
-it passes.
+The contract (rule in ``docs/reference/speaker-encoder-contract.md``, rows
+in the TOML) has two layers that share one fixture,
+``test/fixtures/speaker_encoder_golden.json``:
 
-A silent rename, deletion or gutting of a per-runtime test would cause the
-contract to claim parity coverage that no longer exists. Issue #1060: the gate
-used to check only that each file existed, so emptying the Rust golden test
-and the Go test kept it green.
+* ``[[consumers]]``: the E2E cosine gate. A runtime's voice cloning entry
+  (what ``--reference-audio`` calls) gives the fixture's embedding.
+* ``[[mel_consumers]]``: mel parity. The production mel front end that
+  entry runs gives the fixture's mel values.
 
-Checks:
+Layer 2 tests are opt-in at run time (they skip until the fixture has an
+``e2e_cosine_gate`` block and the encoder ONNX is local), so the gate checks
+that each runtime's test is wired to the fixture and the entry, not that it
+passed.
 
-1. The canonical layer-1 fixture exists and contains a top-level
-    `hann_window`, `mel_filterbank`, and the pinned number of test cases.
-2. Each runtime table lists all six runtimes (Python, Rust, Go, C#, WASM/JS,
-    C/C++), and every path it names exists.
-3. For each row, at least one listed file is a consumer: in code -- not in a
-    comment, a docstring or a message -- it declares a test
-    (`gate_source.count_test_functions`), names the fixture path as a string
-    literal (`gate_source.names_path_literal`), and reads a fixture key
-    (layer 1: `mel_filterbank` or `hann_window`; layer 2:
-    `e2e_cosine_gate`). A listed file that declares tests must do all three;
-    a file with no test (the Python generator, the reference implementation)
-    does not count as the row's consumer.
-4. If the fixture has an `e2e_cosine_gate` block, it declares a
-    non-empty 256-dim expected embedding and a finite cosine_threshold
-    in (0, 1].
+Issue #1060: the gate once checked only that each test file existed, then
+read the Markdown tables with a hand-written list of six runtimes and
+accepted a test that named any ONE fixture key. Now:
+
+1. The fixture exists, has ``hann_window`` / ``mel_filterbank`` and the
+   pinned number of test cases; an ``e2e_cosine_gate`` block, when present,
+   declares a 256-dim expected embedding and a cosine_threshold in (0, 1].
+2. Both arrays have one row per runtime of ``scripts/runtime_registry.py``,
+   checked by ``contract_consumers.check_consumers``: a covered test exists,
+   declares a test, reads the fixture (a path literal in code) and calls
+   every entry point in code; n/a and gap rows carry a reason, gap an issue.
+3. Every test of a layer (covered and gap rows, and the Python reference in
+   ``[reference]``) names EVERY key of ``[layers.<array>].required_keys`` in
+   code -- not in a comment or a docstring -- except the keys a reasoned
+   ``[[layers.<array>.exceptions]]`` entry lets that runtime's test lack
+   (an exception whose key the test names after all fails as stale).
 """
 
 from __future__ import annotations
@@ -38,8 +39,14 @@ import argparse
 import json
 import re
 import sys
+import tomllib
 from pathlib import Path
 
+from contract_consumers import (
+    check_consumers,
+    check_known_differences,
+    read_registry,
+)
 from gate_source import (
     count_test_functions,
     names_path_literal,
@@ -50,161 +57,208 @@ from platform_utils import force_utf8_output
 
 force_utf8_output()
 
+# Files this gate reads (Issue #1053): the contract and every path it names
+# (consumer tests, fixture, generator), the runtime list, and the Markdown
+# that explains the rule and must point at the contract.
+INPUTS = (
+    "toml:docs/spec/speaker-encoder-contract.toml",
+    "scripts/runtime_registry.py",
+    "docs/reference/speaker-encoder-contract.md",
+)
 REPO_ROOT = Path(__file__).resolve().parent.parent
-CONTRACT = "docs/reference/speaker-encoder-contract.md"
-LAYER1_FIXTURE = "test/fixtures/speaker_encoder_golden.json"
-FIXTURE_FILE = "speaker_encoder_golden.json"
-
-# Heading of each runtime table in the contract, and the fixture keys a
-# consumer of that layer reads (any one of them, as a key in code).
-LAYERS: dict[str, dict[str, object]] = {
-    "layer 1": {
-        "heading": "### Layer 1 — runtime status",
-        "keys": ("mel_filterbank", "hann_window"),
-        "what": "mel parity",
-    },
-    "layer 2": {
-        "heading": "### Layer 2 — runtime status",
-        "keys": ("e2e_cosine_gate",),
-        "what": "E2E gate scaffold",
-    },
-}
-
-# Each table must have one row per runtime; a row's first cell starts with
-# the runtime's label ("Python (canonical)").
-RUNTIMES = ("Python", "Rust", "Go", "C#", "WASM/JS", "C/C++")
-
-# The contract's prose lists four deterministic test cases (sine 440Hz,
-# sine 1000Hz, multitone, resample 48k→16k); the fixture stores them as
-# a list of objects without enforcing canonical IDs. We only require the
-# count here so a silent drop of one case (regression) is caught.
-EXPECTED_CASES_COUNT = 4
-
-_BACKTICK_PATH = re.compile(r"`([^`\s]+/[^`\s]+\.[A-Za-z]+)`")
+CONTRACT = "docs/spec/speaker-encoder-contract.toml"
+DOC = "docs/reference/speaker-encoder-contract.md"
+# The consumer arrays of the contract: layer 1 (mel parity), layer 2 (E2E).
+ARRAYS = ("mel_consumers", "consumers")
 
 
-def read_table(md: str, heading: str) -> list[tuple[str, list[str]]] | None:
-    """Rows of the table under ``heading``: (runtime cell, paths in the last
-    cell). None when the heading is missing."""
-    lines = md.split("\n")
-    try:
-        start = next(i for i, line in enumerate(lines) if line.strip() == heading)
-    except StopIteration:
-        return None
-    rows: list[tuple[str, list[str]]] = []
-    in_table = False
-    for line in lines[start + 1 :]:
-        stripped = line.strip()
-        if not stripped.startswith("|"):
-            if in_table:
-                break
-            if stripped.startswith("#"):
-                break
-            continue
-        in_table = True
-        cells = [c.strip() for c in stripped.strip("|").split("|")]
-        if not cells or set(cells[0]) <= set("-: ") or cells[0] == "Runtime":
-            continue
-        rows.append((cells[0], _BACKTICK_PATH.findall(cells[-1])))
-    return rows
+def _as_list(value: object) -> list:
+    if value is None:
+        return []
+    return value if isinstance(value, list) else [value]
 
 
-def _runtime_of(cell: str) -> str | None:
-    for runtime in RUNTIMES:
-        if cell == runtime or cell.startswith(runtime + " "):
-            return runtime
-    return None
-
-
-def consumer_problem(text: str, suffix: str, keys: tuple[str, ...]) -> str | None:
-    """Why a file that declares tests does not consume the fixture, or None.
-
-    Raises ValueError for a suffix with no test-declaration pattern.
-    """
-    missing = []
-    if not names_path_literal(text, suffix, FIXTURE_FILE):
-        missing.append(f"the fixture path ({FIXTURE_FILE}) as a string literal")
-    code = strip_comments_and_docstrings(text, suffix)
-    if not any(re.search(rf"\b{re.escape(k)}\b", code) for k in keys):
-        missing.append(f"a fixture key ({' / '.join(keys)})")
-    if missing:
-        return "does not read the fixture in code (missing " + ", ".join(missing) + ")"
-    return None
-
-
-def check_tables(root: Path) -> list[str]:
+def _load(root: Path) -> tuple[dict | None, list[str]]:
     path = root / CONTRACT
     if not path.exists():
-        return [f"contract missing: {CONTRACT}"]
-    md = path.read_text(encoding="utf-8")
+        return None, [f"contract missing: {CONTRACT}"]
+    try:
+        return tomllib.loads(path.read_text(encoding="utf-8")), []
+    except tomllib.TOMLDecodeError as exc:
+        return None, [f"{CONTRACT}: {exc}"]
+
+
+def _required_keys(contract: dict, array: str) -> tuple[list[str], list[str]]:
+    layer = contract.get("layers", {}).get(array)
+    where = f"{CONTRACT}: [layers.{array}]"
+    if not isinstance(layer, dict):
+        return [], [f"{where} is missing (the fixture keys its tests read)"]
+    keys = layer.get("required_keys")
+    if not keys or not all(isinstance(k, str) and k for k in keys):
+        return [], [f"{where}.required_keys must list the fixture keys, got {keys!r}"]
+    return list(keys), []
+
+
+def _named_keys(text: str, suffix: str, keys: list[str]) -> set[str]:
+    """The ``keys`` the file names in code (not in a comment or a docstring)."""
+    code = strip_comments_and_docstrings(text, suffix)
+    return {k for k in keys if re.search(rf"\b{re.escape(k)}\b", code)}
+
+
+def key_problem(
+    text: str, suffix: str, keys: list[str], excepted: set[str] = frozenset()
+) -> str | None:
+    """Which of ``keys`` the file does not name in code, or None.
+
+    ``excepted`` keys may be missing (a reasoned exception of the layer); one
+    the file names after all is a stale exception.
+    """
+    named = _named_keys(text, suffix, keys)
+    missing = [k for k in keys if k not in named and k not in excepted]
+    stale = sorted(k for k in excepted if k in named)
+    problems = []
+    if missing:
+        problems.append(
+            f"does not name every fixture key of the layer in code (missing "
+            f"{', '.join(missing)}; a comment or a docstring does not count)"
+        )
+    if stale:
+        problems.append(
+            f"names {', '.join(stale)} now; remove the layer's exception for it"
+        )
+    return "; ".join(problems) or None
+
+
+def _exceptions(contract: dict, array: str) -> tuple[dict[str, set[str]], list[str]]:
+    """Runtime label -> fixture keys its test may lack, and shape errors."""
+    rows = contract["layers"][array].get("exceptions") or []
+    where = f"{CONTRACT}: [[layers.{array}.exceptions]]"
+    labels = {
+        label
+        for row in contract.get(array) or []
+        if isinstance(row, dict) and row.get("status") != "n/a" and row.get("test")
+        for label in _as_list(row.get("runtime"))
+    }
+    keys = set(contract["layers"][array].get("required_keys") or [])
+    out: dict[str, set[str]] = {}
     errors: list[str] = []
-    for layer, spec in LAYERS.items():
-        heading = str(spec["heading"])
-        keys = tuple(spec["keys"])  # type: ignore[arg-type]
-        rows = read_table(md, heading)
-        if rows is None:
-            errors.append(f"{CONTRACT}: no '{heading}' table")
+    for i, row in enumerate(rows if isinstance(rows, list) else [rows]):
+        if not isinstance(row, dict):
+            errors.append(f"{where}[{i}]: write a table with runtime, keys, reason")
             continue
-        if not rows:
-            errors.append(f"{CONTRACT}: the '{heading}' table has no rows")
-            continue
-        seen: set[str] = set()
-        for cell, paths in rows:
-            runtime = _runtime_of(cell)
-            if runtime is None:
+        excepted = set(_as_list(row.get("keys")))
+        if not excepted or not excepted <= keys:
+            errors.append(
+                f"{where}[{i}]: keys {sorted(excepted)} must be some of {sorted(keys)}"
+            )
+        for label in _as_list(row.get("runtime")):
+            if label not in labels:
                 errors.append(
-                    f"{CONTRACT}: {layer} row {cell!r} is not one of {list(RUNTIMES)}"
+                    f"{where}[{i}]: runtime {label!r} has no test row in [[{array}]]"
                 )
-                continue
-            if runtime in seen:
-                errors.append(f"{CONTRACT}: {layer} lists {runtime} twice")
-            seen.add(runtime)
-            if not paths:
-                errors.append(f"{CONTRACT}: {layer} row {runtime} names no test path")
-                continue
-            consumers = 0
-            for rel in paths:
-                file = root / rel
-                if not file.is_file():
-                    errors.append(
-                        f"{layer} test file missing (deletion = silent removal of "
-                        f"{spec['what']}): {rel} ({runtime})"
-                    )
-                    continue
-                text = file.read_text(encoding="utf-8", errors="replace")
-                try:
-                    declared = count_test_functions(text, file.suffix)
-                except ValueError as exc:
-                    errors.append(f"{rel}: {exc}")
-                    continue
-                if declared == 0:
-                    continue
-                problem = consumer_problem(text, file.suffix, keys)
-                if problem:
-                    errors.append(f"{rel} ({runtime} {layer}): {problem}")
-                else:
-                    consumers += 1
-            if consumers == 0 and all((root / rel).is_file() for rel in paths):
-                errors.append(
-                    f"{layer} {runtime}: no listed file declares a test that reads "
-                    f"the fixture ({', '.join(paths)}) -- a comment or an empty "
-                    "file does not count"
-                )
-        for runtime in RUNTIMES:
-            if runtime not in seen:
-                errors.append(
-                    f"{CONTRACT}: {layer} table has no row for {runtime} "
-                    f"(every runtime ships {spec['what']})"
-                )
+            out.setdefault(label, set()).update(excepted)
+    return out, errors
+
+
+def _check_test_keys(
+    root: Path,
+    rel: str,
+    label: str,
+    keys: list[str],
+    fixture_name: str,
+    excepted: set[str] = frozenset(),
+) -> list[str]:
+    path = root / rel
+    if not path.is_file():
+        return [f"{rel} ({label}): test file missing"]
+    text = path.read_text(encoding="utf-8", errors="replace")
+    errors: list[str] = []
+    try:
+        declared = count_test_functions(text, path.suffix)
+    except ValueError as exc:
+        return [f"{rel}: {exc}"]
+    if declared == 0:
+        errors.append(f"{rel} ({label}): declares no test in code")
+    if not names_path_literal(text, path.suffix, fixture_name):
+        errors.append(
+            f"{rel} ({label}): does not name the fixture ({fixture_name}) as a "
+            "path literal in code"
+        )
+    problem = key_problem(text, path.suffix, keys, excepted)
+    if problem:
+        errors.append(f"{rel} ({label}): {problem}")
     return errors
 
 
-def check_fixture(root: Path) -> list[str]:
-    errors: list[str] = []
-    path = root / LAYER1_FIXTURE
+def check_layers(root: Path, contract: dict) -> list[str]:
+    runtimes, errors = read_registry(root)
+    if errors:
+        return errors
+    fixture = contract.get("consumer_defaults", {}).get("fixture")
+    if not isinstance(fixture, str):
+        return [f"{CONTRACT}: [consumer_defaults].fixture is missing"]
+    fixture_name = fixture.rsplit("/", 1)[-1]
+    reference = contract.get("reference", {})
+    generator = reference.get("generator")
+    if not isinstance(generator, str) or not (root / generator).is_file():
+        errors.append(f"{CONTRACT}: [reference].generator {generator!r} does not exist")
+    for array in ARRAYS:
+        errors += check_consumers(
+            root, CONTRACT, contract, runtimes=runtimes, key=array
+        )
+        keys, problems = _required_keys(contract, array)
+        errors += problems
+        if not keys:
+            continue
+        what = contract["layers"][array].get("what", array)
+        ref = reference.get(array)
+        if isinstance(ref, str):
+            errors += _check_test_keys(
+                root, ref, f"Python reference, {what}", keys, fixture_name
+            )
+        else:
+            errors.append(
+                f"{CONTRACT}: [reference].{array} names no Python reference test"
+            )
+        exceptions, problems = _exceptions(contract, array)
+        errors += problems
+        for row in contract.get(array) or []:
+            if not isinstance(row, dict) or row.get("status") == "n/a":
+                continue
+            labels = _as_list(row.get("runtime"))
+            excepted = set().union(*(exceptions.get(x, set()) for x in labels))
+            label = ", ".join(map(str, labels))
+            for rel in _as_list(row.get("test")):
+                # check_consumers reports a missing or misshapen test path.
+                if isinstance(rel, str) and (root / rel).is_file():
+                    errors += _check_test_keys(
+                        root, rel, f"{label}, {what}", keys, fixture_name, excepted
+                    )
+    errors += check_known_differences(CONTRACT, contract)
+    return errors
+
+
+def check_doc(root: Path) -> list[str]:
+    path = root / DOC
+    if not path.exists():
+        return [f"{DOC} is missing (the rule this contract's rows hold)"]
+    if CONTRACT not in path.read_text(encoding="utf-8"):
+        return [f"{DOC} does not point at {CONTRACT} (where the runtime rows live)"]
+    return []
+
+
+def check_fixture(root: Path, contract: dict) -> list[str]:
+    spec = contract.get("fixture", {})
+    rel = spec.get("path")
+    expected_cases = spec.get("test_cases")
+    if not isinstance(rel, str):
+        return [f"{CONTRACT}: [fixture].path is missing"]
+    if rel != contract.get("consumer_defaults", {}).get("fixture"):
+        return [f"{CONTRACT}: [fixture].path and [consumer_defaults].fixture differ"]
+    path = root / rel
     if not path.exists():
         return [
-            f"layer 1 golden fixture missing: {LAYER1_FIXTURE} "
+            f"layer 1 golden fixture missing: {rel} "
             "— regenerate via test/generate_speaker_encoder_golden.py"
         ]
     try:
@@ -212,7 +266,9 @@ def check_fixture(root: Path) -> list[str]:
     except json.JSONDecodeError as exc:
         return [f"layer 1 fixture failed to parse: {exc}"]
 
-    for required in ("hann_window", "mel_filterbank"):
+    errors: list[str] = []
+    mel_keys, _ = _required_keys(contract, "mel_consumers")
+    for required in sorted({"hann_window", "mel_filterbank", *mel_keys}):
         if required not in fixture:
             errors.append(f"layer 1 fixture missing top-level key: {required!r}")
 
@@ -222,12 +278,14 @@ def check_fixture(root: Path) -> list[str]:
             f"layer 1 fixture 'test_cases' must be a list of objects "
             f"(got {type(test_cases).__name__})"
         )
-    elif len(test_cases) != EXPECTED_CASES_COUNT:
+    elif not isinstance(expected_cases, int) or isinstance(expected_cases, bool):
+        errors.append(f"{CONTRACT}: [fixture].test_cases must be an integer")
+    elif len(test_cases) != expected_cases:
         errors.append(
             f"layer 1 fixture has {len(test_cases)} test case(s); "
-            f"contract pins {EXPECTED_CASES_COUNT} canonical cases — "
-            "if intentional, bump EXPECTED_CASES_COUNT and the "
-            "speaker-encoder-contract.md table together"
+            f"contract pins {expected_cases} canonical cases — "
+            f"if intentional, change [fixture].test_cases in {CONTRACT} "
+            f"and the cases listed in {DOC} together"
         )
 
     gate = fixture.get("e2e_cosine_gate")
@@ -258,7 +316,12 @@ def check_fixture(root: Path) -> list[str]:
 
 def check(root: Path) -> list[str]:
     """One message per violation; empty when the contract holds."""
-    return check_fixture(root) + check_tables(root)
+    contract, errors = _load(root)
+    if contract is None:
+        return errors
+    return (
+        check_fixture(root, contract) + check_doc(root) + check_layers(root, contract)
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -267,14 +330,16 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     errors = check(args.root)
+    contract, _ = _load(args.root)
     if errors:
         for msg in errors:
             print(f"FAIL: {msg}", file=sys.stderr)
         return 1
 
+    rows = sum(len(contract.get(a) or []) for a in ARRAYS) if contract else 0
     print(
-        f"OK: speaker-encoder-contract.md — {len(LAYERS)} runtime tables, "
-        f"{len(RUNTIMES)} runtimes each read the fixture in a test"
+        f"OK: {CONTRACT} — {len(ARRAYS)} layers, {rows} consumer rows account "
+        "for every runtime of scripts/runtime_registry.py"
     )
     return 0
 

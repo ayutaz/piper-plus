@@ -32,6 +32,7 @@ ZH-EN code-switching (Issue #384) で使う loanword 辞書 (`zh_en_loanword.jso
    - `android/piper-plus-g2p/src/androidTest/assets/g2p_fixtures/`
    - `tests/PiperPlusG2PTests/Fixtures/`
 4. **Forward-compat (YELLOW-5)** — 各ランタイムの loader が `schema_version: 2` 未来の追加フィールドを silent ignore すること
+5. **consumer test** — `docs/spec/loanword-mirrors.toml` の `[[consumers]]` 行が `scripts/runtime_registry.py` の全ランタイムを持ち、`covered` の行のテストが matrix をコード中のパスで開いて本番の入口 (`entry_points`) を呼ぶこと。`n/a` / `gap` は reason 必須 (`scripts/contract_consumers.py`、共通 gate `scripts/check_contract_consumers.py` でも検査)
 
 ## 実行ステップ
 
@@ -115,6 +116,7 @@ gh run view "$RUN_ID" --json jobs \
 | `MISSING src/.../zh_en_loanword.json` | `--fix` で作成、または該当ランタイム実装が未着手 (Phase 6a 想定なら `--allow-missing` を一時利用) |
 | `'acronyms.GPS' must be list[str]` | Python source で値型が間違っている。`["ji4", "pi4", "ai1", "si4"]` の形式に修正 |
 | `FIXTURE OUT OF SYNC` | `tests/fixtures/g2p/zh_en_loanword_matrix.json` を更新後 `--fix` で 8 fixture mirror に展開 |
+| `CONSUMER ERROR: ... [[consumers]]` | 行の無いランタイムに行を足す / テストが matrix を開いて入口を呼ぶようにする / 入口を通せないなら `status = "gap"` と reason |
 | Windows で `sha256` 不一致が常時出る | `.gitattributes` の `*.json text eol=lf` で CRLF 強制 LF。再正規化: `git rm --cached <file> && git add <file>` |
 
 ## 関連ドキュメント

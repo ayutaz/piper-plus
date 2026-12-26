@@ -11,7 +11,7 @@ import org.junit.runner.RunWith
 /**
  * L4: Portuguese BR / EU dialect parity.
  *
- * Contract: docs/spec/pt-dialect-contract.toml (`[parity_tests].kotlin`).
+ * Contract: docs/spec/pt-dialect-contract.toml (the Kotlin Android row of `[[consumers]]`).
  * Cases: tests/fixtures/g2p/pt_dialect_parity.json, the tokens the canonical
  * Python PortuguesePhonemizer gives for each word under BR and EU (synced
  * into androidTest assets by the syncG2pFixture Gradle task). Every runtime

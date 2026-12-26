@@ -26,6 +26,25 @@ asserts, on the code with comments, docstrings and string literals removed
      `% 1000` / `/ 1000` (the SRT formatter), a test constant, or the
      formula quoted in a comment do not count (Issue #1055).
 
+The runtimes come from the contract and scripts/runtime_registry.py, not
+from a list in this gate:
+
+  4. [runtime_labels] maps each [implementations.<rt>] key to its registry
+     runtimes, and [meta].applies_to names the same keys
+     (contract_runtime_labels.py). A runtime whose [[consumers]] test is
+     covered must be mapped, so dropping one from the contract also needs its
+     consumer row changed to n/a with a reason.
+  5. [[consumers]] (contract_consumers.check_consumers): every registry
+     runtime has a row; a covered row's test reads
+     tests/fixtures/phoneme_timing/golden_matrix.json and calls the
+     runtime's public timing functions in code.
+  6. The segmented runtimes (phoneme-silence synthesis runs several
+     inferences and rejects timing) are the [implementations.<rt>] with
+     phoneme_silence_timing = "reject"; each has
+     [concatenation.segmented_runtime_evidence.<rt>] and an
+     intentionally_timing_less entry, and evidence names no other runtime.
+     The gate used to list them itself (REQUIRED_SEGMENTED_RUNTIMES).
+
 Why not parse the formula fully? Each runtime spells it differently
 (Python: `(hop_length / sample_rate) * 1000.0`, Rust: two-step, C++:
 `(static_cast<double>(hopSize) / ...) *\n 1000.0`, …). The statement check
@@ -51,6 +70,8 @@ try:
 except ImportError:
     import tomli as tomllib  # type: ignore[no-redef]
 
+from contract_consumers import check_consumers, read_registry
+from contract_runtime_labels import normalize_key, runtime_label_errors
 from gate_source import strip_comments_and_strings
 from platform_utils import force_utf8_output
 
@@ -63,6 +84,14 @@ force_utf8_output()
 # tracked file it opens that is not declared here.
 INPUTS = (
     "docs/spec/phoneme-timing-contract.toml",
+    "scripts/runtime_registry.py",
+    # [[consumers]]: the tests the rows name (check_consumers reads them).
+    "src/cpp/tests/test_phoneme_timing_parity.cpp",
+    "src/python_run/tests/test_phoneme_timing_parity.py",
+    "src/csharp/PiperPlus.Core.Tests/TimingWriterParityTests.cs",
+    "src/rust/piper-core/tests/test_phoneme_timing_parity.rs",
+    "src/go/piperplus/timing_parity_test.go",
+    "src/wasm/openjtalk-web/test/js/test-phoneme-timing-parity.js",
     # [runtimes.*].file: the formula site of each runtime.
     "src/python_run/piper_plus/timing.py",
     "src/rust/piper-core/src/timing.rs",
@@ -78,6 +107,7 @@ INPUTS = (
 )
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CONTRACT = REPO_ROOT / "docs" / "spec" / "phoneme-timing-contract.toml"
+CONTRACT_REL = "docs/spec/phoneme-timing-contract.toml"
 
 # Per-runtime file extraction: the contract's `[implementations.<runtime>]`
 # table carries a `file = "..."` field. Some runtimes (cpp) declare a file
@@ -113,7 +143,16 @@ RUST_TEST_MODULE_RE = re.compile(r"#\[cfg\(test\)\]")
 # Python and Go end a statement at a newline outside brackets; the C family,
 # Rust, C# and JS at `;` (newlines inside a wrapped expression are not ends).
 NEWLINE_ENDS_STATEMENT = {".py", ".go"}
-REQUIRED_SEGMENTED_RUNTIMES = ("rust", "go")
+SEGMENTED_FLAG = "phoneme_silence_timing"
+
+
+def segmented_runtimes(contract: dict) -> list[str]:
+    """[implementations.<rt>] whose phoneme-silence path rejects timing."""
+    return sorted(
+        runtime
+        for runtime, table in contract.get("implementations", {}).items()
+        if isinstance(table, dict) and table.get(SEGMENTED_FLAG) == "reject"
+    )
 
 
 def _segmented_runtime_failures(contract: dict) -> list[str]:
@@ -126,7 +165,18 @@ def _segmented_runtime_failures(contract: dict) -> list[str]:
     failures: list[str] = []
     if not isinstance(evidence, dict):
         return ["  FAIL [concatenation] segmented runtime evidence is missing"]
-    for runtime in REQUIRED_SEGMENTED_RUNTIMES:
+    required = segmented_runtimes(contract)
+    if not required:
+        failures.append(
+            f"  FAIL [implementations] no runtime has {SEGMENTED_FLAG} = 'reject' "
+            "(0 segmented runtimes checks nothing)"
+        )
+    for runtime in sorted(set(evidence) - set(required)):
+        failures.append(
+            f"  FAIL [concatenation] {runtime} has segmented evidence but "
+            f"[implementations.{runtime}] does not set {SEGMENTED_FLAG} = 'reject'"
+        )
+    for runtime in required:
         if runtime not in evidence:
             failures.append(
                 f"  FAIL [concatenation] {runtime} segmented evidence is missing"
@@ -266,6 +316,27 @@ def _runtime_ok(runtime: str, file_path: Path) -> list[str]:
     return failures
 
 
+def runtime_errors(root: Path, contract: dict, runtimes: list) -> list[str]:
+    """[runtime_labels] and [[consumers]] against the registry runtimes."""
+    implementations = contract.get("implementations", {})
+    errors = runtime_label_errors(
+        CONTRACT_REL,
+        contract,
+        [r.label for r in runtimes],
+        keys=list(implementations),
+        used_by="[implementations.*]",
+    )
+    applies_to = contract.get("meta", {}).get("applies_to", [])
+    keys = {normalize_key(rt) for rt in applies_to}
+    if keys != set(implementations):
+        errors.append(
+            f"{CONTRACT_REL}: [meta].applies_to {sorted(keys)} and "
+            f"[implementations.*] {sorted(implementations)} name different runtimes"
+        )
+    errors += check_consumers(root, CONTRACT_REL, contract, runtimes=runtimes)
+    return errors
+
+
 def main() -> int:
     if not CONTRACT.exists():
         print(f"::error::contract missing: {CONTRACT}", file=sys.stderr)
@@ -289,6 +360,16 @@ def main() -> int:
         )
         return 1
 
+    # Reported now, but the formula checks below still run: a missing issue
+    # number on a consumer row must not hide a broken formula.
+    runtimes, registry_errors = read_registry(REPO_ROOT)
+    label_errors = [
+        f"  FAIL {error}"
+        for error in registry_errors or runtime_errors(REPO_ROOT, contract, runtimes)
+    ]
+    for error in label_errors:
+        print(error, file=sys.stderr)
+
     segmentation_failures = _segmented_runtime_failures(contract)
     if segmentation_failures:
         for failure in segmentation_failures:
@@ -300,7 +381,7 @@ def main() -> int:
         print("::error::[implementations] table empty in contract", file=sys.stderr)
         return 1
 
-    all_failures: list[str] = []
+    all_failures: list[str] = list(label_errors)
     for runtime, table in impls.items():
         rel = table.get("file")
         if not rel:

@@ -397,6 +397,13 @@ def test_cache_exceptions_must_match_rows() -> None:
     assert any("cache.exceptions.rust" in e for e in errors), errors
 
 
+def test_cache_exceptions_reasons_key_is_not_a_runtime() -> None:
+    """The reasons table the contract-consumers gate asks for is not a runtime."""
+    contract = copy.deepcopy(_contract())
+    contract["cache"]["exceptions"]["reasons"] = {"go": "not ported"}
+    assert not any("cache.exceptions.reasons" in e for e in _status_errors(contract))
+
+
 # Code mutations: the runtime's files change, the toml does not.
 
 _WASM_INDEX = Path("src/wasm/openjtalk-web/src/index.js")

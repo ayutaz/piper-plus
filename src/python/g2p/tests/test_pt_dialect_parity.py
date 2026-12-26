@@ -2,7 +2,7 @@
 
 Reads ``tests/fixtures/g2p/pt_dialect_parity.json``, the tokens this package
 (the canonical implementation) gives for each word under BR and EU. Every
-runtime has the same test (the contract's ``[parity_tests]``). Here the words
+runtime has a row in the contract's ``[[consumers]]``. Here the words
 also go through the registry with each code of the contract's
 ``[language_codes]``, so an alias that picks the wrong dialect fails too.
 """

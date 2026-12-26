@@ -20,14 +20,22 @@ Checks:
 5. [chunk] declares unit = "sentence", sample_rate = 22050 and
     channels = 1 (audio-format-contract). The sample type differs per
     runtime and is recorded in [chunk.runtimes.<runtime>].samples.
-6. [meta].applies_to lists at least MIN_RUNTIMES distinct runtimes. An
-    empty list used to pass every per-runtime check vacuously.
-7. Every runtime lists [[api_signatures.<runtime>.entry_points]], and each
+6. The runtimes come from scripts/runtime_registry.py, not from a list in
+    this gate (which used to hold RUNTIME_KEY_MAP and a MIN_RUNTIMES floor).
+    [runtime_labels] says which registry runtimes each key of
+    [meta].applies_to / [api_signatures.<key>] stands for; the keys of the two
+    must match, and a runtime whose [[consumers]] test is covered must be in
+    [runtime_labels] (contract_runtime_labels.py). Dropping a runtime from the
+    contract therefore also needs its consumer row changed to n/a with a
+    reason. An empty applies_to fails.
+7. [[consumers]] (contract_consumers.check_consumers): every registry runtime
+    has a row; a covered row's test calls the streaming entry points in code.
+8. Every runtime lists [[api_signatures.<runtime>.entry_points]], and each
     entry's ``symbol`` is DEFINED in its ``source`` file once comments and
     string literals are removed (gate_source.strip_comments_and_strings;
     Python goes through ``ast``). Before issue #1046 the gate never opened a
     source file, and the contract named five functions that did not exist.
-8. [chunk.runtimes.<runtime>] (issue #1127) names, for every runtime, the
+9. [chunk.runtimes.<runtime>] (issue #1127) names, for every runtime, the
     type its streaming API really hands over (``names.type``) and what it
     calls each field of [chunk.fields]; a field the runtime does not have is
     listed in ``absent`` with the reason. Each name must exist in its
@@ -37,16 +45,17 @@ Checks:
     one of the runtime's entry points. A field that every runtime lists as
     absent fails -- the contract used to describe is_final / error_code that
     no runtime had. Checking zero names fails too.
-9.  [cli] (issue #1089) pins the CLI streaming flag: its name is a [[flags]]
+10. [cli] (issue #1089) pins the CLI streaming flag: its name is a [[flags]]
     entry of docs/spec/cli-flag-contract.toml covering exactly the CLIs of
     [cli.runtimes]; each CLI declares it and its ``deprecated_aliases``, its
     ``source`` calls the sentence-by-sentence synthesis named in ``calls``
     (outside comments and strings), and its ``test`` passes the flag.
-10. [inference_count] (issue #1089): every runtime of [meta].applies_to has
+11. [inference_count] (issue #1089): every runtime of [meta].applies_to (keys
+    of [runtime_labels], so the registry decides which runtimes need one) has
     a [[inference_count.tests]] entry whose test calls a streaming ``entry``
     and reads the shared split cases of ``fixture`` (or says why not with
     ``uses_fixture = false`` and ``reason``).
-11. [iterator_cancel] (issue #1416): the C API function that ends the
+12. [iterator_cancel] (issue #1416): the C API function that ends the
     piper_plus_synth_start / _next iterator early (``api``) is declared in
     ``declared_in`` and defined in ``defined_in``; ``final_chunk`` is false;
     ``test`` calls ``api`` and has a ``TEST`` / ``TEST_F`` named after each of
@@ -85,27 +94,17 @@ import sys
 import tomllib
 from pathlib import Path
 
+from contract_consumers import check_consumers, read_registry
+from contract_runtime_labels import normalize_key, runtime_label_errors
 from gate_source import strip_comments, strip_comments_and_strings
 from platform_utils import force_utf8_output
+
 
 force_utf8_output()
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CONTRACT_PATH = REPO_ROOT / "docs/spec/streaming-api-contract.toml"
-
-# applies_to label -> [api_signatures.<key>] suffix used in TOML.
-RUNTIME_KEY_MAP = {
-    "python": "python",
-    "rust": "rust",
-    "csharp": "csharp",
-    "go": "go",
-    "wasm-js": "wasm_js",
-    "c-api": "c_api",
-}
-
-# Floor for [meta].applies_to: the number of runtimes the contract covers
-# today. Lowering it is a deliberate contract change, not a silent drop.
-MIN_RUNTIMES = len(RUNTIME_KEY_MAP)
+CONTRACT_REL = "docs/spec/streaming-api-contract.toml"
 
 
 def _python_defines(text: str, symbol: str) -> bool:
@@ -308,9 +307,7 @@ def chunk_errors(contract: dict, applies_to: list, repo_root: Path) -> tuple[lis
     checked = 0
 
     for runtime in applies_to:
-        key = RUNTIME_KEY_MAP.get(runtime)
-        if key is None:
-            continue  # reported with [meta].applies_to
+        key = normalize_key(runtime)
         where = f"[chunk.runtimes.{key}]"
         table = runtimes.get(key)
         if not isinstance(table, dict):
@@ -588,8 +585,11 @@ def inference_count_errors(contract: dict, applies_to: list, repo_root: Path) ->
         runtime = str(entry.get("runtime", "")).strip()
         path_rel = str(entry.get("path", "")).strip()
         symbol = str(entry.get("entry", "")).strip()
-        if runtime not in RUNTIME_KEY_MAP:
-            errors.append(f"{where}: unknown runtime {runtime!r}")
+        if runtime not in applies_to:
+            errors.append(
+                f"{where}: runtime {runtime!r} is not in [meta].applies_to "
+                "(the runtimes come from [runtime_labels] and scripts/runtime_registry.py)"
+            )
             continue
         if not path_rel or not symbol:
             errors.append(f"{where} needs both 'path' and 'entry'")
@@ -616,7 +616,7 @@ def inference_count_errors(contract: dict, applies_to: list, repo_root: Path) ->
             continue
         by_runtime[runtime] = by_runtime.get(runtime, 0) + 1
     for runtime in applies_to:
-        if runtime in RUNTIME_KEY_MAP and not by_runtime.get(runtime):
+        if not by_runtime.get(runtime):
             errors.append(
                 f"[inference_count] has no valid test for {runtime!r} -- every streaming "
                 "runtime must count its inferences per sentence"
@@ -763,8 +763,11 @@ def _runtime_cancel_errors(section: dict, applies_to: list, repo_root: Path) -> 
         symbol = str(entry.get("entry", "")).strip()
         rel = str(entry.get("test", "")).strip()
         cases = entry.get("test_cases", [])
-        if runtime not in RUNTIME_KEY_MAP:
-            errors.append(f"{where}: unknown runtime {runtime!r}")
+        if runtime not in applies_to:
+            errors.append(
+                f"{where}: runtime {runtime!r} is not in [meta].applies_to "
+                "(the runtimes come from [runtime_labels] and scripts/runtime_registry.py)"
+            )
             continue
         if not symbol or not rel or not str(entry.get("how", "")).strip():
             errors.append(f"{where} ({runtime}) needs 'entry', 'how' and 'test'")
@@ -789,7 +792,7 @@ def _runtime_cancel_errors(section: dict, applies_to: list, repo_root: Path) -> 
             continue
         covered.add(runtime)
     for runtime in applies_to:
-        if runtime in RUNTIME_KEY_MAP and runtime != "c-api" and runtime not in covered:
+        if runtime != "c-api" and runtime not in covered:
             errors.append(
                 f"[[iterator_cancel.runtimes]] has no valid entry for {runtime!r} -- every "
                 "streaming runtime must let the caller stop early and test that the rest "
@@ -823,21 +826,24 @@ def main() -> int:
     applies_to = contract.get("meta", {}).get("applies_to", [])
     api_signatures = contract.get("api_signatures", {})
 
-    if len(set(applies_to)) < MIN_RUNTIMES:
-        errors.append(
-            f"[meta].applies_to lists {len(set(applies_to))} distinct runtime(s); "
-            f"at least {MIN_RUNTIMES} expected ({', '.join(RUNTIME_KEY_MAP)}). "
-            "Dropping a runtime must lower MIN_RUNTIMES in the gate as well."
+    runtimes, registry_errors = read_registry(REPO_ROOT)
+    errors.extend(registry_errors)
+    if not registry_errors:
+        errors.extend(
+            runtime_label_errors(
+                CONTRACT_REL,
+                contract,
+                [r.label for r in runtimes],
+                keys=[normalize_key(rt) for rt in applies_to],
+                used_by="[meta].applies_to",
+            )
         )
+        errors.extend(check_consumers(REPO_ROOT, CONTRACT_REL, contract, runtimes=runtimes))
+    if not applies_to:
+        errors.append("[meta].applies_to is empty -- the contract covers no runtime")
 
     for runtime in applies_to:
-        key = RUNTIME_KEY_MAP.get(runtime)
-        if key is None:
-            errors.append(
-                f"[meta].applies_to includes unrecognised runtime label "
-                f"{runtime!r}; update RUNTIME_KEY_MAP if intentional"
-            )
-            continue
+        key = normalize_key(runtime)
         if key not in api_signatures:
             errors.append(
                 f"[api_signatures.{key}] missing — every runtime in "

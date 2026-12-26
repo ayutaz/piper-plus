@@ -57,8 +57,10 @@ declarative = "$"
 
 # 既知の差: C++ だけは ASCII の `!?` も `?!` とする (他のランタイムは `?`)。
 # 共通 fixture はこの終わり方を含めない。
-[known_divergences]
-cpp_ascii_bang_question = "C++ getQuestionType reads a trailing ASCII \"!?\" as \"?!\"; the other runtimes read it as \"?\"."
+[[known_differences]]
+runtime = "C API"
+what = "C++ getQuestionType (src/cpp, also used by the C API) reads a trailing ASCII \"!?\" as \"?!\"; the other runtimes read it as \"?\"."
+reason = "Not fixed yet. The shared fixture has no \"!?\" case, so the difference is recorded here instead of being tested."
 
 # ---------------------------------------------------------------------------
 # 共通 fixture と、それを読むテスト

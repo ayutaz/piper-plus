@@ -24,8 +24,11 @@
 # directly. C++, WASM and the two Rust crates read the byte-for-byte copies
 # below, like the Swedish LID and ZH-EN loanword fixture matrices.
 #
-# Out of scope: Kotlin (android/piper-plus-g2p) and Swift (PiperPlusG2P) do
-# not expose a segmentation API; they phonemize one language per call.
+# Kotlin (android/piper-plus-g2p) and Swift (PiperPlusG2P) expose no
+# segmentation API, but their phonemize reaches a segmenter: Kotlin's through
+# the C API, Swift's through the Rust piper-plus-g2p FFI. Which test reads
+# which copy, and whether it reaches each runtime's phonemize entry, is in the
+# [[consumers]] rows at the end.
 
 [meta]
 forward_compat_policy = "strict"
@@ -43,3 +46,124 @@ mirrors = [
 ]
 incident_refs = ["Issue #1095", "Issue #1084"]
 notes = "Each runtime builds a detector from 'languages' / 'default_latin', segments 'text' and compares the (language, text) list with 'expected'. Cases in 'known_divergences' for that runtime are skipped but must still differ."
+
+# ---------------------------------------------------------------------------
+# Consumers: the test that holds each runtime to the fixture
+# ---------------------------------------------------------------------------
+# One row per runtime of scripts/runtime_registry.py, checked by
+# scripts/check_language_segmentation_consistency.py (require_consumers) and
+# scripts/check_contract_consumers.py. Row schema:
+# docs/spec/_template-contract.toml. A row whose test reads a copy names it
+# in `fixture`; the copy must be a mirror declared above.
+#
+# entry_points name the runtime's production phonemize entry (detection ->
+# segmentation -> per-segment phonemize). Every fixture test calls the
+# segmenter (UnicodeLanguageDetector / segment_text) directly; those rows are
+# gaps until a case runs through the entry point.
+[consumer_defaults]
+fixture = "tests/fixtures/g2p/language_segmentation_cases.json"
+
+[[consumers]]
+runtime = "Python G2P"
+status = "gap"
+test = "src/python/g2p/tests/test_language_segmentation_contract.py"
+entry_points = ["phonemize"]
+reason = "the test calls UnicodeLanguageDetector and _segment_text_multilingual only; MultilingualPhonemizer.phonemize never runs the cases."
+
+[[consumers]]
+runtime = "Python runtime"
+status = "gap"
+test = "src/python_run/tests/test_language_segmentation_contract.py"
+entry_points = ["phonemize"]
+reason = "the test calls UnicodeLanguageDetector and _segment_text_multilingual only; MultilingualPhonemizer.phonemize / PiperVoice.phonemize never run the cases."
+
+[[consumers]]
+runtime = "C# Core"
+status = "gap"
+test = "src/csharp/PiperPlus.Core.Tests/LanguageSegmentationContractTests.cs"
+entry_points = ["Phonemize"]
+reason = "the test builds UnicodeLanguageDetector and calls SegmentText only; MultilingualPhonemizer.Phonemize never runs the cases."
+
+[[consumers]]
+runtime = "Go G2P"
+status = "gap"
+test = "src/go/phonemize/language_segmentation_contract_test.go"
+entry_points = ["PhonemizeWithProsody"]
+reason = "the test calls NewUnicodeLanguageDetector and SegmentText only; MultilingualPhonemizer.PhonemizeWithProsody never runs the cases."
+
+[[consumers]]
+runtime = "Rust G2P"
+status = "gap"
+test = "src/rust/piper-plus-g2p/tests/language_segmentation_contract.rs"
+fixture = "src/rust/piper-plus-g2p/tests/fixtures/language_segmentation_cases.json"
+entry_points = ["phonemize_with_prosody"]
+reason = "the test calls segment_text and MultilingualPhonemizer::segment_text_structured (segmentation only); phonemize_with_prosody / the FFI piper_plus_g2p_phonemize never run the cases."
+
+[[consumers]]
+runtime = "Rust core"
+status = "gap"
+test = "src/rust/piper-core/tests/test_language_segmentation_contract.rs"
+fixture = "src/rust/piper-core/tests/fixtures/language_segmentation_cases.json"
+entry_points = ["phonemize_to_ids"]
+reason = "the test calls the segmenter piper-core re-exports from piper-plus-g2p; PiperVoice::phonemize_to_ids never runs the cases."
+
+[[consumers]]
+runtime = "C API"
+status = "gap"
+test = "src/cpp/tests/test_multilingual_g2p.cpp"
+fixture = "src/cpp/tests/fixtures/language_segmentation_cases.json"
+entry_points = ["piper_plus_g2p_phonemize"]
+reason = "LanguageSegmentationContractTest builds UnicodeLanguageDetector and calls segmentText only; piper_plus_g2p_phonemize (phonemizeText) never runs the cases."
+
+[[consumers]]
+runtime = "WASM npm (G2P)"
+status = "gap"
+test = "src/wasm/g2p/test/test-language-segmentation-contract.js"
+fixture = "src/wasm/g2p/test/fixtures/language_segmentation_cases.json"
+entry_points = ["phonemizeWithProsody"]
+reason = "the test calls UnicodeLanguageDetector.segmentText only. G2P.phonemize / phonemizeWithProsody do not segment: they pick one language for the whole text (detectLanguage) and split only Chinese text with English."
+
+[[consumers]]
+runtime = "Kotlin Android"
+status = "n/a"
+reason = "No segmenter of its own: PiperPlusG2p.phonemize(text, null) passes the text through JNI to the C API piper_plus_g2p_phonemize, which segments with the C++ detector. The C API row covers it."
+
+[[consumers]]
+runtime = "Swift G2P"
+status = "n/a"
+reason = "No segmenter of its own: Phonemizer.phonemize(_:language:) calls the Rust FFI piper_plus_g2p_phonemize, which segments through MultilingualPhonemizer::phonemize_with_language. The Rust G2P row covers it."
+
+[[consumers]]
+runtime = "C# CLI"
+status = "n/a"
+reason = "No segmenter of its own: TextModePhonemizer builds PiperPlus.Core's MultilingualPhonemizer (PiperPlus.Cli.csproj references Core). The C# Core row covers it."
+
+[[consumers]]
+runtime = "Rust CLI"
+status = "n/a"
+reason = "No segmenter of its own: it phonemizes through piper-core's PiperVoice (piper-cli/Cargo.toml depends on ../piper-core). The Rust core row covers it."
+
+[[consumers]]
+runtime = "Rust WASM"
+status = "n/a"
+reason = "No segmenter of its own: WasmPhonemizer wraps piper_plus_g2p::multilingual::MultilingualPhonemizer (piper-wasm/src/lib.rs). The Rust G2P row covers it."
+
+[[consumers]]
+runtime = ["Go runtime", "Go CLI"]
+status = "n/a"
+reason = "No segmenter of their own: Voice builds phonemize.NewMultilingualPhonemizer (src/go/piperplus/synthesize.go) and the CLI calls Voice.Synthesize. The Go G2P row covers them."
+
+[[consumers]]
+runtime = "WASM npm (TTS)"
+status = "n/a"
+reason = "No segmenter of its own: CompositePhonemizer detects one language through @piper-plus/g2p or the Rust WASM WasmPhonemizer (js-g2p-adapter.js, rust-wasm-adapter.js). The WASM npm (G2P) and Rust G2P rows cover it."
+
+[[consumers]]
+runtime = "iOS SPM"
+status = "n/a"
+reason = "Sources/PiperPlus only re-exports the libpiper_plus xcframework (C API). The C API row covers it."
+
+[[consumers]]
+runtime = ["Docker python-inference", "Docker webui"]
+status = "n/a"
+reason = "Both images phonemize through piper_plus_g2p.get_phonemizer (python-inference/inference.py; webui via piper_train.infer_onnx), not the Python runtime. The Python G2P row covers them."
