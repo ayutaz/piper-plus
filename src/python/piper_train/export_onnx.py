@@ -209,6 +209,53 @@ def apply_ema_weights(
     return result
 
 
+def apply_checkpoint_ema(model_g, ckpt: dict) -> None:
+    """Apply the EMA weights in a loaded checkpoint to the decoder and spk_proj.
+
+    Shared by ``export_onnx`` and ``export_onnx_streaming`` so both graphs get
+    the same weights. Must run BEFORE ``model_g.dec.remove_weight_norm()``:
+    the shadow params use ``weight_g``/``weight_v`` keys, which
+    ``remove_weight_norm()`` fuses into ``weight``.
+    """
+    has_spk_proj = hasattr(model_g, "spk_proj")
+
+    # --- EMA decoder ---
+    ema_state = ckpt.get("ema_generator_state")
+    if ema_state and "shadow_params" in ema_state:
+        # Delegate to the shared helper rather than re-implementing the copy
+        # loop: it owns the key remapping and the pre-FiLM migration, and a
+        # second copy of that logic here is exactly how the two drifted apart.
+        apply_ema_shadow_params(model_g.dec, ema_state["shadow_params"])
+    else:
+        _LOGGER.info("No EMA state found in checkpoint, skipping EMA")
+
+    # --- EMA spk_proj ---
+    ema_spk_proj_state = ckpt.get("ema_spk_proj_state")
+    if ema_spk_proj_state and "shadow_params" in ema_spk_proj_state and has_spk_proj:
+        applied = 0
+        skipped = 0
+        spk_proj_params = dict(model_g.spk_proj.named_parameters())
+        shadow = remap_weight_norm_keys(
+            ema_spk_proj_state["shadow_params"], spk_proj_params
+        )
+        for name, shadow_param in shadow.items():
+            if name in spk_proj_params:
+                spk_proj_params[name].data.copy_(shadow_param)
+                applied += 1
+            else:
+                skipped += 1
+        if applied > 0:
+            _LOGGER.info(
+                "Applied EMA weights to spk_proj: %d parameters (skipped %d)",
+                applied,
+                skipped,
+            )
+        else:
+            _LOGGER.warning("EMA spk_proj state found but no matching parameters")
+    elif has_spk_proj:
+        _LOGGER.info("No EMA spk_proj state found in checkpoint, skipping")
+
+
 def _strip_orig_mod(state_dict: dict) -> tuple[dict, int]:
     """Remove ``._orig_mod.`` inserted by ``torch.compile`` from state_dict keys.
 
@@ -512,41 +559,7 @@ def main() -> None:
     # params use weight_g/weight_v keys. remove_weight_norm() fuses them into a single
     # "weight" tensor, making EMA keys unmatchable.
 
-    # --- EMA decoder ---
-    ema_state = ckpt.get("ema_generator_state")
-    if ema_state and "shadow_params" in ema_state:
-        # Delegate to the shared helper rather than re-implementing the copy
-        # loop: it owns the key remapping and the pre-FiLM migration, and a
-        # second copy of that logic here is exactly how the two drifted apart.
-        apply_ema_shadow_params(model_g.dec, ema_state["shadow_params"])
-    else:
-        _LOGGER.info("No EMA state found in checkpoint, skipping EMA")
-
-    # --- EMA spk_proj ---
-    ema_spk_proj_state = ckpt.get("ema_spk_proj_state")
-    if ema_spk_proj_state and "shadow_params" in ema_spk_proj_state and has_spk_proj:
-        applied = 0
-        skipped = 0
-        spk_proj_params = dict(model_g.spk_proj.named_parameters())
-        shadow = remap_weight_norm_keys(
-            ema_spk_proj_state["shadow_params"], spk_proj_params
-        )
-        for name, shadow_param in shadow.items():
-            if name in spk_proj_params:
-                spk_proj_params[name].data.copy_(shadow_param)
-                applied += 1
-            else:
-                skipped += 1
-        if applied > 0:
-            _LOGGER.info(
-                "Applied EMA weights to spk_proj: %d parameters (skipped %d)",
-                applied,
-                skipped,
-            )
-        else:
-            _LOGGER.warning("EMA spk_proj state found but no matching parameters")
-    elif has_spk_proj:
-        _LOGGER.info("No EMA spk_proj state found in checkpoint, skipping")
+    apply_checkpoint_ema(model_g, ckpt)
 
     del ckpt
 

@@ -1055,6 +1055,31 @@ The simplification process:
 Note: `onnxsim-prebuilt` is included by the workspace training dependencies;
 run `uv sync` from the repository root before using this feature.
 
+#### Streaming export (encoder / decoder pair)
+
+`export_onnx_streaming` writes `encoder.onnx` and `decoder.onnx` to the output
+directory. The encoder takes `input`, `input_lengths` and `scales`, plus the
+same optional inputs as `export_onnx` (same names, shapes and dtypes):
+`speaker_embedding` (float32 `[batch, 192]`, multi-speaker models), `lid`
+(int64 `[batch]`, multilingual models) and `prosody_features` (int64
+`[batch, phonemes, 3]`, A1/A2/A3, models with `prosody_dim > 0`; pass zeros
+when there is no prosody; languages outside the model's prosody languages are
+zeroed in the graph). It outputs `z`, `y_mask` and, when the model has speaker
+or language conditioning, `g`. The decoder takes `z`, `y_mask` (and `g`) and
+outputs `output` (`[batch, 1, samples]`). Like `export_onnx`, it applies the
+checkpoint's EMA weights and unifies `emb_lang` for single-speaker multilingual
+models (`--unify-emb-lang` / `--no-unify-emb-lang` / `--unify-emb-lang-source`);
+it does not convert to FP16. Noise is sampled from `scales`; set
+`noise_scale` and `noise_w` to 0 for deterministic output. With `--simplify`,
+the encoder of a prosody model is not simplified, as in `export_onnx`.
+
+The piper-plus runtimes do not load this pair; they load the single model from
+`export_onnx`. `python -m piper_train.infer_onnx_streaming --encoder ... --decoder ...`
+reads it: JSONL lines on stdin with the fields of `piper_train.infer_onnx`
+(`phoneme_ids`, `language_id`, `prosody_features`, `speaker_embedding`, the
+last required for multi-speaker models), raw int16 PCM on stdout, decoded in
+chunks of `--chunk-size` frames.
+
 If the export is successful, you can now use your voice with Piper:
 
 ```sh

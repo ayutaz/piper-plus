@@ -12,6 +12,7 @@ import time
 import numpy as np
 import onnxruntime
 
+from .infer_onnx import parse_jsonl_prosody_features
 from .ort_utils import create_session_options, warmup_onnx_session
 from .vits.utils import audio_float_to_int16
 
@@ -68,7 +69,7 @@ class SpeechStreamer:
 
     def decoder_infer(self, z, y_mask, g=None):
         dec_input = {"z": z, "y_mask": y_mask}
-        if g:
+        if g is not None:
             dec_input["g"] = g
         DEC_START = time.perf_counter()
         audio = self.decoder.run(None, dec_input)[0].squeeze()
@@ -82,8 +83,10 @@ class SpeechStreamer:
         z, y_mask, *dec_args = enc_output
         n_frames = z.shape[2]
         if n_frames <= (self.chunk_size + (2 * self.chunk_padding)):
-            # Too short to stream
-            return self.decoder_infer(z, y_mask, *dec_args)
+            # Too short to stream: decode it whole. (This is a generator, so
+            # the audio has to be yielded; a return value would be dropped.)
+            yield self.decoder_infer(z, y_mask, *dec_args)
+            return
         split_at = [
             i * self.chunk_size for i in range(1, math.ceil(n_frames / self.chunk_size))
         ]
@@ -94,8 +97,9 @@ class SpeechStreamer:
                 strict=False,
             )
         )
-        wav_start_pad = wav_end_pad = None
         for idx, (z_chunk, y_mask_chunk) in enumerate(chunks):
+            # Per chunk: the last chunk has no end padding to cut.
+            wav_start_pad = wav_end_pad = None
             if idx > 0:
                 prev_z, prev_y_mask = chunks[idx - 1]
                 start_zpad = prev_z[:, :, -self.chunk_padding :]
@@ -109,9 +113,9 @@ class SpeechStreamer:
                 end_ypad = next_y_mask[:, :, : self.chunk_padding]
                 z_chunk = np.concatenate([z_chunk, end_zpad], axis=2)
                 y_mask_chunk = np.concatenate([y_mask_chunk, end_ypad], axis=2)
-                wav_end_pad = end_zpad.shape[2] * 256
+                wav_end_pad = -(end_zpad.shape[2] * 256)
             audio = self.decoder_infer(z_chunk, y_mask_chunk, *dec_args)
-            yield audio[wav_start_pad:-wav_end_pad]
+            yield audio[wav_start_pad:wav_end_pad]
 
     def stream(self, encoder_input):
         start_time = time.perf_counter()
@@ -128,6 +132,41 @@ class SpeechStreamer:
             audio = audio_float_to_int16(wav)
             yield audio.tobytes()
         _LOGGER.debug("Synthesis done!")
+
+
+def build_encoder_input(utt: dict, input_names: set, scales: np.ndarray) -> dict:
+    """Encoder feed for one JSONL utterance, for the inputs the encoder declares.
+
+    Same JSONL fields as ``piper_train.infer_onnx``: ``phoneme_ids``,
+    ``language_id`` (default 0) for ``lid``, ``prosody_features`` (contract
+    ``[prosody_features.jsonl]``; zeros when absent) and ``speaker_embedding``
+    (192 floats, required by a multi-speaker encoder).
+    """
+    phoneme_ids = utt["phoneme_ids"]
+    text = np.expand_dims(np.array(phoneme_ids, dtype=np.int64), 0)
+    feed = {
+        "input": text,
+        "input_lengths": np.array([text.shape[1]], dtype=np.int64),
+        "scales": scales,
+    }
+    if "speaker_embedding" in input_names:
+        embedding = utt.get("speaker_embedding")
+        if embedding is None:
+            raise ValueError(
+                "speaker_embedding (192 floats) is required for a multi-speaker encoder"
+            )
+        feed["speaker_embedding"] = np.expand_dims(
+            np.array(embedding, dtype=np.float32), 0
+        )
+    if "lid" in input_names:
+        feed["lid"] = np.array([utt.get("language_id", 0)], dtype=np.int64)
+    if "prosody_features" in input_names:
+        rows = parse_jsonl_prosody_features(utt)
+        if rows is None:
+            feed["prosody_features"] = np.zeros((1, text.shape[1], 3), dtype=np.int64)
+        else:
+            feed["prosody_features"] = np.expand_dims(np.array(rows, dtype=np.int64), 0)
+    return feed
 
 
 def main():
@@ -169,35 +208,24 @@ def main():
 
     output_buffer = sys.stdout.buffer
 
-    for _i, line in enumerate(sys.stdin):
+    encoder_input_names = {i.name for i in streamer.encoder.get_inputs()}
+
+    for line_number, line in enumerate(sys.stdin, start=1):
         line = line.strip()
         if not line:
             continue
 
         utt = json.loads(line)
-        # utt_id = str(i)  # noqa: F841 - Not used currently
-        phoneme_ids = utt["phoneme_ids"]
-        speaker_id = utt.get("speaker_id")
-
-        text = np.expand_dims(np.array(phoneme_ids, dtype=np.int64), 0)
-        text_lengths = np.array([text.shape[1]], dtype=np.int64)
         scales = np.array(
             [args.noise_scale, args.length_scale, args.noise_scale_w],
             dtype=np.float32,
         )
-        sid = None
+        try:
+            encoder_input = build_encoder_input(utt, encoder_input_names, scales)
+        except ValueError as e:
+            raise SystemExit(f"{e} [JSONL line {line_number}]") from None
 
-        if speaker_id is not None:
-            sid = np.array([speaker_id], dtype=np.int64)
-
-        stream = streamer.stream(
-            {
-                "input": text,
-                "input_lengths": text_lengths,
-                "scales": scales,
-                "sid": sid,
-            }
-        )
+        stream = streamer.stream(encoder_input)
         for wav_chunk in stream:
             output_buffer.write(wav_chunk)
             output_buffer.flush()
