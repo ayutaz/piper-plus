@@ -43,6 +43,7 @@
 #include "phoneme_silence.hpp"
 #include "piper.hpp"
 #include "safe_path.hpp"
+#include "scale_range.hpp"
 #include "speaker_embedding_io.hpp"
 #include "ssml.hpp"
 #include "ssml_synth.hpp"
@@ -1504,6 +1505,22 @@ void parseArgs(int argc, char *argv[], RunConfig &runConfig) {
       cerr << "Use --help for usage information." << endl;
       exit(1);
     }
+  }
+
+  // Scale range (docs/spec/inference-input-contract.toml [scales]): stop
+  // before the model loads. Unlike the C API, the CLI has no zero-init rule,
+  // so --length-scale 0 is rejected too.
+  const std::pair<const piper::ScaleRange&, const optional<float>&> scaleArgs[] = {
+      {piper::NOISE_SCALE_RANGE, runConfig.noiseScale},
+      {piper::LENGTH_SCALE_RANGE, runConfig.lengthScale},
+      {piper::NOISE_W_RANGE, runConfig.noiseW},
+  };
+  for (const auto& [range, value] : scaleArgs) {
+      if (!value) continue;
+      if (auto err = piper::checkScale(range, *value)) {
+          cerr << *err << endl;
+          exit(1);
+      }
   }
 
   // --streaming selects raw PCM on stdout, synthesized sentence by sentence

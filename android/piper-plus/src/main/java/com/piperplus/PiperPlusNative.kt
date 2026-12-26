@@ -1,12 +1,29 @@
 package com.piperplus
 
 /**
+ * The engine calls [PiperPlus] makes through JNI.
+ *
+ * [PiperPlusNative] is the real one; unit tests give [PiperPlus] a fake so
+ * the streaming flow can run on the JVM without the native library.
+ */
+internal interface PiperPlusBridge {
+    fun nativeSynthesize(handle: Long, text: String, speakerId: Int): ShortArray
+    fun nativeSynthStart(handle: Long, text: String, speakerId: Int): Int
+    fun nativeSynthNext(handle: Long, isLast: BooleanArray): ShortArray
+    fun nativeSynthCancel(handle: Long)
+    fun nativeFree(handle: Long)
+    fun nativeSampleRate(handle: Long): Int
+    fun nativeNumSpeakers(handle: Long): Int
+    fun nativeNumLanguages(handle: Long): Int
+}
+
+/**
  * Low-level JNI bridge to the piper-plus C API.
  *
  * All methods throw [PiperPlusException] on native errors.
  * This class is internal -- use [PiperPlus] for the public API.
  */
-internal object PiperPlusNative {
+internal object PiperPlusNative : PiperPlusBridge {
     init {
         System.loadLibrary("piper_plus_jni")
     }
@@ -31,7 +48,7 @@ internal object PiperPlusNative {
      * @return PCM 16-bit audio samples.
      * @throws PiperPlusException on synthesis failure.
      */
-    external fun nativeSynthesize(handle: Long, text: String, speakerId: Int): ShortArray
+    override external fun nativeSynthesize(handle: Long, text: String, speakerId: Int): ShortArray
 
     /**
      * Start iterator-based streaming synthesis.
@@ -42,7 +59,7 @@ internal object PiperPlusNative {
      * @return Sample rate in Hz.
      * @throws PiperPlusException on failure.
      */
-    external fun nativeSynthStart(handle: Long, text: String, speakerId: Int): Int
+    override external fun nativeSynthStart(handle: Long, text: String, speakerId: Int): Int
 
     /**
      * Get the next audio chunk from the streaming iterator.
@@ -56,14 +73,23 @@ internal object PiperPlusNative {
      * @return PCM 16-bit chunk (possibly empty).
      * @throws PiperPlusException on failure.
      */
-    external fun nativeSynthNext(handle: Long, isLast: BooleanArray): ShortArray
+    override external fun nativeSynthNext(handle: Long, isLast: BooleanArray): ShortArray
+
+    /**
+     * Stop the streaming iterator before its last chunk and free the engine
+     * (`piper_plus_synth_cancel`). With no iterator running it does nothing,
+     * so it is safe on every exit path. Never throws.
+     *
+     * @param handle Native engine handle (0 is a no-op).
+     */
+    override external fun nativeSynthCancel(handle: Long)
 
     /**
      * Free the native engine. Safe to call multiple times (idempotent after first call).
      *
      * @param handle Native engine handle (0 is a no-op).
      */
-    external fun nativeFree(handle: Long)
+    override external fun nativeFree(handle: Long)
 
     /**
      * Query the sample rate of the loaded model.
@@ -71,7 +97,7 @@ internal object PiperPlusNative {
      * @param handle Native engine handle.
      * @return Sample rate in Hz (typically 22050).
      */
-    external fun nativeSampleRate(handle: Long): Int
+    override external fun nativeSampleRate(handle: Long): Int
 
     /**
      * Query the number of speakers in the loaded model.
@@ -79,7 +105,7 @@ internal object PiperPlusNative {
      * @param handle Native engine handle.
      * @return Number of speakers.
      */
-    external fun nativeNumSpeakers(handle: Long): Int
+    override external fun nativeNumSpeakers(handle: Long): Int
 
     /**
      * Query the number of languages in the loaded model.
@@ -87,5 +113,5 @@ internal object PiperPlusNative {
      * @param handle Native engine handle.
      * @return Number of languages.
      */
-    external fun nativeNumLanguages(handle: Long): Int
+    override external fun nativeNumLanguages(handle: Long): Int
 }

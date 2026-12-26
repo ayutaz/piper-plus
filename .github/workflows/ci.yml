@@ -188,6 +188,9 @@ jobs:
               # Read by test_text_prosody_parity (the multilingual text path
               # against the training side's IDs and prosody rows).
               - 'tests/fixtures/g2p/text_prosody_cases.json'
+              # Read by test_encode_training_layout (tokens -> IDs against
+              # the training side, #1066).
+              - 'tests/fixtures/g2p/encode_training_layout.json'
               - 'tests/fixtures/cli/phoneme_silence_args.json'
               # [[ ]] notation / --raw-phonemes rules read by
               # test_inline_phoneme_contract (#1087).
@@ -195,6 +198,7 @@ jobs:
               # JSONL prosody_features cases read by
               # test_jsonl_prosody_contract (#1086).
               - 'tests/fixtures/phoneme_input/jsonl_prosody_cases.json'
+              - 'tests/fixtures/phoneme_input/scale_range_cases.json'
               - 'test/fixtures/speaker_encoder_golden.json'
               - 'test/models/**'
               - 'test/model_resolution_vectors.json'
@@ -218,6 +222,7 @@ jobs:
               # Read by the JSONL prosody_features contract tests of the bin (#1086).
               - 'test/models/multilingual-test-medium.onnx'
               - 'tests/fixtures/phoneme_input/jsonl_prosody_cases.json'
+              - 'tests/fixtures/phoneme_input/scale_range_cases.json'
               - 'tests/fixtures/audio-corpus/parity/prosody_phoneme_ids.jsonl'
               - 'test/fixtures/speaker_encoder_golden.json'
               - 'test/model_resolution_vectors.json'

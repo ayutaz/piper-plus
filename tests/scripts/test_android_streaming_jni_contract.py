@@ -16,7 +16,13 @@ the sources and pins:
   (``IteratorGoesOnPastAnEmptyMidSentence`` in
   ``src/cpp/tests/test_c_api_streaming_inference_count.cpp``);
 - ``synthesizeStream`` stops on ``isLast`` and skips empty chunks;
-- ``PiperPlusAudioChunk.is_last`` is still in ``src/cpp/piper_plus.h``.
+- ``PiperPlusAudioChunk.is_last`` is still in ``src/cpp/piper_plus.h``;
+- (issue #1416) ``nativeSynthCancel(handle: Long)`` and its JNI export, which
+  calls ``piper_plus_synth_cancel``, and ``synthesizeStream`` calls it in a
+  ``finally`` so a flow stopped before the last chunk frees the engine. The
+  behaviour is tested on the JVM by
+  ``android/piper-plus/src/test/java/com/piperplus/PiperPlusStreamCancelTest.kt``
+  and in C++ by ``src/cpp/tests/test_c_api_synth_cancel.cpp``.
 """
 
 from __future__ import annotations
@@ -34,6 +40,7 @@ HEADER = ROOT / "src" / "cpp" / "piper_plus.h"
 C_API_TEST = ROOT / "src" / "cpp" / "tests" / "test_c_api_streaming_inference_count.cpp"
 
 EXPORT = "Java_com_piperplus_PiperPlusNative_nativeSynthNext"
+CANCEL_EXPORT = "Java_com_piperplus_PiperPlusNative_nativeSynthCancel"
 
 
 def _read(path: Path) -> str:
@@ -111,6 +118,40 @@ def test_the_c_api_still_flags_the_last_chunk():
     header = _read(HEADER)
     assert re.search(r"typedef\s+struct[^}]*\bis_last\b[^}]*\}\s*PiperPlusAudioChunk", header, re.S)
     assert "IteratorGoesOnPastAnEmptyMidSentence" in _read(C_API_TEST)
+
+
+def test_synth_cancel_signature_matches_on_both_sides():
+    assert re.search(
+        r"external\s+fun\s+nativeSynthCancel\(\s*handle:\s*Long\s*\)\s*(?:\n|$)",
+        _read(BRIDGE),
+    ), "nativeSynthCancel must be (handle: Long) with no return value"
+
+    signature, body = _jni_function(_read(JNI), CANCEL_EXPORT)
+    assert signature.startswith("void("), signature
+    params = [p.strip() for p in signature[len("void(") : -1].split(",")]
+    assert len(params) == 3, signature
+    assert params[2].startswith("jlong"), signature
+    assert "piper_plus_synth_cancel(" in body
+    # It runs on the exit path of a flow that may already be failing.
+    assert "throwPiperException" not in body
+
+
+def test_synthesize_stream_cancels_in_finally_when_stopped_early():
+    body = _kotlin_function_body(_read(ENGINE), "synthesizeStream")
+    assert "finally" in body
+    finally_block = body.rsplit("finally", 1)[1]
+    assert re.search(r"nativeSynthCancel\(\s*nativeHandle\s*\)", finally_block), (
+        "a flow stopped before the last chunk must free the engine (issue #1416)"
+    )
+
+
+def test_the_c_api_declares_synth_cancel_and_a_test_covers_it():
+    assert re.search(
+        r"PiperPlusStatus\s+piper_plus_synth_cancel\(\s*PiperPlusEngine\s*\*\s*engine\s*\)",
+        _read(HEADER),
+    )
+    cancel_test = ROOT / "src" / "cpp" / "tests" / "test_c_api_synth_cancel.cpp"
+    assert "CancelMidStreamFreesTheEngine" in _read(cancel_test)
 
 
 def test_a_missing_export_is_detected():

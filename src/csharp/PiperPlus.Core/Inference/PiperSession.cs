@@ -27,9 +27,9 @@ public record SynthesisResult(short[] Audio, float[]? Durations);
 /// Layout: <c>[a1_0, a2_0, a3_0, a1_1, a2_1, a3_1, ...]</c>.
 /// Pass <c>null</c> to use zeros (the model default).
 /// </param>
-/// <param name="NoiseScale">Noise scale for the stochastic duration predictor (higher = more variation).</param>
-/// <param name="LengthScale">Length / speed scale (higher = slower speech).</param>
-/// <param name="NoiseW">Noise scale W for the stochastic duration predictor.</param>
+/// <param name="NoiseScale">Noise scale for the stochastic duration predictor (higher = more variation). Range <c>[0, 5]</c>.</param>
+/// <param name="LengthScale">Length / speed scale (higher = slower speech). Range <c>(0, 5]</c>.</param>
+/// <param name="NoiseW">Noise scale W for the stochastic duration predictor. Range <c>[0, 5]</c>.</param>
 /// <param name="SpeakerEmbedding">
 /// Optional 192-dimensional speaker embedding for zero-shot TTS.
 /// When provided and the model has a <c>speaker_embedding</c> input,
@@ -46,8 +46,10 @@ public record SynthesisInput(
     float[]? SpeakerEmbedding = null)
 {
     /// <summary>
-    /// Validates that <see cref="SpeakerId"/> and <see cref="SpeakerEmbedding"/>
-    /// are not both used in the same synthesis call.
+    /// Validates that the scales are in range and that <see cref="SpeakerId"/>
+    /// and <see cref="SpeakerEmbedding"/> are not both used in the same
+    /// synthesis call. Every <see cref="PiperSession"/> synthesis method calls
+    /// this first.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -63,13 +65,26 @@ public record SynthesisInput(
     /// Mirrors the same check applied by the Python / Rust / Go runtimes when
     /// the user passes both <c>speaker_id</c> and a reference audio / embedding.
     /// </para>
+    /// <para>
+    /// Scale ranges (Issue #1084, <c>docs/spec/inference-input-contract.toml</c>
+    /// <c>[scales]</c>): <see cref="NoiseScale"/> and <see cref="NoiseW"/> in
+    /// <c>[0, 5]</c>, <see cref="LengthScale"/> in <c>(0, 5]</c>; NaN and the
+    /// infinities are rejected.
+    /// </para>
     /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// Thrown when a scale is out of range, NaN or infinite. The message starts
+    /// with <c>piper-plus: scales: &lt;code&gt;</c> followed by the value, e.g.
+    /// <c>piper-plus: scales: length-scale-out-of-range (length_scale=5.01, expected (0, 5])</c>.
+    /// </exception>
     /// <exception cref="ArgumentException">
     /// Thrown when both a non-zero <see cref="SpeakerId"/> and a non-empty
     /// <see cref="SpeakerEmbedding"/> are supplied.
     /// </exception>
     public void Validate()
     {
+        ScaleRange.Validate(NoiseScale, LengthScale, NoiseW);
+
         bool hasSpeakerId = SpeakerId != 0;
         bool hasSpeakerEmbedding = SpeakerEmbedding is not null && SpeakerEmbedding.Length > 0;
 

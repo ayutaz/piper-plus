@@ -425,7 +425,25 @@ impl PiperVoice {
     ///     ..Default::default()
     /// })?;
     /// ```
+    ///
+    /// # Errors
+    ///
+    /// `params` の scale が契約の範囲外 ([`crate::scales`]) なら、推論前に
+    /// `PiperError::InvalidArgument` (`piper-plus: scales: <code>`) を返す。
     pub fn synthesize_with_params(
+        &mut self,
+        text: &str,
+        params: &SynthesisParams,
+    ) -> Result<SynthesisResult, PiperError> {
+        crate::scales::validate_scales(params.noise_scale, params.length_scale, params.noise_w)?;
+        self.synthesize_checked(text, params)
+    }
+
+    /// scale を検査済みの `params` で合成する。
+    ///
+    /// SSML の `<prosody rate>` を掛けた `length_scale` は呼び出し側の値では
+    /// なく内部で作った値なので、範囲の外に出ても拒まない (#1084)。
+    fn synthesize_checked(
         &mut self,
         text: &str,
         params: &SynthesisParams,
@@ -437,7 +455,7 @@ impl PiperVoice {
                 |part, rate| {
                     let mut segment_params = params.clone();
                     segment_params.length_scale *= rate;
-                    self.synthesize_with_params(part, &segment_params)
+                    self.synthesize_checked(part, &segment_params)
                 },
             );
         }
@@ -459,14 +477,32 @@ impl PiperVoice {
     /// 文の分割を呼び出し側で行い、合成も 1 文ずつ呼び出し側で回す場合
     /// (CLI の JSONL `text` 行など) に使う。iterator で足りるなら
     /// [`Self::synthesize_stream`] / [`Self::synthesize_sentences`] を使う。
+    ///
+    /// # Errors
+    ///
+    /// `params` の scale が契約の範囲外 ([`crate::scales`]) なら、推論前に
+    /// `PiperError::InvalidArgument` (`piper-plus: scales: <code>`) を返す。
     pub fn synthesize_sentence_of_input(
         &mut self,
         text: &str,
         params: &SynthesisParams,
         input_is_short: bool,
     ) -> Result<SynthesisResult, PiperError> {
+        crate::scales::validate_scales(params.noise_scale, params.length_scale, params.noise_w)?;
+        self.synthesize_sentence_checked(text, params, input_is_short)
+    }
+
+    /// [`Self::synthesize_sentence_of_input`] から scale の範囲検査を除いたもの。
+    ///
+    /// 範囲を 1 回だけ検査したストリーム ([`Self::synthesize_stream`]) が文ごとに使う。
+    fn synthesize_sentence_checked(
+        &mut self,
+        text: &str,
+        params: &SynthesisParams,
+        input_is_short: bool,
+    ) -> Result<SynthesisResult, PiperError> {
         if crate::ssml::SsmlParser::is_ssml(text) {
-            return self.synthesize_with_params(text, params);
+            return self.synthesize_checked(text, params);
         }
         self.synthesize_plain(text, params, input_is_short)
     }
@@ -542,7 +578,7 @@ impl PiperVoice {
             &params.phoneme_silence,
             &self.config.phoneme_id_map,
             self.config.audio.sample_rate,
-            |phrase| self.engine.synthesize(phrase),
+            |phrase| self.engine.synthesize_inner(phrase),
         )?;
 
         // 7. Strategy C: 短テキストの音声前後に無音を挿入する。
@@ -580,6 +616,9 @@ impl PiperVoice {
     /// 無音を付けない。Strategy A / B は文ごと。
     ///
     /// 合成に失敗した文ではそのエラーを返し、以降の文は合成しない。
+    /// `params` の scale が契約の範囲外 ([`crate::scales`]) なら、最初の
+    /// `next()` がその `PiperError::InvalidArgument` を返して終わる (文が
+    /// 1 つも無い入力でも同じ)。範囲はストリームを作るときに 1 回だけ検査する。
     ///
     /// # Examples
     ///
@@ -630,8 +669,21 @@ impl PiperVoice {
         input_is_short: bool,
     ) -> crate::streaming::SentenceStream<'_, SynthesisResult> {
         let params = params.clone();
+        // 範囲外なら最初の next() でエラーを返す。文が 1 つも無いと closure が
+        // 呼ばれないので、そのときはエラーを返すための空の文を 1 つ置く。
+        let mut scale_error =
+            crate::scales::validate_scales(params.noise_scale, params.length_scale, params.noise_w)
+                .err();
+        let sentences = if scale_error.is_some() && sentences.is_empty() {
+            vec![String::new()]
+        } else {
+            sentences
+        };
         crate::streaming::SentenceStream::new(sentences, move |sentence| {
-            self.synthesize_sentence_of_input(sentence, &params, input_is_short)
+            if let Some(e) = scale_error.take() {
+                return Err(e);
+            }
+            self.synthesize_sentence_checked(sentence, &params, input_is_short)
         })
     }
 
@@ -831,15 +883,35 @@ pub fn text_to_ids_and_prosody(
     // 1. Phonemize: テキストをトークン列 + プロソディ情報 + 文末トークンに変換
     let (tokens, prosody, eos) = phonemizer.phonemize_with_eos(text, language)?;
 
+    // 2-4. IDs (BOS/EOS/PAD 込み) と ID ごとの prosody 行にする
+    tokens_to_ids_and_prosody(phonemizer, config, &tokens, &prosody, &eos)
+}
+
+/// [`text_to_ids_and_prosody`] の音素化より後: `phonemizer` が返したトークン列・
+/// prosody・文末トークン (`Phonemizer::phonemize_with_eos` の戻り値) を、モデルに
+/// 渡す phoneme IDs と `prosody_features` 行にする。
+///
+/// IDs は学習データの並び (`piper_train.tools.prepare_multilingual_dataset` の
+/// `_post_process_ids`): `BOS, PAD, (id, PAD)..., EOS`。トークンは phonemizer が
+/// 返す形 (多文字トークンは PUA 1 文字) で `phoneme_id_map` を引く。
+/// `tests/fixtures/g2p/encode_training_layout.json` の golden で検査する
+/// (`tests/test_encode_training_layout.rs`、Issue #1066)。
+pub fn tokens_to_ids_and_prosody(
+    phonemizer: &dyn Phonemizer,
+    config: &VoiceConfig,
+    tokens: &[String],
+    prosody: &[Option<crate::phonemize::ProsodyInfo>],
+    eos: &str,
+) -> Result<(Vec<i64>, Option<Vec<crate::phonemize::ProsodyFeature>>), PiperError> {
     // 2. Convert tokens to IDs using phoneme_id_map (ID ごとに 1 行)
     let phoneme_id_map = phonemizer
         .get_phoneme_id_map()
         .unwrap_or(&config.phoneme_id_map);
-    let (ids, prosody_feats) = tokens_to_ids_and_rows(&tokens, &prosody, phoneme_id_map)?;
+    let (ids, prosody_feats) = tokens_to_ids_and_rows(tokens, prosody, phoneme_id_map);
 
     // 3. Post-process IDs (BOS/EOS/padding insertion, language-specific)
     let (ids, prosody_feats) =
-        phonemizer.post_process_ids_with_eos(ids, prosody_feats, phoneme_id_map, &eos);
+        phonemizer.post_process_ids_with_eos(ids, prosody_feats, phoneme_id_map, eos);
 
     // 4. Build prosody tensor from post-processed features
     Ok((ids, build_prosody_tensor(&prosody_feats)))
@@ -850,26 +922,26 @@ pub fn text_to_ids_and_prosody(
 /// 1 トークンが複数 ID になるときは、その全 ID に同じ行を付ける。学習データ
 /// (`piper_train.tools.prepare_multilingual_dataset` の `_phonemize_single`) と
 /// Python ランタイム (`_lookup_phoneme_ids_and_rows`) の並べ方。map に無い
-/// トークンはエラー ([`piper_plus_g2p::encode::tokens_to_ids`] と同じ)。
+/// トークンは、その prosody 行ごと捨てて警告を出す (学習データ・Python / C++ /
+/// C# ランタイムと同じ。捨てたトークンの後に PAD は付かない。Issue #1066)。
 fn tokens_to_ids_and_rows(
     tokens: &[String],
     prosody: &[Option<crate::phonemize::ProsodyInfo>],
     phoneme_id_map: &crate::config::PhonemeIdMap,
-) -> Result<(Vec<i64>, Vec<Option<crate::phonemize::ProsodyFeature>>), PiperError> {
+) -> (Vec<i64>, Vec<Option<crate::phonemize::ProsodyFeature>>) {
     let features = prosody_to_optional_features(prosody);
     let mut ids = Vec::with_capacity(tokens.len());
     let mut rows = Vec::with_capacity(tokens.len());
     for (i, token) in tokens.iter().enumerate() {
-        let id_list = phoneme_id_map.get(token).ok_or_else(|| {
-            PiperError::from(piper_plus_g2p::G2pError::PhonemeIdNotFound {
-                phoneme: token.clone(),
-            })
-        })?;
+        let Some(id_list) = phoneme_id_map.get(token) else {
+            tracing::warn!("Missing phoneme from id map: {token}");
+            continue;
+        };
         let row = features.get(i).copied().flatten();
         ids.extend_from_slice(id_list);
         rows.extend(std::iter::repeat_n(row, id_list.len()));
     }
-    Ok((ids, rows))
+    (ids, rows)
 }
 
 /// ProsodyInfo 列を Option<ProsodyFeature> 列に変換する。

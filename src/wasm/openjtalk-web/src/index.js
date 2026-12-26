@@ -53,12 +53,14 @@ export {
 import { checkPuaCompat, isSsml, parseSsml, PUA_MAP } from "@piper-plus/g2p";
 import { stripControlChars } from "./sanitize.js";
 import { prosodyFeedData } from "./jsonl-prosody.js";
+import { validateScales } from "./scales.js";
 // Namespace import for `loadCmuDict`: @piper-plus/g2p releases up to 0.4.2
 // do not export it, and a named import of a missing export fails module
 // linking for the whole package. RustWasmAdapter checks it is a function.
 import * as piperPlusG2p from "@piper-plus/g2p";
 import { WebGPUSessionManager } from "./webgpu-session-manager.js";
 import { StreamingTTSPipeline } from "./streaming-pipeline.js";
+import { throwIfAborted, validateAbortSignal } from "./abort.js";
 import { ModelManager, emitModelNotice, getModelNotice } from "./model-manager.js";
 import { AudioResult } from "./audio-result.js";
 import { buildPhonemeIdToTokenMap, durationsToTiming, dropSpecialIdEntries } from "./timing.js";
@@ -270,6 +272,8 @@ export class PiperPlus {
     ) {
       throw new TypeError("options.speakerEmbedding must be a Float32Array");
     }
+    // Before any phonemizing or inference (docs/spec/inference-input-contract.toml [scales]).
+    const scales = this._resolveScales(options);
 
     // SSML auto-detect: if the input is an SSML document (starts with
     // `<speak`), dispatch to the SSML segment iterator. This mirrors the
@@ -286,7 +290,7 @@ export class PiperPlus {
 
     // 2. Short-text handling, ONNX inference and the post-trims
     const { audio, durations, peak } = await this._synthesizeIds(phonemeIds, prosodyFeatures, {
-      ...this._resolveScales(options),
+      ...scales,
       language,
       speakerEmbedding: options.speakerEmbedding,
     });
@@ -299,16 +303,21 @@ export class PiperPlus {
 
   /**
    * noise_scale / length_scale / noise_w from the options, then config.json,
-   * then the defaults.
+   * then the defaults, refused when outside the range of
+   * docs/spec/inference-input-contract.toml [scales] (see src/scales.js).
+   * Every public synthesis method calls it before it phonemizes, so the
+   * values it derives later (the SSML rate product, Strategy B) are not
+   * checked.
+   * @throws {RangeError} `piper-plus: scales: <code> (...)`
    * @private
    */
   _resolveScales(options) {
-    return {
+    return validateScales({
       noiseScale: options.noiseScale ?? this._config.inference?.noise_scale ?? DEFAULT_NOISE_SCALE,
       lengthScale:
         options.lengthScale ?? this._config.inference?.length_scale ?? DEFAULT_LENGTH_SCALE,
       noiseW: options.noiseW ?? this._config.inference?.noise_w ?? DEFAULT_NOISE_W,
-    };
+    });
   }
 
   /**
@@ -396,6 +405,7 @@ export class PiperPlus {
       throw new Error("ssmlText is required");
     }
     resolveSentenceSilence(options);
+    this._resolveScales(options);
 
     const { audio } = await this._renderSsml(ssmlText, options);
     const sampleRate = this._config.audio?.sample_rate ?? DEFAULT_SAMPLE_RATE;
@@ -512,6 +522,7 @@ export class PiperPlus {
     // (ECAPA-TDNN legacy) are both valid. The input contract validates shape
     // against the model's declared input at inference time, so we don't
     // hard-code a value here. See docs/spec/inference-input-contract.toml.
+    const scales = this._resolveScales(options);
 
     const language = options.language || this._detectLanguage(text);
 
@@ -521,7 +532,7 @@ export class PiperPlus {
     // 2. Short-text handling, ONNX inference with the speaker embedding and
     //    the post-trims of synthesize()
     const { audio, durations, peak } = await this._synthesizeIds(phonemeIds, prosodyFeatures, {
-      ...this._resolveScales(options),
+      ...scales,
       language,
       speakerEmbedding,
     });
@@ -577,6 +588,11 @@ export class PiperPlus {
     if (!encoder || typeof encoder.encode !== "function") {
       throw new TypeError("encoder must be an initialized SpeakerEncoder instance");
     }
+    // Refuse out-of-range scales before the reference is encoded;
+    // synthesize() checks them again (and the readiness) after it.
+    if (this._config) {
+      this._resolveScales(options);
+    }
     const speakerEmbedding = await encoder.encode(referenceWav, sampleRate);
     return this.synthesize(text, { ...options, speakerEmbedding });
   }
@@ -620,11 +636,19 @@ export class PiperPlus {
    * @param {number} [options.sentenceSilence=0.2] - Seconds of silence at the
    *   end of every chunk, as the Python runtime's `sentence_silence`.
    * @param {Function} [options.onChunk] - Called with a Float32Array per chunk.
+   * @param {AbortSignal} [options.signal] - Stops the stream at the next
+   *   sentence boundary: no further sentence is inferred, a running
+   *   inference finishes but its chunk is not handed over, and the Promise
+   *   rejects with `signal.reason` (an "AbortError" by default), as fetch()
+   *   does. An already aborted signal rejects before any inference. An SSML
+   *   text is one chunk and is not cut inside.
    * @returns {Promise<void>}
    */
   async synthesizeStreaming(text, options = {}) {
     text = stripControlChars(text); // docs/spec/input-sanitize-contract.toml
     this._assertReady();
+    const signal = validateAbortSignal(options.signal, "options.signal");
+    throwIfAborted(signal);
     if (this._warmupPromise) {
       await this._warmupPromise;
       this._warmupPromise = null;
@@ -640,7 +664,9 @@ export class PiperPlus {
       throw new TypeError("options.speakerEmbedding must be a Float32Array");
     }
     const sentenceSilence = resolveSentenceSilence(options);
+    const scales = this._resolveScales(options);
     const onChunk = options.onChunk || (() => {});
+    throwIfAborted(signal);
 
     // An SSML text is one chunk, as PiperVoice.synthesize_stream_raw yields
     // it: the segments of synthesizeSsml() and its trailing sentence silence
@@ -648,6 +674,7 @@ export class PiperPlus {
     // the text as plain text, as in synthesize().
     if (options.ssml !== false && isSsml(text)) {
       const { audio, segmentCount } = await this._renderSsml(text, options);
+      throwIfAborted(signal);
       if (segmentCount > 0) {
         onChunk(audio);
       }
@@ -655,7 +682,6 @@ export class PiperPlus {
     }
 
     const language = options.language || this._detectLanguage(text);
-    const scales = this._resolveScales(options);
     // Python: int(sentence_silence * sample_rate) samples after every chunk.
     const sampleRate = this._config.audio?.sample_rate ?? DEFAULT_SAMPLE_RATE;
     const silenceSamples = Math.trunc(sentenceSilence * sampleRate);
@@ -687,7 +713,7 @@ export class PiperPlus {
       onAudioChunk: onChunk,
     });
 
-    await pipeline.synthesizeAndPlay(text, language);
+    await pipeline.synthesizeAndPlay(text, language, { signal });
   }
 
   /**

@@ -200,6 +200,10 @@ typedef _SynthNextC = Int32 Function(
 typedef _SynthNextDart = int Function(
     Pointer<PiperPlusEngine>, Pointer<PiperPlusAudioChunk>);
 
+// Frees an engine whose iterator was stopped before the last chunk (#1416).
+typedef _SynthCancelC = Int32 Function(Pointer<PiperPlusEngine>);
+typedef _SynthCancelDart = int Function(Pointer<PiperPlusEngine>);
+
 // ---------------------------------------------------------------------------
 // Bindings class
 // ---------------------------------------------------------------------------
@@ -288,4 +292,9 @@ class PiperPlusBindings {
   late final piper_plus_synth_next =
       _lib.lookupFunction<_SynthNextC, _SynthNextDart>(
           'piper_plus_synth_next');
+
+  /// Call when stopping before the last chunk; otherwise the engine stays busy.
+  late final piper_plus_synth_cancel =
+      _lib.lookupFunction<_SynthCancelC, _SynthCancelDart>(
+          'piper_plus_synth_cancel');
 }

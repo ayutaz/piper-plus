@@ -3,6 +3,7 @@ package piperplus
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -143,6 +144,14 @@ func (s *Server) handleSynthesize(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	result, err := s.voice.Synthesize(ctx, req.Text, opts...)
+	// An out-of-range scale is the client's error (400). An explicit 0 is a
+	// value, not "unset": length_scale=0 is rejected, noise_scale=0 and
+	// noise_w=0 are accepted (docs/spec/inference-input-contract.toml [scales]).
+	var scaleErr *scaleRangeError
+	if errors.As(err, &scaleErr) {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if err != nil {
 		s.logger.Error("synthesis failed", "error", err, "text_len", len(req.Text))
 		writeError(w, http.StatusInternalServerError, "synthesis failed")

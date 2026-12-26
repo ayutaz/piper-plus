@@ -22,10 +22,14 @@
  *   --config <path>        config.json (required for sample_rate / num_languages)
  *   --json-input           Treat stdin as JSONL with phoneme_ids (required)
  *   --output-file <path>   Output WAV path (or "-" for stdout)
- *   --noise-scale <float>  Default 0.4
- *   --length-scale <float> Default 1.0
- *   --noise-w <float>      Default 0.5
+ *   --noise-scale <float>  Default 0.4, in [0, 5]
+ *   --length-scale <float> Default 1.0, in (0, 5]
+ *   --noise-w <float>      Default 0.5, in [0, 5]
  *   --help                 Print this help
+ *
+ * A scale outside its range (NaN and infinities included) exits 2 with
+ * `piper-plus: scales: <code> (...)` before the model is read
+ * (docs/spec/inference-input-contract.toml [scales]).
  *
  * JSONL fields (per line):
  *   phoneme_ids: int[]   required
@@ -49,6 +53,7 @@ import {
 } from '../src/short-text.js';
 import { floatToPcm16 } from '../src/audio-result.js';
 import { parseJsonlProsodyFeatures, prosodyFeedData } from '../src/jsonl-prosody.js';
+import { validateScales } from '../src/scales.js';
 import { emitModelNotice, getModelNotice } from '../src/model-manager.js';
 
 const HELP = `Usage: piper-plus --model <onnx> --config <json> --json-input [--output-file <wav>]
@@ -61,9 +66,9 @@ Flags:
   --config <path>         config.json (required)
   --json-input            Treat stdin as JSONL with phoneme_ids (required)
   --output-file <path>    Output WAV path (or "-" for stdout)
-  --noise-scale <float>   Default 0.4
-  --length-scale <float>  Default 1.0
-  --noise-w <float>       Default 0.5
+  --noise-scale <float>   Default 0.4, in [0, 5]
+  --length-scale <float>  Default 1.0, in (0, 5]
+  --noise-w <float>       Default 0.5, in [0, 5]
   --help                  Print this help
 `;
 
@@ -206,6 +211,14 @@ async function main() {
   if (!opts.model || !opts.config || !opts.jsonInput) {
     stderr.write('ERROR: --model, --config and --json-input are required.\n\n');
     stderr.write(HELP);
+    exit(2);
+  }
+  // The flags as given; the short-text Strategy B values derived from them
+  // are not checked.
+  try {
+    validateScales(opts);
+  } catch (err) {
+    stderr.write(`ERROR: ${err.message}\n`);
     exit(2);
   }
 
