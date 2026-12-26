@@ -87,6 +87,16 @@ MIRROR_DECLARATION_RE = re.compile(r"^docs/spec/[\w-]+-mirrors\.toml$")
 # (trigger, referenced path) pairs that are deliberately NOT wired up.
 # Key: workflow filename or "precommit:<hook-id>". Value: {path: reason}.
 ALLOWLIST: dict[str, dict[str, str]] = {
+    "public-base-runtime.yml": {
+        "docker/python-inference/inference.py": (
+            "named in check_onnx_inputs.py's docstring (Issue #385 history); "
+            "the prepare job checks the downloaded public base, not this file"
+        ),
+        "src/python/piper_train/vits/models.py": (
+            "named in check_onnx_inputs.py's docstring (the emb_g fallback); "
+            "the prepare job checks the downloaded public base, not this file"
+        ),
+    },
     "deploy-huggingface.yml": {
         "scripts/check_ruff_version_sync.py": (
             "same docstring cross-reference as in test-hf-space.yml: "

@@ -70,9 +70,14 @@ def build_speaker_embedding_fixture(output_path: Path) -> Path:
         prosody_dim=0,
     )
     model.eval()
-    model.onnx_export_mode = True
-    if hasattr(model, "dp"):
-        model.dp.onnx_export_mode = True
+    # Every module with an export switch, as export_onnx.set_export_mode
+    # does. Setting only the model and dp left the MB-iSTFT decoder in
+    # training mode, which returns (fullband, subbands): the graph then had
+    # the subbands as "durations" (rank 3) and the real durations as an
+    # unnamed third output (Issue #1442, docs/spec/onnx-io-signature.toml).
+    for module in model.modules():
+        if hasattr(module, "onnx_export_mode"):
+            module.onnx_export_mode = True
     with torch.no_grad():
         model.dec.remove_weight_norm()
 

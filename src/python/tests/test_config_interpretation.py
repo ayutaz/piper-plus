@@ -15,6 +15,7 @@ import json
 import shutil
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import numpy as np
@@ -466,9 +467,17 @@ class TestStreamingCliScales:
         )
         captured = {}
 
+        class _Encoder:
+            @staticmethod
+            def get_inputs():
+                return [
+                    SimpleNamespace(name=name)
+                    for name in ("input", "input_lengths", "scales")
+                ]
+
         class _Streamer:
             def __init__(self, **_kwargs):
-                pass
+                self.encoder = _Encoder()
 
             def stream(self, inputs):
                 captured["scales"] = inputs["scales"].tolist()

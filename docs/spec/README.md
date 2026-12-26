@@ -21,6 +21,7 @@ piper-plus の **ランタイム横断の仕様・整合契約** の目次。`.t
 | SSML | [`ssml-contract.toml`](ssml-contract.toml) | `<speak>` / `<break>` / `<prosody rate>` |
 | 推論入力 | [`inference-input-contract.toml`](inference-input-contract.toml) | scales / language_id 正規化 |
 | ONNX エクスポート | [`onnx-export-contract.toml`](onnx-export-contract.toml) | EMA / FP16 / emb_lang 統一 |
+| ONNX 入出力シグネチャ | [`onnx-io-signature.toml`](onnx-io-signature.toml) | モデル種別ごとの入出力の名前・dtype・rank・動的軸・opset (`check_onnx_inputs.py --signature`) |
 | CLI フラグ | [`cli-flag-contract.toml`](cli-flag-contract.toml) | CLI parity とランタイム別の未対応項目 |
 | 言語 ID マップ | [`language-id-map-contract.toml`](language-id-map-contract.toml) | ja=0 ~ sv=6 (拡張: ko=7) |
 | PT 方言 | [`pt-dialect-contract.toml`](pt-dialect-contract.toml) | BR / EU 切替 |

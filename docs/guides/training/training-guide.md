@@ -376,7 +376,7 @@ experimental functional release, not a quality-approved model. See
 
 The following features are enabled by default and do not need explicit flags:
 
-- **Prosody features** (`--prosody-dim 16`): A1/A2/A3 accent features from OpenJTalk are fed into the Duration Predictor.
+- **Prosody features** (`--prosody-dim 16`): A1/A2/A3 accent features from OpenJTalk are fed into the Duration Predictor. Their projection (`prosody_proj`) is trained by the duration loss, which still does not reach the text encoder or the speaker / language conditioning (#1445). In a multilingual model (`num_languages > 1`) only Japanese (`prosody_language_ids`, fixed to `{0}`; the training CLI has no option for it) feeds real features; for the other languages the features are zeroed, so only the projection's bias learns from them. A single-language model feeds its features as they are.
 - **EMA weights** (`--ema-decay 0.9995`): Exponential Moving Average is applied to the decoder for smoother convergence.
 - **WavLM Discriminator**: training-only perceptual discriminator (no inference
   graph or inference-speed change). This repository has no controlled MOS study,
@@ -784,16 +784,41 @@ The input format to `piper_train.infer_onnx` is the same as `dataset.jsonl`: one
 テストの中で小さなデータセット (日本語の短い 6 文、合成した音声、1 話者) を作り、次を順に `python -m` で実行します。
 
 1. `piper_train.preprocess` — `dataset.jsonl` の行数と `config.json` を確かめます。
-2. `piper_train` (`--accelerator cpu --precision 32-true --no-wavlm --max_epochs 1 --limit-train-batches 2`) — checkpoint ができ、1 step 以上進んだことを確かめます。
+2. `piper_train` (`--accelerator cpu --precision 32-true --no-wavlm --max_epochs 1 --limit-train-batches 2`) — checkpoint ができ、`global_step` が 4 (2 batch × generator と discriminator の 2 つの optimizer) になったことを確かめます。
 3. `piper_train.export_onnx` — ONNX の入出力名を確かめます。
-4. `piper_train.infer_onnx --text` — 長さが 0 でない WAV ができることを確かめます。
+4. `piper_train.infer_onnx --text` — 長さが 0 でない WAV ができ、session が `CPUExecutionProvider` で動いたことを確かめます。
+5. `piper_train --resume_from_checkpoint` (2 の checkpoint から 1 batch 続ける) — epoch、`global_step`、AdamW の step 数、LR scheduler、EMA の更新回数が、やり直しではなく続きになっていることと、loss が NaN / Inf で飛ばされた batch が無く重みが有限であることを確かめます。復元に失敗すると `__main__.main` は重みだけを読んで epoch 0 から学習し直し、exit 0 で終わるので、その警告が出ていないことも見ます。
+6. 同じ音声を 2 話者・`--language ja-en` で前処理し直し (話者ごとに固定の 192 次元 speaker embedding を付ける)、`--seed 987` で 2 batch 学習して多話者 base を作ります。2 の checkpoint (1 話者、`gin_channels` 0、`emb_lang` も `spk_proj` も無い) からでは、FT で落とす重みも引き継ぐ条件づけも無く、`--resume-from-multispeaker-checkpoint` の経路を通らないためです。この base も 1 batch 再開し、5 の項目に加えて `spk_proj` の EMA の更新回数、DINO の teacher (checkpoint の teacher と student から 1 回分の EMA で決まる値と一致すること) と center (有限であること) が続いていることを確かめます。
+7. 同じ音声を 1 話者・`ja-en` で前処理し、6 の base から `--resume-from-multispeaker-checkpoint --base_lr 2e-5 --seed 1234` で 1 batch FT します。確かめること:
+   - `--freeze-dp` が自動で有効になり、Duration Predictor が base と完全に同じであること。
+   - 落ちた重みが話者の条件づけ (`spk_proj` と DINO の teacher と center) だけであること。
+   - ほかの重みがすべて base から 1e-3 以内にあること。base と FT の seed を変えてあり、新しく作ったモデルの重みは enc_p / dec / flow / discriminator のそれぞれ半分を超える tensor で base から 1e-2 以上離れているので (テストはこの前提も確かめます)、base を読まずに初期値のまま学習するとここで落ちます。seed が同じだと generator の 686 tensor のうち 685 が初期値の時点で base と 1e-3 以内にそろい、読まなかったことが見えません。
+   - epoch 0 から始まり、optimizer は新しく作られること。EMA も base の EMA ではなく読み込んだ生の重みから始まり、更新回数はこの run の batch 数だけであること。
+   - 同じ FT を、optimizer・scheduler・loop・callback の state を外した base (配布する形) からも通します。配布 base の語彙に合わせるデータセットの変換 (`scripts/prepare_single_speaker_finetune.py`) はこのテストの範囲外です。
+   - export して `lid` 入力つきの ONNX で WAV を作ります。
 
 ```sh
 uv run --no-sync python -m pytest src/python/smoke_tests --no-cov -v -s
 ```
 
 CI では `.github/workflows/training-smoke.yml` が、`src/python/piper_train/**` などを変えたときに実行します。
+PR では Python 3.13、dev への push と週 1 回の schedule では 3.13 と 3.14 で回します ([docs/ci/pr-vs-dev-matrix.md](../../ci/pr-vs-dev-matrix.md))。
 音声の品質は見ていません。学習の CLI や export の経路が壊れていないかだけを確かめます。
+
+#### GPU 機での確認 (手動、Issue #987)
+
+CI の runner には GPU が無いので、CUDA での学習・FT・再開・export・推論は GPU 機で人が `scripts/gpu_smoke_check.sh` を回して確かめます (判定は `scripts/gpu_smoke_check.py`)。
+手順 (専用の仮想環境に cu128 の torch と `onnxruntime-gpu` だけを入れる方法、Windows の Git Bash での注意) と引数はスクリプトの先頭に書いてあります。
+`onnxruntime-gpu` は CUDA 12 向けの `<1.26` で、train extra が入れる CPU 版の `onnxruntime>=1.26` とは版が違います (1.26 以降の GPU 版は CUDA 13 が要るため)。
+
+1. torch 2.11.0 / torchaudio 2.11.0 が CUDA 12.8 向けで、GPU が見えること。
+2. ONNX Runtime が `onnxruntime-gpu` だけで (CPU 版と両方入っていると落とします)、小さなモデルの session が実際に `CUDAExecutionProvider` で動くこと。
+3. 上のスモークテストを `PIPER_PLUS_SMOKE_DEVICE=gpu` で回します。精度は bf16 が使える GPU なら `bf16-mixed`、使えなければ `32-true` です (テストは optimizer の step 数を正確に数え、1 step で重みが動くことを見ます。`16-mixed` の GradScaler は scale を 65536 から始め、勾配があふれた step を飛ばすので、最初の数 step で誤って落ちます)。すべての学習で Lightning が GPU を使ったこと、`infer_onnx --device gpu` の session が `CUDAExecutionProvider` で始まることを確かめます (CUDA を読めないと ORT はエラーにせず CPU で動くため)。
+4. 各 ONNX を CUDA で 1 回 profile 付きで合成し、node ごとの provider を `report.txt` に書きます。Conv / ConvTranspose / MatMul / Gemm などの計算の重い node が `CPUExecutionProvider` に載っていたら落とします (shape や index の計算が CPU に載るのは ORT の通常の配置です)。
+5. `--model` / `--config` を渡すと、実モデルを GPU と CPU で合成します。1 話者の ONNX (例: つくよみちゃんの `releases/zs-v1`) を渡します。speaker embedding の要る zero-shot base は zero embedding で合成されるので落とします。
+6. `--base-ckpt` / `--ft-dataset` を渡すと、実 checkpoint (例: `releases/zs-v1/base.ckpt`) から Template B の設定と `--precision` (T4 などでは `16-mixed`) で数 batch FT し、再開して `global_step` と EMA の更新回数が正確に続くこと、再開でも `--freeze-dp` が引き継がれ DP が base と同じであること、export、GPU / CPU の推論までを確かめます。
+
+結果は `--out` の `report.txt` に残るので、確かめなかった範囲と一緒に issue に貼ります。
 
 ### Multilingual Inference (6言語モデル)
 
@@ -999,7 +1024,7 @@ cp /path/to/training_dir/config.json \
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--no-stochastic` | stochastic ON | Disable noise_scale sampling (deterministic export, for debugging). Default is stochastic export (recommended). |
+| `--no-stochastic` | stochastic ON | Disable noise sampling, both `noise_scale` (prior) and `noise_w` (stochastic duration predictor): the same input always gives the same output (deterministic export, for debugging). Default is stochastic export (recommended). |
 | `--no-fp16` | FP16 ON | Disable FP16 conversion. Default: FP16 enabled, reducing model size by ~50%. |
 | `--unify-emb-lang` / `--no-unify-emb-lang` | auto | Unify emb_lang embeddings. Auto-enabled for single-speaker multilingual models (num_speakers <= 1 && num_languages > 1). |
 | `--unify-emb-lang-source N` | 0 | Source language index for emb_lang unification. |
@@ -1076,11 +1101,50 @@ The simplification process:
 - Reduces model size through constant folding
 - May reduce the exported graph size or runtime cost; measure the result for the
   target model and ONNX Runtime provider before making a performance claim.
-- Validates the simplified model automatically
-- Falls back gracefully if onnxsim-prebuilt is not installed
+- Validates the simplified model automatically, running both graphs on the
+  export's sample input (zero noise scales; `--simplify-only` builds one from
+  the graph's declared inputs)
+- Stops with a non-zero exit status when simplification fails or
+  onnxsim-prebuilt is not installed (the export itself is already written)
+- Is skipped for prosody models (`prosody_dim > 0`) to preserve numerical
+  accuracy
 
 Note: `onnxsim-prebuilt` is included by the workspace training dependencies;
 run `uv sync` from the repository root before using this feature.
+
+#### Streaming export (encoder / decoder pair)
+
+`export_onnx_streaming` writes `encoder.onnx` and `decoder.onnx` to the output
+directory. The encoder takes `input`, `input_lengths` and `scales`, plus the
+same optional inputs as `export_onnx` (same names, shapes and dtypes):
+`speaker_embedding` (float32 `[batch, 192]`, multi-speaker models), `lid`
+(int64 `[batch]`, multilingual models) and `prosody_features` (int64
+`[batch, phonemes, 3]`, A1/A2/A3, models with `prosody_dim > 0`; pass zeros
+when there is no prosody; languages outside the model's prosody languages are
+zeroed in the graph). It outputs `z`, `y_mask` and, when the model has speaker
+or language conditioning, `g`. The decoder takes `z`, `y_mask` (and `g`) and
+outputs `output` (`[batch, 1, samples]`). Like `export_onnx`, it applies the
+checkpoint's EMA weights and unifies `emb_lang` for single-speaker multilingual
+models (`--unify-emb-lang` / `--no-unify-emb-lang` / `--unify-emb-lang-source`);
+it does not convert to FP16. It also loads the checkpoint, validates the
+graphs (`onnx.checker`, shape inference, an ONNX Runtime run) and handles
+`--no-stochastic` and `--simplify` as `export_onnx` does: keys the model does
+not have are ignored, a generator weight missing from the checkpoint stops the
+export, `--no-stochastic` removes the noise of both `noise_scale` and
+`noise_w`, and `--simplify` simplifies both graphs (not the encoder of a
+prosody model) and exits non-zero when it fails.
+
+The piper-plus runtimes do not load this pair; they load the single model from
+`export_onnx`. `python -m piper_train.infer_onnx_streaming --encoder ... --decoder ...`
+reads it: JSONL lines on stdin with the fields of `piper_train.infer_onnx`
+(`phoneme_ids`, `language_id`, `prosody_features`, `speaker_embedding`, the
+last required for multi-speaker models), raw int16 PCM on stdout, decoded in
+chunks of `--chunk-size` frames. Samples are written with one fixed scale
+(`clip(audio * 32767)`), not peak-normalised like `infer_onnx` and the
+runtimes, which normalise each inference to its own peak: that needs the whole
+utterance before the first sample can be written. All chunks therefore keep
+the level of the utterance decoded at once, and the output is quieter than
+the peak-normalised `infer_onnx` output by the utterance's peak.
 
 If the export is successful, you can now use your voice with Piper:
 
@@ -1095,7 +1159,7 @@ Summary of key CLI options for `piper_train`:
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--freeze-dp` | off (auto-enabled with `--resume-from-multispeaker-checkpoint`) | Freeze Duration Predictor parameters to prevent catastrophic forgetting during fine-tuning. Automatically enabled when using `--resume-from-multispeaker-checkpoint`. |
+| `--freeze-dp` | off (auto-enabled with `--resume-from-multispeaker-checkpoint`) | Freeze Duration Predictor parameters to prevent catastrophic forgetting during fine-tuning. The prosody projection (`prosody_proj`) is kept fixed too: it stays in the optimizer (so existing fine-tune checkpoints resume with their optimizer state) but gets no gradient. Automatically enabled when using `--resume-from-multispeaker-checkpoint`. |
 | `--resume-from-multispeaker-checkpoint <path>` | - | Transfer learning from a multi-speaker model to single-speaker. Automatically removes `emb_g`, corrects `emb_lang`, and enables `--freeze-dp`. |
 | `--language-balanced-sampling` | auto (enabled when speaker ratio >= 3:1) | Force language-balanced batch sampling. Ensures equal representation across language groups. Automatically enabled when speaker count ratio between languages exceeds 3:1. |
 | `--no-wavlm` | WavLM ON | Disable WavLM discriminator. T4 (VRAM 16GB) で推奨 (~1-2GB 節約)、 Ada 6000 / RTX 5090 (32-48GB) では WavLM 有効が canonical。 |
