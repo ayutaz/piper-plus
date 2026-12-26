@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798259859209,
+  "lastUpdate": 1798260386238,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -4530,6 +4530,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 215,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "b6f51c3b163bba65ebe8db51fec6eeff5e745bec",
+          "message": "fix(train): make the streaming export work and match export_onnx (#1469)\n\n* fix(train): make the streaming encoder/decoder export work with prosody models\n\nexport_onnx_streaming called the duration predictor without the projected\nprosody features, so a model with prosody_dim > 0 (the default 16) stopped\nwith a channel-mismatch RuntimeError. Every model also stopped in\ntorch.export, which torch.onnx.export uses by default since torch 2.9 and\nwhich cannot guard on the frame count taken from the predicted durations.\n\nThe encoder now prepares the DP input with _prepare_prosody_input, as\nSynthesizerTrn.infer and export_onnx do, and takes the optional inputs of\nexport_onnx with the same names, shapes and dtypes (speaker_embedding, lid,\nprosody_features). g is passed to the decoder whenever the model has\nspeaker or language conditioning, the decoder returns fullband audio only,\nthe time axes are dynamic, and both graphs use the TorchScript exporter.\nLike export_onnx it applies the checkpoint EMA (helper apply_checkpoint_ema,\nmoved out of export_onnx.main) and unifies emb_lang for single-speaker\nmultilingual models.\n\ninfer_onnx_streaming, the reader of the pair, feeds what the encoder\ndeclares from the infer_onnx JSONL fields, passes g with `is not None`,\nwrites utterances too short to chunk and no longer reuses the previous\nchunk's end padding on the last chunk.\n\nmodels.py is unchanged.\n\n* fix(train): make --simplify, checkpoint loading, validation and --no-stochastic match in both exports\n\n- --simplify / --simplify-only never simplified (onnxsim cannot invent\n  values for the dynamic inputs) and still exited 0. simplify_onnx_model\n  now takes sample inputs (the export's dummy input with zero noise scales;\n  --simplify-only builds one from the graph inputs), both streaming graphs\n  are simplified (not a prosody encoder, as export_onnx skips prosody\n  models) and a failure exits non-zero in both CLIs.\n- load_model_for_export: strict=False plus every fixup, shared by both\n  exports. Extra keys (the removed emb_g) are ignored; a generator key\n  missing from the checkpoint stops the export instead of exporting\n  random weights.\n- export_onnx_streaming runs check_onnx_graph (onnx.checker + shape\n  inference) and validate_export on both graphs, and has\n  --stochastic / --no-stochastic. --no-stochastic now also turns off the\n  stochastic duration predictor's noise in export_onnx (it left noise_w on).\n- infer_onnx_streaming writes every chunk with one fixed scale instead of\n  peak-normalising each chunk, so chunks keep the level of the whole\n  utterance.",
+          "timestamp": "2026-12-25T23:36:11-05:00",
+          "tree_id": "b347f23fd12d01d3646d1094d41db611b0bd06c7",
+          "url": "https://github.com/ayutaz/piper-plus/commit/b6f51c3b163bba65ebe8db51fec6eeff5e745bec"
+        },
+        "date": 1798260385123,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0506,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 12.9,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 13.3,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 474.6,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 215.1,
             "unit": "MB"
           },
           {
