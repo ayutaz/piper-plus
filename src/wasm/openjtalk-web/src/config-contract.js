@@ -4,12 +4,49 @@
  *
  * - speaker_embedding width: the graph's static width, checked against the
  *   optional top-level `speaker_embedding_dim`; a dynamic width takes the
- *   config value, and with neither the load fails.
+ *   config value, and with neither the load fails. The value must be a JSON
+ *   integer: `192.0` is refused although JSON.parse gives it as 192.
  *
  * @module piper-plus/config-contract
  */
 
 const SPEAKER_EMBEDDING_ERROR_PREFIX = "piper-plus: speaker_embedding: ";
+
+/**
+ * The top-level speaker_embedding_dim of the configs read by
+ * parseConfigJson(), with its source text. A config object built in code has
+ * no entry; a value changed after parsing no longer matches its entry.
+ * @type {WeakMap<object, {value: unknown, source: string}>}
+ */
+const configDimSources = new WeakMap();
+
+/** A JSON integer literal (no fraction, no exponent). */
+const JSON_INTEGER = /^-?(?:0|[1-9]\d*)$/;
+
+/**
+ * Parse config.json text, keeping the source text of the top-level
+ * `speaker_embedding_dim` so that resolveSpeakerEmbeddingDim() can refuse a
+ * non-integer literal such as `192.0`. Where JSON.parse does not hand the
+ * reviver its source text (engines without JSON.parse source text access),
+ * the value is checked as a number only.
+ * @param {string} text
+ * @returns {any} The parsed config.
+ * @throws {SyntaxError} When the text is not JSON.
+ */
+export function parseConfigJson(text) {
+  const sources = new Map();
+  const config = JSON.parse(text, function reviver(key, value, context) {
+    if (key === "speaker_embedding_dim" && typeof context?.source === "string") {
+      sources.set(this, { value, source: context.source });
+    }
+    return value;
+  });
+  const entry = config !== null && typeof config === "object" ? sources.get(config) : undefined;
+  if (entry !== undefined) {
+    configDimSources.set(config, entry);
+  }
+  return config;
+}
 
 /**
  * An Error whose message is `piper-plus: speaker_embedding: <code> (<detail>)`.
@@ -59,10 +96,14 @@ export function resolveSpeakerEmbeddingDim(graphDim, config, options = {}) {
     Object.prototype.hasOwnProperty.call(config, "speaker_embedding_dim") &&
     config.speaker_embedding_dim !== null;
   const configDim = hasConfigDim ? config.speaker_embedding_dim : null;
-  if (hasConfigDim && !isStaticDim(configDim)) {
+  const parsed = hasConfigDim ? configDimSources.get(config) : undefined;
+  const configSource = parsed !== undefined && parsed.value === configDim ? parsed.source : null;
+  const nonIntegerLiteral =
+    configSource !== null && typeof configDim === "number" && !JSON_INTEGER.test(configSource);
+  if (hasConfigDim && (nonIntegerLiteral || !isStaticDim(configDim))) {
     throw speakerEmbeddingError(
       "invalid-config-dim",
-      `config speaker_embedding_dim ${JSON.stringify(configDim)} must be a positive integer`
+      `config speaker_embedding_dim ${nonIntegerLiteral ? configSource : JSON.stringify(configDim)} must be a positive integer`
     );
   }
   if (isStaticDim(graphDim)) {

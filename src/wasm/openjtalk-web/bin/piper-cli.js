@@ -59,13 +59,14 @@
  *
  * Errors ([runtime_feed.cli]): one line on stderr that starts with
  * `piper-plus: `, no stack trace, non-zero exit. A WAV file is written only
- * after its line synthesized (through a temporary file renamed into place),
- * so a failing line leaves no file behind and does not truncate an existing
- * one; the files of the lines before it stay.
+ * after its line synthesized (through a temporary file renamed into place;
+ * a device or a pipe such as /dev/stdout or a FIFO is written directly), so a
+ * failing line leaves no file behind and does not truncate an existing one;
+ * the files of the lines before it stay.
  */
 
 import process, { argv, exit, stdin, stdout, stderr } from 'node:process';
-import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import {
@@ -86,6 +87,7 @@ import {
   readSynthesisOutputs,
 } from '../src/onnx-input-contract.js';
 import { emitModelNotice, getModelNotice } from '../src/model-manager.js';
+import { parseConfigJson } from '../src/config-contract.js';
 
 const HELP = `Usage: piper-plus --model <onnx> --config <json> --json-input [--output-file <wav>]
 
@@ -223,8 +225,18 @@ function readJsonlId(entry, key, source, lineNo) {
   }
 }
 
-/** Write a file whole: a temporary file in the same directory, renamed into place. */
+/**
+ * Write a file whole: a temporary file in the same directory, renamed into
+ * place. A device or a pipe (/dev/stdout, a FIFO) cannot be replaced by a
+ * rename, so it is written directly, as the Go and Python CLIs do; the data
+ * is already complete, so a failed synthesis still never opens it.
+ */
 function writeFileAtomic(path, data) {
+  const stat = statSync(path, { throwIfNoEntry: false });
+  if (stat !== undefined && !stat.isFile()) {
+    writeFileSync(path, data);
+    return;
+  }
   const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.tmp`);
   try {
     writeFileSync(tmp, data);
@@ -346,7 +358,7 @@ async function main() {
 
   let config;
   try {
-    config = JSON.parse(readFileSync(opts.config, 'utf8'));
+    config = parseConfigJson(readFileSync(opts.config, 'utf8'));
   } catch (err) {
     throw new CliError(`config: cannot read ${opts.config} (${err.message})`);
   }

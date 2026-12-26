@@ -13,14 +13,25 @@
 
 import { strict as assert } from "assert";
 import { describe, it } from "node:test";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { dirname, resolve } from "node:path";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import {
+  closeSync,
+  existsSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const BIN = resolve(__dirname, "../../bin/piper-cli.js");
+const REPO_ROOT = resolve(__dirname, "../../../../..");
 
 function runBin(args, stdin = "") {
   return spawnSync("node", [BIN, ...args], {
@@ -449,5 +460,89 @@ describe("piper-plus bin: file shape contract", () => {
       /^import .*onnxruntime-node.*;\s*$/m.test(content),
       false,
     );
+  });
+});
+
+describe("piper-plus bin: --output-file that is not a regular file", () => {
+  // A device or a pipe (/dev/stdout, a FIFO) cannot be replaced by renaming a
+  // temporary file over it, so the WAV is written to it directly, as the Go
+  // and Python CLIs do. POSIX only: Windows has neither /dev/stdout nor mkfifo.
+  const skip = process.platform === "win32" && "no /dev/stdout or mkfifo on Windows";
+  const MODEL = join(REPO_ROOT, "tests/fixtures/onnx_io_kinds/multilingual-prosody.onnx");
+  const CONFIG = `${MODEL}.json`;
+  const LINE = `${JSON.stringify({
+    phoneme_ids: JSON.parse(
+      readFileSync(join(REPO_ROOT, "tests/fixtures/onnx_io_kinds/cases.json"), "utf8"),
+    ).phoneme_ids,
+  })}\n`;
+
+  /** A WAV of the CLI: RIFF/WAVE header and a data chunk of int16 samples. */
+  function assertWav(bytes) {
+    assert.ok(bytes.length > 44, `WAV bytes: ${bytes.length}`);
+    assert.equal(bytes.toString("latin1", 0, 4), "RIFF");
+    assert.equal(bytes.toString("latin1", 8, 12), "WAVE");
+    assert.equal(bytes.readUInt32LE(40), bytes.length - 44, "data size");
+  }
+
+  it("--output-file /dev/stdout writes the WAV to stdout", { skip }, () => {
+    const out = runBin(
+      ["--model", MODEL, "--config", CONFIG, "--json-input", "--output-file", "/dev/stdout"],
+      LINE,
+    );
+    assert.equal(out.status, 0, `stderr:\n${out.stderr}`);
+    assert.doesNotMatch(out.stderr.toString(), /piper-plus: /);
+    assertWav(out.stdout);
+  });
+
+  it("--output-file <fifo> writes the WAV into the FIFO", { skip }, async () => {
+    const dir = mkdtempSync(join(tmpdir(), "piper-cli-fifo-"));
+    const fifo = join(dir, "out.fifo");
+    const copy = join(dir, "copy.wav");
+    try {
+      const made = spawnSync("mkfifo", [fifo]);
+      assert.equal(made.status, 0, `mkfifo: ${made.stderr}`);
+      const copyFd = openSync(copy, "w");
+      const reader = spawn("cat", [fifo], { stdio: ["ignore", copyFd, "ignore"] });
+      closeSync(copyFd);
+      const readerDone = new Promise((done) => reader.on("close", done));
+      const result = spawn(
+        process.execPath,
+        [BIN, "--model", MODEL, "--config", CONFIG, "--json-input", "--output-file", fifo],
+        { stdio: ["pipe", "ignore", "pipe"] },
+      );
+      let stderr = "";
+      result.stderr.on("data", (d) => (stderr += d));
+      result.stdin.end(LINE);
+      const status = await new Promise((done) => result.on("close", done));
+      const stillFifo = statSync(fifo).isFIFO();
+      if (status !== 0 || !stillFifo) {
+        // The reader waits on the FIFO forever when the CLI never opened it
+        // or renamed a file over it: stop it.
+        reader.kill();
+      }
+      await readerDone;
+      assert.equal(status, 0, `stderr:\n${stderr}`);
+      assert.ok(stillFifo, "the FIFO is not replaced by a regular file");
+      assertWav(readFileSync(copy));
+      assert.deepEqual(readdirSync(dir).sort(), ["copy.wav", "out.fifo"], "no temporary file left");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a failing line writes nothing to a regular --output-file", () => {
+    const dir = mkdtempSync(join(tmpdir(), "piper-cli-fail-"));
+    const out = join(dir, "out.wav");
+    try {
+      const result = runBin(
+        ["--model", MODEL, "--config", CONFIG, "--json-input", "--output-file", out],
+        '{"phoneme_ids": "x"}\n',
+      );
+      assertOneErrorLine(result);
+      assert.equal(existsSync(out), false);
+      assert.deepEqual(readdirSync(dir), [], "no temporary file left");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

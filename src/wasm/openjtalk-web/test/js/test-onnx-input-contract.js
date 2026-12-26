@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { resolveSpeakerEmbeddingDim } from "../../src/index.js";
+import { parseConfigJson } from "../../src/config-contract.js";
 import {
   checkIdValue,
   checkSpeakerEmbeddingType,
@@ -164,6 +165,78 @@ describe("ONNX speaker input contract", () => {
       }
     });
   }
+  describe("config.json text: speaker_embedding_dim must be a JSON integer literal", () => {
+    const INVALID = (literal) => (err) =>
+      err.code === "invalid-config-dim" &&
+      err.message ===
+        `piper-plus: speaker_embedding: invalid-config-dim (config speaker_embedding_dim ${literal} must be a positive integer)`;
+    for (const literal of ["192.0", "1.92e2", "192E0", "192e+0", "19200e-2"]) {
+      it(`${literal} is invalid-config-dim although JSON.parse gives 192`, () => {
+        const config = parseConfigJson(`{"speaker_embedding_dim": ${literal}}`);
+        assert.equal(config.speaker_embedding_dim, 192);
+        for (const dim of [192, "embedding_dim"]) {
+          assert.throws(
+            () => resolveSpeakerEmbeddingDim(dim, config),
+            INVALID(literal),
+            `graph ${dim}`
+          );
+          assert.throws(
+            () => readSpeakerInputContract(session(dim), config),
+            INVALID(literal),
+            `contract, graph ${dim}`
+          );
+        }
+      });
+    }
+    it("the integer literal 192 is accepted", () => {
+      const config = parseConfigJson(
+        '{"audio": {"sample_rate": 22050}, "speaker_embedding_dim": 192}'
+      );
+      assert.equal(resolveSpeakerEmbeddingDim(192, config), 192);
+      assert.equal(resolveSpeakerEmbeddingDim("embedding_dim", config), 192);
+    });
+    it("only the top-level key is read", () => {
+      const config = parseConfigJson(
+        '{"inference": {"speaker_embedding_dim": 1.0}, "speaker_embedding_dim": 192}'
+      );
+      assert.equal(resolveSpeakerEmbeddingDim("embedding_dim", config), 192);
+    });
+    it("a model without speaker_embedding ignores the literal", () => {
+      assert.equal(
+        resolveSpeakerEmbeddingDim(null, parseConfigJson('{"speaker_embedding_dim": 192.0}')),
+        null
+      );
+    });
+    it("a config object built in code has no literal: 192.0 is 192", () => {
+      assert.equal(resolveSpeakerEmbeddingDim(192, { speaker_embedding_dim: 192.0 }), 192);
+      const copy = { ...parseConfigJson('{"speaker_embedding_dim": 192.0}') };
+      assert.equal(resolveSpeakerEmbeddingDim(192, copy), 192);
+    });
+    it("a value changed after parsing is checked as the new value", () => {
+      const config = parseConfigJson('{"speaker_embedding_dim": 192.0}');
+      config.speaker_embedding_dim = 256;
+      assert.equal(resolveSpeakerEmbeddingDim("embedding_dim", config), 256);
+    });
+    it("without JSON.parse source text access the value is checked as a number", () => {
+      const original = JSON.parse;
+      JSON.parse = (text, reviver) =>
+        original(
+          text,
+          reviver &&
+            function (key, value) {
+              return reviver.call(this, key, value);
+            }
+        );
+      let config;
+      try {
+        config = parseConfigJson('{"speaker_embedding_dim": 192.0}');
+      } finally {
+        JSON.parse = original;
+      }
+      assert.equal(resolveSpeakerEmbeddingDim(192, config), 192);
+      assert.throws(() => parseConfigJson("{not json"), SyntaxError);
+    });
+  });
   it("a model without speaker_embedding ignores speaker_embedding_dim", () => {
     const contract = readSpeakerInputContract(
       { inputNames: ["input"] },

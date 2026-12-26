@@ -162,9 +162,14 @@ function caseConfig(testCase, configOverride = {}) {
  * recording every feed (into `runs`) and every console.warn (warmup failures
  * are warned). `configOverride` replaces keys of the case's config.json.
  */
-async function initializeCase(testCase, { configOverride, runs = [] } = {}) {
+async function initializeCase(testCase, { configOverride, configText, runs = [] } = {}) {
   const bytes = readFileSync(join(REPO_ROOT, testCase.model));
   const config = caseConfig(testCase, configOverride);
+  // configText: the body of config.json as served (a Response has both).
+  const response =
+    configText === undefined
+      ? { ok: true, json: async () => config }
+      : { ok: true, json: async () => JSON.parse(configText), text: async () => configText };
   const session = await ort.InferenceSession.create(bytes, { executionProviders: ["wasm"] });
   const tracked = {
     inputNames: session.inputNames,
@@ -188,7 +193,7 @@ async function initializeCase(testCase, { configOverride, runs = [] } = {}) {
       warmupErrors.push(...args.filter((a) => a instanceof Error));
     }
   };
-  globalThis.fetch = async () => ({ ok: true, json: async () => config });
+  globalThis.fetch = async () => response;
   let piper;
   try {
     piper = await PiperPlus.initialize({
@@ -724,6 +729,67 @@ describe("speaker_embedding width resolved at load from the graph and config.jso
       }
     });
   }
+
+  // JSON.parse gives 192.0 as the number 192, so the literal is what is
+  // checked: like Python, Go and C++, a non-integer literal is refused.
+  /** config.json text of the case with speaker_embedding_dim written as `literal`. */
+  function configTextWithDim(testCase, literal) {
+    const text = JSON.stringify(caseConfig(testCase, { speaker_embedding_dim: 7 }));
+    assert.ok(text.includes('"speaker_embedding_dim":7'));
+    return text.replace('"speaker_embedding_dim":7', `"speaker_embedding_dim":${literal}`);
+  }
+  for (const [testCase, literal] of [
+    [staticCase, "192.0"],
+    [staticCase, "1.92e2"],
+    [symbolicCase, "192.0"],
+    [symbolicCase, "192E0"],
+  ]) {
+    const prefix = "piper-plus: speaker_embedding: invalid-config-dim";
+    it(`PiperPlus: ${testCase.name} with speaker_embedding_dim ${literal} in config.json fails the load with invalid-config-dim`, async () => {
+      const runs = [];
+      await assert.rejects(
+        initializeCase(testCase, { configText: configTextWithDim(testCase, literal), runs }),
+        startsWith(`${prefix} (config speaker_embedding_dim ${literal} must be a positive integer)`)
+      );
+      assert.equal(runs.length, 0, "no warmup run");
+    });
+
+    it(`CLI: ${testCase.name} with speaker_embedding_dim ${literal} in config.json exits 1 with invalid-config-dim`, () => {
+      const dir = mkdtempSync(join(tmpdir(), "onnx-io-kinds-dim-"));
+      const out = join(dir, "out.wav");
+      const configPath = join(dir, "config.json");
+      writeFileSync(configPath, configTextWithDim(testCase, literal));
+      try {
+        const result = runCli(testCase, [{ phoneme_ids: FIXTURE.phoneme_ids }], out, configPath);
+        assertCliErrorLine(result, prefix);
+        assert.equal(result.status, 1);
+        assert.equal(result.feeds.length, 0, "no session.run");
+        assert.equal(existsSync(out), false);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
+
+  it("PiperPlus / CLI: the integer literal 192 in config.json still loads", async () => {
+    const text = configTextWithDim(staticCase, "192");
+    const { piper } = await initializeCase(staticCase, { configText: text });
+    piper.dispose();
+    const dir = mkdtempSync(join(tmpdir(), "onnx-io-kinds-dim-"));
+    const configPath = join(dir, "config.json");
+    writeFileSync(configPath, text);
+    try {
+      const result = runCli(
+        staticCase,
+        [{ phoneme_ids: FIXTURE.phoneme_ids }],
+        join(dir, "out.wav"),
+        configPath
+      );
+      assert.equal(result.status, 0, `stderr:\n${result.stderr}`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   it("CLI: a dynamic width feeds speaker_embedding_dim zeros, not 192", () => {
     const dir = mkdtempSync(join(tmpdir(), "onnx-io-kinds-dim-"));

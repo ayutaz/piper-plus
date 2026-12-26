@@ -29,6 +29,7 @@ import {
 
 // The speaker_embedding width rule every runtime shares (Issue #1082).
 export { resolveSpeakerEmbeddingDim } from "./config-contract.js";
+import { parseConfigJson } from "./config-contract.js";
 
 // Re-export the SSML parser from `@piper-plus/g2p` at the top-level so that
 // `piper-plus` consumers do not need a second package dependency to detect /
@@ -851,7 +852,11 @@ export class PiperPlus {
           `Failed to fetch config: ${configResponse.status} ${configResponse.statusText}`
         );
       }
-      this._config = await configResponse.json();
+      // Read as text so that speaker_embedding_dim 192.0 is told apart from 192.
+      this._config =
+        typeof configResponse.text === "function"
+          ? parseConfigJson(await configResponse.text())
+          : await configResponse.json();
 
       // --- PUA compatibility check ------------------------------------------
       const puaCheck = checkPuaCompat(this._config.pua_compat_version);
