@@ -4,6 +4,43 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+// Files the installed package must hold besides its export targets. The local
+// modules are every file the exports and the bin reach through relative
+// imports; test/js/test-npm-distribution.js follows the imports and fails when
+// one of them is missing here.
+export const REQUIRED_FILES = Object.freeze([
+  "bin/piper-cli.js",
+  "src/abort.js",
+  "src/audio-backend-factory.js",
+  "src/audio-result.js",
+  "src/cache-manager.js",
+  "src/config-contract.js",
+  "src/index.js",
+  "src/jsonl-prosody.js",
+  "src/kaldi-fbank.js",
+  "src/language-code.js",
+  "src/model-manager.js",
+  "src/onnx-input-contract.js",
+  "src/phonemizer-compat.js",
+  "src/phonemizer/composite-phonemizer.js",
+  "src/phonemizer/js-g2p-adapter.js",
+  "src/phonemizer/rust-wasm-adapter.js",
+  "src/sanitize.js",
+  "src/scales.js",
+  "src/short-text.js",
+  "src/speaker-encoder.js",
+  "src/streaming-pipeline.js",
+  "src/timing.js",
+  "src/webgpu-session-manager.js",
+  "assets/pinyin_single.json",
+  "assets/pinyin_phrases.json",
+  "dist/rust-wasm/piper_plus_wasm.js",
+  "dist/rust-wasm/piper_plus_wasm_bg.wasm",
+  "README.npm.md",
+  "LICENSE.md",
+  "THIRD-PARTY-LICENSES.md",
+]);
+
 export function verifyDistribution(nodeModules, expectedVersion) {
   const root = path.resolve(nodeModules, "piper-plus");
   const pkg = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
@@ -34,19 +71,7 @@ export function verifyDistribution(nodeModules, expectedVersion) {
       throw new Error(`Invalid package export: ${target}`);
     }
   }
-  const required = [
-    ...exports,
-    "src/onnx-input-contract.js",
-    "src/config-contract.js",
-    "assets/pinyin_single.json",
-    "assets/pinyin_phrases.json",
-    "dist/rust-wasm/piper_plus_wasm.js",
-    "dist/rust-wasm/piper_plus_wasm_bg.wasm",
-    "README.npm.md",
-    "LICENSE.md",
-    "THIRD-PARTY-LICENSES.md",
-  ];
-  for (const file of required) {
+  for (const file of [...exports, ...REQUIRED_FILES]) {
     const target = path.join(root, file);
     if (!existsSync(target) || !statSync(target).isFile() || !statSync(target).size) {
       throw new Error(`Distribution missing required file: ${file}`);

@@ -130,6 +130,240 @@ python scripts/audio_quality_metrics.py diff \
   --output /tmp/audio-mos-diff.md
 ```
 
+## Per-language evaluation (#1441)
+
+### Manifest schema v2
+
+`tests/fixtures/audio-corpus/manifest.json` is schema v2. Every language in
+`languages` (ja, en, zh, es, fr, pt) has at least one sample of every
+`required_categories` entry: `short`, `long`, `question`, `number`,
+`proper_noun` and `mixed` (code-switching). `ssml` and `pua` are
+`optional_categories` kept for EOS trim, SSML break and PUA regressions. The
+schema v1 sample IDs are unchanged, so metrics of older runs still line up by
+ID. Every sample states three fields explicitly, with `null` or `unchecked`
+when the value is not known:
+
+| Field | Values | Used for |
+|---|---|---|
+| `training_overlap` | `none` / `present` / `unchecked` | whether the text is in the training data. Every checked-in sample is `unchecked`: the training transcripts are not available to CI |
+| `expected_phonemes` | `null`, a list of phoneme strings, or a space-separated string | PER. Only a reviewed reading belongs here. The checked-in corpus has none yet |
+| `reference_audio` | `null` or `{"path": <relative to the manifest>, "sha256", "speaker"}` | reference-based metrics. `compute --reference-dir DIR` uses `DIR/<id>.wav` first |
+
+A v1 manifest still loads: its samples get `unchecked` / `null` for the three
+fields. The reason is that the metrics JSON and the older evaluator only key on
+sample IDs, and a v1 copy outside this repository keeps working. A v1 manifest
+cannot pass the coverage check, because it declares no required categories. An
+unknown `schema_version` is rejected. To check a manifest (schema, the enum
+values, declared categories and languages, and the language x category
+coverage):
+
+```bash
+python scripts/audio_quality_metrics.py check-manifest \
+  --manifest tests/fixtures/audio-corpus/manifest.json
+```
+
+### Metrics
+
+`compute` writes a `signal` block for every sample, next to `quality` and
+`asr`. `signal.metrics` always has every key. A value that could not be
+measured is `null`, and `signal.na_reasons` gives the reason. It is never 0.
+
+| Metric | Needs | Method |
+|---|---|---|
+| `per` | `expected_phonemes` and the front-end phonemes that `synthesize` records per sample | Levenshtein distance over phoneme tokens divided by the reference length. `per_source` is `synthesis_frontend_phonemes`: this is a front-end (G2P) PER, not a phoneme recognizer |
+| `speech_span_sec`, `leading_silence_sec`, `trailing_silence_sec`, `pause_count`, `pause_total_sec`, `pause_max_sec` | audio | 10 ms frames, -40 dBFS threshold. An internal silence of at least 150 ms counts as a pause |
+| `f0_mean_hz`, `f0_std_hz`, `f0_median_hz`, `voiced_ratio` | audio | normalized autocorrelation, 60-500 Hz, 40 ms frames, 10 ms hop |
+| `f0_rmse_cents`, `vuv_error_rate`, `high_band_lsd_db` | a reference recording at the same sample rate | the frames are aligned first. The method goes in `signal.alignment`: `dtw` on log-magnitude spectra (euclidean distance, symmetric steps), or `linear` with `dtw_skipped_reason` when the DTW matrix would exceed 2,250,000 cells. The high band is 4 kHz and up, over reference frames above the silence threshold |
+| `speaker_similarity` | `--speaker-embeddings FILE` (`{"embeddings": {id: {"reference": [...], "synthesized": [...]}}}`) | cosine similarity. The evaluator does not run a speaker encoder |
+
+The fixed analysis settings are recorded in `provenance.signal_config`. The
+signal metrics need numpy (already a runtime dependency, no new package).
+Without numpy every signal value is `null` with the reason `numpy_unavailable`.
+PER is pure Python and is still computed.
+
+A `null` is counted as one of two kinds. Neither kind is averaged or turned
+into 0:
+
+- not applicable: the input the metric needs does not exist by design
+  (`no_reference_audio`, `no_expected_phonemes`, `no_speaker_embedding`,
+  `synthesis_mode_not_applicable`, or a mode N/A reason).
+- missing: everything else, such as `missing_audio`, `audio_error`,
+  `no_hypothesis_phonemes`, `reference_audio_unreadable`,
+  `no_voiced_frames` or `numpy_unavailable`.
+
+### Synthesis modes
+
+`synthesize --mode` takes `inference` (the default), `posterior_reconstruction`
+or `mas_aligned_prior`. The last two need a training checkpoint
+(`--checkpoint`) and a recording of the text. Until they are implemented they
+write a per-sample N/A to `synthesis.json` and do not load a voice. The reason
+is `requires_training_checkpoint`, `requires_reference_recording` or
+`not_implemented`. `compute` turns those samples into rows with `mode_status`
+and the status `not_applicable`, and does not treat them as audio failures.
+`diff` and `language-report` refuse to compare runs of different modes. A
+`synthesis.json` written before the mode existed counts as `inference`.
+
+### Per-language JSON and comparison table
+
+```bash
+python scripts/audio_quality_metrics.py language-report \
+  --metrics /tmp/audio-mos-candidate.json \
+  --baseline /tmp/audio-mos-baseline.json \
+  --output-json /tmp/audio-mos-language-report.json \
+  --output-md /tmp/audio-mos-language-report.md
+```
+
+The JSON (`kind: audio_language_report`) has, for every language and metric,
+`n`, `missing`, `not_applicable`, `mean`, `min` and `max`, and the missing
+reasons. A language reports only the error-rate unit it uses (CER for ja, zh
+and ko, WER for the others). With `--baseline` it also has these fields:
+
+- `comparison.languages.<lang>.<metric>`: the baseline and candidate means,
+  `delta`, the threshold and `missing_increase`, the number of values the
+  baseline measured and the candidate did not, or samples that are gone. A
+  metric is `regressed` when the change passes the threshold or any value went
+  missing. `regressed_languages` therefore names a language that got worse on
+  its own even when the mean over all languages did not move.
+  `missing_languages` and `missing_samples` list what disappeared.
+- `input_mismatch`: a different manifest SHA-256, synthesis model, config,
+  manifest, inference settings or mode, `signal_config`, or whisper.cpp model
+  or revision. Also a candidate sample the baseline does not have
+  (`sample_set`), a sample whose language changed, or a sample whose
+  error-rate unit changed. A mismatch makes the command exit with 2, after it
+  writes the report. `--allow-input-mismatch` reports the mismatch without
+  failing.
+
+The default thresholds, in the bad direction, are CER, WER and PER +0.05,
+`f0_rmse_cents` +50, `vuv_error_rate` +0.05, `high_band_lsd_db` +1.0,
+`speaker_similarity` -0.05, `silence_ratio` +0.05, `pcm_saturation_fraction`
++0.001, `pause_total_sec` +0.25 s, and `duration_sec` ±15 % relative.
+`--threshold METRIC=VALUE` overrides one of them. `--fail-on-regression` exits
+with 1 when a language regressed. The JSON records `argv` and the SHA-256 of
+both inputs, with sorted keys and no timestamps, so the same inputs give the
+same file. The manual Audio MOS Proxy run writes and uploads this report.
+
+### Performance under fixed conditions
+
+`tools/benchmark/generate_samples.py` measures every sentence under fixed
+conditions. `--warmup N` (default 2) sets the unmeasured runs, `--repeats N`
+(default 1) the measured runs, and `--intra-op-threads N` /
+`--inter-op-threads N` (default 1) the ONNX Runtime threads for piper-plus
+models. The session reads its thread counts back and stops if they differ
+from the request (for example when `PIPER_PLUS_INTRA_THREADS` overrides
+them), so the record matches what ran.
+
+`generation_results.json` records the following:
+
+- `measurement_conditions`: `warmup`, `repeats`, the two thread counts,
+  `device`, `onnxruntime_version`, `providers`, `platform`, `machine`,
+  `processor`, `cpu_count`, `python_version`, `percentile_method` (linear
+  interpolation) and `rtf_definition`.
+- per model: `model_size_bytes`, `threads_controlled` (false for external
+  commands), `peak_rss_bytes` and `peak_rss_scope`. `peak_rss_bytes` is the
+  peak of the whole process, and `null` with `peak_rss_reason` where
+  `resource` is not available.
+- per sample: `latency_sec` (one entry per repeat), `rtf` (= `rtf_p50`),
+  `rtf_p95`, `input_chars` and `input_phonemes`.
+
+External commands are run warmup + repeats times as well; pass `--warmup 0`
+for a network service that should be called once.
+
+`compute_metrics.py` adds `rtf_p50`, `rtf_p95`, `latency_sec_p50`,
+`latency_sec_p95`, `latency_sec_n` and `latency_sec_missing` to the
+per-model, per-language aggregate. It also carries
+`measurement_conditions` and the model records into `metrics.json`. To compare
+two runs (or `--baseline-model` / `--candidate-model` within one run) per
+model and language, use the following command:
+
+```bash
+uv run python tools/benchmark/compute_metrics.py \
+    --compare-baseline baseline/metrics.json \
+    --compare-candidate candidate/metrics.json \
+    --compare-output comparison.json \
+    --compare-markdown comparison.md
+```
+
+`comparison.json` (`kind: benchmark_language_comparison`) flags a regressed
+language even when the average over languages hides it. The default
+thresholds are RTF and latency p50/p95 +10 % relative, `utmos_mean` -0.10,
+`silence_ratio_mean` +0.05, `rms_db_mean` ±3 dB and `duration_sec_mean` ±15 %
+relative. A language, sample or value the baseline had and the candidate lacks
+counts as missing and as a regression. The comparison also lists input
+mismatches: different warmup, repeats, threads or ONNX Runtime version, a
+different sample set, or a different text for a `text_id`. The command exits
+with 2 on an input mismatch unless `--allow-input-mismatch` is given, and with
+1 under `--fail-on-regression`.
+
+### Randomized A/B listening test
+
+The A/B preference test is collected and aggregated separately from the
+metrics above. Its output (`kind: ab_summary`) is never merged into a metrics
+file.
+
+1. Generate both systems into one samples directory
+   (`{samples_dir}/{system}/{lang}/{text_id}.wav`).
+2. Assign trials. The order of the trials and which side plays A are
+   randomized per rater, and the same `--seed` gives the same plan. Within each
+   language A is on the left in half of a rater's trials:
+
+   ```bash
+   uv run python tools/benchmark/ab_test.py assign \
+       --samples-dir /tmp/mos_samples --system-a candidate --system-b baseline \
+       --raters 20 --seed 1441 --output ab_plan.json \
+       --response-template ab_responses.csv
+   ```
+
+   An item that only one system has goes to `unpaired_items` in the plan
+   instead of being dropped.
+3. Give each rater their rows of `ab_responses.csv` (`rater_id`, `trial_id`,
+   `left_path`, `right_path`, `choice`). The rater plays left then right, and
+   writes `left`, `right` or `tie` in `choice` without seeing the system names.
+4. Aggregate the returned CSV or JSON files:
+
+   ```bash
+   uv run python tools/benchmark/ab_test.py aggregate \
+       --plan ab_plan.json --responses rater-01.csv rater-02.csv \
+       --output ab_summary.json
+   ```
+
+   The summary maps the sides back to systems. For the whole test and for each
+   language it gives `wins_a`, `wins_b`, `ties`, `preference_a` (ties
+   excluded) and an exact two-sided sign-test `p_value`. A trial with no answer
+   is `missing`. An unknown choice, a trial that is not in the plan, the wrong
+   rater, or several answers to one trial is `invalid`. Neither is counted as a
+   tie or a loss. With no decided trial, `preference_a` and `p_value` are
+   `null`.
+
+Record the seed, the plan file and the two system revisions with the summary.
+
+### CI fixtures versus real-audio evaluation
+
+The tests (`tests/scripts/test_audio_quality_metrics.py`,
+`tests/scripts/test_audio_signal_metrics.py`,
+`tests/scripts/test_audio_mos_proxy_workflow.py`,
+`tools/benchmark/test_benchmark.py` and `tools/benchmark/test_ab_test.py`)
+use generated tones, fake sessions and fake recognizers. They check the
+computation and the detection of regressions, missing values and input
+mismatches, not the quality of a model. No real-audio result has been produced
+by this change. To resume a real evaluation, use these steps:
+
+1. Run the manual Audio MOS Proxy (`gh workflow run audio-mos-proxy.yml ...`,
+   above) and keep its artifact: metrics, the per-language report and
+   provenance. Extend `--languages` beyond `ja,en` in the workflow when the
+   other languages should be scored by whisper.cpp.
+2. For PER, add reviewed readings to `expected_phonemes`. For reference-based
+   metrics, record the manifest texts, place them as `DIR/<id>.wav`, and pass
+   `--reference-dir DIR` to `compute`. Fill in `training_overlap` after
+   comparing the texts with the training transcripts.
+3. For speaker similarity, extract embeddings of the reference and the
+   synthesized audio with the speaker encoder of the model under test, and pass
+   them with `--speaker-embeddings`.
+4. Posterior reconstruction and MAS-aligned prior synthesis need an
+   implementation that loads the training checkpoint (piper_train). Until then
+   `--mode` records the N/A reason.
+5. Run the A/B test above with human raters. Record the model revisions and
+   SHA-256 values, the seed, the data split and the commands with the results.
+
 ## Components
 
 ### `generate_samples.py`
@@ -152,7 +386,9 @@ Reads a `models.yaml` definition file and synthesises one WAV per
   `command` are expanded from `os.environ` at load time so the same config
   file works on different hosts.
 - Records wall-clock inference seconds and audio duration to derive RTF, and
-  writes the aggregated `generation_results.json` next to the samples.
+  writes the aggregated `generation_results.json` next to the samples. The
+  warmup, repeat and thread settings and the recorded conditions are described
+  in [Performance under fixed conditions](#performance-under-fixed-conditions).
 
 ### `compute_metrics.py`
 
@@ -338,9 +574,10 @@ Open `survey.html` in any modern browser, rate each clip 1-5, then click
 
 - [`CONTRIBUTING_MODELS.md`](../CONTRIBUTING_MODELS.md) — guide for
   contributing new models that may then be benchmarked here.
-- `tools/benchmark/test_benchmark.py` — pytest suite that exercises the
-  three scripts with mock WAVs (no real TTS models required); run via
-  `uv run python -m pytest tools/benchmark/test_benchmark.py -v`.
+- `tools/benchmark/test_benchmark.py` and `tools/benchmark/test_ab_test.py` —
+  pytest suites that exercise the scripts with mock WAVs and fake sessions (no
+  real TTS models required); run via
+  `uv run python -m pytest tools/benchmark/ -v`.
 - `tools/benchmark/models.yaml` — current list of evaluation targets.
 - `tools/benchmark/texts/{ja,en,zh,es,fr,pt}.txt` — 10-sentence fixtures
   per language (60 sentences total).
