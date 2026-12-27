@@ -11,6 +11,15 @@ public sealed class CacheStorageTests
     // Embedded so the real ONNX regression cannot silently skip a missing fixture.
     private const string ModelBase64 = "CAg6hRMKQwoRc3BlYWtlcl9lbWJlZGRpbmcSBG1lYW4iClJlZHVjZU1lYW4qCwoEYXhlc0ABoAEHKg8KCGtlZXBkaW1zGAGgAQIKKAoEbWVhbgoEYXhlcxIPZW1iZWRkaW5nX2F1ZGlvIglVbnNxdWVlemUKJgoEd2F2ZQoPZW1iZWRkaW5nX2F1ZGlvEgh1bm1hc2tlZCIDQWRkChwKCHVubWFza2VkEgZvdXRwdXQiCElkZW50aXR5EhNlbWJlZGRpbmctZGltZW5zaW9uKg0IARAHOgECQgRheGVzKpIQCAEIAQiABBABIoAQAAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAD8AAAC/AAAAPwAAAL9CBHdhdmVaHQoFaW5wdXQSFAoSCAcSDgoCCAEKCBIGbGVuZ3RoWhsKDWlucHV0X2xlbmd0aHMSCgoICAcSBAoCCAFaFAoGc2NhbGVzEgoKCAgBEgQKAggDWiQKEXNwZWFrZXJfZW1iZWRkaW5nEg8KDQgBEgkKAggBCgMIwAFiHQoGb3V0cHV0EhMKEQgBEg0KAggBCgIIAQoDCIAEQgQKABAN";
 
+    /// <summary>
+    /// <see cref="SessionFactory.Create"/> through <see cref="ChildProcessGate"/>:
+    /// these tests delete the model's directory, and a CLI test that starts a
+    /// child meanwhile would hand it ORT's open handle to the model (or to the
+    /// cache temp), which on Windows keeps the directory from being deleted.
+    /// </summary>
+    private static InferenceSession CreateSession(string model, ILogger? logger = null) =>
+        ChildProcessGate.Open(() => SessionFactory.Create(model, logger: logger));
+
     [Fact]
     public void Create_ReadOnlyModelDirectory_StillRunsInference()
     {
@@ -27,7 +36,7 @@ public sealed class CacheStorageTests
             File.SetUnixFileMode(directory, UnixFileMode.UserRead | UnixFileMode.UserExecute);
             Assert.Throws<UnauthorizedAccessException>(
                 () => File.WriteAllText(Path.Join(directory, "permission-probe"), "blocked"));
-            using InferenceSession session = SessionFactory.Create(Path.Join(directory, "model.onnx"));
+            using InferenceSession session = CreateSession(Path.Join(directory, "model.onnx"));
             AssertRunsInference(session);
             Assert.False(File.Exists(Path.Join(directory, "model.cpu.opt.onnx")));
             Assert.Empty(Directory.GetFiles(directory, "*.tmp"));
@@ -46,7 +55,7 @@ public sealed class CacheStorageTests
         try
         {
             string model = Path.Join(directory, "model.onnx");
-            using (InferenceSession session = SessionFactory.Create(model))
+            using (InferenceSession session = CreateSession(model))
             {
                 AssertRunsInference(session);
             }
@@ -54,7 +63,7 @@ public sealed class CacheStorageTests
             Assert.True(File.Exists(Path.Join(directory, "model.cpu.opt.onnx")));
             Assert.True(File.Exists(Path.Join(directory, "model.cpu.opt.onnx.ok")));
             Assert.Empty(Directory.GetFiles(directory, "*.tmp"));
-            using InferenceSession cached = SessionFactory.Create(model);
+            using InferenceSession cached = CreateSession(model);
             AssertRunsInference(cached);
         }
         finally
@@ -71,7 +80,7 @@ public sealed class CacheStorageTests
         {
             string model = Path.Join(directory, "model.onnx");
             File.WriteAllText(model, "invalid ONNX model");
-            Assert.Throws<OnnxRuntimeException>(() => SessionFactory.Create(model));
+            Assert.Throws<OnnxRuntimeException>(() => CreateSession(model));
         }
         finally
         {
@@ -115,7 +124,9 @@ public sealed class CacheStorageTests
             InferenceSession[] sessions = new InferenceSession[8];
             try
             {
-                Parallel.For(0, sessions.Length, i => sessions[i] = SessionFactory.Create(model));
+                // One gate around the whole loop: the loads stay concurrent, and
+                // no child is started while any of them has a file open.
+                ChildProcessGate.Open(() => Parallel.For(0, sessions.Length, i => sessions[i] = SessionFactory.Create(model)));
                 foreach (InferenceSession session in sessions)
                 {
                     AssertRunsInference(session);
@@ -150,7 +161,7 @@ public sealed class CacheStorageTests
             // A directory where the cache file belongs: the rename onto it
             // fails, as when another writer holds the file open on Windows.
             Directory.CreateDirectory(Path.Join(directory, "model.cpu.opt.onnx"));
-            using (InferenceSession session = SessionFactory.Create(model))
+            using (InferenceSession session = CreateSession(model))
             {
                 AssertRunsInference(session);
             }
@@ -177,7 +188,7 @@ public sealed class CacheStorageTests
             // writer replaces it while this reader opens it (Windows error 13).
             File.WriteAllBytes(cache, [0x00, 0x01, 0x02]);
             File.WriteAllText(cache + ".ok", "ok");
-            using (InferenceSession session = SessionFactory.Create(model))
+            using (InferenceSession session = CreateSession(model))
             {
                 AssertRunsInference(session);
             }
@@ -206,7 +217,7 @@ public sealed class CacheStorageTests
             byte[] broken = [0x00, 0x01, 0x02];
             File.WriteAllBytes(cache, broken);
             File.WriteAllText(cache + ".ok", "ok");
-            using (InferenceSession session = SessionFactory.Create(model))
+            using (InferenceSession session = CreateSession(model))
             {
                 AssertRunsInference(session);
             }
@@ -216,7 +227,7 @@ public sealed class CacheStorageTests
             Assert.Empty(Directory.GetFiles(directory, "*.tmp"));
 
             var log = new RecordingLogger();
-            using InferenceSession cached = SessionFactory.Create(model, logger: log);
+            using InferenceSession cached = CreateSession(model, log);
             AssertRunsInference(cached);
             Assert.DoesNotContain(log.Entries, e => e.Message.Contains("Could not load cached model"));
         }
@@ -248,7 +259,7 @@ public sealed class CacheStorageTests
                 }
             });
 
-            using (InferenceSession session = SessionFactory.Create(model, logger: log))
+            using (InferenceSession session = CreateSession(model, log))
             {
                 AssertRunsInference(session);
             }
@@ -275,7 +286,7 @@ public sealed class CacheStorageTests
             string model = Path.Join(directory, "model.onnx");
             Directory.CreateDirectory(Path.Join(directory, "model.cpu.opt.onnx"));
             var log = new RecordingLogger();
-            using (InferenceSession session = SessionFactory.Create(model, logger: log))
+            using (InferenceSession session = CreateSession(model, log))
             {
                 AssertRunsInference(session);
             }
@@ -303,7 +314,7 @@ public sealed class CacheStorageTests
             string model = Path.Join(directory, "model.onnx");
             string cache = Path.Join(directory, "model.cpu.opt.onnx");
             File.WriteAllText(cache + ".ok", "ok");
-            using (InferenceSession session = SessionFactory.Create(model))
+            using (InferenceSession session = CreateSession(model))
             {
                 AssertRunsInference(session);
             }
@@ -311,7 +322,7 @@ public sealed class CacheStorageTests
             Assert.True(File.Exists(cache), "the cache must be published next to the lone sentinel");
             Assert.True(File.Exists(cache + ".ok"));
             Assert.Empty(Directory.GetFiles(directory, "*.tmp"));
-            using InferenceSession cached = SessionFactory.Create(model);
+            using InferenceSession cached = CreateSession(model);
             AssertRunsInference(cached);
         }
         finally
@@ -334,7 +345,7 @@ public sealed class CacheStorageTests
             byte[] staged = [0x10, 0x20, 0x30, 0x40];
             File.WriteAllText(model, "invalid ONNX model");
             File.WriteAllBytes(cache, staged);
-            Assert.Throws<OnnxRuntimeException>(() => SessionFactory.Create(model));
+            Assert.Throws<OnnxRuntimeException>(() => CreateSession(model));
             Assert.True(File.Exists(cache), "a cache without a sentinel must not be deleted");
             Assert.Equal(staged, File.ReadAllBytes(cache));
             Assert.False(File.Exists(cache + ".ok"));
@@ -357,7 +368,7 @@ public sealed class CacheStorageTests
             string cache = Path.Join(directory, "model.cpu.opt.onnx");
             byte[] staged = [0x10, 0x20, 0x30, 0x40];
             File.WriteAllBytes(cache, staged);
-            using (InferenceSession session = SessionFactory.Create(model))
+            using (InferenceSession session = CreateSession(model))
             {
                 AssertRunsInference(session);
             }

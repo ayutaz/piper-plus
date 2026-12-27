@@ -43,27 +43,9 @@ import soundfile as sf
 
 
 # isort: split
-# pyopenjtalk (under piper_plus_g2p) imports onnxruntime on its own; the first
-# import must be the one that keeps ONNX Runtime's start-up lines off stderr
-# (docs/spec/output-file-contract.toml [ort_log]).
-import piper_train.quiet_onnxruntime  # noqa: F401
-
-
-# isort: split
-from piper_plus_g2p.base import Phonemizer
-from piper_plus_g2p.ssml import SSMLParser, is_ssml_envelope
-from piper_train.infer_onnx import (
-    EncodedPhonemes,
-    LanguageNotInModelError,
-    encode_text,
-    get_text_phonemizer,
-    ids_have_bos_eos,
-    prepare_short_text_input,
-    resolve_hop_size,
-    resolve_language_id,
-    trim_short_text_output,
-)
-from piper_train.model_manager import print_model_notice
+# pyopenjtalk (under piper_plus_g2p) imports onnxruntime on its own; ort_utils
+# imports it first, the way that keeps ONNX Runtime's start-up lines off
+# stderr (docs/spec/output-file-contract.toml [ort_log]).
 from piper_train.ort_utils import (
     SPEAKER_ID_ERROR_PREFIX,
     build_conditioning_feed,
@@ -81,6 +63,23 @@ from piper_train.ort_utils import (
     short_repr,
     warmup_onnx_session,
 )
+
+
+# isort: split
+from piper_plus_g2p.base import Phonemizer
+from piper_plus_g2p.ssml import SSMLParser, is_ssml_envelope
+from piper_train.infer_onnx import (
+    EncodedPhonemes,
+    LanguageNotInModelError,
+    encode_text,
+    get_text_phonemizer,
+    ids_have_bos_eos,
+    prepare_short_text_input,
+    resolve_hop_size,
+    resolve_language_id,
+    trim_short_text_output,
+)
+from piper_train.model_manager import print_model_notice
 from piper_train.output_file import (
     ErrorLine,
     carries_stderr,

@@ -178,6 +178,15 @@ public sealed class SessionFactoryTests
     // COLD-M5 + F1/D5: 最適化済みモデルキャッシュ テスト
     // ================================================================
 
+    /// <summary>
+    /// <see cref="SessionFactory.Create"/> through <see cref="ChildProcessGate"/>:
+    /// these tests delete the model's directory, and a CLI test that starts a
+    /// child meanwhile would hand it ORT's open handle to the model, which on
+    /// Windows keeps the directory from being deleted.
+    /// </summary>
+    private static InferenceSession CreateGated(string modelPath) =>
+        ChildProcessGate.Open(() => SessionFactory.Create(modelPath));
+
     /// <summary>Helper: build device-labelled cache path (mirrors SessionFactory logic).</summary>
     private static string BuildCachePath(string modelPath, string deviceLabel)
         => Path.ChangeExtension(modelPath, $".{deviceLabel}.opt.onnx");
@@ -265,7 +274,7 @@ public sealed class SessionFactoryTests
 
             // Create() will fail at the source model load step (not real
             // ONNX); it must not have touched the .opt.onnx.
-            Assert.ThrowsAny<Exception>(() => SessionFactory.Create(modelPath));
+            Assert.ThrowsAny<Exception>(() => CreateGated(modelPath));
 
             Assert.True(
                 File.Exists(optPath),
@@ -306,7 +315,7 @@ public sealed class SessionFactoryTests
             File.WriteAllText(sentinelPath, "ok");
 
             // No optPath file — sentinel orphan.
-            Assert.ThrowsAny<Exception>(() => SessionFactory.Create(modelPath));
+            Assert.ThrowsAny<Exception>(() => CreateGated(modelPath));
 
             // The orphan sentinel must remain (Create() must not silently
             // mutate the on-disk cache state on its own).
@@ -596,7 +605,7 @@ public sealed class SessionFactoryTests
                 // staged optPath/sentinelPath must not be deleted by the
                 // cache-disabled path (Create does not touch them).
                 Assert.ThrowsAny<Exception>(() =>
-                    SessionFactory.Create(modelPath));
+                    CreateGated(modelPath));
 
                 Assert.True(
                     File.Exists(optPath),

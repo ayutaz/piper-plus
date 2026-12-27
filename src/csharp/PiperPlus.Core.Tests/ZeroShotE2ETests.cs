@@ -207,7 +207,7 @@ public sealed class ZeroShotE2ETests : IDisposable
 
         float[] embedding = LoadNpyEmbedding(speakerPath);
 
-        using var session = SessionFactory.Create(modelPath);
+        using var session = ChildProcessGate.Open(() => SessionFactory.Create(modelPath));
         var config = BuildTestConfig();
         using var model = new PiperModel(session, config);
         var piperSession = new PiperSession(model) { SentenceSilenceSeconds = 0f };
@@ -236,7 +236,7 @@ public sealed class ZeroShotE2ETests : IDisposable
     {
         string modelPath = RequireModelPath();
 
-        using var session = SessionFactory.Create(modelPath);
+        using var session = ChildProcessGate.Open(() => SessionFactory.Create(modelPath));
         var config = BuildTestConfig();
         using var model = new PiperModel(session, config);
         var piperSession = new PiperSession(model) { SentenceSilenceSeconds = 0f };
@@ -290,7 +290,7 @@ public sealed class ZeroShotE2ETests : IDisposable
     {
         string modelPath = RequireModelPath();
 
-        using var session = SessionFactory.Create(modelPath);
+        using var session = ChildProcessGate.Open(() => SessionFactory.Create(modelPath));
         var config = BuildTestConfig();
         using var model = new PiperModel(session, config);
         var piperSession = new PiperSession(model) { SentenceSilenceSeconds = 0f };

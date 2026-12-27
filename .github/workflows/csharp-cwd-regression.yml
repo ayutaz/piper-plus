@@ -49,23 +49,30 @@ jobs:
           python -m pytest tests/scripts/test_csharp_cwd_regression.py -q -o addopts=
       - name: Restore isolated hosted build
         run: dotnet restore src/csharp/PiperPlus.sln
-      - name: Prove RED without cwd pin and GREEN with the actual launcher
+      # RED: put back the old default of --output_dir (a default-value
+      # factory that reads the working directory, which System.CommandLine
+      # runs during Parse(), --version / --help included) and the test that
+      # starts the CLI from a deleted working directory must fail with the
+      # FileNotFoundException of #784. GREEN: the code as committed passes.
+      - name: Prove RED with the old --output_dir default and GREEN without it
         run: |
           set -euo pipefail
-          source=src/csharp/PiperPlus.Core.Tests/CliIntegrationTests.cs
-          trap 'git restore src/csharp/PiperPlus.Core.Tests/CliIntegrationTests.cs' EXIT
+          source=src/csharp/PiperPlus.Cli/Program.cs
+          trap 'git restore src/csharp/PiperPlus.Cli/Program.cs' EXIT
           python - <<'PY'
           from pathlib import Path
-          path = Path("src/csharp/PiperPlus.Core.Tests/CliIntegrationTests.cs")
+          path = Path("src/csharp/PiperPlus.Cli/Program.cs")
           text = path.read_text(encoding="utf-8")
-          pin = "            WorkingDirectory = AppContext.BaseDirectory,\n"
-          assert text.count(pin) == 1
-          path.write_text(text.replace(pin, ""), encoding="utf-8")
+          anchor = '            Description = "Output directory (default: current directory)",\n'
+          old_default = "            DefaultValueFactory = _ => new DirectoryInfo(Directory.GetCurrentDirectory()),\n"
+          assert text.count(anchor) == 1, "the --output_dir description line moved"
+          assert "DefaultValueFactory = _ => new DirectoryInfo(Directory.GetCurrentDirectory())" not in text
+          path.write_text(text.replace(anchor, anchor + old_default), encoding="utf-8")
           PY
           dotnet build src/csharp/PiperPlus.sln -c Release --no-restore
           set +e
           dotnet test src/csharp/PiperPlus.Core.Tests -c Release --no-build \
-            --filter FullyQualifiedName~Version_FromDeletedParentDirectory_Succeeds \
+            --filter FullyQualifiedName~CliWorkingDirectoryTests.Flag_FromDeletedWorkingDirectory_Succeeds \
             --logger 'console;verbosity=normal' > baseline.log 2>&1
           baseline_status=$?
           set -e
@@ -75,10 +82,13 @@ jobs:
           git restore "$source"
           dotnet build src/csharp/PiperPlus.sln -c Release --no-restore
           dotnet test src/csharp/PiperPlus.Core.Tests -c Release --no-build \
-            --filter FullyQualifiedName~Version_FromDeletedParentDirectory_Succeeds \
+            --filter FullyQualifiedName~CliWorkingDirectoryTests.Flag_FromDeletedWorkingDirectory_Succeeds \
             --collect:"XPlat Code Coverage" \
             --logger 'trx;LogFileName=cwd-regression.trx' \
             --results-directory cwd-proof
+          # Both cases (--version, --help) ran and passed: a filter that
+          # matches nothing would also exit 0.
+          grep -E 'executed="2" passed="2"' cwd-proof/cwd-regression.trx
       - name: Preserve reproducer and coverage evidence
         if: always()
         uses: actions/upload-artifact@v7.0.2

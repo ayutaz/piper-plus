@@ -278,7 +278,7 @@ inference = ["run-failed"]
 #   GetPciBusId] Skipping pci_bus_id ..." to fd 2. piper_train.ort_import /
 #   piper_plus.ort_import import onnxruntime with fd 2 pointed at os.devnull,
 #   and each CLI makes that the first import (pyopenjtalk imports onnxruntime
-#   too, so the docker CLI imports piper_train.quiet_onnxruntime first).
+#   too, so the docker CLI imports piper_train.ort_utils before it).
 # - Library sessions (C API, C# Core, the Go and Python libraries) are not
 #   fixed by this contract; the implementations use 4 there as well, since
 #   the error reaches the caller as an error value.

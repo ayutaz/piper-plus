@@ -71,6 +71,19 @@ internal static partial class Program
             }
         }
 
+        // ONNX Runtime's run failed: "piper-plus: inference: run-failed (<reason>)"
+        // on one line (docs/spec/output-file-contract.toml [error_line]).
+        for (Exception? e = ex; e is not null; e = e.InnerException)
+        {
+            if (e is Microsoft.ML.OnnxRuntime.OnnxRuntimeException)
+            {
+                string reason = e.Message.ReplaceLineEndings(" ");
+                return line is int n
+                    ? $"piper-plus: inference: run-failed ({reason} on line {n})"
+                    : $"piper-plus: inference: run-failed ({reason})";
+            }
+        }
+
         return $"[ERR] {context}: {ex.Message}";
     }
 

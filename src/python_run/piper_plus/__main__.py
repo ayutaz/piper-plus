@@ -15,6 +15,7 @@ from . import PiperVoice
 from .const import DEFAULT_SENTENCE_SILENCE
 from .download import (
     VoiceNotFoundError,
+    data_dirs_with_cwd,
     ensure_voice_exists,
     find_voice,
     get_voices,
@@ -756,7 +757,6 @@ def _main() -> None:
         "--data-dir",
         "--data_dir",
         action="append",
-        default=[str(Path.cwd())],
         help="Data directory to check for downloaded models (default: current directory)",
     )
     parser.add_argument(
@@ -888,14 +888,20 @@ def _main() -> None:
                 print("unknown")
         sys.exit(0)
 
-    if not args.download_dir:
-        # Download to first data directory by default
-        args.download_dir = args.data_dir[0]
+    def resolve_model_dirs() -> None:
+        # The working directory is read only here, when a voice is listed,
+        # downloaded or looked up, and not as a parse-time default, so that
+        # --help / --version work from a deleted one (#784).
+        args.data_dir = data_dirs_with_cwd(args.data_dir)
+        if not args.download_dir:
+            # Download to first data directory by default
+            args.download_dir = args.data_dir[0]
 
     # Handle --list-models
     if args.list_models is not None:
         from .download import list_voices
 
+        resolve_model_dirs()
         list_voices(args.download_dir, language_filter=args.list_models)
         sys.exit(0)
 
@@ -903,6 +909,7 @@ def _main() -> None:
     if args.download_model:
         from .download import download_model
 
+        resolve_model_dirs()
         try:
             onnx_path, _config_path = download_model(
                 args.download_model,
@@ -954,6 +961,7 @@ def _main() -> None:
     model_arg = args.model
     model_path = Path(args.model)
     if not model_path.exists():
+        resolve_model_dirs()
         # Load voice info
         voices_info = get_voices(args.download_dir, update_voices=args.update_voices)
 

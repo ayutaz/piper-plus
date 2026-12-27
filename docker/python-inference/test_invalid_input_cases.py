@@ -112,12 +112,12 @@ def test_fixture_names_docker_cases():
 # ---------------------------------------------------------------------------
 # Runs inference.py as the image does (``python /app/inference.py``) and
 # records every ONNX Runtime session run, the warmup's included, in
-# PIPER_PLUS_RUN_LOG. piper_train.quiet_onnxruntime comes first, as in
-# inference.py, so onnxruntime is imported quietly.
+# PIPER_PLUS_RUN_LOG. onnxruntime is imported the quiet way first, as
+# inference.py does through piper_train.ort_utils.
 _WRAPPER = r"""
 import os, runpy, sys
-import piper_train.quiet_onnxruntime  # noqa: F401
-import onnxruntime
+from piper_train.ort_import import import_onnxruntime
+onnxruntime = import_onnxruntime()
 
 _real_run = onnxruntime.InferenceSession.run
 
