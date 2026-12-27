@@ -76,6 +76,17 @@ public static class WavWriter
     /// Writes a complete WAV file (header + PCM data) to the given file path.
     /// Creates or overwrites the file.
     /// </summary>
+    /// <remarks>
+    /// The path itself is opened (no temporary file and no rename), created
+    /// if missing and truncated if present: a symlink is followed (the link
+    /// stays and its target gets the bytes), an existing file keeps its mode,
+    /// owner and hard links, and a new file gets the platform's default mode
+    /// (0666 &amp; ~umask). The bytes are written from the start in order,
+    /// with no seek, so a named pipe works too. The parent directory is not
+    /// created, and a std device name (<c>/dev/stdout</c>) is opened as any
+    /// other path: a CLI routes those before calling this
+    /// (docs/spec/output-file-contract.toml <c>[library]</c>).
+    /// </remarks>
     /// <param name="filePath">Destination file path.</param>
     /// <param name="samples">16-bit PCM samples in little-endian order.</param>
     /// <param name="sampleRate">Sample rate in Hz (e.g. 22050 from config.json).</param>
@@ -86,7 +97,8 @@ public static class WavWriter
             throw new ArgumentException("File path must not be empty.", nameof(filePath));
         }
 
-        using var fs = new FileStream(filePath, FileMode.Create, FileAccess.Write);
+        using var fs = new FileStream(filePath, FileMode.Create, FileAccess.Write, FileShare.Read);
         Write(fs, samples, sampleRate);
+        fs.Flush();
     }
 }

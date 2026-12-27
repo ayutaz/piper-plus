@@ -966,6 +966,12 @@ set_tests_properties(test_phoneme_timing_text_path PROPERTIES TIMEOUT 300)
 set_tests_properties(test_synthesize_append_scope PROPERTIES TIMEOUT 300)
 set_tests_properties(test_rms_trim_entry PROPERTIES TIMEOUT 300)
 set_tests_properties(test_ssml_synth PROPERTIES TIMEOUT 300)
+# test_config_interpretation loads the fixture model too and is built only
+# with the full library (see TEST_SOURCES); it took 104 s of ctest's 120 on
+# windows-2022 Debug and timed out under parallel ctest.
+if(TEST test_config_interpretation)
+    set_tests_properties(test_config_interpretation PROPERTIES TIMEOUT 300)
+endif()
 
 # Direct unit tests for piper_proc_exec.c (argv-based process spawn helpers).
 # Self-contained: compiles piper_proc_exec.c directly + links gtest. No other
@@ -1043,6 +1049,20 @@ if(TARGET piper)
             TIMEOUT 300
         )
     endforeach()
+
+    # docs/spec/output-file-contract.toml: --output_file / --output_dir /
+    # --output-timing written by the rules of
+    # tests/fixtures/output_file/output_file_cases.json, one CLI start per case
+    # (warmup off, as the fixture's env says).
+    add_executable(test_cli_output_file test_cli_output_file.cpp)
+    target_link_libraries(test_cli_output_file gtest_main)
+    add_dependencies(test_cli_output_file piper)
+    target_compile_definitions(test_cli_output_file PRIVATE
+        PIPER_PLUS_CLI_PATH="$<TARGET_FILE:piper>"
+        PIPER_PLUS_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    )
+    add_test(NAME test_cli_output_file COMMAND test_cli_output_file)
+    set_tests_properties(test_cli_output_file PROPERTIES TIMEOUT 300)
 endif()
 
 # Add test_ssml - self-contained SSML parser unit tests + contract fixture parity.

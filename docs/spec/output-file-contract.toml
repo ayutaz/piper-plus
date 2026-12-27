@@ -1,0 +1,491 @@
+# Output File Contract
+#
+# How every CLI writes the files it is asked for (--output-file / -f, a JSONL
+# line's output_file, the files of --output-dir, --output-timing, the docker
+# CLI's --output), what it does when it cannot, and the one stderr line it
+# prints for that and for a synthesis that fails inside ONNX Runtime.
+#
+# Gate: scripts/check_output_file_contract.py (pre-commit hook
+# output-file-contract; its tests are tests/scripts/test_check_output_file_contract.py).
+# Shared cases: tests/fixtures/output_file/output_file_cases.json, with
+# run-error.onnx (+ .onnx.json) next to it. Both are written by
+# scripts/build_output_file_fixtures.py from the rules below, never from a
+# runtime's output:
+#     uv run --no-sync python scripts/build_output_file_fixtures.py
+#     uv run --no-sync python scripts/build_output_file_fixtures.py --check
+#     uv run --no-sync python scripts/build_output_file_fixtures.py --probe-canonical
+# The last one runs the training-side canonical (piper_train.infer_onnx) on
+# the cases marked canonical and prints where it departs from this contract.
+#
+# Why this contract exists: in 2026-12 (dev 7918bd11) the six CLIs wrote the
+# same --output-file six ways. Python, Go and npm wrote a temporary file and
+# renamed it, which replaced a symlink with a regular file (the link's target
+# kept the old audio) and reset the mode to 0644 (Go, npm). Rust seeked back
+# into the stream to patch the WAV header, so `-f /dev/stdout` broke the WAV
+# on a pipe ("Illegal seek") and on a file opened with `>>`, and C# truncated
+# the file fd 1 pointed at. A missing parent directory was created by Python
+# and Go, an error in Rust / C# / npm, and silently skipped by C++ (exit 0,
+# no WAV). --output-timing was written before the WAV in Python, Rust and
+# C#, so a WAV that could not be written left a timing file behind. The
+# errors were a Python traceback, a C# "Unhandled exception", a C++ exit 0,
+# and ONNX Runtime's own "[E:onnxruntime:...]" lines next to the CLI's line.
+# The npm CLI's shape (std devices written through the fd, one error line)
+# was the only one that gave the right bytes for every kind of stdout.
+
+[meta]
+spec_version = 1
+issue = "B-4 of the CLI input/output review (dev 7918bd11): output files and one-line errors"
+forward_compat_policy = "strict"
+fixture = "tests/fixtures/output_file/output_file_cases.json"
+fixture_generator = "scripts/build_output_file_fixtures.py"
+run_error_model = "tests/fixtures/output_file/run-error.onnx"
+
+# ---------------------------------------------------------------------------
+# Where the rules apply
+# ---------------------------------------------------------------------------
+# Every path a CLI writes because the user named it (or named the directory
+# it goes in). The default output (no --output-file) of each CLI is not
+# changed here: what it is stays the CLI's own (stdout for Python / Rust /
+# Go / npm / C++ with "-", output.wav for C#).
+#
+# The paths in scope, each with what it did before this contract:
+# - --output-file / -f of the Python runtime, Rust, Go, C#, C++ and npm CLIs.
+# - JSONL input (--json-input): --output-file names the WAV of a one-line
+#   input, and a line's output_file names that line's WAV, under the same
+#   rules and the output-file subsystem. The Go CLI ignored --output-file
+#   there and wrote line_001.wav into the working directory (case
+#   jsonl-output-file). What --output-file means for several lines stays each
+#   CLI's own.
+# - --output-dir of those CLIs, and of the training-side canonical
+#   piper_train.infer_onnx, which printed a traceback when it could not write
+#   (wavfile.write's IsADirectoryError / PermissionError).
+# - --output-timing of the Python runtime, Rust, Go, C# and C++ CLIs.
+# - the docker CLI's --output (docker/python-inference/inference.py): a
+#   TypeError traceback for /dev/stdout, a LibsndfileError traceback for a
+#   missing parent, and "Audio saved to" on stdout.
+# - the Python library's AudioResult.save, and the other library writers of
+#   [library].
+# - ONNX Runtime's log lines on stderr in every CLI ([ort_log]); the Rust CLI
+#   printed up to 965 ort INFO lines on a default run with no error at all.
+[scope]
+flags = ["output-file", "output-dir", "output-timing", "output", "json-input"]
+jsonl_output_file = "--output-file for a one-line JSONL input, and a line's output_file, are written by the same rules, under the output-file subsystem"
+docker_output = "docker/python-inference/inference.py --output is the docker CLI's --output-file"
+canonical = "piper_train.infer_onnx --output-dir (writes <dir>/output.wav for --text, <dir>/<utt_id>.wav for JSONL)"
+library = "Python AudioResult.save, Rust core audio::write_wav, C# Core WavWriter.Write(string) ([library])"
+cases = ["jsonl-output-file"]
+
+# ---------------------------------------------------------------------------
+# A regular path
+# ---------------------------------------------------------------------------
+# - The file is opened only after the synthesis of what goes in it has
+#   finished: a synthesis that fails creates no file and leaves an existing
+#   file as it was (bytes and mode). This is how [runtime_feed.cli]
+#   leave_output_on_failure of onnx-io-signature.toml is met; no temporary
+#   file and no rename.
+# - The path itself is opened for writing, created if missing, truncated if
+#   present. A symlink is followed: the link stays a link and its target gets
+#   the bytes. An existing file keeps its mode, owner and hard links. A new
+#   file gets the platform's default mode for a created file (0666 masked by
+#   the umask), never a mode the CLI sets itself.
+# - The complete bytes are written from the start, in order, without a seek,
+#   then flushed and closed. So a named pipe, /dev/null and other devices
+#   work as paths too.
+# - This is what the training-side canonical does
+#   (piper_train/vits/wavfile.py write: open(path, "wb")), and Rust, C++ and
+#   C# did for regular files before this contract.
+[regular_path]
+open_after_synthesis = true
+temporary_file_and_rename = false
+follow_symlink = true
+truncate = true
+keep_existing_mode = true
+keep_hard_links = true
+new_file_mode = "0666 & ~umask"
+seek = false
+cases = ["new-file", "new-file-umask-077", "existing-file-truncated-mode-kept", "symlink-target-written", "hardlink-kept", "fifo-written-in-order"]
+
+# A path that cannot be opened for writing is an error line ([error_line])
+# with exit 1, and nothing is left at it: a directory stays a directory, a
+# read-only file keeps its bytes and mode (the direct write does not replace
+# it, as a rename into a writable directory would).
+[open_failure]
+exit_code = 1
+cases = ["path-is-directory", "parent-is-file", "parent-not-writable", "existing-file-not-writable"]
+
+# --output-file (and a JSONL line's output_file, --output-timing) whose
+# parent directory does not exist is an error: the CLI does not create it.
+# A mistyped path is not created silently. --output-dir is created
+# ([output_dir]).
+[missing_parent]
+output_file = "error"
+output_timing = "error"
+code = "parent-missing"
+cases = ["parent-missing", "wav-fails-no-timing", "timing-fails-wav-kept", "windows-dev-stdout-is-a-path"]
+
+# ---------------------------------------------------------------------------
+# The process's own stdout / stderr
+# ---------------------------------------------------------------------------
+# A path naming the CLI's own stdout or stderr, compared as an exact string,
+# is not opened: the CLI writes the complete bytes to fd 1 / fd 2, in order,
+# with no open, seek or truncate, and flushes. This is the one way that gives
+# the right bytes for every kind of fd 1: a pipe, a file opened with > (the
+# bytes go at the file's offset; a prefix already written stays), a file
+# opened with >> , and a socket (on Linux /dev/stdout is /proc/self/fd/1, and
+# opening it fails with ENXIO when fd 1 is a socket).
+# - On Windows only "-" is stdout; "/dev/stdout" and the others are regular
+#   paths (on the drive of the working directory), and stderr has no name.
+# - Applies to the audio and to --output-timing.
+# - When the audio or the timing goes to a std device, the CLI writes nothing
+#   else to that stream: no "wrote <path>" line, no log line (C++ printed the
+#   output path to stdout after the WAV). With a regular path the C++ CLI may
+#   keep printing the path to stdout (upstream compatibility). The one line
+#   still allowed there is the [error_line] of a run that fails; warnings
+#   such as "durations unavailable, no timing written" are held back too.
+#   Each CLI decides this from its startup flags (see [[limitations]]).
+# - Any other path, /dev/null and /dev/fd/3 included, is a regular path.
+#   path_classification in the fixture pins the strings.
+# - A reader that closed the stream before the CLI finished writing (EPIPE,
+#   `| head -c 10`) is not an error: the CLI stops writing, prints nothing
+#   and exits 0, as a shell tool piped into head does. On POSIX that means
+#   the CLI does not die of SIGPIPE either (exit 141 / a signal) when the
+#   child starts with the default disposition.
+[std_device]
+compare = "exact string"
+stdout_posix = ["-", "/dev/stdout", "/dev/fd/1", "/proc/self/fd/1"]
+stderr_posix = ["/dev/stderr", "/dev/fd/2", "/proc/self/fd/2"]
+stdout_windows = ["-"]
+stderr_windows = []
+write = "fd-sequential-no-open"
+applies_to = ["audio", "timing"]
+nothing_else_on_that_stream = true
+broken_pipe = "stop writing, no message, exit 0"
+cases = ["dash-stdout-closed-early", "dev-stdout-closed-early", "dash-stdout-pipe", "dash-stdout-append", "dev-stdout-pipe", "dev-stdout-file", "dev-stdout-append", "dev-stdout-socket", "dev-fd-1-pipe", "proc-self-fd-1-pipe", "dev-stderr", "timing-to-dev-stdout", "windows-dev-stdout-is-a-path"]
+
+# ---------------------------------------------------------------------------
+# --output-timing
+# ---------------------------------------------------------------------------
+# - Written after the WAV was written. A WAV that cannot be written (any
+#   output-file error) creates no timing file and leaves an existing one as
+#   it was; the error line is the WAV's.
+# - A timing file that cannot be written is an error of its own (exit 1, one
+#   output-timing line); the WAV, already complete, stays.
+# - Written by [regular_path] and [std_device] like the WAV.
+# - The CLIs that have --output-timing: Python runtime, Rust, Go, C#, C++.
+#   The npm CLI, the docker CLI and piper_train.infer_onnx have none.
+# - The durations rule ([runtime_feed.timing] of onnx-io-signature.toml: no
+#   usable durations -> no timing file, exit 0, one durations line) is
+#   unchanged.
+[timing]
+after_audio = true
+audio_failed = "no timing file; an existing one is left as it was"
+timing_failed = "exit 1, one output-timing line; the WAV stays"
+cases = ["timing-after-wav", "wav-fails-no-timing", "wav-fails-timing-untouched", "timing-fails-wav-kept", "timing-symlink-target-written", "timing-to-dev-stdout", "run-error-timing-untouched"]
+
+# --output-dir is created with its parents when missing (the canonical
+# mkdirs it). A path that exists and is not a directory is an error
+# (not-a-directory). Each file in it is written by [regular_path]. The file
+# names stay each CLI's own; the cases look for exactly one WAV.
+[output_dir]
+create_missing = true
+cases = ["output-dir-created", "output-dir-is-file"]
+
+# ---------------------------------------------------------------------------
+# The error line
+# ---------------------------------------------------------------------------
+# A CLI that cannot write an output, or whose synthesis fails inside ONNX
+# Runtime, prints exactly one line on stderr and exits with status 1:
+#
+#     piper-plus: <subsystem>: <code> (<path>)
+#     piper-plus: <subsystem>: <code> (<path>: <detail>)
+#     piper-plus: inference: run-failed (<reason>)
+#
+# - subsystem: the flag that named the path: output-file (--output-file, -f,
+#   a JSONL line's output_file, the docker CLI's --output), output-dir (the
+#   directory and the files in it), output-timing. "output:" is not used: it
+#   is the ONNX output tensor's subsystem ("piper-plus: output: missing" /
+#   "wrong-dtype" of onnx-io-signature.toml).
+# - code: what went wrong, the same word on every OS. A CLI may check the
+#   path before opening it to tell them apart (Windows reports a directory
+#   as access denied):
+#     parent-missing     the parent directory does not exist (ENOENT)
+#     is-directory       the path is a directory
+#     not-a-directory    a parent component is not a directory (ENOTDIR),
+#                        or --output-dir names a file
+#     permission-denied  EACCES / EPERM / UnauthorizedAccessException
+#     open-failed        any other failure to open the path
+#     write-failed       writing, flushing or closing failed (ENOSPC, EIO);
+#                        not a std device whose reader went away
+#                        ([std_device] broken_pipe: exit 0, no line)
+# - The path is the one the user gave, as given. A detail (the OS message)
+#   may follow it after ": ".
+# - inference: run-failed: ONNX Runtime's run failed (case run-error-*, the
+#   graph of tests/fixtures/output_file/run-error.onnx). The reason is the
+#   runtime's or ONNX Runtime's message, on one line (line breaks replaced by
+#   spaces). The errors that already have a line (output: missing /
+#   wrong-dtype, speaker_id, language_id, ...) keep theirs.
+# - No other line matches the error line's pattern; no stack trace (Python
+#   traceback, C# "Unhandled exception" and "   at ..." frames, Rust panic,
+#   Go goroutine dump), no ONNX Runtime log line ([ort_log]). Other stderr
+#   lines (the CLI's own info / warning log) are allowed. forbidden_stderr
+#   in the fixture lists the patterns; they hold in every case, a successful
+#   run included, after ANSI colour sequences (ansi_escape_regex) are
+#   removed from each line.
+# - Exit status 1. (The CLI's usage errors, such as an unknown flag, keep
+#   status 2 where the CLI has it.)
+[error_line]
+format = "piper-plus: <subsystem>: <code> (<path>[: <detail>])"
+regex = '^piper-plus: (output-file|output-dir|output-timing|inference): ([a-z]+(?:-[a-z]+)*) \((.*)\)$'
+lines = 1
+exit_code = 1
+stack_trace = false
+subsystems = ["output-file", "output-dir", "output-timing", "inference"]
+reserved_subsystems = ["output"]
+
+[error_line.codes]
+output-file = ["parent-missing", "is-directory", "not-a-directory", "permission-denied", "open-failed", "write-failed"]
+output-timing = ["parent-missing", "is-directory", "not-a-directory", "permission-denied", "open-failed", "write-failed"]
+output-dir = ["is-directory", "not-a-directory", "permission-denied", "open-failed", "write-failed"]
+inference = ["run-failed"]
+
+# ONNX Runtime's own log lines ("[E:onnxruntime:, sequential_executor.cc...]",
+# the Rust ort crate's tracing lines) do not reach stderr: every ORT session
+# a CLI creates (the model and the speaker encoder) is created with log
+# severity 4 (fatal). The error reaches the user once, as the CLI's line.
+# - Python: SessionOptions.log_severity_level = 4 (piper_train/ort_utils.py
+#   create_session_options, shared by the runtime and the canonical; and
+#   voice.py's own sessions).
+# - Rust: the session's log level (ort SessionBuilder) or the CLI's tracing
+#   filter for the ort target set so that no ort line is printed. A default
+#   run printed up to 965 "INFO ort::logging: ..." lines (188 with the
+#   optimized-model cache); every case of the fixture, a successful one
+#   included, checks that none is left.
+# - Go: SetLogSeverityLevel(4). C#: SessionOptions.LogSeverityLevel =
+#   OrtLoggingLevel.ORT_LOGGING_LEVEL_FATAL. C++: the Ort::Env / session
+#   log level ORT_LOGGING_LEVEL_FATAL. npm: logSeverityLevel 4 in the
+#   session options and the run options (env.logLevel alone does not stop
+#   the line).
+# - The environment logs too, before any session option applies: ONNX Runtime
+#   1.22+ creating it on a Linux host without a GPU (a container) prints
+#   "[W:onnxruntime:..., device_discovery.cc ...] GPU device discovery failed"
+#   at the default level (warning). The C# CLI creates OrtEnv at fatal before
+#   its first session (PiperPlus.Cli/QuietOrtEnvironment.cs); the C++ CLI's
+#   Ort::Env is fatal; onnxruntime_go creates its environment at error; the
+#   Rust CLI's tracing filter drops the ort lines; the npm CLI printed no such
+#   line on CircleCI (runtime-parity-deep dump-wasm). Python creates the
+#   environment inside `import onnxruntime`, at warning, with no setting
+#   before it; some GitHub-hosted runners then printed "device_discovery.cc:95
+#   GetPciBusId] Skipping pci_bus_id ..." to fd 2. piper_train.ort_import /
+#   piper_plus.ort_import import onnxruntime with fd 2 pointed at os.devnull,
+#   and each CLI makes that the first import (pyopenjtalk imports onnxruntime
+#   too, so the docker CLI imports piper_train.ort_utils before it).
+# - Library sessions (C API, C# Core, the Go and Python libraries) are not
+#   fixed by this contract; the implementations use 4 there as well, since
+#   the error reaches the caller as an error value.
+[ort_log]
+session_log_severity = 4
+applies_to = "every ORT session a CLI creates (model, speaker encoder)"
+cases = ["run-error-no-file", "run-error-existing-file-untouched", "run-error-timing-untouched"]
+
+# The model of the run-error cases: tests/fixtures/output_file/run-error.onnx,
+# written by scripts/build_output_file_fixtures.py (build_run_error_model).
+# It has the inputs and outputs of onnx_io_kinds/multilingual-prosody.onnx and
+# that model's config, loads in every runtime, and fails on every run inside
+# ONNX Runtime (a Gather with index 2**40 over data as long as the input, so
+# no constant folding at load reaches it). A phoneme id out of the vocabulary
+# is not used: a runtime that checks ids before ONNX Runtime runs would never
+# reach ORT with it.
+[ort_log.run_error_model]
+path = "tests/fixtures/output_file/run-error.onnx"
+config = "tests/fixtures/output_file/run-error.onnx.json"
+generator = "scripts/build_output_file_fixtures.py"
+fails_in = "Gather (run_error_gather)"
+
+# Library functions that write a WAV to a path follow [regular_path]
+# (direct write, symlink followed, mode kept, no rename, no seek): Python
+# AudioResult.save, Rust core audio::write_wav, C# Core WavWriter.Write(string).
+# They raise / return errors in their own way (no error line), and std device
+# names are not special in a library: the caller chose to open that path.
+# Whether a library creates the parent directory is not fixed here
+# (AudioResult.save creates it).
+[library]
+regular_path = true
+std_device = false
+error_line = false
+
+# ---------------------------------------------------------------------------
+# The CLIs: their flags (a case whose requires has a flag the CLI lacks is
+# skipped) and the consumer test each will have. input: text = --text (or
+# positional text) with --language; jsonl = the fixture's jsonl line on
+# stdin with --json-input.
+# ---------------------------------------------------------------------------
+[cli.runtimes.python_runtime]
+runtime = "Python runtime"
+entry = "python -m piper_plus"
+flags = ["output-file", "output-dir", "output-timing", "json-input"]
+input = "text"
+test = "src/python_run/tests/test_cli_output_file.py"
+
+[cli.runtimes.canonical]
+runtime = "piper_train.infer_onnx"
+entry = "python -m piper_train.infer_onnx"
+flags = ["output-dir"]
+input = "text"
+test = "src/python/tests/test_infer_onnx_output_file.py"
+note = "Runs the cases marked canonical with --output-dir <case root>; error lines name output-dir where the case says output-file."
+
+[cli.runtimes.rust]
+runtime = "Rust CLI"
+entry = "piper-plus (src/rust/piper-cli)"
+flags = ["output-file", "output-dir", "output-timing", "json-input"]
+input = "text"
+test = "src/rust/piper-cli/tests/test_cli_output_file.rs"
+
+[cli.runtimes.go]
+runtime = "Go CLI"
+entry = "piper-plus (src/go/cmd/piper-plus)"
+flags = ["output-file", "output-dir", "output-timing", "json-input"]
+input = "text"
+test = "src/go/cmd/piper-plus/output_file_integration_test.go"
+
+[cli.runtimes.csharp]
+runtime = "C# CLI"
+entry = "PiperPlus.Cli"
+flags = ["output-file", "output-dir", "output-timing", "json-input"]
+input = "text"
+test = "src/csharp/PiperPlus.Cli.Tests/OutputFileCliTests.cs"
+
+[cli.runtimes.cpp]
+runtime = "C API"
+entry = "piper-plus (src/cpp/main.cpp)"
+flags = ["output-file", "output-dir", "output-timing", "json-input"]
+input = "text"
+test = "src/cpp/tests/test_cli_output_file.cpp"
+
+[cli.runtimes.npm]
+runtime = "WASM npm (TTS)"
+entry = "piper-plus (src/wasm/openjtalk-web/bin/piper-cli.js)"
+flags = ["output-file", "json-input"]
+input = "jsonl"
+test = "src/wasm/openjtalk-web/test/js/test-piper-cli-output-file.js"
+
+[cli.runtimes.docker]
+runtime = "Docker python-inference"
+entry = "python docker/python-inference/inference.py --output"
+flags = ["output-file"]
+input = "text"
+test = "src/python/tests/test_docker_inference_output_file.py"
+note = "The docker CLI spells --output-file as --output."
+
+# ---------------------------------------------------------------------------
+# Consumers
+# ---------------------------------------------------------------------------
+[consumer_defaults]
+fixture = "tests/fixtures/output_file/output_file_cases.json"
+
+[[consumers]]
+runtime = "Python runtime"
+status = "covered"
+test = "src/python_run/tests/test_cli_output_file.py"
+entry_points = ["run_case", "save"]
+note = "run_case starts python -m piper_plus with the case's flags (src/python/tests/output_file_harness.py); save is AudioResult.save."
+
+[[consumers]]
+runtime = "Rust CLI"
+status = "covered"
+test = "src/rust/piper-cli/tests/test_cli_output_file.rs"
+entry_points = ["Command::new"]
+note = "Command::new starts the built piper-plus binary with the case's flags."
+
+[[consumers]]
+runtime = "Rust core"
+status = "covered"
+test = ["src/rust/piper-cli/tests/test_cli_output_file.rs", "src/rust/piper-core/src/audio.rs"]
+entry_points = ["write_wav", "wav_bytes"]
+note = "audio.rs's unit tests call the library writer; the CLI test reads the fixture and writes through wav_bytes."
+
+[[consumers]]
+runtime = "Go CLI"
+status = "covered"
+test = "src/go/cmd/piper-plus/output_file_integration_test.go"
+entry_points = ["exec.CommandContext"]
+note = "exec.CommandContext starts the built piper-plus binary with the case's flags."
+
+[[consumers]]
+runtime = "C# CLI"
+status = "covered"
+test = "src/csharp/PiperPlus.Cli.Tests/OutputFileCliTests.cs"
+entry_points = ["Process.Start"]
+note = "Process.Start runs the built PiperPlus.Cli with the case's flags."
+
+[[consumers]]
+runtime = "C# Core"
+status = "covered"
+test = ["src/csharp/PiperPlus.Cli.Tests/OutputFileCliTests.cs", "src/csharp/PiperPlus.Core.Tests/WavWriterTests.cs"]
+entry_points = ["WavWriter.Write"]
+note = "WavWriterTests calls the library writer; the CLI test reads the fixture and writes regular paths through it."
+
+[[consumers]]
+runtime = "C API"
+status = "covered"
+test = "src/cpp/tests/test_cli_output_file.cpp"
+entry_points = ["execve", "CreateProcessW"]
+note = "execve (POSIX) and CreateProcessW (Windows) start the built piper-plus binary with the case's flags."
+
+[[consumers]]
+runtime = "WASM npm (TTS)"
+status = "covered"
+test = "src/wasm/openjtalk-web/test/js/test-piper-cli-output-file.js"
+entry_points = ["spawn"]
+note = "spawn runs node bin/piper-cli.js with the case's flags."
+
+[[consumers]]
+runtime = "Docker python-inference"
+status = "covered"
+test = "src/python/tests/test_docker_inference_output_file.py"
+entry_points = ["run_case"]
+note = "run_case starts python docker/python-inference/inference.py --output with the case's path."
+
+[[consumers]]
+runtime = "Go runtime"
+status = "n/a"
+reason = "The library writes a WAV to an io.Writer (SynthesisResult.WriteTo / WriteWAV) and opens no path; the Go CLI row covers the paths."
+
+[[consumers]]
+runtime = "Docker webui"
+status = "n/a"
+reason = "docker/webui/app.py returns the audio to the Gradio UI and writes no file (its --output-dir is not used)."
+
+[[consumers]]
+runtime = "iOS SPM"
+status = "n/a"
+reason = "Sources/PiperPlus re-exports the C API, which returns samples and writes no file; there is no CLI."
+
+[[consumers]]
+runtime = ["Python G2P", "Rust G2P", "Rust WASM", "Go G2P", "WASM npm (G2P)", "Swift G2P", "Kotlin Android"]
+status = "n/a"
+reason = "G2P-only packages: they synthesize no audio and write no output file."
+
+# ---------------------------------------------------------------------------
+# Accepted limits
+# ---------------------------------------------------------------------------
+
+[[limitations]]
+what = "an I/O error in the middle of writing a regular path (ENOSPC, EIO) can leave a partial file"
+reason = "The direct write of [regular_path] (decision 1 of B-4, the canonical's own way) gives up the rename's all-or-nothing replace to keep symlinks, modes and hard links; the error line is still write-failed with exit 1."
+
+[[limitations]]
+what = "the run-error cases run with PIPER_PLUS_DISABLE_WARMUP=1"
+reason = "With warmup on, the run error of run-error.onnx happens during the warmup at load, where each runtime has its own rule for a failed warmup; the cases pin the synthesis path only."
+
+[[limitations]]
+what = "the Windows-only cases (and the Windows branches of each CLI test) run only in the Windows jobs of CI"
+reason = "The local runs that checked this contract were on macOS; the Windows jobs (C++ Windows Debug on every PR, the other runtimes' Windows representative when their windows filter matches) run them."
+
+[[limitations]]
+what = "a JSONL line whose output_file is /dev/stderr does not silence the CLI's own log lines"
+reason = "Each CLI decides whether stderr carries an output from its startup flags (-f / --output-timing); a JSONL line's output_file is only known after the model is loaded, so the notice and log lines before it cannot be held back."
+
+[[limitations]]
+what = "the C# CLI keeps synthesizing after EPIPE in --streaming and --output-raw"
+reason = "Console's stdout stream swallows EPIPE, so the CLI cannot tell that the reader went away; it still exits 0 with nothing on stderr, as [std_device] asks."

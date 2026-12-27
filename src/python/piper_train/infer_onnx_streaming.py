@@ -10,7 +10,6 @@ import time
 
 # from pathlib import Path  # noqa: F401 - May be used in future
 import numpy as np
-import onnxruntime
 
 from .infer_onnx import (
     LanguageNotInModelError,
@@ -18,6 +17,7 @@ from .infer_onnx import (
     parse_jsonl_id,
     parse_jsonl_prosody_features,
 )
+from .ort_import import import_onnxruntime
 from .ort_utils import (
     build_conditioning_feed,
     check_audio_output_declared,
@@ -29,7 +29,10 @@ from .ort_utils import (
     run_and_read_outputs,
     warmup_onnx_session,
 )
+from .output_file import exit_quietly_on_closed_stream
 
+
+onnxruntime = import_onnxruntime()
 
 _LOGGER = logging.getLogger("piper_train.infer_onnx")
 
@@ -407,6 +410,11 @@ def main():
             for wav_chunk in stream:
                 output_buffer.write(wav_chunk)
                 output_buffer.flush()
+        except BrokenPipeError:
+            # The stdout reader went away (EPIPE, `| head -c 10`): stop,
+            # print nothing, exit 0 (docs/spec/output-file-contract.toml
+            # [std_device] broken_pipe).
+            exit_quietly_on_closed_stream()
         except ValueError as e:
             # The decoder's "output" (wrong-dtype): one line, exit 1.
             if str(e).startswith("piper-plus: "):

@@ -18,6 +18,7 @@ on:
       # docker/webui/test_app.py loads it from its file (piper_train is not
       # installed in environments/webui); app.py builds its feed with it.
       - 'src/python/piper_train/ort_utils.py'
+      - 'src/python/piper_train/ort_import.py'
       - 'pyproject.toml'
       - 'uv.lock'
       - 'scripts/check_cli_consumer_outputs.py'
@@ -36,12 +37,14 @@ on:
       # docker/webui/test_app.py loads piper_train.ort_utils (the config.json
       # helpers app.py imports) from the file (#1071 / #1082).
       - 'src/python/piper_train/ort_utils.py'
+      - 'src/python/piper_train/ort_import.py'
       # docker/webui/test_app.py reads the SSML and short-text fixtures (#1080).
       - 'tests/fixtures/ssml/contract.json'
       - 'tests/fixtures/short_text/contract.json'
       # ... and the language code functions of piper_train.infer_onnx, which
       # the WebUI environment does not install (#1399).
       - 'src/python/piper_train/infer_onnx.py'
+      - 'src/python/piper_train/output_file.py'
       - '.github/workflows/consumer-contracts.yml'
       # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
       - '.github/actions/go-cache/**'
@@ -65,6 +68,7 @@ on:
       # docker/webui/test_app.py loads it from its file (piper_train is not
       # installed in environments/webui); app.py builds its feed with it.
       - 'src/python/piper_train/ort_utils.py'
+      - 'src/python/piper_train/ort_import.py'
       - 'pyproject.toml'
       - 'uv.lock'
       - 'scripts/check_cli_consumer_outputs.py'
@@ -82,12 +86,14 @@ on:
       # docker/webui/test_app.py loads piper_train.ort_utils (the config.json
       # helpers app.py imports) from the file (#1071 / #1082).
       - 'src/python/piper_train/ort_utils.py'
+      - 'src/python/piper_train/ort_import.py'
       # docker/webui/test_app.py reads the SSML and short-text fixtures (#1080).
       - 'tests/fixtures/ssml/contract.json'
       - 'tests/fixtures/short_text/contract.json'
       # ... and the language code functions of piper_train.infer_onnx, which
       # the WebUI environment does not install (#1399).
       - 'src/python/piper_train/infer_onnx.py'
+      - 'src/python/piper_train/output_file.py'
       - '.github/workflows/consumer-contracts.yml'
       # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
       - '.github/actions/go-cache/**'

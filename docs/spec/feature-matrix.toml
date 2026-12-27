@@ -2622,6 +2622,118 @@ status = "gap"
 reason = "--output-dir を宣言するが create_ui(model_dir, output_dir) の中で使っておらず、ファイルに保存しない。音声はブラウザの gr.Audio に numpy で返すだけ"
 
 [[feature]]
+key = "output_file_writes"
+label = "出力ファイルの書き方 (合成後に直接書く・symlink と mode を保つ・std デバイスは fd へ・timing は WAV の後) と、書けないとき / ORT の実行時エラーの 1 行"
+contract = "docs/spec/output-file-contract.toml"
+gates = ["check_output_file_contract.py", "check_contract_consumers.py"]
+test_pattern = "output_file|output-file|OutputFile"
+env = []
+cli_flags = ["output-file", "output-dir", "output-timing", "output"]
+
+[feature.cells."Python G2P"]
+status = "n/a"
+reason = "G2P (音素化) だけのパッケージで、音声合成と出力ファイルの入口が無い"
+
+[feature.cells."Python runtime"]
+status = "implemented"
+files = ["src/python_run/piper_plus/output_file.py", "src/python_run/piper_plus/__main__.py", "src/python_run/piper_plus/voice.py"]
+tests = ["src/python_run/tests/test_cli_output_file.py"]
+refs = ["write_output", "ensure_output_dir", "ort_run_failures", "output_file_cases.json"]
+note = "CLI の WAV・timing・--output-dir・JSONL の行は write_output で直接書く。AudioResult.save は [library]。docker と正本は src/python/piper_train/output_file.py の同じ実装を使う"
+
+[feature.cells."C# Core"]
+status = "implemented"
+files = ["src/csharp/PiperPlus.Core/Inference/WavWriter.cs", "src/csharp/PiperPlus.Core/Inference/SessionFactory.cs"]
+tests = ["src/csharp/PiperPlus.Core.Tests/WavWriterTests.cs"]
+refs = ["Write"]
+note = "WavWriter.Write(string) は [library] の書き方 (直接書く・seek しない)。セッションのログは FATAL"
+
+[feature.cells."C# CLI"]
+status = "implemented"
+files = ["src/csharp/PiperPlus.Cli/OutputFiles.cs", "src/csharp/PiperPlus.Cli/Program.cs"]
+tests = ["src/csharp/PiperPlus.Cli.Tests/OutputFileCliTests.cs"]
+refs = ["WriteOutput", "WriteWavOutput", "output_file_cases.json"]
+note = "--streaming / --output-raw は Console が EPIPE を握るため、読み手が閉じた後も合成を続ける (契約の [[limitations]])"
+
+[feature.cells."Rust core"]
+status = "implemented"
+files = ["src/rust/piper-core/src/audio.rs", "src/rust/piper-core/src/engine.rs"]
+tests = ["src/rust/piper-core/src/audio.rs"]
+refs = ["wav_bytes", "write_wav"]
+note = "audio::write_wav は wav_bytes でヘッダを先に作り、seek せずに書く。ORT の実行失敗は inference: run-failed (piper-python の RuntimeError の文言も変わる)"
+
+[feature.cells."Rust CLI"]
+status = "implemented"
+files = ["src/rust/piper-cli/src/output.rs", "src/rust/piper-cli/src/main.rs"]
+tests = ["src/rust/piper-cli/tests/test_cli_output_file.rs"]
+refs = ["write_output", "write_std", "output_file_cases.json"]
+note = "stderr に音声か timing を書くときは、tracing・案内・durations の警告の行を止める"
+
+[feature.cells."Rust G2P"]
+status = "n/a"
+reason = "G2P (音素化) だけの crate で、音声合成と出力ファイルの入口が無い"
+
+[feature.cells."Rust WASM"]
+status = "n/a"
+reason = "G2P と SSML 解析だけを公開する wasm-bindgen パッケージで、音声合成と出力ファイルの入口が無い"
+
+[feature.cells."Go runtime"]
+status = "n/a"
+reason = "ライブラリは io.Writer に書く (SynthesisResult.WriteTo / WriteWAV) だけでパスを開かない。パスは Go CLI の行"
+
+[feature.cells."Go CLI"]
+status = "implemented"
+files = ["src/go/cmd/piper-plus/output.go", "src/go/cmd/piper-plus/output_unix.go", "src/go/cmd/piper-plus/output_windows.go", "src/go/cmd/piper-plus/main.go"]
+tests = ["src/go/cmd/piper-plus/output_file_integration_test.go", "src/go/cmd/piper-plus/output_path_test.go"]
+refs = ["writeOutput", "writeStd", "output_file_cases.json"]
+note = "JSONL の行の output_file と --output-file を同じ規則で書く"
+
+[feature.cells."Go G2P"]
+status = "n/a"
+reason = "G2P (音素化) だけの Go module で、音声合成と出力ファイルの入口が無い"
+
+[feature.cells."WASM npm (TTS)"]
+status = "implemented"
+files = ["src/wasm/openjtalk-web/bin/piper-cli.js"]
+tests = ["src/wasm/openjtalk-web/test/js/test-piper-cli-output-file.js"]
+refs = ["writeOutputFile", "output_file_cases.json"]
+note = "CLI のフラグは --output-file と --json-input だけ (timing / output-dir の case は skip)"
+
+[feature.cells."WASM npm (G2P)"]
+status = "n/a"
+reason = "G2P (音素化) だけの npm パッケージで、音声合成と CLI の入口が無い"
+
+[feature.cells."C API"]
+status = "implemented"
+files = ["src/cpp/cli_output_file.hpp", "src/cpp/main.cpp", "src/cpp/piper.cpp"]
+tests = ["src/cpp/tests/test_cli_output_file.cpp"]
+refs = ["writeOutput", "writeRegularFile", "writeStdStream", "output_file_cases.json"]
+note = "C++ CLI (main.cpp) の書き込み。piper.cpp の ORT のログは C API と共用で FATAL"
+
+[feature.cells."iOS SPM"]
+status = "n/a"
+reason = "C API を再公開するだけで、サンプルを返しファイルを書かない。CLI が無い"
+
+[feature.cells."Swift G2P"]
+status = "n/a"
+reason = "Rust G2P の FFI ラッパーで G2P だけ。音声合成と出力ファイルの入口が無い"
+
+[feature.cells."Kotlin Android"]
+status = "n/a"
+reason = "G2P だけのパッケージ (C API の JNI)。音声合成と出力ファイルの入口が無い"
+
+[feature.cells."Docker python-inference"]
+status = "implemented"
+files = ["docker/python-inference/inference.py", "src/python/piper_train/output_file.py"]
+tests = ["src/python/tests/test_docker_inference_output_file.py"]
+refs = ["write_output", "output_file_cases.json"]
+note = "--output は WAV をメモリで作ってから write_output で書く。通常のパスのときだけ Audio saved to を stderr のログに出す"
+
+[feature.cells."Docker webui"]
+status = "n/a"
+reason = "音声を Gradio の UI に返すだけでファイルを書かない (--output-dir は宣言だけで使っていない。audio_output の行の gap)"
+
+[[feature]]
 key = "auto_play"
 label = "合成後の自動再生"
 test_pattern = "play|config_fallback"

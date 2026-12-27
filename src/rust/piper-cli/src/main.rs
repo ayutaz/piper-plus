@@ -1,3 +1,5 @@
+mod output;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -443,7 +445,7 @@ where
         if !has_silence {
             append_silence(&mut audio_data, result.sample_rate, sentence_silence);
         }
-        audio::write_raw_pcm(writer, &audio_data).context("Failed to write raw PCM to stdout")?;
+        audio::write_raw_pcm(writer, &audio_data).map_err(stdout_write_error)?;
         written = idx;
         tracing::info!(
             "Stream chunk {}: {}, {:.3}s audio",
@@ -843,48 +845,92 @@ fn format_timing(timing: &piper_plus::timing::TimingResult, format: &str) -> Res
     })
 }
 
-/// `--output-timing PATH` の書き出し。Go / C# の CLI と同じく、JSON は末尾に
-/// 改行を付け、`-` は stdout に書く。
-fn write_timing_output(
-    path: &str,
-    timing: &piper_plus::timing::TimingResult,
-    format: &str,
-) -> Result<()> {
+/// The `--output-timing` / `--timing` text: the `--timing-format` rendering,
+/// JSON with a newline at the end as the Go / C# CLIs write it.
+fn timing_text(timing: &piper_plus::timing::TimingResult, format: &str) -> Result<String> {
     let mut data = format_timing(timing, format)?;
     if format == "json" {
         data.push('\n');
     }
-    if path == "-" {
-        use std::io::Write;
-        let mut stdout = std::io::stdout().lock();
-        stdout
-            .write_all(data.as_bytes())
-            .and_then(|()| stdout.flush())
-            .context("Failed to write timing to stdout")?;
-    } else {
-        std::fs::write(path, data).with_context(|| format!("Failed to write timing to {path}"))?;
+    Ok(data)
+}
+
+/// `--output-timing PATH` の書き出し (`docs/spec/output-file-contract.toml`
+/// `[timing]`)。WAV を書いた後に呼ぶ。std デバイス名 (`-`、`/dev/stdout` など)
+/// は開かずにその fd へ、ほかのパスは [`output::write_path`] で書く。
+fn write_timing_output(path: &str, text: &str, format: &str) -> Result<()> {
+    output::write_output(output::Subsystem::Timing, path, text.as_bytes())?;
+    if output::std_stream(path).is_none() {
         tracing::info!("Wrote phoneme timing ({}): {}", format, path);
     }
     Ok(())
 }
 
+/// Writes one WAV to `path` (`docs/spec/output-file-contract.toml`): the
+/// header with the data length computed first, then the samples, in order
+/// with no seek. A std device name goes to that fd; any other path is opened
+/// after the synthesis (create, truncate; a symlink followed, the mode and
+/// hard links kept) and its parent is not created. Logs `Wrote:` for a
+/// regular path only (nothing else goes to a std stream that holds the WAV).
+fn write_wav_output(
+    subsystem: output::Subsystem,
+    path: &str,
+    sample_rate: u32,
+    audio_data: &[i16],
+) -> Result<()> {
+    let bytes = audio::wav_bytes(sample_rate, audio_data).map_err(|e| {
+        anyhow::Error::new(output::OutputError::new(
+            subsystem,
+            "write-failed",
+            path,
+            e.to_string(),
+        ))
+    })?;
+    output::write_output(subsystem, path, &bytes)?;
+    if output::std_stream(path).is_none() {
+        tracing::info!("Wrote: {}", path);
+    }
+    Ok(())
+}
+
+/// A failed write of the CLI's own stdout (`--streaming`, `--output-raw`):
+/// a reader that went away is [`output::StreamClosed`] (exit 0, no
+/// message), any other failure an error.
+fn stdout_write_error(e: piper_plus::PiperError) -> anyhow::Error {
+    match e {
+        piper_plus::PiperError::AudioOutput(io) => {
+            output::stream_write_error(output::Subsystem::File, "-", io)
+        }
+        other => anyhow::Error::new(other).context("Failed to write raw PCM to stdout"),
+    }
+}
+
+/// Where a JSONL line's WAV goes, and the subsystem of its error line: a
+/// file in `--output-dir` (the line's `output_file`, else `<index>.wav`),
+/// else `--output-file`, else the line's `output_file` as given, else
+/// `<index>.wav` in the working directory. A std device name (`-`,
+/// `/dev/stdout`, ...) given by `--output-file` or the line is written to
+/// that fd by [`write_wav_output`].
 fn jsonl_output_path(
     directory: Option<&std::path::Path>,
     file: Option<&str>,
     record: Option<&str>,
     index: u64,
-) -> PathBuf {
+) -> (output::Subsystem, String) {
     if let Some(directory) = directory {
-        return directory.join(
-            record
-                .map(str::to_string)
-                .unwrap_or_else(|| format!("{index}.wav")),
+        let name = record
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("{index}.wav"));
+        return (
+            output::Subsystem::Dir,
+            directory.join(name).display().to_string(),
         );
     }
     if let Some(file) = file {
-        return PathBuf::from(file);
+        return (output::Subsystem::File, file.to_string());
     }
-    directory.unwrap_or_else(|| std::path::Path::new(".")).join(
+    (
+        output::Subsystem::File,
         record
             .map(str::to_string)
             .unwrap_or_else(|| format!("{index}.wav")),
@@ -908,6 +954,10 @@ fn print_model_notice_once(inputs: &[&str]) {
     if piper_plus::model_download::model_notice_disabled() {
         return;
     }
+    // stderr holds the audio or the timing: no notice there.
+    if stderr_reserved() {
+        return;
+    }
     if SHOWN.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -915,6 +965,17 @@ fn print_model_notice_once(inputs: &[&str]) {
         eprintln!("{line}");
     }
     eprintln!("{}", piper_plus::model_download::MODEL_NOTICE_FOOTER);
+}
+
+/// Whether a RUST_LOG value has a directive for the `ort` target (`ort`,
+/// `ort=debug`, `ort::logging=info`), which then keeps ONNX Runtime's log.
+fn rust_log_names_ort(rust_log: Option<&str>) -> bool {
+    rust_log.is_some_and(|value| {
+        value.split(',').any(|directive| {
+            let target = directive.trim().split('=').next().unwrap_or("");
+            target == "ort" || target.starts_with("ort::")
+        })
+    })
 }
 
 /// Environment variable that overrides the model directory
@@ -933,6 +994,15 @@ fn resolve_model_dir_arg(
 /// Prefix of every CLI error line (`docs/spec/onnx-io-signature.toml`
 /// `[runtime_feed.cli]` `error_line_prefix`).
 const ERROR_LINE_PREFIX: &str = "piper-plus: ";
+
+/// Subsystems whose error line is printed as it is, with no outer context
+/// (`docs/spec/output-file-contract.toml` `[error_line]`).
+const BARE_ERROR_SUBSYSTEMS: &[&str] = &[
+    "output-file: ",
+    "output-dir: ",
+    "output-timing: ",
+    "inference: ",
+];
 
 /// The one stderr line a failed run ends with (`[runtime_feed.cli]`): it
 /// starts with `piper-plus: `, has no newline, and no `Error:` / `Caused by:`
@@ -957,7 +1027,13 @@ fn error_line(err: &anyhow::Error) -> String {
         Some(idx) => {
             let message = &messages[idx];
             let coded = &message[message.find(ERROR_LINE_PREFIX).unwrap_or(0)..];
-            if idx == 0 {
+            // The output file contract's lines end with their `(...)`
+            // (`docs/spec/output-file-contract.toml` `[error_line]` regex):
+            // no outer context after them.
+            let bare = BARE_ERROR_SUBSYSTEMS
+                .iter()
+                .any(|subsystem| coded[ERROR_LINE_PREFIX.len()..].starts_with(subsystem));
+            if idx == 0 || bare {
                 coded.to_string()
             } else {
                 format!("{coded} [{}]", messages[..idx].join(": "))
@@ -971,6 +1047,11 @@ fn error_line(err: &anyhow::Error) -> String {
 fn main() -> std::process::ExitCode {
     match run() {
         Ok(()) => std::process::ExitCode::SUCCESS,
+        // The reader of a std stream went away (EPIPE): stop, no message,
+        // exit 0 (`docs/spec/output-file-contract.toml` `[std_device]`).
+        Err(err) if err.chain().any(|e| e.is::<output::StreamClosed>()) => {
+            std::process::ExitCode::SUCCESS
+        }
         Err(err) => {
             eprintln!("{}", error_line(&err));
             std::process::ExitCode::FAILURE
@@ -978,10 +1059,35 @@ fn main() -> std::process::ExitCode {
     }
 }
 
-fn run() -> Result<()> {
-    let cli = Cli::parse();
+/// Set when `--output-file` or `--output-timing` names stderr: nothing else
+/// is written there (`docs/spec/output-file-contract.toml` `[std_device]`
+/// nothing_else_on_that_stream): no log line, no model notice, no warning.
+/// The error line a failed run ends with is still printed.
+static STDERR_RESERVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-    if cli.stream {
+fn stderr_reserved() -> bool {
+    STDERR_RESERVED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether `--output-file` or `--output-timing` names the process's stderr.
+/// A JSONL line's `output_file` is not known at start and is not looked at.
+fn output_names_stderr(cli: &Cli) -> bool {
+    [cli.output_file.as_deref(), cli.output_timing.as_deref()]
+        .into_iter()
+        .flatten()
+        .any(|path| output::std_stream(path) == Some(output::StdStream::Stderr))
+}
+
+fn run() -> Result<()> {
+    let mut cli = Cli::parse();
+    if output_names_stderr(&cli) {
+        STDERR_RESERVED.store(true, std::sync::atomic::Ordering::Relaxed);
+        // `--quiet` turns the log and the language warnings off.
+        cli.quiet = true;
+    }
+    let cli = cli;
+
+    if cli.stream && !stderr_reserved() {
         eprintln!("warning: --stream is deprecated; use --streaming instead");
     }
     // --streaming の出力は stdout の raw PCM だけ。利用者が明示した出力
@@ -1025,8 +1131,13 @@ fn run() -> Result<()> {
     } else {
         "info"
     };
-    let mut filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(env_filter));
+    let mut filter = if stderr_reserved() {
+        // A user's RUST_LOG does not bring the log back onto the audio.
+        tracing_subscriber::EnvFilter::new("off")
+    } else {
+        tracing_subscriber::EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(env_filter))
+    };
     if cli.output_timing.is_some() || cli.timing.is_some() {
         // The timing output reports why there are no durations in its own
         // line ("...; no timing written to PATH"): the engine's durations
@@ -1036,6 +1147,15 @@ fn run() -> Result<()> {
                 .parse()
                 .expect("static directive"),
         );
+    }
+    if !rust_log_names_ort(std::env::var("RUST_LOG").ok().as_deref()) {
+        // ONNX Runtime's own log lines (the ort crate's `ort::logging`
+        // tracing events: up to 965 INFO lines on a default run) do not reach
+        // stderr; an ORT error reaches the user once, as the CLI's line
+        // (`docs/spec/output-file-contract.toml` `[ort_log]`). Every session
+        // (the model and the speaker encoder) logs through this filter. A
+        // RUST_LOG that names the `ort` target keeps them for debugging.
+        filter = filter.add_directive("ort=off".parse().expect("static directive"));
     }
     tracing_subscriber::fmt()
         .with_env_filter(filter)
@@ -1188,13 +1308,18 @@ fn run() -> Result<()> {
     );
 
     // 出力ディレクトリ作成
+    // (`docs/spec/output-file-contract.toml` `[output_dir]`: 親ごと作る。
+    // ファイルがあれば `piper-plus: output-dir: not-a-directory`)
     if let Some(ref dir) = cli.output_dir {
-        std::fs::create_dir_all(dir)
-            .with_context(|| format!("Failed to create output dir: {}", dir.display()))?;
+        output::create_output_dir(dir)?;
     }
 
-    // stdout 出力モード判定
-    let output_to_stdout = cli.output_file.as_deref() == Some("-");
+    // --output-file が std デバイス名 (`-`、POSIX の `/dev/stdout` など) なら
+    // 開かずにその fd へ書く (`[std_device]`)。
+    let output_to_std = cli
+        .output_file
+        .as_deref()
+        .filter(|path| output::std_stream(path).is_some());
 
     // --language バリデーション: モデルを読む前に、すべての入力モード
     // (--text / --streaming / --batch / JSONL) で同じ規則を当てる (Issue #1019)。
@@ -1326,8 +1451,12 @@ fn run() -> Result<()> {
 
             let filename = format!("{:04}.wav", idx);
             let path = output_dir.join(&filename);
-            audio::write_wav(&path, sample_rate, &audio_data)
-                .with_context(|| format!("Failed to write {}", path.display()))?;
+            write_wav_output(
+                output::Subsystem::Dir,
+                &path.display().to_string(),
+                sample_rate,
+                &audio_data,
+            )?;
 
             tracing::info!(
                 "Batch [{}/{}]: {:.3}s audio, {:.3}s infer, RTF={:.3} -> {}",
@@ -1391,30 +1520,33 @@ fn run() -> Result<()> {
             result.real_time_factor(),
         );
 
-        // --timing (非推奨): 音素タイミングを stderr に出力
-        if let Some(ref format) = cli.timing {
-            match text_timing(&result, voice.config()) {
-                Ok(Some(timing)) => eprintln!("{}", format_timing(&timing, format)?),
-                Ok(None) => eprintln!(
-                    "{}; no timing written to stderr",
-                    durations_unavailable(voice.engine())
-                ),
-                Err(e) => tracing::warn!("Timing extraction failed: {}", e),
+        // Phoneme timing is taken from the synthesis now and written after
+        // the WAV (`docs/spec/output-file-contract.toml` `[timing]`): a WAV
+        // that cannot be written leaves no timing file, and an existing one
+        // as it was.
+        // The text is rendered here too, so a format error stops the run
+        // before the WAV is written.
+        let legacy_timing = match cli.timing {
+            Some(ref format) => Some(match text_timing(&result, voice.config()) {
+                Ok(Some(timing)) => Ok(Some(format!("{}\n", format_timing(&timing, format)?))),
+                Ok(None) => Ok(None),
+                Err(e) => Err(e),
+            }),
+            None => None,
+        };
+        let output_timing = match cli.output_timing {
+            Some(ref path) => {
+                let timing =
+                    text_timing(&result, voice.config()).context("Timing extraction failed")?;
+                let text = match timing {
+                    Some(timing) => Some(timing_text(&timing, &cli.timing_format)?),
+                    None => None,
+                };
+                Some((path, text))
             }
-        }
-
-        // --output-timing: 音素タイミングをファイル (- で stdout) に書き出す。
-        // durations が使えなければ音声は書き、timing は作らず、警告 1 行で
-        // exit 0 (Go / C# / C++ と同じ)。
-        if let Some(ref path) = cli.output_timing {
-            match text_timing(&result, voice.config()).context("Timing extraction failed")? {
-                Some(timing) => write_timing_output(path, &timing, &cli.timing_format)?,
-                None => eprintln!(
-                    "{}; no timing written to {path}",
-                    durations_unavailable(voice.engine())
-                ),
-            }
-        }
+            None => None,
+        };
+        let no_durations = durations_unavailable(voice.engine());
 
         // --sentence-silence: 文末に無音を追加 (SSML はライブラリが足す)
         let sample_rate = result.sample_rate;
@@ -1428,26 +1560,54 @@ fn run() -> Result<()> {
 
         // 出力
         if cli.output_raw {
-            audio::write_raw_to_stdout(&audio_data).context("Failed to write raw PCM to stdout")?;
-        } else if output_to_stdout {
-            audio::write_wav_to_stdout(sample_rate, &audio_data)
-                .context("Failed to write WAV to stdout")?;
+            audio::write_raw_to_stdout(&audio_data).map_err(stdout_write_error)?;
+        } else if let Some(path) = output_to_std {
+            write_wav_output(output::Subsystem::File, path, sample_rate, &audio_data)?;
         } else if let Some(ref dir) = cli.output_dir {
             let path = dir.join("output.wav");
-            audio::write_wav(&path, sample_rate, &audio_data)
-                .with_context(|| format!("Failed to write {}", path.display()))?;
-            tracing::info!("Wrote: {}", path.display());
-        } else if let Some(ref file) = cli.output_file {
-            let path = PathBuf::from(file);
-            audio::write_wav(&path, sample_rate, &audio_data)
-                .with_context(|| format!("Failed to write {}", path.display()))?;
-            tracing::info!("Wrote: {}", path.display());
+            write_wav_output(
+                output::Subsystem::Dir,
+                &path.display().to_string(),
+                sample_rate,
+                &audio_data,
+            )?;
         } else {
-            // デフォルト: output.wav に出力
-            let path = PathBuf::from("output.wav");
-            audio::write_wav(&path, sample_rate, &audio_data)
-                .with_context(|| format!("Failed to write {}", path.display()))?;
-            tracing::info!("Wrote: {}", path.display());
+            // --output-file、無ければ output.wav
+            let path = cli.output_file.as_deref().unwrap_or("output.wav");
+            write_wav_output(output::Subsystem::File, path, sample_rate, &audio_data)?;
+        }
+
+        // --timing (非推奨): 音素タイミングを stderr に出力 (WAV の後)
+        if let Some(timing) = legacy_timing {
+            match timing {
+                Ok(Some(text)) => output::write_std(
+                    output::Subsystem::Timing,
+                    output::StdStream::Stderr,
+                    "/dev/stderr",
+                    text.as_bytes(),
+                )?,
+                Ok(None) if !stderr_reserved() => {
+                    eprintln!("{no_durations}; no timing written to stderr")
+                }
+                Ok(None) => {}
+                Err(e) => tracing::warn!("Timing extraction failed: {}", e),
+            }
+        }
+
+        // --output-timing: 音素タイミングをファイル (std デバイス名はその fd)
+        // に書き出す。durations が使えなければ音声は書き、timing は作らず、
+        // 警告 1 行で exit 0 (Go / C# / C++ と同じ)。
+        if let Some((path, text)) = output_timing {
+            match text {
+                Some(text) => write_timing_output(path, &text, &cli.timing_format)?,
+                // The durations line is not printed on a stderr that holds
+                // the audio or the timing ([`stderr_reserved`]; the Go CLI
+                // does the same).
+                None if !stderr_reserved() => {
+                    eprintln!("{no_durations}; no timing written to {path}")
+                }
+                None => {}
+            }
         }
     } else {
         // JSONL stdin パイプライン (既存)
@@ -1516,19 +1676,16 @@ fn run() -> Result<()> {
             append_silence(&mut audio_data, sample_rate, cli.sentence_silence);
 
             // 出力
-            if output_to_stdout {
-                audio::write_wav_to_stdout(sample_rate, &audio_data)
-                    .context("Failed to write WAV to stdout")?;
+            if let Some(path) = output_to_std {
+                write_wav_output(output::Subsystem::File, path, sample_rate, &audio_data)?;
             } else {
-                let output_path = jsonl_output_path(
+                let (subsystem, output_path) = jsonl_output_path(
                     cli.output_dir.as_deref(),
                     cli.output_file.as_deref(),
                     output_file.as_deref(),
                     utt_count,
                 );
-                audio::write_wav(&output_path, sample_rate, &audio_data)
-                    .with_context(|| format!("Failed to write {}", output_path.display()))?;
-                tracing::info!("Wrote: {}", output_path.display());
+                write_wav_output(subsystem, &output_path, sample_rate, &audio_data)?;
             }
         }
 
@@ -1908,17 +2065,27 @@ mod tests {
 
     #[test]
     fn jsonl_default_writes_numbered_files_and_respects_record_name() {
+        use output::Subsystem::{Dir, File};
+        // The working directory's file is named as given (a line's
+        // `output_file` of `-` or `/dev/stdout` names that fd, not `./-`).
         assert_eq!(
             jsonl_output_path(None, None, None, 1),
-            PathBuf::from("./1.wav")
+            (File, "1.wav".to_string())
         );
         assert_eq!(
             jsonl_output_path(None, None, Some("named.wav"), 2),
-            PathBuf::from("./named.wav")
+            (File, "named.wav".to_string())
         );
         assert_eq!(
             jsonl_output_path(None, Some("explicit.wav"), Some("ignored.wav"), 1),
-            PathBuf::from("explicit.wav")
+            (File, "explicit.wav".to_string())
+        );
+        assert_eq!(
+            jsonl_output_path(Some(Path::new("out")), None, Some("named.wav"), 3),
+            (
+                Dir,
+                Path::new("out").join("named.wav").display().to_string()
+            )
         );
     }
 

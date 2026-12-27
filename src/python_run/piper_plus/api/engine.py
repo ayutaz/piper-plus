@@ -163,6 +163,9 @@ def create_ort_session(
     opts = ort.SessionOptions()
     opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
     opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+    # ONNX Runtime's own log lines stay off stderr (fatal only;
+    # docs/spec/output-file-contract.toml [ort_log]).
+    opts.log_severity_level = 4
 
     # Thread settings -- priority: env > arg > auto-detect
     env_threads = os.environ.get("PIPER_PLUS_INTRA_THREADS")

@@ -164,6 +164,7 @@ uv run --no-sync python scripts/cross_runtime_check.py features
 | 話者 ID の指定 (`speaker_select`) | `docs/spec/inference-input-contract.toml` | Python runtime, C# Core, C# CLI, Rust core, Rust CLI, Go runtime, Go CLI, C API, iOS SPM, Docker python-inference, Docker webui | WASM npm (TTS) |
 | テキストの入力 (--text / --input-file / stdin) (`text_input`) | なし | Python runtime, C# CLI, Rust CLI, Go CLI, WASM npm (TTS), C API, iOS SPM, Docker python-inference, Docker webui | - |
 | 音声の出力先と形式 (ファイル・ディレクトリ・raw) (`audio_output`) | `docs/spec/audio-format-contract.toml` | Python runtime, C# Core, C# CLI, Rust core, Rust CLI, Go runtime, Go CLI, WASM npm (TTS), C API, Docker python-inference | Docker webui |
+| 出力ファイルの書き方 (合成後に直接書く・symlink と mode を保つ・std デバイスは fd へ・timing は WAV の後) と、書けないとき / ORT の実行時エラーの 1 行 (`output_file_writes`) | `docs/spec/output-file-contract.toml` | Python runtime, C# Core, C# CLI, Rust core, Rust CLI, Go CLI, WASM npm (TTS), C API, Docker python-inference | - |
 | 合成後の自動再生 (`auto_play`) | なし | Python runtime, Rust core | C# CLI, Rust CLI, Go CLI, WASM npm (TTS), C API, Docker webui |
 | CLI の --language (`cli_language`) | `docs/spec/cli-flag-contract.toml` | Python runtime, C# CLI, Rust core, Rust CLI, Go runtime, Go CLI, WASM npm (TTS), C API, iOS SPM, Docker python-inference, Docker webui | - |
 | CLI 共通の操作 (help / version / debug / quiet) (`cli_common`) | `docs/spec/cli-flag-contract.toml` | Python runtime, C# CLI, Rust CLI, Go CLI, C API | WASM npm (TTS), Docker python-inference |

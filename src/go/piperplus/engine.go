@@ -453,7 +453,7 @@ func (e *OnnxEngine) Synthesize(ctx context.Context, req *SynthesisRequest) (*Sy
 				"elapsed", time.Since(start), "err", err)
 			return nil, ctx.Err()
 		}
-		return nil, &InferenceError{Msg: "ONNX inference failed", Err: err}
+		return nil, &InferenceError{Msg: "ONNX inference failed", Err: err, RunFailed: true}
 	}
 	inferTime := time.Since(start)
 

@@ -1,0 +1,1581 @@
+{
+  "schema_version": 1,
+  "generated_by": "scripts/build_output_file_fixtures.py",
+  "contract": "docs/spec/output-file-contract.toml",
+  "models": {
+    "ok": {
+      "model": "tests/fixtures/onnx_io_kinds/multilingual-prosody.onnx",
+      "config": "tests/fixtures/onnx_io_kinds/multilingual-prosody.onnx.json"
+    },
+    "run-error": {
+      "model": "tests/fixtures/output_file/run-error.onnx",
+      "config": "tests/fixtures/output_file/run-error.onnx.json"
+    }
+  },
+  "input": {
+    "text": "abc",
+    "language": "en",
+    "jsonl": "{\"phoneme_ids\": [1, 0, 4, 0, 5, 0, 6, 0, 2]}",
+    "note": "A CLI with a text mode runs --text/positional text with --language; one without (the npm CLI) writes the jsonl line to stdin with --json-input. Copy the model and its config into the case root or another temporary directory first (the ORT optimized-model cache is written next to the model)."
+  },
+  "env": {
+    "PIPER_PLUS_DISABLE_WARMUP": "1",
+    "PIPER_PLUS_DISABLE_CACHE": "1"
+  },
+  "error_line": {
+    "regex": "^piper-plus: (output-file|output-dir|output-timing|inference): ([a-z]+(?:-[a-z]+)*) \\((.*)\\)$",
+    "subsystems": [
+      "output-file",
+      "output-dir",
+      "output-timing",
+      "inference"
+    ],
+    "codes": {
+      "output-file": [
+        "parent-missing",
+        "is-directory",
+        "not-a-directory",
+        "permission-denied",
+        "open-failed",
+        "write-failed"
+      ],
+      "output-timing": [
+        "parent-missing",
+        "is-directory",
+        "not-a-directory",
+        "permission-denied",
+        "open-failed",
+        "write-failed"
+      ],
+      "output-dir": [
+        "is-directory",
+        "not-a-directory",
+        "permission-denied",
+        "open-failed",
+        "write-failed"
+      ],
+      "inference": [
+        "run-failed"
+      ]
+    },
+    "exit_code": 1
+  },
+  "forbidden_stderr": [
+    "Traceback \\(most recent call last\\)",
+    "^\\s*File \\\".*\\\", line \\d+",
+    "Unhandled exception",
+    "^\\s+at [\\w.`<>\\[\\]]+\\(.*\\)",
+    "panicked at",
+    "^goroutine \\d+ \\[",
+    "\\[[EWIV]:onnxruntime:",
+    "\\bort::[a-z_]+"
+  ],
+  "ansi_escape_regex": "\\x1b\\[[0-9;]*[A-Za-z]",
+  "std_device_paths": {
+    "posix": {
+      "stdout": [
+        "-",
+        "/dev/stdout",
+        "/dev/fd/1",
+        "/proc/self/fd/1"
+      ],
+      "stderr": [
+        "/dev/stderr",
+        "/dev/fd/2",
+        "/proc/self/fd/2"
+      ]
+    },
+    "windows": {
+      "stdout": [
+        "-"
+      ],
+      "stderr": []
+    }
+  },
+  "path_classification": [
+    {
+      "path": "-",
+      "posix": "stdout",
+      "windows": "stdout"
+    },
+    {
+      "path": "/dev/stdout",
+      "posix": "stdout",
+      "windows": "regular"
+    },
+    {
+      "path": "/dev/fd/1",
+      "posix": "stdout",
+      "windows": "regular"
+    },
+    {
+      "path": "/proc/self/fd/1",
+      "posix": "stdout",
+      "windows": "regular"
+    },
+    {
+      "path": "/dev/stderr",
+      "posix": "stderr",
+      "windows": "regular"
+    },
+    {
+      "path": "/dev/fd/2",
+      "posix": "stderr",
+      "windows": "regular"
+    },
+    {
+      "path": "/proc/self/fd/2",
+      "posix": "stderr",
+      "windows": "regular"
+    },
+    {
+      "path": "/dev/fd/3",
+      "posix": "regular",
+      "windows": "regular"
+    },
+    {
+      "path": "/dev/null",
+      "posix": "regular",
+      "windows": "regular"
+    },
+    {
+      "path": "/dev/stdout/",
+      "posix": "regular",
+      "windows": "regular"
+    },
+    {
+      "path": "/DEV/STDOUT",
+      "posix": "regular",
+      "windows": "regular"
+    },
+    {
+      "path": "--",
+      "posix": "regular",
+      "windows": "regular"
+    },
+    {
+      "path": "./-",
+      "posix": "regular",
+      "windows": "regular"
+    },
+    {
+      "path": "output.wav",
+      "posix": "regular",
+      "windows": "regular"
+    },
+    {
+      "path": "CON",
+      "posix": "regular",
+      "windows": "regular"
+    }
+  ],
+  "schema": {
+    "paths": "Every relative path is relative to a fresh temporary directory (the case root), which is also the CLI's working directory. An absolute path (a std device) is used as written; on Windows a path starting with / is on the drive of the case root.",
+    "platforms": "posix = Linux and macOS; windows. A runtime skips a case whose platforms do not include its own.",
+    "skip_as_root": "true: skip when the test runs as uid 0 (permission bits do not stop root).",
+    "requires": "CLI flags the case uses. A CLI without one of them skips the case (contract [cli.runtimes.*].flags).",
+    "canonical": "true: the case also applies to the training-side canonical (piper_train.infer_onnx), run with --output-dir <case root> in place of --output-file output.wav; it writes <case root>/output.wav, and its error lines name the output-dir subsystem where the case says output-file.",
+    "model": "ok = tests/fixtures/onnx_io_kinds/multilingual-prosody.onnx; run-error = tests/fixtures/output_file/run-error.onnx (configs next to them).",
+    "umask": "octal string: run the CLI with this umask (POSIX).",
+    "input": "default = the CLI's usual input (input.text with input.language; the npm CLI, which has no text mode, input.jsonl with --json-input); jsonl = input.jsonl on stdin with --json-input in every CLI (requires json-input).",
+    "setup": {
+      "file": "create a regular file: content = UTF-8 text, size = that many 'x' bytes after it (optional), mode = octal string (optional, set after writing)",
+      "dir": "create a directory (and its parents); mode = octal string (optional, set last)",
+      "symlink": "create a symbolic link at path pointing to target (as written, relative to the link's directory)",
+      "hardlink": "create a hard link at path to the existing file target",
+      "fifo": "create a named pipe at path; the test reads it on a thread from before the CLI starts until EOF and checks what it read"
+    },
+    "args": "flag name -> value. output-file / output-timing / output-dir; the test spells each flag as its CLI does (-f, --output_file ...).",
+    "ansi_escape_regex": "removed from each stderr line before error_line.regex and forbidden_stderr are matched",
+    "stdout": {
+      "pipe": "fd 1 is a pipe the test reads (default)",
+      "file": "fd 1 is a regular file opened write-only, already holding prefix and positioned at its end",
+      "append": "fd 1 is a regular file opened with O_APPEND, already holding prefix",
+      "socket": "fd 1 is one end of a Unix socketpair; the test reads the other end",
+      "closed": "fd 1 is a pipe whose read end the test closed before starting the CLI, so every write fails with EPIPE (start the child with the default SIGPIPE disposition, as Python's subprocess does with restore_signals=True)"
+    },
+    "expect": {
+      "exit_code": "the CLI's exit status",
+      "error": "null: no stderr line matches error_line.regex. Otherwise exactly one stderr line matches it, with this subsystem and code; its parentheses hold the path as given (output-file / output-timing / output-dir), optionally followed by ': <detail>', or the reason (inference).",
+      "stdout": "wav = exactly one complete WAV and nothing else; prefix-then-wav = the prefix bytes, then exactly one complete WAV and nothing else; timing = non-empty, not a WAV; empty; any = not checked",
+      "stderr_contains_wav": "true: stderr holds one complete WAV as a contiguous run of bytes",
+      "files": {
+        "wav": "a complete WAV (RIFF/WAVE, RIFF size + 8 = file size, PCM 16-bit mono at the config's sample rate, data chunk not empty)",
+        "unchanged": "the bytes setup wrote, unchanged",
+        "absent": "nothing at the path (lstat fails)",
+        "timing": "a non-empty regular file that is not a WAV",
+        "directory": "still a directory",
+        "dir-with-one-wav": "a directory holding exactly one file, a complete WAV",
+        "fifo-wav": "what the test read from the named pipe is one complete WAV",
+        "mode": "octal string: st_mode & 0o777 (checked on POSIX only)",
+        "symlink_to": "the path is still a symbolic link with this target",
+        "same_file_as": "same device and inode as this other path (a hard link kept)"
+      }
+    }
+  },
+  "cases": [
+    {
+      "id": "new-file",
+      "rule": "regular_path",
+      "platforms": [
+        "posix",
+        "windows"
+      ],
+      "skip_as_root": false,
+      "requires": [
+        "output-file"
+      ],
+      "canonical": true,
+      "model": "ok",
+      "input": "default",
+      "umask": "022",
+      "setup": [],
+      "args": {
+        "output-file": "output.wav"
+      },
+      "stdout": {
+        "kind": "pipe"
+      },
+      "expect": {
+        "exit_code": 0,
+        "error": null,
+        "stdout": "any",
+        "stderr_contains_wav": false,
+        "files": [
+          {
+            "path": "output.wav",
+            "expect": "wav",
+            "mode": "0644"
+          }
+        ]
+      }
+    },
+    {
+      "id": "new-file-umask-077",
+      "rule": "regular_path.new_file_mode",
+      "platforms": [
+        "posix"
+      ],
+      "skip_as_root": false,
+      "requires": [
+        "output-file"
+      ],
+      "canonical": true,
+      "model": "ok",
+      "input": "default",
+      "umask": "077",
+      "setup": [],
+      "args": {
+        "output-file": "output.wav"
+      },
+      "stdout": {
+        "kind": "pipe"
+      },
+      "expect": {
+        "exit_code": 0,
+        "error": null,
+        "stdout": "any",
+        "stderr_contains_wav": false,
+        "files": [
+          {
+            "path": "output.wav",
+            "expect": "wav",
+            "mode": "0600"
+          }
+        ]
+      }
+    },
+    {
+      "id": "existing-file-truncated-mode-kept",
+      "rule": "regular_path.existing",
+      "platforms": [
+        "posix",
+        "windows"
+      ],
+      "skip_as_root": false,
+      "requires": [
+        "output-file"
+      ],
+      "canonical": true,
+      "model": "ok",
+      "input": "default",
+      "umask": null,
+      "setup": [
+        {
+          "op": "file",
+          "path": "output.wav",
+          "content": "OLD CONTENT",
+          "size": 262144,
+          "mode": "0600"
+        }
+      ],
+      "args": {
+        "output-file": "output.wav"
+      },
+      "stdout": {
+        "kind": "pipe"
+      },
+      "expect": {
+        "exit_code": 0,
+        "error": null,
+        "stdout": "any",
+        "stderr_contains_wav": false,
+        "files": [
+          {
+            "path": "output.wav",
+            "expect": "wav",
+            "mode": "0600"
+          }
+        ]
+      }
+    },
+    {
+      "id": "symlink-target-written",
+      "rule": "regular_path.symlink",
+      "platforms": [
+        "posix"
+      ],
+      "skip_as_root": false,
+      "requires": [
+        "output-file"
+      ],
+      "canonical": true,
+      "model": "ok",
+      "input": "default",
+      "umask": null,
+      "setup": [
+        {
+          "op": "file",
+          "path": "target.wav",
+          "content": "OLD CONTENT",
+          "size": 262144,
+          "mode": "0600"
+        },
+        {
+          "op": "symlink",
+          "path": "output.wav",
+          "target": "target.wav"
+        }
+      ],
+      "args": {
+        "output-file": "output.wav"
+      },
+      "stdout": {
+        "kind": "pipe"
+      },
+      "expect": {
+        "exit_code": 0,
+        "error": null,
+        "stdout": "any",
+        "stderr_contains_wav": false,
+        "files": [
+          {
+            "path": "output.wav",
+            "expect": "wav",
+            "symlink_to": "target.wav"
+          },
+          {
+            "path": "target.wav",
+            "expect": "wav",
+            "mode": "0600"
+          }
+        ]
+      }
+    },
+    {
+      "id": "hardlink-kept",
+      "rule": "regular_path.existing",
+      "platforms": [
+        "posix"
+      ],
+      "skip_as_root": false,
+      "requires": [
+        "output-file"
+      ],
+      "canonical": true,
+      "model": "ok",
+      "input": "default",
+      "umask": null,
+      "setup": [
+        {
+          "op": "file",
+          "path": "output.wav",
+          "content": "OLD CONTENT",
+          "mode": "0644"
+        },
+        {
+          "op": "hardlink",
+          "path": "alias.wav",
+          "target": "output.wav"
+        }
+      ],
+      "args": {
+        "output-file": "output.wav"
+      },
+      "stdout": {
+        "kind": "pipe"
+      },
+      "expect": {
+        "exit_code": 0,
+        "error": null,
+        "stdout": "any",
+        "stderr_contains_wav": false,
+        "files": [
+          {
+            "path": "output.wav",
+            "expect": "wav",
+            "same_file_as": "alias.wav"
+          },
+          {
+            "path": "alias.wav",
+            "expect": "wav"
+          }
+        ]
+      }
+    },
+    {
+      "id": "fifo-written-in-order",
+      "rule": "regular_path.sequential",
+      "platforms": [
+        "posix"
+      ],
+      "skip_as_root": false,
+      "requires": [
+        "output-file"
+      ],
+      "canonical": false,
+      "model": "ok",
+      "input": "default",
+      "umask": null,
+      "setup": [
+        {
+          "op": "fifo",
+          "path": "output.wav"
+        }
+      ],
+      "args": {
+        "output-file": "output.wav"
+      },
+      "stdout": {
+        "kind": "pipe"
+      },
+      "expect": {
+        "exit_code": 0,
+        "error": null,
+        "stdout": "any",
+        "stderr_contains_wav": false,
+        "files": [
+          {
+            "path": "output.wav",
+            "expect": "fifo-wav"
+          }
+        ]
+      }
+    },
+    {
+      "id": "parent-missing",
+      "rule": "missing_parent",
+      "platforms": [
+        "posix",
+        "windows"
+      ],
+      "skip_as_root": false,
+      "requires": [
+        "output-file"
+      ],
+      "canonical": false,
+      "model": "ok",
+      "input": "default",
+      "umask": null,
+      "setup": [],
+      "args": {
+        "output-file": "missing/output.wav"
+      },
+      "stdout": {
+        "kind": "pipe"
+      },
+      "expect": {
+        "exit_code": 1,
+        "error": {
+          "subsystem": "output-file",
+          "code": "parent-missing"
+        },
+        "stdout": "any",
+        "stderr_contains_wav": false,
+        "files": [
+          {
+            "path": "missing",
+            "expect": "absent"
+          }
+        ]
+      }
+    },
+    {
+      "id": "path-is-directory",
+      "rule": "open_failure",
+      "platforms": [
+        "posix",
+        "windows"
+      ],
+      "skip_as_root": false,
+      "requires": [
+        "output-file"
+      ],
+      "canonical": true,
+      "model": "ok",
+      "input": "default",
+      "umask": null,
+      "setup": [
+        {
+          "op": "dir",
+          "path": "output.wav"
+        }
+      ],
+      "args": {
+        "output-file": "output.wav"
+      },
+      "stdout": {
+        "kind": "pipe"
+      },
+      "expect": {
+        "exit_code": 1,
+        "error": {
+          "subsystem": "output-file",
+          "code": "is-directory"
+        },
+        "stdout": "any",
+        "stderr_contains_wav": false,
+        "files": [
+          {
+            "path": "output.wav",
+            "expect": "directory"
+          }
+        ]
+      }
+    },
+    {
+      "id": "parent-is-file",
+      "rule": "open_failure",
+      "platforms": [
+        "posix",
+        "windows"
+      ],
+      "skip_as_root": false,
+      "requires": [
+        "output-file"
+      ],
+      "canonical": false,
+      "model": "ok",
+      "input": "default",
+      "umask": null,
+      "setup": [
+        {
+          "op": "file",
+          "path": "taken",
+          "content": "OLD CONTENT"
+        }
+      ],
+      "args": {
+        "output-file": "taken/output.wav"
+      },
+      "stdout": {
+        "kind": "pipe"
+      },
+      "expect": {
+        "exit_code": 1,
+        "error": {
+          "subsystem": "output-file",
+          "code": "not-a-directory"
+        },
+        "stdout": "any",
+        "stderr_contains_wav": false,
+        "files": [
+          {
+            "path": "taken",
+            "expect": "unchanged"
+          }
+        ]
+      }
+    },
+    {
+      "id": "parent-not-writable",
+      "rule": "open_failure",
+      "platforms": [
+        "posix"
+      ],
+      "skip_as_root": true,
+      "requires": [
+        "output-file"
+      ],
+      "canonical": false,
+      "model": "ok",
+      "input": "default",
+      "umask": null,
+      "setup": [
+        {
+          "op": "dir",
+          "path": "ro",
+          "mode": "0555"
+        }
+      ],
+      "args": {
+        "output-file": "ro/output.wav"
+      },
+      "stdout": {
+        "kind": "pipe"
+      },
+      "expect": {
+        "exit_code": 1,
+        "error": {
+          "subsystem": "output-file",
+          "code": "permission-denied"
+        },
+        "stdout": "any",
+        "stderr_contains_wav": false,
+        "files": [
+          {
+            "path": "ro/output.wav",
+            "expect": "absent"
+          }
+        ]
+      }
+    },
+    {
+      "id": "existing-file-not-writable",
+      "rule": "open_failure",
+      "platforms": [
+        "posix"
+      ],
+      "skip_as_root": true,
+      "requires": [
+        "output-file"
+      ],
+      "canonical": true,
+      "model": "ok",
+      "input": "default",
+      "umask": null,
+      "setup": [
+        {
+          "op": "file",
+          "path": "output.wav",
+          "content": "OLD CONTENT",
+          "mode": "0444"
+        }
+      ],
+      "args": {
+        "output-file": "output.wav"
+      },
+      "stdout": {
+        "kind": "pipe"
+      },
+      "expect": {
+        "exit_code": 1,
+        "error": {
+          "subsystem": "output-file",
+          "code": "permission-denied"
+        },
+        "stdout": "any",
+        "stderr_contains_wav": false,
+        "files": [
+          {
+            "path": "output.wav",
+            "expect": "unchanged",
+            "mode": "0444"
+          }
+        ]
+      }
+    },
+    {
+      "id": "run-error-no-file",
+      "rule": "synthesis_failure",
+      "platforms": [
+        "posix",
+        "windows"
+      ],
+      "skip_as_root": false,
+      "requires": [
+        "output-file"
+      ],
+      "canonical": true,
+      "model": "run-error",
+      "input": "default",
+      "umask": null,
+      "setup": [],
+      "args": {
+        "output-file": "output.wav"
+      },
+      "stdout": {
+        "kind": "pipe"
+      },
+      "expect": {
+        "exit_code": 1,
+        "error": {
+          "subsystem": "inference",
+          "code": "run-failed"
+        },
+        "stdout": "any",
+        "stderr_contains_wav": false,
+        "files": [
+          {
+            "path": "output.wav",
+            "expect": "absent"
+          }
+        ]
+      }
+    },
+    {
+      "id": "run-error-existing-file-untouched",
+      "rule": "synthesis_failure",
+      "platforms": [
+        "posix",
+        "windows"
+      ],
+      "skip_as_root": false,
+      "requires": [
+        "output-file"
+      ],
+      "canonical": true,
+      "model": "run-error",
+      "input": "default",
+      "umask": null,
+      "setup": [
+        {
+          "op": "file",
+          "path": "output.wav",
+          "content": "OLD CONTENT",
+          "mode": "0600"
+        }
+      ],
+      "args": {
+        "output-file": "output.wav"
+      },
+      "stdout": {
+        "kind": "pipe"
+      },
+      "expect": {
+        "exit_code": 1,
+        "error": {
+          "subsystem": "inference",
+          "code": "run-failed"
+        },
+        "stdout": "any",
+        "stderr_contains_wav": false,
+        "files": [
+          {
+            "path": "output.wav",
+            "expect": "unchanged",
+            "mode": "0600"
+          }
+        ]
+      }
+    },
+    {
+      "id": "run-error-timing-untouched",
+      "rule": "synthesis_failure",
+      "platforms": [
+        "posix",
+        "windows"
+      ],
+      "skip_as_root": false,
+      "requires": [
+        "output-file",
+        "output-timing"
+      ],
+      "canonical": false,
+      "model": "run-error",
+      "input": "default",
+      "umask": null,
+      "setup": [
+        {
+          "op": "file",
+          "path": "timing.json",
+          "content": "OLD TIMING"
+        }
+      ],
+      "args": {
+        "output-file": "output.wav",
+        "output-timing": "timing.json"
+      },
+      "stdout": {
+        "kind": "pipe"
+      },
+      "expect": {
+        "exit_code": 1,
+        "error": {
+          "subsystem": "inference",
+          "code": "run-failed"
+        },
+        "stdout": "any",
+        "stderr_contains_wav": false,
+        "files": [
+          {
+            "path": "output.wav",
+            "expect": "absent"
+          },
+          {
+            "path": "timing.json",
+            "expect": "unchanged"
+          }
+        ]
+      }
+    },
+    {
+      "id": "timing-after-wav",
+      "rule": "timing",
+      "platforms": [
+        "posix",
+        "windows"
+      ],
+      "skip_as_root": false,
+      "requires": [
+        "output-file",
+        "output-timing"
+      ],
+      "canonical": false,
+      "model": "ok",
+      "input": "default",
+      "umask": null,
+      "setup": [],
+      "args": {
+        "output-file": "output.wav",
+        "output-timing": "timing.json"
+      },
+      "stdout": {
+        "kind": "pipe"
+      },
+      "expect": {
+        "exit_code": 0,
+        "error": null,
+        "stdout": "any",
+        "stderr_contains_wav": false,
+        "files": [
+          {
+            "path": "output.wav",
+            "expect": "wav"
+          },
+          {
+            "path": "timing.json",
+            "expect": "timing"
+          }
+        ]
+      }
+    },
+    {
+      "id": "wav-fails-no-timing",
+      "rule": "timing",
+      "platforms": [
+        "posix",
+        "windows"
+      ],
+      "skip_as_root": false,
+      "requires": [
+        "output-file",
+        "output-timing"
+      ],
+      "canonical": false,
+      "model": "ok",
+      "input": "default",
+      "umask": null,
+      "setup": [],
+      "args": {
+        "output-file": "missing/output.wav",
+        "output-timing": "timing.json"
+      },
+      "stdout": {
+        "kind": "pipe"
+      },
+      "expect": {
+        "exit_code": 1,
+        "error": {
+          "subsystem": "output-file",
+          "code": "parent-missing"
+        },
+        "stdout": "any",
+        "stderr_contains_wav": false,
+        "files": [
+          {
+            "path": "missing",
+            "expect": "absent"
+          },
+          {
+            "path": "timing.json",
+            "expect": "absent"
+          }
+        ]
+      }
+    },
+    {
+      "id": "wav-fails-timing-untouched",
+      "rule": "timing",
+      "platforms": [
+        "posix",
+        "windows"
+      ],
+      "skip_as_root": false,
+      "requires": [
+        "output-file",
+        "output-timing"
+      ],
+      "canonical": false,
+      "model": "ok",
+      "input": "default",
+      "umask": null,
+      "setup": [
+        {
+          "op": "dir",
+          "path": "output.wav"
+        },
+        {
+          "op": "file",
+          "path": "timing.json",
+          "content": "OLD TIMING"
+        }
+      ],
+      "args": {
+        "output-file": "output.wav",
+        "output-timing": "timing.json"
+      },
+      "stdout": {
+        "kind": "pipe"
+      },
+      "expect": {
+        "exit_code": 1,
+        "error": {
+          "subsystem": "output-file",
+          "code": "is-directory"
+        },
+        "stdout": "any",
+        "stderr_contains_wav": false,
+        "files": [
+          {
+            "path": "output.wav",
+            "expect": "directory"
+          },
+          {
+            "path": "timing.json",
+            "expect": "unchanged"
+          }
+        ]
+      }
+    },
+    {
+      "id": "timing-fails-wav-kept",
+      "rule": "timing",
+      "platforms": [
+        "posix",
+        "windows"
+      ],
+      "skip_as_root": false,
+      "requires": [
+        "output-file",
+        "output-timing"
+      ],
+      "canonical": false,
+      "model": "ok",
+      "input": "default",
+      "umask": null,
+      "setup": [],
+      "args": {
+        "output-file": "output.wav",
+        "output-timing": "missing/timing.json"
+      },
+      "stdout": {
+        "kind": "pipe"
+      },
+      "expect": {
+        "exit_code": 1,
+        "error": {
+          "subsystem": "output-timing",
+          "code": "parent-missing"
+        },
+        "stdout": "any",
+        "stderr_contains_wav": false,
+        "files": [
+          {
+            "path": "output.wav",
+            "expect": "wav"
+          },
+          {
+            "path": "missing",
+            "expect": "absent"
+          }
+        ]
+      }
+    },
+    {
+      "id": "timing-symlink-target-written",
+      "rule": "timing",
+      "platforms": [
+        "posix"
+      ],
+      "skip_as_root": false,
+      "requires": [
+        "output-file",
+        "output-timing"
+      ],
+      "canonical": false,
+      "model": "ok",
+      "input": "default",
+      "umask": null,
+      "setup": [
+        {
+          "op": "file",
+          "path": "target.json",
+          "content": "OLD TIMING",
+          "mode": "0600"
+        },
+        {
+          "op": "symlink",
+          "path": "timing.json",
+          "target": "target.json"
+        }
+      ],
+      "args": {
+        "output-file": "output.wav",
+        "output-timing": "timing.json"
+      },
+      "stdout": {
+        "kind": "pipe"
+      },
+      "expect": {
+        "exit_code": 0,
+        "error": null,
+        "stdout": "any",
+        "stderr_contains_wav": false,
+        "files": [
+          {
+            "path": "output.wav",
+            "expect": "wav"
+          },
+          {
+            "path": "timing.json",
+            "expect": "timing",
+            "symlink_to": "target.json"
+          },
+          {
+            "path": "target.json",
+            "expect": "timing",
+            "mode": "0600"
+          }
+        ]
+      }
+    },
+    {
+      "id": "output-dir-created",
+      "rule": "output_dir",
+      "platforms": [
+        "posix",
+        "windows"
+      ],
+      "skip_as_root": false,
+      "requires": [
+        "output-dir"
+      ],
+      "canonical": false,
+      "model": "ok",
+      "input": "default",
+      "umask": null,
+      "setup": [],
+      "args": {
+        "output-dir": "new/sub"
+      },
+      "stdout": {
+        "kind": "pipe"
+      },
+      "expect": {
+        "exit_code": 0,
+        "error": null,
+        "stdout": "any",
+        "stderr_contains_wav": false,
+        "files": [
+          {
+            "path": "new/sub",
+            "expect": "dir-with-one-wav"
+          }
+        ]
+      }
+    },
+    {
+      "id": "output-dir-is-file",
+      "rule": "output_dir",
+      "platforms": [
+        "posix",
+        "windows"
+      ],
+      "skip_as_root": false,
+      "requires": [
+        "output-dir"
+      ],
+      "canonical": false,
+      "model": "ok",
+      "input": "default",
+      "umask": null,
+      "setup": [
+        {
+          "op": "file",
+          "path": "taken",
+          "content": "OLD CONTENT"
+        }
+      ],
+      "args": {
+        "output-dir": "taken"
+      },
+      "stdout": {
+        "kind": "pipe"
+      },
+      "expect": {
+        "exit_code": 1,
+        "error": {
+          "subsystem": "output-dir",
+          "code": "not-a-directory"
+        },
+        "stdout": "any",
+        "stderr_contains_wav": false,
+        "files": [
+          {
+            "path": "taken",
+            "expect": "unchanged"
+          }
+        ]
+      }
+    },
+    {
+      "id": "jsonl-output-file",
+      "rule": "jsonl",
+      "platforms": [
+        "posix",
+        "windows"
+      ],
+      "skip_as_root": false,
+      "requires": [
+        "output-file",
+        "json-input"
+      ],
+      "canonical": false,
+      "model": "ok",
+      "input": "jsonl",
+      "umask": null,
+      "setup": [],
+      "args": {
+        "output-file": "output.wav"
+      },
+      "stdout": {
+        "kind": "pipe"
+      },
+      "expect": {
+        "exit_code": 0,
+        "error": null,
+        "stdout": "any",
+        "stderr_contains_wav": false,
+        "files": [
+          {
+            "path": "output.wav",
+            "expect": "wav"
+          },
+          {
+            "path": "line_001.wav",
+            "expect": "absent"
+          }
+        ]
+      }
+    },
+    {
+      "id": "dash-stdout-pipe",
+      "rule": "std_device",
+      "platforms": [
+        "posix",
+        "windows"
+      ],
+      "skip_as_root": false,
+      "requires": [
+        "output-file"
+      ],
+      "canonical": false,
+      "model": "ok",
+      "input": "default",
+      "umask": null,
+      "setup": [],
+      "args": {
+        "output-file": "-"
+      },
+      "stdout": {
+        "kind": "pipe"
+      },
+      "expect": {
+        "exit_code": 0,
+        "error": null,
+        "stdout": "wav",
+        "stderr_contains_wav": false,
+        "files": []
+      }
+    },
+    {
+      "id": "dash-stdout-append",
+      "rule": "std_device",
+      "platforms": [
+        "posix",
+        "windows"
+      ],
+      "skip_as_root": false,
+      "requires": [
+        "output-file"
+      ],
+      "canonical": false,
+      "model": "ok",
+      "input": "default",
+      "umask": null,
+      "setup": [],
+      "args": {
+        "output-file": "-"
+      },
+      "stdout": {
+        "kind": "append",
+        "prefix": "HEADER\n"
+      },
+      "expect": {
+        "exit_code": 0,
+        "error": null,
+        "stdout": "prefix-then-wav",
+        "stderr_contains_wav": false,
+        "files": []
+      }
+    },
+    {
+      "id": "dev-stdout-pipe",
+      "rule": "std_device",
+      "platforms": [
+        "posix"
+      ],
+      "skip_as_root": false,
+      "requires": [
+        "output-file"
+      ],
+      "canonical": false,
+      "model": "ok",
+      "input": "default",
+      "umask": null,
+      "setup": [],
+      "args": {
+        "output-file": "/dev/stdout"
+      },
+      "stdout": {
+        "kind": "pipe"
+      },
+      "expect": {
+        "exit_code": 0,
+        "error": null,
+        "stdout": "wav",
+        "stderr_contains_wav": false,
+        "files": []
+      }
+    },
+    {
+      "id": "dev-stdout-file",
+      "rule": "std_device",
+      "platforms": [
+        "posix"
+      ],
+      "skip_as_root": false,
+      "requires": [
+        "output-file"
+      ],
+      "canonical": false,
+      "model": "ok",
+      "input": "default",
+      "umask": null,
+      "setup": [],
+      "args": {
+        "output-file": "/dev/stdout"
+      },
+      "stdout": {
+        "kind": "file",
+        "prefix": "HEADER\n"
+      },
+      "expect": {
+        "exit_code": 0,
+        "error": null,
+        "stdout": "prefix-then-wav",
+        "stderr_contains_wav": false,
+        "files": []
+      }
+    },
+    {
+      "id": "dev-stdout-append",
+      "rule": "std_device",
+      "platforms": [
+        "posix"
+      ],
+      "skip_as_root": false,
+      "requires": [
+        "output-file"
+      ],
+      "canonical": false,
+      "model": "ok",
+      "input": "default",
+      "umask": null,
+      "setup": [],
+      "args": {
+        "output-file": "/dev/stdout"
+      },
+      "stdout": {
+        "kind": "append",
+        "prefix": "HEADER\n"
+      },
+      "expect": {
+        "exit_code": 0,
+        "error": null,
+        "stdout": "prefix-then-wav",
+        "stderr_contains_wav": false,
+        "files": []
+      }
+    },
+    {
+      "id": "dev-stdout-socket",
+      "rule": "std_device",
+      "platforms": [
+        "posix"
+      ],
+      "skip_as_root": false,
+      "requires": [
+        "output-file"
+      ],
+      "canonical": false,
+      "model": "ok",
+      "input": "default",
+      "umask": null,
+      "setup": [],
+      "args": {
+        "output-file": "/dev/stdout"
+      },
+      "stdout": {
+        "kind": "socket"
+      },
+      "expect": {
+        "exit_code": 0,
+        "error": null,
+        "stdout": "wav",
+        "stderr_contains_wav": false,
+        "files": []
+      }
+    },
+    {
+      "id": "dev-fd-1-pipe",
+      "rule": "std_device",
+      "platforms": [
+        "posix"
+      ],
+      "skip_as_root": false,
+      "requires": [
+        "output-file"
+      ],
+      "canonical": false,
+      "model": "ok",
+      "input": "default",
+      "umask": null,
+      "setup": [],
+      "args": {
+        "output-file": "/dev/fd/1"
+      },
+      "stdout": {
+        "kind": "pipe"
+      },
+      "expect": {
+        "exit_code": 0,
+        "error": null,
+        "stdout": "wav",
+        "stderr_contains_wav": false,
+        "files": []
+      }
+    },
+    {
+      "id": "proc-self-fd-1-pipe",
+      "rule": "std_device",
+      "platforms": [
+        "posix"
+      ],
+      "skip_as_root": false,
+      "requires": [
+        "output-file"
+      ],
+      "canonical": false,
+      "model": "ok",
+      "input": "default",
+      "umask": null,
+      "setup": [],
+      "args": {
+        "output-file": "/proc/self/fd/1"
+      },
+      "stdout": {
+        "kind": "pipe"
+      },
+      "expect": {
+        "exit_code": 0,
+        "error": null,
+        "stdout": "wav",
+        "stderr_contains_wav": false,
+        "files": []
+      }
+    },
+    {
+      "id": "dev-stderr",
+      "rule": "std_device",
+      "platforms": [
+        "posix"
+      ],
+      "skip_as_root": false,
+      "requires": [
+        "output-file"
+      ],
+      "canonical": false,
+      "model": "ok",
+      "input": "default",
+      "umask": null,
+      "setup": [],
+      "args": {
+        "output-file": "/dev/stderr"
+      },
+      "stdout": {
+        "kind": "pipe"
+      },
+      "expect": {
+        "exit_code": 0,
+        "error": null,
+        "stdout": "empty",
+        "stderr_contains_wav": true,
+        "files": []
+      }
+    },
+    {
+      "id": "timing-to-dev-stdout",
+      "rule": "std_device",
+      "platforms": [
+        "posix"
+      ],
+      "skip_as_root": false,
+      "requires": [
+        "output-file",
+        "output-timing"
+      ],
+      "canonical": false,
+      "model": "ok",
+      "input": "default",
+      "umask": null,
+      "setup": [],
+      "args": {
+        "output-file": "output.wav",
+        "output-timing": "/dev/stdout"
+      },
+      "stdout": {
+        "kind": "pipe"
+      },
+      "expect": {
+        "exit_code": 0,
+        "error": null,
+        "stdout": "timing",
+        "stderr_contains_wav": false,
+        "files": [
+          {
+            "path": "output.wav",
+            "expect": "wav"
+          }
+        ]
+      }
+    },
+    {
+      "id": "dash-stdout-closed-early",
+      "rule": "std_device.broken_pipe",
+      "platforms": [
+        "posix",
+        "windows"
+      ],
+      "skip_as_root": false,
+      "requires": [
+        "output-file"
+      ],
+      "canonical": false,
+      "model": "ok",
+      "input": "default",
+      "umask": null,
+      "setup": [],
+      "args": {
+        "output-file": "-"
+      },
+      "stdout": {
+        "kind": "closed"
+      },
+      "expect": {
+        "exit_code": 0,
+        "error": null,
+        "stdout": "any",
+        "stderr_contains_wav": false,
+        "files": []
+      }
+    },
+    {
+      "id": "dev-stdout-closed-early",
+      "rule": "std_device.broken_pipe",
+      "platforms": [
+        "posix"
+      ],
+      "skip_as_root": false,
+      "requires": [
+        "output-file"
+      ],
+      "canonical": false,
+      "model": "ok",
+      "input": "default",
+      "umask": null,
+      "setup": [],
+      "args": {
+        "output-file": "/dev/stdout"
+      },
+      "stdout": {
+        "kind": "closed"
+      },
+      "expect": {
+        "exit_code": 0,
+        "error": null,
+        "stdout": "any",
+        "stderr_contains_wav": false,
+        "files": []
+      }
+    },
+    {
+      "id": "windows-dev-stdout-is-a-path",
+      "rule": "std_device.windows",
+      "platforms": [
+        "windows"
+      ],
+      "skip_as_root": false,
+      "requires": [
+        "output-file"
+      ],
+      "canonical": false,
+      "model": "ok",
+      "input": "default",
+      "umask": null,
+      "setup": [],
+      "args": {
+        "output-file": "/dev/stdout"
+      },
+      "stdout": {
+        "kind": "pipe"
+      },
+      "expect": {
+        "exit_code": 1,
+        "error": {
+          "subsystem": "output-file",
+          "code": "parent-missing"
+        },
+        "stdout": "empty",
+        "stderr_contains_wav": false,
+        "files": [
+          {
+            "path": "/dev",
+            "expect": "absent"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -55,6 +55,8 @@ on:
       - 'tests/fixtures/int16_conversion/**'
       - 'tests/fixtures/ort_session/**'
       - 'tests/fixtures/onnx_io_kinds/**'
+      # Output-file contract cases and the run-error model (docs/spec/output-file-contract.toml).
+      - 'tests/fixtures/output_file/**'
       # Read by the SSML fixture tests (#1091).
       - 'tests/fixtures/ssml/**'
       - 'test/fixtures/speaker_encoder_golden.json'
@@ -135,6 +137,8 @@ on:
       - 'tests/fixtures/int16_conversion/**'
       - 'tests/fixtures/ort_session/**'
       - 'tests/fixtures/onnx_io_kinds/**'
+      # Output-file contract cases and the run-error model (docs/spec/output-file-contract.toml).
+      - 'tests/fixtures/output_file/**'
       # Read by the SSML fixture tests (#1091).
       - 'tests/fixtures/ssml/**'
       - 'test/fixtures/speaker_encoder_golden.json'
@@ -241,6 +245,10 @@ jobs:
               - 'src/csharp/PiperPlus.Core.Tests/SessionFactoryTests.cs'
               - 'src/csharp/PiperPlus.Core.Tests/ZeroShotE2ETests.cs'
               - 'src/csharp/PiperPlus.Cli.Tests/DotNetG2PEngineConcurrencyTests.cs'
+              # Output files (docs/spec/output-file-contract.toml).
+              - 'src/csharp/PiperPlus.Cli/OutputFiles.cs'
+              - 'src/csharp/PiperPlus.Cli.Tests/OutputFileCliTests.cs'
+              - 'src/csharp/PiperPlus.Core.Tests/WavWriterTests.cs'
 
   build-and-test:
     # The include entries below add rid / cross-rid; name the job by OS only

@@ -478,9 +478,11 @@ describe("piper-plus bin: file shape contract", () => {
 });
 
 describe("piper-plus bin: --output-file that is not a regular file", () => {
-  // A device or a pipe (/dev/stdout, a FIFO) cannot be replaced by renaming a
-  // temporary file over it, so the WAV is written to it directly, as the Go
-  // and Python CLIs do. POSIX only: Windows has neither /dev/stdout nor mkfifo.
+  // Every path is written directly (no temporary file, no rename;
+  // docs/spec/output-file-contract.toml [regular_path]), so a device or a
+  // pipe (/dev/stdout, a FIFO) is written in order. The contract's cases are
+  // in test-piper-cli-output-file.js. POSIX only: Windows has neither
+  // /dev/stdout nor mkfifo.
   const skip = process.platform === "win32" && "no /dev/stdout or mkfifo on Windows";
   const MODEL = join(REPO_ROOT, "tests/fixtures/onnx_io_kinds/multilingual-prosody.onnx");
   const CONFIG = `${MODEL}.json`;
@@ -599,10 +601,13 @@ describe("piper-plus bin: onnxruntime-node log level", () => {
   // on some cloud VMs (GitHub's Azure runners) the ORT environment warns
   // `[W:onnxruntime:onnxruntime-node, device_discovery.cc:95 GetPciBusId]
   // Skipping pci_bus_id ...` while it is created, in the first
-  // InferenceSession.create(), at the level env.logLevel has then. So the
-  // CLI sets env.logLevel = "error" before its first session, and passes
-  // logSeverityLevel 3 (error) to the session for the session's own logger.
-  // The warning does not show on every machine, so the settings are checked.
+  // InferenceSession.create(), at the level env.logLevel has then, and a
+  // failed run prints its own "[E:onnxruntime:...]" line through the run's
+  // logger. So the CLI sets env.logLevel = "fatal" before its first session,
+  // and passes logSeverityLevel 4 (fatal) to the session and to every run
+  // (docs/spec/output-file-contract.toml [ort_log]). The warning does not
+  // show on every machine, so the settings are checked; the run error line
+  // is checked by test-piper-cli-output-file.js (run-error-* cases).
   const MODEL = join(REPO_ROOT, "tests/fixtures/onnx_io_kinds/multilingual-prosody.onnx");
   const CONFIG = `${MODEL}.json`;
   const PRELOAD = resolve(__dirname, "helpers/record-ort-node-session-create.mjs");
@@ -612,7 +617,7 @@ describe("piper-plus bin: onnxruntime-node log level", () => {
     ).phoneme_ids,
   })}\n`;
 
-  it("env.logLevel is \"error\" before the first session and the session gets logSeverityLevel 3", () => {
+  it("env.logLevel is \"fatal\" before the first session, and the session and the run get logSeverityLevel 4", () => {
     const dir = mkdtempSync(join(tmpdir(), "piper-cli-ort-log-"));
     const log = join(dir, "sessions.jsonl");
     try {
@@ -622,10 +627,14 @@ describe("piper-plus bin: onnxruntime-node log level", () => {
         { input: Buffer.from(LINE), timeout: 30_000, env: { ...process.env, PIPER_PLUS_SESSION_LOG: log } },
       );
       assert.equal(out.status, 0, `stderr:\n${out.stderr}`);
-      const calls = readFileSync(log, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+      const records = readFileSync(log, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+      const calls = records.filter((r) => r.kind === "create");
+      const runs = records.filter((r) => r.kind === "run");
       assert.equal(calls.length, 1, "one session");
-      assert.equal(calls[0].envLogLevel, "error", "env.logLevel when the first session is created");
-      assert.equal(calls[0].options?.logSeverityLevel, 3, "session logSeverityLevel");
+      assert.equal(calls[0].envLogLevel, "fatal", "env.logLevel when the first session is created");
+      assert.equal(calls[0].options?.logSeverityLevel, 4, "session logSeverityLevel");
+      assert.equal(runs.length, 1, "one run");
+      assert.equal(runs[0].options?.logSeverityLevel, 4, "run logSeverityLevel");
       assert.doesNotMatch(out.stderr.toString(), /^\S*\s*\[[WI]:onnxruntime/m, "no ORT warning on stderr");
     } finally {
       rmSync(dir, { recursive: true, force: true });

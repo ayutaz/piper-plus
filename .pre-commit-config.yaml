@@ -392,7 +392,7 @@ repos:
         name: "timing output forces LF (6 runtimes vs contract toml)"
         entry: uv run --no-sync python scripts/check_timing_newline_parity.py
         language: system
-        files: ^(src/python_run/piper_plus/timing\.py|src/rust/piper-core/src/timing\.rs|src/go/piperplus/timing\.go|src/wasm/openjtalk-web/src/timing\.js|src/csharp/PiperPlus\.Core/Inference/TimingWriter\.cs|src/cpp/main\.cpp|docs/spec/phoneme-timing-contract\.toml|scripts/check_timing_newline_parity\.py|tests/scripts/test_check_timing_newline_parity\.py|scripts/gate_source\.py)$
+        files: ^(src/python_run/piper_plus/timing\.py|src/rust/piper-core/src/timing\.rs|src/go/piperplus/timing\.go|src/wasm/openjtalk-web/src/timing\.js|src/csharp/PiperPlus\.Core/Inference/TimingWriter\.cs|src/cpp/main\.cpp|src/cpp/cli_output_file\.hpp|docs/spec/phoneme-timing-contract\.toml|scripts/check_timing_newline_parity\.py|tests/scripts/test_check_timing_newline_parity\.py|scripts/gate_source\.py)$
         pass_filenames: false
 
       # ゲートは trigger が見せてくれる範囲しか守れない。 GitHub は
@@ -985,6 +985,19 @@ repos:
         entry: uv run --no-sync python scripts/check_input_sanitize_contract.py
         language: system
         files: ^(\.pre-commit-config\.yaml|docs/spec/input-sanitize-contract\.toml|scripts/check_input_sanitize_contract\.py|tests/scripts/test_check_input_sanitize_contract\.py|(tests/fixtures/g2p|src/rust/piper-plus-g2p/tests/fixtures)/input_sanitize_cases\.json|src/python/g2p/piper_plus_g2p/[^/]+\.py|src/python/g2p/tests/test_input_contract\.py|src/rust/piper-plus-g2p/(src/[^/]+\.rs|tests/input_sanitize\.rs)|src/python_run/piper_plus/(voice|phonemize/multilingual|api/api)\.py|src/python_run/tests/test_input_sanitize_contract\.py|src/go/(phonemize|piperplus)/[^/]+\.go|src/csharp/PiperPlus\.Core/Phonemize/[^/]+\.cs|src/csharp/PiperPlus\.Cli/Program\.cs|src/csharp/PiperPlus\.Core\.Tests/(TextSanitizerContractTests|CliInputSanitizeTests)\.cs|src/cpp/(piper|piper_plus_c_api|main|chinese_phonemize)\.cpp|src/cpp/text_sanitize\.hpp|src/cpp/tests/test_input_sanitize_contract\.cpp|scripts/test_cpp_cli_input_sanitize\.py|src/wasm/g2p/(src/([^/]+/)?index|src/sanitize|test/test-input-sanitize-contract)\.js|src/wasm/openjtalk-web/(src/(index|sanitize)|test/js/test-input-sanitize-contract)\.js|android/piper-plus-g2p/src/(main/java/com/piperplus/g2p/(PiperPlusG2p|TextSanitizer)|test/java/com/piperplus/g2p/InputSanitizeContractTest|androidTest/java/com/piperplus/g2p/InputSanitizeInstrumentedTest)\.kt|Sources/PiperPlusG2P/(Phonemizer|TextSanitizer)\.swift|tests/PiperPlusG2PTests/InputSanitizeContractTests\.swift|\.claude/skills/check-cross-runtime/SKILL\.md|scripts/runtime_registry\.py|scripts/gate_source\.py)$
+        pass_filenames: false
+
+      # 出力ファイルの書き方とエラーの 1 行の契約 (B-4)。 6 つの CLI が
+      # --output-file を 6 通りに書いていた (rename で symlink を置き換える、
+      # /dev/stdout に seek する、fd 1 の先を切り詰める、exit 0 で何も書かない、
+      # トレースバックや ORT のログ行)。 gate は fixture が生成器の出力と同じか、
+      # 契約と fixture の error 行・std デバイス・case の対応、各 CLI のテストが
+      # fixture を開くかを見る。 files: は契約に書いた全パスを含むこと (gate が検査する)。
+      - id: output-file-contract
+        name: Output file contract (how CLIs write output files and report failures)
+        entry: uv run --no-sync python scripts/check_output_file_contract.py
+        language: system
+        files: ^(\.pre-commit-config\.yaml|docs/spec/output-file-contract\.toml|scripts/(check_output_file_contract|build_output_file_fixtures|runtime_registry|contract_consumers|check_contract_consumers|gate_source)\.py|tests/scripts/test_check_output_file_contract\.py|tests/fixtures/output_file/.*|tests/fixtures/onnx_io_kinds/multilingual-prosody\.onnx(\.json)?|src/python_run/tests/test_cli_output_file\.py|src/python/tests/test_infer_onnx_output_file\.py|src/rust/piper-cli/tests/test_cli_output_file\.rs|src/go/cmd/piper-plus/output_file_integration_test\.go|src/csharp/PiperPlus\.Cli\.Tests/OutputFileCliTests\.cs|src/cpp/tests/test_cli_output_file\.cpp|src/wasm/openjtalk-web/test/js/test-piper-cli-output-file\.js|src/python/tests/test_docker_inference_output_file\.py|src/csharp/PiperPlus\.Core\.Tests/WavWriterTests\.cs|src/rust/piper-core/src/audio\.rs)$
         pass_filenames: false
 
       # 契約の共通の型。 全 docs/spec/*.toml について、 [[consumers]] が
