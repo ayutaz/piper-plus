@@ -1022,13 +1022,27 @@ if(TARGET piper)
         PIPER_PLUS_CLI_PATH="$<TARGET_FILE:piper>"
         PIPER_PLUS_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
     )
-    add_test(NAME test_onnx_io_kinds_cli COMMAND test_onnx_io_kinds_cli)
-    # It starts the CLI about 190 times (every kind, with warmup on): 53-89 s
-    # on macOS (ctest -j 6, Release and an unoptimized build). The Windows
-    # Debug and sanitizer Debug jobs run the same starts several times slower,
-    # so it gets twice the 300 s budget of the other model-backed tests
-    # (Issue #652) rather than 180 s.
-    set_tests_properties(test_onnx_io_kinds_cli PROPERTIES TIMEOUT 600)
+    # It starts the CLI about 140 times (every kind, with warmup on). As one
+    # entry it took 202-299 s on the Windows Debug job against a 600 s limit,
+    # so it is registered as PIPER_PLUS_ONNX_IO_KINDS_CLI_SHARDS ctest entries
+    # that each run one GoogleTest shard (GTEST_TOTAL_SHARDS /
+    # GTEST_SHARD_INDEX), the way test_c_api_integration is: the TIMEOUT bounds
+    # a shard, and a parallel ctest runs the shards side by side. The names
+    # keep the test_onnx_io_kinds_cli prefix, so `ctest -R
+    # test_onnx_io_kinds_cli` still selects all of them. A shard that selects
+    # no test fails (FAIL_REGULAR_EXPRESSION; GoogleTest 1.14 has no
+    # --gtest_fail_if_no_test_selected) rather than passing with 0 tests.
+    set(PIPER_PLUS_ONNX_IO_KINDS_CLI_SHARDS 4 CACHE STRING
+        "Number of ctest entries test_onnx_io_kinds_cli is split into")
+    math(EXPR _onnx_io_kinds_cli_last_shard "${PIPER_PLUS_ONNX_IO_KINDS_CLI_SHARDS} - 1")
+    foreach(_shard RANGE 0 ${_onnx_io_kinds_cli_last_shard})
+        add_test(NAME test_onnx_io_kinds_cli_shard${_shard} COMMAND test_onnx_io_kinds_cli)
+        set_tests_properties(test_onnx_io_kinds_cli_shard${_shard} PROPERTIES
+            ENVIRONMENT "GTEST_TOTAL_SHARDS=${PIPER_PLUS_ONNX_IO_KINDS_CLI_SHARDS};GTEST_SHARD_INDEX=${_shard}"
+            FAIL_REGULAR_EXPRESSION "\\[  PASSED  \\] 0 tests"
+            TIMEOUT 300
+        )
+    endforeach()
 
     # docs/spec/output-file-contract.toml: --output_file / --output_dir /
     # --output-timing written by the rules of
@@ -1483,17 +1497,37 @@ if(TARGET openjtalk_external)
     add_dependencies(test_c_api openjtalk_external)
 endif()
 
-add_test(NAME test_c_api COMMAND test_c_api)
+add_test(NAME test_c_api COMMAND test_c_api --gtest_filter=-OnnxIoKinds.*)
 # test_input_sanitize_contract.cpp (#943) made this a model-backed test: five
 # of its suites load the fixture model and the dictionaries, about 6 s each in
 # a Windows Debug build. The run took 25 s before it and 58.8 s after (60 s
 # limit), and timed out on the next run. Same 300 s budget as the other
-# model-backed tests (Issue #652). test_onnx_io_kinds.cpp (every kind of
-# tests/fixtures/onnx_io_kinds/cases.json) added the most: 37 s of the 65 s
-# run in an unoptimized macOS build (ctest -j 6), about 57 s on its own
-# elsewhere; on top of the 58.8 s Windows Debug run that is still well inside
-# 300 s, so the budget is kept.
+# model-backed tests (Issue #652).
 set_tests_properties(test_c_api PROPERTIES TIMEOUT 300)
+
+# OnnxIoKinds.* (test_onnx_io_kinds.cpp, every kind of
+# tests/fixtures/onnx_io_kinds/cases.json) runs from the same binary in its
+# own entries: test_c_api timed out at 300 s with it inside on the ASan Debug
+# job. As one entry it still timed out there with ctest --parallel 2 (8 of
+# its 13 tests took 275 s; the two that synthesize every kind take about 60 s
+# each), so it is split into PIPER_PLUS_C_API_ONNX_IO_KINDS_SHARDS GoogleTest
+# shards like test_onnx_io_kinds_cli. The two filters are each other's
+# complement, so every test of the binary still runs exactly once, and
+# `ctest -R test_c_api_onnx_io_kinds` selects every shard. A shard that
+# selects no test fails (FAIL_REGULAR_EXPRESSION) rather than passing with 0
+# tests.
+set(PIPER_PLUS_C_API_ONNX_IO_KINDS_SHARDS 3 CACHE STRING
+    "Number of ctest entries the OnnxIoKinds.* tests of test_c_api are split into")
+math(EXPR _c_api_onnx_io_kinds_last_shard "${PIPER_PLUS_C_API_ONNX_IO_KINDS_SHARDS} - 1")
+foreach(_shard RANGE 0 ${_c_api_onnx_io_kinds_last_shard})
+    add_test(NAME test_c_api_onnx_io_kinds_shard${_shard}
+        COMMAND test_c_api --gtest_filter=OnnxIoKinds.*)
+    set_tests_properties(test_c_api_onnx_io_kinds_shard${_shard} PROPERTIES
+        ENVIRONMENT "GTEST_TOTAL_SHARDS=${PIPER_PLUS_C_API_ONNX_IO_KINDS_SHARDS};GTEST_SHARD_INDEX=${_shard}"
+        FAIL_REGULAR_EXPRESSION "\\[  PASSED  \\] 0 tests"
+        TIMEOUT 300
+    )
+endforeach()
 
 # Stage zh_en_loanword.json next to the test_c_api binary so the bundled
 # loanword default-data path (resolved via piper_plus_get_exe_dir() +

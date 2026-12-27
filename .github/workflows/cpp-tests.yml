@@ -51,6 +51,10 @@ jobs:
   # heap corruption を多数検出しており、Wave 後段で個別 fix 必要。
   # workflow_dispatch 専用に限定して PR / push を block しないようにする。
   # Wave 後段で実バグ修正後に通常 PR フローに戻す。
+  #
+  # asan: ONNX Runtime が終了まで持つ確保は src/cpp/tests/lsan_suppressions.txt
+  # で抑止する (_build-test-cpp.yml が LSAN_OPTIONS を絶対パスで渡す)。ctest は
+  # 2 並列で回す (直列では job が 28 分 42 秒 / 30 分だった)。
   cpp-tests-asan:
     if: ${{ github.event_name == 'workflow_dispatch' }}
     uses: ./.github/workflows/_build-test-cpp.yml

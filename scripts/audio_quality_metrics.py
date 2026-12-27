@@ -68,6 +68,50 @@ DEFAULT_LANGUAGES = ("ja", "en")
 CHARACTER_ERROR_LANGUAGES = frozenset({"ja", "zh", "ko"})
 EXPECTED_SAMPLE_RATE = 22050
 
+# Manifest schema (#1441). v2 declares, per language, the required categories
+# and, per sample, the training-data overlap, the reviewed reading (phonemes)
+# and the reference recording. v1 manifests still load: their samples get the
+# "unknown" values below, but a v1 manifest cannot pass the coverage check.
+MANIFEST_SCHEMA_VERSIONS = (1, 2)
+TRAINING_OVERLAP_VALUES = ("none", "present", "unchecked")
+V2_SAMPLE_KEYS = ("training_overlap", "expected_phonemes", "reference_audio")
+
+# Synthesis modes. Only plain inference runs here; posterior reconstruction
+# from a recording and MAS-aligned prior synthesis need a training checkpoint
+# and a recording, and return a reasoned N/A instead of a number.
+SYNTHESIS_MODES = ("inference", "posterior_reconstruction", "mas_aligned_prior")
+
+# Mirrors audio_signal_metrics.SIGNAL_METRIC_KEYS (a test pins the two) so a
+# run without numpy still writes every key, as null with a reason.
+SIGNAL_METRIC_KEYS = (
+    "speech_span_sec",
+    "leading_silence_sec",
+    "trailing_silence_sec",
+    "pause_count",
+    "pause_total_sec",
+    "pause_max_sec",
+    "f0_mean_hz",
+    "f0_std_hz",
+    "f0_median_hz",
+    "voiced_ratio",
+    "f0_rmse_cents",
+    "vuv_error_rate",
+    "high_band_lsd_db",
+    "speaker_similarity",
+)
+ROW_SIGNAL_KEYS = (*SIGNAL_METRIC_KEYS, "per")
+# A null value with one of these reasons is "not applicable" (the input the
+# metric needs does not exist by design); any other null is "missing" (the
+# measurement failed). Neither is ever counted as 0.
+NOT_APPLICABLE_REASONS = frozenset(
+    {
+        "no_reference_audio",
+        "no_expected_phonemes",
+        "no_speaker_embedding",
+        "synthesis_mode_not_applicable",
+    }
+)
+
 
 @dataclass
 class MetricsRow:
@@ -80,6 +124,8 @@ class MetricsRow:
     wer: float | None = None
     quality: dict[str, Any] | None = None
     asr: dict[str, Any] | None = None
+    signal: dict[str, Any] | None = None
+    mode_status: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         result = {
@@ -92,6 +138,10 @@ class MetricsRow:
             result["quality"] = self.quality
         if self.asr is not None:
             result["asr"] = self.asr
+        if self.signal is not None:
+            result["signal"] = self.signal
+        if self.mode_status is not None:
+            result["mode_status"] = self.mode_status
         return result
 
 
@@ -141,9 +191,136 @@ class DiffReport:
     missing_samples: list[str] = field(default_factory=list)
 
 
+def _manifest_schema_version(data: dict) -> int:
+    version = data.get("schema_version", 1)
+    if isinstance(version, bool) or version not in MANIFEST_SCHEMA_VERSIONS:
+        raise ValueError(
+            f"unsupported manifest schema_version {version!r}; "
+            f"supported: {', '.join(map(str, MANIFEST_SCHEMA_VERSIONS))}"
+        )
+    return int(version)
+
+
+def _normalize_manifest_sample(sample: dict) -> dict:
+    """Give a v1 sample the explicit "unknown" v2 annotations."""
+    normalized = dict(sample)
+    normalized.setdefault("training_overlap", "unchecked")
+    normalized.setdefault("expected_phonemes", None)
+    normalized.setdefault("reference_audio", None)
+    return normalized
+
+
 def load_manifest(path: Path) -> list[dict]:
     data = json.loads(path.read_text(encoding="utf-8"))
-    return list(data.get("samples", []))
+    _manifest_schema_version(data)
+    return [
+        _normalize_manifest_sample(sample)
+        for sample in data.get("samples", [])
+        if isinstance(sample, dict)
+    ]
+
+
+def _valid_phonemes(value: Any) -> bool:
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return bool(value.split())
+    return (
+        isinstance(value, list)
+        and bool(value)
+        and all(isinstance(item, str) and item for item in value)
+    )
+
+
+def validate_manifest(data: dict, *, require_coverage: bool = False) -> list[str]:
+    """Return the problems of a manifest document (an empty list when valid).
+
+    ``require_coverage`` also requires every declared language to have at
+    least one sample of every required category; only schema v2 declares
+    them, so a v1 manifest fails that check.
+    """
+    try:
+        version = _manifest_schema_version(data)
+    except ValueError as exc:
+        return [str(exc)]
+    samples = data.get("samples")
+    if not isinstance(samples, list):
+        return ["manifest samples must be a list"]
+    problems: list[str] = []
+    if version == 1:
+        if require_coverage:
+            problems.append(
+                "schema_version 1 manifest declares no required categories; "
+                "migrate it to schema_version 2"
+            )
+        return problems
+    languages = data.get("languages")
+    required = data.get("required_categories")
+    optional = data.get("optional_categories", [])
+    if not isinstance(languages, list) or not languages:
+        problems.append("schema v2 manifest must list its languages")
+        languages = []
+    if not isinstance(required, list) or not required:
+        problems.append("schema v2 manifest must list its required_categories")
+        required = []
+    if not isinstance(optional, list):
+        problems.append("optional_categories must be a list")
+        optional = []
+    declared = set(required) | set(optional)
+    for sample in samples:
+        if not isinstance(sample, dict):
+            problems.append("manifest sample must be an object")
+            continue
+        sample_id = str(sample.get("id", "<no id>"))
+        for key in V2_SAMPLE_KEYS:
+            if key not in sample:
+                problems.append(
+                    f"{sample_id}: {key} is not declared (schema v2 states it "
+                    "explicitly; use null or unchecked when unknown)"
+                )
+        if (
+            "training_overlap" in sample
+            and sample["training_overlap"] not in TRAINING_OVERLAP_VALUES
+        ):
+            problems.append(
+                f"{sample_id}: training_overlap {sample['training_overlap']!r} "
+                f"is not one of {', '.join(TRAINING_OVERLAP_VALUES)}"
+            )
+        if sample.get("category") not in declared:
+            problems.append(
+                f"{sample_id}: category {sample.get('category')!r} is not declared"
+            )
+        if sample.get("language") not in languages:
+            problems.append(
+                f"{sample_id}: language {sample.get('language')!r} is not declared"
+            )
+        if not _valid_phonemes(sample.get("expected_phonemes")):
+            problems.append(
+                f"{sample_id}: expected_phonemes must be null, a non-blank "
+                "string or a list of phoneme strings"
+            )
+        reference = sample.get("reference_audio")
+        if reference is not None and not (
+            isinstance(reference, dict)
+            and isinstance(reference.get("path"), str)
+            and reference["path"]
+        ):
+            problems.append(
+                f"{sample_id}: reference_audio must be null or an object with a path"
+            )
+    if require_coverage:
+        covered = {
+            (sample.get("language"), sample.get("category"))
+            for sample in samples
+            if isinstance(sample, dict)
+        }
+        for language in languages:
+            for category in required:
+                if (language, category) not in covered:
+                    problems.append(
+                        f"missing coverage: {language} has no {category} sample"
+                    )
+    return problems
 
 
 def load_baseline(path: Path) -> dict:
@@ -164,6 +341,56 @@ def _nested_get(mapping: Any, path: tuple[str, ...]) -> Any:
             return None
         mapping = mapping.get(key)
     return mapping
+
+
+def _synthesis_mode(synthesis: dict) -> str:
+    """synthesis.json before #1441 had no mode; it was always plain inference."""
+    return str(synthesis.get("mode") or "inference")
+
+
+def synthesis_mode_status(
+    mode: str, sample: dict, *, checkpoint: Path | str | None
+) -> dict[str, Any]:
+    """Return whether ``mode`` can run for ``sample``, with the reason if not.
+
+    Posterior reconstruction and MAS-aligned prior synthesis need a training
+    checkpoint and a recording of the text; even with both, this evaluator
+    does not implement them yet (``not_implemented``), so they never yield a
+    number that could be mistaken for a measurement.
+    """
+    if mode not in SYNTHESIS_MODES:
+        raise ValueError(
+            f"unknown synthesis mode {mode!r}; supported: {', '.join(SYNTHESIS_MODES)}"
+        )
+    if mode == "inference":
+        return {"mode": mode, "status": "supported", "reason": None}
+    if checkpoint is None:
+        reason = "requires_training_checkpoint"
+    elif not sample.get("reference_audio"):
+        reason = "requires_reference_recording"
+    else:
+        reason = "not_implemented"
+    return {"mode": mode, "status": "n/a", "reason": reason}
+
+
+def _phoneme_tokens(value: Any) -> list[str] | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value.split()
+    if isinstance(value, (list, tuple)):
+        return [str(item) for item in value]
+    return None
+
+
+def phoneme_error_rate(reference: Any, hypothesis: Any) -> float | None:
+    """Levenshtein distance over phoneme tokens divided by the reference length."""
+    reference_tokens = _phoneme_tokens(reference)
+    hypothesis_tokens = _phoneme_tokens(hypothesis)
+    if not reference_tokens or hypothesis_tokens is None:
+        return None
+    counts = _edit_counts(reference_tokens, hypothesis_tokens)
+    return counts["edit_distance"] / len(reference_tokens)
 
 
 def _sample_error_units(sample: dict) -> frozenset[str]:
@@ -217,6 +444,8 @@ def validate_comparison_provenance(current: dict, baseline: dict) -> None:
                     "comparison synthesis provenance mismatch: synthesis."
                     + ".".join(path)
                 )
+        if _synthesis_mode(current_synthesis) != _synthesis_mode(baseline_synthesis):
+            raise ValueError("comparison synthesis provenance mismatch: synthesis.mode")
     # An evaluator that changed a sample from WER to CER (zh before #1441)
     # produces numbers that cannot be subtracted.
     baseline_units = {
@@ -575,11 +804,114 @@ def _parse_languages(raw: str | None) -> list[str]:
     return languages
 
 
+def _resolve_reference_audio(
+    sample: dict, manifest: Path, reference_dir: Path | None
+) -> dict[str, Any] | None:
+    """Locate the recording of a sample: --reference-dir first, then the manifest."""
+    if reference_dir is not None:
+        candidate = reference_dir / f"{sample['id']}.wav"
+        if candidate.exists():
+            return {"source": "reference_dir", "path": str(candidate)}
+    reference = sample.get("reference_audio")
+    if isinstance(reference, dict) and reference.get("path"):
+        return {
+            "source": "manifest",
+            "path": str((manifest.parent / str(reference["path"])).resolve()),
+            "sha256": reference.get("sha256"),
+        }
+    return None
+
+
+def _write_unsupported_mode(args: argparse.Namespace, samples: list[dict]) -> int:
+    """Record a reasoned N/A per sample for a mode this evaluator cannot run."""
+    records = []
+    for sample in samples:
+        has_reference = (
+            _resolve_reference_audio(sample, args.manifest, args.reference_dir)
+            is not None
+        )
+        status = synthesis_mode_status(
+            args.mode,
+            {**sample, "reference_audio": True if has_reference else None},
+            checkpoint=args.checkpoint,
+        )
+        records.append(
+            {
+                "id": sample["id"],
+                "language": str(sample["language"]),
+                "category": sample.get("category", ""),
+                "status": status["status"],
+                "reason": status["reason"],
+            }
+        )
+    metadata = {
+        "schema_version": 2,
+        "mode": args.mode,
+        "manifest": str(args.manifest),
+        "manifest_sha256": sha256_file(args.manifest),
+        "model": {
+            "path": str(args.model),
+            "sha256": sha256_file(args.model) if args.model.exists() else None,
+        },
+        "config": {
+            "path": str(args.config),
+            "sha256": sha256_file(args.config) if args.config.exists() else None,
+        },
+        "checkpoint": None
+        if args.checkpoint is None
+        else {
+            "path": str(args.checkpoint),
+            "sha256": sha256_file(args.checkpoint)
+            if args.checkpoint.exists()
+            else None,
+        },
+        "evaluator_revision": _git_revision(),
+        "runtime_revision": args.runtime_revision,
+        "languages": _parse_languages(args.languages),
+        "deterministic_inference": {
+            "noise_scale": 0.0,
+            "noise_w": 0.0,
+            "length_scale": 1.0,
+        },
+        "samples": records,
+    }
+    (args.output_dir / "synthesis.json").write_text(
+        json.dumps(metadata, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+    reasons = sorted({record["reason"] for record in records})
+    print(
+        f"Synthesis mode {args.mode} is not available ({', '.join(reasons)}); "
+        f"recorded N/A for {len(records)} samples in {args.output_dir}"
+    )
+    return 0
+
+
+def _frontend_phonemes(voice: Any, text: str, language_id: int) -> list[str] | None:
+    """Phonemes the runtime front end produced for the text, for PER."""
+    if "<speak" in text.lower() or not hasattr(voice, "phonemize"):
+        return None
+    try:
+        sentences = voice.phonemize(text, language_id=language_id)
+    except Exception:  # noqa: BLE001 - an older runtime must not stop synthesis
+        return None
+    if not isinstance(sentences, list):
+        return None
+    tokens = []
+    for sentence in sentences:
+        if isinstance(sentence, (list, tuple)):
+            tokens.extend(str(token) for token in sentence)
+        else:
+            tokens.append(str(sentence))
+    return tokens
+
+
 def cmd_synthesize(args: argparse.Namespace) -> int:
     samples = select_languages(
         load_manifest(args.manifest), _parse_languages(args.languages)
     )
     args.output_dir.mkdir(parents=True, exist_ok=True)
+    if args.mode != "inference":
+        return _write_unsupported_mode(args, samples)
     from piper_plus import PiperVoice  # noqa: PLC0415
 
     voice = PiperVoice.load(args.model, config_path=args.config)
@@ -614,13 +946,16 @@ def cmd_synthesize(args: argparse.Namespace) -> int:
                 "id": sample["id"],
                 "language": language,
                 "category": sample.get("category", ""),
+                "status": "supported",
                 "path": output_path.name,
                 "duration_sec": stats.get("duration_sec"),
                 "sample_rate": stats.get("sample_rate"),
+                "phonemes": _frontend_phonemes(voice, str(sample["text"]), language_id),
             }
         )
     metadata = {
         "schema_version": 2,
+        "mode": "inference",
         "manifest": str(args.manifest),
         "manifest_sha256": sha256_file(args.manifest),
         "model": {"path": str(args.model), "sha256": sha256_file(args.model)},
@@ -643,6 +978,122 @@ def cmd_synthesize(args: argparse.Namespace) -> int:
     return 0
 
 
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+_signal_module_cache: Any = None
+
+
+def _load_signal_module() -> Any:
+    """Import audio_signal_metrics.py (numpy) from this directory."""
+    global _signal_module_cache  # noqa: PLW0603 - import once per process
+    if _signal_module_cache is None:
+        import importlib.util  # noqa: PLC0415
+
+        path = _SCRIPTS_DIR / "audio_signal_metrics.py"
+        spec = importlib.util.spec_from_file_location("audio_signal_metrics", path)
+        if spec is None or spec.loader is None:
+            raise ImportError(f"cannot load {path}")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _signal_module_cache = module
+    return _signal_module_cache
+
+
+def _try_load_signal_module() -> tuple[Any, str | None]:
+    try:
+        return _load_signal_module(), None
+    except ImportError:
+        return None, "numpy_unavailable"
+
+
+def _load_speaker_embeddings(path: Path | None) -> dict[str, Any]:
+    """Read ``{"embeddings": {sample_id: {"reference": [...], "synthesized": [...]}}}``."""
+    if path is None:
+        return {}
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    embeddings = payload.get("embeddings", payload) if isinstance(payload, dict) else {}
+    if not isinstance(embeddings, dict):
+        raise ValueError("speaker embeddings JSON must map sample IDs to embeddings")
+    return {str(key): value for key, value in embeddings.items()}
+
+
+def _empty_signal(reason: str) -> dict[str, Any]:
+    return {
+        "metrics": dict.fromkeys(ROW_SIGNAL_KEYS),
+        "na_reasons": dict.fromkeys(ROW_SIGNAL_KEYS, reason),
+        "alignment": None,
+        "per_source": None,
+        "reference_audio": None,
+    }
+
+
+def _signal_block(
+    sample: dict,
+    record: dict,
+    wav_path: Path,
+    wav_stats: dict[str, Any],
+    *,
+    signal_module: Any,
+    signal_unavailable: str | None,
+    reference: dict[str, Any] | None,
+    speaker_embedding: Any,
+) -> dict[str, Any]:
+    """Signal metrics and PER of one sample; every null carries a reason."""
+    status = wav_stats.get("status")
+    if status not in {"valid", "silent"}:
+        block = _empty_signal(str(status))
+    elif signal_module is None:
+        block = _empty_signal(str(signal_unavailable))
+    else:
+        measured = signal_module.compute_signal_metrics(
+            wav_path,
+            reference_path=None if reference is None else Path(reference["path"]),
+            speaker_embedding=speaker_embedding,
+        )
+        block = _empty_signal("not_computed")
+        block["metrics"].update(measured["metrics"])
+        block["na_reasons"] = dict(measured["na_reasons"])
+        block["alignment"] = measured["alignment"]
+    block["reference_audio"] = reference
+    # PER compares the reviewed reading with the phonemes the runtime front
+    # end produced (recorded by synthesize); it needs no audio and no numpy.
+    expected = sample.get("expected_phonemes")
+    hypothesis = record.get("phonemes")
+    block["metrics"]["per"] = None
+    block["na_reasons"].pop("per", None)
+    if expected is None:
+        block["na_reasons"]["per"] = "no_expected_phonemes"
+    elif hypothesis is None:
+        block["na_reasons"]["per"] = "no_hypothesis_phonemes"
+    else:
+        block["metrics"]["per"] = phoneme_error_rate(expected, hypothesis)
+        block["per_source"] = "synthesis_frontend_phonemes"
+        if block["metrics"]["per"] is None:
+            block["na_reasons"]["per"] = "empty_expected_phonemes"
+    return block
+
+
+def _not_applicable_row(sample: dict, mode: str, record: dict) -> MetricsRow:
+    status = {
+        "mode": mode,
+        "status": "n/a",
+        "reason": record.get("reason") or "synthesis_mode_not_applicable",
+    }
+    return MetricsRow(
+        id=str(sample["id"]),
+        language=str(sample["language"]),
+        category=str(sample.get("category", "")),
+        quality={"status": "not_applicable", "reason": status["reason"]},
+        asr={
+            "status": "not_applicable",
+            "reason": status["reason"],
+            "cer": None,
+            "wer": None,
+        },
+        signal=_empty_signal("synthesis_mode_not_applicable"),
+        mode_status=status,
+    )
+
+
 def cmd_compute(args: argparse.Namespace) -> int:
     samples = select_languages(
         load_manifest(args.manifest), _parse_languages(args.languages)
@@ -659,7 +1110,14 @@ def cmd_compute(args: argparse.Namespace) -> int:
         for record in synthesis_metadata.get("samples", [])
         if isinstance(record, dict) and "id" in record
     }
+    signal_module, signal_unavailable = _try_load_signal_module()
+    speaker_embeddings = _load_speaker_embeddings(args.speaker_embeddings)
+    mode = _synthesis_mode(synthesis_metadata) if synthesis_metadata else "inference"
     for sample in samples:
+        record = metadata_samples.get(str(sample["id"]), {})
+        if mode != "inference":
+            rows.append(_not_applicable_row(sample, mode, record))
+            continue
         wav_path = args.synthesized / f"{sample['id']}.wav"
         expected_rate = metadata_samples.get(str(sample["id"]), {}).get("sample_rate")
         if expected_rate is None:
@@ -685,6 +1143,18 @@ def cmd_compute(args: argparse.Namespace) -> int:
         else:
             asr = {"status": "missing_asr", "transcript_raw": ""}
         asr_metrics = _asr_metrics(sample, wav_stats, asr)
+        signal = _signal_block(
+            sample,
+            record,
+            wav_path,
+            wav_stats,
+            signal_module=signal_module,
+            signal_unavailable=signal_unavailable,
+            reference=_resolve_reference_audio(
+                sample, args.manifest, args.reference_dir
+            ),
+            speaker_embedding=speaker_embeddings.get(str(sample["id"])),
+        )
         rows.append(
             MetricsRow(
                 id=str(sample["id"]),
@@ -693,6 +1163,7 @@ def cmd_compute(args: argparse.Namespace) -> int:
                 wer=asr_metrics.get("wer"),
                 quality=wav_stats,
                 asr=asr_metrics,
+                signal=signal,
             )
         )
     provenance = {
@@ -702,6 +1173,18 @@ def cmd_compute(args: argparse.Namespace) -> int:
         "runtime_revision": args.runtime_revision,
         "sample_rate_expected": args.sample_rate,
         "languages": _parse_languages(args.languages),
+        "signal_config": None
+        if signal_module is None
+        else signal_module.signal_config(),
+        "speaker_embeddings": None
+        if args.speaker_embeddings is None
+        else {
+            "path": str(args.speaker_embeddings),
+            "sha256": sha256_file(args.speaker_embeddings),
+        },
+        "reference_dir": None
+        if args.reference_dir is None
+        else str(args.reference_dir),
     }
     if synthesis_metadata:
         provenance["synthesis"] = synthesis_metadata
@@ -1021,6 +1504,474 @@ def to_bencher_json(metrics: list[MetricsRow]) -> dict[str, Any]:
     return benchmarks
 
 
+# ---------------- per-language report ------------------------------------
+
+QUALITY_REPORT_KEYS = (
+    "duration_sec",
+    "rms_db",
+    "peak_db",
+    "silence_ratio",
+    "pcm_saturation_fraction",
+)
+# (direction, threshold). "increase" / "decrease": absolute change of the
+# language mean in the bad direction; "relative": |delta| / baseline in either
+# direction. Metrics without an entry are reported but never flagged.
+LANGUAGE_REPORT_THRESHOLDS: dict[str, tuple[str, float]] = {
+    "cer": ("increase", 0.05),
+    "wer": ("increase", 0.05),
+    "per": ("increase", 0.05),
+    "f0_rmse_cents": ("increase", 50.0),
+    "vuv_error_rate": ("increase", 0.05),
+    "high_band_lsd_db": ("increase", 1.0),
+    "speaker_similarity": ("decrease", 0.05),
+    "silence_ratio": ("increase", 0.05),
+    "pcm_saturation_fraction": ("increase", 0.001),
+    "pause_total_sec": ("increase", 0.25),
+    "duration_sec": ("relative", 0.15),
+}
+
+
+def _report_metric_names() -> list[str]:
+    return ["cer", "wer", *QUALITY_REPORT_KEYS, *ROW_SIGNAL_KEYS]
+
+
+def _classify_value(sample: dict, metric: str) -> tuple[str, Any]:
+    """Return ("value", v), ("missing", reason), ("n/a", reason) or ("skip", None)."""
+    mode_status = sample.get("mode_status") or {}
+    if mode_status.get("status") == "n/a":
+        return "n/a", mode_status.get("reason") or "synthesis_mode_not_applicable"
+    if metric in {"cer", "wer"}:
+        if error_rate_unit(str(sample.get("language", ""))) != metric:
+            return "skip", None
+        asr = sample.get("asr") or {}
+        value = asr.get(metric)
+        if metric == "wer" and value is None:
+            value = (sample.get("metrics") or {}).get("wer")
+        measured = _measurement(value)
+        if measured is None:
+            return "missing", str(asr.get("status") or "not_measured")
+        return "value", measured
+    if metric in QUALITY_REPORT_KEYS:
+        quality = sample.get("quality") or {}
+        measured = _measurement(quality.get(metric))
+        if measured is None:
+            return "missing", str(quality.get("status") or "not_measured")
+        return "value", measured
+    signal = sample.get("signal")
+    if not isinstance(signal, dict):
+        return "missing", "not_computed"
+    measured = _measurement((signal.get("metrics") or {}).get(metric))
+    if measured is not None:
+        return "value", measured
+    reason = str((signal.get("na_reasons") or {}).get(metric) or "not_computed")
+    return ("n/a" if reason in NOT_APPLICABLE_REASONS else "missing"), reason
+
+
+def _metric_stats(values: list[float], missing: int, not_applicable: int) -> dict:
+    return {
+        "n": len(values),
+        "missing": missing,
+        "not_applicable": not_applicable,
+        "mean": sum(values) / len(values) if values else None,
+        "min": min(values) if values else None,
+        "max": max(values) if values else None,
+    }
+
+
+def _classified(document: dict) -> dict[str, dict[str, dict[str, tuple[str, Any]]]]:
+    """language -> metric -> sample id -> classification."""
+    out: dict[str, dict[str, dict[str, tuple[str, Any]]]] = {}
+    for sample in document.get("samples", []):
+        if not isinstance(sample, dict):
+            continue
+        language = str(sample.get("language", ""))
+        per_language = out.setdefault(language, {})
+        for metric in _report_metric_names():
+            kind, value = _classify_value(sample, metric)
+            if kind == "skip":
+                continue
+            per_language.setdefault(metric, {})[str(sample.get("id"))] = (kind, value)
+    return out
+
+
+def _language_summary(document: dict) -> dict[str, dict[str, Any]]:
+    classified = _classified(document)
+    summary: dict[str, dict[str, Any]] = {}
+    for language in sorted(classified):
+        samples = [
+            sample
+            for sample in document.get("samples", [])
+            if isinstance(sample, dict) and str(sample.get("language")) == language
+        ]
+        metrics: dict[str, Any] = {}
+        reasons: dict[str, dict[str, int]] = {}
+        for metric in _report_metric_names():
+            entries = classified[language].get(metric)
+            if not entries:
+                continue
+            values = [v for kind, v in entries.values() if kind == "value"]
+            missing = [v for kind, v in entries.values() if kind == "missing"]
+            not_applicable = sum(kind == "n/a" for kind, _ in entries.values())
+            metrics[metric] = _metric_stats(values, len(missing), not_applicable)
+            for reason in missing:
+                bucket = reasons.setdefault(metric, {})
+                bucket[reason] = bucket.get(reason, 0) + 1
+        summary[language] = {
+            "samples": len(samples),
+            "not_applicable_samples": sum(
+                (sample.get("mode_status") or {}).get("status") == "n/a"
+                for sample in samples
+            ),
+            "metrics": metrics,
+            "missing_reasons": reasons,
+        }
+    return summary
+
+
+def collect_input_mismatches(current: dict, baseline: dict) -> list[dict[str, Any]]:
+    """List every way the two runs were not given the same input."""
+    mismatches: list[dict[str, Any]] = []
+
+    def check(field_name: str, base: Any, cur: Any) -> None:
+        if base is not None and cur is not None and base != cur:
+            mismatches.append({"field": field_name, "baseline": base, "candidate": cur})
+
+    current_prov = current.get("provenance") or {}
+    baseline_prov = baseline.get("provenance") or {}
+    check(
+        "manifest_sha256",
+        baseline_prov.get("manifest_sha256"),
+        current_prov.get("manifest_sha256"),
+    )
+    check(
+        "signal_config",
+        baseline_prov.get("signal_config"),
+        current_prov.get("signal_config"),
+    )
+    for key in ("model_sha256", "revision", "language_mode"):
+        check(
+            f"whisper_cpp.{key}",
+            (baseline_prov.get("whisper_cpp") or {}).get(key),
+            (current_prov.get("whisper_cpp") or {}).get(key),
+        )
+    current_synthesis = current_prov.get("synthesis")
+    baseline_synthesis = baseline_prov.get("synthesis")
+    if isinstance(current_synthesis, dict) and isinstance(baseline_synthesis, dict):
+        for path in _SYNTHESIS_PROVENANCE_KEYS:
+            base = _nested_get(baseline_synthesis, path)
+            cur = _nested_get(current_synthesis, path)
+            if base != cur:
+                mismatches.append(
+                    {
+                        "field": "synthesis." + ".".join(path),
+                        "baseline": base,
+                        "candidate": cur,
+                    }
+                )
+        check(
+            "synthesis.mode",
+            _synthesis_mode(baseline_synthesis),
+            _synthesis_mode(current_synthesis),
+        )
+    baseline_samples = {
+        str(sample.get("id")): sample
+        for sample in baseline.get("samples", [])
+        if isinstance(sample, dict)
+    }
+    extra = []
+    for sample in current.get("samples", []):
+        if not isinstance(sample, dict):
+            continue
+        sample_id = str(sample.get("id"))
+        reference = baseline_samples.get(sample_id)
+        if reference is None:
+            extra.append(sample_id)
+            continue
+        check(
+            f"sample_language:{sample_id}",
+            reference.get("language"),
+            sample.get("language"),
+        )
+        base_units = _sample_error_units(reference)
+        cur_units = _sample_error_units(sample)
+        if base_units and cur_units and base_units.isdisjoint(cur_units):
+            mismatches.append(
+                {
+                    "field": f"error_unit:{sample_id}",
+                    "baseline": sorted(base_units),
+                    "candidate": sorted(cur_units),
+                }
+            )
+    if extra:
+        mismatches.append({"field": "sample_set", "baseline": None, "candidate": extra})
+    return mismatches
+
+
+def _compare_metric(
+    metric: str,
+    base_entries: dict[str, tuple[str, Any]],
+    cur_entries: dict[str, tuple[str, Any]],
+    thresholds: dict[str, tuple[str, float]],
+) -> dict[str, Any]:
+    base_values = [v for kind, v in base_entries.values() if kind == "value"]
+    cur_values = [v for kind, v in cur_entries.values() if kind == "value"]
+    base_mean = sum(base_values) / len(base_values) if base_values else None
+    cur_mean = sum(cur_values) / len(cur_values) if cur_values else None
+    # A value the baseline measured and the candidate did not (failed, N/A
+    # or the sample is gone) is missing, and missing is a regression.
+    lost = sum(
+        1
+        for sample_id, (kind, _) in base_entries.items()
+        if kind == "value"
+        and cur_entries.get(sample_id, ("absent", None))[0] != "value"
+    )
+    direction, threshold = thresholds.get(metric, (None, None))
+    delta = None if base_mean is None or cur_mean is None else cur_mean - base_mean
+    exceeded = False
+    if delta is not None and direction is not None:
+        if direction == "increase":
+            exceeded = delta >= threshold
+        elif direction == "decrease":
+            exceeded = -delta >= threshold
+        elif direction == "relative" and base_mean:
+            exceeded = abs(delta) / abs(base_mean) >= threshold
+    return {
+        "baseline": base_mean,
+        "candidate": cur_mean,
+        "delta": delta,
+        "direction": direction,
+        "threshold": threshold,
+        "n_baseline": len(base_values),
+        "n_candidate": len(cur_values),
+        "missing_baseline": sum(kind == "missing" for kind, _ in base_entries.values()),
+        "missing_candidate": sum(kind == "missing" for kind, _ in cur_entries.values()),
+        "missing_increase": lost,
+        "regressed": bool(exceeded or lost),
+    }
+
+
+def build_language_report(
+    current: dict,
+    baseline: dict | None = None,
+    *,
+    thresholds: dict[str, tuple[str, float]] | None = None,
+) -> dict[str, Any]:
+    """Per-language aggregates, and with a baseline the per-language comparison."""
+    thresholds = {**LANGUAGE_REPORT_THRESHOLDS, **(thresholds or {})}
+    report: dict[str, Any] = {
+        "kind": "audio_language_report",
+        "schema_version": 1,
+        "languages": _language_summary(current),
+        "input_mismatch": [],
+        "comparison": None,
+    }
+    if baseline is None:
+        return report
+    report["input_mismatch"] = collect_input_mismatches(current, baseline)
+    base_classified = _classified(baseline)
+    cur_classified = _classified(current)
+    current_ids = {
+        str(sample.get("id"))
+        for sample in current.get("samples", [])
+        if isinstance(sample, dict)
+    }
+    missing_samples = sorted(
+        str(sample.get("id"))
+        for sample in baseline.get("samples", [])
+        if isinstance(sample, dict) and str(sample.get("id")) not in current_ids
+    )
+    languages: dict[str, dict[str, Any]] = {}
+    regressed = set()
+    for language in sorted(set(base_classified) | set(cur_classified)):
+        base_metrics = base_classified.get(language, {})
+        cur_metrics = cur_classified.get(language, {})
+        per_metric = {}
+        for metric in _report_metric_names():
+            if metric not in base_metrics and metric not in cur_metrics:
+                continue
+            entry = _compare_metric(
+                metric,
+                base_metrics.get(metric, {}),
+                cur_metrics.get(metric, {}),
+                thresholds,
+            )
+            per_metric[metric] = entry
+            if entry["regressed"]:
+                regressed.add(language)
+        languages[language] = per_metric
+    missing_languages = sorted(set(base_classified) - set(cur_classified))
+    regressed |= set(missing_languages)
+    report["comparison"] = {
+        "thresholds": {
+            metric: {"direction": direction, "threshold": threshold}
+            for metric, (direction, threshold) in sorted(thresholds.items())
+        },
+        "languages": languages,
+        "missing_languages": missing_languages,
+        "missing_samples": missing_samples,
+        "regressed_languages": sorted(regressed),
+    }
+    return report
+
+
+def _format_number(value: Any) -> str:
+    if value is None:
+        return "—"
+    if isinstance(value, float):
+        return f"{value:.4g}"
+    return str(value)
+
+
+def render_language_report_markdown(report: dict[str, Any]) -> str:
+    lines = ["## Per-language audio evaluation", ""]
+    mismatches = report.get("input_mismatch") or []
+    comparison = report.get("comparison")
+    if mismatches:
+        lines.append(
+            "**Input mismatch** (the runs did not get the same input): "
+            + ", ".join(f"`{_markdown_text(m['field'])}`" for m in mismatches)
+        )
+        lines.append("")
+    if comparison is None:
+        lines.append("| Language | Metric | n | missing | N/A | mean | min | max |")
+        lines.append("|---|---|---|---|---|---|---|---|")
+        for language, entry in report["languages"].items():
+            for metric, stats in entry["metrics"].items():
+                lines.append(
+                    f"| {language} | {metric} | {stats['n']} | {stats['missing']} | "
+                    f"{stats['not_applicable']} | {_format_number(stats['mean'])} | "
+                    f"{_format_number(stats['min'])} | {_format_number(stats['max'])} |"
+                )
+        return "\n".join(lines) + "\n"
+    lines.append(
+        "Regressed languages: "
+        + (", ".join(comparison["regressed_languages"]) or "none")
+        + ". Missing languages: "
+        + (", ".join(comparison["missing_languages"]) or "none")
+        + ". Missing samples: "
+        + (", ".join(f"`{s}`" for s in comparison["missing_samples"]) or "none")
+        + "."
+    )
+    lines.append("")
+    lines.append(
+        "| Language | Metric | Baseline | Candidate | Δ | n (base/cand) "
+        "| missing (base/cand) | Status |"
+    )
+    lines.append("|---|---|---|---|---|---|---|---|")
+    for language, metrics in comparison["languages"].items():
+        for metric, entry in metrics.items():
+            if (
+                entry["n_baseline"] == 0
+                and entry["n_candidate"] == 0
+                and entry["missing_baseline"] == 0
+                and entry["missing_candidate"] == 0
+            ):
+                continue
+            if entry["missing_increase"]:
+                status = f"regressed (missing {entry['missing_increase']})"
+            elif entry["regressed"]:
+                status = "regressed"
+            else:
+                status = "ok"
+            lines.append(
+                f"| {language} | {metric} | {_format_number(entry['baseline'])} | "
+                f"{_format_number(entry['candidate'])} | "
+                f"{_format_number(entry['delta'])} | "
+                f"{entry['n_baseline']}/{entry['n_candidate']} | "
+                f"{entry['missing_baseline']}/{entry['missing_candidate']} | {status} |"
+            )
+    return "\n".join(lines) + "\n"
+
+
+def _parse_thresholds(raw: list[str] | None) -> dict[str, tuple[str, float]]:
+    out: dict[str, tuple[str, float]] = {}
+    for item in raw or []:
+        metric, _, value = item.partition("=")
+        if metric not in LANGUAGE_REPORT_THRESHOLDS or not value:
+            raise ValueError(
+                f"--threshold expects METRIC=VALUE for a known metric: {item}"
+            )
+        out[metric] = (LANGUAGE_REPORT_THRESHOLDS[metric][0], float(value))
+    return out
+
+
+def _language_report_argv(args: argparse.Namespace) -> list[str]:
+    argv = ["language-report", "--metrics", str(args.metrics)]
+    if args.baseline is not None:
+        argv += ["--baseline", str(args.baseline)]
+    argv += ["--output-json", str(args.output_json)]
+    if args.output_md is not None:
+        argv += ["--output-md", str(args.output_md)]
+    for item in args.threshold or []:
+        argv += ["--threshold", item]
+    if args.fail_on_regression:
+        argv.append("--fail-on-regression")
+    if args.allow_input_mismatch:
+        argv.append("--allow-input-mismatch")
+    return argv
+
+
+def cmd_language_report(args: argparse.Namespace) -> int:
+    current = json.loads(args.metrics.read_text(encoding="utf-8"))
+    baseline = (
+        None
+        if args.baseline is None
+        else json.loads(args.baseline.read_text(encoding="utf-8"))
+    )
+    report = build_language_report(
+        current, baseline, thresholds=_parse_thresholds(args.threshold)
+    )
+    report["argv"] = _language_report_argv(args)
+    report["inputs"] = {
+        "metrics": {"path": str(args.metrics), "sha256": sha256_file(args.metrics)},
+        "baseline": None
+        if args.baseline is None
+        else {"path": str(args.baseline), "sha256": sha256_file(args.baseline)},
+    }
+    args.output_json.write_text(
+        json.dumps(
+            report, indent=2, ensure_ascii=False, allow_nan=False, sort_keys=True
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    markdown = render_language_report_markdown(report)
+    if args.output_md is not None:
+        args.output_md.write_text(markdown, encoding="utf-8")
+    print(markdown)
+    if report["input_mismatch"] and not args.allow_input_mismatch:
+        print(
+            "Input mismatch: "
+            + ", ".join(m["field"] for m in report["input_mismatch"])
+            + " (use --allow-input-mismatch to report anyway)",
+            file=sys.stderr,
+        )
+        return 2
+    comparison = report["comparison"] or {}
+    if args.fail_on_regression and comparison.get("regressed_languages"):
+        return 1
+    return 0
+
+
+def cmd_check_manifest(args: argparse.Namespace) -> int:
+    data = json.loads(args.manifest.read_text(encoding="utf-8"))
+    problems = validate_manifest(data, require_coverage=True)
+    if not problems:
+        try:
+            samples = load_manifest(args.manifest)
+            select_languages(
+                samples, sorted({str(sample.get("language")) for sample in samples})
+            )
+        except ValueError as exc:
+            problems.append(str(exc))
+    for problem in problems:
+        print(problem, file=sys.stderr)
+    if problems:
+        return 1
+    print(f"{args.manifest}: schema v{data.get('schema_version')} coverage complete")
+    return 0
+
+
 # ---------------- subcommands -------------------------------------------
 
 
@@ -1097,6 +2048,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--config", type=Path, required=True)
     s.add_argument("--languages", default=",".join(DEFAULT_LANGUAGES))
     s.add_argument("--runtime-revision", default=None)
+    s.add_argument("--mode", choices=SYNTHESIS_MODES, default="inference")
+    s.add_argument("--checkpoint", type=Path, default=None)
+    s.add_argument("--reference-dir", type=Path, default=None)
     s.set_defaults(func=cmd_synthesize)
 
     ss = sub.add_parser("synthesize-stubs")
@@ -1117,6 +2071,18 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--runtime-revision", default=None)
     c.add_argument("--bencher-json", type=Path, default=None)
     c.add_argument("--allow-missing-deps", action="store_true")
+    c.add_argument(
+        "--reference-dir",
+        type=Path,
+        default=None,
+        help="Directory of reference recordings named <sample id>.wav",
+    )
+    c.add_argument(
+        "--speaker-embeddings",
+        type=Path,
+        default=None,
+        help='JSON {"embeddings": {id: {"reference": [...], "synthesized": [...]}}}',
+    )
     c.set_defaults(func=cmd_compute)
 
     d = sub.add_parser("diff")
@@ -1125,6 +2091,25 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--output", type=Path, required=True)
     d.add_argument("--fail-on-regression", action="store_true")
     d.set_defaults(func=cmd_diff)
+
+    lr = sub.add_parser(
+        "language-report",
+        help="Per-language JSON and comparison table of compute outputs",
+    )
+    lr.add_argument("--metrics", type=Path, required=True)
+    lr.add_argument("--baseline", type=Path, default=None)
+    lr.add_argument("--output-json", type=Path, required=True)
+    lr.add_argument("--output-md", type=Path, default=None)
+    lr.add_argument("--threshold", action="append", default=None)
+    lr.add_argument("--fail-on-regression", action="store_true")
+    lr.add_argument("--allow-input-mismatch", action="store_true")
+    lr.set_defaults(func=cmd_language_report)
+
+    cm = sub.add_parser(
+        "check-manifest", help="Validate the manifest schema and category coverage"
+    )
+    cm.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
+    cm.set_defaults(func=cmd_check_manifest)
     return p
 
 

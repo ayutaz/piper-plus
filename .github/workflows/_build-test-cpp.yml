@@ -321,6 +321,8 @@ jobs:
       # ── Run tests ─────────────────────────────────────────────
       - name: Run tests
         shell: bash
+        env:
+          SANITIZER: ${{ inputs.sanitizer }}
         run: |
           cd build
 
@@ -335,18 +337,51 @@ jobs:
             # naist-jdic is the post9 dictionary (staged above): the Japanese
             # ID checks compare the IDs instead of falling back (#1075).
             export PIPER_PLUS_EXPECT_POST9_DICTIONARY=1
-            # CTest prefixes verbose output with each test number, so the
-            # skip-log parser remains line-safe while two tests run together.
-            CTEST_PARALLEL_ARGS=(--parallel 2)
           else
             export OPENJTALK_SKIP_TESTS_IF_UNAVAILABLE=1
             # The post9 dictionary staged above (no system open-jtalk dependency)
             export OPENJTALK_DICTIONARY_PATH="${PWD}/naist-jdic"
             export PIPER_PLUS_EXPECT_POST9_DICTIONARY=1
-            CTEST_PARALLEL_ARGS=()
 
             echo "OpenJTalk env: DICTIONARY_PATH=$OPENJTALK_DICTIONARY_PATH"
           fi
+
+          # ctest runs one test per core (4 on the Linux / Windows runners, 3
+          # on macOS arm64): run serially, the Linux Debug entry took 842 s.
+          # Each test writes only under its own directory (a per-test or
+          # per-process name in the temp directory, or its own WORK_DIR), the
+          # C++ runtime writes no .opt.onnx cache next to the shared models,
+          # and the shards of one executable (test_c_api_integration_shardN,
+          # test_onnx_io_kinds_cli_shardN) run disjoint tests. CTest prefixes
+          # verbose output with each test number, so the skip-log parser
+          # stays line-safe while tests run together.
+          CTEST_JOBS="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo "${NUMBER_OF_PROCESSORS:-2}")"
+          case "$SANITIZER" in
+            asan|asan-ubsan)
+              # ASan multiplies each process's memory; 2 at a time also
+              # keeps ORT's intra-op threads (cores / 2 per session) within
+              # the 4 cores.
+              CTEST_JOBS=2
+              # LeakSanitizer: suppress ONNX Runtime's process-lifetime
+              # allocations only (the file says why). An absolute path,
+              # because the tests run from different working directories;
+              # print_suppressions=0, because otherwise every suppressed
+              # process prints a "Suppressions used:" table on stderr and the
+              # CLI tests that count stderr lines fail. The CLI tests start
+              # the CLI through popen / execute_process, which inherit it.
+              # GITHUB_ENV carries it to the C API examples smoke below.
+              LSAN_SUPPRESSIONS="${GITHUB_WORKSPACE}/src/cpp/tests/lsan_suppressions.txt"
+              if [ ! -s "$LSAN_SUPPRESSIONS" ]; then
+                echo "FAIL: $LSAN_SUPPRESSIONS is missing or empty"
+                exit 1
+              fi
+              export LSAN_OPTIONS="suppressions=${LSAN_SUPPRESSIONS}:print_suppressions=0"
+              echo "LSAN_OPTIONS=${LSAN_OPTIONS}" >> "$GITHUB_ENV"
+              echo "LSAN_OPTIONS=${LSAN_OPTIONS}"
+              ;;
+          esac
+          CTEST_PARALLEL_ARGS=(--parallel "$CTEST_JOBS")
+          echo "ctest parallel: $CTEST_JOBS"
 
           echo "Running C++ tests for ${{ runner.os }} ${{ matrix.build-type }}"
           echo "Available tests:"
@@ -575,6 +610,19 @@ jobs:
         shell: bash
         run: |
           INSTALL_DIR="${{ github.workspace }}/test-install"
+          # The library was built with the caller's sanitizer; the examples get
+          # the same flags so the ASan runtime is linked into them. Without it,
+          # loading an ASan libpiper_plus into a plain binary aborts with "ASan
+          # runtime does not come first in initial library list".
+          case "${{ inputs.sanitizer }}" in
+            asan) SANITIZER_FLAGS="-fsanitize=address -fno-omit-frame-pointer -g" ;;
+            ubsan) SANITIZER_FLAGS="-fsanitize=undefined -fno-omit-frame-pointer -g" ;;
+            asan-ubsan) SANITIZER_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g" ;;
+            *) SANITIZER_FLAGS="" ;;
+          esac
+          if [ -n "$SANITIZER_FLAGS" ]; then
+            export CFLAGS="$SANITIZER_FLAGS" CXXFLAGS="$SANITIZER_FLAGS" LDFLAGS="$SANITIZER_FLAGS"
+          fi
           cmake -B build-examples -S examples/c-api \
             -DCMAKE_PREFIX_PATH="$INSTALL_DIR" \
             -DCMAKE_BUILD_TYPE=${{ matrix.build-type }}

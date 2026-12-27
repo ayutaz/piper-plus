@@ -532,10 +532,12 @@ jobs:
         run: python scripts/regenerate_test_fixture.py --check
 
       # Every git-tracked JSON with a phoneme_id_map, checked with the C++
-      # reader's rule (one codepoint, or the contract's 3 raw alias keys).
+      # reader's rule (one codepoint, or the contract's 3 raw alias keys), and
+      # piper.cpp's knownTokens (the reader's alias table) against the
+      # contract. The pre-commit pua hook runs the same command.
       - name: "pua: configs in the repo load in the C++ reader"
         if: ${{ !cancelled() && runner.os == 'Linux' && (github.event_name != 'pull_request' || steps.filter.outputs.pua == 'true') }}
-        run: python scripts/check_config_phoneme_keys.py --repo
+        run: python scripts/check_config_phoneme_keys.py --repo --cpp-aliases
 
       # The distributed configs live on Hugging Face and never appear in a
       # diff (the v1.12.0 ɔɪ/œ̃/ɐ̃ leak broke C++ inference on Windows). Each

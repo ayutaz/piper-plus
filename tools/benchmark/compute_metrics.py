@@ -13,6 +13,12 @@ and left out of the aggregate mean / std / min / max; the aggregate reports
 how many values were used (``<metric>_n``) and how many were missing
 (``<metric>_missing``).
 
+With ``generation_results.json`` the aggregate also reports the RTF p50 / p95
+across samples and the latency p50 / p95 across every measured run, and the
+report carries the generator's ``measurement_conditions`` and per-model size /
+peak RSS. ``--compare-baseline`` compares two reports per model x language
+(see :func:`compare_metrics`).
+
 Usage:
     uv run python tools/benchmark/compute_metrics.py \
         --samples-dir /tmp/mos_samples/ \
@@ -23,6 +29,13 @@ Usage:
         --samples-dir /tmp/mos_samples/ \
         --output metrics.json \
         --utmos
+
+    # Per-language comparison of two reports
+    uv run python tools/benchmark/compute_metrics.py \
+        --compare-baseline baseline-metrics.json \
+        --compare-candidate metrics.json \
+        --compare-output comparison.json \
+        --compare-markdown comparison.md
 """
 
 from __future__ import annotations
@@ -77,6 +90,57 @@ def _load_rtf_lookup(path: Path) -> dict[str, float | None]:
     return lookup
 
 
+def _valid_latencies(value: object) -> list[float] | None:
+    """Return the measured latencies of a sample, or None when absent."""
+    if not isinstance(value, list):
+        return None
+    latencies = [
+        float(v)
+        for v in value
+        if not isinstance(v, bool)
+        and isinstance(v, (int, float))
+        and math.isfinite(v)
+        and v > 0.0
+    ]
+    return latencies or None
+
+
+def _load_generation_results(path: Path) -> tuple[dict[str, dict], dict]:
+    """Read generation_results.json.
+
+    Returns ``model/language/text_id -> {"rtf", "latency_sec", "text"}`` and
+    the run-level ``measurement_conditions`` / ``models`` blocks (only those
+    present in the file).
+    """
+    with open(path, encoding="utf-8") as f:
+        gen_data = json.load(f)
+    lookup: dict[str, dict] = {}
+    for r in gen_data.get("results", []):
+        key = f"{r['model']}/{r['language']}/{r['text_id']}"
+        lookup[key] = {
+            "rtf": _valid_rtf(r.get("rtf")),
+            "latency_sec": _valid_latencies(r.get("latency_sec")),
+            "text": r.get("text"),
+        }
+    meta = {
+        key: gen_data[key]
+        for key in ("measurement_conditions", "models")
+        if key in gen_data
+    }
+    return lookup, meta
+
+
+def _percentile(values: list[float], q: float) -> float | None:
+    """Linear-interpolation percentile (numpy's default); None when empty."""
+    ordered = sorted(values)
+    if not ordered:
+        return None
+    rank = (len(ordered) - 1) * q / 100.0
+    lower = int(rank)
+    upper = min(lower + 1, len(ordered) - 1)
+    return ordered[lower] + (ordered[upper] - ordered[lower]) * (rank - lower)
+
+
 # Metrics that may be missing for a sample. Their aggregates also report the
 # number of values used and the number missing.
 _OPTIONAL_METRICS = ("rtf", "utmos")
@@ -126,6 +190,23 @@ def _aggregate_metrics(per_sample_metrics: list[dict]) -> list[dict]:
                 agg[f"{metric_name}_std"] = round(float(np.std(values)), 4)
                 agg[f"{metric_name}_min"] = round(min(values), 4)
                 agg[f"{metric_name}_max"] = round(max(values), 4)
+            if metric_name == "rtf":
+                # Percentiles across samples; None (not 0) when nothing measured.
+                for q in (50, 95):
+                    value = _percentile(values, q)
+                    agg[f"rtf_p{q}"] = None if value is None else round(value, 4)
+        if any("latency_sec" in row for row in rows):
+            # Every measured run of every sample in the group.
+            latencies = [
+                float(v) for row in rows for v in (row.get("latency_sec") or [])
+            ]
+            agg["latency_sec_n"] = len(latencies)
+            agg["latency_sec_missing"] = sum(
+                1 for row in rows if not row.get("latency_sec")
+            )
+            for q in (50, 95):
+                value = _percentile(latencies, q)
+                agg[f"latency_sec_p{q}"] = None if value is None else round(value, 6)
         aggregate_metrics.append(agg)
     return aggregate_metrics
 
@@ -339,11 +420,387 @@ def _scan_samples_dir(samples_dir: Path) -> list[dict]:
 
 
 # ---------------------------------------------------------------------------
+# Per-language comparison
+# ---------------------------------------------------------------------------
+
+# metric -> (direction, threshold, kind). direction: "increase" (a rise is a
+# regression), "drop" (a fall is), or "either". kind: "absolute" compares the
+# delta, "relative" compares delta / baseline.
+_COMPARE_RULES: dict[str, tuple[str, str]] = {
+    "rtf_p50": ("increase", "relative"),
+    "rtf_p95": ("increase", "relative"),
+    "latency_sec_p50": ("increase", "relative"),
+    "latency_sec_p95": ("increase", "relative"),
+    "utmos_mean": ("drop", "absolute"),
+    "silence_ratio_mean": ("increase", "absolute"),
+    "rms_db_mean": ("either", "absolute"),
+    "duration_sec_mean": ("either", "relative"),
+}
+DEFAULT_COMPARE_THRESHOLDS: dict[str, float] = {
+    "rtf_p50": 0.10,
+    "rtf_p95": 0.10,
+    "latency_sec_p50": 0.10,
+    "latency_sec_p95": 0.10,
+    "utmos_mean": 0.10,
+    "silence_ratio_mean": 0.05,
+    "rms_db_mean": 3.0,
+    "duration_sec_mean": 0.15,
+}
+# Measurement conditions that must match for timings to be comparable.
+_CONDITION_KEYS = (
+    "warmup",
+    "repeats",
+    "intra_op_threads",
+    "inter_op_threads",
+    "onnxruntime_version",
+)
+# Per-sample values whose loss is counted as missing.
+_SAMPLE_VALUE_KEYS = (
+    "rtf",
+    "utmos",
+    "rms_db",
+    "peak_db",
+    "silence_ratio",
+    "duration_sec",
+)
+
+
+def _finite(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if math.isfinite(value) else None
+
+
+def _compare_value(
+    metric: str, base: float | None, cand: float | None, threshold: float
+) -> dict:
+    direction, kind = _COMPARE_RULES[metric]
+    entry = {
+        "baseline": base,
+        "candidate": cand,
+        "delta": None,
+        "relative_delta": None,
+        "threshold": threshold,
+        "threshold_kind": kind,
+        "direction": direction,
+        "regressed": False,
+        "missing": False,
+    }
+    if base is None:
+        return entry  # nothing to regress from (a new metric)
+    if cand is None:
+        entry["missing"] = True
+        entry["regressed"] = True
+        return entry
+    delta = cand - base
+    relative = delta / abs(base) if base != 0 else None
+    entry["delta"] = round(delta, 6)
+    entry["relative_delta"] = None if relative is None else round(relative, 6)
+    change = delta if kind == "absolute" else relative
+    if change is None:
+        return entry
+    if direction == "increase":
+        entry["regressed"] = change >= threshold
+    elif direction == "drop":
+        entry["regressed"] = -change >= threshold
+    else:
+        entry["regressed"] = abs(change) >= threshold
+    return entry
+
+
+def _rows_for(report: dict, key: str, model: str | None) -> list[dict]:
+    return [
+        row
+        for row in report.get(key, [])
+        if isinstance(row, dict) and (model is None or row.get("model") == model)
+    ]
+
+
+def compare_metrics(
+    baseline: dict,
+    candidate: dict,
+    thresholds: dict | None = None,
+    *,
+    baseline_model: str | None = None,
+    candidate_model: str | None = None,
+) -> dict:
+    """Compare two compute_metrics.py reports per model x language.
+
+    A language is ``regressed`` when one of its aggregate metrics crosses its
+    threshold, even if the mean over all languages did not move. A value,
+    sample or language the baseline has and the candidate lacks is counted as
+    ``missing`` and as a regression (never as 0). ``input_mismatch`` lists
+    differing measurement conditions, sample sets (a sample only the
+    candidate has) and texts; timings from such runs are not comparable.
+
+    ``baseline_model`` / ``candidate_model`` compare two models (for example
+    two entries of one run); the groups are then keyed by the candidate model.
+    """
+    limits = {**DEFAULT_COMPARE_THRESHOLDS, **(thresholds or {})}
+    unknown = sorted(set(limits) - set(_COMPARE_RULES))
+    if unknown:
+        raise ValueError(f"unknown comparison metric(s): {', '.join(unknown)}")
+
+    def model_key(model: str) -> str:
+        return candidate_model if candidate_model is not None else model
+
+    base_aggs = {
+        (model_key(a["model"]), a["language"]): a
+        for a in _rows_for(baseline, "aggregate_metrics", baseline_model)
+    }
+    cand_aggs = {
+        (a["model"], a["language"]): a
+        for a in _rows_for(candidate, "aggregate_metrics", candidate_model)
+    }
+    base_samples = {
+        (model_key(r["model"]), r["language"], str(r["text_id"])): r
+        for r in _rows_for(baseline, "per_sample_metrics", baseline_model)
+    }
+    cand_samples = {
+        (r["model"], r["language"], str(r["text_id"])): r
+        for r in _rows_for(candidate, "per_sample_metrics", candidate_model)
+    }
+
+    input_mismatch: list[dict] = []
+    base_cond = baseline.get("measurement_conditions")
+    cand_cond = candidate.get("measurement_conditions")
+    if isinstance(base_cond, dict) and isinstance(cand_cond, dict):
+        for key in _CONDITION_KEYS:
+            if base_cond.get(key) != cand_cond.get(key):
+                input_mismatch.append(
+                    {
+                        "field": f"measurement_conditions.{key}",
+                        "baseline": base_cond.get(key),
+                        "candidate": cand_cond.get(key),
+                    }
+                )
+    elif (base_cond is None) != (cand_cond is None):
+        input_mismatch.append(
+            {
+                "field": "measurement_conditions",
+                "baseline": "present" if base_cond is not None else None,
+                "candidate": "present" if cand_cond is not None else None,
+            }
+        )
+    extra: dict[tuple[str, str], list[str]] = defaultdict(list)
+    for key in sorted(set(cand_samples) - set(base_samples)):
+        extra[(key[0], key[1])].append(key[2])
+    for (model, lang), text_ids in sorted(extra.items()):
+        input_mismatch.append(
+            {
+                "field": f"sample_set:{model}/{lang}",
+                "baseline": None,
+                "candidate": text_ids,
+            }
+        )
+    for key in sorted(set(cand_samples) & set(base_samples)):
+        base_text = base_samples[key].get("text")
+        cand_text = cand_samples[key].get("text")
+        if base_text is not None and cand_text is not None and base_text != cand_text:
+            input_mismatch.append(
+                {
+                    "field": "text:" + "/".join(key),
+                    "baseline": base_text,
+                    "candidate": cand_text,
+                }
+            )
+
+    missing_samples = sorted(
+        "/".join(key) for key in set(base_samples) - set(cand_samples)
+    )
+    missing_count = len(missing_samples)
+    missing_languages: list[str] = []
+    groups: list[dict] = []
+    for model, lang in sorted(set(base_aggs) | set(cand_aggs)):
+        base_agg = base_aggs.get((model, lang), {})
+        cand_agg = cand_aggs.get((model, lang))
+        metrics = {
+            metric: _compare_value(
+                metric,
+                _finite(base_agg.get(metric)),
+                None if cand_agg is None else _finite(cand_agg.get(metric)),
+                limits[metric],
+            )
+            for metric in _COMPARE_RULES
+        }
+        metrics = {
+            metric: entry
+            for metric, entry in metrics.items()
+            if entry["baseline"] is not None or entry["candidate"] is not None
+        }
+        group_missing_samples = [
+            sample
+            for sample in missing_samples
+            if sample.startswith(f"{model}/{lang}/")
+        ]
+        missing_values = 0
+        for key, base_row in base_samples.items():
+            if key[:2] != (model, lang) or key not in cand_samples:
+                continue
+            for value_key in _SAMPLE_VALUE_KEYS:
+                if (
+                    _finite(base_row.get(value_key)) is not None
+                    and _finite(cand_samples[key].get(value_key)) is None
+                ):
+                    missing_values += 1
+        missing_count += missing_values
+        missing_count += sum(entry["missing"] for entry in metrics.values())
+        if cand_agg is None and base_agg:
+            status = "missing"
+            missing_languages.append(lang)
+        elif (
+            any(entry["regressed"] for entry in metrics.values())
+            or group_missing_samples
+            or missing_values
+        ):
+            status = "regressed"
+        else:
+            status = "ok"
+        groups.append(
+            {
+                "model": model,
+                "language": lang,
+                "status": status,
+                "metrics": metrics,
+                "missing_samples": group_missing_samples,
+                "missing_values": missing_values,
+            }
+        )
+
+    regressed = [
+        {
+            "model": group["model"],
+            "language": group["language"],
+            "status": group["status"],
+            "metrics": sorted(
+                metric
+                for metric, entry in group["metrics"].items()
+                if entry["regressed"]
+            ),
+        }
+        for group in groups
+        if group["status"] != "ok"
+    ]
+    return {
+        "schema_version": 1,
+        "kind": "benchmark_language_comparison",
+        "baseline_model": baseline_model,
+        "candidate_model": candidate_model,
+        "thresholds": limits,
+        "rules": {
+            metric: {"direction": direction, "kind": kind}
+            for metric, (direction, kind) in _COMPARE_RULES.items()
+        },
+        "measurement_conditions": {"baseline": base_cond, "candidate": cand_cond},
+        "input_mismatch": input_mismatch,
+        "missing": {
+            "count": missing_count,
+            "languages": sorted(set(missing_languages)),
+            "samples": missing_samples,
+        },
+        "regressed": regressed,
+        "regressed_languages": sorted({item["language"] for item in regressed}),
+        "groups": groups,
+    }
+
+
+def _fmt(value: float | None) -> str:
+    return "—" if value is None else f"{value:.4f}"
+
+
+def render_comparison_markdown(result: dict) -> str:
+    """Render a model x language x metric comparison table."""
+    lines = [
+        "## Benchmark comparison by language",
+        "",
+        f"Regressed languages: **{', '.join(result['regressed_languages']) or 'none'}**, "
+        f"missing values: **{result['missing']['count']}**, "
+        f"input mismatches: **{len(result['input_mismatch'])}**.",
+        "",
+    ]
+    if result["input_mismatch"]:
+        lines.append("Input mismatch (timings are not comparable):")
+        lines.append("")
+        for item in result["input_mismatch"]:
+            lines.append(
+                f"- `{item['field']}`: baseline `{item['baseline']}`, "
+                f"candidate `{item['candidate']}`"
+            )
+        lines.append("")
+    if result["missing"]["samples"]:
+        lines.append(
+            "Baseline samples absent from the candidate: "
+            + ", ".join(f"`{s}`" for s in result["missing"]["samples"])
+        )
+        lines.append("")
+    lines.append("| Model | Language | Metric | Baseline | Candidate | Δ | Status |")
+    lines.append("|-------|----------|--------|----------|-----------|---|--------|")
+    for group in result["groups"]:
+        for metric, entry in group["metrics"].items():
+            if entry["missing"]:
+                status = "missing"
+            elif entry["regressed"]:
+                status = "regressed"
+            else:
+                status = "ok"
+            delta = entry["delta"]
+            delta_text = "—" if delta is None else f"{delta:+.4f}"
+            lines.append(
+                f"| {group['model']} | {group['language']} | {metric} | "
+                f"{_fmt(entry['baseline'])} | {_fmt(entry['candidate'])} | "
+                f"{delta_text} | {status} |"
+            )
+    return "\n".join(lines) + "\n"
+
+
+def _run_comparison(
+    args: argparse.Namespace,
+    candidate_report: dict,
+    thresholds: dict[str, float],
+    raw_argv: list[str],
+) -> None:
+    with open(args.compare_baseline, encoding="utf-8") as f:
+        baseline_report = json.load(f)
+    result = compare_metrics(
+        baseline_report,
+        candidate_report,
+        thresholds,
+        baseline_model=args.baseline_model,
+        candidate_model=args.candidate_model,
+    )
+    result["argv"] = raw_argv
+    output = args.compare_output
+    if output is None:
+        output = args.output.parent / "comparison.json"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with open(output, "w", encoding="utf-8") as f:
+        json.dump(result, f, indent=2, ensure_ascii=False, allow_nan=False)
+    markdown = render_comparison_markdown(result)
+    if args.compare_markdown is not None:
+        args.compare_markdown.parent.mkdir(parents=True, exist_ok=True)
+        args.compare_markdown.write_text(markdown, encoding="utf-8")
+    print()
+    print(markdown)
+    _LOGGER.info("Comparison written to %s", output)
+    if result["input_mismatch"] and not args.allow_input_mismatch:
+        _LOGGER.error(
+            "Input mismatch between baseline and candidate (%d); "
+            "use --allow-input-mismatch to report only",
+            len(result["input_mismatch"]),
+        )
+        sys.exit(2)
+    if args.fail_on_regression and (
+        result["regressed_languages"] or result["missing"]["count"]
+    ):
+        sys.exit(1)
+
+
+# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         description="Compute automatic metrics for benchmark audio samples.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -363,8 +820,9 @@ Examples:
     parser.add_argument(
         "--samples-dir",
         type=Path,
-        required=True,
-        help="Directory containing generated WAV samples",
+        default=None,
+        help="Directory containing generated WAV samples (required unless "
+        "--compare-candidate is given)",
     )
     parser.add_argument(
         "--output",
@@ -384,18 +842,88 @@ Examples:
         help="Path to generation_results.json for RTF data (default: auto-detect in samples-dir)",
     )
     parser.add_argument(
+        "--compare-baseline",
+        type=Path,
+        default=None,
+        help="Baseline metrics.json to compare per model x language",
+    )
+    parser.add_argument(
+        "--compare-candidate",
+        type=Path,
+        default=None,
+        help="Candidate metrics.json (default: the report computed by this run)",
+    )
+    parser.add_argument(
+        "--compare-output",
+        type=Path,
+        default=None,
+        help="Comparison JSON output (default: comparison.json next to --output)",
+    )
+    parser.add_argument(
+        "--compare-markdown",
+        type=Path,
+        default=None,
+        help="Comparison table (Markdown) output",
+    )
+    parser.add_argument(
+        "--baseline-model",
+        default=None,
+        help="Compare only this baseline model (with --candidate-model)",
+    )
+    parser.add_argument(
+        "--candidate-model",
+        default=None,
+        help="Compare only this candidate model (with --baseline-model)",
+    )
+    parser.add_argument(
+        "--threshold",
+        action="append",
+        default=[],
+        metavar="METRIC=VALUE",
+        help="Override a comparison threshold (repeatable), e.g. rtf_p50=0.2",
+    )
+    parser.add_argument(
+        "--allow-input-mismatch",
+        action="store_true",
+        help="Report input mismatches without a non-zero exit (exit 2)",
+    )
+    parser.add_argument(
+        "--fail-on-regression",
+        action="store_true",
+        help="Exit 1 when a language regressed or a value is missing",
+    )
+    parser.add_argument(
         "-v",
         "--verbose",
         action="store_true",
         help="Enable debug logging",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    raw_argv = sys.argv[1:] if argv is None else list(argv)
+    if args.compare_candidate is not None and args.compare_baseline is None:
+        parser.error("--compare-candidate requires --compare-baseline")
+    if args.samples_dir is None and args.compare_candidate is None:
+        parser.error("--samples-dir is required unless --compare-candidate is given")
+    thresholds: dict[str, float] = {}
+    for item in args.threshold:
+        name, sep, value = item.partition("=")
+        if not sep or name not in DEFAULT_COMPARE_THRESHOLDS:
+            parser.error(
+                f"--threshold expects METRIC=VALUE with a known metric: {item}"
+            )
+        thresholds[name] = float(value)
 
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
         datefmt="%H:%M:%S",
     )
+
+    if args.compare_candidate is not None:
+        with open(args.compare_candidate, encoding="utf-8") as f:
+            candidate_report = json.load(f)
+        _run_comparison(args, candidate_report, thresholds, raw_argv)
+        return
 
     # Scan for samples
     samples = _scan_samples_dir(args.samples_dir)
@@ -410,13 +938,20 @@ Examples:
     if gen_results_path is None:
         gen_results_path = args.samples_dir / "generation_results.json"
     rtf_lookup: dict[str, float | None] | None = None
+    gen_lookup: dict[str, dict] = {}
+    gen_meta: dict = {}
     if gen_results_path.exists():
-        rtf_lookup = _load_rtf_lookup(gen_results_path)
+        gen_lookup, gen_meta = _load_generation_results(gen_results_path)
+        rtf_lookup = {key: value["rtf"] for key, value in gen_lookup.items()}
         _LOGGER.info(
             "Loaded RTF data for %d samples (%d without a measured RTF)",
             len(rtf_lookup),
             sum(value is None for value in rtf_lookup.values()),
         )
+    has_latency = any(
+        "latency_sec" in record and record["latency_sec"] is not None
+        for record in gen_lookup.values()
+    )
 
     # Compute UTMOS if requested
     utmos_scores: dict[str, float | None] = {}
@@ -477,6 +1012,11 @@ Examples:
         }
         if rtf_lookup is not None:
             metric["rtf"] = rtf
+            record = gen_lookup.get(rtf_key, {})
+            if record.get("text") is not None:
+                metric["text"] = record["text"]
+            if has_latency:
+                metric["latency_sec"] = record.get("latency_sec")
         if args.utmos:
             metric["utmos"] = utmos
 
@@ -492,6 +1032,7 @@ Examples:
         "expected_sample_rate": EXPECTED_SAMPLE_RATE,
         "sample_rate_issues": sample_rate_issues,
         "utmos_enabled": args.utmos,
+        **gen_meta,
         "aggregate_metrics": aggregate_metrics,
         "per_sample_metrics": per_sample_metrics,
     }
@@ -540,6 +1081,9 @@ Examples:
             print(f"  {issue}")
         if len(sample_rate_issues) > 5:
             print(f"  ... and {len(sample_rate_issues) - 5} more")
+
+    if args.compare_baseline is not None:
+        _run_comparison(args, report, thresholds, raw_argv)
 
 
 if __name__ == "__main__":

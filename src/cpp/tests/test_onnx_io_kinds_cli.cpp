@@ -23,6 +23,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -243,6 +244,40 @@ std::vector<float> callerEmbedding(size_t width) {
     return std::vector<float>(width, 1.0f / std::sqrt(static_cast<float>(width)));
 }
 
+// The first case of each distinct classOf(case) value, in fixture order ("" =
+// not a candidate). The representatives are picked by property rather than by
+// name, so a kind added to cases.json is run when it brings a new value.
+template <class ClassOf>
+std::vector<const json*> firstOfEachClass(const json& fixture, ClassOf classOf) {
+    std::vector<const json*> out;
+    std::vector<std::string> seen;
+    for (const auto& c : fixture.at("cases")) {
+        const std::string cls = classOf(c);
+        if (cls.empty() || std::find(seen.begin(), seen.end(), cls) != seen.end()) continue;
+        seen.push_back(cls);
+        out.push_back(&c);
+    }
+    return out;
+}
+
+// What decides how the CLI handles durations: whether the graph has a
+// durations output, its dtype, and whether it is declared before the audio
+// (read by name, not by index). sid / lid / mask / embedding width do not.
+std::string durationsClass(const json& c) {
+    if (!expectsAudio(c)) return "";
+    if (!c.at("outputs").contains("durations")) return "missing";
+    if (c.value("warning", "") == "durations-dtype") return "wrong-dtype";
+    return c.at("output_order").front().get<std::string>() == "output" ? "float32"
+                                                                       : "float32-durations-first";
+}
+
+// How a text run ends: audio, or one of the error kinds (an fp16 output is
+// refused after the run, a missing output before it).
+std::string outcomeClass(const json& c) {
+    if (expectsLoadError(c)) return "";
+    return expectsAudio(c) ? "audio" : "error:" + c.at("error").get<std::string>();
+}
+
 class OnnxIoKindsCli : public ::testing::Test {
    protected:
     void SetUp() override {
@@ -382,30 +417,50 @@ TEST_F(OnnxIoKindsCli, EveryKindAndScenarioThroughJsonl) {
 // The text path (--text with an inline phoneme block) through --output_file,
 // --output_dir, --output_raw and --streaming feeds the default scenario's
 // values; an error case ends each with its one error line and exit 1.
+//
+// Every kind runs through --output_file and --streaming: main.cpp reaches the
+// feed through textToAudio for the first and textToAudioStreaming for the
+// second. --output_dir and --output_raw go through the same textToAudio as
+// --output_file and differ only in where the audio is written, so they run
+// with one kind per outcome (audio, each error kind: outcomeClass). Not
+// caught: a fault that only shows for a given kind's inputs under
+// --output_dir / --output_raw.
 TEST_F(OnnxIoKindsCli, EveryKindThroughTextOutputModes) {
+    const auto representatives = firstOfEachClass(fixture_, outcomeClass);
+    ASSERT_EQ(representatives.size(), 3u);  // audio, output-dtype, output-missing
+    const auto isRepresentative = [&](const json& c) {
+        return std::find(representatives.begin(), representatives.end(), &c) !=
+               representatives.end();
+    };
+    size_t runs = 0;
     for (const auto& c : fixture_.at("cases")) {
         if (expectsLoadError(c)) continue;
         const std::string name = c.at("name").get<std::string>();
+        const bool everyMode = isRepresentative(c);
         {
             SCOPED_TRACE(name + " output_file");
             const fs::path wav = dir_ / (name + "-text.wav");
             const auto r = text(c, name + "-text", {"--output_file", wav.string()});
+            ++runs;
             expectRun(c, "default", r, wav);
         }
-        {
+        if (everyMode) {
             SCOPED_TRACE(name + " output_dir");
             const fs::path outDir = dir_ / (name + "-dir");
             fs::create_directories(outDir);
             const auto r = text(c, name + "-dir", {"--output_dir", outDir.string()});
+            ++runs;
             expectRun(c, "default", r, outDir / "output.wav");
             if (!expectsAudio(c)) {
                 EXPECT_TRUE(fs::is_empty(outDir)) << "--output_dir must stay empty\n" << r.err;
             }
         }
-        for (const auto& mode :
-             std::vector<std::vector<std::string>>{{"--output_raw"}, {"--streaming"}}) {
+        std::vector<std::vector<std::string>> modes = {{"--streaming"}};
+        if (everyMode) modes.insert(modes.begin(), {"--output_raw"});
+        for (const auto& mode : modes) {
             SCOPED_TRACE(name + " " + mode.front());
             const auto r = text(c, name + mode.front(), mode);
+            ++runs;
             if (expectsAudio(c)) {
                 EXPECT_EQ(r.status, 0) << r.err;
                 EXPECT_FALSE(r.out.empty());
@@ -418,6 +473,7 @@ TEST_F(OnnxIoKindsCli, EveryKindThroughTextOutputModes) {
             expectFeed(c.at("expected_feed").at("default"), feeds.front());
         }
     }
+    EXPECT_EQ(runs, 30u);  // 12 kinds x (output_file, streaming) + 3 x (output_dir, raw)
 }
 
 // A failed synthesis does not truncate an existing output file
@@ -450,11 +506,19 @@ TEST_F(OnnxIoKindsCli, FailedSynthesisKeepsAnExistingOutputFile) {
 // that the requested file was not written); without it --quiet hides the
 // int64 warning. A float32 durations output writes the timing file and logs
 // nothing.
+//
+// It runs one audio kind per durationsClass (float32 declared after the
+// audio, float32 declared before it, int64, no durations): the rest of the
+// inputs (sid / lid / mask / embedding width) do not reach the durations
+// handling. Not caught: a fault that only shows for one of the other six
+// audio kinds' inputs with --output-timing or --quiet.
 TEST_F(OnnxIoKindsCli, DurationsWarningIsOneLine) {
     const std::string kDurationsPrefix = "piper-plus: durations: ";
+    const auto representatives = firstOfEachClass(fixture_, durationsClass);
+    ASSERT_EQ(representatives.size(), 4u);
     size_t unusable = 0;
-    for (const auto& c : fixture_.at("cases")) {
-        if (!expectsAudio(c)) continue;
+    for (const json* kind : representatives) {
+        const json& c = *kind;
         const std::string name = c.at("name").get<std::string>();
         SCOPED_TRACE(name);
         const bool hasDurations = c.at("outputs").contains("durations");

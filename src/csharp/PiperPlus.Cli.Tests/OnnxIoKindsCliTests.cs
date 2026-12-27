@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -6,6 +7,9 @@ using System.Linq;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Xunit;
+using static PiperPlus.Cli.Tests.OnnxIoKindsCliTests;
+
+[assembly: AssemblyFixture(typeof(PiperPlus.Cli.Tests.OnnxIoKindsSharedModels))]
 
 namespace PiperPlus.Cli.Tests;
 
@@ -31,6 +35,11 @@ namespace PiperPlus.Cli.Tests;
 /// A failing CLI writes the contract error as one line starting with
 /// <c>piper-plus: </c> on stderr, no stack trace, exits non-zero, and leaves
 /// no output file (an existing one is not truncated).
+/// </para>
+/// <para>
+/// The <c>--text</c> / <c>--text --streaming</c> runs of every case are in
+/// <see cref="OnnxIoKindsTextCliTests"/>, its own xUnit collection, so they
+/// run beside these.
 /// </para>
 /// </summary>
 public sealed partial class OnnxIoKindsCliTests
@@ -85,53 +94,6 @@ public sealed partial class OnnxIoKindsCliTests
         }
 
         return data;
-    }
-
-    /// <summary>
-    /// <c>--text</c> to a WAV file and <c>--text --streaming</c> to stdout, for
-    /// every case, feed the <c>default</c> values (the text phonemized, no
-    /// speaker, no embedding).
-    /// </summary>
-    [Theory]
-    [MemberData(nameof(AudioCases))]
-    public void Text_AndStreaming_FeedTheDefaultValues(string name)
-    {
-        JsonElement c = Case(name);
-        using var dir = new CaseDir(c);
-        JsonElement expected = c.GetProperty("expected_feed").GetProperty("default");
-        string wav = Path.Join(dir.Root, "text.wav");
-
-        (int exit, string stderr) = CliRunner.Run([], [.. dir.BaseArgs, "--text", "One.", "--output-file", wav]);
-        Assert.True(exit == 0, $"--text exited {exit}: {stderr}");
-        AssertWav(wav, stderr);
-        AssertFeed(expected, Assert.Single(FeedLines(stderr, warmup: false)), $"{name} --text");
-
-        (exit, byte[] stdout, stderr) = CliRunner.RunCapturingStdout([], [.. dir.BaseArgs, "--text", "One.", "--streaming"]);
-        Assert.True(exit == 0, $"--streaming exited {exit}: {stderr}");
-        Assert.NotEmpty(stdout);
-        AssertFeed(expected, Assert.Single(FeedLines(stderr, warmup: false)), $"{name} --streaming");
-    }
-
-    /// <summary>
-    /// An error case through <c>--text</c> and <c>--text --streaming</c>: one
-    /// contract line, non-zero exit, and neither the output file nor the
-    /// timing file is created.
-    /// </summary>
-    [Theory]
-    [MemberData(nameof(ErrorCases))]
-    public void Text_ErrorCase_FailsWithOneLineAndNoFile(string name)
-    {
-        JsonElement c = Case(name);
-        using var dir = new CaseDir(c);
-        string wav = Path.Join(dir.OutDir, "text.wav");
-        string timing = Path.Join(dir.OutDir, "text.json");
-
-        (int exit, string stderr) = CliRunner.Run([], [.. dir.BaseArgs, "--text", "One.", "--output-file", wav, "--output-timing", timing]);
-        AssertContractFailure(exit, stderr, ErrorPrefix(c), dir);
-
-        (exit, byte[] stdout, stderr) = CliRunner.RunCapturingStdout([], [.. dir.BaseArgs, "--text", "One.", "--streaming"]);
-        AssertContractFailure(exit, stderr, ErrorPrefix(c), dir);
-        Assert.Empty(stdout);
     }
 
     /// <summary>
@@ -532,19 +494,10 @@ public sealed partial class OnnxIoKindsCliTests
     // ------------------------------------------------------------------
     // Helpers
     // ------------------------------------------------------------------
-    internal static TheoryData<string> CasesWhere(Func<JsonElement, bool> predicate)
-    {
-        var data = new TheoryData<string>();
-        foreach (JsonElement c in S_fixture.Value.RootElement.GetProperty("cases").EnumerateArray())
-        {
-            if (predicate(c))
-            {
-                data.Add(c.GetProperty("name").GetString()!);
-            }
-        }
-
-        return data;
-    }
+    internal static TheoryData<string> CasesWhere(Func<JsonElement, bool> predicate) =>
+        new(S_fixture.Value.RootElement.GetProperty("cases").EnumerateArray()
+            .Where(predicate)
+            .Select(c => c.GetProperty("name").GetString()!));
 
     internal static JsonElement Case(string name) =>
         S_fixture.Value.RootElement.GetProperty("cases").EnumerateArray()
@@ -663,31 +616,49 @@ public sealed partial class OnnxIoKindsCliTests
     internal sealed record Fed(string Dtype, long[] Shape, double[] Values);
 
     /// <summary>
-    /// A temporary copy of the case's model and config (so the optimized-model
-    /// cache stays out of the fixture directory), an empty output directory,
-    /// and the arguments every run shares (<c>--debug</c>, and
-    /// <c>--language</c> when the case has one).
+    /// The arguments every run of a case shares: the class's copy of the
+    /// case's model (<see cref="SharedModels"/>), its config (or
+    /// <paramref name="configPath"/>), <c>--debug</c>, and <c>--language</c>
+    /// when the case has one.
+    /// </summary>
+    internal static string[] CaseArgs(JsonElement c, string? configPath = null)
+    {
+        string model = SharedModels.Model(c);
+        var args = new List<string> { "--model", model, "--config", configPath ?? model + ".json", "--debug" };
+        if (c.TryGetProperty("language", out JsonElement l) && l.ValueKind == JsonValueKind.String)
+        {
+            args.Add("--language");
+            args.Add(l.GetString()!);
+        }
+
+        return [.. args];
+    }
+
+    /// <summary>
+    /// A temporary directory for one test (its output directory, embedding
+    /// files, a patched config) and the arguments every run shares
+    /// (<see cref="CaseArgs"/>). The model is not copied here: the runs use
+    /// the class's copy, whose optimized-model cache is already written.
     /// </summary>
     internal sealed class CaseDir : IDisposable
     {
-        internal CaseDir(JsonElement c)
+        /// <summary>Creates the directory and the arguments of the case.</summary>
+        /// <param name="c">The case.</param>
+        /// <param name="config">A config to run with instead of the case's (written to this directory).</param>
+        internal CaseDir(JsonElement c, string? config = null)
         {
             Root = Path.Join(Path.GetTempPath(), "piper-onnx-io-cli-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(Root);
-            string model = Path.Join(Root, "model.onnx");
-            File.Copy(CliRunner.RepoPath(c.GetProperty("model").GetString()!), model);
-            File.Copy(CliRunner.RepoPath(c.GetProperty("config").GetString()!), model + ".json");
             OutDir = Path.Join(Root, "out");
             Directory.CreateDirectory(OutDir);
-
-            var args = new List<string> { "--model", model, "--config", model + ".json", "--debug" };
-            if (c.TryGetProperty("language", out JsonElement l) && l.ValueKind == JsonValueKind.String)
+            string? configPath = null;
+            if (config is not null)
             {
-                args.Add("--language");
-                args.Add(l.GetString()!);
+                configPath = Path.Join(Root, "config.json");
+                File.WriteAllText(configPath, config);
             }
 
-            BaseArgs = [.. args];
+            BaseArgs = CaseArgs(c, configPath);
         }
 
         internal string Root { get; }
@@ -707,5 +678,146 @@ public sealed partial class OnnxIoKindsCliTests
         {
             Directory.Delete(Root, recursive: true);
         }
+    }
+
+    /// <summary>
+    /// The case models the CLI runs share. Each case's model and config are
+    /// copied once (so the optimized-model cache stays out of the fixture
+    /// directory), and the CLI is run on the copy once before the first test
+    /// uses it, so the cache (<c>model.cpu.opt.onnx</c> and its <c>.ok</c>)
+    /// is written once and every later run loads it instead of optimizing
+    /// the model again. The warm-up run is a child process like the tests'
+    /// runs: the test host opens no model, so a child it starts inherits no
+    /// model handle.
+    /// <para>
+    /// The classes run in parallel, and two runs that write one cache at the
+    /// same time would race (on Windows a rename onto a file another process
+    /// has open fails). The warm-up runs inside a <see cref="Lazy{T}"/>, so a
+    /// test that needs the copy meanwhile waits for it, and the warm-up must
+    /// leave the cache written (checked below): after it, the runs only read
+    /// the cache. Everything is under <see cref="Root"/>, deleted when the
+    /// test run ends (<see cref="OnnxIoKindsSharedModels"/>).
+    /// </para>
+    /// </summary>
+    internal static class SharedModels
+    {
+        internal static readonly string Root =
+            Path.Join(Path.GetTempPath(), "piper-onnx-io-cli-shared-" + Guid.NewGuid().ToString("N"));
+
+        private static readonly ConcurrentDictionary<string, Lazy<string>> S_models = new(StringComparer.Ordinal);
+
+        /// <summary>The path of the shared copy of the case's model, its cache written.</summary>
+        internal static string Model(JsonElement c)
+        {
+            string name = c.GetProperty("name").GetString()!;
+            return S_models.GetOrAdd(name, n => new Lazy<string>(() => Prepare(n, c))).Value;
+        }
+
+        /// <summary>A new directory under <see cref="Root"/>, for runs whose result several tests read.</summary>
+        internal static string NewDir(string label)
+        {
+            string dir = Path.Join(Root, "runs", label + "-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            return dir;
+        }
+
+        internal static void Delete()
+        {
+            if (Directory.Exists(Root))
+            {
+                Directory.Delete(Root, recursive: true);
+            }
+        }
+
+        private static string Prepare(string name, JsonElement c)
+        {
+            string dir = Path.Join(Root, "models", name);
+            Directory.CreateDirectory(dir);
+            string model = Path.Join(dir, "model.onnx");
+            File.Copy(CliRunner.RepoPath(c.GetProperty("model").GetString()!), model);
+            File.Copy(CliRunner.RepoPath(c.GetProperty("config").GetString()!), model + ".json");
+
+            // Its exit code is not checked (the tests check their own runs):
+            // an error case fails after the session, and its cache, are made.
+            string warmOut = Path.Join(dir, "warm-out");
+            Directory.CreateDirectory(warmOut);
+            (_, string stderr) = CliRunner.Run(
+                [$"{{\"phoneme_ids\": {IdsJson()}}}"],
+                "--model", model, "--config", model + ".json", "--json-input", "--output-dir", warmOut);
+            Directory.Delete(warmOut, recursive: true);
+            if (Environment.GetEnvironmentVariable("PIPER_PLUS_DISABLE_CACHE") != "1")
+            {
+                Assert.True(
+                    Directory.GetFiles(dir, "*.opt.onnx.ok").Length == 1,
+                    $"{name}: the warm-up run wrote no optimized-model cache, so the parallel classes would each write it: {stderr}");
+            }
+
+            return model;
+        }
+    }
+}
+
+/// <summary>
+/// Deletes <see cref="OnnxIoKindsCliTests.SharedModels.Root"/> when the test
+/// run ends (an assembly fixture: created before the first test, disposed
+/// after the last).
+/// </summary>
+public sealed class OnnxIoKindsSharedModels : IDisposable
+{
+    public void Dispose() => OnnxIoKindsCliTests.SharedModels.Delete();
+}
+
+/// <summary>
+/// <c>--text</c> and <c>--text --streaming</c> through the built CLI, for
+/// every case of <see cref="OnnxIoKindsCliTests"/> (whose helpers these
+/// are). A class of its own, so its runs go beside that class's.
+/// </summary>
+public sealed class OnnxIoKindsTextCliTests
+{
+    /// <summary>
+    /// <c>--text</c> to a WAV file and <c>--text --streaming</c> to stdout, for
+    /// every case, feed the <c>default</c> values (the text phonemized, no
+    /// speaker, no embedding).
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(AudioCases), MemberType = typeof(OnnxIoKindsCliTests))]
+    public void Text_AndStreaming_FeedTheDefaultValues(string name)
+    {
+        JsonElement c = Case(name);
+        using var dir = new CaseDir(c);
+        JsonElement expected = c.GetProperty("expected_feed").GetProperty("default");
+        string wav = Path.Join(dir.Root, "text.wav");
+
+        (int exit, string stderr) = CliRunner.Run([], [.. dir.BaseArgs, "--text", "One.", "--output-file", wav]);
+        Assert.True(exit == 0, $"--text exited {exit}: {stderr}");
+        AssertWav(wav, stderr);
+        AssertFeed(expected, Assert.Single(FeedLines(stderr, warmup: false)), $"{name} --text");
+
+        (exit, byte[] stdout, stderr) = CliRunner.RunCapturingStdout([], [.. dir.BaseArgs, "--text", "One.", "--streaming"]);
+        Assert.True(exit == 0, $"--streaming exited {exit}: {stderr}");
+        Assert.NotEmpty(stdout);
+        AssertFeed(expected, Assert.Single(FeedLines(stderr, warmup: false)), $"{name} --streaming");
+    }
+
+    /// <summary>
+    /// An error case through <c>--text</c> and <c>--text --streaming</c>: one
+    /// contract line, non-zero exit, and neither the output file nor the
+    /// timing file is created.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(ErrorCases), MemberType = typeof(OnnxIoKindsCliTests))]
+    public void Text_ErrorCase_FailsWithOneLineAndNoFile(string name)
+    {
+        JsonElement c = Case(name);
+        using var dir = new CaseDir(c);
+        string wav = Path.Join(dir.OutDir, "text.wav");
+        string timing = Path.Join(dir.OutDir, "text.json");
+
+        (int exit, string stderr) = CliRunner.Run([], [.. dir.BaseArgs, "--text", "One.", "--output-file", wav, "--output-timing", timing]);
+        AssertContractFailure(exit, stderr, ErrorPrefix(c), dir);
+
+        (exit, byte[] stdout, stderr) = CliRunner.RunCapturingStdout([], [.. dir.BaseArgs, "--text", "One.", "--streaming"]);
+        AssertContractFailure(exit, stderr, ErrorPrefix(c), dir);
+        Assert.Empty(stdout);
     }
 }

@@ -87,7 +87,7 @@ public sealed class OnnxIoKindsContractTests
     [Fact]
     public void Fixture_CoversTheKindsTheRuleNames()
     {
-        var names = AllCases().Select(row => (string)row.Data).ToHashSet(StringComparer.Ordinal);
+        var names = AllCases().Select(row => row.Data).ToHashSet(StringComparer.Ordinal);
         string[] expected =
         [
             "zero-shot-multilingual-prosody",
@@ -124,41 +124,34 @@ public sealed class OnnxIoKindsContractTests
     [MemberData(nameof(LoadableCases))]
     public void Warmup_FeedsWhatTheGraphDeclares(string name)
     {
-        using var model = Load(name, out JsonElement c, out string dir);
-        try
-        {
-            var log = new RecordingLogger();
-            var feeds = new List<Dictionary<string, Captured>>();
-            model.Warmup(runs: 1, logger: log, feedObserver: (n, v) => feeds.Add(Capture(n, v)));
+        using LoadedCase loaded = Load(name);
+        PiperModel model = loaded.Model;
+        JsonElement c = loaded.CaseJson;
+        var log = new RecordingLogger();
+        var feeds = new List<Dictionary<string, Captured>>();
+        model.Warmup(runs: 1, logger: log, feedObserver: (n, v) => feeds.Add(Capture(n, v)));
 
-            if (c.GetProperty("expect").GetString() == "error")
-            {
-                string prefix = ErrorPrefix(c);
-                Assert.DoesNotContain(log.Entries, e => e.Message.Contains("Warmup completed", StringComparison.Ordinal));
-                Assert.Contains(log.Entries, e => e.Level == LogLevel.Warning
-                    && e.Message.Contains("Warmup failed", StringComparison.Ordinal)
-                    && e.Message.Contains(prefix, StringComparison.Ordinal));
-                if (c.GetProperty("error").GetString() == "output-missing")
-                {
-                    // Refused before the run: no other output is read as the audio.
-                    Assert.Empty(feeds);
-                    return;
-                }
-            }
-            else
-            {
-                Assert.DoesNotContain(log.Entries, e => e.Message.Contains("Warmup failed", StringComparison.Ordinal));
-                Assert.Contains(log.Entries, e => e.Message.Contains("Warmup completed", StringComparison.Ordinal));
-            }
-
-            AssertFeed(WarmupExpectation(c), Assert.Single(feeds), $"{name} warmup");
-        }
-        finally
+        if (c.GetProperty("expect").GetString() == "error")
         {
-            // Before the delete: the using above disposes only after this finally.
-            model.Dispose();
-            Directory.Delete(dir, recursive: true);
+            string prefix = ErrorPrefix(c);
+            Assert.DoesNotContain(log.Entries, e => e.Message.Contains("Warmup completed", StringComparison.Ordinal));
+            Assert.Contains(log.Entries, e => e.Level == LogLevel.Warning
+                && e.Message.Contains("Warmup failed", StringComparison.Ordinal)
+                && e.Message.Contains(prefix, StringComparison.Ordinal));
+            if (c.GetProperty("error").GetString() == "output-missing")
+            {
+                // Refused before the run: no other output is read as the audio.
+                Assert.Empty(feeds);
+                return;
+            }
         }
+        else
+        {
+            Assert.DoesNotContain(log.Entries, e => e.Message.Contains("Warmup failed", StringComparison.Ordinal));
+            Assert.Contains(log.Entries, e => e.Message.Contains("Warmup completed", StringComparison.Ordinal));
+        }
+
+        AssertFeed(WarmupExpectation(c), Assert.Single(feeds), $"{name} warmup");
     }
 
     /// <summary>
@@ -173,18 +166,11 @@ public sealed class OnnxIoKindsContractTests
     {
         JsonElement c = Case(name);
         string prefix = ErrorPrefix(c);
-        string dir = CopyCase(c, out string modelPath, out string configPath);
-        try
-        {
-            PiperConfig config = PiperConfig.LoadFromFile(configPath);
-            using InferenceSession session = CreateSession(modelPath);
-            InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => new PiperModel(session, config));
-            Assert.StartsWith(prefix, ex.Message, StringComparison.Ordinal);
-        }
-        finally
-        {
-            Directory.Delete(dir, recursive: true);
-        }
+        using CaseCopy copy = CopyCase(c);
+        PiperConfig config = PiperConfig.LoadFromFile(copy.ConfigPath);
+        using InferenceSession session = CreateSession(copy.ModelPath);
+        InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => new PiperModel(session, config));
+        Assert.StartsWith(prefix, ex.Message, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -199,27 +185,22 @@ public sealed class OnnxIoKindsContractTests
     public void SymbolicWidth_ComesFromTheConfig_AndIsNeverAssumed()
     {
         JsonElement c = Case("symbolic-embedding-width");
-        string dir = CopyCase(c, out string modelPath, out string configPath, dim: "193");
-        try
-        {
-            using var model = new PiperModel(CreateSession(modelPath), PiperConfig.LoadFromFile(configPath));
-            Assert.Equal(193, model.SpeakerEmbeddingDim);
+        using CaseCopy copy = CopyCase(c, dim: "193");
 
-            var feeds = new List<Dictionary<string, Captured>>();
-            model.Warmup(runs: 1, logger: new RecordingLogger(), feedObserver: (n, v) => feeds.Add(Capture(n, v)));
-            Assert.Equal([1L, 193L], Assert.Single(feeds)["speaker_embedding"].Shape);
+        // Disposed before copy (declared after it), so the directory is deleted after the model.
+        using var model = new PiperModel(CreateSession(copy.ModelPath), PiperConfig.LoadFromFile(copy.ConfigPath));
+        Assert.Equal(193, model.SpeakerEmbeddingDim);
 
-            var log = new RecordingLogger();
-            SessionFactory.Warmup(model.Session, runs: 1, logger: log);
-            Assert.Contains(log.Entries, e => e.Level == LogLevel.Warning
-                && e.Message.Contains("Warmup failed", StringComparison.Ordinal)
-                && e.Message.Contains("piper-plus: speaker_embedding: dim-unknown", StringComparison.Ordinal));
-            Assert.DoesNotContain(log.Entries, e => e.Message.Contains("Warmup completed", StringComparison.Ordinal));
-        }
-        finally
-        {
-            Directory.Delete(dir, recursive: true);
-        }
+        var feeds = new List<Dictionary<string, Captured>>();
+        model.Warmup(runs: 1, logger: new RecordingLogger(), feedObserver: (n, v) => feeds.Add(Capture(n, v)));
+        Assert.Equal([1L, 193L], Assert.Single(feeds)["speaker_embedding"].Shape);
+
+        var log = new RecordingLogger();
+        SessionFactory.Warmup(model.Session, runs: 1, logger: log);
+        Assert.Contains(log.Entries, e => e.Level == LogLevel.Warning
+            && e.Message.Contains("Warmup failed", StringComparison.Ordinal)
+            && e.Message.Contains("piper-plus: speaker_embedding: dim-unknown", StringComparison.Ordinal));
+        Assert.DoesNotContain(log.Entries, e => e.Message.Contains("Warmup completed", StringComparison.Ordinal));
     }
 
     /// <summary>
@@ -246,25 +227,18 @@ public sealed class OnnxIoKindsContractTests
     [InlineData("multilingual-prosody", "\"x\"", null, null)]
     public void ConfigSpeakerEmbeddingDim_IsCheckedAtLoad(string name, string dimJson, string? code, int? width)
     {
-        string dir = CopyCase(Case(name), out string modelPath, out string configPath, dim: dimJson);
-        try
+        using CaseCopy copy = CopyCase(Case(name), dim: dimJson);
+        PiperConfig config = PiperConfig.LoadFromFile(copy.ConfigPath);
+        using InferenceSession session = CreateSession(copy.ModelPath);
+        if (code is null)
         {
-            PiperConfig config = PiperConfig.LoadFromFile(configPath);
-            using InferenceSession session = CreateSession(modelPath);
-            if (code is null)
-            {
-                using var model = new PiperModel(session, config);
-                Assert.Equal(width, model.SpeakerEmbeddingDim);
-                return;
-            }
+            using var model = new PiperModel(session, config);
+            Assert.Equal(width, model.SpeakerEmbeddingDim);
+            return;
+        }
 
-            InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => new PiperModel(session, config));
-            Assert.StartsWith($"piper-plus: speaker_embedding: {code} (", ex.Message, StringComparison.Ordinal);
-        }
-        finally
-        {
-            Directory.Delete(dir, recursive: true);
-        }
+        InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => new PiperModel(session, config));
+        Assert.StartsWith($"piper-plus: speaker_embedding: {code} (", ex.Message, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -278,39 +252,32 @@ public sealed class OnnxIoKindsContractTests
     [Fact]
     public void PublicApi_SpeakerIdWithEmbedding_FeedsBoth()
     {
-        using var model = Load("fixture-426-sid-mask", out JsonElement c, out string dir);
-        try
+        using LoadedCase loaded = Load("fixture-426-sid-mask");
+        PiperModel model = loaded.Model;
+        JsonElement c = loaded.CaseJson;
+        var feeds = new List<Dictionary<string, Captured>>();
+        var session = new PiperSession(model)
         {
-            var feeds = new List<Dictionary<string, Captured>>();
-            var session = new PiperSession(model)
-            {
-                SentenceSilenceSeconds = 0,
-                FeedObserver = (n, v) => feeds.Add(Capture(n, v)),
-            };
-            int width = c.GetProperty("speaker_embedding_width").GetInt32();
-            SynthesisInput input = Input(c, Enumerable.Repeat(1f / MathF.Sqrt(width), width).ToArray(), speakerId: 1);
-            input.Validate();
+            SentenceSilenceSeconds = 0,
+            FeedObserver = (n, v) => feeds.Add(Capture(n, v)),
+        };
+        int width = c.GetProperty("speaker_embedding_width").GetInt32();
+        SynthesisInput input = Input(c, Enumerable.Repeat(1f / MathF.Sqrt(width), width).ToArray(), speakerId: 1);
+        input.Validate();
 
-            AssertAudio(session.Synthesize(input));
-            AssertAudio(session.SynthesizeWithDurations(input).Audio);
+        AssertAudio(session.Synthesize(input));
+        AssertAudio(session.SynthesizeWithDurations(input).Audio);
 
-            JsonElement feedsOfCase = c.GetProperty("expected_feed");
-            IEnumerable<string> members = feedsOfCase.GetProperty("with_embedding").EnumerateObject().Select(p => p.Name == "sid"
-                ? $"\"sid\": {feedsOfCase.GetProperty("with_speaker_id_1").GetProperty("sid").GetRawText()}"
-                : $"\"{p.Name}\": {p.Value.GetRawText()}");
-            JsonElement expected = JsonDocument.Parse("{" + string.Join(", ", members) + "}").RootElement;
-            Assert.Equal(2, feeds.Count);
-            foreach (Dictionary<string, Captured> feed in feeds)
-            {
-                AssertFeed(expected, feed, "sid 1 + embedding");
-                Assert.Equal([1.0], feed["sid"].Values);
-            }
-        }
-        finally
+        JsonElement feedsOfCase = c.GetProperty("expected_feed");
+        IEnumerable<string> members = feedsOfCase.GetProperty("with_embedding").EnumerateObject().Select(p => p.Name == "sid"
+            ? $"\"sid\": {feedsOfCase.GetProperty("with_speaker_id_1").GetProperty("sid").GetRawText()}"
+            : $"\"{p.Name}\": {p.Value.GetRawText()}");
+        JsonElement expected = JsonDocument.Parse("{" + string.Join(", ", members) + "}").RootElement;
+        Assert.Equal(2, feeds.Count);
+        foreach (Dictionary<string, Captured> feed in feeds)
         {
-            // Before the delete: the using above disposes only after this finally.
-            model.Dispose();
-            Directory.Delete(dir, recursive: true);
+            AssertFeed(expected, feed, "sid 1 + embedding");
+            Assert.Equal([1.0], feed["sid"].Values);
         }
     }
 
@@ -325,62 +292,55 @@ public sealed class OnnxIoKindsContractTests
     [MemberData(nameof(FeedScenarios))]
     public async Task PublicApi_FeedsTheExpectedValues(string name, string scenario)
     {
-        using var model = Load(name, out JsonElement c, out string dir);
-        try
+        using LoadedCase loaded = Load(name);
+        PiperModel model = loaded.Model;
+        JsonElement c = loaded.CaseJson;
+        var feeds = new List<Dictionary<string, Captured>>();
+        var session = new PiperSession(model)
         {
-            var feeds = new List<Dictionary<string, Captured>>();
-            var session = new PiperSession(model)
+            SentenceSilenceSeconds = 0,
+            FeedObserver = (n, v) => feeds.Add(Capture(n, v)),
+        };
+        SynthesisInput input = ScenarioInput(c, scenario);
+        JsonElement expected = c.GetProperty("expected_feed").GetProperty(scenario);
+
+        if (c.GetProperty("expect").GetString() == "error")
+        {
+            string prefix = ErrorPrefix(c);
+            AssertThrowsWithPrefix(() => session.Synthesize(input), prefix);
+            AssertThrowsWithPrefix(() => session.SynthesizeWithDurations(input), prefix);
+            if (c.GetProperty("error").GetString() == "output-missing")
             {
-                SentenceSilenceSeconds = 0,
-                FeedObserver = (n, v) => feeds.Add(Capture(n, v)),
-            };
-            SynthesisInput input = ScenarioInput(c, scenario);
-            JsonElement expected = c.GetProperty("expected_feed").GetProperty(scenario);
-
-            if (c.GetProperty("expect").GetString() == "error")
-            {
-                string prefix = ErrorPrefix(c);
-                AssertThrowsWithPrefix(() => session.Synthesize(input), prefix);
-                AssertThrowsWithPrefix(() => session.SynthesizeWithDurations(input), prefix);
-                if (c.GetProperty("error").GetString() == "output-missing")
-                {
-                    Assert.Empty(feeds);
-                    return;
-                }
-
-                Assert.Equal(2, feeds.Count);
-                foreach (Dictionary<string, Captured> feed in feeds)
-                {
-                    AssertFeed(expected, feed, $"{name} {scenario}");
-                }
-
+                Assert.Empty(feeds);
                 return;
             }
 
-            AssertAudio(session.Synthesize(input));
-            Assert.NotEmpty(session.SynthesizeToFloat(input));
-            AssertAudio(session.SynthesizeWithDurations(input).Audio);
-            AssertAudio(Assert.Single(session.SynthesizeStream("One.", _ => input)).Audio);
-
-            var chunks = new List<SentenceAudio>();
-            await foreach (SentenceAudio chunk in session.SynthesizeStreamAsync("One.", _ => input, TestContext.Current.CancellationToken))
-            {
-                chunks.Add(chunk);
-            }
-
-            AssertAudio(Assert.Single(chunks).Audio);
-
-            Assert.Equal(5, feeds.Count);
+            Assert.Equal(2, feeds.Count);
             foreach (Dictionary<string, Captured> feed in feeds)
             {
                 AssertFeed(expected, feed, $"{name} {scenario}");
             }
+
+            return;
         }
-        finally
+
+        AssertAudio(session.Synthesize(input));
+        Assert.NotEmpty(session.SynthesizeToFloat(input));
+        AssertAudio(session.SynthesizeWithDurations(input).Audio);
+        AssertAudio(Assert.Single(session.SynthesizeStream("One.", _ => input)).Audio);
+
+        var chunks = new List<SentenceAudio>();
+        await foreach (SentenceAudio chunk in session.SynthesizeStreamAsync("One.", _ => input, TestContext.Current.CancellationToken))
         {
-            // Before the delete: the using above disposes only after this finally.
-            model.Dispose();
-            Directory.Delete(dir, recursive: true);
+            chunks.Add(chunk);
+        }
+
+        AssertAudio(Assert.Single(chunks).Audio);
+
+        Assert.Equal(5, feeds.Count);
+        foreach (Dictionary<string, Captured> feed in feeds)
+        {
+            AssertFeed(expected, feed, $"{name} {scenario}");
         }
     }
 
@@ -396,41 +356,35 @@ public sealed class OnnxIoKindsContractTests
     [MemberData(nameof(EmbeddingCases))]
     public async Task PublicApi_EmbeddingOfAnotherWidth_IsWrongDim(string name)
     {
-        using var model = Load(name, out JsonElement c, out string dir);
-        try
-        {
-            int width = c.GetProperty("speaker_embedding_width").GetInt32();
-            int[] wrongWidths = [c.GetProperty("wrong_dim_width").GetInt32(), width == 192 ? 256 : 192];
-            int runs = 0;
-            var session = new PiperSession(model) { FeedObserver = (_, _) => runs++ };
+        using LoadedCase loaded = Load(name);
+        PiperModel model = loaded.Model;
+        JsonElement c = loaded.CaseJson;
+        int width = c.GetProperty("speaker_embedding_width").GetInt32();
+        int[] wrongWidths = [c.GetProperty("wrong_dim_width").GetInt32(), width == 192 ? 256 : 192];
+        int runs = 0;
+        var session = new PiperSession(model) { FeedObserver = (_, _) => runs++ };
 
-            foreach (int other in wrongWidths)
+        foreach (int other in wrongWidths)
+        {
+            SynthesisInput input = Input(c, Enumerable.Repeat(1f / MathF.Sqrt(other), other).ToArray());
+
+            AssertWrongDim(() => session.Synthesize(input), other, width);
+            AssertWrongDim(() => session.SynthesizeToFloat(input), other, width);
+            AssertWrongDim(() => session.SynthesizeWithDurations(input), other, width);
+
+            ArgumentException ex = await Assert.ThrowsAsync<ArgumentException>(async () =>
             {
-                SynthesisInput input = Input(c, Enumerable.Repeat(1f / MathF.Sqrt(other), other).ToArray());
-
-                AssertWrongDim(() => session.Synthesize(input), other, width);
-                AssertWrongDim(() => session.SynthesizeToFloat(input), other, width);
-                AssertWrongDim(() => session.SynthesizeWithDurations(input), other, width);
-
-                ArgumentException ex = await Assert.ThrowsAsync<ArgumentException>(async () =>
+                await foreach (SentenceAudio _ in session.SynthesizeStreamAsync(
+                    "One.", _ => input, TestContext.Current.CancellationToken))
                 {
-                    await foreach (SentenceAudio _ in session.SynthesizeStreamAsync(
-                        "One.", _ => input, TestContext.Current.CancellationToken))
-                    {
-                    }
-                });
-                Assert.StartsWith(WrongDimPrefix, ex.Message, StringComparison.Ordinal);
-            }
+                    // Only the enumeration matters: it throws before the first chunk.
+                }
+            });
+            Assert.StartsWith(WrongDimPrefix, ex.Message, StringComparison.Ordinal);
+        }
 
-            // Refused before the session ran.
-            Assert.Equal(0, runs);
-        }
-        finally
-        {
-            // Before the delete: the using above disposes only after this finally.
-            model.Dispose();
-            Directory.Delete(dir, recursive: true);
-        }
+        // Refused before the session ran.
+        Assert.Equal(0, runs);
     }
 
     /// <summary>
@@ -442,32 +396,26 @@ public sealed class OnnxIoKindsContractTests
     [MemberData(nameof(ErrorCases))]
     public async Task PublicApi_ErrorCase_RaisesTheContractError(string name)
     {
-        using var model = Load(name, out JsonElement c, out string dir);
-        try
+        using LoadedCase loaded = Load(name);
+        PiperModel model = loaded.Model;
+        JsonElement c = loaded.CaseJson;
+        string prefix = ErrorPrefix(c);
+        var session = new PiperSession(model);
+        SynthesisInput input = Input(c, embedding: null);
+
+        AssertThrowsWithPrefix(() => session.Synthesize(input), prefix);
+        AssertThrowsWithPrefix(() => session.SynthesizeToFloat(input), prefix);
+        AssertThrowsWithPrefix(() => session.SynthesizeWithDurations(input), prefix);
+        AssertThrowsWithPrefix(() => session.SynthesizeStream("One.", _ => input).ToList(), prefix);
+
+        Exception ex = await Assert.ThrowsAnyAsync<Exception>(async () =>
         {
-            string prefix = ErrorPrefix(c);
-            var session = new PiperSession(model);
-            SynthesisInput input = Input(c, embedding: null);
-
-            AssertThrowsWithPrefix(() => session.Synthesize(input), prefix);
-            AssertThrowsWithPrefix(() => session.SynthesizeToFloat(input), prefix);
-            AssertThrowsWithPrefix(() => session.SynthesizeWithDurations(input), prefix);
-            AssertThrowsWithPrefix(() => session.SynthesizeStream("One.", _ => input).ToList(), prefix);
-
-            Exception ex = await Assert.ThrowsAnyAsync<Exception>(async () =>
+            await foreach (SentenceAudio _ in session.SynthesizeStreamAsync("One.", _ => input, TestContext.Current.CancellationToken))
             {
-                await foreach (SentenceAudio _ in session.SynthesizeStreamAsync("One.", _ => input, TestContext.Current.CancellationToken))
-                {
-                }
-            });
-            Assert.StartsWith(prefix, ex.Message, StringComparison.Ordinal);
-        }
-        finally
-        {
-            // Before the delete: the using above disposes only after this finally.
-            model.Dispose();
-            Directory.Delete(dir, recursive: true);
-        }
+                // Only the enumeration matters: it throws before the first chunk.
+            }
+        });
+        Assert.StartsWith(prefix, ex.Message, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -486,45 +434,30 @@ public sealed class OnnxIoKindsContractTests
         string prefix = S_fixture.Value.RootElement.GetProperty("warnings").GetProperty("durations-dtype").GetString()!;
         Assert.Equal(DurationsDtypePrefix, prefix);
 
-        using (PiperModel model = Load("int64-durations", out _, out string dir))
+        using (LoadedCase loaded = Load("int64-durations"))
         {
-            try
-            {
-                var log = new RecordingLogger();
-                var session = new PiperSession(model) { SentenceSilenceSeconds = 0, Logger = log };
-                SynthesisInput input = Input(c, embedding: null);
+            PiperModel model = loaded.Model;
+            var log = new RecordingLogger();
+            var session = new PiperSession(model) { SentenceSilenceSeconds = 0, Logger = log };
+            SynthesisInput input = Input(c, embedding: null);
 
-                SynthesisResult result = session.SynthesizeWithDurations(input);
-                AssertAudio(result.Audio);
-                Assert.Null(result.Durations);
-                Assert.Single(log.Entries, e => e.Level == LogLevel.Warning && e.Message.StartsWith(prefix, StringComparison.Ordinal));
+            SynthesisResult result = session.SynthesizeWithDurations(input);
+            AssertAudio(result.Audio);
+            Assert.Null(result.Durations);
+            Assert.Single(log.Entries, e => e.Level == LogLevel.Warning && e.Message.StartsWith(prefix, StringComparison.Ordinal));
 
-                AssertAudio(session.Synthesize(input));
-                Assert.Equal(2, log.Entries.Count(e => e.Level == LogLevel.Warning && e.Message.StartsWith(prefix, StringComparison.Ordinal)));
-            }
-            finally
-            {
-                // Before the delete: the using above disposes only after this finally.
-                model.Dispose();
-                Directory.Delete(dir, recursive: true);
-            }
+            AssertAudio(session.Synthesize(input));
+            Assert.Equal(2, log.Entries.Count(e => e.Level == LogLevel.Warning && e.Message.StartsWith(prefix, StringComparison.Ordinal)));
         }
 
-        using PiperModel baseModel = Load("zero-shot-multilingual-prosody", out JsonElement baseCase, out string baseDir);
-        try
+        using (LoadedCase baseLoaded = Load("zero-shot-multilingual-prosody"))
         {
             var log = new RecordingLogger();
-            var session = new PiperSession(baseModel) { Logger = log };
-            SynthesisResult result = session.SynthesizeWithDurations(Input(baseCase, embedding: null));
+            var session = new PiperSession(baseLoaded.Model) { Logger = log };
+            SynthesisResult result = session.SynthesizeWithDurations(Input(baseLoaded.CaseJson, embedding: null));
             Assert.NotNull(result.Durations);
             Assert.Equal(PhonemeIds().Length, result.Durations!.Length);
             Assert.DoesNotContain(log.Entries, e => e.Message.Contains(prefix, StringComparison.Ordinal));
-        }
-        finally
-        {
-            // Before the delete: the using above disposes only after this finally.
-            baseModel.Dispose();
-            Directory.Delete(baseDir, recursive: true);
         }
     }
 
@@ -535,26 +468,19 @@ public sealed class OnnxIoKindsContractTests
     [Fact]
     public void PublicApi_ReversedOutputOrder_ReadsTheOutputsByName()
     {
-        using var model = Load("reversed-output-order", out JsonElement c, out string dir);
-        try
-        {
-            Assert.Equal("durations", c.GetProperty("output_order")[0].GetString());
-            var session = new PiperSession(model) { SentenceSilenceSeconds = 0 };
-            SynthesisResult result = session.SynthesizeWithDurations(Input(c, embedding: null));
+        using LoadedCase loaded = Load("reversed-output-order");
+        PiperModel model = loaded.Model;
+        JsonElement c = loaded.CaseJson;
+        Assert.Equal("durations", c.GetProperty("output_order")[0].GetString());
+        var session = new PiperSession(model) { SentenceSilenceSeconds = 0 };
+        SynthesisResult result = session.SynthesizeWithDurations(Input(c, embedding: null));
 
-            Assert.NotNull(result.Durations);
-            Assert.Equal(PhonemeIds().Length, result.Durations!.Length);
+        Assert.NotNull(result.Durations);
+        Assert.Equal(PhonemeIds().Length, result.Durations!.Length);
 
-            // The audio spans the frames the durations give (hop 256), so it
-            // is not the 9-value durations tensor read as audio.
-            Assert.True(result.Audio.Length > 10 * PhonemeIds().Length, $"audio of {result.Audio.Length} samples");
-        }
-        finally
-        {
-            // Before the delete: the using above disposes only after this finally.
-            model.Dispose();
-            Directory.Delete(dir, recursive: true);
-        }
+        // The audio spans the frames the durations give (hop 256), so it
+        // is not the 9-value durations tensor read as audio.
+        Assert.True(result.Audio.Length > 10 * PhonemeIds().Length, $"audio of {result.Audio.Length} samples");
     }
 
     /// <summary>
@@ -567,18 +493,11 @@ public sealed class OnnxIoKindsContractTests
     [InlineData("lid-without-language-map")]
     public void Config_DoesNotGateTheLoad(string name)
     {
-        using var model = Load(name, out JsonElement c, out string dir);
-        try
-        {
-            Assert.Equal(c.GetProperty("inputs").TryGetProperty("sid", out _), model.HasSpeakerId);
-            Assert.Equal(c.GetProperty("inputs").TryGetProperty("lid", out _), model.HasLanguageId);
-        }
-        finally
-        {
-            // Before the delete: the using above disposes only after this finally.
-            model.Dispose();
-            Directory.Delete(dir, recursive: true);
-        }
+        using LoadedCase loaded = Load(name);
+        PiperModel model = loaded.Model;
+        JsonElement c = loaded.CaseJson;
+        Assert.Equal(c.GetProperty("inputs").TryGetProperty("sid", out _), model.HasSpeakerId);
+        Assert.Equal(c.GetProperty("inputs").TryGetProperty("lid", out _), model.HasLanguageId);
     }
 
     /// <summary>
@@ -595,51 +514,34 @@ public sealed class OnnxIoKindsContractTests
     [InlineData("lid-without-language-map", 1)]
     public void PublicApi_LanguageId_IsFedAsItIs(string name, int languageId)
     {
-        using var model = Load(name, out JsonElement _, out string dir);
+        using LoadedCase loaded = Load(name);
+        PiperModel model = loaded.Model;
+        var feeds = new List<Dictionary<string, Captured>>();
+        var session = new PiperSession(model) { FeedObserver = (n, v) => feeds.Add(Capture(n, v)) };
+        var input = new SynthesisInput(PhonemeIds(), LanguageId: languageId);
+
         try
         {
-            var feeds = new List<Dictionary<string, Captured>>();
-            var session = new PiperSession(model) { FeedObserver = (n, v) => feeds.Add(Capture(n, v)) };
-            var input = new SynthesisInput(PhonemeIds(), LanguageId: languageId);
-
-            try
-            {
-                AssertAudio(session.Synthesize(input));
-            }
-            catch (OnnxRuntimeException)
-            {
-                // The graph's own bounds check: not the runtime's to avoid.
-            }
-
-            Captured lid = Assert.Single(feeds)["lid"];
-            Assert.Equal("int64", lid.Dtype);
-            Assert.Equal([1L], lid.Shape);
-            Assert.Equal([(double)languageId], lid.Values);
+            AssertAudio(session.Synthesize(input));
         }
-        finally
+        catch (OnnxRuntimeException)
         {
-            // Before the delete: the using above disposes only after this finally.
-            model.Dispose();
-            Directory.Delete(dir, recursive: true);
+            // The graph's own bounds check: not the runtime's to avoid.
         }
+
+        Captured lid = Assert.Single(feeds)["lid"];
+        Assert.Equal("int64", lid.Dtype);
+        Assert.Equal([1L], lid.Shape);
+        Assert.Equal([(double)languageId], lid.Values);
     }
 
     // ------------------------------------------------------------------
     // Helpers
     // ------------------------------------------------------------------
-    private static TheoryData<string> CasesWhere(Func<JsonElement, bool> predicate)
-    {
-        var data = new TheoryData<string>();
-        foreach (JsonElement c in S_fixture.Value.RootElement.GetProperty("cases").EnumerateArray())
-        {
-            if (predicate(c))
-            {
-                data.Add(c.GetProperty("name").GetString()!);
-            }
-        }
-
-        return data;
-    }
+    private static TheoryData<string> CasesWhere(Func<JsonElement, bool> predicate) =>
+        new(S_fixture.Value.RootElement.GetProperty("cases").EnumerateArray()
+            .Where(predicate)
+            .Select(c => c.GetProperty("name").GetString()!));
 
     private static string RepoFile(string relative) =>
         Path.Join([TextSanitizerContractTests.RepoRoot(), .. relative.Split('/')]);
@@ -655,20 +557,29 @@ public sealed class OnnxIoKindsContractTests
     /// Copies the case's model and config into a fresh directory (so the
     /// optimized-model cache SessionFactory.Create writes stays out of the
     /// fixture directory) and loads them through SessionFactory.Create.
+    /// Disposing the result disposes the model, then deletes the directory.
     /// </summary>
-    private static PiperModel Load(string name, out JsonElement c, out string dir)
+    private static LoadedCase Load(string name)
     {
-        c = Case(name);
-        dir = CopyCase(c, out string modelPath, out string configPath);
-        InferenceSession session = CreateSession(modelPath);
+        JsonElement c = Case(name);
+        CaseCopy copy = CopyCase(c);
         try
         {
-            return new PiperModel(session, PiperConfig.LoadFromFile(configPath));
+            InferenceSession session = CreateSession(copy.ModelPath);
+            try
+            {
+                return new LoadedCase(new PiperModel(session, PiperConfig.LoadFromFile(copy.ConfigPath)), c, copy);
+            }
+            catch
+            {
+                // A failed PiperModel leaves the session to its caller.
+                session.Dispose();
+                throw;
+            }
         }
         catch
         {
-            // A failed PiperModel leaves the session to its caller.
-            session.Dispose();
+            copy.Dispose();
             throw;
         }
     }
@@ -687,13 +598,11 @@ public sealed class OnnxIoKindsContractTests
     /// <paramref name="dim"/>, the config's top-level
     /// <c>speaker_embedding_dim</c> is set to that raw JSON value.
     /// </summary>
-    private static string CopyCase(JsonElement c, out string modelPath, out string configPath, string? dim = null)
+    private static CaseCopy CopyCase(JsonElement c, string? dim = null)
     {
-        string dir = Path.Join(Path.GetTempPath(), "piper-onnx-io-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(dir);
-        modelPath = Path.Join(dir, "model.onnx");
-        configPath = Path.Join(dir, "model.onnx.json");
-        File.Copy(RepoFile(c.GetProperty("model").GetString()!), modelPath);
+        var copy = new CaseCopy(Path.Join(Path.GetTempPath(), "piper-onnx-io-" + Guid.NewGuid().ToString("N")));
+        Directory.CreateDirectory(copy.Dir);
+        File.Copy(RepoFile(c.GetProperty("model").GetString()!), copy.ModelPath);
         string config = File.ReadAllText(RepoFile(c.GetProperty("config").GetString()!));
         if (dim is not null)
         {
@@ -702,8 +611,8 @@ public sealed class OnnxIoKindsContractTests
             config = node.ToJsonString();
         }
 
-        File.WriteAllText(configPath, config);
-        return dir;
+        File.WriteAllText(copy.ConfigPath, config);
+        return copy;
     }
 
     private static long[] PhonemeIds() =>
@@ -826,6 +735,36 @@ public sealed class OnnxIoKindsContractTests
     }
 
     private sealed record Captured(string Dtype, long[] Shape, double[] Values);
+
+    /// <summary>A directory with a copy of a case's model and config, deleted on dispose.</summary>
+    private sealed class CaseCopy(string dir) : IDisposable
+    {
+        public string Dir { get; } = dir;
+
+        public string ModelPath => Path.Join(Dir, "model.onnx");
+
+        public string ConfigPath => Path.Join(Dir, "model.onnx.json");
+
+        public void Dispose() => Directory.Delete(Dir, recursive: true);
+    }
+
+    /// <summary>
+    /// A case's model loaded from its <see cref="CaseCopy"/>. Dispose
+    /// disposes the model before it deletes the directory: on Windows a
+    /// loaded model's files cannot be deleted.
+    /// </summary>
+    private sealed class LoadedCase(PiperModel model, JsonElement c, CaseCopy copy) : IDisposable
+    {
+        public PiperModel Model { get; } = model;
+
+        public JsonElement CaseJson { get; } = c;
+
+        public void Dispose()
+        {
+            Model.Dispose();
+            copy.Dispose();
+        }
+    }
 
     private sealed class RecordingLogger : ILogger
     {

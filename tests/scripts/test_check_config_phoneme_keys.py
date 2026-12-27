@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import re
 import sys
 import urllib.error
 from pathlib import Path
@@ -68,17 +67,54 @@ def test_a_raw_alias_that_disagrees_with_its_pua_key_fails():
 
 
 def test_aliases_are_the_ones_the_cpp_reader_accepts():
+    assert ck.cpp_known_tokens(PIPER_CPP.read_text(encoding="utf-8")) == ALIASES
+    assert ck.check_cpp_aliases(PIPER_CPP, ALIASES) == []
+    assert ck.main(["--cpp-aliases"]) == 0
+
+
+def _cpp_copy(tmp_path, old: str, new: str) -> Path:
     source = PIPER_CPP.read_text(encoding="utf-8")
-    block = source[source.index("knownTokens") : source.index("knownTokens.find")]
-    cpp = {
-        "".join(
-            chr(int(h, 16)) for h in re.findall(r"\\u([0-9A-Fa-f]{4})", token)
-        ): int(cp, 16)
-        for token, cp in re.findall(
-            r'\{"((?:\\u[0-9A-Fa-f]{4})+)",\s*0x([0-9A-Fa-f]+)\}', block
-        )
-    }
-    assert cpp == ALIASES
+    assert old in source
+    copy = tmp_path / "piper.cpp"
+    copy.write_text(source.replace(old, new, 1), encoding="utf-8")
+    return copy
+
+
+def test_a_cpp_alias_with_another_codepoint_fails(tmp_path):
+    copy = _cpp_copy(
+        tmp_path, '{"\\u0254\\u026A", 0xE062}', '{"\\u0254\\u026A", 0xE065}'
+    )
+    problems = ck.check_cpp_aliases(copy, ALIASES)
+    assert len(problems) == 1 and "U+E065" in problems[0] and "U+E062" in problems[0]
+    assert ck.main([f"--cpp-aliases={copy}"]) == 1
+    # The hook runs it together with --repo; the configs passing must not hide it.
+    assert ck.main(["--repo", f"--cpp-aliases={copy}"]) == 1
+
+
+def test_a_cpp_alias_missing_from_the_contract_fails(tmp_path):
+    copy = _cpp_copy(
+        tmp_path,
+        '{"\\u0250\\u0303", 0xE064},',
+        '{"\\u0250\\u0303", 0xE064},\n      {"\\u0254\\u0303", 0xE065},',
+    )
+    problems = ck.check_cpp_aliases(copy, ALIASES)
+    assert len(problems) == 1 and "U+0254+U+0303" in problems[0]
+    assert ck.main([f"--cpp-aliases={copy}"]) == 1
+
+
+def test_a_contract_alias_missing_from_cpp_fails(tmp_path):
+    copy = _cpp_copy(
+        tmp_path, '{"\\u0153\\u0303", 0xE063}, // French nasal vowel\n', ""
+    )
+    problems = ck.check_cpp_aliases(copy, ALIASES)
+    assert len(problems) == 1 and "U+0153+U+0303" in problems[0]
+
+
+def test_a_cpp_source_without_the_table_fails(tmp_path):
+    copy = tmp_path / "piper.cpp"
+    copy.write_text("int main() { return 0; }\n", encoding="utf-8")
+    assert ck.check_cpp_aliases(copy, ALIASES)
+    assert ck.main([f"--cpp-aliases={copy}"]) == 1
 
 
 def test_alias_codepoints_come_from_pua_json():
@@ -156,7 +192,9 @@ GOOD = '{"phoneme_id_map": {"a": [1]}}'
 def test_an_unreadable_tracked_json_fails_repo_mode(monkeypatch, tmp_path):
     """--repo used to skip a JSON it could not parse, so a broken config was
     never checked (#1060)."""
-    _git_repo(tmp_path, {"m.onnx.json": GOOD, "broken.onnx.json": '{"phoneme_id_map": {'})
+    _git_repo(
+        tmp_path, {"m.onnx.json": GOOD, "broken.onnx.json": '{"phoneme_id_map": {'}
+    )
     monkeypatch.setattr(ck, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(ck, "INTENTIONALLY_UNREADABLE", frozenset())
     assert ck.main(["--repo"]) == 1
@@ -192,7 +230,9 @@ def test_the_listed_malformed_fixtures_are_unreadable():
 
 @pytest.fixture(scope="module")
 def steps() -> list[dict]:
-    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["gates"]["steps"]
+    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["gates"][
+        "steps"
+    ]
 
 
 def _step(steps: list[dict], command: str) -> dict:
@@ -212,6 +252,11 @@ PUA_CONDITION = (
 def test_in_repo_job_runs_the_script_over_the_repo(steps):
     step = _step(steps, "scripts/check_config_phoneme_keys.py --repo")
     assert step["if"] == PUA_CONDITION
+
+
+def test_in_repo_job_also_checks_the_cpp_alias_table(steps):
+    step = _step(steps, "scripts/check_config_phoneme_keys.py --repo")
+    assert "--cpp-aliases" in step["run"].split()
 
 
 def test_distributed_job_runs_the_script_on_every_event(steps):

@@ -16,9 +16,37 @@
 #include <unistd.h>
 #endif
 
+#include <optional>
+
 extern "C" {
 #include "../openjtalk_dictionary_manager.h"
 }
+
+namespace {
+
+// getenv's pointer may be invalidated by a later setenv/unsetenv, so the
+// fixture keeps copies.
+std::optional<std::string> copyEnv(const char* name) {
+    const char* value = getenv(name);
+    if (value == nullptr) {
+        return std::nullopt;
+    }
+    return std::string(value);
+}
+
+void restoreEnv(const char* name, const std::optional<std::string>& value) {
+#ifdef _WIN32
+    SetEnvironmentVariableA(name, value ? value->c_str() : NULL);
+#else
+    if (value) {
+        setenv(name, value->c_str(), 1);
+    } else {
+        unsetenv(name);
+    }
+#endif
+}
+
+}  // namespace
 
 class DictionaryManagerTest : public ::testing::Test {
 protected:
@@ -34,102 +62,48 @@ protected:
 
         // Create directory
         _mkdir(temp_dir);
-        test_dir = _strdup(temp_dir);
+        test_dir = temp_dir;
 #else
+        // mkdtemp returns its argument, a buffer on this stack frame; copy it
+        // before SetUp returns (TearDown reading the frame was an ASan
+        // stack-use-after-return).
         char temp_template[] = "/tmp/piper_test_XXXXXX";
-        test_dir = mkdtemp(temp_template);
-        ASSERT_NE(test_dir, nullptr);
+        const char* created = mkdtemp(temp_template);
+        ASSERT_NE(created, nullptr);
+        test_dir = created;
 #endif
 
         // Save original environment variables
-        original_home = getenv("HOME");
-        original_dict_dir = getenv("OPENJTALK_DICTIONARY_PATH");
-        original_auto_download = getenv("PIPER_PLUS_AUTO_DOWNLOAD_DICT");
-        original_offline = getenv("PIPER_PLUS_OFFLINE_MODE");
+        original_home = copyEnv("HOME");
+        original_dict_dir = copyEnv("OPENJTALK_DICTIONARY_PATH");
+        original_auto_download = copyEnv("PIPER_PLUS_AUTO_DOWNLOAD_DICT");
+        original_offline = copyEnv("PIPER_PLUS_OFFLINE_MODE");
 
         // Set test HOME
-#ifdef _WIN32
-        SetEnvironmentVariableA("HOME", test_dir);
-#else
-        setenv("HOME", test_dir, 1);
-#endif
+        restoreEnv("HOME", test_dir);
     }
 
     void TearDown() override {
         // Restore original environment variables
-        if (original_home) {
-#ifdef _WIN32
-            SetEnvironmentVariableA("HOME", original_home);
-#else
-            setenv("HOME", original_home, 1);
-#endif
-        } else {
-#ifdef _WIN32
-            SetEnvironmentVariableA("HOME", NULL);
-#else
-            unsetenv("HOME");
-#endif
-        }
-
-        if (original_dict_dir) {
-#ifdef _WIN32
-            SetEnvironmentVariableA("OPENJTALK_DICTIONARY_PATH", original_dict_dir);
-#else
-            setenv("OPENJTALK_DICTIONARY_PATH", original_dict_dir, 1);
-#endif
-        } else {
-#ifdef _WIN32
-            SetEnvironmentVariableA("OPENJTALK_DICTIONARY_PATH", NULL);
-#else
-            unsetenv("OPENJTALK_DICTIONARY_PATH");
-#endif
-        }
-
-        if (original_auto_download) {
-#ifdef _WIN32
-            SetEnvironmentVariableA("PIPER_PLUS_AUTO_DOWNLOAD_DICT", original_auto_download);
-#else
-            setenv("PIPER_PLUS_AUTO_DOWNLOAD_DICT", original_auto_download, 1);
-#endif
-        } else {
-#ifdef _WIN32
-            SetEnvironmentVariableA("PIPER_PLUS_AUTO_DOWNLOAD_DICT", NULL);
-#else
-            unsetenv("PIPER_PLUS_AUTO_DOWNLOAD_DICT");
-#endif
-        }
-
-        if (original_offline) {
-#ifdef _WIN32
-            SetEnvironmentVariableA("PIPER_PLUS_OFFLINE_MODE", original_offline);
-#else
-            setenv("PIPER_PLUS_OFFLINE_MODE", original_offline, 1);
-#endif
-        } else {
-#ifdef _WIN32
-            SetEnvironmentVariableA("PIPER_PLUS_OFFLINE_MODE", NULL);
-#else
-            unsetenv("PIPER_PLUS_OFFLINE_MODE");
-#endif
-        }
+        restoreEnv("HOME", original_home);
+        restoreEnv("OPENJTALK_DICTIONARY_PATH", original_dict_dir);
+        restoreEnv("PIPER_PLUS_AUTO_DOWNLOAD_DICT", original_auto_download);
+        restoreEnv("PIPER_PLUS_OFFLINE_MODE", original_offline);
 
         // Reset dictionary cache so other test suites are not affected
         reset_openjtalk_dictionary_cache();
 
         // Clean up test directory
-        if (test_dir) {
+        if (!test_dir.empty()) {
             std::filesystem::remove_all(test_dir);
-#ifdef _WIN32
-            free(test_dir);
-#endif
         }
     }
 
-    char* test_dir = nullptr;
-    const char* original_home = nullptr;
-    const char* original_dict_dir = nullptr;
-    const char* original_auto_download = nullptr;
-    const char* original_offline = nullptr;
+    std::string test_dir;
+    std::optional<std::string> original_home;
+    std::optional<std::string> original_dict_dir;
+    std::optional<std::string> original_auto_download;
+    std::optional<std::string> original_offline;
 };
 
 // Test dictionary path resolution (disabled — unimplemented C API)
