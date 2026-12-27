@@ -546,9 +546,9 @@ json_speaker_id = "JSON integer only (bool / string / float: wrong-dtype)"
 # implemented cell names the fixture.
 # expect.inference = true on an output case (output-missing / output-dtype)
 # records that the canonical ran the session before it found the output; a
-# runtime that reads the outputs the graph declares (Go, C#) refuses before
-# the session with the same line and exit. A test requires that the session
-# did not run only where expect.inference is false.
+# runtime that reads the outputs the graph declares (Python runtime, Go, C#)
+# refuses before the session with the same line and exit. A test requires
+# that the session did not run only where expect.inference is false.
 [runtime_feed.invalid_input]
 fixture = "tests/fixtures/onnx_io_kinds/invalid_input_cases.json"
 generator = "tests/fixtures/onnx_io_kinds/build_invalid_input_cases.py"
