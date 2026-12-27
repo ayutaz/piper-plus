@@ -19,6 +19,7 @@ the runtime does not depend on ``piper_train``).
 from __future__ import annotations
 
 import errno
+import io
 import logging
 import os
 import sys
@@ -84,6 +85,16 @@ def carries_stderr(*paths: str | os.PathLike[str] | None) -> bool:
     return any(p is not None and std_stream(os.fspath(p)) == 2 for p in paths)
 
 
+class _NullWriter(io.TextIOBase):
+    """A text stream that drops what is written to it (no file is opened)."""
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, s: str) -> int:
+        return len(s)
+
+
 def silence_diagnostics():
     """Stop everything but the error line from reaching stderr.
 
@@ -96,7 +107,7 @@ def silence_diagnostics():
     """
     logging.disable(logging.CRITICAL)
     warnings.simplefilter("ignore")
-    return open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115 - process-long
+    return _NullWriter()
 
 
 def _write_std(fd: int, data: bytes) -> None:
@@ -237,8 +248,8 @@ def exit_quietly_on_closed_stream() -> None:
             try:
                 os.dup2(devnull, fd)
             except OSError:
-                pass
+                pass  # That fd is already gone; there is nothing left to flush into it.
         os.close(devnull)
     except OSError:
-        pass
+        pass  # No os.devnull: exit anyway, the reader is gone.
     sys.exit(0)

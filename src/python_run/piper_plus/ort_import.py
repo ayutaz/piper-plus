@@ -38,7 +38,7 @@ def _silence_fd2() -> int | None:
     try:
         sys.stderr.flush()
     except (AttributeError, OSError, ValueError):
-        pass
+        pass  # No usable sys.stderr (closed or replaced): nothing buffered to flush.
     try:
         saved = os.dup(2)
     except OSError:

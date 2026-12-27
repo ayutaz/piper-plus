@@ -1138,7 +1138,7 @@ def probe_canonical() -> int:
             # The case root is the output dir; chmod back so cleanup works.
             for dirpath, dirnames, _ in os.walk(root):
                 for name in dirnames:
-                    os.chmod(Path(dirpath) / name, 0o755)
+                    os.chmod(Path(dirpath) / name, 0o700)
         status = "ok" if not problems else "DEPARTS"
         departures += bool(problems)
         print(f"{status:8} {case['id']}")

@@ -286,9 +286,9 @@ public sealed partial class OutputFileCliTests : IClassFixture<OutputFileModels>
         });
 
         using Process proc = Process.Start(psi)!;
-        var stderr = new MemoryStream();
+        using var stderr = new MemoryStream();
         Task errCopy = proc.StandardError.BaseStream.CopyToAsync(stderr);
-        var stdoutBytes = new MemoryStream();
+        using var stdoutBytes = new MemoryStream();
         Task outCopy;
         if (kind == "closed")
         {
