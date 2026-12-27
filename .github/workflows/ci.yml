@@ -391,7 +391,11 @@ jobs:
         || needs.changes.outputs.macos-cpp == 'true'
         && '[{"os": "macos-latest", "build-type": "Debug"}, {"os": "windows-2022", "build-type": "Release"}]'
         || '[{"os": "macos-latest", "build-type": "Debug"}, {"os": "windows-2022", "build-type": "Release"}, {"os": "macos-latest", "build-type": "Release"}]' }}
-      timeout-minutes: 25
+      # 40, was 25: the windows-2022 Debug entry already took 23-25 min on dev
+      # pushes, and test_onnx_io_kinds_cli (#1471) adds about 5 min there (it
+      # starts the CLI per case). A hung test is still cut by its ctest
+      # TIMEOUT.
+      timeout-minutes: 40
       # The ubuntu-24.04 Debug entry is built with --coverage and uploads the
       # `cpp` Codecov flag. cpp-tests.yml's cpp-coverage job used to repeat
       # that same Debug build and ctest run only to collect it.
