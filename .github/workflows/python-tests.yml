@@ -764,7 +764,7 @@ jobs:
         PYTHONUTF8: '1'
 
     # ---------------------------------------------------------------
-    # Benchmark tool tests (tools/benchmark/)
+    # Benchmark tool tests (tools/benchmark/: test_benchmark.py, test_ab_test.py)
     # ---------------------------------------------------------------
     - name: Install CPU torch for Windows benchmark tests
       if: runner.os == 'Windows'
@@ -781,7 +781,7 @@ jobs:
         # the published inference extra. Install the canonical train-side floor
         # here because this test runs on Windows as well as Unix.
         python -m pip install "soxr>=1.1.0"
-        pytest ../../tools/benchmark/test_benchmark.py -v --tb=short --override-ini="addopts="
+        pytest ../../tools/benchmark/ -v --tb=short --override-ini="addopts="
       env:
         PYTHONUTF8: '1'
 
