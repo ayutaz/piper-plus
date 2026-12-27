@@ -541,6 +541,11 @@ jobs:
           no_output_timeout: 20m
           command: cargo test -p piper-plus --features onnx --test test_ort_session_contract --no-fail-fast 2>&1 | tee -a "$RUST_TEST_LOG"
       - run:
+          name: Run ONNX kind feed tests (onnx feature)
+          working_directory: src/rust
+          no_output_timeout: 20m
+          command: cargo test -p piper-plus --features onnx --test test_onnx_io_kinds --no-fail-fast 2>&1 | tee -a "$RUST_TEST_LOG"
+      - run:
           name: Run streaming inference-count tests (onnx feature)
           working_directory: src/rust
           no_output_timeout: 20m

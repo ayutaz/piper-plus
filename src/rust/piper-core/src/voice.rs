@@ -166,7 +166,10 @@ pub struct SynthesisParams {
     pub length_scale: f32,
     /// ノイズスケール W (持続時間の変動量)
     pub noise_w: f32,
-    /// Speaker embedding vector for voice cloning (overrides speaker_id).
+    /// Speaker embedding vector for voice cloning. May be set together with
+    /// `speaker_id`: a graph that declares `sid` gets both (`sid` = `speaker_id`,
+    /// else 0), the embedding and mask 1 (`docs/spec/onnx-io-signature.toml`
+    /// `[runtime_feed]`).
     pub speaker_embedding: Option<Vec<f32>>,
     /// 文末の無音 (秒)。SSML の合成経路で、出力があれば文書の最後に 1 回
     /// round_half_even(sentence_silence * sample_rate) サンプルを足す
@@ -285,13 +288,16 @@ impl PiperVoice {
                 code: "openjtalk (built without the `japanese` feature)".to_string(),
             }),
             crate::config::PhonemeType::Bilingual | crate::config::PhonemeType::Multilingual => {
-                let mut languages: Vec<String> = config.language_id_map.keys().cloned().collect();
-                languages.sort();
-                if languages.is_empty() {
-                    return Err(PiperError::InvalidConfig {
-                        reason: "multilingual model requires language_id_map".to_string(),
-                    });
+                if config.language_id_map.is_empty() {
+                    // A config without language_id_map still loads
+                    // (`docs/spec/onnx-io-signature.toml` [runtime_feed]
+                    // config_gates_load = false; the graph's lid gets 0).
+                    tracing::info!(
+                        "config has no language_id_map; phonemizing with {:?} (lid 0)",
+                        config.phonemizer_languages()
+                    );
                 }
+                let mut languages = config.phonemizer_languages();
                 let default_latin = if languages.contains(&"en".to_string()) {
                     "en".to_string()
                 } else {
@@ -613,23 +619,24 @@ impl PiperVoice {
             language_override,
         )?;
 
-        // 5. Determine language_id from config
-        //    language_override が指定されていればそちらを優先。
-        //    多言語モデルの場合、テキストの最初の言語セグメントを自動検出して language_id を決定。
-        //    単言語モデルの場合は phonemizer の言語コードを使用。
-        let language_id = if self.config.needs_lid() {
-            match language_override {
-                Some(_) => override_language_id,
-                None => Some(
-                    self.config
-                        .language_id_map
-                        .get(self.detect_language(text))
-                        .copied()
-                        .unwrap_or(0),
-                ),
-            }
-        } else {
-            None
+        // 5. language_id: language_override があれば上で引いた ID (map に無い
+        //    コードはすでにエラー、pt-BR / pt-PT は "pt")。無ければテキストの
+        //    最初の言語セグメントを検出した言語を language_id_map から引く
+        //    (map に無い言語は 0)。config の num_languages では決めない
+        //    (`docs/spec/onnx-io-signature.toml` [runtime_feed] lid /
+        //    `config_gates_load = false`): num_languages の無い config でも、
+        //    グラフが lid を宣言していれば言語の id を渡す。map が無ければ
+        //    引くものが無いので None (engine は宣言された lid に 0 を渡す)。
+        let language_id = match language_override {
+            Some(_) => override_language_id,
+            None if self.config.language_id_map.is_empty() => None,
+            None => Some(
+                self.config
+                    .language_id_map
+                    .get(self.detect_language(text))
+                    .copied()
+                    .unwrap_or(0),
+            ),
         };
 
         // 6. Build request and run inference
@@ -1156,7 +1163,9 @@ mod tests {
 
     #[test]
     fn test_create_phonemizer_bilingual_empty_language_id_map() {
-        // Bilingual with empty language_id_map should return InvalidConfig
+        // A bilingual config without language_id_map still loads
+        // (onnx-io-signature.toml [runtime_feed] config_gates_load = false):
+        // the phonemizer reads Japanese and English, as the Python runtime.
         let config = VoiceConfig {
             audio: Default::default(),
             num_speakers: 1,
@@ -1168,15 +1177,10 @@ mod tests {
             speaker_id_map: HashMap::new(),
             ..Default::default()
         };
-        match expect_err(PiperVoice::create_phonemizer(&config, None)) {
-            PiperError::InvalidConfig { reason } => {
-                assert!(
-                    reason.contains("language_id_map"),
-                    "expected 'language_id_map' in reason, got: {reason}"
-                );
-            }
-            other => panic!("expected InvalidConfig, got: {other:?}"),
-        }
+        let phonemizer = PiperVoice::create_phonemizer(&config, None)
+            .unwrap_or_else(|e| panic!("bilingual config without language_id_map: {e}"));
+        let (tokens, _, _) = phonemizer.phonemize_with_eos("hello", None).unwrap();
+        assert!(!tokens.is_empty());
     }
 
     #[test]
@@ -1269,7 +1273,11 @@ mod tests {
 
     #[test]
     fn test_create_phonemizer_multilingual_empty_language_id_map() {
-        // Multilingual with empty language_id_map should return InvalidConfig
+        // A multilingual config without language_id_map still loads
+        // (onnx-io-signature.toml [runtime_feed] config_gates_load = false,
+        // case lid-without-language-map): the phonemizer segments into the
+        // six languages the Python runtime uses, so Latin text is English
+        // and kana Japanese.
         let config = VoiceConfig {
             audio: Default::default(),
             num_speakers: 571,
@@ -1281,15 +1289,10 @@ mod tests {
             speaker_id_map: HashMap::new(),
             ..Default::default()
         };
-        match expect_err(PiperVoice::create_phonemizer(&config, None)) {
-            PiperError::InvalidConfig { reason } => {
-                assert!(
-                    reason.contains("language_id_map"),
-                    "expected 'language_id_map' in reason, got: {reason}"
-                );
-            }
-            other => panic!("expected InvalidConfig, got: {other:?}"),
-        }
+        let phonemizer = PiperVoice::create_phonemizer(&config, None)
+            .unwrap_or_else(|e| panic!("multilingual config without language_id_map: {e}"));
+        let (tokens, _, _) = phonemizer.phonemize_with_eos("hello", None).unwrap();
+        assert!(!tokens.is_empty());
     }
 
     #[test]

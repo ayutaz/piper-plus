@@ -29,6 +29,9 @@ type Voice struct {
 	// noLanguageMapWarn keeps the warning for a language code given to a
 	// model without a language_id_map to one per Voice.
 	noLanguageMapWarn sync.Once
+	// noLanguageMapIDWarn does the same for a numeric language ID (a JSONL
+	// language_id, see ResolveInputLanguageID).
+	noLanguageMapIDWarn sync.Once
 	// inferHook, when set, replaces the ONNX engine for one request. It is
 	// an internal seam for tests that run the production synthesis paths
 	// with a fake model; it is never set outside tests.
@@ -80,6 +83,7 @@ func LoadVoice(ctx context.Context, modelPath string, opts ...LoadOption) (*Voic
 	if err != nil {
 		return nil, err
 	}
+	engine.noDurationsWarning = loadOpts.NoDurationsWarning
 
 	// Load dictionaries for languages that need them.
 	// WithDictDir overrides the default model-directory search.
@@ -208,9 +212,32 @@ func (v *Voice) IsZeroShot() bool {
 	return v.engine.IsZeroShot()
 }
 
+// DurationsUnavailable returns nil when the model has a float32 durations
+// output (results carry durations, and phoneme timing can be computed).
+// Otherwise it returns a *DurationsError: DurationsErrWrongDtype when the
+// durations output has another dtype (it is ignored), DurationsErrMissing
+// when the model has none.
+func (v *Voice) DurationsUnavailable() error {
+	e := v.engine
+	if e.durationsDtype != 0 {
+		return &DurationsError{
+			Code:   DurationsErrWrongDtype,
+			Detail: "the durations output is " + dtypeName(e.durationsDtype) + ", want float32",
+		}
+	}
+	if !e.capabilities.HasDurationOutput {
+		return &DurationsError{Code: DurationsErrMissing, Detail: "the model has no durations output"}
+	}
+	return nil
+}
+
 // SpeakerEmbeddingDim returns the width of the model's speaker_embedding
-// input resolved when the voice was loaded, or 0 when the model has no such
-// input (see OnnxEngine.SpeakerEmbeddingDim).
+// input resolved when the voice was loaded: the width the graph declares,
+// else config.json's speaker_embedding_dim (a dynamic width without it fails
+// LoadVoice with "piper-plus: speaker_embedding: dim-unknown"). It is 0 for
+// a model without speaker_embedding. A caller embedding of any other size is
+// refused before inference with a *SpeakerEmbeddingError
+// ("piper-plus: speaker_embedding: wrong-dim").
 func (v *Voice) SpeakerEmbeddingDim() int {
 	return v.engine.SpeakerEmbeddingDim()
 }

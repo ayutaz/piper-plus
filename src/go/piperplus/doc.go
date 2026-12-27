@@ -227,10 +227,12 @@
 //     White_Space, `>` or `/`). Strategy C uses `IsSSML` instead.
 //
 // Voice cloning:
-//   - [WithSpeakerEmbedding]: inject a speaker embedding into the ONNX
-//     `speaker_embedding` input. Its width must match the width resolved
-//     when the voice is loaded (the model's declared width, or config.json's
-//     `speaker_embedding_dim` for a dynamic one; [SpeakerEmbeddingError]).
+//   - [WithSpeakerEmbedding]: inject an embedding into the ONNX
+//     `speaker_embedding` input. It must have the width resolved when the
+//     voice was loaded ([Voice.SpeakerEmbeddingDim]: the graph's static
+//     width, else config.json's `speaker_embedding_dim`; a dynamic width
+//     without it fails LoadVoice with `dim-unknown`), otherwise synthesis
+//     returns a [SpeakerEmbeddingError] (`wrong-dim`) before inference.
 //   - [LoadSpeakerEncoder], [SpeakerEncoder.EmbedWAV]: extract an embedding
 //     from a reference WAV (matches Python / Rust / C# behavior).
 //
@@ -265,4 +267,7 @@
 //     sentinel errors.
 //   - [ModelLoadError], [ConfigError], [InferenceError], [PhonemeError],
 //     [PhonemeIDNotFoundError]: structured error types.
+//   - [SpeakerEmbeddingError], [OutputDtypeError], [OutputMissingError],
+//     [JSONLIDError], [ProsodyFeaturesError]: contract errors whose message
+//     starts with "piper-plus: <field>: <code>".
 package piperplus

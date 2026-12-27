@@ -55,10 +55,12 @@ from piper_train.infer_onnx import (
 )
 from piper_train.model_manager import print_model_notice
 from piper_train.ort_utils import (
+    build_conditioning_feed,
     create_session_with_cache,
     parse_phoneme_type,
     resolve_scales,
     resolve_session_speaker_embedding_dim,
+    run_and_read_outputs,
     warmup_onnx_session,
 )
 
@@ -271,6 +273,17 @@ class PiperInferenceEngine:
 
         # Load ONNX model with optimized session options + cache
         self.model = create_session_with_cache(model_path, device=device)
+        # Width of speaker_embedding, fixed at load (the rule of PR #1418,
+        # docs/spec/inference-input-contract.toml
+        # [speaker_embedding.resolution]): the graph's static axis, checked
+        # against config.json speaker_embedding_dim; a dynamic axis needs
+        # that key (no 192 / 256 is guessed). Raises ValueError
+        # "piper-plus: speaker_embedding: dim-unknown / config-dim-mismatch /
+        # invalid-config-dim".
+        self.speaker_emb_dim: int | None = resolve_session_speaker_embedding_dim(
+            self.model, config
+        )
+        warmup_onnx_session(self.model, speaker_embedding_dim=self.speaker_emb_dim)
 
         active_providers = self.model.get_providers()
         _LOGGER.info("ONNX Runtime providers: %s", active_providers)
@@ -279,28 +292,11 @@ class PiperInferenceEngine:
         self.has_prosody = "prosody_features" in input_names
         self.has_sid = "sid" in input_names
         self.has_lid = "lid" in input_names
-        # PR #320 declares speaker_embedding AND speaker_embedding_mask as a
-        # pair. Feeding only one to ORT would either raise "Required inputs
-        # missing" (if mask is undeclared) or "Unexpected input" (if mask is
-        # extra). Require both to be declared together — fail loud at load
-        # time on a malformed export rather than silently at first request.
-        has_speaker_embedding = "speaker_embedding" in input_names
-        has_speaker_embedding_mask = "speaker_embedding_mask" in input_names
-        if has_speaker_embedding != has_speaker_embedding_mask:
-            raise RuntimeError(
-                f"Malformed ONNX export: speaker_embedding="
-                f"{has_speaker_embedding} but speaker_embedding_mask="
-                f"{has_speaker_embedding_mask}. PR #320 contract requires "
-                "both inputs to be declared together."
-            )
-        self.has_speaker_embedding = has_speaker_embedding
-        # Width of speaker_embedding, fixed at load (Issue #1082): the graph's
-        # static axis, checked against config.json speaker_embedding_dim; a
-        # dynamic axis needs that key (no 192 / 256 is guessed).
-        self.speaker_emb_dim: int | None = resolve_session_speaker_embedding_dim(
-            self.model, config
-        )
-        warmup_onnx_session(self.model, speaker_embedding_dim=self.speaker_emb_dim)
+        # speaker_embedding_mask is optional: the current zero-shot exports
+        # declare speaker_embedding without it, the v1.12 voice-cloning and
+        # Issue #426 exports declare both. Each is fed only when declared
+        # (docs/spec/onnx-io-signature.toml [runtime_feed]).
+        self.has_speaker_embedding = "speaker_embedding" in input_names
         self.language_id_map = config.get("language_id_map", {})
         # A model without a language_id_map warns once that a requested
         # language cannot select a language id (Issue #1019).
@@ -360,9 +356,6 @@ class PiperInferenceEngine:
             "scales": scales,
         }
 
-        if self.has_sid:
-            inputs["sid"] = np.array([speaker_id], dtype=np.int64)
-
         if self.has_prosody:
             if prosody_features_data:
                 prosody_array = []
@@ -376,21 +369,19 @@ class PiperInferenceEngine:
                 prosody_np = np.zeros((1, text_input.shape[1], 3), dtype=np.int64)
             inputs["prosody_features"] = prosody_np
 
-        if self.has_lid:
-            inputs["lid"] = np.array([language_id], dtype=np.int64)
-
-        if self.has_speaker_embedding:
-            # MB-iSTFT-VITS2 + Voice Cloning support exposes these inputs
-            # unconditionally (PR #320). Feed a zero vector with mask=0 so
-            # the model falls back to emb_g(sid) — see
-            # `src/python/piper_train/vits/models.py` (`use_se = mask >= 1`)
-            # and the matching runtime path in
-            # `src/python_run/piper_plus/voice.py`.
-            # The width resolved at load (Issue #1082).
-            inputs["speaker_embedding"] = np.zeros(
-                (1, self.speaker_emb_dim), dtype=np.float32
+        # sid / lid whenever the graph declares them; the HTTP API takes no
+        # embedding, so speaker_embedding is zeros of the width resolved at
+        # load and speaker_embedding_mask (only when declared) is 0, which
+        # routes the Issue #426 models to emb_g(sid) (`vits/models.py`,
+        # `use_se = mask >= 1`). docs/spec/onnx-io-signature.toml [runtime_feed].
+        inputs.update(
+            build_conditioning_feed(
+                self.model,
+                speaker_id=speaker_id,
+                language_id=language_id,
+                speaker_embedding_dim=self.speaker_emb_dim,
             )
-            inputs["speaker_embedding_mask"] = np.array([[0]], dtype=np.int64)
+        )
 
         return inputs
 
@@ -580,15 +571,10 @@ class PiperInferenceEngine:
         )
 
         start = time.perf_counter()
-        output_names = [o.name for o in self.model.get_outputs()]
-        outputs = self.model.run(None, inputs)
-        audio = outputs[0].squeeze(0)
+        # Outputs by name; a non-float32 audio output raises
+        # "piper-plus: output: wrong-dtype".
+        audio, durations = run_and_read_outputs(self.model, inputs)
         audio = audio_float_to_int16(audio.squeeze())
-        durations = (
-            outputs[output_names.index("durations")]
-            if "durations" in output_names and len(outputs) == len(output_names)
-            else None
-        )
         audio = trim_short_text_output(
             audio,
             durations,
@@ -626,8 +612,12 @@ class PiperInferenceEngine:
             length_scale,
             noise_scale_w,
         )
-        outputs = self.model.run(None, inputs)
-        return audio_float_to_int16(outputs[0].squeeze(0).squeeze())
+        # Outputs by name, with the checks of the plain path: no "output"
+        # raises "piper-plus: output: missing", a non-float32 one
+        # "piper-plus: output: wrong-dtype"; a non-float32 durations output
+        # logs "piper-plus: durations: wrong-dtype" (no trim reads it here).
+        audio, _durations = run_and_read_outputs(self.model, inputs)
+        return audio_float_to_int16(audio.squeeze())
 
     def synthesize_with_timing(
         self,
@@ -675,12 +665,15 @@ class PiperInferenceEngine:
             length_scale,
             noise_scale_w,
         )
-        output_names = [o.name for o in self.model.get_outputs()]
-        outputs = self.model.run(output_names, inputs)
-
-        if "durations" not in output_names:
+        # Outputs by name, with the same checks as synthesize(): no "output"
+        # raises "piper-plus: output: missing", a non-float32 audio output
+        # "piper-plus: output: wrong-dtype". A non-float32 durations output
+        # comes back as None with a "piper-plus: durations: wrong-dtype"
+        # warning and is treated like a graph without durations (400).
+        _audio, durations = run_and_read_outputs(self.model, inputs)
+        if durations is None:
             return None
-        durations = np.asarray(outputs[output_names.index("durations")]).reshape(-1)
+        durations = durations.reshape(-1)
 
         # If durations length disagrees with phoneme_ids (unusual but possible
         # with non-conventional exports), fall back to the shorter length.
@@ -883,9 +876,18 @@ def main():
     # Usage notice for models with terms (docs/reference/model-resolution.md §9)
     print_model_notice(args.model)
 
-    engine = PiperInferenceEngine(
-        args.model, config_path, sample_rate=args.sample_rate, device=args.device
-    )
+    # A model that cannot be loaded as given (the speaker_embedding width,
+    # docs/spec/inference-input-contract.toml [speaker_embedding.resolution])
+    # is one "piper-plus: ..." line on stderr and exit 1, in CLI and server
+    # mode alike.
+    try:
+        engine = PiperInferenceEngine(
+            args.model, config_path, sample_rate=args.sample_rate, device=args.device
+        )
+    except ValueError as e:
+        if str(e).startswith("piper-plus: "):
+            raise SystemExit(str(e)) from None
+        raise
 
     if args.server:
         if not FASTAPI_AVAILABLE:
@@ -896,6 +898,10 @@ def main():
         if not args.text:
             print("--text is required in CLI mode")
             sys.exit(1)
+        # The output file is written only after the synthesis succeeded; a
+        # "piper-plus: ..." error (output missing / wrong-dtype, ...) is one
+        # line on stderr with a non-zero exit, no stack trace and no file
+        # (docs/spec/onnx-io-signature.toml [runtime_feed.cli]).
         try:
             audio = engine.synthesize(
                 args.text,
@@ -907,6 +913,10 @@ def main():
             )
         except LanguageNotInModelError as e:
             parser.error(f"--language: {e}")
+        except ValueError as e:
+            if str(e).startswith("piper-plus: "):
+                raise SystemExit(str(e)) from None
+            raise
         sf.write(args.output, audio, engine.sample_rate)
         print(f"Audio saved to: {args.output}")
 

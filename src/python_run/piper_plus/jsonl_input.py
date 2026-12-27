@@ -84,3 +84,32 @@ def parse_prosody_features(entry: Mapping[str, Any]) -> list[list[int]] | None:
             f"{num_ids} phoneme_ids)"
         )
     return [_decode_element(i, element) for i, element in enumerate(field)]
+
+
+def parse_jsonl_id(entry: Mapping[str, Any], key: str) -> int | None:
+    """A JSONL line's ``speaker_id`` / ``language_id`` (*key*), checked.
+
+    ``docs/spec/onnx-io-signature.toml`` ``[runtime_feed.jsonl_ids]``: a JSON
+    integer >= 0. ``null`` or a missing key returns ``None`` ("not given";
+    the graph's input is then fed 0 or the CLI default).
+
+    Raises
+    ------
+    ValueError
+        ``piper-plus: <key>: wrong-dtype`` for a string (``"1"``), a float,
+        a boolean or any other non-integer; ``piper-plus: <key>:
+        out-of-range`` for a negative integer.
+    """
+    value = entry.get(key)
+    if value is None:
+        return None
+    if not _is_int(value):
+        raise ValueError(
+            f"piper-plus: {key}: wrong-dtype ({key} must be a JSON integer "
+            f">= 0, got {type(value).__name__} {value!r})"
+        )
+    if value < 0:
+        raise ValueError(
+            f"piper-plus: {key}: out-of-range ({key} must be >= 0, got {value})"
+        )
+    return value

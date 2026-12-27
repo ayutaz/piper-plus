@@ -270,6 +270,9 @@ describe("PiperPlus.synthesizeFromReferenceAudio() — high-level API", () => {
   it("options を synthesize に転送する (language 指定)", async () => {
     const instance = createMockInstance();
     instance._config.language_id_map = { ja: 0, en: 1 };
+    // lid is fed because the graph declares it (docs/spec/onnx-io-signature.toml
+    // [runtime_feed]); its value comes from language_id_map.
+    instance._session.inputNames = [...instance._session.inputNames, "lid"];
     const encoder = makeFakeEncoder(randomEmbedding(256, 5));
 
     await instance.synthesizeFromReferenceAudio({
@@ -281,6 +284,7 @@ describe("PiperPlus.synthesizeFromReferenceAudio() — high-level API", () => {
 
     const feeds = instance._capturedFeeds[0];
     assert.ok(feeds.lid, "language id tensor must be set when language is forwarded");
+    assert.equal(feeds.lid.data[0], 1n, "lid carries language_id_map[language]");
   });
 });
 

@@ -12,11 +12,14 @@ from pathlib import Path
 import numpy as np
 
 from .ort_utils import (
+    SPEAKER_EMBEDDING_ERROR_PREFIX,
+    build_conditioning_feed,
     check_speaker_embedding_dim,
     create_session_with_cache,
     parse_phoneme_type,
     resolve_scales,
     resolve_session_speaker_embedding_dim,
+    run_and_read_outputs,
     warmup_onnx_session,
 )
 from .vits.utils import audio_float_to_int16
@@ -130,6 +133,29 @@ def parse_jsonl_prosody_features(utt: dict) -> list[list[int]] | None:
             f"elements for {num_ids} phoneme_ids)"
         )
     return [_decode_prosody_element(i, e) for i, e in enumerate(field)]
+
+
+def parse_jsonl_id(utt: dict, key: str) -> int | None:
+    """``speaker_id`` / ``language_id`` of one JSONL utterance.
+
+    docs/spec/onnx-io-signature.toml ``[runtime_feed.jsonl_ids]``: a JSON
+    integer >= 0. ``null`` or a missing key is "not given" (``None``; the
+    feed then gets 0 when the graph declares the input). A string (``"1"``),
+    a float, a boolean or any other type raises ``ValueError`` starting with
+    ``piper-plus: <key>: wrong-dtype``, a negative integer one starting with
+    ``piper-plus: <key>: out-of-range``.
+    """
+    value = utt.get(key)
+    if value is None:
+        return None
+    if not _is_json_int(value):
+        raise ValueError(
+            f"piper-plus: {key}: wrong-dtype (got {type(value).__name__} "
+            f"{value!r}; expected a JSON integer >= 0)"
+        )
+    if value < 0:
+        raise ValueError(f"piper-plus: {key}: out-of-range (got {value}; must be >= 0)")
+    return value
 
 
 # Minimum body length (excluding BOS/EOS) for Strategy A to apply.
@@ -703,16 +729,21 @@ def resolve_jsonl_language_ids(
     rule 8), or, for a model without a map, a line with a ``language``: the
     caller warns once and the line keeps its default id. Raises
     :class:`LanguageNotInModelError` naming the line, the value and the
-    available codes.
+    available codes. A ``language_id`` that is not a JSON integer >= 0
+    raises a plain ``ValueError`` (``piper-plus: language_id: wrong-dtype``
+    / ``out-of-range``, :func:`parse_jsonl_id`); ``null`` is "not given".
     """
     ids: list[int | None] = []
     for line_number, utt in enumerate(utterances, start=1):
         where = f"JSONL line {line_number}"
-        if "language_id" in utt:
-            value = utt["language_id"]
-            if language_id_map and not (
-                _is_json_int(value) and value in language_id_map.values()
-            ):
+        if utt.get("language_id") is not None:
+            # wrong-dtype / out-of-range first ([runtime_feed.jsonl_ids]);
+            # null is "not given" and falls through to ``language``.
+            try:
+                value = parse_jsonl_id(utt, "language_id")
+            except ValueError as e:
+                raise ValueError(f"{e} [{where}]") from None
+            if language_id_map and value not in language_id_map.values():
                 raise LanguageNotInModelError(
                     f"{where}: language_id {value!r} is not in this model's "
                     "language_id_map "
@@ -760,7 +791,8 @@ def _extract_speaker_embedding_from_audio(
         encoder_path: Path to CAM++ ONNX model.
 
     Returns:
-        Speaker embedding, shape [192], float32, L2-normalized.
+        Speaker embedding (the encoder's width, 192 for CAM++), float32,
+        L2-normalized.
     """
     import onnxruntime  # noqa: PLC0415
 
@@ -806,6 +838,9 @@ def _find_speaker_encoder(model_path: Path) -> Path | None:
     return None
 
 
+_SPK_EMB_ERROR_PREFIX = SPEAKER_EMBEDDING_ERROR_PREFIX
+
+
 def _check_embedding_dim(emb: np.ndarray, dim: int, source: str) -> None:
     """Exit with ``piper-plus: speaker_embedding: wrong-dim`` on a width mismatch."""
     try:
@@ -825,6 +860,38 @@ def _load_config(path: Path) -> dict:
     return config
 
 
+def _load_speaker_embedding_file(emb_path: Path) -> np.ndarray:
+    """A ``.npy`` speaker embedding as a flat float32 array.
+
+    docs/spec/inference-input-contract.toml [speaker_embedding]: a path that
+    does not exist is ``file-not-found``; one that is not a regular file, a
+    file numpy cannot read as ``.npy`` (magic / version / header / dtype /
+    truncated, a pickled object) and a file that holds no values are
+    ``unreadable``. Each exits with one line before any synthesis.
+    """
+    if not emb_path.exists():
+        raise SystemExit(f"{_SPK_EMB_ERROR_PREFIX}file-not-found ({emb_path})")
+    if not emb_path.is_file():
+        raise SystemExit(
+            f"{_SPK_EMB_ERROR_PREFIX}unreadable ({emb_path}: not a regular file)"
+        )
+    try:
+        loaded = np.load(str(emb_path), allow_pickle=False)
+        if not isinstance(loaded, np.ndarray):
+            # An .npz archive loads as a mapping, not as one array.
+            raise ValueError(f"not a .npy array ({type(loaded).__name__})")
+        emb = np.asarray(loaded, dtype=np.float32).reshape(-1)
+    except (EOFError, OSError, TypeError, ValueError) as e:
+        raise SystemExit(
+            f"{_SPK_EMB_ERROR_PREFIX}unreadable ({emb_path}: {e})"
+        ) from None
+    if emb.size == 0:
+        raise SystemExit(
+            f"{_SPK_EMB_ERROR_PREFIX}unreadable ({emb_path}: the file holds no values)"
+        )
+    return emb
+
+
 def _resolve_speaker_embedding(
     *,
     speaker_audio: str | None,
@@ -842,8 +909,10 @@ def _resolve_speaker_embedding(
       2. --speaker-audio + --speaker-encoder (extract at runtime)
       3. --speaker-id (look up pre-computed per-speaker embedding)
 
-    ``embedding_dim`` is the width resolved when the model was loaded; an
-    embedding of another width fails with ``wrong-dim``.
+    ``embedding_dim`` is the width resolved when the model was loaded
+    (``resolve_session_speaker_embedding_dim``: the graph's static width,
+    else config.json ``speaker_embedding_dim``); an embedding of another
+    width fails with ``wrong-dim``.
 
     Returns:
         np.ndarray of shape [embedding_dim] or None if no embedding can be
@@ -852,10 +921,7 @@ def _resolve_speaker_embedding(
     # 1. Direct .npy file
     if speaker_embedding_path is not None:
         emb_path = Path(speaker_embedding_path)
-        if not emb_path.exists():
-            _LOGGER.error("Speaker embedding file not found: %s", emb_path)
-            sys.exit(1)
-        emb = np.load(str(emb_path)).astype(np.float32)
+        emb = _load_speaker_embedding_file(emb_path)
         _check_embedding_dim(emb, embedding_dim, str(emb_path))
         _LOGGER.info("Loaded speaker embedding from %s", emb_path)
         return emb
@@ -877,7 +943,10 @@ def _resolve_speaker_embedding(
                 "Specify --speaker-encoder or place campplus.onnx near the model."
             )
             sys.exit(1)
-        emb = _extract_speaker_embedding_from_audio(audio_path, encoder_path)
+        emb = np.asarray(
+            _extract_speaker_embedding_from_audio(audio_path, encoder_path),
+            dtype=np.float32,
+        ).reshape(-1)
         _check_embedding_dim(emb, embedding_dim, f"the embedding of {audio_path}")
         return emb
 
@@ -892,7 +961,7 @@ def _resolve_speaker_embedding(
         for search_dir in search_dirs:
             npy_path = search_dir / f"speaker_{speaker_id}.npy"
             if npy_path.exists():
-                emb = np.load(str(npy_path)).astype(np.float32).reshape(-1)
+                emb = _load_speaker_embedding_file(npy_path)
                 _check_embedding_dim(emb, embedding_dim, str(npy_path))
                 _LOGGER.info(
                     "Loaded per-speaker embedding for speaker_id=%d from %s",
@@ -1275,6 +1344,56 @@ def _merge_speaker_source_aliases(args) -> None:
         args.speaker_encoder = args.speaker_encoder_model
 
 
+def takes_unmapped_language_ids(config: dict) -> bool:
+    """Whether a config without a ``language_id_map`` takes a JSONL line's
+    numeric ``language_id`` at all.
+
+    docs/spec/cli-flag-contract.toml ``[language_resolution]``, as the
+    runtime CLIs read it: a config without a map and ``num_languages`` <= 1
+    (or none) treats an explicit language, a code or a numeric id, as
+    ``no_map`` (one warning, no id: a graph that declares ``lid`` gets 0).
+    One without a map but ``num_languages`` > 1 takes the ids
+    ``[0, num_languages)`` (:func:`check_unmapped_language_id`).
+    """
+    num_languages = config.get("num_languages", 1)
+    return (
+        isinstance(num_languages, int)
+        and not isinstance(num_languages, bool)
+        and num_languages > 1
+    )
+
+
+def check_unmapped_language_id(config: dict, value: int) -> int | None:
+    """The ``lid`` for a JSONL line's integer ``language_id`` on a model
+    whose config has no ``language_id_map``.
+
+    docs/spec/cli-flag-contract.toml ``[language_resolution]``, case table
+    ``tests/fixtures/onnx_io_kinds/jsonl_language_id_cases.json``:
+
+    - ``num_languages`` absent or <= 1: ``None`` (no_map: the caller warns
+      once and the graph's ``lid`` gets 0).
+    - ``num_languages`` N > 1: the id when it is in ``[0, N)``; outside it
+      raises :class:`LanguageNotInModelError` (unknown_code: "a numeric id
+      outside the model's languages is the same error"), before inference.
+    """
+    if not takes_unmapped_language_ids(config):
+        return None
+    num_languages = config["num_languages"]
+    if value >= num_languages:
+        raise LanguageNotInModelError(
+            f"language_id {value!r} is outside this model's languages "
+            f"[0, {num_languages}) (the config has no language_id_map)"
+        )
+    return value
+
+
+def _no_map_warning(what: str) -> str:
+    return (
+        f"JSONL {what}: the model config has no language_id_map, so no "
+        "language id is selected"
+    )
+
+
 def _resolve_jsonl_languages(
     utterances: list[dict], model: str, config: str | None
 ) -> None:
@@ -1283,16 +1402,21 @@ def _resolve_jsonl_languages(
     The lines are checked against the config's ``language_id_map`` before
     any synthesis (Issue #1019 rule 5, :func:`resolve_jsonl_language_ids`):
     a code or id the map lacks stops the run. A model without a map warns
-    once for the lines that name a language. Without a config, a line's
-    numeric ``language_id`` goes to the model unchecked, as before, and a
-    ``language`` code is an error (nothing to resolve it with).
+    once for the lines that name a language; a line's ``language_id`` is
+    dropped with that warning (``lid`` gets 0) unless the config has
+    ``num_languages`` > 1, where an id outside ``[0, num_languages)`` stops
+    the run (:func:`check_unmapped_language_id`). Without a
+    config, a line's numeric ``language_id`` goes to the model unchecked, as
+    before, and a ``language`` code is an error (nothing to resolve it with).
     """
-    named = [u for u in utterances if u.get("language") or "language_id" in u]
+    named = [
+        u for u in utterances if u.get("language") or u.get("language_id") is not None
+    ]
     if not named:
         return
     config_path = resolve_config_path(model, config)
     if not config_path.exists():
-        if any(u.get("language") and "language_id" not in u for u in named):
+        if any(u.get("language") and u.get("language_id") is None for u in named):
             raise SystemExit(
                 f"Error: JSONL language: config.json not found at {config_path}; "
                 "a line's language code needs the model's language_id_map "
@@ -1300,22 +1424,36 @@ def _resolve_jsonl_languages(
             )
         return
     with open(config_path, encoding="utf-8") as f:
-        language_id_map = json.load(f).get("language_id_map") or None
+        model_config = json.load(f)
+    language_id_map = model_config.get("language_id_map") or None
     try:
         ids = resolve_jsonl_language_ids(utterances, language_id_map)
     except LanguageNotInModelError as e:
         raise SystemExit(f"Error: {e}") from None
+    except ValueError as e:
+        # piper-plus: language_id: wrong-dtype / out-of-range [JSONL line N]
+        raise SystemExit(str(e)) from None
     for utt, language_id in zip(utterances, ids, strict=True):
         if language_id is not None:
             utt["language_id"] = language_id
-    if language_id_map is None:
-        first = next((u["language"] for u in utterances if u.get("language")), None)
-        if first is not None:
-            _LOGGER.warning(
-                "JSONL language %r: the model config has no language_id_map, "
-                "so no language id is selected",
-                first,
-            )
+    if language_id_map is not None:
+        return
+    warning = None
+    for line_number, utt in enumerate(utterances, start=1):
+        if utt.get("language_id") is not None:
+            try:
+                kept = check_unmapped_language_id(model_config, utt["language_id"])
+            except LanguageNotInModelError as e:
+                raise SystemExit(f"Error: JSONL line {line_number}: {e}") from None
+            if kept is None:
+                warning = warning or _no_map_warning(
+                    f"language_id {utt['language_id']}"
+                )
+                utt["language_id"] = None
+        elif utt.get("language"):
+            warning = warning or _no_map_warning(f"language {utt['language']!r}")
+    if warning is not None:
+        _LOGGER.warning(warning)
 
 
 def main():
@@ -1421,8 +1559,9 @@ def main():
     parser.add_argument(
         "--speaker-embedding",
         default=None,
-        help="Path to pre-computed speaker embedding .npy file (float32, as "
-        "wide as the model's speaker_embedding input).",
+        help="Path to pre-computed speaker embedding .npy file (float32) as wide "
+        "as the model's speaker_embedding input (the graph's width, else "
+        "config.json speaker_embedding_dim); another width is an error.",
     )
     parser.add_argument(
         "--dataset-dir",
@@ -1566,11 +1705,17 @@ def main():
     _LOGGER.info(
         "Loaded model from %s (providers: %s)", args.model, model.get_providers()
     )
-    # Width of the speaker_embedding input, fixed at load time (Issue #1082).
+    # Width of the speaker_embedding input, fixed at load (the rule of PR
+    # #1418, docs/spec/inference-input-contract.toml
+    # [speaker_embedding.resolution]): the graph's static width, checked
+    # against config.json speaker_embedding_dim; a dynamic axis needs that
+    # key (dim-unknown otherwise, no 192 / 256 is guessed).
     try:
         spk_emb_dim = resolve_session_speaker_embedding_dim(model, config)
     except ValueError as e:
         raise SystemExit(str(e)) from None
+    # A non-float32 audio output only logs a warning here; the synthesis
+    # below exits with "piper-plus: output: wrong-dtype".
     warmup_onnx_session(model, speaker_embedding_dim=spk_emb_dim)
 
     # Explicit flags > config.json "inference" > 0.4 / 1.0 / 0.5 (Issue #1071).
@@ -1592,7 +1737,6 @@ def main():
     has_prosody = "prosody_features" in input_names
     has_sid = "sid" in input_names
     has_spk_emb = "speaker_embedding" in input_names
-    has_spk_emb_mask = "speaker_embedding_mask" in input_names
     has_lid = "lid" in input_names
     if has_prosody:
         _LOGGER.info("Model supports prosody features (A1/A2/A3)")
@@ -1626,12 +1770,13 @@ def main():
             _LOGGER.error("Failed to resolve speaker embedding")
             sys.exit(1)
         if resolved_spk_emb is None:
+            # Left as None: the feed gets zeros of the graph width and,
+            # when the graph declares it, speaker_embedding_mask=0.
             _LOGGER.warning(
                 "Zero-shot model but no speaker embedding provided. "
                 "Using zero embedding (output quality will be poor). "
                 "Use --speaker-audio, --speaker-embedding, or --speaker-id."
             )
-            resolved_spk_emb = np.zeros(spk_emb_dim, dtype=np.float32)
     elif args.speaker_audio is not None or args.speaker_embedding is not None:
         _LOGGER.warning(
             "Model does not have speaker_embedding input. "
@@ -1646,7 +1791,7 @@ def main():
     # Handle --text mode: convert text to phoneme_ids and prosody_features
     phoneme_id_map = None
     if args.text:
-        assert config is not None  # checked above
+        assert config is not None  # checked when the model loaded
         phoneme_id_map = config.get("phoneme_id_map")
         if not phoneme_id_map:
             _LOGGER.error("phoneme_id_map not found in config.json")
@@ -1734,24 +1879,37 @@ def main():
     # prosody_features is validated for every line before any synthesis,
     # before padding and whether or not the model declares the input
     # (Issue #1086, docs/spec/inference-input-contract.toml).
+    # speaker_id / language_id likewise: a JSON integer >= 0, null or absent
+    # (docs/spec/onnx-io-signature.toml [runtime_feed.jsonl_ids]).
     prosody_rows: list[list[list[int]] | None] = []
+    line_ids: list[tuple[int | None, int | None]] = []
     for line_number, utt in enumerate(utterances, start=1):
         try:
             prosody_rows.append(parse_jsonl_prosody_features(utt))
-        except ValueError as e:
-            raise SystemExit(f"{e} [JSONL line {line_number}]") from None
-        # A per-line speaker_embedding must be as wide as the model's input.
-        if spk_emb_dim is not None and utt.get("speaker_embedding") is not None:
-            _check_embedding_dim(
-                np.asarray(utt["speaker_embedding"], dtype=np.float32),
-                spk_emb_dim,
-                f"JSONL line {line_number} speaker_embedding",
+            line_ids.append(
+                (parse_jsonl_id(utt, "speaker_id"), parse_jsonl_id(utt, "language_id"))
             )
+        except ValueError as e:
+            where = "" if args.text else f" [JSONL line {line_number}]"
+            raise SystemExit(f"{e}{where}") from None
+        # A per-line speaker_embedding must be numbers as wide as the model's
+        # input; checked for every line before any synthesis so no output
+        # file is written for a run that fails.
+        if has_spk_emb and utt.get("speaker_embedding") is not None:
+            try:
+                build_conditioning_feed(
+                    model,
+                    speaker_embedding=utt["speaker_embedding"],
+                    speaker_embedding_dim=spk_emb_dim,
+                )
+            except ValueError as e:
+                where = "" if args.text else f" [JSONL line {line_number}]"
+                raise SystemExit(f"{e}{where}") from None
 
     for i, utt in enumerate(utterances):
         utt_id = str(i)
         phoneme_ids = utt["phoneme_ids"]
-        speaker_id = utt.get("speaker_id")
+        speaker_id, language_id = line_ids[i]
         # [a1, a2, a3] rows checked above; Strategy A padding inserts None.
         prosody_features_data = prosody_rows[i]
 
@@ -1780,39 +1938,33 @@ def main():
             "scales": scales,
         }
 
-        # Handle speaker conditioning: feed each declared input independently.
-        # Modern zero-shot models declare `speaker_embedding`; legacy models
-        # declare `sid`; Issue #426 compat models declare BOTH (sid drives
-        # emb_g fallback when speaker_embedding_mask=0). Mutual exclusion
-        # via if/elif was wrong — caused `Required inputs (['sid']) are
-        # missing` when both inputs were required.
+        # Speaker / language conditioning: each input the graph declares,
+        # independently (docs/spec/onnx-io-signature.toml [runtime_feed]).
+        # Issue #426 compat models declare BOTH sid and speaker_embedding
+        # (sid drives emb_g when speaker_embedding_mask=0). The embedding is
+        # the per-utterance JSONL one, else the CLI-resolved one, else zeros
+        # of the graph width with mask 0.
+        spk_emb = None
         if has_spk_emb:
-            # Per-utterance embedding from JSONL overrides the CLI-resolved one
+            # A JSONL embedding goes to build_conditioning_feed as given: one
+            # that is not numbers or not the graph width is refused there
+            # (wrong-dtype / wrong-dim), never fitted to the model.
             utt_spk_emb = utt.get("speaker_embedding")
-            if utt_spk_emb is not None:
-                spk_emb = np.array(utt_spk_emb, dtype=np.float32)
-            else:
-                spk_emb = resolved_spk_emb
-            inputs["speaker_embedding"] = np.expand_dims(spk_emb, 0)  # [1, dim]
-            if has_spk_emb_mask:
-                # Shape [1, 1] (rank-2) to match the ONNX export contract;
-                # matches voice.py:_warmup_session and python_run feed path.
-                inputs["speaker_embedding_mask"] = np.ones((1, 1), dtype=np.int64)
-        if has_sid:
-            sid = None
-            if speaker_id is not None:
-                sid = np.array([speaker_id], dtype=np.int64)
-            # Default sid to 0 for models that require it (e.g. single-speaker multilingual)
-            if sid is None:
-                sid = np.array([0], dtype=np.int64)
-            inputs["sid"] = sid
-
-        # Handle language ID if model supports it
-        if has_lid:
-            language_id = utt.get("language_id")
-            if language_id is None:
-                language_id = 0
-            inputs["lid"] = np.array([language_id], dtype=np.int64)
+            spk_emb = utt_spk_emb if utt_spk_emb is not None else resolved_spk_emb
+        if speaker_id is None:
+            speaker_id = args.speaker_id
+        try:
+            inputs.update(
+                build_conditioning_feed(
+                    model,
+                    speaker_id=speaker_id,
+                    language_id=language_id,
+                    speaker_embedding=spk_emb,
+                    speaker_embedding_dim=spk_emb_dim,
+                )
+            )
+        except ValueError as e:
+            raise SystemExit(f"{e} [utterance {i + 1}]") from None
 
         # Handle prosody features if model supports them
         if has_prosody:
@@ -1831,10 +1983,12 @@ def main():
             inputs["prosody_features"] = prosody_features
 
         start_time = time.perf_counter()
-        outputs = model.run(None, inputs)
-        audio = outputs[0].squeeze(0)
-        # durations output is available for phoneme timing (e.g., lip-sync, karaoke)
-        durations = outputs[1] if len(outputs) > 1 else None
+        # Outputs by name ("output" / "durations"); a non-float32 audio
+        # output raises "piper-plus: output: wrong-dtype".
+        try:
+            audio, durations = run_and_read_outputs(model, inputs)
+        except ValueError as e:
+            raise SystemExit(str(e)) from None
         audio = audio_float_to_int16(audio.squeeze())
 
         # Strategy A post-trim (durations-based when the model exposes

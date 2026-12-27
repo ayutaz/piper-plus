@@ -72,12 +72,22 @@ def test_timing_keeps_tokens_ids_and_prosody(phonemizer, id_map, caplog):
     engine.inference = None  # no inference section: 0.4 / 1.0 / 0.5
     engine.has_durations = True
     engine.has_sid = engine.has_lid = engine.has_speaker_embedding = False
+    # No speaker_embedding input: no width (resolved at load in __init__).
+    engine.speaker_emb_dim = None
     engine.has_prosody = True
     engine.hop_size = 256
     engine.sample_rate = 22050
     engine.model = MagicMock()
-    engine.model.get_outputs.return_value = [SimpleNamespace(name="durations")]
-    engine.model.run.return_value = [np.array([[1, 2, 3, 4]])]
+    # A graph as exported: "output" (float32 audio) and float32 "durations"
+    # (docs/spec/onnx-io-signature.toml [runtime_feed]).
+    engine.model.get_outputs.return_value = [
+        SimpleNamespace(name="output"),
+        SimpleNamespace(name="durations"),
+    ]
+    engine.model.run.return_value = [
+        np.zeros((1, 1, 1024), dtype=np.float32),
+        np.array([[1, 2, 3, 4]], dtype=np.float32),
+    ]
     result = engine.synthesize_with_timing("音声")
     assert [p["phoneme"] for p in result["phonemes"]] == TOKENS
     inputs = engine.model.run.call_args.args[1]
@@ -197,6 +207,8 @@ def _engine_with_fake_model(config: dict, output_names: list[str], outputs):
     engine.inference = config.get("inference")
     engine.has_durations = "durations" in output_names
     engine.has_sid = engine.has_lid = engine.has_speaker_embedding = False
+    # No speaker_embedding input: no width (resolved at load in __init__).
+    engine.speaker_emb_dim = None
     engine.has_prosody = True
     engine.hop_size = 256
     engine.sample_rate = 22050
@@ -216,7 +228,10 @@ def test_short_text_padding_reaches_the_model():
 
     def run(_names, inputs):
         n = inputs["input"].shape[1]
-        return [np.ones((1, 1, n * 256), dtype=np.float32), np.ones((1, n))]
+        return [
+            np.ones((1, 1, n * 256), dtype=np.float32),
+            np.ones((1, n), dtype=np.float32),
+        ]
 
     engine = _engine_with_fake_model(config, ["output", "durations"], run)
     audio = engine.synthesize("はい。")
@@ -241,7 +256,7 @@ def test_timing_skips_pad_bos_and_eos():
     engine = _engine_with_fake_model(
         config,
         ["output", "durations"],
-        [[np.zeros((1, 1, 256)), durations]],
+        [[np.zeros((1, 1, 256), dtype=np.float32), durations]],
     )
     result = engine.synthesize_with_timing("はい。")
     assert [p["phoneme"] for p in result["phonemes"]] == ["h", "a", "]", "[", "i"]
@@ -307,7 +322,10 @@ def test_one_latin_language_reads_cjk_punctuation_as_ascii(language, text, ascii
 
     def run(_names, inputs):
         n = inputs["input"].shape[1]
-        return [np.ones((1, 1, n * 256), dtype=np.float32), np.ones((1, n))]
+        return [
+            np.ones((1, 1, n * 256), dtype=np.float32),
+            np.ones((1, n), dtype=np.float32),
+        ]
 
     engine = _engine_with_fake_model(config, ["output", "durations"], run)
     if language not in config.get("language_id_map", {}):

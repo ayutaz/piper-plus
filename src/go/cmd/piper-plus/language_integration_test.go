@@ -13,51 +13,11 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"log"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
-
-// cliRun is the stderr of one piper-plus run, the slog default output
-// (where a warning that skips the CLI logger would land) and the error.
-type cliRun struct {
-	stderr  string
-	logged  string
-	execErr error
-}
-
-// runCLI runs piper-plus with args after setting every flag these tests use
-// back to its default (flag values persist across rootCmd.Execute calls).
-func runCLI(t *testing.T, args ...string) cliRun {
-	t.Helper()
-	for _, name := range []string{
-		"model", "config", "text", "language", "output-file", "output-dir",
-		"quiet", "noise-scale", "noise-w", "length-scale", "batch",
-	} {
-		f := rootCmd.Flag(name)
-		if f == nil {
-			t.Fatalf("no flag --%s", name)
-		}
-		if err := f.Value.Set(f.DefValue); err != nil {
-			t.Fatalf("reset --%s: %v", name, err)
-		}
-		f.Changed = false
-	}
-	var stderr, logged bytes.Buffer
-	savedLog := log.Writer()
-	log.SetOutput(&logged)
-	rootCmd.SetErr(&stderr)
-	rootCmd.SetArgs(args)
-	t.Cleanup(func() {
-		rootCmd.SetArgs(nil)
-		rootCmd.SetErr(nil)
-	})
-	err := rootCmd.Execute()
-	log.SetOutput(savedLog)
-	return cliRun{stderr: stderr.String(), logged: logged.String(), execErr: err}
-}
 
 // noMapConfig writes the test model's config as a single-language model:
 // no language_id_map, language "es".
@@ -105,9 +65,9 @@ func TestCLI_QuietLanguageWarnings(t *testing.T) {
 	const warning = "language_id_map"
 
 	// A --language on a model without a map: one warning, synthesis goes on.
-	r := runCLI(t, "--model", model, "--config", noMap, "--language", "de", "--text", "hola", "--output-file", wav)
-	if r.execErr != nil {
-		t.Fatalf("--language de on a model without a map: %v\n%s", r.execErr, r.stderr)
+	r := runCLI(t, nil, "--model", model, "--config", noMap, "--language", "de", "--text", "hola", "--output-file", wav)
+	if r.code != 0 {
+		t.Fatalf("--language de on a model without a map: exit %d\n%s", r.code, r.stderr)
 	}
 	if n := strings.Count(r.stderr, warning); n != 1 {
 		t.Errorf("got %d warnings for --language de, want 1:\n%s", n, r.stderr)
@@ -115,12 +75,12 @@ func TestCLI_QuietLanguageWarnings(t *testing.T) {
 
 	// The same with --quiet: no warning, still synthesized.
 	_ = os.Remove(wav)
-	r = runCLI(t, "--quiet", "--model", model, "--config", noMap, "--language", "de", "--text", "hola", "--output-file", wav)
-	if r.execErr != nil {
-		t.Fatalf("--quiet --language de: %v\n%s", r.execErr, r.stderr)
+	r = runCLI(t, nil, "--quiet", "--model", model, "--config", noMap, "--language", "de", "--text", "hola", "--output-file", wav)
+	if r.code != 0 {
+		t.Fatalf("--quiet --language de: exit %d\n%s", r.code, r.stderr)
 	}
-	if strings.Contains(r.stderr+r.logged, "WARN") {
-		t.Errorf("--quiet printed a warning:\n%s%s", r.stderr, r.logged)
+	if strings.Contains(r.stderr, "WARN") {
+		t.Errorf("--quiet printed a warning:\n%s", r.stderr)
 	}
 	if _, err := os.Stat(wav); err != nil {
 		t.Errorf("--quiet --language de wrote no audio: %v", err)
@@ -128,21 +88,22 @@ func TestCLI_QuietLanguageWarnings(t *testing.T) {
 
 	// No --language on the multilingual model: its automatic-detection
 	// warning is hidden by --quiet as well.
-	r = runCLI(t, "--quiet", "--model", model, "--text", "hola", "--output-file", wav)
-	if r.execErr != nil {
-		t.Fatalf("--quiet without --language: %v\n%s", r.execErr, r.stderr)
+	r = runCLI(t, nil, "--quiet", "--model", model, "--text", "hola", "--output-file", wav)
+	if r.code != 0 {
+		t.Fatalf("--quiet without --language: exit %d\n%s", r.code, r.stderr)
 	}
-	if strings.Contains(r.stderr+r.logged, "WARN") {
-		t.Errorf("--quiet printed a warning:\n%s%s", r.stderr, r.logged)
+	if strings.Contains(r.stderr, "WARN") {
+		t.Errorf("--quiet printed a warning:\n%s", r.stderr)
 	}
 
 	// An unmapped --language with --quiet: still an error, printed, and the
 	// command fails.
-	r = runCLI(t, "--quiet", "--model", model, "--language", "de", "--text", "hola", "--output-file", wav)
-	if r.execErr == nil {
+	r = runCLI(t, nil, "--quiet", "--model", model, "--language", "de", "--text", "hola", "--output-file", wav)
+	if r.code == 0 {
 		t.Fatal("--quiet --language de on the multilingual model did not fail")
 	}
-	for _, part := range []string{"Error:", `"de"`, "pt-PT"} {
+	requireErrorLine(t, "--quiet --language de", r, "piper-plus: ")
+	for _, part := range []string{"--language", `"de"`, "pt-PT"} {
 		if !strings.Contains(r.stderr, part) {
 			t.Errorf("--quiet hid the error (no %q):\n%s", part, r.stderr)
 		}
@@ -163,12 +124,12 @@ func TestCLI_EmptyLanguageIsUnspecified(t *testing.T) {
 	}
 
 	none := filepath.Join(dir, "none.wav")
-	if r := runCLI(t, append(quietDet, "--text", "hola", "--output-file", none)...); r.execErr != nil {
-		t.Fatalf("no --language: %v\n%s", r.execErr, r.stderr)
+	if r := runCLI(t, nil, append(quietDet, "--text", "hola", "--output-file", none)...); r.code != 0 {
+		t.Fatalf("no --language: exit %d\n%s", r.code, r.stderr)
 	}
 	empty := filepath.Join(dir, "empty.wav")
-	if r := runCLI(t, append(quietDet, "--language", "", "--text", "hola", "--output-file", empty)...); r.execErr != nil {
-		t.Fatalf("--language \"\": %v\n%s", r.execErr, r.stderr)
+	if r := runCLI(t, nil, append(quietDet, "--language", "", "--text", "hola", "--output-file", empty)...); r.code != 0 {
+		t.Fatalf("--language \"\": exit %d\n%s", r.code, r.stderr)
 	}
 	if !bytes.Equal(read(none), read(empty)) {
 		t.Error("--language \"\" wrote different audio from no --language")
@@ -183,8 +144,8 @@ func TestCLI_EmptyLanguageIsUnspecified(t *testing.T) {
 	if err := os.MkdirAll(outDir, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if r := runCLI(t, append(quietDet, "--batch", batch, "--output-dir", outDir)...); r.execErr != nil {
-		t.Fatalf("--batch with \"language\": \"\": %v\n%s", r.execErr, r.stderr)
+	if r := runCLI(t, nil, append(quietDet, "--batch", batch, "--output-dir", outDir)...); r.code != 0 {
+		t.Fatalf("--batch with \"language\": \"\": exit %d\n%s", r.code, r.stderr)
 	}
 	line1, line2 := read(filepath.Join(outDir, "line_001.wav")), read(filepath.Join(outDir, "line_002.wav"))
 	if !bytes.Equal(line1, line2) || !bytes.Equal(line1, read(none)) {

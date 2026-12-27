@@ -226,6 +226,163 @@ except ImportError:
 MULTI_CHAR_TO_PUA = {k: chr(v) for k, v in FIXED_PUA_MAPPING.items()}
 
 
+# docs/spec/onnx-io-signature.toml [runtime_feed] audio_dtype_error,
+# audio_missing_error, durations_dtype_warning and
+# speaker_embedding_width_error.
+OUTPUT_WRONG_DTYPE_ERROR = "piper-plus: output: wrong-dtype"
+OUTPUT_MISSING_ERROR = "piper-plus: output: missing"
+DURATIONS_WRONG_DTYPE_WARNING = "piper-plus: durations: wrong-dtype"
+SPEAKER_EMBEDDING_WRONG_DIM_ERROR = f"{SPEAKER_EMBEDDING_ERROR_PREFIX}wrong-dim"
+
+# The audio and durations outputs, read by name ([runtime_feed]
+# read_outputs_by_name).
+AUDIO_OUTPUT_NAME = "output"
+DURATIONS_OUTPUT_NAME = "durations"
+
+
+def _graph_input_names(session: Any) -> set[str]:
+    return {inp.name for inp in session.get_inputs()}
+
+
+def fill_declared_inputs(
+    session: Any,
+    feed: dict[str, np.ndarray],
+    *,
+    speaker_id: int | None = None,
+    language_id: int | None = None,
+    speaker_embedding: np.ndarray | None = None,
+    input_names: set[str] | None = None,
+    speaker_embedding_dim: int | None = None,
+) -> None:
+    """Add ``sid`` / ``lid`` / ``speaker_embedding`` / mask as the graph declares.
+
+    ``docs/spec/onnx-io-signature.toml`` ``[runtime_feed]``:
+
+    - ``sid`` whenever declared (also with an embedding): *speaker_id*, else 0.
+      Not gated on the config's ``num_speakers``.
+    - ``lid`` whenever declared: *language_id*, else 0.
+    - ``speaker_embedding`` when declared: *speaker_embedding*, else zeros of
+      the width. The width is *speaker_embedding_dim*, resolved when the
+      voice loaded (graph axis, else config.json's ``speaker_embedding_dim``:
+      :func:`piper_plus.config.resolve_speaker_embedding_dim`); without it,
+      the graph's static width (a dynamic axis then raises ``piper-plus:
+      speaker_embedding: dim-unknown``).
+    - ``speaker_embedding_mask`` only when declared: 1 with a caller
+      embedding, 0 for the zero fallback. Current zero-shot exports do not
+      declare it and never get it.
+
+    A caller embedding whose size is not that width raises ``ValueError``
+    starting with ``piper-plus:
+    speaker_embedding: wrong-dim`` before the session runs; a graph without
+    ``speaker_embedding`` ignores the embedding.
+    """
+    names = input_names if input_names is not None else _graph_input_names(session)
+    if "sid" in names:
+        feed["sid"] = np.array(
+            [speaker_id if speaker_id is not None else 0], dtype=np.int64
+        )
+    if "lid" in names:
+        feed["lid"] = np.array(
+            [language_id if language_id is not None else 0], dtype=np.int64
+        )
+    if "speaker_embedding" in names:
+        dim = speaker_embedding_dim
+        if dim is None:
+            dim = resolve_speaker_embedding_dim(
+                session_speaker_embedding_dim(session), None
+            )
+        if speaker_embedding is not None:
+            feed["speaker_embedding"] = check_speaker_embedding_width(
+                speaker_embedding, dim
+            ).reshape(1, -1)
+            mask = 1
+        else:
+            feed["speaker_embedding"] = np.zeros((1, dim), dtype=np.float32)
+            mask = 0
+        if "speaker_embedding_mask" in names:
+            feed["speaker_embedding_mask"] = np.array([[mask]], dtype=np.int64)
+
+
+def check_speaker_embedding_width(speaker_embedding: Any, width: int) -> np.ndarray:
+    """*speaker_embedding* as flat float32, refused unless it has *width* values.
+
+    *width* is the model's ``speaker_embedding`` width, resolved when the
+    voice loaded.
+    Raises ``ValueError`` starting with ``piper-plus: speaker_embedding:
+    wrong-dim`` (``docs/spec/inference-input-contract.toml``
+    ``[speaker_embedding.error_codes]``) instead of leaving the mismatch to
+    onnxruntime.
+    """
+    emb = np.asarray(speaker_embedding, dtype=np.float32).reshape(-1)
+    if emb.size != width:
+        raise ValueError(
+            f"{SPEAKER_EMBEDDING_WRONG_DIM_ERROR} "
+            f"(got {emb.size}, model expects {width})"
+        )
+    return emb
+
+
+def check_audio_output_declared(output_names: Sequence[str]) -> None:
+    """Raise ``piper-plus: output: missing`` when no output is named ``output``.
+
+    No other output is read as the audio (``[runtime_feed]``
+    ``audio_missing_error``).
+    """
+    if AUDIO_OUTPUT_NAME not in output_names:
+        declared = ", ".join(output_names) or "none"
+        raise ValueError(
+            f"{OUTPUT_MISSING_ERROR}: the model has no output named "
+            f"'{AUDIO_OUTPUT_NAME}' (outputs: {declared})"
+        )
+
+
+def read_audio_and_durations(
+    output_names: Sequence[str],
+    outputs: Sequence[Any],
+    *,
+    warn_durations: bool = True,
+) -> "tuple[np.ndarray, np.ndarray | None]":
+    """The ``output`` (audio) and ``durations`` tensors, read by name.
+
+    ``docs/spec/onnx-io-signature.toml`` ``[runtime_feed]``:
+
+    - no output named ``output``: ``ValueError`` starting with
+      ``piper-plus: output: missing`` (no other output is read as the audio).
+    - the audio must be float32; any other dtype raises ``ValueError``
+      starting with ``piper-plus: output: wrong-dtype`` instead of
+      reinterpreting the values (an FP16 output is not used as is).
+    - ``durations`` is optional. One that is not float32 does not fail the
+      synthesis: it is returned as ``None`` (no timing, no duration-based
+      trim, as for a graph without durations) and, with *warn_durations*,
+      a warning starting with ``piper-plus: durations: wrong-dtype`` is
+      logged.
+    """
+    names = list(output_names)
+    check_audio_output_declared(names)
+    audio = np.asarray(outputs[names.index(AUDIO_OUTPUT_NAME)])
+    if audio.dtype != np.float32:
+        raise ValueError(
+            f"{OUTPUT_WRONG_DTYPE_ERROR}: the audio output '{AUDIO_OUTPUT_NAME}' "
+            f"is {audio.dtype}, expected float32"
+        )
+    durations = None
+    if DURATIONS_OUTPUT_NAME in names:
+        dur_idx = names.index(DURATIONS_OUTPUT_NAME)
+        if dur_idx < len(outputs):
+            durations = np.asarray(outputs[dur_idx])
+            if durations.dtype != np.float32:
+                if warn_durations:
+                    _LOGGER.warning(
+                        "%s: the durations output is %s, expected float32; "
+                        "synthesizing without durations (no phoneme timing, "
+                        "no duration-based trim)",
+                        DURATIONS_WRONG_DTYPE_WARNING,
+                        durations.dtype,
+                    )
+                durations = None
+    return audio, durations
+
+
 def _warmup_session(
     session: onnxruntime.InferenceSession,
     runs: int = 2,
@@ -255,35 +412,34 @@ def _warmup_session(
             dtype=np.float32,
         )
 
-        input_names = {inp.name for inp in session.get_inputs()}
+        input_names = _graph_input_names(session)
         inputs = {
             "input": phoneme_ids,
             "input_lengths": input_lengths,
             "scales": scales,
         }
-        if "sid" in input_names:
-            inputs["sid"] = np.array([0], dtype=np.int64)
-        if "lid" in input_names:
-            inputs["lid"] = np.array([0], dtype=np.int64)
         if "prosody_features" in input_names:
             inputs["prosody_features"] = np.zeros(
                 (1, phoneme_length, 3), dtype=np.int64
             )
-        if "speaker_embedding" in input_names:
-            emb_dim = speaker_embedding_dim
-            if emb_dim is None:
-                emb_dim = resolve_speaker_embedding_dim(
-                    session_speaker_embedding_dim(session), None
-                )
-            # Not None: the session declares the input.
-            assert emb_dim is not None
-            inputs["speaker_embedding"] = np.zeros((1, emb_dim), dtype=np.float32)
-            if "speaker_embedding_mask" in input_names:
-                inputs["speaker_embedding_mask"] = np.array([[0]], dtype=np.int64)
+        # sid / lid = 0, a zero embedding of the resolved width and mask = 0
+        # only when declared ([runtime_feed] of onnx-io-signature.toml).
+        fill_declared_inputs(
+            session,
+            inputs,
+            input_names=input_names,
+            speaker_embedding_dim=speaker_embedding_dim,
+        )
 
         output_names = [o.name for o in session.get_outputs()]
-        for _ in range(runs):
-            session.run(output_names, inputs)
+        # A graph without an "output" output, or a non-float32 audio output,
+        # is logged below as a warmup failure (as the shared warmup does);
+        # the model still loads and the first synthesis raises the error.
+        check_audio_output_declared(output_names)
+        for i in range(runs):
+            results = session.run(output_names, inputs)
+            if i == 0:
+                read_audio_and_durations(output_names, results, warn_durations=False)
 
         _LOGGER.info("Warmup completed (%d runs)", runs)
     except Exception as e:
@@ -1022,9 +1178,11 @@ class PiperVoice:
     (``None`` when the model has no such input)."""
 
     def __post_init__(self) -> None:
-        # Resolved once, when the voice is built (Issue #1082): a dynamic
-        # width without a config value, or a config value that disagrees
-        # with the graph, fails here rather than at the first synthesis.
+        # Resolved once, when the voice is built: a dynamic width without a
+        # config value, a config value that disagrees with the graph, or one
+        # that is not a positive integer fails here (``piper-plus:
+        # speaker_embedding: dim-unknown`` / ``config-dim-mismatch`` /
+        # ``invalid-config-dim``) rather than at the first synthesis.
         if self.session is not None:
             self.speaker_embedding_dim = resolve_speaker_embedding_dim(
                 session_speaker_embedding_dim(self.session),
@@ -1826,7 +1984,8 @@ class PiperVoice:
             See :meth:`synthesize_with_timing` for parameter descriptions.
         speaker_embedding : np.ndarray or None, optional
             Speaker embedding for zero-shot models: ``speaker_embedding_dim``
-            float32 values (``(dim,)`` or ``(1, dim)``); another size raises
+            float32 values (``(dim,)`` or ``(1, dim)``; the graph's width,
+            else config.json's ``speaker_embedding_dim``); another size raises
             ``piper-plus: speaker_embedding: wrong-dim``.
         prosody_features : sequence of ``[a1, a2, a3]`` or None, optional
             Per-phoneme A1/A2/A3 values, one row per entry of ``phoneme_ids``
@@ -1916,27 +2075,7 @@ class PiperVoice:
             "scales": scales,
         }
 
-        if self.config.num_speakers <= 1:
-            speaker_id = None
-
-        if (self.config.num_speakers > 1) and (speaker_id is None):
-            # Default speaker
-            speaker_id = 0
-
-        input_names = {inp.name for inp in self.session.get_inputs()}
-
-        # Include sid only for multi-speaker models that expose a sid input node
-        if self.config.num_speakers > 1 and "sid" in input_names:
-            if speaker_id is None:
-                speaker_id = 0
-            sid = np.expand_dims(np.array([speaker_id], dtype=np.int64), 0)
-            args["sid"] = sid
-
-        # Include lid for multilingual models
-        if "lid" in input_names:
-            lid_value = language_id if language_id is not None else 0
-            lid = np.array([lid_value], dtype=np.int64)
-            args["lid"] = lid
+        input_names = _graph_input_names(self.session)
 
         # Include prosody_features if model requires them (zeros as default)
         if "prosody_features" in input_names:
@@ -1947,64 +2086,47 @@ class PiperVoice:
                 prosody = np.zeros((1, num_phonemes, 3), dtype=np.int64)
             args["prosody_features"] = prosody
 
-        # speaker_embedding / speaker_embedding_mask are declared by
-        # export_onnx.py as a forward-compat hook for zero-shot speaker
-        # transfer. When a caller provides a ``speaker_embedding`` arg, feed
-        # it with mask=1 so the ``torch.where`` branch in
-        # models.py:VitsModel.infer routes through the zero-shot path.
-        # Otherwise feed zeros with mask=0 so it falls back to the trained
-        # speaker_id / lid conditioning (bundled checkpoints are not trained
-        # for zero-shot transfer — spk_proj is lazy-initialised and never
-        # sees gradients).
-        if "speaker_embedding" in input_names:
-            # The width resolved when the voice was built (graph axis, or
-            # the config's speaker_embedding_dim for a dynamic axis).
-            emb_dim = self.speaker_embedding_dim
-            if emb_dim is None:
-                emb_dim = resolve_speaker_embedding_dim(
-                    session_speaker_embedding_dim(self.session),
-                    self.config.speaker_embedding_dim,
-                )
-            # Not None: the session declares the input.
-            assert emb_dim is not None
-            if speaker_embedding is not None:
-                emb = np.array(speaker_embedding, dtype=np.float32).reshape(1, -1)
-                if emb.shape[1] != emb_dim:
-                    raise ValueError(
-                        f"{SPEAKER_EMBEDDING_ERROR_PREFIX}wrong-dim "
-                        f"(got {emb.shape[1]}, model expects {emb_dim})"
-                    )
-                args["speaker_embedding"] = emb
-                if "speaker_embedding_mask" in input_names:
-                    args["speaker_embedding_mask"] = np.array([[1]], dtype=np.int64)
-            else:
-                _LOGGER.warning(
-                    "speaker_embedding input declared but none provided; "
-                    "feeding zero vector with mask=0 (model will fall back "
-                    "to speaker_id / lid conditioning)."
-                )
-                args["speaker_embedding"] = np.zeros((1, emb_dim), dtype=np.float32)
-                if "speaker_embedding_mask" in input_names:
-                    args["speaker_embedding_mask"] = np.array([[0]], dtype=np.int64)
+        # The graph decides what is fed ([runtime_feed] of
+        # docs/spec/onnx-io-signature.toml): sid whenever declared (the
+        # speaker id or 0, also with an embedding and whatever the config's
+        # num_speakers says), lid whenever declared (the language id or 0),
+        # the caller's speaker_embedding or zeros of the resolved width, and
+        # speaker_embedding_mask (1 / 0) only when declared. Zeros with
+        # mask=0 make the torch.where branch in models.py:VitsModel.infer
+        # fall back to the trained speaker_id / lid conditioning.
+        if "speaker_embedding" in input_names and speaker_embedding is None:
+            _LOGGER.warning(
+                "speaker_embedding input declared but none provided; "
+                "feeding zero vector with mask=0 (model will fall back "
+                "to speaker_id / lid conditioning)."
+            )
+        # The width resolved when the voice was built (a session swapped in
+        # afterwards is resolved here, from its graph and the config).
+        emb_dim = self.speaker_embedding_dim
+        if emb_dim is None and "speaker_embedding" in input_names:
+            emb_dim = resolve_speaker_embedding_dim(
+                session_speaker_embedding_dim(self.session),
+                self.config.speaker_embedding_dim,
+            )
+        fill_declared_inputs(
+            self.session,
+            args,
+            speaker_id=speaker_id,
+            language_id=language_id,
+            speaker_embedding=speaker_embedding,
+            input_names=input_names,
+            speaker_embedding_dim=emb_dim,
+        )
 
-        # Synthesize through Onnx
+        # Synthesize through Onnx; outputs are read by name and the audio
+        # must be float32.
         output_names = [o.name for o in self.session.get_outputs()]
+        check_audio_output_declared(output_names)
         _outputs = self.session.run(output_names, args)
-
-        # Extract audio by name (not index) for robustness across models
-        # that may list outputs in a different order.
-        if "output" in output_names:
-            audio_idx = output_names.index("output")
-        else:
-            audio_idx = 0
-        audio = _outputs[audio_idx].squeeze(0)
-
-        # Extract durations by name (not index) for robustness
-        durations = None
-        if "durations" in output_names:
-            dur_idx = output_names.index("durations")
-            if dur_idx < len(_outputs):
-                durations = _outputs[dur_idx].squeeze()
+        audio, durations = read_audio_and_durations(output_names, _outputs)
+        audio = audio.squeeze(0)
+        if durations is not None:
+            durations = durations.squeeze()
         audio = audio_float_to_int16(audio.squeeze(), volume=volume)
         audio = _apply_post_trim(
             audio, durations, was_padded, front_pad, back_pad, self.config.hop_size
@@ -2053,16 +2175,25 @@ class PiperVoice:
         Returns
         -------
         bool
-            ``True`` if the loaded ONNX session has an output named
+            ``True`` if the loaded ONNX session has a float32 output named
             ``'durations'`` (Duration Predictor output), ``False`` otherwise.
 
         Notes
         -----
         When ``False``, calling :meth:`synthesize_with_timing` will return
         ``None`` for the timing result. Older VITS models exported without
-        ``durations`` are still supported for plain audio synthesis.
+        ``durations`` are still supported for plain audio synthesis. A
+        ``durations`` output of another dtype counts as absent
+        (``docs/spec/onnx-io-signature.toml`` ``durations_dtype_policy``).
         """
-        return "durations" in {o.name for o in self.session.get_outputs()}
+        for o in self.session.get_outputs():
+            if o.name != DURATIONS_OUTPUT_NAME:
+                continue
+            declared = getattr(o, "type", None)
+            # ORT reports "tensor(float)" for float32; a test double without
+            # a type string is taken as float32.
+            return not isinstance(declared, str) or declared == "tensor(float)"
+        return False
 
     def synthesize_with_timing(
         self,
@@ -2122,7 +2253,10 @@ class PiperVoice:
             - ``wav_bytes`` : Complete WAV file content (RIFF header + PCM).
             - ``timing_result`` : :class:`piper_plus.timing.TimingResult` with
                 per-phoneme entries, or ``None`` if the model does not output
-                a ``durations`` tensor (check ``self.has_duration_output``).
+                a float32 ``durations`` tensor (check
+                ``self.has_duration_output``) or no durations line up with
+                the synthesis (SSML input, rendered as :meth:`synthesize`
+                renders it).
 
         Notes
         -----
@@ -2141,8 +2275,46 @@ class PiperVoice:
         ...         print(f'{p.phoneme}: {p.start_ms:.1f}-{p.end_ms:.1f} ms')
         """
         self._check_scales(length_scale, noise_scale, noise_w)
-        # The id of the code (the code itself reaches the G2P in phonemize).
-        language_id, _ = _select_language(self, language_id, language)
+        # The id of the code (the code itself reaches the G2P in phonemize);
+        # raises for an unknown code before the caller's WAV is touched.
+        language_id, phonemizer_language = _select_language(self, language_id, language)
+        if wav_file is not None:
+            # Before the synthesis, as synthesize() does: a synthesis error
+            # (e.g. "piper-plus: output: wrong-dtype") must not leave the
+            # caller's file without parameters, or its close() raises
+            # wave.Error ("# channels not specified") in place of the error.
+            wav_file.setframerate(self.config.sample_rate)
+            wav_file.setsampwidth(2)
+            wav_file.setnchannels(1)
+        text = strip_control_chars(text)
+        if SSMLParser.is_ssml(text):
+            # SSML is rendered by its own rules, as synthesize() renders it
+            # (docs/spec/ssml-contract.toml [synthesis]): the markup is not
+            # read as text. Its segments and breaks are not one phoneme
+            # sequence the durations line up with, so there is no timing.
+            pcm = b"".join(
+                self._synthesize_ssml_segments(
+                    text,
+                    speaker_id=speaker_id,
+                    length_scale=length_scale,
+                    noise_scale=noise_scale,
+                    noise_w=noise_w,
+                    sentence_silence=sentence_silence,
+                    volume=volume,
+                    language_id=language_id,
+                    speaker_embedding=speaker_embedding,
+                    phonemizer_language=phonemizer_language,
+                )
+            )
+            if wav_file is not None:
+                wav_file.writeframes(pcm)
+            ssml_buf = io.BytesIO()
+            with wave.open(ssml_buf, "wb") as wf:
+                wf.setframerate(self.config.sample_rate)
+                wf.setsampwidth(2)
+                wf.setnchannels(1)
+                wf.writeframes(pcm)
+            return ssml_buf.getvalue(), None
         wav_buf = io.BytesIO()
         with wave.open(wav_buf, "wb") as wf:
             wf.setframerate(self.config.sample_rate)
@@ -2255,9 +2427,6 @@ class PiperVoice:
 
         # Also write to caller's wav_file if provided
         if wav_file is not None:
-            wav_file.setframerate(self.config.sample_rate)
-            wav_file.setsampwidth(2)
-            wav_file.setnchannels(1)
             for frame_data in all_raw_frames:
                 wav_file.writeframes(frame_data)
 

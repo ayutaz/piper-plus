@@ -39,6 +39,9 @@ from ..voice import (
     _trim_eos_region,
     _trim_padding_by_durations,
     _warmup_session,
+    check_audio_output_declared,
+    fill_declared_inputs,
+    read_audio_and_durations,
 )
 
 
@@ -217,8 +220,11 @@ def _cache_device_label(providers: list[str | tuple[str, dict]]) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Optional input filling (cross-runtime parity with src/python_run/piper_plus/voice.py)
+# Warmup
 # ---------------------------------------------------------------------------
+
+WARMUP_PHONEME_LENGTH = 100
+DEFAULT_WARMUP_RUNS = 2
 
 
 def speaker_embedding_dim(
@@ -238,53 +244,6 @@ def speaker_embedding_dim(
     )
 
 
-def _fill_speaker_embedding_inputs(
-    session: ort.InferenceSession,
-    input_names: set[str],
-    feed: dict,
-    config: dict | None = None,
-    speaker_embedding: np.ndarray | None = None,
-) -> None:
-    """Fill ``speaker_embedding`` / ``speaker_embedding_mask`` with zeros + mask=0
-    when the model declares them but the caller is not doing voice cloning.
-
-    With a *speaker_embedding* the model gets it with mask=1 (the zero-shot
-    branch), as ``PiperVoice`` feeds it; a model without the input ignores it.
-
-    The 6lang multilingual checkpoint declares these inputs (forward-compat hook
-    from export_onnx.py) but the trained ``spk_proj`` is never exercised. Feeding
-    zeros + mask=0 makes the ``torch.where`` branch in ``models.py:VitsModel.infer``
-    fall back to ``speaker_id`` / ``lid`` conditioning. Without this filling, the
-    ONNX session raises:
-        ValueError: Required inputs (['speaker_embedding', 'speaker_embedding_mask'])
-        are missing from input feed (['input', 'input_lengths', 'scales', 'lid', ...])
-
-    The width is :func:`speaker_embedding_dim` of *session* and *config*, as
-    in ``PiperVoice._synthesize_ids_core``. When changing this, keep both
-    paths in sync (the Wyoming smoke test will catch drift).
-    """
-    if "speaker_embedding" not in input_names:
-        return
-    if speaker_embedding is not None:
-        feed["speaker_embedding"] = np.asarray(
-            speaker_embedding, dtype=np.float32
-        ).reshape(1, -1)
-        if "speaker_embedding_mask" in input_names:
-            feed["speaker_embedding_mask"] = np.array([[1]], dtype=np.int64)
-        return
-    emb_dim = speaker_embedding_dim(session, config)
-    feed["speaker_embedding"] = np.zeros((1, emb_dim), dtype=np.float32)
-    feed["speaker_embedding_mask"] = np.array([[0]], dtype=np.int64)
-
-
-# ---------------------------------------------------------------------------
-# Warmup
-# ---------------------------------------------------------------------------
-
-WARMUP_PHONEME_LENGTH = 100
-DEFAULT_WARMUP_RUNS = 2
-
-
 def warmup_session(
     session: ort.InferenceSession,
     config: dict | None = None,
@@ -296,7 +255,8 @@ def warmup_session(
     The warmup of ``PiperVoice`` (``[warmup]`` of
     ``docs/spec/ort-session-contract.toml``). Set
     ``PIPER_PLUS_DISABLE_WARMUP=1`` to skip. A ``speaker_embedding`` input
-    gets the width :func:`speaker_embedding_dim` resolves from *config*.
+    gets the width :func:`speaker_embedding_dim` resolves from *config*
+    (an unresolvable width raises before the warmup).
     """
     _warmup_session(
         session,
@@ -412,33 +372,42 @@ def _synthesize_short_text_aware(
         "scales": np.array([noise_scale, length_scale, noise_w], dtype=np.float32),
     }
 
-    if "sid" in input_names:
-        feed["sid"] = np.array([speaker_id], dtype=np.int64)
-
-    if "lid" in input_names and language_id is not None:
-        feed["lid"] = np.array([language_id], dtype=np.int64)
-
     if "prosody_features" in input_names:
         feed["prosody_features"] = prosody.reshape(1, seq_len, 3)
 
-    _fill_speaker_embedding_inputs(
-        session, input_names, feed, config, speaker_embedding
+    # [runtime_feed] of docs/spec/onnx-io-signature.toml: sid / lid whenever
+    # the graph declares them (the id or 0), the embedding or zeros of the
+    # width resolved from the graph and the config, and the mask only when
+    # declared.
+    fill_declared_inputs(
+        session,
+        feed,
+        speaker_id=speaker_id,
+        language_id=language_id,
+        speaker_embedding=speaker_embedding,
+        input_names=input_names,
+        speaker_embedding_dim=(
+            speaker_embedding_dim(session, config)
+            if "speaker_embedding" in input_names
+            else None
+        ),
     )
 
-    outputs = session.run(None, feed)
     output_names = [o.name for o in session.get_outputs()]
-    audio_idx = output_names.index("output") if "output" in output_names else 0
-    raw_audio = np.asarray(outputs[audio_idx]).reshape(-1)
+    # By name: no "output" output raises "piper-plus: output: missing"
+    # before the run, a non-float32 audio output "piper-plus: output:
+    # wrong-dtype"; a non-float32 durations output is dropped with a
+    # "piper-plus: durations: wrong-dtype" warning (no duration trims).
+    check_audio_output_declared(output_names)
+    outputs = session.run(output_names, feed)
+    raw_audio, raw_durations = read_audio_and_durations(output_names, outputs)
+    raw_audio = raw_audio.reshape(-1)
     audio = convert(raw_audio)
 
     if not has_bos_eos:
         return audio
 
-    durations = None
-    if "durations" in output_names:
-        dur_idx = output_names.index("durations")
-        if dur_idx < len(outputs):
-            durations = np.asarray(outputs[dur_idx]).reshape(-1)
+    durations = None if raw_durations is None else raw_durations.reshape(-1)
     hop_size = resolve_hop_size(config)
 
     if was_padded:
@@ -490,8 +459,9 @@ def synthesize(
         config: Model config dict. ``phoneme_id_map`` tells BOS / EOS and
             ``audio.hop_size`` (default 256) sizes the trims; without it
             only Strategy B applies.
-        speaker_id: Speaker ID for multi-speaker models.
-        language_id: Language ID for multilingual models.
+        speaker_id: Speaker ID, fed as ``sid`` when the graph declares it.
+        language_id: Language ID, fed as ``lid`` when the graph declares it;
+            *None* feeds 0.
         noise_scale: Audio variation control.
         length_scale: Speaking speed (smaller = faster).
         noise_w: Phoneme duration variation.
@@ -500,8 +470,20 @@ def synthesize(
         prosody_features: Per-phoneme ``{"a1": int, "a2": int, "a3": int}``
             dicts (or *None* entries).  Padded/truncated to match
             *phoneme_ids* length.
-        speaker_embedding: Speaker embedding for a zero-shot model (fed with
-            ``speaker_embedding_mask`` = 1); *None* feeds zeros with mask 0.
+        speaker_embedding: Speaker embedding for a zero-shot model (with
+            ``speaker_embedding_mask`` = 1 when the graph declares the mask);
+            *None* feeds zeros of the width (mask 0 when declared): the
+            graph's static width, else ``config["speaker_embedding_dim"]``
+            (:func:`speaker_embedding_dim`).
+
+    Raises:
+        ValueError: ``piper-plus: output: wrong-dtype`` when the model's
+            audio output is not float32, ``piper-plus: output: missing``
+            when the model has no output named ``output`` and
+            ``piper-plus: speaker_embedding: wrong-dim`` when
+            *speaker_embedding* is not that width; ``dim-unknown`` /
+            ``config-dim-mismatch`` / ``invalid-config-dim`` when the width
+            cannot be resolved from the graph and *config*.
 
     Returns:
         1-D ``int16`` numpy array of PCM audio samples, peak-normalized as
@@ -536,10 +518,13 @@ def synthesize_float(
     length_scale: float | None = None,
     noise_w: float | None = None,
     prosody_features: list[dict | None] | None = None,
+    speaker_embedding: np.ndarray | None = None,
 ) -> np.ndarray:
     """Like :func:`synthesize` but return **float32** audio in [-1, 1].
 
     Useful when the caller needs to do further DSP before final conversion.
+    *speaker_embedding* is fed as :func:`synthesize` feeds it (``piper-plus:
+    speaker_embedding: wrong-dim`` at another width).
     """
     if not phoneme_ids:
         return np.array([], dtype=np.float32)
@@ -555,4 +540,5 @@ def synthesize_float(
         noise_w=noise_w,
         prosody_features=prosody_features,
         convert=_clip_float,
+        speaker_embedding=speaker_embedding,
     )

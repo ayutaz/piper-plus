@@ -19,13 +19,16 @@
 // failing, so the padding/truncation rule is exactly the part that needs a
 // test against the real code.
 //
-// The readers never pad or truncate. fitSpeakerEmbeddingDimIn pads with zeros
-// or truncates to a width the caller gives: the CLI's --speaker-embedding file
-// for a zero-shot model (speaker_embedding without a mask) is fitted to the
-// width the voice resolved at load (ModelSession::speakerEmbeddingDim, #1082),
-// as the Rust and C# CLIs do. A model with a mask, the JSONL speaker_embedding
-// and the C API reject another length ("piper-plus: speaker_embedding:
-// wrong-dim") instead.
+// The readers never pad or truncate, and no width is assumed here.
+// fitSpeakerEmbeddingDimIn pads with zeros or truncates to a width the caller
+// gives: the CLI's --speaker-embedding file for a zero-shot model
+// (speaker_embedding without a mask) is fitted to the width the voice resolved
+// at load (ModelSession::speakerEmbeddingDim: the graph's static width, else
+// config.json's speaker_embedding_dim, #1082; docs/spec/onnx-io-signature.toml
+// [runtime_feed], docs/spec/inference-input-contract.toml
+// [speaker_embedding.resolution]), as the Rust and C# CLIs do. A model with a
+// mask, the JSONL speaker_embedding and the C API reject another length
+// ("piper-plus: speaker_embedding: wrong-dim") instead.
 //
 // Warnings go through a callback rather than spdlog so this header stays
 // dependency-free; main.cpp passes a lambda that calls spdlog::warn.

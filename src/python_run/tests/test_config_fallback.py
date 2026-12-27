@@ -180,6 +180,10 @@ class TestLanguageIdPropagation:
         ]
         # Return a dummy audio tensor from session.run
         mock_session.run.return_value = [np.zeros((1, 1, 8000), dtype=np.float32)]
+        # The audio output by name, as the real graph declares it.
+        mock_output = MagicMock()
+        mock_output.name = "output"
+        mock_session.get_outputs.return_value = [mock_output]
 
         config = PiperConfig(
             num_symbols=100,
@@ -221,6 +225,10 @@ class TestLanguageIdPropagation:
             mock_input_lid,
         ]
         mock_session.run.return_value = [np.zeros((1, 1, 8000), dtype=np.float32)]
+        # The audio output by name, as the real graph declares it.
+        mock_output = MagicMock()
+        mock_output.name = "output"
+        mock_session.get_outputs.return_value = [mock_output]
 
         config = PiperConfig(
             num_symbols=100,
@@ -509,7 +517,8 @@ class TestVoiceInlineWarmup:
         output = MagicMock()
         output.name = "output"
         session.get_outputs.return_value = [output]
-        session.run.return_value = [MagicMock()]
+        # float32 audio, as the real graph returns (the warmup checks it).
+        session.run.return_value = [np.zeros((1, 1, 256), dtype=np.float32)]
         return session
 
     @pytest.mark.unit

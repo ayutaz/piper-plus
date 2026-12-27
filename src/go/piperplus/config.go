@@ -266,9 +266,11 @@ func (c *VoiceConfig) Validate() error {
 	if c.NumLanguages <= 0 {
 		return fmt.Errorf("num_languages must be > 0, got %d", c.NumLanguages)
 	}
-	if c.NumLanguages > 1 && len(c.LanguageIDMap) == 0 {
-		return fmt.Errorf("language_id_map is required for multilingual models (num_languages=%d)", c.NumLanguages)
-	}
+	// num_languages > 1 without a language_id_map loads: such a model takes
+	// the numeric language IDs 0 to num_languages-1 and no language code
+	// (VoiceConfig.CheckLanguageID; the shared cases in
+	// tests/fixtures/onnx_io_kinds/jsonl_language_id_cases.json), as the
+	// other runtimes read it.
 	switch c.PhonemeType {
 	case PhonemeTypeOpenJTalk, PhonemeTypeBilingual, PhonemeTypeMultilingual:
 	default:
@@ -289,6 +291,13 @@ func (c *VoiceConfig) IsMultiSpeaker() bool {
 // IsMultilingual reports whether the model supports multiple languages.
 func (c *VoiceConfig) IsMultilingual() bool {
 	return c.NumLanguages > 1
+}
+
+// hasLanguageIDMap reports whether a multilingual model names its languages
+// in a language_id_map. A multilingual model without one (num_languages > 1
+// only) phonemizes like a single-language model.
+func (c *VoiceConfig) hasLanguageIDMap() bool {
+	return c.IsMultilingual() && len(c.LanguageIDMap) > 0
 }
 
 // NeedsSID reports whether speaker ID input is required for inference.

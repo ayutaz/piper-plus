@@ -167,7 +167,7 @@ before loading the model with `--streaming cannot be combined with --<flag>`
 | `-c, --config` | auto-detected | Path to config.json |
 | `-t, --text` | | Text to synthesize (single utterance) |
 | `--language` | | Language code (ja, en, zh, ko, es, fr, pt, pt-PT, sv) |
-| `-s, --speaker` | `0` | Speaker ID for multi-speaker models |
+| `-s, --speaker` | `0` | Speaker ID for multi-speaker models. Not with `--reference-audio` / `--speaker-embedding` (a JSONL line may give `speaker_id` and `speaker_embedding` together) |
 | `-f, --output-file` | | Output WAV path (`-` for stdout) |
 | `-d, --output-dir` | `.` | Output directory for generated files |
 | `--noise-scale` | config `inference.noise_scale`, else `0.4` | Generation noise scale, in `[0, 5]` (0 = deterministic). A given flag always wins; an unset one takes the model config's `inference` value |
@@ -179,11 +179,11 @@ before loading the model with `--streaming cannot be combined with --<flag>`
 | `--streaming` | `false` | Synthesize sentence by sentence and write each sentence to stdout as raw PCM int16 (no WAV header) as soon as it is synthesized. Not with `--output-file`, `--output-dir` or `--output-timing` |
 | `--output-raw` | `false` | Write raw PCM int16 to stdout (no WAV header); each input is synthesized as one utterance |
 | `--batch` | | Batch file with one text line per utterance |
-| `--json-input` | `false` | Boolean: read JSONL (`{phoneme_ids, speaker_id?, ...}` or `{text, language?, ...}`) from stdin. Piped stdin is also read without this flag, but only when neither `--text` nor `--batch` is given: those win over a pipe, so callers that always attach one (`docker run -i`, `subprocess.run(stdin=PIPE)`) can still use them. `--text`, `--batch` and `--json-input` are mutually exclusive |
+| `--json-input` | `false` | Boolean: read JSONL (`{phoneme_ids, speaker_id?, ...}` or `{text, language?, ...}`) from stdin. Piped stdin is also read without this flag, but only when neither `--text` nor `--batch` is given: those win over a pipe, so callers that always attach one (`docker run -i`, `subprocess.run(stdin=PIPE)`) can still use them. `--text`, `--batch` and `--json-input` are mutually exclusive. A line may give `speaker_id` and `speaker_embedding` together: a model with a `sid` input gets the id, and the embedding goes beside it (`speaker_embedding_mask` 1 when the model has one) |
 | `--output-timing` | | Write phoneme timing to file |
 | `--timing-format` | `json` | Timing output format (json / tsv / srt) |
 | `--reference-audio` | | Voice cloning input WAV; use with a compatible encoder model and the published zs-v1 preprocessing flow |
-| `--speaker-embedding` | | Voice cloning: load a pre-computed model-compatible embedding (NumPy `.npy` or raw little-endian float32 `.bin`) |
+| `--speaker-embedding` | | Voice cloning: load a pre-computed model-compatible embedding (NumPy `.npy` or raw little-endian float32 `.bin`). A zero-shot model (no `speaker_embedding_mask`) gets it padded / truncated to the model's width (the graph's, else config.json's `speaker_embedding_dim`), with a warning; any other model refuses a different size with `piper-plus: speaker_embedding: wrong-dim` before inference, as does a JSONL `speaker_embedding` of the wrong size |
 | `--speaker-encoder-model` | | Speaker encoder ONNX used with `--reference-audio`; its output dimension must match the loaded TTS model |
 | `--model-dir` | `$PIPER_PLUS_MODEL_DIR`, else `DefaultCacheDir()` | Model cache directory. The OS-specific default is described under [Model Manager](#model-manager--モデル管理) |
 | `--list-models` | | List models already downloaded in the cache |
@@ -228,6 +228,20 @@ L2 normalization) and matches the Python embedding (cosine ≥ 0.9999 in CI).
 Releases up to `src/go/v0.2.0` used the legacy mel front end for every
 encoder, which gives a different embedding for `campplus.onnx` (cosine 0.18);
 with those, pass a precomputed `--speaker-embedding` instead.
+
+### Errors / エラー
+
+A failed run exits with status 1 and prints one line on stderr that starts
+with `piper-plus:` and a space (no stack trace), e.g.
+`piper-plus: output: missing (...) [synthesis failed on line 1]`; a
+contract error comes first and the CLI's context follows in brackets
+(`docs/spec/onnx-io-signature.toml` `[runtime_feed.cli]`). Output files are
+written through a temporary file and renamed, so a failed synthesis leaves
+no file and does not truncate an existing one (files of earlier `--batch`
+lines stay). In JSONL input, `speaker_id` / `language_id` must be JSON
+integers >= 0: a string, float or boolean is
+`piper-plus: speaker_id: wrong-dtype` (or `language_id`), a negative
+integer `...: out-of-range`, and `null` means not given.
 
 ## API Reference / APIリファレンス
 
@@ -549,7 +563,12 @@ flags such as `--text`, `--language`, or `--noise-scale` are not available to `s
 | `PhonemeError` | Phonemization error for a specific language/phoneme. |
 | `PhonemeIDNotFoundError` | Missing phoneme in the ID map. |
 | `ProsodyFeaturesError` | Malformed `prosody_features` in a JSONL line; `Code` is one of the `ProsodyErr*` constants. |
-| `SpeakerEmbeddingError` | `speaker_embedding` width problem, `piper-plus: speaker_embedding: <code> (...)`. `Code` is `wrong-dim`, `config-dim-mismatch`, `dim-unknown` or `invalid-config-dim` (`SpeakerEmbeddingErr*`). |
+| `JSONLIDError` | `speaker_id` / `language_id` in a JSONL line that is not a JSON integer >= 0 (`piper-plus: speaker_id: wrong-dtype` / `out-of-range`). |
+| `SpeakerEmbeddingError` | `piper-plus: speaker_embedding: <code>`. `wrong-dim`: a caller embedding whose size is not the model's `speaker_embedding` width (`Voice.SpeakerEmbeddingDim()`), returned before inference. `dim-unknown` / `config-dim-mismatch` / `invalid-config-dim`: `LoadVoice` fails because the width cannot be resolved (a dynamic graph width needs config.json's `speaker_embedding_dim`; a static one must match it; the value must be a positive JSON integer). |
+| `OutputDtypeError` | The model's `output` (audio) is not float32 (`piper-plus: output: wrong-dtype`). |
+| `OutputMissingError` | The model has no output named `output` (`piper-plus: output: missing`); no other output is read as the audio. |
+| `DurationsError` | Why a model gives no durations (so no phoneme timing): `piper-plus: durations: wrong-dtype` (the `durations` output is not float32; it is ignored), `missing` or `unavailable` (`Voice.DurationsUnavailable()`). The CLI's `--output-timing` then writes the audio, prints one such line per timing file not written (also with `--quiet`) and exits 0. |
+| `SpeakerEmbeddingFileError` | `LoadSpeakerEmbeddingFile`: `piper-plus: speaker_embedding: file-not-found` or `unreadable` (a directory, a broken `.npy`, a raw file whose size is not a multiple of 4, a file with no values). The CLI checks `--speaker-embedding` before loading the model. |
 
 **Sentinel errors:**
 

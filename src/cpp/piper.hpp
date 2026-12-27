@@ -100,11 +100,13 @@ struct SynthesisConfig {
     std::optional<SpeakerId> speakerId;
 
     // Speaker embedding for zero-shot TTS / voice cloning. Its length must be
-    // ModelSession::speakerEmbeddingDim (else synthesis fails with
-    // "piper-plus: speaker_embedding: wrong-dim").
+    // the width resolved at load (ModelSession::speakerEmbeddingDim, else
+    // synthesis fails with "piper-plus: speaker_embedding: wrong-dim").
+    // Empty / unset = zero fallback (mask 0 when the model has a mask).
     std::optional<std::vector<float>> speakerEmbedding;
 
-    // Language id from 0 to numLanguages - 1
+    // Language id fed as `lid` when the graph declares it (unset = 0). Not
+    // bounded by ModelConfig::numLanguages ([runtime_feed].lid).
     std::optional<LanguageId> languageId;
 
     // Portuguese segments use the European phonemizer (language code pt-PT /
@@ -133,7 +135,15 @@ struct ModelSession {
   Ort::AllocatorWithDefaultOptions allocator;
   Ort::SessionOptions options;
   Ort::Env env;
-  bool hasDurationOutput = false;  // Whether model outputs duration information
+  // Outputs are read by name (docs/spec/onnx-io-signature.toml
+  // [runtime_feed]): "output" is the audio, "durations" the optional
+  // per-phoneme durations. A graph without "output" still loads; its first
+  // synthesis throws "piper-plus: output: missing".
+  bool hasAudioOutput = false;     // Whether the graph declares an output named "output"
+  bool hasDurationOutput = false;  // Whether the graph declares an output named "durations"
+  // Every output name the graph declares, in its order (the warmup runs them
+  // all, so it does not depend on which ones exist).
+  std::vector<std::string> outputNames;
   bool hasProsodyInput = false;    // Whether model accepts prosody_features input
   bool hasMultiSpeaker = false;    // Whether model has sid (speaker ID) input
   bool hasSpeakerEmbedding = false; // Whether model has speaker_embedding input (zero-shot)
@@ -145,13 +155,16 @@ struct ModelSession {
   // call with "Required inputs missing".
   bool hasSpeakerEmbeddingInput = false;
   // Second axis of the speaker_embedding input as the graph declares it, read
-  // by loadModel(): std::nullopt = no such input, <= 0 = dynamic axis.
+  // by loadModel(): std::nullopt when the model has no such input, a value
+  // <= 0 when the axis is dynamic (symbolic).
   std::optional<int64_t> speakerEmbeddingGraphDim;
-  // Width every embedding fed to the model has, resolved by loadVoice() from
-  // the graph and config.json's speaker_embedding_dim
-  // (resolveSpeakerEmbeddingDim, config_interpretation.hpp). 0 = the model
-  // has no speaker_embedding input. Used for the zero vector fed when the
-  // caller gives none, the warmup and the length check of the caller's one.
+  // Width every embedding fed to the model has, for both paths above
+  // (zero-shot and mask), resolved by loadVoice() from the graph and
+  // config.json's speaker_embedding_dim (resolveSpeakerEmbeddingDim,
+  // config_interpretation.hpp; a dynamic axis without the key fails the load
+  // with "piper-plus: speaker_embedding: dim-unknown"). 0 = the model has no
+  // speaker_embedding input. Used for the zero vector fed when the caller
+  // gives none (synthesis and warmup) and for the wrong-dim check.
   int64_t speakerEmbeddingDim = 0;
 
   ModelSession() : onnx(nullptr){};
@@ -171,7 +184,9 @@ struct InferenceInputs {
   std::vector<int64_t> prosodyFeatures;
   // Voice cloning / zero-shot TTS: when non-empty, fed as `speaker_embedding`
   // input with mask=1 (overriding the default zero/mask=0 fallback). Size must
-  // match ModelSession::speakerEmbeddingDim. Empty = use emb_g(speaker_id) fallback.
+  // match ModelSession::speakerEmbeddingDim, else buildInputTensors throws
+  // "piper-plus: speaker_embedding: wrong-dim". Empty = zero
+  // fallback (emb_g(speaker_id) for a model with a mask).
   // Canonical post-v2 rebase: plain vector (not optional). Consumers should
   // check `.empty()` instead of `.has_value()`.
   std::vector<float> speakerEmbedding;
@@ -243,6 +258,22 @@ void loadVoice(PiperConfig &config, std::string modelPath,
 /// Returns the number of runs that completed.
 int warmupModel(ModelSession& session, int runs = DEFAULT_WARMUP_RUNS);
 
+/// Throws std::invalid_argument "piper-plus: speaker_embedding: wrong-dim
+/// (...)" when `embedding` is not empty and its length is not the width
+/// resolved at load (ModelSession::speakerEmbeddingDim); a model without the
+/// speaker_embedding input (width 0) accepts any.
+/// Every synthesis checks this before ORT runs; the C API and the CLI call it
+/// up front (docs/spec/onnx-io-signature.toml [runtime_feed]).
+void checkSpeakerEmbeddingWidth(const std::vector<float>& embedding, const ModelSession& session);
+
+/// Receives the "piper-plus: durations: wrong-dtype (...)" warning a
+/// synthesis gives when the durations output is not float32
+/// ([runtime_feed].durations_dtype_warning). By default it is logged with
+/// spdlog::warn; the CLI installs a handler so the warning is one plain
+/// stderr line, joined with the --output-timing outcome. An empty function
+/// restores the default. Set it while nothing synthesizes.
+void setDurationsWarningHandler(std::function<void(const std::string& warning)> handler);
+
 /// Number of warmup ORT Run() calls completed in this process (issue #1073).
 std::uint64_t warmupRunCount();
 
@@ -274,6 +305,33 @@ struct SynthesisRunInputs {
 /// function stops it. Lets the streaming tests check the language id each
 /// sentence is inferred with (issue #1422). Set it while nothing synthesizes.
 void setSynthesisRunObserver(std::function<void(const SynthesisRunInputs&)> observer);
+
+/// One conditioning tensor handed to ORT Run(): its dtype ("int64" /
+/// "float32"), shape and values (`ints` for int64, `floats` for float32).
+struct FedTensor {
+    std::string dtype;
+    std::vector<int64_t> shape;
+    std::vector<int64_t> ints;
+    std::vector<float> floats;
+};
+
+/// The conditioning inputs of one ORT Run() (sid, lid, speaker_embedding,
+/// speaker_embedding_mask), read back from the tensors handed to Run(), by
+/// input name. Inputs the run did not feed are absent.
+using ConditioningFeed = std::map<std::string, FedTensor>;
+
+/// Calls `observer(stage, feed)` just before each ORT Run(), stage "warmup"
+/// or "synthesis"; an empty function stops it. Lets the tests check the
+/// values fed to each kind of graph against tests/fixtures/onnx_io_kinds
+/// (docs/spec/onnx-io-signature.toml [runtime_feed]). With --debug the CLI
+/// logs the same feed as one "ORT feed (<stage>): <json>" line. Set it while
+/// nothing synthesizes.
+void setConditioningFeedObserver(
+    std::function<void(const std::string& stage, const ConditioningFeed& feed)> observer);
+
+/// The ConditioningFeed as compact JSON: {"name": {"dtype", "shape",
+/// "values"}}, the form the --debug "ORT feed" line carries.
+std::string conditioningFeedJson(const ConditioningFeed& feed);
 
 // Phonemize text and synthesize audio
 void textToAudio(PiperConfig &config, Voice &voice, std::string text,

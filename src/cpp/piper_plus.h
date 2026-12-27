@@ -143,6 +143,15 @@ typedef struct PiperPlusSynthOptions {
     float noise_w;      /* VITS noise_w (default: PIPER_PLUS_SCALE_FROM_CONFIG) */
     float   sentence_silence_sec;       /* Silence between sentences in sec (default: 0.2) */
     const float *speaker_embedding;     /* Voice cloning: float32 embedding (NULL = use speaker_id) */
+    /* speaker_embedding_dim must equal the model's speaker_embedding width
+     * (e.g. 192, or 256 for a v1.12 voice-cloning model), resolved by
+     * piper_plus_create from the graph, or from config.json's
+     * speaker_embedding_dim when the graph leaves it symbolic (without it
+     * piper_plus_create fails with PIPER_PLUS_ERR_CONFIG and
+     * "piper-plus: speaker_embedding: dim-unknown"). Another width makes
+     * synthesis return PIPER_PLUS_ERR before it runs the model, with
+     * piper_plus_get_last_error() starting
+     * "piper-plus: speaker_embedding: wrong-dim". */
     int32_t      speaker_embedding_dim; /* Number of elements in speaker_embedding (0 = disabled) */
     int32_t _reserved[5];               /* Must be zero */
 } PiperPlusSynthOptions;

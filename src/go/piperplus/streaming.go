@@ -112,6 +112,14 @@ func (v *Voice) SynthesizeStream(
 		_ = sink.Close()
 		return err
 	}
+	// The model's audio output and the embedding width are checked before
+	// any G2P or inference, so these errors are returned as they are
+	// ("piper-plus: output: ..." / "piper-plus: speaker_embedding:
+	// wrong-dim"), not wrapped per sentence.
+	if err := v.checkModelInput(so.SpeakerEmbedding); err != nil {
+		_ = sink.Close()
+		return err
+	}
 
 	if ssml.IsSSML(text) {
 		// One chunk: the audio of Synthesize's SSML path (the same

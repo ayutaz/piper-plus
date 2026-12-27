@@ -1085,7 +1085,7 @@ class TestSpeakerEmbeddingFeed:
         # mask=0 routes the model to emb_g(sid), not the zero vector.
         assert mask[0, 0] == 0
 
-    _DYNAMIC_SPECS = (
+    _DYNAMIC_INPUTS = (
         ("input", ["batch", "seq"]),
         ("input_lengths", ["batch"]),
         ("scales", [3]),
@@ -1094,50 +1094,377 @@ class TestSpeakerEmbeddingFeed:
         ("speaker_embedding_mask", ["batch", 1]),
     )
 
-    def test_dynamic_dim_without_config_fails_the_load(self, engine_factory):
-        """A dynamic axis and no config.json speaker_embedding_dim: the load
-        fails with dim-unknown instead of guessing 192 (Issue #1082)."""
-        with pytest.raises(ValueError, match="dim-unknown"):
-            engine_factory(list(self._DYNAMIC_SPECS))
-
-    def test_dynamic_dim_takes_the_config_width(self, engine_factory):
+    def test_dynamic_dim_takes_config_speaker_embedding_dim(self, engine_factory):
+        """A dynamic axis takes config.json's speaker_embedding_dim, resolved
+        when the engine loads (docs/spec/inference-input-contract.toml
+        [speaker_embedding.resolution], the rule of PR #1418)."""
         engine, session = engine_factory(
-            list(self._DYNAMIC_SPECS), config_extra={"speaker_embedding_dim": 256}
+            list(self._DYNAMIC_INPUTS), config_extra={"speaker_embedding_dim": 7}
         )
-        assert engine.speaker_emb_dim == 256
+        assert engine.speaker_emb_dim == 7
         engine.synthesize("a")
-        assert session.last_feed["speaker_embedding"].shape == (1, 256)
+        assert session.last_feed["speaker_embedding"].shape == (1, 7)
 
-    def test_malformed_export_only_speaker_embedding_raises(self, engine_factory):
-        """PR #320 contract: speaker_embedding and speaker_embedding_mask
-        are declared as a pair. A model that declares only one is a
-        malformed export and must fail loud at load time, not at first
-        request with a cryptic ORT error."""
-        with pytest.raises(RuntimeError, match="Malformed ONNX export"):
+    def test_dynamic_dim_without_config_dim_fails_to_load(self, engine_factory):
+        """No 192 is guessed: the engine refuses to load (dim-unknown)."""
+        with pytest.raises(
+            ValueError, match=r"^piper-plus: speaker_embedding: dim-unknown"
+        ):
+            engine_factory(list(self._DYNAMIC_INPUTS))
+
+    @pytest.mark.parametrize(
+        ("shape", "config_dim", "code"),
+        [
+            (["batch", 256], 192, "config-dim-mismatch"),
+            (["batch", "emb_dim"], "192", "invalid-config-dim"),
+            (["batch", "emb_dim"], True, "invalid-config-dim"),
+            (["batch", 256], 0, "invalid-config-dim"),
+        ],
+    )
+    def test_bad_config_dim_fails_to_load(
+        self, engine_factory, shape, config_dim, code
+    ):
+        with pytest.raises(
+            ValueError, match=rf"^piper-plus: speaker_embedding: {code} \("
+        ):
             engine_factory(
-                [
-                    ("input", ["batch", "seq"]),
-                    ("input_lengths", ["batch"]),
-                    ("scales", [3]),
-                    ("sid", ["batch"]),
-                    ("speaker_embedding", ["batch", 256]),
-                    # speaker_embedding_mask intentionally omitted
-                ]
+                [*self._DYNAMIC_INPUTS[:4], ("speaker_embedding", shape)],
+                config_extra={"speaker_embedding_dim": config_dim},
             )
 
-    def test_malformed_export_only_mask_raises(self, engine_factory):
-        """Inverse of the above — mask declared but embedding missing."""
-        with pytest.raises(RuntimeError, match="Malformed ONNX export"):
-            engine_factory(
-                [
-                    ("input", ["batch", "seq"]),
-                    ("input_lengths", ["batch"]),
-                    ("scales", [3]),
-                    ("sid", ["batch"]),
-                    ("speaker_embedding_mask", ["batch", 1]),
-                    # speaker_embedding intentionally omitted
-                ]
-            )
+    def test_config_dim_is_ignored_without_speaker_embedding(self, engine_factory):
+        engine, _ = engine_factory(
+            list(self._DYNAMIC_INPUTS[:4]),
+            config_extra={"speaker_embedding_dim": "abc"},
+        )
+        assert engine.speaker_emb_dim is None
+
+    def test_zero_shot_export_without_mask_loads_and_gets_no_mask(self, engine_factory):
+        """The current zero-shot exports declare speaker_embedding without
+        speaker_embedding_mask (docs/spec/onnx-io-signature.toml). They used
+        to be rejected at load time as "malformed" (PR #320 pairing), which
+        made every one of them unusable here. [runtime_feed]: feed the mask
+        only when the graph declares it, never refuse its absence."""
+        engine, session = engine_factory(
+            [
+                ("input", ["batch", "seq"]),
+                ("input_lengths", ["batch"]),
+                ("scales", [3]),
+                ("speaker_embedding", ["batch", 192]),
+                ("lid", ["batch"]),
+                ("prosody_features", ["batch", "seq", 3]),
+            ]
+        )
+        assert engine.has_speaker_embedding is True
+        assert engine.speaker_emb_dim == 192
+        engine.synthesize("a", language="en")
+        assert set(session.last_feed) == {
+            "input",
+            "input_lengths",
+            "scales",
+            "speaker_embedding",
+            "lid",
+            "prosody_features",
+        }
+        assert session.last_feed["speaker_embedding"].shape == (1, 192)
+        assert not session.last_feed["speaker_embedding"].any()
+        assert session.last_feed["lid"].tolist() == [1]
+
+    def test_mask_without_embedding_is_fed_zero(self, engine_factory):
+        """Every declared input is fed: a graph that declares only the mask
+        gets mask 0 (no embedding) and no speaker_embedding."""
+        engine, session = engine_factory(
+            [
+                ("input", ["batch", "seq"]),
+                ("input_lengths", ["batch"]),
+                ("scales", [3]),
+                ("sid", ["batch"]),
+                ("speaker_embedding_mask", ["batch", 1]),
+            ]
+        )
+        engine.synthesize("a")
+        assert "speaker_embedding" not in session.last_feed
+        assert session.last_feed["speaker_embedding_mask"].tolist() == [[0]]
+        assert session.last_feed["sid"].tolist() == [0]
+
+    def test_non_float32_audio_output_is_an_error(self, engine_factory):
+        """[runtime_feed] audio_dtype_error: an FP16 audio output is refused
+        instead of being read as float32."""
+        engine, _ = engine_factory(
+            _PLAIN_INPUTS_FOR_FEED,
+            run_outputs=lambda _feed: {
+                "output": np.zeros((1, 1, 1024), dtype=np.float16)
+            },
+        )
+        with pytest.raises(ValueError, match=r"^piper-plus: output: wrong-dtype"):
+            engine.synthesize("a")
+
+    def test_audio_is_read_by_name_not_by_index(self, engine_factory):
+        """The audio output is found by its name even when it is not the
+        first output of the graph."""
+        engine, _ = engine_factory(
+            _PLAIN_INPUTS_FOR_FEED,
+            output_names=("durations", "output"),
+            run_outputs=lambda feed: {
+                "durations": np.ones((1, feed["input"].shape[1]), dtype=np.float32),
+                "output": np.full((1, 1, 4096), 0.5, dtype=np.float32),
+            },
+        )
+        audio = engine.synthesize("a")
+        assert audio.dtype == np.int16
+        # durations has one value per ID (a few dozen); read by index it
+        # would come back as a handful of samples instead of the waveform.
+        assert audio.size >= 256
+
+
+_PLAIN_INPUTS_FOR_FEED = [
+    ("input", ["batch", "seq"]),
+    ("input_lengths", ["batch"]),
+    ("scales", [3]),
+]
+
+
+# ---- [runtime_feed] cases added with the fixture's schema 2 ----
+#
+# tests/fixtures/onnx_io_kinds/cases.json is not in the image this file runs
+# in (docker-build.yml mounts only this file), so these use fake sessions;
+# src/python/tests/test_onnx_runtime_feed_kinds.py runs the engine on the
+# real fixture models and compares every fed value with expected_feed.
+_DURATIONS_WARNING = "piper-plus: durations: wrong-dtype"
+
+
+def _outputs_with_durations(durations_dtype):
+    def run_outputs(feed):
+        n = feed["input"].shape[1]
+        return {
+            "output": np.full((1, 1, n * 256), 0.5, dtype=np.float32),
+            "durations": np.ones((1, n), dtype=durations_dtype),
+        }
+
+    return run_outputs
+
+
+class TestRuntimeFeedSchema2:
+    def test_missing_output_is_an_error_before_the_run(self, engine_factory):
+        """missing-output: no output named "output"; no other output (the
+        "audio" here) is read as the audio, and the session never runs."""
+        engine, session = engine_factory(
+            _PLAIN_INPUTS_FOR_FEED,
+            output_names=("audio", "durations"),
+            run_outputs=lambda feed: {
+                "audio": np.full((1, 1, 4096), 0.5, dtype=np.float32),
+                "durations": np.ones((1, feed["input"].shape[1]), dtype=np.float32),
+            },
+        )
+        with pytest.raises(ValueError, match=r"^piper-plus: output: missing"):
+            engine.synthesize("a")
+        with pytest.raises(ValueError, match=r"^piper-plus: output: missing"):
+            engine.synthesize_with_timing("a")
+        assert session.last_feed is None
+
+    def test_int64_durations_returns_audio_and_warns(self, engine_factory, caplog):
+        """int64-durations: the audio is returned, the durations are treated
+        as absent, with a warning."""
+        engine, _ = engine_factory(
+            _PLAIN_INPUTS_FOR_FEED,
+            output_names=("output", "durations"),
+            run_outputs=_outputs_with_durations(np.int64),
+        )
+        with caplog.at_level("WARNING"):
+            audio = engine.synthesize("a")
+        assert audio.dtype == np.int16
+        assert audio.size > 0
+        assert _DURATIONS_WARNING in caplog.text
+
+    def test_int64_durations_gives_no_timing(self, engine_factory, caplog):
+        """As for a graph without durations: None, which /api/phoneme-timing
+        maps to 400."""
+        engine, _ = engine_factory(
+            _PLAIN_INPUTS_FOR_FEED,
+            output_names=("output", "durations"),
+            run_outputs=_outputs_with_durations(np.int64),
+        )
+        with caplog.at_level("WARNING"):
+            assert engine.synthesize_with_timing("a") is None
+        assert _DURATIONS_WARNING in caplog.text
+
+    def test_float32_durations_give_timing_without_warning(
+        self, engine_factory, caplog
+    ):
+        engine, _ = engine_factory(
+            _PLAIN_INPUTS_FOR_FEED,
+            output_names=("output", "durations"),
+            run_outputs=_outputs_with_durations(np.float32),
+        )
+        with caplog.at_level("WARNING"):
+            result = engine.synthesize_with_timing("a")
+        assert result is not None
+        assert result["phonemes"]
+        assert _DURATIONS_WARNING not in caplog.text
+
+    def test_reversed_output_order_gives_timing(self, engine_factory):
+        """reversed-output-order: durations, output; both read by name."""
+        run = _outputs_with_durations(np.float32)
+        engine, _ = engine_factory(
+            _PLAIN_INPUTS_FOR_FEED,
+            output_names=("durations", "output"),
+            run_outputs=run,
+        )
+        result = engine.synthesize_with_timing("a")
+        assert result is not None
+        assert result["phonemes"]
+
+    def test_sid_is_fed_with_a_single_speaker_config(self, engine_factory):
+        """sid-single-speaker-config: the graph declares sid; the speaker id
+        (or 0) is fed whatever the config says."""
+        engine, session = engine_factory(
+            [*_PLAIN_INPUTS_FOR_FEED, ("sid", ["batch"])],
+        )
+        engine.synthesize("a", speaker_id=1)
+        assert session.last_feed["sid"].dtype == np.int64
+        assert session.last_feed["sid"].tolist() == [1]
+        engine.synthesize("a")
+        assert session.last_feed["sid"].tolist() == [0]
+
+    def test_lid_is_fed_without_a_language_id_map(self, engine_factory):
+        """lid-without-language-map: the model loads and lid 0 is fed."""
+        engine, session = engine_factory([*_PLAIN_INPUTS_FOR_FEED, ("lid", ["batch"])])
+        engine.language_id_map = {}
+        engine.synthesize("a", language="en")
+        assert session.last_feed["lid"].dtype == np.int64
+        assert session.last_feed["lid"].tolist() == [0]
+
+    def test_symbolic_embedding_width_feeds_192_zeros(self, engine_factory):
+        """symbolic-embedding-width: the zero embedding is as wide as
+        config.json's speaker_embedding_dim (192)."""
+        engine, session = engine_factory(
+            [
+                *_PLAIN_INPUTS_FOR_FEED,
+                ("speaker_embedding", ["batch", "embedding_dim"]),
+            ],
+            config_extra={"speaker_embedding_dim": 192},
+        )
+        engine.synthesize("a")
+        emb = session.last_feed["speaker_embedding"]
+        assert emb.shape == (1, 192)
+        assert emb.dtype == np.float32
+        assert not emb.any()
+        assert "speaker_embedding_mask" not in session.last_feed
+
+
+# ---- The SSML path reads the outputs as the plain path does ----
+#
+# An SSML input goes _synthesize_ssml -> _synthesize_plain(short_text=False)
+# -> _run_model, a run of its own; it must read "output" by name and refuse
+# or warn exactly like the plain path ([runtime_feed]).
+_SSML_BREAK_MS = 100
+_SSML_FEED_TEXT = f'<speak>a<break time="{_SSML_BREAK_MS}ms"/>a</speak>'
+
+
+def _ssml_feed_engine(engine_factory, output_names, run_outputs):
+    engine, session = engine_factory(
+        _PLAIN_INPUTS_FOR_FEED,
+        output_names=output_names,
+        run_outputs=run_outputs,
+    )
+    return engine, session
+
+
+class TestSsmlRuntimeFeed:
+    def test_reversed_output_order_gives_the_audio(self, engine_factory, monkeypatch):
+        """reversed-output-order: durations first, output second; the audio
+        of each segment is "output", through the HTTP endpoint too."""
+        engine, session = _ssml_feed_engine(
+            engine_factory,
+            ("durations", "output"),
+            _outputs_with_durations(np.float32),
+        )
+        inference_mod = sys.modules[type(engine).__module__]
+        audio = engine.synthesize(_SSML_FEED_TEXT)
+        n = session.last_feed["input"].shape[1]
+        speech = inference_mod.audio_float_to_int16(
+            np.full(n * 256, 0.5, dtype=np.float32)
+        )
+        sr = engine.sample_rate
+        expected = np.concatenate(
+            [
+                speech,
+                np.zeros(round(sr * _SSML_BREAK_MS / 1000), dtype=np.int16),
+                speech,
+                np.zeros(round(engine.ssml_sentence_silence * sr), dtype=np.int16),
+            ]
+        )
+        np.testing.assert_array_equal(audio, expected)
+
+        client = _ssml_client(engine, monkeypatch)
+        resp = client.post("/v1/audio/speech", json={"input": _SSML_FEED_TEXT})
+        assert resp.status_code == 200
+        np.testing.assert_array_equal(_wav_pcm(resp.content), expected)
+
+    def test_missing_output_is_an_error_before_the_run(self, engine_factory):
+        engine, session = _ssml_feed_engine(
+            engine_factory,
+            ("audio", "durations"),
+            lambda feed: {
+                "audio": np.full((1, 1, 4096), 0.5, dtype=np.float32),
+                "durations": np.ones((1, feed["input"].shape[1]), dtype=np.float32),
+            },
+        )
+        with pytest.raises(ValueError, match=r"^piper-plus: output: missing"):
+            engine.synthesize(_SSML_FEED_TEXT)
+        assert session.last_feed is None
+
+    def test_float16_output_is_wrong_dtype(self, engine_factory):
+        engine, session = _ssml_feed_engine(
+            engine_factory,
+            ("output",),
+            lambda feed: {
+                "output": np.full(
+                    (1, 1, feed["input"].shape[1] * 256), 0.5, dtype=np.float16
+                )
+            },
+        )
+        with pytest.raises(ValueError, match=r"^piper-plus: output: wrong-dtype"):
+            engine.synthesize(_SSML_FEED_TEXT)
+        assert session.last_feed is not None
+
+    def test_int64_durations_returns_audio_and_warns(self, engine_factory, caplog):
+        engine, _ = _ssml_feed_engine(
+            engine_factory,
+            ("output", "durations"),
+            _outputs_with_durations(np.int64),
+        )
+        with caplog.at_level("WARNING"):
+            audio = engine.synthesize(_SSML_FEED_TEXT)
+        assert audio.dtype == np.int16
+        assert np.count_nonzero(audio) > 0
+        assert _DURATIONS_WARNING in caplog.text
+
+    def test_feed_is_the_plain_feed(self, engine_factory):
+        """Each segment gets the declared inputs only, as the plain path."""
+        engine, session = engine_factory(
+            [
+                *_PLAIN_INPUTS_FOR_FEED,
+                ("sid", ["batch"]),
+                ("lid", ["batch"]),
+                ("speaker_embedding", ["batch", "embedding_dim"]),
+            ],
+            config_extra={"speaker_embedding_dim": 192},
+        )
+        engine.synthesize(_SSML_FEED_TEXT, language="en", speaker_id=1)
+        feed = session.last_feed
+        assert set(feed) == {
+            "input",
+            "input_lengths",
+            "scales",
+            "sid",
+            "lid",
+            "speaker_embedding",
+        }
+        assert feed["sid"].tolist() == [1]
+        assert feed["lid"].tolist() == [1]
+        assert feed["speaker_embedding"].shape == (1, 192)
+        assert not feed["speaker_embedding"].any()
 
 
 # ---- Audio settings from config.json (issue #1078) ----

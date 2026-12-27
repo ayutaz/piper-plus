@@ -162,10 +162,15 @@ def session_speaker_embedding_dim(session: Any) -> int | str | None:
     ONNX Runtime session: the second axis of its ``speaker_embedding``
     input, ``"dynamic"`` when the axis is missing or not a positive integer,
     ``None`` when the session has no such input."""
-    for inp in session.get_inputs():
-        if inp.name != "speaker_embedding":
+    try:
+        inputs = list(session.get_inputs())
+    except TypeError:  # a stand-in session that lists no inputs
+        return None
+    for inp in inputs:
+        if getattr(inp, "name", None) != "speaker_embedding":
             continue
-        shape = list(inp.shape or [])
+        shape = getattr(inp, "shape", None)
+        shape = list(shape) if isinstance(shape, (list, tuple)) else []
         if len(shape) >= 2 and _is_int(shape[1]) and shape[1] > 0:
             return shape[1]
         return "dynamic"
@@ -214,7 +219,10 @@ class PiperConfig:
 
         return PiperConfig(
             num_symbols=config["num_symbols"],
-            num_speakers=config["num_speakers"],
+            # Informational: the graph decides whether sid is fed
+            # (onnx-io-signature.toml [runtime_feed] config_gates_load =
+            # false), so a config without num_speakers still loads.
+            num_speakers=config.get("num_speakers", 1),
             sample_rate=config["audio"]["sample_rate"],
             noise_scale=noise_scale,
             length_scale=length_scale,

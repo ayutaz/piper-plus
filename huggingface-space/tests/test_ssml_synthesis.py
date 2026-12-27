@@ -62,6 +62,11 @@ class FakeSession:
     def get_inputs(self):
         return [_Input("input"), _Input("input_lengths"), _Input("scales")]
 
+    def get_outputs(self):
+        # The audio is read by name (docs/spec/onnx-io-signature.toml
+        # [runtime_feed]).
+        return [_Input("output")]
+
     def run(self, _output_names, feed):
         length_scale = float(feed["scales"][1])
         self.length_scales.append(length_scale)

@@ -3,6 +3,7 @@ package piperplus
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -587,4 +588,84 @@ func TestParseJSONLLine_ProsodyErrorType(t *testing.T) {
 			t.Errorf("%s: Code = %q, want %q", c.Name, perr.Code, c.ErrorCode)
 		}
 	}
+}
+
+// speaker_id / language_id in a JSONL line are JSON integers >= 0
+// (docs/spec/onnx-io-signature.toml [runtime_feed.jsonl_ids]): a string, a
+// float, a boolean or another type is "wrong-dtype", a negative integer is
+// "out-of-range", null or a missing key is "not given". Text and phoneme_ids
+// lines, ParseJSONLLine and ReadJSONL all decode through UnmarshalJSON.
+func TestParseJSONLLine_IDTypes(t *testing.T) {
+	for _, field := range []string{"speaker_id", "language_id"} {
+		for _, body := range []string{`"phoneme_ids": [1, 4, 2]`, `"text": "hello"`} {
+			for _, tc := range []struct {
+				value string
+				code  string // "" = accepted
+				want  *int64
+			}{
+				{`0`, "", ptrInt64(0)},
+				{`3`, "", ptrInt64(3)},
+				{`-0`, "", ptrInt64(0)},
+				{`null`, "", nil},
+				{`"1"`, JSONLIDErrWrongDtype, nil},
+				{`""`, JSONLIDErrWrongDtype, nil},
+				{`1.0`, JSONLIDErrWrongDtype, nil},
+				{`1.5`, JSONLIDErrWrongDtype, nil},
+				{`1e2`, JSONLIDErrWrongDtype, nil},
+				{`true`, JSONLIDErrWrongDtype, nil},
+				{`false`, JSONLIDErrWrongDtype, nil},
+				{`[1]`, JSONLIDErrWrongDtype, nil},
+				{`{"id": 1}`, JSONLIDErrWrongDtype, nil},
+				{`-1`, JSONLIDErrOutOfRange, nil},
+				{`-1.5`, JSONLIDErrWrongDtype, nil},
+				{`99999999999999999999`, JSONLIDErrOutOfRange, nil},
+			} {
+				line := fmt.Sprintf(`{%s, %q: %s}`, body, field, tc.value)
+				input, err := ParseJSONLLine([]byte(line))
+				if tc.code == "" {
+					if err != nil {
+						t.Errorf("%s: unexpected error %v", line, err)
+						continue
+					}
+					got := input.SpeakerID
+					if field == "language_id" {
+						got = input.LanguageID
+					}
+					if (got == nil) != (tc.want == nil) || (got != nil && *got != *tc.want) {
+						t.Errorf("%s: %s = %v, want %v", line, field, fmtPtr(got), fmtPtr(tc.want))
+					}
+					continue
+				}
+				prefix := "piper-plus: " + field + ": " + tc.code
+				if err == nil || !strings.HasPrefix(err.Error(), prefix) {
+					t.Errorf("%s: err = %v, want a message starting with %q", line, err, prefix)
+				}
+				var iderr *JSONLIDError
+				if !errors.As(err, &iderr) || iderr.Field != field || iderr.Code != tc.code {
+					t.Errorf("%s: err = %#v, want *JSONLIDError{%s, %s}", line, err, field, tc.code)
+				}
+				// The library reader reports the same error.
+				inCh, errCh := ReadJSONL(context.Background(), strings.NewReader(line+"\n"))
+				for range inCh { // drain, so the reader can finish
+				}
+				if rerr := <-errCh; rerr == nil || !strings.Contains(rerr.Error(), prefix) {
+					t.Errorf("ReadJSONL(%s): err = %v, want %q", line, rerr, prefix)
+				}
+			}
+		}
+	}
+	// A missing key is "not given".
+	input, err := ParseJSONLLine([]byte(`{"phoneme_ids": [1, 4, 2]}`))
+	if err != nil || input.SpeakerID != nil || input.LanguageID != nil {
+		t.Errorf("missing keys: input=%+v err=%v, want nil ids", input, err)
+	}
+}
+
+func ptrInt64(v int64) *int64 { return &v }
+
+func fmtPtr(p *int64) string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprint(*p)
 }

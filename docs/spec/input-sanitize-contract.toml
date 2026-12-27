@@ -117,10 +117,11 @@ status = "enforced"
 function = "piper_plus.text_sanitize.strip_control_chars"
 consumer_tests = ["src/python_run/tests/test_input_sanitize_contract.py"]
 entry_points = [
-  # PiperVoice.phonemize and synthesize_stream_raw; synthesize and
-  # synthesize_with_timing go through them. The CLI, the HTTP server and the
-  # WebUI call these methods.
-  {file = "src/python_run/piper_plus/voice.py", calls = "strip_control_chars", count = 2},
+  # PiperVoice.phonemize and synthesize_stream_raw; synthesize goes through
+  # them. synthesize_with_timing strips before its SSML check (SSML is
+  # rendered by the SSML rules, not read as text). The CLI, the HTTP server
+  # and the WebUI call these methods.
+  {file = "src/python_run/piper_plus/voice.py", calls = "strip_control_chars", count = 3},
   {file = "src/python_run/piper_plus/phonemize/multilingual.py", calls = "strip_control_chars"},
   # PiperPlus.synthesize and synthesize_stream (which splits sentences before
   # its G2P strips), and synthesize_ssml (before the SSML check, #1089).
