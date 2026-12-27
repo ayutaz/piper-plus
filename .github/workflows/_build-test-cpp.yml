@@ -610,6 +610,19 @@ jobs:
         shell: bash
         run: |
           INSTALL_DIR="${{ github.workspace }}/test-install"
+          # The library was built with the caller's sanitizer; the examples get
+          # the same flags so the ASan runtime is linked into them. Without it,
+          # loading an ASan libpiper_plus into a plain binary aborts with "ASan
+          # runtime does not come first in initial library list".
+          case "${{ inputs.sanitizer }}" in
+            asan) SANITIZER_FLAGS="-fsanitize=address -fno-omit-frame-pointer -g" ;;
+            ubsan) SANITIZER_FLAGS="-fsanitize=undefined -fno-omit-frame-pointer -g" ;;
+            asan-ubsan) SANITIZER_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g" ;;
+            *) SANITIZER_FLAGS="" ;;
+          esac
+          if [ -n "$SANITIZER_FLAGS" ]; then
+            export CFLAGS="$SANITIZER_FLAGS" CXXFLAGS="$SANITIZER_FLAGS" LDFLAGS="$SANITIZER_FLAGS"
+          fi
           cmake -B build-examples -S examples/c-api \
             -DCMAKE_PREFIX_PATH="$INSTALL_DIR" \
             -DCMAKE_BUILD_TYPE=${{ matrix.build-type }}
