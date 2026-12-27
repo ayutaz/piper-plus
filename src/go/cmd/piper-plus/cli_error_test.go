@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -46,46 +47,63 @@ func TestFormatCLIError(t *testing.T) {
 	}
 }
 
-// writeFileAtomic replaces the file only when the write succeeded; a failed
-// write leaves neither a new file nor a changed existing one, and no
-// temporary file.
-func TestWriteFileAtomic(t *testing.T) {
+// writeOutput writes the path itself (docs/spec/output-file-contract.toml
+// [regular_path], which replaced the temporary file and rename): an existing
+// file keeps its mode, no temporary file is left, and a failed write is the
+// one write-failed line naming the path as given.
+func TestWriteOutputRegularPath(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "out.wav")
-	failing := func(w io.Writer) error {
-		_, _ = w.Write([]byte("partial"))
-		return errors.New("boom")
-	}
-
-	if err := writeFileAtomic(path, failing); err == nil {
-		t.Fatal("failed write returned nil")
-	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Errorf("failed write created %s (%v)", path, err)
-	}
-
-	if err := os.WriteFile(path, []byte("existing"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("existing content"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeFileAtomic(path, failing); err == nil {
-		t.Fatal("failed write returned nil")
-	}
-	if data, _ := os.ReadFile(path); string(data) != "existing" {
-		t.Errorf("failed write changed the existing file to %q", data)
-	}
-
-	if err := writeFileAtomic(path, func(w io.Writer) error {
+	if err := writeOutput(subsystemOutputFile, path, func(w io.Writer) error {
 		_, err := w.Write([]byte("new"))
 		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if data, _ := os.ReadFile(path); string(data) != "new" {
-		t.Errorf("successful write left %q", data)
+		t.Errorf("write left %q, want the file truncated to %q", data, "new")
+	}
+	if st, err := os.Stat(path); err != nil {
+		t.Fatal(err)
+	} else if runtime.GOOS != "windows" && st.Mode().Perm() != 0o600 {
+		t.Errorf("mode %#o, want the existing 0600 kept", st.Mode().Perm())
 	}
 	entries, _ := os.ReadDir(dir)
 	if len(entries) != 1 {
 		t.Errorf("directory has %d entries, want only out.wav: %v", len(entries), entries)
+	}
+
+	err := writeOutput(subsystemOutputFile, path, func(w io.Writer) error {
+		return errors.New("disk full")
+	})
+	var oe *outputError
+	if !errors.As(err, &oe) || oe.Code != codeWriteFailed {
+		t.Fatalf("failed write returned %v, want a write-failed outputError", err)
+	}
+	want := "piper-plus: output-file: write-failed (" + path + ": disk full)"
+	if got := cliErrorLine(fmt.Errorf("context: %w", err)); got != want {
+		t.Errorf("error line %q, want %q", got, want)
+	}
+}
+
+// A synthesis that failed inside ONNX Runtime is the inference line, on one
+// line, with no context after it.
+func TestCLIErrorLineInferenceRunFailed(t *testing.T) {
+	t.Parallel()
+	err := fmt.Errorf("synthesis failed on line 2: %w", &piperplus.InferenceError{
+		Msg: "ONNX inference failed", Err: errors.New("Non-zero status code\n returned while running Gather"), RunFailed: true,
+	})
+	want := "piper-plus: inference: run-failed (Non-zero status code returned while running Gather)"
+	if got := cliErrorLine(err); got != want {
+		t.Errorf("cliErrorLine = %q, want %q", got, want)
+	}
+	// Building the inputs is not an ONNX Runtime run.
+	other := &piperplus.InferenceError{Msg: "failed to create input tensors", Err: errors.New("bad shape")}
+	if got := cliErrorLine(other); strings.HasPrefix(got, "piper-plus: inference: run-failed") {
+		t.Errorf("cliErrorLine(%v) = %q, want the formatCLIError line", other, got)
 	}
 }

@@ -498,7 +498,7 @@ public static class SessionFactory
             for (int i = 0; i < runs; i++)
             {
                 feedObserver?.Invoke(feed.Names, feed.Values);
-                using var runOptions = new RunOptions();
+                using var runOptions = new RunOptions { LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_FATAL };
                 using IDisposableReadOnlyCollection<OrtValue> results = session.Run(
                     runOptions, feed.Names, feed.Values, outputNames);
 
@@ -539,7 +539,14 @@ public static class SessionFactory
     /// invalid <c>PIPER_PLUS_INTRA_THREADS</c> value.</param>
     internal static SessionOptions ConfigureSessionOptions(ILogger? logger = null)
     {
-        var options = new SessionOptions();
+        var options = new SessionOptions
+        {
+            // ONNX Runtime's own log lines ("[E:onnxruntime:, sequential_executor.cc ...]",
+            // the optimized-model serialization warning) do not reach stderr: a
+            // failed run reaches the caller once, as the exception
+            // (docs/spec/output-file-contract.toml [ort_log]).
+            LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_FATAL,
+        };
 
         // ORT_ENABLE_ALL: セッション作成時にグラフ最適化を一度実行し、
         // 以降の推論コストを削減する (COLD-M1)。

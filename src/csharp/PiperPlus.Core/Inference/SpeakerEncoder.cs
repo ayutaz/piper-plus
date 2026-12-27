@@ -150,6 +150,10 @@ public sealed class SpeakerEncoder : IDisposable
                 : GraphOptimizationLevel.ORT_ENABLE_ALL,
             IntraOpNumThreads = 2,
             InterOpNumThreads = 1,
+
+            // No ONNX Runtime log line on stderr, as for the model's session
+            // (docs/spec/output-file-contract.toml [ort_log]).
+            LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_FATAL,
         };
 
         return new InferenceSession(modelPath, options);
@@ -217,7 +221,7 @@ public sealed class SpeakerEncoder : IDisposable
             outputNames = ["output"];
         }
 
-        using var runOptions = new RunOptions();
+        using var runOptions = new RunOptions { LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_FATAL };
         using IDisposableReadOnlyCollection<OrtValue> results = _session.Run(runOptions, inputNames, inputValues, outputNames);
 
         ReadOnlySpan<float> embedding = results[0].GetTensorDataAsSpan<float>();

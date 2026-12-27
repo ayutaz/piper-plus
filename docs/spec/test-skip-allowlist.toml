@@ -251,6 +251,22 @@ platforms = ["windows"]
 reason = "Tests Unix directory permissions; runs on Linux and macOS."
 
 [[entry]]
+runtime = "python"
+test = "src/python/tests/test_infer_onnx_streaming_closed_stdout.py::test_stdout_closed_early_is_exit_0_and_silent"
+reason_pattern = "^EPIPE on a closed pipe is POSIX here$"
+kind = "harmless"
+platforms = ["windows"]
+reason = "Closes the reader of the streaming CLI's stdout and expects EPIPE handling; runs on Linux and macOS. The Windows EINVAL form of a closed pipe is covered by test_output_file_windows_closed_pipe.py."
+
+[[entry]]
+runtime = "csharp"
+test = "PiperPlus.Core.Tests.WavWriterTests.WriteToFile_*"
+reason_pattern = "Symlinks need a privilege on Windows|mkfifo are POSIX|made with ln, which Windows does not have"
+kind = "harmless"
+platforms = ["windows"]
+reason = "The output-file cases of WavWriter that need a symlink (a privilege on Windows), a FIFO (mkfifo) or a hard link made with ln; they run on Linux and macOS (docs/spec/output-file-contract.toml)."
+
+[[entry]]
 runtime = "csharp"
 test = "PiperPlus.Core.Tests.CliWorkingDirectoryTests.Version_FromDeletedParentDirectory_Succeeds"
 kind = "harmless"
@@ -899,3 +915,51 @@ reason_pattern = "(?s)^Could not build speaker_embedding fixture: .*No module na
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra; the fixture model is built with torch (tests/fixtures/mb_istft_speaker_embedding/build_fixture.py)."
+
+# ---------------------------------------------------------------------------
+# Output-file contract (docs/spec/output-file-contract.toml): each case of
+# tests/fixtures/output_file/output_file_cases.json names the platforms it
+# runs on; a CLI test skips the cases for another OS (and, as root, the cases
+# that rely on permission bits). Every case runs on the OS it names.
+# ---------------------------------------------------------------------------
+
+[[entry]]
+runtime = "python"
+test = "src/python_run/tests/test_cli_output_file.py::*"
+reason_pattern = "^(case \\S+ is for \\[[^]]*\\], not (posix|linux|macos|windows)|case \\S+ needs a non-root user \\(permission bits\\)|(symlinks|hard links) and modes are POSIX here)$"
+kind = "harmless"
+reason = "Fixture cases for another OS (windows-dev-stdout-is-a-path on POSIX, the POSIX device and permission cases on Windows); each runs in the job of the OS it names."
+
+[[entry]]
+runtime = "python"
+test = "src/python/tests/test_infer_onnx_output_file.py::*"
+reason_pattern = "^(case \\S+ is for \\[[^]]*\\], not (posix|linux|macos|windows)|case \\S+ needs a non-root user \\(permission bits\\))$"
+kind = "harmless"
+reason = "Same as the runtime entry: fixture cases for another OS run in the job of the OS they name."
+
+[[entry]]
+runtime = "python"
+test = "src/python/tests/test_docker_inference_output_file.py::*"
+reason_pattern = "^(case \\S+ is for \\[[^]]*\\], not (posix|linux|macos|windows)|case \\S+ needs a non-root user \\(permission bits\\))$"
+kind = "harmless"
+reason = "Same as the runtime entry: fixture cases for another OS run in the job of the OS they name."
+
+[[entry]]
+runtime = "cpp"
+test = "Fixture/OutputFileCase.MatchesFixture/*"
+kind = "harmless"
+reason = "GTEST_SKIP for fixture cases of another OS (or permission cases under root); each case runs in the C++ job of the OS it names."
+
+[[entry]]
+runtime = "go"
+test = "TestCLI_OutputFile"
+reason_pattern = "^ONNX_RUNTIME_SHARED_LIBRARY_PATH not set$"
+kind = "harmless"
+reason = "Runs the CLI on the output-file fixture, so it needs ONNX Runtime. It skips only where ONNX_RUNTIME_SHARED_LIBRARY_PATH is unset (a local run without ORT); the go-ci integration-test job sets it and runs the test."
+
+[[entry]]
+runtime = "go"
+test = "TestCLI_OutputFileStderrCarriesNothingElse"
+reason_pattern = "^ONNX_RUNTIME_SHARED_LIBRARY_PATH not set$"
+kind = "harmless"
+reason = "Same as TestCLI_OutputFile: needs ONNX Runtime, which the go-ci integration-test job provides."

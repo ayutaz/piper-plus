@@ -34,6 +34,13 @@ const (
 	dynamicBlockBaseKey = "session.dynamic_block_base"
 	dynamicBlockBase    = 4
 
+	// sessionLogSeverity keeps ONNX Runtime's own log lines
+	// ("[E:onnxruntime:...]") off stderr: an error reaches the caller once,
+	// as the returned error (docs/spec/output-file-contract.toml [ort_log],
+	// session_log_severity = 4). Every session the package creates (the
+	// model and the speaker encoder) uses it.
+	sessionLogSeverity = ort.LoggingLevelFatal
+
 	envIntraThreads  = "PIPER_PLUS_INTRA_THREADS"
 	envDisableWarmup = "PIPER_PLUS_DISABLE_WARMUP"
 )
@@ -96,6 +103,7 @@ func applySessionContract(sessOpts *ort.SessionOptions, logger *slog.Logger) err
 		name string
 		fn   func() error
 	}{
+		{"log severity", func() error { return sessOpts.SetLogSeverityLevel(sessionLogSeverity) }},
 		{"intra-op threads", func() error { return sessOpts.SetIntraOpNumThreads(intra) }},
 		{"inter-op threads", func() error { return sessOpts.SetInterOpNumThreads(interOpThreads) }},
 		{"graph optimization level", func() error { return sessOpts.SetGraphOptimizationLevel(graphOptimizationLevel) }},

@@ -40,6 +40,15 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
+
+# isort: split
+# pyopenjtalk (under piper_plus_g2p) imports onnxruntime on its own; the first
+# import must be the one that keeps ONNX Runtime's start-up lines off stderr
+# (docs/spec/output-file-contract.toml [ort_log]).
+import piper_train.quiet_onnxruntime  # noqa: F401
+
+
+# isort: split
 from piper_plus_g2p.base import Phonemizer
 from piper_plus_g2p.ssml import SSMLParser, is_ssml_envelope
 from piper_train.infer_onnx import (
@@ -62,6 +71,15 @@ from piper_train.ort_utils import (
     resolve_session_speaker_embedding_dim,
     run_and_read_outputs,
     warmup_onnx_session,
+)
+from piper_train.output_file import (
+    ErrorLine,
+    carries_stderr,
+    exit_quietly_on_closed_stream,
+    is_std_stream,
+    ort_run_failures,
+    silence_diagnostics,
+    write_output,
 )
 
 
@@ -873,8 +891,17 @@ def main():
         else:
             config_path = str(Path(args.model).parent / "config.json")
 
+    # When --output names stderr (CLI mode), stderr carries the WAV and
+    # nothing else but the error line of a failed run: no log, no warning,
+    # no model usage notice (docs/spec/output-file-contract.toml
+    # [std_device] nothing_else_on_that_stream). Decided from the start-up
+    # flags, as the Go and Rust CLIs do.
+    diag = sys.stderr
+    if not args.server and carries_stderr(args.output):
+        diag = silence_diagnostics()
+
     # Usage notice for models with terms (docs/reference/model-resolution.md §9)
-    print_model_notice(args.model)
+    print_model_notice(args.model, stream=diag)
 
     # A model that cannot be loaded as given (the speaker_embedding width,
     # docs/spec/inference-input-contract.toml [speaker_embedding.resolution])
@@ -903,22 +930,47 @@ def main():
         # line on stderr with a non-zero exit, no stack trace and no file
         # (docs/spec/onnx-io-signature.toml [runtime_feed.cli]).
         try:
-            audio = engine.synthesize(
-                args.text,
-                language=args.language,
-                speaker_id=args.speaker_id,
-                noise_scale=args.noise_scale,
-                length_scale=args.length_scale,
-                noise_scale_w=args.noise_w,
-            )
+            with ort_run_failures():
+                audio = engine.synthesize(
+                    args.text,
+                    language=args.language,
+                    speaker_id=args.speaker_id,
+                    noise_scale=args.noise_scale,
+                    length_scale=args.length_scale,
+                    noise_scale_w=args.noise_w,
+                )
         except LanguageNotInModelError as e:
             parser.error(f"--language: {e}")
+        except ErrorLine as e:
+            raise SystemExit(e.line) from None
         except ValueError as e:
             if str(e).startswith("piper-plus: "):
                 raise SystemExit(str(e)) from None
             raise
-        sf.write(args.output, audio, engine.sample_rate)
-        print(f"Audio saved to: {args.output}")
+        _write_cli_output(args.output, audio, engine.sample_rate)
+
+
+def _write_cli_output(path: str, audio: np.ndarray, sample_rate: int) -> None:
+    """``--output``: the WAV, made in memory, written by the output-file contract.
+
+    ``--output`` is this CLI's ``--output-file``
+    (``docs/spec/output-file-contract.toml``): the path is opened and
+    truncated (symlink followed, mode kept, no parent made, no rename), a
+    name of stdout / stderr (``-``, ``/dev/stdout``, ...) goes to that fd,
+    and a path that cannot be written is one ``piper-plus: output-file:
+    <code> (<path>...)`` line with exit 1. Nothing else goes to stdout; a
+    stdout reader that went away ends the run with exit 0 and no message.
+    """
+    buf = io.BytesIO()
+    sf.write(buf, audio, sample_rate, format="WAV", subtype="PCM_16")
+    try:
+        write_output(path, buf.getvalue(), "output-file")
+    except ErrorLine as e:
+        raise SystemExit(e.line) from None
+    except BrokenPipeError:
+        exit_quietly_on_closed_stream()
+    if not is_std_stream(path):
+        _LOGGER.info("Audio saved to: %s", path)
 
 
 def _parse_api_keys(raw: str | None) -> set[str]:

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import io
 import json
 import logging
 import os
@@ -32,6 +33,12 @@ from .ort_utils import (
     run_and_read_outputs,
     short_repr,
     warmup_onnx_session,
+)
+from .output_file import (
+    ErrorLine,
+    ensure_output_dir,
+    ort_run_failures,
+    write_output,
 )
 from .vits.utils import audio_float_to_int16
 from .vits.wavfile import write as write_wav
@@ -974,12 +981,23 @@ def _extract_speaker_embedding_from_audio(
         preprocess_audio,
     )
 
+    # Log severity 4 (fatal only), as the model's session: ONNX Runtime's
+    # own lines stay off stderr, and a run that fails is the CLI's one
+    # "piper-plus: inference: run-failed" line, exit 1
+    # (docs/spec/output-file-contract.toml [ort_log]).
+    encoder_options = onnxruntime.SessionOptions()
+    encoder_options.log_severity_level = 4
     encoder_session = onnxruntime.InferenceSession(
         str(encoder_path),
+        sess_options=encoder_options,
         providers=["CPUExecutionProvider"],
     )
     fbank = preprocess_audio(audio_path)
-    embedding = extract_embedding(encoder_session, fbank)
+    try:
+        with ort_run_failures():
+            embedding = extract_embedding(encoder_session, fbank)
+    except ErrorLine as e:
+        raise SystemExit(e.line) from None
     _LOGGER.info(
         "Extracted speaker embedding from %s (norm=%.4f)",
         audio_path,
@@ -1881,7 +1899,13 @@ def main():
         print_model_notice(model_arg, args.model)
 
     args.output_dir = Path(args.output_dir)
-    args.output_dir.mkdir(parents=True, exist_ok=True)
+    # Created with its parents; a path that is not a directory is one
+    # "piper-plus: output-dir: not-a-directory" line, exit 1
+    # (docs/spec/output-file-contract.toml [output_dir]).
+    try:
+        ensure_output_dir(args.output_dir)
+    except ErrorLine as e:
+        raise SystemExit(e.line) from None
 
     # config.json: required with --text, optional for JSONL input (it then
     # supplies the inference scales and speaker_embedding_dim). An explicit
@@ -2223,8 +2247,13 @@ def main():
         start_time = time.perf_counter()
         # Outputs by name ("output" / "durations"); a non-float32 audio
         # output raises "piper-plus: output: wrong-dtype".
+        # A run that fails inside ONNX Runtime is one "piper-plus:
+        # inference: run-failed" line (output-file contract [ort_log]).
         try:
-            audio, durations = run_and_read_outputs(model, inputs)
+            with ort_run_failures():
+                audio, durations = run_and_read_outputs(model, inputs)
+        except ErrorLine as e:
+            raise SystemExit(e.line) from None
         except ValueError as e:
             raise SystemExit(str(e)) from None
         audio = audio_float_to_int16(audio.squeeze())
@@ -2263,8 +2292,25 @@ def main():
             output_path = args.output_dir / "output.wav"
         else:
             output_path = args.output_dir / f"{utt_id}.wav"
-        write_wav(str(output_path), args.sample_rate, audio)
+        _write_output_wav(output_path, args.sample_rate, audio)
         _LOGGER.info("Wrote: %s", output_path)
+
+
+def _write_output_wav(output_path: Path, sample_rate: int, audio: np.ndarray) -> None:
+    """Write one WAV of ``--output-dir`` by the output-file contract.
+
+    The bytes are made in memory, then the path is opened, truncated and
+    written (symlink followed, mode and hard links kept, no rename). A path
+    that cannot be written is one ``piper-plus: output-dir: <code>
+    (<path>...)`` line with exit 1, no traceback
+    (docs/spec/output-file-contract.toml).
+    """
+    buffer = io.BytesIO()
+    write_wav(buffer, sample_rate, audio)
+    try:
+        write_output(output_path, buffer.getvalue(), "output-dir")
+    except ErrorLine as e:
+        raise SystemExit(e.line) from None
 
 
 if __name__ == "__main__":

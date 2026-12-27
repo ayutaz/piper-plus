@@ -29,6 +29,7 @@ FILES = {
     "js": "src/wasm/openjtalk-web/src/timing.js",
     "csharp": "src/csharp/PiperPlus.Core/Inference/TimingWriter.cs",
     "cpp": "src/cpp/main.cpp",
+    "cpp_writer": "src/cpp/cli_output_file.hpp",
 }
 
 
@@ -85,33 +86,24 @@ def test_a_copy_of_the_repository_passes(gate, repo: Path, capsys) -> None:
     assert rc == 0, out
 
 
-# ---- C++: every ofstream, not only timingFile ------------------------------
+# ---- C++: every ofstream, not only timingFile; the writer opens binary ----
+
+_TIMING_WRITE = (
+    'piper_plus::writeOutput("output-timing", runConfig.outputTimingGiven, '
+    "timingFile.str());"
+)
 
 
-def test_cpp_a_wav_ofstream_without_binary_fails(gate, repo: Path, capsys) -> None:
+def test_cpp_an_ofstream_without_binary_fails(gate, repo: Path, capsys) -> None:
     _edit(
         repo,
         "cpp",
-        "ofstream audioFile(outputPath.string(), ios::binary);",
-        "ofstream audioFile(outputPath.string());",
-        count=2,
+        _TIMING_WRITE,
+        _TIMING_WRITE + "\n          std::ofstream audioFile(outputPath.string());",
     )
     rc, out = _run(gate, repo, capsys)
     assert rc == 1
     assert "cpp" in out and "audioFile" in out, out
-
-
-def test_cpp_timing_binary_only_in_a_comment_fails(gate, repo: Path, capsys) -> None:
-    _edit(
-        repo,
-        "cpp",
-        "ofstream timingFile(runConfig.outputTimingPath.value(), ios::binary);",
-        "ofstream timingFile(runConfig.outputTimingPath.value());"
-        "  // was: ofstream timingFile(path, ios::binary)",
-    )
-    rc, out = _run(gate, repo, capsys)
-    assert rc == 1
-    assert "timingFile" in out, out
 
 
 def test_cpp_a_stream_opened_later_without_binary_fails(
@@ -120,26 +112,51 @@ def test_cpp_a_stream_opened_later_without_binary_fails(
     _edit(
         repo,
         "cpp",
-        "ofstream timingFile(runConfig.outputTimingPath.value(), ios::binary);",
-        "ofstream timingFile;\n"
-        "    timingFile.open(runConfig.outputTimingPath.value());",
+        _TIMING_WRITE,
+        _TIMING_WRITE + "\n          std::ofstream extraFile;\n"
+        "          extraFile.open(runConfig.outputTimingPath.value());",
     )
     rc, out = _run(gate, repo, capsys)
     assert rc == 1
-    assert "timingFile" in out, out
+    assert "extraFile" in out, out
 
 
-def test_cpp_without_a_timing_stream_fails(gate, repo: Path, capsys) -> None:
+def test_cpp_without_a_timing_write_fails(gate, repo: Path, capsys) -> None:
     _edit(
         repo,
         "cpp",
-        "ofstream timingFile(runConfig.outputTimingPath.value(), ios::binary);",
-        "// ofstream timingFile(runConfig.outputTimingPath.value(), ios::binary);\n"
-        "    std::ostream &timingFile = std::cout;",
+        _TIMING_WRITE,
+        "// " + _TIMING_WRITE + "\n          std::cout << timingFile.str();",
     )
     rc, out = _run(gate, repo, capsys)
     assert rc == 1
     assert "outputTimingPath" in out, out
+
+
+def test_cpp_a_binary_timing_ofstream_still_passes(gate, repo: Path, capsys) -> None:
+    _edit(
+        repo,
+        "cpp",
+        _TIMING_WRITE,
+        "std::ofstream timingOut(runConfig.outputTimingPath.value(), std::ios::binary);\n"
+        "          timingOut << timingFile.str();",
+    )
+    rc, out = _run(gate, repo, capsys)
+    assert rc == 0, out
+
+
+def test_cpp_writer_without_o_binary_fails(gate, repo: Path, capsys) -> None:
+    _edit(repo, "cpp_writer", "| _O_BINARY ", "")
+    rc, out = _run(gate, repo, capsys)
+    assert rc == 1
+    assert "_O_BINARY" in out and "cli_output_file.hpp" in out, out
+
+
+def test_cpp_writer_o_binary_only_in_a_comment_fails(gate, repo: Path, capsys) -> None:
+    _edit(repo, "cpp_writer", "| _O_BINARY ", "/* | _O_BINARY */ ")
+    rc, out = _run(gate, repo, capsys)
+    assert rc == 1
+    assert "_O_BINARY" in out, out
 
 
 # ---- Python / Rust / Go / JS: LF must be a literal in code ----------------

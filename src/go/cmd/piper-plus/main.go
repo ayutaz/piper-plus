@@ -149,10 +149,32 @@ func appendWarmupOption(opts []piperplus.LoadOption, noWarmup bool) []piperplus.
 }
 
 func main() {
+	ignoreSIGPIPE()
 	if err := rootCmd.Execute(); err != nil {
-		_, _ = fmt.Fprintln(os.Stderr, formatCLIError(err))
+		if errors.Is(err, errBrokenPipe) {
+			// The reader of stdout went away: stop, no message, exit 0
+			// (docs/spec/output-file-contract.toml [std_device]).
+			os.Exit(0)
+		}
+		_, _ = fmt.Fprintln(os.Stderr, cliErrorLine(err))
 		os.Exit(1)
 	}
+}
+
+// cliErrorLine is the one stderr line of a failed run. An output that could
+// not be written and a synthesis that failed inside ONNX Runtime print the
+// line of docs/spec/output-file-contract.toml [error_line] as it is
+// ("piper-plus: <subsystem>: <code> (<path>)"), with no context after it;
+// every other error goes through formatCLIError.
+func cliErrorLine(err error) string {
+	var oe *outputError
+	if errors.As(err, &oe) {
+		return oe.Error()
+	}
+	if line, ok := inferenceRunFailedLine(err); ok {
+		return line
+	}
+	return formatCLIError(err)
 }
 
 // formatCLIError renders err as the one stderr line of a failed run
@@ -291,7 +313,16 @@ func runSynthesize(cmd *cobra.Command, args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
-	logger := newCLILogger(cmd.ErrOrStderr())
+	// diag is where the log, the model usage notice and the durations line
+	// go. When the audio or the timing goes to stderr nothing else is
+	// written there (docs/spec/output-file-contract.toml [std_device]
+	// nothing_else_on_that_stream); the error line of a failed run is still
+	// printed, as no WAV is written then.
+	diag := cmd.ErrOrStderr()
+	if stderrCarriesOutput(outputFile, timingOutput) {
+		diag = io.Discard
+	}
+	logger := newCLILogger(diag)
 	// Library code that logs through the default logger (the G2P's
 	// "unknown phoneme token" warning) follows the same level, so --quiet
 	// silences it too.
@@ -316,7 +347,7 @@ func runSynthesize(cmd *cobra.Command, args []string) error {
 
 	// --download-model: download a catalog model by name, or a model by URL, and exit.
 	if downloadModel != "" {
-		printModelNotice(cmd.ErrOrStderr(), downloadModel)
+		printModelNotice(diag, downloadModel)
 		mgr := piperplus.NewModelManager(modelDir, logger)
 		path, err := downloadModelArg(ctx, mgr, downloadModel)
 		if err != nil {
@@ -341,7 +372,7 @@ func runSynthesize(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	modelPath = resolved
-	printModelNotice(cmd.ErrOrStderr(), modelInput, modelPath)
+	printModelNotice(diag, modelInput, modelPath)
 
 	// Parse --phoneme-silence flags ("phoneme:seconds" format).
 	var phonemeSilenceMap map[string]float64
@@ -618,7 +649,7 @@ func buildSynthOptsFromJSONL(input *jsonlInput) []piperplus.SynthesisOption {
 // runTextMode synthesizes a single --text utterance (fix #1).
 func runTextMode(ctx context.Context, voice *piperplus.Voice, logger *slog.Logger) error {
 	if streaming {
-		if err := streamText(ctx, voice, os.Stdout, textInput, buildSynthOpts()...); err != nil {
+		if err := streamText(ctx, voice, stdout, textInput, buildSynthOpts()...); err != nil {
 			return fmt.Errorf("synthesis failed: %w", err)
 		}
 		logger.Info("streamed")
@@ -668,7 +699,7 @@ func runBatchMode(ctx context.Context, voice *piperplus.Voice, logger *slog.Logg
 		}
 
 		if streaming {
-			if err := streamLine(ctx, voice, os.Stdout, line); err != nil {
+			if err := streamLine(ctx, voice, stdout, line); err != nil {
 				return fmt.Errorf("synthesis failed on line %d: %w", lineNum, err)
 			}
 			logger.Info("streamed", "line", lineNum)
@@ -721,7 +752,7 @@ func runJSONLMode(ctx context.Context, voice *piperplus.Voice, logger *slog.Logg
 		}
 
 		if streaming {
-			if err := streamJSONL(ctx, voice, os.Stdout, input); err != nil {
+			if err := streamJSONL(ctx, voice, stdout, input); err != nil {
 				return fmt.Errorf("synthesis failed on line %d: %w", lineNum, err)
 			}
 			logger.Info("streamed", "line", lineNum)
@@ -733,8 +764,16 @@ func runJSONLMode(ctx context.Context, voice *piperplus.Voice, logger *slog.Logg
 			return fmt.Errorf("synthesis failed on line %d: %w", lineNum, err)
 		}
 
+		// The line's output_file names its WAV, else --output-file, else
+		// line_NNN.wav in --output-dir (docs/spec/output-file-contract.toml
+		// [scope] jsonl_output_file). Several lines with --output-file and
+		// no output_file write the same path, one after the other.
+		outFile := input.OutputFile
+		if outFile == "" {
+			outFile = outputFile
+		}
 		filename := fmt.Sprintf("line_%03d.wav", lineNum)
-		if err := writeResult(ctx, result, "", outputDir, filename, jsonlTrailingSilence(input)); err != nil {
+		if err := writeResult(ctx, result, outFile, outputDir, filename, jsonlTrailingSilence(input)); err != nil {
 			return err
 		}
 
@@ -879,76 +918,26 @@ func lineTrailingSilence(line string) float64 {
 
 // writeResult writes a SynthesisResult, followed by silenceSeconds of
 // silence (--sentence-silence, or 0 after SSML), to the appropriate output
-// target. --streaming does not reach it (streamText / streamJSONL write to
-// stdout themselves); the streaming check is kept so raw PCM never goes to a
-// file under it.
+// target: outFile (--output-file, a JSONL line's output_file) when given,
+// else defaultName in outDir (--output-dir, created when missing), by the
+// rules of docs/spec/output-file-contract.toml (writeOutput). It runs after
+// the synthesis, so a failed synthesis leaves no file. --streaming does not
+// reach it (streamText / streamJSONL write to stdout themselves); the
+// streaming check is kept so raw PCM never goes to a file under it.
 func writeResult(_ context.Context, result *piperplus.SynthesisResult, outFile, outDir, defaultName string, silenceSeconds float64) error {
 	result = withSentenceSilence(result, silenceSeconds)
 	if streaming || outputRaw {
-		_, err := io.Copy(os.Stdout, result.RawPCMReader())
+		_, err := io.Copy(stdout, result.RawPCMReader())
 		return err
 	}
 
-	if outFile == "-" {
-		return result.WriteWAV(os.Stdout)
+	if outFile != "" {
+		return writeOutput(subsystemOutputFile, outFile, result.WriteWAV)
 	}
-
-	path := outFile
-	if path == "" {
-		path = filepath.Join(outDir, defaultName)
+	if err := ensureOutputDir(outDir); err != nil {
+		return err
 	}
-
-	// Ensure output directory exists.
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("failed to create output directory %s: %w", dir, err)
-	}
-
-	return writeFileAtomic(path, result.WriteWAV)
-}
-
-// writeFileAtomic writes path through a temporary file in the same
-// directory that is renamed over path once write succeeded. A failed write
-// leaves no file behind and does not touch an existing path
-// (docs/spec/onnx-io-signature.toml [runtime_feed.cli]
-// leave_output_on_failure = false).
-func writeFileAtomic(path string, write func(io.Writer) error) (err error) {
-	if st, statErr := os.Stat(path); statErr == nil && !st.Mode().IsRegular() {
-		// A device or pipe (/dev/stdout, a FIFO) cannot be replaced by a
-		// rename: write to it directly.
-		f, openErr := os.OpenFile(path, os.O_WRONLY, 0)
-		if openErr != nil {
-			return fmt.Errorf("failed to open output %s: %w", path, openErr)
-		}
-		defer func() { _ = f.Close() }()
-		if err = write(f); err != nil {
-			return fmt.Errorf("failed to write WAV to %s: %w", path, err)
-		}
-		return nil
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
-	if err != nil {
-		return fmt.Errorf("failed to create output file %s: %w", path, err)
-	}
-	defer func() {
-		if err != nil {
-			_ = tmp.Close()
-			_ = os.Remove(tmp.Name())
-		}
-	}()
-	if err = write(tmp); err != nil {
-		return fmt.Errorf("failed to write WAV to %s: %w", path, err)
-	}
-	if err = tmp.Chmod(0o644); err != nil {
-		return fmt.Errorf("failed to write WAV to %s: %w", path, err)
-	}
-	if err = tmp.Close(); err != nil {
-		return fmt.Errorf("failed to write WAV to %s: %w", path, err)
-	}
-	if err = os.Rename(tmp.Name(), path); err != nil {
-		return fmt.Errorf("failed to write WAV to %s: %w", path, err)
-	}
-	return nil
+	return writeOutput(subsystemOutputDir, filepath.Join(outDir, defaultName), result.WriteWAV)
 }
 
 // writeTiming writes phoneme timing data if --output-timing is set and durations are available.
@@ -957,7 +946,7 @@ func writeTiming(result *piperplus.SynthesisResult, voice *piperplus.Voice, logg
 }
 
 func timingPathForLine(path string, line int) string {
-	if path == "" || path == "-" {
+	if path == "" || stdDevice(path) != 0 {
 		return path
 	}
 	ext := filepath.Ext(path)
@@ -1023,7 +1012,11 @@ func writeTimingFile(result *piperplus.SynthesisResult, voice *piperplus.Voice, 
 				Detail: "this synthesis has no aligned durations",
 			}
 		}
-		_, _ = fmt.Fprintf(os.Stderr, "%s; no timing written to %s\n", reason, path)
+		// Not printed when stderr carries the audio or the timing
+		// ([std_device] nothing_else_on_that_stream).
+		if !stderrCarriesOutput(outputFile, timingOutput) {
+			_, _ = fmt.Fprintf(os.Stderr, "%s; no timing written to %s\n", reason, path)
+		}
 		return nil
 	}
 
@@ -1048,13 +1041,13 @@ func writeTimingFile(result *piperplus.SynthesisResult, voice *piperplus.Voice, 
 		return fmt.Errorf("unknown timing format: %q (expected json, tsv, or srt)", timingFormat)
 	}
 
-	if path == "-" {
-		_, err = os.Stdout.Write(data)
+	// Written after the WAV, by the rules of the WAV
+	// (docs/spec/output-file-contract.toml [timing]).
+	if err := writeOutput(subsystemOutputTiming, path, func(w io.Writer) error {
+		_, err := w.Write(data)
 		return err
-	}
-
-	if err := os.WriteFile(path, data, 0o644); err != nil {
-		return fmt.Errorf("failed to write timing to %s: %w", path, err)
+	}); err != nil {
+		return err
 	}
 
 	logger.Info("timing written", "path", path, "format", timingFormat)
