@@ -30,16 +30,38 @@ _PACKAGE_PARENT = str(Path(piper_plus.__file__).resolve().parent.parent)
 _ENTER_REMOVE_AND_EXEC = 'cd "$1" && rmdir "$1" && shift && exec "$@"'
 
 
+def _hide_torch(root: Path) -> Path:
+    """A directory whose ``torch`` package fails to import.
+
+    ``piper_plus.voice`` imports ``piper_train.ort_utils``, and
+    ``piper_train/__init__.py`` loads ``torch`` when it is installed (its
+    ``_compat`` shims for checkpoints). An installed ``piper-plus`` has no
+    torch and skips that on ``ImportError``; the CI jobs install the training
+    extras too, and on Linux torch's oneMKL then aborts in a deleted working
+    directory ("Cannot load libtorch_cpu.so"), which is torch's limit, not the
+    CLI's. The child gets this directory first on its import path so it runs
+    as an installed ``piper-plus`` does.
+    """
+    stub = root / "no_torch" / "torch"
+    stub.mkdir(parents=True)
+    (stub / "__init__.py").write_text(
+        'raise ImportError("torch is hidden: the CLI runs as an installed piper-plus")\n',
+        encoding="utf-8",
+    )
+    return stub.parent
+
+
 def _run_from_removed_directory(
-    directory: Path, *command: str
+    directory: Path, hidden: Path, *command: str
 ) -> subprocess.CompletedProcess:
     env = dict(os.environ)
     env["PIPER_PLUS_DISABLE_WARMUP"] = "1"
     # Some CI jobs import piper_plus from the working directory instead of an
     # installed package; that directory is gone here, so put the package's
-    # parent (as an absolute path) first on the child's import path.
+    # parent (as an absolute path) on the child's import path, after the
+    # directory that hides torch.
     env["PYTHONPATH"] = os.pathsep.join(
-        p for p in (_PACKAGE_PARENT, env.get("PYTHONPATH", "")) if p
+        p for p in (str(hidden), _PACKAGE_PARENT, env.get("PYTHONPATH", "")) if p
     )
     return subprocess.run(  # noqa: S603 — /bin/sh, sys.executable and args are trusted
         ["/bin/sh", "-c", _ENTER_REMOVE_AND_EXEC, "sh", str(directory), *command],
@@ -69,7 +91,9 @@ def test_entry_point_flag_works_from_a_deleted_working_directory(
     doomed = tmp_path / "doomed"
     doomed.mkdir()
 
-    result = _run_from_removed_directory(doomed, sys.executable, "-m", module, flag)
+    result = _run_from_removed_directory(
+        doomed, _hide_torch(tmp_path), sys.executable, "-m", module, flag
+    )
 
     assert not doomed.exists(), "the shell did not remove the working directory"
     assert result.returncode == 0, (
