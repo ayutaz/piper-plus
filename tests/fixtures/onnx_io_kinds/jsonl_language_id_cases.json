@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "description": "A CLI's JSONL line with an integer language_id, read against the model's config.json. Each case runs <model>.onnx with <model>.onnx.json after config_patch (a null value removes the key). expect.result: 'warn' = one warning line on stderr (none with --quiet), exit 0, the graph's lid is fed expect.lid (0); 'pass' = no warning, exit 0, lid is fed expect.lid; 'error' = one stderr line, non-zero exit, no audio written (an existing file is left as it was) and no inference. The error wording is each runtime's own.",
+  "description": "A CLI's JSONL line with an integer language_id, read against the model's config.json. Each case runs <model>.onnx with <model>.onnx.json after config_patch (a null value removes the key). expect.result: 'warn' = one warning line on stderr (none with --quiet), exit 0, the graph's lid is fed expect.lid (0); 'pass' = no warning, exit 0, lid is fed expect.lid; 'error' = one stderr line that starts with expect.line_prefix, exit 1, no audio written (an existing file is left as it was) and no inference.",
   "spec": "docs/spec/cli-flag-contract.toml [language_resolution.jsonl_language_id]",
   "generator": "tests/fixtures/onnx_io_kinds/build_jsonl_language_id_cases.py",
   "source": "piper_train.infer_onnx._resolve_jsonl_languages",
@@ -190,7 +190,8 @@
         "language_id": 5
       },
       "expect": {
-        "result": "error"
+        "result": "error",
+        "line_prefix": "piper-plus: language_id: out-of-range"
       }
     },
     {
@@ -246,7 +247,8 @@
         "language_id": 5
       },
       "expect": {
-        "result": "error"
+        "result": "error",
+        "line_prefix": "piper-plus: language_id: out-of-range"
       }
     }
   ]

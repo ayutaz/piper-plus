@@ -532,6 +532,45 @@ def expected_feeds(
     }
 
 
+# A caller that passes a speaker id and an embedding together
+# (docs/spec/cli-flag-contract.toml [speaker_resolution] speaker_with_embedding
+# = "both-fed"; the CLIs' --speaker with --speaker-embedding, an API call with
+# both). Kept out of expected_feed: the runtimes' tests iterate those
+# scenarios and map each name to their own arguments.
+COMBINED_SCENARIO = "with_embedding_and_speaker_id_1"
+
+
+def combined_feeds(
+    path: Path, language_id: int | None, config_dim: int | None = None
+) -> dict | None:
+    """expected_feed_combined: speaker id 1 and the caller embedding together.
+
+    None when the graph has no speaker_embedding. Computed by
+    ``build_conditioning_feed`` as ``expected_feeds`` is; a graph without sid
+    gets the with_embedding feed.
+    """
+    from piper_train import ort_utils
+
+    session = _session(path)
+    width = ort_utils.resolve_speaker_embedding_dim(
+        ort_utils.graph_speaker_embedding_dim(session), config_dim
+    )
+    if width is None:
+        return None
+    feed = ort_utils.build_conditioning_feed(
+        session,
+        speaker_id=1,
+        language_id=language_id,
+        speaker_embedding=caller_embedding(width),
+        speaker_embedding_dim=width,
+    )
+    return {
+        COMBINED_SCENARIO: {
+            name: _describe(value) for name, value in sorted(feed.items())
+        }
+    }
+
+
 def _run_once(path: Path, case: dict) -> dict:
     """Run the model with the ``default`` expected feed; outputs by name."""
     session = _session(path)
@@ -855,6 +894,9 @@ def main() -> int:
             # A caller embedding of this width is refused with ERRORS[...].
             case["wrong_dim_width"] = case["speaker_embedding_width"] + 1
         case["expected_feed"] = expected_feeds(path, language_id, config_dim)
+        combined = combined_feeds(path, language_id, config_dim)
+        if combined is not None:
+            case["expected_feed_combined"] = combined
         outputs = _run_once(path, case)
         audio_name = "audio" if name == "missing-output" else "output"
         assert outputs[audio_name].size > 0, name

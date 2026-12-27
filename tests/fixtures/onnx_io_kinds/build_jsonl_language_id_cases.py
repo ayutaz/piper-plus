@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -36,6 +37,7 @@ CONFIGS = [
 ]
 LANGUAGE_IDS = [0, 1, 5]
 PHONEME_IDS = [1, 8, 9, 10, 2]
+LINE_PREFIX = re.compile(r"piper-plus: language_id: [a-z0-9-]+")
 
 
 def _patched_config(model: str, patch: dict) -> dict:
@@ -72,8 +74,15 @@ def _outcome(config: dict, language_id: int) -> dict:
                 infer_onnx._resolve_jsonl_languages(
                     [utterance], str(Path(tmp) / "model.onnx"), str(config_path)
                 )
-            except SystemExit:
-                return {"result": "error"}
+            except SystemExit as exc:
+                # One line "piper-plus: language_id: <code> (...)"
+                # (inference-input-contract.toml [language_id.error_codes]).
+                match = LINE_PREFIX.match(str(exc.code))
+                if match is None:
+                    raise AssertionError(
+                        f"the canonical error is not a coded line: {exc.code!r}"
+                    ) from None
+                return {"result": "error", "line_prefix": match.group(0)}
     finally:
         logger.removeHandler(handler)
     lid = utterance.get("language_id")
@@ -109,9 +118,8 @@ def build() -> dict:
             "key). expect.result: 'warn' = one warning line on stderr (none "
             "with --quiet), exit 0, the graph's lid is fed expect.lid (0); "
             "'pass' = no warning, exit 0, lid is fed expect.lid; 'error' = one "
-            "stderr line, non-zero exit, no audio written (an existing file is "
-            "left as it was) and no inference. The error wording is each "
-            "runtime's own."
+            "stderr line that starts with expect.line_prefix, exit 1, no audio "
+            "written (an existing file is left as it was) and no inference."
         ),
         "spec": "docs/spec/cli-flag-contract.toml [language_resolution.jsonl_language_id]",
         "generator": "tests/fixtures/onnx_io_kinds/build_jsonl_language_id_cases.py",

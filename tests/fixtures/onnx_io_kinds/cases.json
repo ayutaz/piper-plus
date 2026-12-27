@@ -141,6 +141,25 @@
             "fill": 0.07216878235340118
           }
         }
+      },
+      "expected_feed_combined": {
+        "with_embedding_and_speaker_id_1": {
+          "lid": {
+            "dtype": "int64",
+            "shape": [
+              1
+            ],
+            "fill": 1
+          },
+          "speaker_embedding": {
+            "dtype": "float32",
+            "shape": [
+              1,
+              192
+            ],
+            "fill": 0.07216878235340118
+          }
+        }
       }
     },
     {
@@ -359,6 +378,33 @@
             "fill": 1
           }
         }
+      },
+      "expected_feed_combined": {
+        "with_embedding_and_speaker_id_1": {
+          "lid": {
+            "dtype": "int64",
+            "shape": [
+              1
+            ],
+            "fill": 1
+          },
+          "speaker_embedding": {
+            "dtype": "float32",
+            "shape": [
+              1,
+              256
+            ],
+            "fill": 0.0625
+          },
+          "speaker_embedding_mask": {
+            "dtype": "int64",
+            "shape": [
+              1,
+              1
+            ],
+            "fill": 1
+          }
+        }
       }
     },
     {
@@ -511,6 +557,33 @@
               1
             ],
             "fill": 0
+          }
+        }
+      },
+      "expected_feed_combined": {
+        "with_embedding_and_speaker_id_1": {
+          "sid": {
+            "dtype": "int64",
+            "shape": [
+              1
+            ],
+            "fill": 1
+          },
+          "speaker_embedding": {
+            "dtype": "float32",
+            "shape": [
+              1,
+              192
+            ],
+            "fill": 0.07216878235340118
+          },
+          "speaker_embedding_mask": {
+            "dtype": "int64",
+            "shape": [
+              1,
+              1
+            ],
+            "fill": 1
           }
         }
       }
@@ -707,6 +780,25 @@
             "fill": 0.07216878235340118
           }
         }
+      },
+      "expected_feed_combined": {
+        "with_embedding_and_speaker_id_1": {
+          "lid": {
+            "dtype": "int64",
+            "shape": [
+              1
+            ],
+            "fill": 1
+          },
+          "speaker_embedding": {
+            "dtype": "float32",
+            "shape": [
+              1,
+              192
+            ],
+            "fill": 0.07216878235340118
+          }
+        }
       }
     },
     {
@@ -809,6 +901,25 @@
           }
         },
         "with_embedding": {
+          "lid": {
+            "dtype": "int64",
+            "shape": [
+              1
+            ],
+            "fill": 1
+          },
+          "speaker_embedding": {
+            "dtype": "float32",
+            "shape": [
+              1,
+              192
+            ],
+            "fill": 0.07216878235340118
+          }
+        }
+      },
+      "expected_feed_combined": {
+        "with_embedding_and_speaker_id_1": {
           "lid": {
             "dtype": "int64",
             "shape": [
@@ -978,6 +1089,33 @@
               1
             ],
             "fill": 0
+          }
+        }
+      },
+      "expected_feed_combined": {
+        "with_embedding_and_speaker_id_1": {
+          "sid": {
+            "dtype": "int64",
+            "shape": [
+              1
+            ],
+            "fill": 1
+          },
+          "speaker_embedding": {
+            "dtype": "float32",
+            "shape": [
+              1,
+              192
+            ],
+            "fill": 0.07216878235340118
+          },
+          "speaker_embedding_mask": {
+            "dtype": "int64",
+            "shape": [
+              1,
+              1
+            ],
+            "fill": 1
           }
         }
       }
@@ -1165,6 +1303,25 @@
           }
         },
         "with_embedding": {
+          "lid": {
+            "dtype": "int64",
+            "shape": [
+              1
+            ],
+            "fill": 1
+          },
+          "speaker_embedding": {
+            "dtype": "float32",
+            "shape": [
+              1,
+              192
+            ],
+            "fill": 0.07216878235340118
+          }
+        }
+      },
+      "expected_feed_combined": {
+        "with_embedding_and_speaker_id_1": {
           "lid": {
             "dtype": "int64",
             "shape": [
@@ -1383,6 +1540,25 @@
             "fill": 0.07216878235340118
           }
         }
+      },
+      "expected_feed_combined": {
+        "with_embedding_and_speaker_id_1": {
+          "lid": {
+            "dtype": "int64",
+            "shape": [
+              1
+            ],
+            "fill": 1
+          },
+          "speaker_embedding": {
+            "dtype": "float32",
+            "shape": [
+              1,
+              192
+            ],
+            "fill": 0.07216878235340118
+          }
+        }
       }
     },
     {
@@ -1486,6 +1662,25 @@
           }
         },
         "with_embedding": {
+          "lid": {
+            "dtype": "int64",
+            "shape": [
+              1
+            ],
+            "fill": 1
+          },
+          "speaker_embedding": {
+            "dtype": "float32",
+            "shape": [
+              1,
+              192
+            ],
+            "fill": 0.07216878235340118
+          }
+        }
+      },
+      "expected_feed_combined": {
+        "with_embedding_and_speaker_id_1": {
           "lid": {
             "dtype": "int64",
             "shape": [

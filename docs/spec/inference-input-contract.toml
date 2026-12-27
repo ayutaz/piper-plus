@@ -46,7 +46,7 @@
 
 [meta]
 spec_version = "1.0"
-last_updated = "2026-12-22"
+last_updated = "2026-12-27"
 contract_version = 1
 status = "stable"
 applies_to = ["python", "rust", "go", "csharp", "cpp", "wasm-js", "swift"]
@@ -144,10 +144,137 @@ prefix = "piper-plus: phoneme_ids: "
 codes = [
     "below-min-length",
     "exceeds-max-length",
-    "invalid-id-out-of-vocab",  # id >= num_symbols
-    "wrong-dtype",
+    "wrong-dtype",              # see [phoneme_ids.jsonl]
     "wrong-rank",               # not a 2-D tensor
+    "missing",                  # a JSONL line without the key or null; see [phoneme_ids.jsonl]
+    # outside int64, negative, or >= the symbol count; see [phoneme_ids.jsonl]
+    # (B-2 replaced invalid-id-out-of-vocab, which no runtime printed)
+    "out-of-range",
+    "empty",                    # a JSONL line's []; see [phoneme_ids.jsonl]
 ]
+
+# A JSONL line's phoneme_ids (every runtime that reads JSONL, and the
+# training-side infer_onnx; B-2 D12): an array of JSON integers. A value
+# that is not an array ("abc") and an element that is not a JSON integer
+# ("a", 4.5, 4.0, true, null) are refused before inference with one line
+# "piper-plus: phoneme_ids: wrong-dtype (...)" and exit 1. Before B-2 the
+# training-side Python truncated 4.5 to 4 and synthesized, and stopped on
+# "a" with a traceback; C# printed "[ERR] Invalid JSON", C++ nlohmann's own
+# text, the npm CLI a BigInt error.
+# A line without the phoneme_ids key, or with "phoneme_ids": null, is
+# "piper-plus: phoneme_ids: missing (...)" and exit 1 (cases pid-missing /
+# pid-null); a null element ([1, null, 2]) stays wrong-dtype.
+# The ids are int64 like speaker_id / language_id: an element outside
+# [-2^63, 2^63 - 1] is "piper-plus: phoneme_ids: out-of-range (...)" and
+# exit 1 (cases pid-2p63 / pid-2p64 / pid-minus-2p63-1); a parser that holds
+# such an integer as a float may call it wrong-dtype (onnx-io-signature.toml
+# [runtime_feed.jsonl_ids] known difference integer-beyond-2p64-as-float,
+# expect_any in the fixture).
+# Inside int64 the id must name a symbol of the model: a negative id, or an
+# id >= the symbol count, is "piper-plus: phoneme_ids: out-of-range (...)"
+# too, before inference (cases pid-negative / pid-at-num-symbols; before
+# B-2 a negative id was silently read from the end of the embedding table
+# and an id past it stopped onnxruntime's Gather with a traceback). The
+# symbol count every runtime reads the same way (upper_bound, first that
+# applies): config.json num_symbols when it is a JSON integer > 0, else
+# the largest id in phoneme_id_map + 1 (case pid-beyond-map-no-num-symbols),
+# else no upper bound (only the canonical CLI reads JSONL without a config,
+# [config_file]). An id just below it synthesizes (case
+# pid-below-num-symbols).
+# An empty array [] is "piper-plus: phoneme_ids: empty (...)" (case
+# pid-empty; onnxruntime stopped on the zero-length input before B-2).
+# below-min-length stays the tensor-level code; a JSONL line's [] is empty.
+# A config value of the wrong type (num_symbols "40") is B-3's, not this
+# contract's.
+[phoneme_ids.jsonl]
+accepted = "array of JSON integers"
+not_array_error = "wrong-dtype"
+non_integer_element_error = "wrong-dtype"
+missing_key_error = "missing"
+null_error = "missing"
+null_element_error = "wrong-dtype"
+max = "int64"
+min = "int64"
+empty_error = "empty"
+negative_error = "out-of-range"
+upper_bound = ["config num_symbols (JSON integer > 0)", "max(phoneme_id_map ids) + 1", "none"]
+at_or_above_upper_bound_error = "out-of-range"
+beyond_int64_error = "out-of-range"
+fixture = "tests/fixtures/onnx_io_kinds/invalid_input_cases.json"
+
+# A JSONL line itself (every runtime that reads JSONL): one JSON object per
+# line. A line that is not JSON is
+#   piper-plus: jsonl: invalid-json (<parser's reason>) [JSONL line N]
+# and a line whose top level is not an object ([1, 2], 5, "s", null) is
+#   piper-plus: jsonl: wrong-dtype (the line is <type>, expected an object) [JSONL line N]
+# and stdin that is not UTF-8 is
+#   piper-plus: jsonl: invalid-utf8 (<reason>) [JSONL line N]
+# all exit 1, before any inference (cases jsonl-invalid-json /
+# jsonl-not-object / jsonl-null / jsonl-invalid-utf8). Before B-2 the
+# training-side Python printed a JSONDecodeError / AttributeError /
+# UnicodeDecodeError traceback. <type> is the runtime's name for the JSON
+# type. N is the physical line of stdin, counted from 1 with blank lines
+# included (case jsonl-invalid-json-after-blank-lines: two blank lines,
+# then {bad, is line 3); the fixture's expect.jsonl_line holds it. An error
+# of another field found on a JSONL line may carry the same suffix, with N
+# counted the same way.
+[jsonl]
+object_per_line = true
+not_json_error = "invalid-json"
+not_object_error = "wrong-dtype"
+not_utf8_error = "invalid-utf8"
+line_suffix = "[JSONL line N]"
+line_number = "physical stdin line, from 1, blank lines counted"
+fixture = "tests/fixtures/onnx_io_kinds/invalid_input_cases.json"
+
+[jsonl.error_codes]
+prefix = "piper-plus: jsonl: "
+codes = ["invalid-json", "wrong-dtype", "invalid-utf8"]
+
+# The --model file (every CLI): a path with no file is
+# "piper-plus: model: missing (<path>)" (case model-missing), and a file
+# onnxruntime cannot load as an ONNX model
+# "piper-plus: model: invalid-onnx (<path>: <reason>)" (case
+# model-invalid-onnx, a text file as --model with the model's config);
+# both exit 1. Before B-2 the training-side Python printed onnxruntime's
+# traceback.
+[model_file]
+applies_to = ["python-train", "python-runtime", "rust", "go", "csharp", "cpp", "wasm-npm", "docker"]
+fixture = "tests/fixtures/onnx_io_kinds/invalid_input_cases.json"
+
+[model_file.error_codes]
+prefix = "piper-plus: model: "
+# missing: no file at --model (every CLI), and infer_onnx_streaming's
+# --encoder / --decoder (the canonical's own tests; the shared fixture has
+# no such pair).
+codes = ["invalid-onnx", "missing"]
+
+# Voice cloning files (the CLIs of cli-flag-contract.toml voice_cloning
+# that build an embedding: training-side Python, Rust, Go, C#; C++ rejects
+# --reference-audio as not implemented). A --reference-audio file that does
+# not exist is "piper-plus: speaker_audio: missing (<path>: ...)", a
+# --speaker-encoder-model file that does not exist
+# "piper-plus: speaker_encoder: missing (<path>: ...)", exit 1, before the
+# model runs. The audio is checked first (case speaker-audio-missing gives
+# an encoder file that exists; case speaker-encoder-missing a real WAV).
+# Before B-2 the training-side Python logged "ERROR:...: not found" and
+# exited 1 without the line.
+[speaker_audio]
+applies_to = ["python-train", "rust", "go", "csharp"]
+checked_before = "speaker_encoder"
+fixture = "tests/fixtures/onnx_io_kinds/invalid_input_cases.json"
+
+[speaker_audio.error_codes]
+prefix = "piper-plus: speaker_audio: "
+codes = ["missing"]
+
+[speaker_encoder]
+applies_to = ["python-train", "rust", "go", "csharp"]
+fixture = "tests/fixtures/onnx_io_kinds/invalid_input_cases.json"
+
+[speaker_encoder.error_codes]
+prefix = "piper-plus: speaker_encoder: "
+codes = ["missing"]
 
 # ===========================================================================
 # input_lengths
@@ -206,7 +333,9 @@ default_noise_w = 0.5
 #
 # Where: the values the caller passes (after filling unset ones from the
 # model config), once per call, at every public synthesis entry point and
-# CLI flag. Values a runtime derives itself are not checked again: SSML
+# CLI flag, the training-side infer_onnx / infer_onnx_streaming included
+# since B-2 (tests/fixtures/onnx_io_kinds/invalid_input_cases.json cases
+# noise-scale-nan, length-scale-inf, noise-scale-w-minus-inf). Values a runtime derives itself are not checked again: SSML
 # <prosody rate> multiplies length_scale (so 5.0 at x-slow runs at 7.5),
 # and short-text Strategy B lowers the noise scales.
 #
@@ -613,6 +742,80 @@ openjtalk_phonemizer_tests = [
 prefix = "piper-plus: config: "
 codes = ["unsupported-phoneme-type"]
 
+# Reading config.json (B-2 D11 and the follow-up items). Each failure is one
+# line "piper-plus: config: <code> (<path>: <reason>)" and exit 1, before
+# the model is used:
+# - invalid-json: a file that is not JSON (a syntax error, an empty file,
+#   bytes that are not UTF-8) or whose top level is not an object. The three
+#   Python CLIs (training-side infer_onnx / infer_onnx_streaming, the Python
+#   runtime, the docker CLI) printed the JSONDecodeError traceback before
+#   B-2. The other runtimes already stop with one line whose code is their
+#   own; invalid-json is not required of them (case config-invalid-json
+#   lists them in not_applies).
+# - unreadable: a path that exists but cannot be read (a directory, no
+#   permission, another OS error; a path with no file is missing), in every
+#   CLI that reads config.json (case config-unreadable passes a directory as
+#   --config; no permission is not in the shared fixture because a root CI
+#   user and Windows read it anyway: a runtime tests it itself where it
+#   can). Before B-2 only
+#   Go and the npm CLI printed one line with the reason; Rust dropped the
+#   reason ("config file not found"), C# called a directory "not found" and
+#   listed the auto-detected paths, C++ tried to parse the directory
+#   (nlohmann parse_error) and aborted on a file without permission (exit
+#   134), the Python runtime and the docker CLI printed the OSError
+#   traceback.
+# - missing: no file at the given --config (case config-missing-explicit,
+#   every CLI, the npm CLI included), or no config.json beside the model
+#   when the input needs one (cases config-missing-text and
+#   config-missing-with-language). Every CLI but the canonical reads
+#   config.json before the first JSONL line, so it needs one for every
+#   input and stops with this line whether or not a line names a language.
+#   The canonical CLI (training-side infer_onnx / infer_onnx_streaming)
+#   alone needs it only for --text, an explicit --config and a JSONL line's
+#   language code; its JSONL input without a language code synthesizes
+#   without a config (case config-absent-jsonl, python_train only): a
+#   behaviour of that CLI, not a rule for the others.
+# - missing-field: --text with a config.json that has no phoneme_id_map
+#   (case config-missing-field), in every CLI with --text. Before B-2 the
+#   training-side Python logged "phoneme_id_map not found in config.json".
+# Out of this contract:
+# - a config value of the wrong type (noise_scale not a number,
+#   language_id_map not an object, num_speakers a string): B-3's contract;
+# - the npm Node CLI without --config: --config is a required flag there,
+#   a usage error (exit 2, [runtime_feed.cli] argument_syntax_errors); the
+#   absent-config cases list wasm_npm in not_applies;
+# - the C# CLI's --test-mode, which goes on without a config;
+# - the Python runtime's public API (PiperVoice.load): it keeps raising the
+#   OSError it raises now (FileNotFoundError, IsADirectoryError,
+#   PermissionError); only the CLI entry turns it into the line.
+# Before B-2 the C++ CLI aborted (exit 134) on a config it could not open,
+# and C# listed the auto-detected paths for an explicit --config that was a
+# directory; both become the lines above.
+# <reason> is the runtime's own text (the OS error, the parser's message).
+[config_file]
+applies_to = ["python-train", "python-runtime", "docker"]  # invalid-json
+fixture = "tests/fixtures/onnx_io_kinds/invalid_input_cases.json"
+
+[config_file.unreadable]
+applies_to = ["python-train", "python-runtime", "rust", "go", "csharp", "cpp", "wasm-npm", "docker"]
+when = "the path exists and opening or reading it fails"
+
+[config_file.missing]
+applies_to = ["python-train", "python-runtime", "rust", "go", "csharp", "cpp", "wasm-npm", "docker"]
+when = "no file at the given --config, or none beside the model when the input needs config.json"
+python_train_needs_config = ["--text", "--config given", "a JSONL line's language code"]
+wasm_npm_without_config = "usage error, exit 2 (--config is required)"
+not_covered = ["csharp --test-mode", "Python runtime PiperVoice.load (keeps its OSError)"]
+
+[config_file.missing_field]
+applies_to = ["python-train", "python-runtime", "rust", "go", "csharp", "cpp", "docker"]
+when = "--text and config.json has no phoneme_id_map"
+fields = ["phoneme_id_map"]
+
+[config_file.error_codes]
+prefix = "piper-plus: config: "
+codes = ["invalid-json", "unreadable", "missing", "missing-field"]
+
 # ===========================================================================
 # speaker_id (sid) — multi-speaker models only
 # ===========================================================================
@@ -626,12 +829,29 @@ codes = ["unsupported-phoneme-type"]
 # speaker 0. A speaker id and a speaker_embedding given together are not
 # exclusive: a graph that declares `sid` gets the caller's id beside the
 # embedding (Issue #426 models declare both; the mask picks the
-# conditioning). In JSONL, speaker_id must be a JSON integer >= 0
+# conditioning), in the library and in the CLIs (cli-flag-contract.toml
+# [speaker_resolution]). In JSONL, speaker_id must be a JSON integer >= 0
 # ([runtime_feed.jsonl_ids]): a string is `wrong-dtype`.
 #
-# Out-of-range values: the embedding lookup will silently index into
-# adjacent speakers (or crash on a CUDA bound check, depending on EP).
-# Runtimes SHOULD validate before passing.
+# Range (B-2 D5). Every entry that takes a speaker id (CLI flag, JSONL line,
+# public API, HTTP request, C API) MUST check it before the session runs:
+# - a negative id is out-of-range everywhere. onnxruntime's Gather counts a
+#   negative index from the end of the speaker table, so before B-2 a -1
+#   silently gave the last speaker's voice in Python / Rust / Go / C# / C++
+#   / docker;
+# - an id >= num_speakers is out-of-range when config.json gives
+#   num_speakers > 1, whether or not the graph declares sid: a zero-shot
+#   model (speaker_embedding, no sid) with num_speakers 2 refuses id 2 too
+#   (case sid-line-at-num-speakers-zero-shot); an id below the bound is
+#   checked and, with no sid in the graph, not fed. A config with
+#   num_speakers 1 or without it sets no upper bound (case
+#   sid-single-speaker-config is fed sid 1);
+# - the C API's speaker_id keeps -1 as "not given" (the ABI's mark, the
+#   default speaker 0 is used); -2 and below are out-of-range (before B-2
+#   every negative value was silently ignored). Its return code stays
+#   PIPER_PLUS_ERR_*; piper_plus_get_last_error() gives the contract line.
+# The line reads "piper-plus: speaker_id: out-of-range (got N; ...)" and a
+# CLI exits 1 (onnx-io-signature.toml [runtime_feed.cli]).
 
 [speaker_id]
 dtype = "int64"
@@ -640,15 +860,23 @@ present_when = "model graph declares 'sid' input"
 default_value = 0
 range_min_inclusive = 0
 range_max_exclusive = "num_speakers"     # i.e. valid IDs are [0, num_speakers - 1]
+negative = "out-of-range"
+upper_bound_when = "config num_speakers > 1, whether or not the graph declares sid"
+checked_at = ["cli-flag", "jsonl", "public-api", "http", "c-api"]
+checked_before_inference = true
+c_api_not_given = -1
+fixture = "tests/fixtures/onnx_io_kinds/invalid_input_cases.json"
 
 [speaker_id.error_codes]
 prefix = "piper-plus: speaker_id: "
 codes = [
-    # < 0. Some runtimes also refuse >= num_speakers when config.json gives
-    # num_speakers > 1; a config with num_speakers 1 or none never gates sid
-    # ([runtime_feed] sid; the former passed-to-single-speaker-model code is
-    # gone: such a sid is fed).
+    # < 0 everywhere; >= num_speakers when config.json gives num_speakers > 1
+    # (a config with num_speakers 1 or none never gates sid: [runtime_feed]
+    # sid; the former passed-to-single-speaker-model code is gone: such a sid
+    # is fed); above int64 in JSONL ([runtime_feed.jsonl_ids]).
     "out-of-range",
+    # a JSONL / HTTP JSON value that is not a JSON integer, a query value
+    # that is not an integer.
     "wrong-dtype",
 ]
 
@@ -681,13 +909,29 @@ present_when = "model graph declares 'lid' input"
 default_value = 0
 range = "see docs/spec/language-id-map-contract.toml"
 
+# Wording (B-2 D9), every runtime and entry: a numeric id outside the
+# model's languages (a JSONL language_id, HTTP ?language_id=, a C++ /
+# Python --language given as a number) is one line
+# "piper-plus: language_id: out-of-range (...)"; a language code the
+# language_id_map lacks (--language, a JSONL line's "language", HTTP
+# ?language= / ?lang=, a public API's language, the C API's
+# piper_plus_set_language) is "piper-plus: language_id: unknown-language-code
+# (...)". The details in parentheses are free (the available codes, the
+# line number). No other prefix before "piper-plus: " ("Error: JSONL line
+# N:", "[ERR] Unknown language_id", "piper-plus: JSON input: Language id",
+# "piper-plus: --language: piperplus:" were the forms before B-2). A CLI
+# exits 1 (onnx-io-signature.toml [runtime_feed.cli]); an HTTP server
+# answers 400 ([runtime_feed.http]). The C API's set_language keeps its
+# return code and gives the line through piper_plus_get_last_error().
 [language_id.error_codes]
 prefix = "piper-plus: language_id: "
 codes = [
-    "out-of-range",
+    "out-of-range",           # a numeric id outside the model's languages
     "unknown-language-code",  # code not in language_id_map
     "wrong-dtype",
 ]
+numeric_id_error = "out-of-range"
+unknown_code_error = "unknown-language-code"
 
 # ===========================================================================
 # speaker_embedding — voice cloning input (split by export mode)
@@ -853,9 +1097,46 @@ codes = [
     "file-not-found",           # --speaker-embedding path does not exist
     "unreadable",               # --speaker-embedding file cannot be read or holds no values
     "not-l2-normalized",        # |norm - 1| > 1e-3
+    # A JSONL / HTTP / dynamically typed API value that is not a flat array
+    # of finite numbers (not bool): onnx-io-signature.toml
+    # [runtime_feed.jsonl_speaker_embedding] (B-2 D1). Checked before the
+    # width. C++ used wrong-rank for a JSONL value that is not an array; that
+    # is wrong-dtype too.
     "wrong-dtype",
+    # an .npy --speaker-embedding file with more than one dimension above 1
+    # ([speaker_embedding.file] npy_order); no other input uses it.
     "wrong-rank",
 ]
+
+# Public APIs (B-2 D1 / D13): an empty embedding is wrong-dim, a value that
+# is not finite is wrong-dtype (the dynamically typed entries: Python
+# PiperVoice / PiperPlus, piper-python, the npm library, also for an element
+# that is not a number), both before the session runs. An embedding given to
+# a model whose graph does not declare speaker_embedding is not fed and is
+# not an error in any runtime (the npm library threw before B-2); a warning
+# is the runtime's own.
+[speaker_embedding.api]
+empty = "wrong-dim"
+non_finite = "wrong-dtype"
+non_number_element = "wrong-dtype"
+undeclared_input = "not fed, no error"
+
+[[speaker_embedding.known_differences]]
+id = "c-api-dim-0-means-no-embedding"
+runtime = ["C API", "iOS SPM"]
+what = "piper_plus_synthesize / piper_plus_synth_start with a non-NULL speaker_embedding and speaker_embedding_dim 0 synthesize with no embedding (zeros of the resolved width, mask 0) instead of failing with wrong-dim; the other APIs refuse an empty embedding."
+reason = "piper_plus.h documents dim 0 as 'disabled' in the ABI, and C has no way to tell an empty array from no array but the pointer; changing it would break callers that set the pointer and leave dim 0."
+
+# "The model expects speaker_embedding but none was given" (a zero-shot
+# graph synthesized without an embedding; B-2 D15): at most once per loaded
+# voice / session, through the runtime's logger, so --quiet silences it.
+# C++ printed it on std::cerr for every synthesis (each sentence) and Go
+# once per synthesis; the error lines of onnx-io-signature.toml
+# [runtime_feed.cli] are then the only stderr lines with --quiet.
+[speaker_embedding.no_embedding_warning]
+frequency = "once per voice / session"
+channel = "the runtime's logger"
+shown_with_quiet = false
 
 # ===========================================================================
 # prosody_features — Japanese A1/A2/A3 conditioning
@@ -897,6 +1178,7 @@ codes = [
     "wrong-rank",
     "not-a-list",             # JSONL: the field is not a JSON array
     "invalid-element",        # JSONL: an element is not an object / [a1,a2,a3] / null
+    "out-of-range",           # JSONL: a value outside int64 (B-2, case prosody-2p63)
 ]
 
 # ---------------------------------------------------------------------------
@@ -931,6 +1213,11 @@ codes = [
 #   invalid-element         an element is not an object / array / null, an
 #                           object lacks a1, a2 or a3, or a value is not an
 #                           integer
+#   out-of-range            a value is an integer outside int64 (B-2; the
+#                           shared case prosody-2p63 in
+#                           tests/fixtures/onnx_io_kinds/invalid_input_cases.json;
+#                           the training-side Python stopped with an
+#                           OverflowError traceback before)
 #
 # Shared fixtures: every reader's tests load both files.
 #   - jsonl_cases: parser cases (valid lines with the expected (T, 3) rows,
