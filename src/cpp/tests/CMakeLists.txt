@@ -966,6 +966,12 @@ set_tests_properties(test_phoneme_timing_text_path PROPERTIES TIMEOUT 300)
 set_tests_properties(test_synthesize_append_scope PROPERTIES TIMEOUT 300)
 set_tests_properties(test_rms_trim_entry PROPERTIES TIMEOUT 300)
 set_tests_properties(test_ssml_synth PROPERTIES TIMEOUT 300)
+# test_config_interpretation loads the fixture model too and is built only
+# with the full library (see TEST_SOURCES); it took 104 s of ctest's 120 on
+# windows-2022 Debug and timed out under parallel ctest.
+if(TEST test_config_interpretation)
+    set_tests_properties(test_config_interpretation PROPERTIES TIMEOUT 300)
+endif()
 
 # Direct unit tests for piper_proc_exec.c (argv-based process spawn helpers).
 # Self-contained: compiles piper_proc_exec.c directly + links gtest. No other

@@ -251,6 +251,14 @@ platforms = ["windows"]
 reason = "Tests Unix directory permissions; runs on Linux and macOS."
 
 [[entry]]
+runtime = "python"
+test = "src/python/tests/test_infer_onnx_streaming_closed_stdout.py::test_stdout_closed_early_is_exit_0_and_silent"
+reason_pattern = "^EPIPE on a closed pipe is POSIX here$"
+kind = "harmless"
+platforms = ["windows"]
+reason = "Closes the reader of the streaming CLI's stdout and expects EPIPE handling; runs on Linux and macOS. The Windows EINVAL form of a closed pipe is covered by test_output_file_windows_closed_pipe.py."
+
+[[entry]]
 runtime = "csharp"
 test = "PiperPlus.Core.Tests.WavWriterTests.WriteToFile_*"
 reason_pattern = "Symlinks need a privilege on Windows|mkfifo are POSIX|made with ln, which Windows does not have"
@@ -918,21 +926,21 @@ reason = "Windows CI does not install the train extra; the fixture model is buil
 [[entry]]
 runtime = "python"
 test = "src/python_run/tests/test_cli_output_file.py::*"
-reason_pattern = "^(case \\S+ is for \\[[^]]*\\], not (linux|macos|windows)|case \\S+ needs a non-root user \\(permission bits\\)|(symlinks|hard links) and modes are POSIX here)$"
+reason_pattern = "^(case \\S+ is for \\[[^]]*\\], not (posix|linux|macos|windows)|case \\S+ needs a non-root user \\(permission bits\\)|(symlinks|hard links) and modes are POSIX here)$"
 kind = "harmless"
 reason = "Fixture cases for another OS (windows-dev-stdout-is-a-path on POSIX, the POSIX device and permission cases on Windows); each runs in the job of the OS it names."
 
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_infer_onnx_output_file.py::*"
-reason_pattern = "^(case \\S+ is for \\[[^]]*\\], not (linux|macos|windows)|case \\S+ needs a non-root user \\(permission bits\\))$"
+reason_pattern = "^(case \\S+ is for \\[[^]]*\\], not (posix|linux|macos|windows)|case \\S+ needs a non-root user \\(permission bits\\))$"
 kind = "harmless"
 reason = "Same as the runtime entry: fixture cases for another OS run in the job of the OS they name."
 
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_docker_inference_output_file.py::*"
-reason_pattern = "^(case \\S+ is for \\[[^]]*\\], not (linux|macos|windows)|case \\S+ needs a non-root user \\(permission bits\\))$"
+reason_pattern = "^(case \\S+ is for \\[[^]]*\\], not (posix|linux|macos|windows)|case \\S+ needs a non-root user \\(permission bits\\))$"
 kind = "harmless"
 reason = "Same as the runtime entry: fixture cases for another OS run in the job of the OS they name."
 
