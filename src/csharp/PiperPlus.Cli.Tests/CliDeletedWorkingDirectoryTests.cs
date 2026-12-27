@@ -57,7 +57,7 @@ public sealed class CliDeletedWorkingDirectoryTests
     [Fact]
     public void GivenOutputDir_IsUsedWithoutTheWorkingDirectory()
     {
-        string dir = Path.Combine(Path.GetTempPath(), "piper-out");
+        string dir = Path.Join(Path.GetTempPath(), "piper-out");
         int reads = 0;
         DirectoryInfo resolved = WithDeletedWorkingDirectory(
             () => Program.OutputDirectory(new DirectoryInfo(dir)),
