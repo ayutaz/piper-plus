@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import math
 import sys
 import types
 import wave
@@ -299,7 +300,8 @@ def test_to_bencher_json_skips_missing_metrics(aqm):
 
 def test_manifest_loads(aqm):
     samples = aqm.load_manifest(MANIFEST)
-    assert len(samples) == 30  # 6 languages × 5 categories
+    # 6 languages x (6 required categories + ssml + pua), schema v2 (#1441).
+    assert len(samples) == 48
     languages = {s["language"] for s in samples}
     assert languages == {"ja", "en", "zh", "es", "fr", "pt"}
 
@@ -322,7 +324,7 @@ def test_synthesize_stubs_emits_null_metrics(aqm, tmp_path):
     rc = args.func(args)
     assert rc == 0
     data = json.loads(out.read_text(encoding="utf-8"))
-    assert len(data["samples"]) == 30
+    assert len(data["samples"]) == 48
     assert data["stub"] is True
     for sample in data["samples"]:
         assert set(sample["metrics"]) == set(aqm.METRIC_KEYS)
@@ -1197,3 +1199,665 @@ def test_compute_cli_scores_zh_by_character(aqm, tmp_path, monkeypatch):
     payload = json.loads(bencher.read_text())
     assert "zh-001.cer" in payload and "zh-001.wer" not in payload
     assert "en-001.wer" in payload and "en-001.cer" not in payload
+
+
+# ---------------------------------------------------------------------------
+# #1441 (rest): manifest schema v2
+# ---------------------------------------------------------------------------
+
+REQUIRED_CATEGORIES = ("short", "long", "question", "number", "proper_noun", "mixed")
+SIX_LANGUAGES = ("ja", "en", "zh", "es", "fr", "pt")
+
+
+def _manifest_data():
+    return json.loads(MANIFEST.read_text(encoding="utf-8"))
+
+
+def test_checked_in_manifest_is_v2_with_full_category_coverage(aqm):
+    data = _manifest_data()
+    assert data["schema_version"] == 2
+    assert tuple(data["required_categories"]) == REQUIRED_CATEGORIES
+    assert aqm.validate_manifest(data, require_coverage=True) == []
+    covered = {(s["language"], s["category"]) for s in data["samples"]}
+    for language in SIX_LANGUAGES:
+        for category in REQUIRED_CATEGORIES:
+            assert (language, category) in covered, (language, category)
+
+
+def test_manifest_v2_samples_declare_overlap_reading_and_reference(aqm):
+    for sample in _manifest_data()["samples"]:
+        assert sample["training_overlap"] in aqm.TRAINING_OVERLAP_VALUES
+        assert "expected_phonemes" in sample
+        assert "reference_audio" in sample
+
+
+def test_validate_manifest_detects_a_missing_category(aqm):
+    data = _manifest_data()
+    data["samples"] = [
+        s
+        for s in data["samples"]
+        if not (s["language"] == "fr" and s["category"] == "question")
+    ]
+    problems = aqm.validate_manifest(data, require_coverage=True)
+    assert any("fr" in p and "question" in p for p in problems), problems
+
+
+def test_validate_manifest_detects_a_language_without_samples(aqm):
+    data = _manifest_data()
+    data["samples"] = [s for s in data["samples"] if s["language"] != "pt"]
+    problems = aqm.validate_manifest(data, require_coverage=True)
+    assert sum("pt" in p for p in problems) == len(REQUIRED_CATEGORIES)
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "needle"),
+    [
+        ("training_overlap", None, "training_overlap"),
+        ("training_overlap", "maybe", "training_overlap"),
+        ("category", "chitchat", "category"),
+        ("expected_phonemes", 5, "expected_phonemes"),
+        ("reference_audio", "ref.wav", "reference_audio"),
+    ],
+)
+def test_validate_manifest_rejects_bad_v2_annotations(aqm, key, value, needle):
+    data = _manifest_data()
+    sample = data["samples"][0]
+    if value is None:
+        del sample[key]
+    else:
+        sample[key] = value
+    problems = aqm.validate_manifest(data)
+    assert any(sample["id"] in p and needle in p for p in problems), problems
+
+
+def test_validate_manifest_rejects_unknown_schema_version(aqm):
+    data = _manifest_data()
+    data["schema_version"] = 3
+    assert any("schema_version" in p for p in aqm.validate_manifest(data))
+
+
+def _write_v1_manifest(tmp_path):
+    path = tmp_path / "v1.json"
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "samples": [
+                    {"id": "ja-1", "language": "ja", "category": "short", "text": "あ"}
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_v1_manifest_still_loads_with_unchecked_annotations(aqm, tmp_path):
+    path = _write_v1_manifest(tmp_path)
+    (sample,) = aqm.load_manifest(path)
+    assert sample["training_overlap"] == "unchecked"
+    assert sample["expected_phonemes"] is None
+    assert sample["reference_audio"] is None
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert aqm.validate_manifest(data) == []
+    coverage = aqm.validate_manifest(data, require_coverage=True)
+    assert any("schema_version 1" in p for p in coverage)
+
+
+def test_load_manifest_rejects_unknown_schema_version(aqm, tmp_path):
+    path = tmp_path / "v9.json"
+    path.write_text(json.dumps({"schema_version": 9, "samples": []}))
+    with pytest.raises(ValueError, match="schema_version"):
+        aqm.load_manifest(path)
+
+
+def test_check_manifest_cli(aqm, tmp_path):
+    ok = aqm.build_parser().parse_args(["check-manifest", "--manifest", str(MANIFEST)])
+    assert ok.func(ok) == 0
+    data = _manifest_data()
+    data["samples"] = [s for s in data["samples"] if s["category"] != "mixed"]
+    broken = tmp_path / "broken.json"
+    broken.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    bad = aqm.build_parser().parse_args(["check-manifest", "--manifest", str(broken)])
+    assert bad.func(bad) == 1
+    v1 = aqm.build_parser().parse_args(
+        ["check-manifest", "--manifest", str(_write_v1_manifest(tmp_path))]
+    )
+    assert v1.func(v1) == 1
+
+
+# ---------------------------------------------------------------------------
+# #1441 (rest): PER, signal metrics in compute, N/A synthesis modes
+# ---------------------------------------------------------------------------
+
+
+def test_phoneme_error_rate(aqm):
+    assert aqm.phoneme_error_rate(["k", "o"], ["k", "a"]) == pytest.approx(0.5)
+    assert aqm.phoneme_error_rate("k o N", ["k", "o", "N"]) == 0.0
+    assert aqm.phoneme_error_rate([], ["a"]) is None
+
+
+def _tone_wav(path, *, freq=200.0, seconds=0.6, rate=22050):
+    frames = bytearray()
+    for i in range(int(rate * seconds)):
+        value = int(12000 * math.sin(2 * math.pi * freq * i / rate))
+        frames += int(value).to_bytes(2, "little", signed=True)
+    with wave.open(str(path), "wb") as wav_file:
+        wav_file.setnchannels(1)
+        wav_file.setsampwidth(2)
+        wav_file.setframerate(rate)
+        wav_file.writeframes(bytes(frames))
+
+
+def _signal_case(tmp_path, *, expected_phonemes, synthesis_phonemes):
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "languages": ["ja"],
+                "required_categories": ["short"],
+                "samples": [
+                    {
+                        "id": "ja-001",
+                        "language": "ja",
+                        "category": "short",
+                        "text": "こんにちは",
+                        "training_overlap": "unchecked",
+                        "expected_phonemes": expected_phonemes,
+                        "reference_audio": None,
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    synthesized = tmp_path / "synthesized"
+    synthesized.mkdir()
+    _tone_wav(synthesized / "ja-001.wav")
+    record = {"id": "ja-001", "sample_rate": 22050}
+    if synthesis_phonemes is not None:
+        record["phonemes"] = synthesis_phonemes
+    (synthesized / "synthesis.json").write_text(
+        json.dumps({"schema_version": 2, "mode": "inference", "samples": [record]}),
+        encoding="utf-8",
+    )
+    return manifest, synthesized
+
+
+def _compute(aqm, manifest, synthesized, output, *extra):
+    args = aqm.build_parser().parse_args(
+        [
+            "compute",
+            "--manifest",
+            str(manifest),
+            "--synthesized",
+            str(synthesized),
+            "--output",
+            str(output),
+            "--languages",
+            "ja",
+            "--allow-missing-deps",
+            *extra,
+        ]
+    )
+    rc = args.func(args)
+    return rc, json.loads(output.read_text(encoding="utf-8"))
+
+
+def test_compute_reports_per_and_signal_metrics_with_reference(aqm, tmp_path):
+    manifest, synthesized = _signal_case(
+        tmp_path,
+        expected_phonemes=["k", "o", "N", "n", "i", "ch", "i", "w", "a"],
+        synthesis_phonemes=["k", "o", "N", "n", "i", "ch", "i", "w", "o"],
+    )
+    references = tmp_path / "refs"
+    references.mkdir()
+    _tone_wav(references / "ja-001.wav")
+    embeddings = tmp_path / "emb.json"
+    embeddings.write_text(
+        json.dumps(
+            {
+                "embeddings": {
+                    "ja-001": {"reference": [1.0, 0.0], "synthesized": [1.0, 0.0]}
+                }
+            }
+        )
+    )
+    rc, data = _compute(
+        aqm,
+        manifest,
+        synthesized,
+        tmp_path / "metrics.json",
+        "--reference-dir",
+        str(references),
+        "--speaker-embeddings",
+        str(embeddings),
+    )
+    assert rc == 0
+    (row,) = data["samples"]
+    signal = row["signal"]
+    assert signal["metrics"]["per"] == pytest.approx(1 / 9)
+    assert signal["per_source"] == "synthesis_frontend_phonemes"
+    assert signal["metrics"]["speaker_similarity"] == pytest.approx(1.0)
+    assert signal["metrics"]["f0_rmse_cents"] == pytest.approx(0.0, abs=1.0)
+    assert signal["alignment"]["method"] == "dtw"
+    assert signal["reference_audio"]["source"] == "reference_dir"
+    assert signal["na_reasons"] == {}
+    assert data["provenance"]["signal_config"]["alignment"]["method"] == "dtw"
+
+
+def test_compute_marks_unmeasurable_signal_metrics_with_reasons(aqm, tmp_path):
+    manifest, synthesized = _signal_case(
+        tmp_path, expected_phonemes=None, synthesis_phonemes=["a"]
+    )
+    rc, data = _compute(aqm, manifest, synthesized, tmp_path / "metrics.json")
+    assert rc == 0
+    (row,) = data["samples"]
+    signal = row["signal"]
+    assert signal["metrics"]["per"] is None
+    assert signal["na_reasons"]["per"] == "no_expected_phonemes"
+    assert signal["metrics"]["f0_rmse_cents"] is None
+    assert signal["na_reasons"]["f0_rmse_cents"] == "no_reference_audio"
+    assert signal["na_reasons"]["speaker_similarity"] == "no_speaker_embedding"
+    assert signal["metrics"]["f0_mean_hz"] == pytest.approx(200.0, rel=0.03)
+
+
+def test_compute_per_without_frontend_phonemes_is_missing(aqm, tmp_path):
+    manifest, synthesized = _signal_case(
+        tmp_path, expected_phonemes=["a"], synthesis_phonemes=None
+    )
+    _, data = _compute(aqm, manifest, synthesized, tmp_path / "metrics.json")
+    signal = data["samples"][0]["signal"]
+    assert signal["metrics"]["per"] is None
+    assert signal["na_reasons"]["per"] == "no_hypothesis_phonemes"
+
+
+def test_compute_without_numpy_records_signal_metrics_as_missing(
+    aqm, tmp_path, monkeypatch
+):
+    manifest, synthesized = _signal_case(
+        tmp_path, expected_phonemes=["a"], synthesis_phonemes=["a"]
+    )
+
+    def _unavailable():
+        raise ImportError("No module named 'numpy'")
+
+    monkeypatch.setattr(aqm, "_load_signal_module", _unavailable)
+    rc, data = _compute(aqm, manifest, synthesized, tmp_path / "metrics.json")
+    assert rc == 0
+    signal = data["samples"][0]["signal"]
+    # PER is pure Python and still measured.
+    assert signal["metrics"]["per"] == 0.0
+    assert signal["metrics"]["f0_mean_hz"] is None
+    assert signal["na_reasons"]["f0_mean_hz"] == "numpy_unavailable"
+    assert data["provenance"]["signal_config"] is None
+
+
+@pytest.mark.parametrize(
+    ("mode", "checkpoint", "reference", "status", "reason"),
+    [
+        ("inference", None, None, "supported", None),
+        ("posterior_reconstruction", None, None, "n/a", "requires_training_checkpoint"),
+        (
+            "posterior_reconstruction",
+            "x.ckpt",
+            None,
+            "n/a",
+            "requires_reference_recording",
+        ),
+        ("mas_aligned_prior", "x.ckpt", {"path": "r.wav"}, "n/a", "not_implemented"),
+        (
+            "mas_aligned_prior",
+            None,
+            {"path": "r.wav"},
+            "n/a",
+            "requires_training_checkpoint",
+        ),
+    ],
+)
+def test_synthesis_mode_status(aqm, mode, checkpoint, reference, status, reason):
+    sample = {"id": "ja-1", "reference_audio": reference}
+    result = aqm.synthesis_mode_status(mode, sample, checkpoint=checkpoint)
+    assert result["status"] == status
+    assert result["reason"] == reason
+
+
+def test_synthesis_mode_status_rejects_unknown_mode(aqm):
+    with pytest.raises(ValueError, match="mode"):
+        aqm.synthesis_mode_status("vocoder_only", {"id": "x"}, checkpoint=None)
+
+
+def test_synthesize_cli_unsupported_mode_writes_na_without_loading_a_voice(
+    aqm, tmp_path, monkeypatch
+):
+    class Boom:
+        def __getattr__(self, name):
+            raise AssertionError("piper_plus must not be loaded for an N/A mode")
+
+    monkeypatch.setitem(sys.modules, "piper_plus", Boom())
+    model = tmp_path / "model.onnx"
+    config = tmp_path / "config.json"
+    model.write_bytes(b"model")
+    config.write_bytes(b"config")
+    output = tmp_path / "synthesized"
+    args = aqm.build_parser().parse_args(
+        [
+            "synthesize",
+            "--manifest",
+            str(MANIFEST),
+            "--model",
+            str(model),
+            "--config",
+            str(config),
+            "--output-dir",
+            str(output),
+            "--languages",
+            "ja",
+            "--mode",
+            "posterior_reconstruction",
+        ]
+    )
+    assert args.func(args) == 0
+    metadata = json.loads((output / "synthesis.json").read_text(encoding="utf-8"))
+    assert metadata["mode"] == "posterior_reconstruction"
+    assert metadata["samples"]
+    assert all(r["status"] == "n/a" for r in metadata["samples"])
+    assert {r["reason"] for r in metadata["samples"]} == {
+        "requires_training_checkpoint"
+    }
+    assert not list(output.glob("*.wav"))
+
+    rc, data = _compute(aqm, MANIFEST, output, tmp_path / "metrics.json")
+    assert rc == 0
+    for row in data["samples"]:
+        assert row["mode_status"] == {
+            "mode": "posterior_reconstruction",
+            "status": "n/a",
+            "reason": "requires_training_checkpoint",
+        }
+        assert row["quality"]["status"] == "not_applicable"
+        assert row["asr"]["status"] == "not_applicable"
+
+
+def test_synthesize_cli_records_frontend_phonemes(aqm, tmp_path, monkeypatch):
+    manifest, _ = _signal_case(
+        tmp_path, expected_phonemes=None, synthesis_phonemes=None
+    )
+    model = tmp_path / "model.onnx"
+    config = tmp_path / "config.json"
+    model.write_bytes(b"model")
+    config.write_bytes(b"config")
+
+    class FakeVoice:
+        config = types.SimpleNamespace(sample_rate=22050, language_id_map={"ja": 0})
+
+        @staticmethod
+        def load(model_path, config_path):
+            return FakeVoice()
+
+        def phonemize(self, text, **kwargs):
+            return [["k", "o"], ["N"]]
+
+        def synthesize(self, text, wav_file, **kwargs):
+            wav_file.setnchannels(1)
+            wav_file.setsampwidth(2)
+            wav_file.setframerate(22050)
+            wav_file.writeframes(b"\x01\x00" * 2205)
+
+    monkeypatch.setitem(
+        sys.modules, "piper_plus", types.SimpleNamespace(PiperVoice=FakeVoice)
+    )
+    output = tmp_path / "out"
+    args = aqm.build_parser().parse_args(
+        [
+            "synthesize",
+            "--manifest",
+            str(manifest),
+            "--model",
+            str(model),
+            "--config",
+            str(config),
+            "--output-dir",
+            str(output),
+            "--languages",
+            "ja",
+        ]
+    )
+    assert args.func(args) == 0
+    metadata = json.loads((output / "synthesis.json").read_text(encoding="utf-8"))
+    assert metadata["mode"] == "inference"
+    assert metadata["samples"][0]["phonemes"] == ["k", "o", "N"]
+
+
+# ---------------------------------------------------------------------------
+# #1441 (rest): per-language JSON and comparison table
+# ---------------------------------------------------------------------------
+
+
+def _report_row(sample_id, language, *, rate=0.0, signal=None, na=None):
+    row = _v2_row(
+        sample_id,
+        language,
+        cer=rate if aqm_unit(language) == "cer" else None,
+        wer=rate if aqm_unit(language) == "wer" else None,
+    )
+    row["signal"] = {
+        "metrics": {"per": None, "f0_rmse_cents": None, **(signal or {})},
+        "na_reasons": {
+            "per": "no_expected_phonemes",
+            "f0_rmse_cents": "no_reference_audio",
+            **(na or {}),
+        },
+        "alignment": None,
+    }
+    return row
+
+
+def aqm_unit(language):
+    return "cer" if language in {"ja", "zh", "ko"} else "wer"
+
+
+def _report_doc(rows, *, manifest_sha="m1", model_sha="model-a"):
+    return {
+        "schema_version": 2,
+        "provenance": {
+            "manifest_sha256": manifest_sha,
+            "languages": sorted({r["language"] for r in rows}),
+            "synthesis": {
+                "model": {"sha256": model_sha},
+                "config": {"sha256": "config-a"},
+                "manifest_sha256": manifest_sha,
+                "deterministic_inference": {"noise_scale": 0.0},
+                "mode": "inference",
+            },
+        },
+        "samples": rows,
+    }
+
+
+def _six_report_rows(**overrides):
+    rows = []
+    for language in SIX_LANGUAGES:
+        for index in (1, 2):
+            rate = overrides.get(f"{language}-{index}", 0.0)
+            rows.append(_report_row(f"{language}-00{index}", language, rate=rate))
+    return rows
+
+
+def test_language_report_aggregates_per_language(aqm):
+    report = aqm.build_language_report(_report_doc(_six_report_rows()))
+    assert set(report["languages"]) == set(SIX_LANGUAGES)
+    ja = report["languages"]["ja"]
+    assert ja["samples"] == 2
+    assert ja["metrics"]["cer"] == {
+        "n": 2,
+        "missing": 0,
+        "not_applicable": 0,
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+    }
+    # The unit a language does not use is neither missing nor N/A.
+    assert "wer" not in ja["metrics"]
+    assert "cer" not in report["languages"]["en"]["metrics"]
+    assert ja["metrics"]["per"]["not_applicable"] == 2
+    assert ja["metrics"]["per"]["missing"] == 0
+    assert ja["metrics"]["per"]["mean"] is None
+
+
+def test_language_report_excludes_missing_values_from_the_mean(aqm):
+    rows = _six_report_rows(**{"zh-1": 0.2})
+    rows[5]["asr"] = {"status": "asr_failed", "cer": None, "wer": None}  # zh-002
+    report = aqm.build_language_report(_report_doc(rows))
+    cer = report["languages"]["zh"]["metrics"]["cer"]
+    assert cer["n"] == 1
+    assert cer["missing"] == 1
+    assert cer["mean"] == pytest.approx(0.2)
+
+
+def test_language_report_flags_a_single_language_regression(aqm):
+    baseline = _report_doc(_six_report_rows())
+    candidate = _report_doc(_six_report_rows(**{"fr-1": 0.4, "fr-2": 0.2}))
+    report = aqm.build_language_report(candidate, baseline)
+    comparison = report["comparison"]
+    assert comparison["regressed_languages"] == ["fr"]
+    fr = comparison["languages"]["fr"]["wer"]
+    assert fr["delta"] == pytest.approx(0.3)
+    assert fr["regressed"] is True
+    assert comparison["languages"]["en"]["wer"]["regressed"] is False
+    assert report["input_mismatch"] == []
+
+
+def test_language_report_counts_missing_values_and_languages_as_regressions(aqm):
+    baseline = _report_doc(_six_report_rows())
+    rows = [r for r in _six_report_rows() if r["language"] != "pt"]
+    rows[4]["asr"] = {"status": "asr_failed", "cer": None, "wer": None}  # zh-001
+    candidate = _report_doc(rows)
+    candidate["provenance"]["languages"] = baseline["provenance"]["languages"]
+    report = aqm.build_language_report(candidate, baseline)
+    comparison = report["comparison"]
+    assert comparison["missing_languages"] == ["pt"]
+    assert sorted(comparison["missing_samples"]) == ["pt-001", "pt-002"]
+    zh = comparison["languages"]["zh"]["cer"]
+    assert zh["missing_increase"] == 1
+    assert zh["regressed"] is True
+    assert comparison["regressed_languages"] == ["pt", "zh"]
+
+
+def test_language_report_detects_input_mismatch(aqm):
+    baseline = _report_doc(_six_report_rows())
+    candidate = _report_doc(_six_report_rows(), manifest_sha="m2", model_sha="model-b")
+    candidate["samples"].append(_report_row("ja-099", "ja"))
+    report = aqm.build_language_report(candidate, baseline)
+    fields = {m["field"] for m in report["input_mismatch"]}
+    assert {"manifest_sha256", "synthesis.model.sha256", "sample_set"} <= fields
+
+
+def test_language_report_detects_mode_and_language_changes(aqm):
+    baseline = _report_doc(_six_report_rows())
+    candidate = _report_doc(_six_report_rows())
+    candidate["provenance"]["synthesis"]["mode"] = "posterior_reconstruction"
+    candidate["samples"][0]["language"] = "en"
+    report = aqm.build_language_report(candidate, baseline)
+    fields = {m["field"] for m in report["input_mismatch"]}
+    assert "synthesis.mode" in fields
+    assert "sample_language:ja-001" in fields
+
+
+def test_language_report_cli_writes_reproducible_json_and_table(aqm, tmp_path):
+    baseline_path = tmp_path / "baseline.json"
+    candidate_path = tmp_path / "candidate.json"
+    baseline_path.write_text(json.dumps(_report_doc(_six_report_rows())))
+    candidate_path.write_text(
+        json.dumps(_report_doc(_six_report_rows(**{"ja-1": 0.5})))
+    )
+    outputs = []
+    for run in (1, 2):
+        out_json = tmp_path / f"report{run}.json"
+        out_md = tmp_path / f"report{run}.md"
+        argv = [
+            "language-report",
+            "--metrics",
+            str(candidate_path),
+            "--baseline",
+            str(baseline_path),
+            "--output-json",
+            str(out_json),
+            "--output-md",
+            str(out_md),
+            "--fail-on-regression",
+        ]
+        args = aqm.build_parser().parse_args(argv)
+        assert args.func(args) == 1
+        outputs.append((out_json.read_text(encoding="utf-8"), out_md.read_text()))
+    assert outputs[0][0].replace("report1", "reportN") == outputs[1][0].replace(
+        "report2", "reportN"
+    )
+    data = json.loads(outputs[0][0])
+    assert data["kind"] == "audio_language_report"
+    assert data["argv"][0] == "language-report"
+    assert data["inputs"]["metrics"]["sha256"] == aqm.sha256_file(candidate_path)
+    assert data["inputs"]["baseline"]["sha256"] == aqm.sha256_file(baseline_path)
+    assert data["comparison"]["regressed_languages"] == ["ja"]
+    table = outputs[0][1]
+    assert "| Language |" in table
+    assert "| ja |" in table
+    assert "regressed" in table
+
+
+def test_language_report_cli_refuses_input_mismatch(aqm, tmp_path):
+    baseline_path = tmp_path / "baseline.json"
+    candidate_path = tmp_path / "candidate.json"
+    baseline_path.write_text(json.dumps(_report_doc(_six_report_rows())))
+    candidate_path.write_text(
+        json.dumps(_report_doc(_six_report_rows(), manifest_sha="other"))
+    )
+    base_argv = [
+        "language-report",
+        "--metrics",
+        str(candidate_path),
+        "--baseline",
+        str(baseline_path),
+        "--output-json",
+        str(tmp_path / "r.json"),
+        "--output-md",
+        str(tmp_path / "r.md"),
+    ]
+    args = aqm.build_parser().parse_args(base_argv)
+    assert args.func(args) == 2
+    assert json.loads((tmp_path / "r.json").read_text())["input_mismatch"]
+    args = aqm.build_parser().parse_args([*base_argv, "--allow-input-mismatch"])
+    assert args.func(args) == 0
+
+
+def test_language_report_counts_not_applicable_mode_separately(aqm):
+    rows = _six_report_rows()
+    for row in rows:
+        row["mode_status"] = {
+            "mode": "mas_aligned_prior",
+            "status": "n/a",
+            "reason": "requires_training_checkpoint",
+        }
+        row["asr"] = {"status": "not_applicable", "cer": None, "wer": None}
+    report = aqm.build_language_report(_report_doc(rows))
+    ja = report["languages"]["ja"]
+    assert ja["not_applicable_samples"] == 2
+    assert ja["metrics"]["cer"]["missing"] == 0
+    assert ja["metrics"]["cer"]["not_applicable"] == 2
+
+
+def test_signal_metric_keys_mirror_the_signal_module(aqm):
+    assert aqm.SIGNAL_METRIC_KEYS == aqm._load_signal_module().SIGNAL_METRIC_KEYS
+
+
+def test_provenance_rejects_different_synthesis_mode(aqm):
+    current = {"provenance": _synthesis_provenance(), "samples": []}
+    baseline = {"provenance": _synthesis_provenance(), "samples": []}
+    current["provenance"]["synthesis"]["mode"] = "posterior_reconstruction"
+    with pytest.raises(ValueError, match=r"synthesis\.mode"):
+        aqm.validate_comparison_provenance(current, baseline)
+    # synthesis.json before #1441 had no mode: it was plain inference.
+    current["provenance"]["synthesis"]["mode"] = "inference"
+    aqm.validate_comparison_provenance(current, baseline)

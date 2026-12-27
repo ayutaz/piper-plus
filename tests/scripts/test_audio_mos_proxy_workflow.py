@@ -91,3 +91,24 @@ def test_pinned_hashes_are_whole_and_match_the_manifest():
         assert run == whisper_model_sha or run in manifest_hashes, (
             f"hash is not in docs/spec/model-sha256-manifest.toml: {run}"
         )
+
+
+def test_contract_job_runs_signal_metric_tests_with_numpy():
+    workflow = _workflow()
+    run = " ".join(
+        step.get("run", "") for step in workflow["jobs"]["contract"]["steps"]
+    )
+    assert "--with numpy" in run
+    assert "tests/scripts/test_audio_signal_metrics.py" in run
+    for event in ("pull_request", "push"):
+        paths = workflow["on"][event]["paths"]
+        assert "scripts/audio_signal_metrics.py" in paths
+        assert "tests/scripts/test_audio_signal_metrics.py" in paths
+
+
+def test_manual_run_writes_and_uploads_the_per_language_report():
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert "audio_quality_metrics.py language-report" in text
+    upload_section = text[text.index("uses: actions/upload-artifact") :]
+    assert "audio-mos-language-report.json" in upload_section
+    assert "audio-mos-language-report.md" in upload_section
