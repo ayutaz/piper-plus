@@ -19,7 +19,7 @@ public sealed class CliIntegrationTests
     /// <summary>
     /// Finds dotnet without resolving the process-wide current directory.
     /// </summary>
-    private static string GetDotnetHostPath()
+    internal static string GetDotnetHostPath()
     {
         string? configured = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH");
         if (!string.IsNullOrEmpty(configured) && Path.IsPathFullyQualified(configured)
@@ -58,7 +58,7 @@ public sealed class CliIntegrationTests
     /// builds to <c>PiperPlus.Cli/bin/&lt;config&gt;/&lt;tfm&gt;/PiperPlus.Cli.dll</c>
     /// (same configuration and target framework as the test assembly).
     /// </summary>
-    private static string GetCliAssemblyPath()
+    internal static string GetCliAssemblyPath()
     {
         // The test assembly sits under src/csharp/PiperPlus.Core.Tests/bin/<config>/<tfm>/
         string assemblyDir = Path.GetDirectoryName(
@@ -301,12 +301,11 @@ public sealed class CliIntegrationTests
             // Pin the child's cwd instead of inheriting the test host's.
             // CustomDictionaryTests runs in parallel with this class and
             // switches the process-wide cwd to a temp directory that it then
-            // deletes. A child spawned inside that window inherits the doomed
-            // directory; on Linux getcwd() then fails with ENOENT, which .NET
-            // surfaces as the parameterless FileNotFoundException
-            // ("Unable to find the specified file.") from the CLI's
-            // `--output_dir` DefaultValueFactory (Directory.GetCurrentDirectory)
-            // during Parse(), i.e. before `--version` is handled (Issue #735).
+            // deletes. A child spawned inside that window would inherit the
+            // doomed directory, and a test that writes to the default output
+            // directory (the working directory) could not (Issue #735). The
+            // CLI itself starts from a deleted working directory for
+            // --version / --help (CliWorkingDirectoryTests, #784).
             WorkingDirectory = AppContext.BaseDirectory,
         };
 
