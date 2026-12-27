@@ -15,6 +15,7 @@ that writes such a line to fd 2 and then runs the real package.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -50,18 +51,24 @@ def _stand_in_onnxruntime(root: Path) -> Path:
     return package.parent
 
 
+def _splitter_dir(root: Path) -> Path:
+    """The docker image's COPY of the runtime's text_splitter.py: the job that
+    runs these tests does not install the piper_plus runtime."""
+    splitter_dir = root / "splitter"
+    splitter_dir.mkdir()
+    shutil.copyfile(
+        _REPO_ROOT / "src" / "python_run" / "piper_plus" / "text_splitter.py",
+        splitter_dir / "piper_plus_text_splitter.py",
+    )
+    return splitter_dir
+
+
 def _run(tmp_path: Path, *command: str) -> subprocess.CompletedProcess:
     stand_in = _stand_in_onnxruntime(tmp_path)
+    paths = (stand_in, _TRAIN_ROOT, _G2P_ROOT, _splitter_dir(tmp_path))
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join(
-        p
-        for p in (
-            str(stand_in),
-            str(_TRAIN_ROOT),
-            str(_G2P_ROOT),
-            env.get("PYTHONPATH", ""),
-        )
-        if p
+        p for p in (*map(str, paths), env.get("PYTHONPATH", "")) if p
     )
     return subprocess.run(
         [sys.executable, *command],
