@@ -16,13 +16,16 @@ PUA codepoint に読み替える。 それ以外の multi-codepoint key は load
 
 raw alias の一覧は ``docs/spec/pua-contract.toml`` の
 ``[invariants.config_keys].raw_aliases``、 codepoint は pua.json から読む。
-C++ 側の一覧との一致は ``tests/scripts/test_check_config_phoneme_keys.py`` が
-検査する。
+C++ 側の一覧 (``piper.cpp`` の ``knownTokens``) との一致は ``--cpp-aliases`` が
+検査する (pre-commit の pua hook と sync-gates の pua step が走らせる。 以前は
+pytest だけが見ていて、 commit の時点では検査されなかった)。
 
 Usage:
   check_config_phoneme_keys.py <config.json> ...   # 指定した config
   check_config_phoneme_keys.py --repo              # git 管理下の全 config
   check_config_phoneme_keys.py --distributed       # カタログの HF 配布 config
+  check_config_phoneme_keys.py --cpp-aliases       # piper.cpp の knownTokens
+  check_config_phoneme_keys.py --cpp-aliases=<piper.cpp の写し>
 
 ``--repo`` は git 管理下の JSON のうち読めないものを skip せず失敗にする
 (以前は黙って飛ばし、 壊れた config を検査しないまま緑になり得た)。 わざと
@@ -36,14 +39,16 @@ Usage:
 緑になり得た)。 一時的な失敗に備えて数回 retry する。
 
 Exit codes:
-  0 -- 全 config が C++ で load できる key だけを持つ
-  1 -- load できない key / 取得できない config がある
+  0 -- 全 config が C++ で load できる key だけを持つ (``--cpp-aliases`` は
+       knownTokens が contract の raw alias と一致する)
+  1 -- load できない key / 取得できない config がある / knownTokens が違う
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 import time
@@ -56,6 +61,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 CONTRACT = REPO_ROOT / "docs" / "spec" / "pua-contract.toml"
 PUA_JSON = REPO_ROOT / "src" / "python" / "g2p" / "piper_plus_g2p" / "data" / "pua.json"
 CATALOG = REPO_ROOT / "test" / "model_resolution_vectors.json"
+PIPER_CPP = REPO_ROOT / "src" / "cpp" / "piper.cpp"
 
 # git-tracked JSON that is malformed on purpose (a loader's error-path
 # fixture). Every other tracked JSON must parse.
@@ -83,6 +89,53 @@ def load_raw_aliases() -> dict[str, int]:
     if missing:
         raise SystemExit(f"raw_aliases not in pua.json: {[_hex(n) for n in missing]}")
     return {n: codepoints[n] for n in names}
+
+
+def cpp_known_tokens(source: str) -> dict[str, int]:
+    """``knownTokens`` of ``configPhonemeCodepoint`` in piper.cpp: token -> codepoint.
+
+    Empty when the table is not found, so a renamed or moved table fails the
+    check instead of comparing nothing.
+    """
+    start = source.find("knownTokens = {")
+    if start < 0:
+        return {}
+    end = source.find("};", start)
+    if end < 0:
+        return {}
+    tokens = {}
+    for escaped, cp in re.findall(
+        r'\{"((?:\\u[0-9A-Fa-f]{4})+)",\s*0x([0-9A-Fa-f]+)\}', source[start:end]
+    ):
+        token = "".join(
+            chr(int(h, 16)) for h in re.findall(r"\\u([0-9A-Fa-f]{4})", escaped)
+        )
+        tokens[token] = int(cp, 16)
+    return tokens
+
+
+def check_cpp_aliases(path: Path, aliases: dict[str, int]) -> list[str]:
+    """Differences between piper.cpp's knownTokens and the contract's raw aliases."""
+    cpp = cpp_known_tokens(path.read_text(encoding="utf-8"))
+    if not cpp:
+        return [f"no knownTokens table with \\uXXXX entries found in {path}"]
+    problems = []
+    for token in sorted(set(aliases) | set(cpp)):
+        if token not in cpp:
+            problems.append(
+                f"raw alias {token!r} ({_hex(token)}) of the contract is not in knownTokens"
+            )
+        elif token not in aliases:
+            problems.append(
+                f"knownTokens has {token!r} ({_hex(token)}), which is not a raw alias "
+                "of the contract"
+            )
+        elif cpp[token] != aliases[token]:
+            problems.append(
+                f"knownTokens maps {token!r} ({_hex(token)}) to U+{cpp[token]:04X}, "
+                f"pua.json has U+{aliases[token]:04X}"
+            )
+    return problems
 
 
 def check_phoneme_id_map(pid_map: dict, aliases: dict[str, int]) -> list[str]:
@@ -165,13 +218,35 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--distributed", action="store_true", help="check the HF configs"
     )
+    parser.add_argument(
+        "--cpp-aliases",
+        nargs="?",
+        const=PIPER_CPP,
+        type=Path,
+        metavar="PIPER_CPP",
+        help="check that piper.cpp's knownTokens are the contract's raw aliases",
+    )
     args = parser.parse_args(argv)
-    if not (args.configs or args.repo or args.distributed):
-        parser.error("give config paths, --repo or --distributed")
+    if not (args.configs or args.repo or args.distributed or args.cpp_aliases):
+        parser.error("give config paths, --repo, --distributed or --cpp-aliases")
 
     aliases = load_raw_aliases()
     sources: list[tuple[str, object]] = [(str(p), p) for p in args.configs]
     failed = 0
+    cpp_failed = False
+    if args.cpp_aliases:
+        problems = check_cpp_aliases(args.cpp_aliases, aliases)
+        if problems:
+            cpp_failed = True
+            print(f"FAIL: {args.cpp_aliases}: knownTokens")
+            for p in problems:
+                print(f"  {p}")
+            print(
+                "  The C++ reader must accept exactly the raw aliases of "
+                "docs/spec/pua-contract.toml, at their pua.json codepoints."
+            )
+        else:
+            print(f"OK: {args.cpp_aliases}: knownTokens ({len(aliases)} raw aliases)")
     if args.repo:
         found, unreadable = scan_repo_json(REPO_ROOT)
         if not found:
@@ -230,7 +305,9 @@ def main(argv: list[str] | None = None) -> int:
             "<cfg>`); a distributed config must also be re-pushed to HuggingFace."
         )
         return 1
-    print(f"\nAll {len(sources)} config(s) OK.")
+    if cpp_failed:
+        return 1
+    print(f"\nAll {len(sources)} config(s) OK." if sources else "\nOK.")
     return 0
 
 
