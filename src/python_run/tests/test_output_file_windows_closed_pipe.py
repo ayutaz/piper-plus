@@ -4,8 +4,9 @@ Windows reports a write to a pipe whose reader closed as OSError EINVAL, not
 BrokenPipeError; the CLIs end a BrokenPipeError quietly with exit 0
 (docs/spec/output-file-contract.toml [std_device] broken_pipe), so the
 docker CLI printed a traceback and exited 120 on windows-latest
-(dash-stdout-closed-early). The OS is not Windows here, so os.name and the
-write are replaced.
+(dash-stdout-closed-early). The OS is not Windows here, so the Windows check
+(output_file._is_windows, not the shared os.name: replacing it broke pathlib
+on Python 3.11) and the write are replaced.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ def _raise(error: OSError):
 
 
 def test_einval_on_windows_is_a_closed_pipe(monkeypatch):
-    monkeypatch.setattr(output_file.os, "name", "nt")
+    monkeypatch.setattr(output_file, "_is_windows", lambda: True)
     monkeypatch.setattr(
         output_file,
         "_write_std_bytes",
@@ -37,7 +38,7 @@ def test_einval_on_windows_is_a_closed_pipe(monkeypatch):
 
 
 def test_einval_elsewhere_is_not_a_closed_pipe(monkeypatch):
-    monkeypatch.setattr(output_file.os, "name", "posix")
+    monkeypatch.setattr(output_file, "_is_windows", lambda: False)
     monkeypatch.setattr(
         output_file,
         "_write_std_bytes",
