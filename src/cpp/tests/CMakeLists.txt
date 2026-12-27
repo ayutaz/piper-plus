@@ -1492,16 +1492,28 @@ add_test(NAME test_c_api COMMAND test_c_api --gtest_filter=-OnnxIoKinds.*)
 set_tests_properties(test_c_api PROPERTIES TIMEOUT 300)
 
 # OnnxIoKinds.* (test_onnx_io_kinds.cpp, every kind of
-# tests/fixtures/onnx_io_kinds/cases.json) runs from the same binary as its
-# own entry: it took about 236 s on the ASan Debug job, and test_c_api timed
-# out at 300 s with it inside. The two filters are each other's complement,
-# so every test of the binary still runs exactly once. A filter that selects
-# no test fails (FAIL_REGULAR_EXPRESSION) rather than passing with 0 tests.
-add_test(NAME test_c_api_onnx_io_kinds COMMAND test_c_api --gtest_filter=OnnxIoKinds.*)
-set_tests_properties(test_c_api_onnx_io_kinds PROPERTIES
-    FAIL_REGULAR_EXPRESSION "\\[  PASSED  \\] 0 tests"
-    TIMEOUT 300
-)
+# tests/fixtures/onnx_io_kinds/cases.json) runs from the same binary in its
+# own entries: test_c_api timed out at 300 s with it inside on the ASan Debug
+# job. As one entry it still timed out there with ctest --parallel 2 (8 of
+# its 13 tests took 275 s; the two that synthesize every kind take about 60 s
+# each), so it is split into PIPER_PLUS_C_API_ONNX_IO_KINDS_SHARDS GoogleTest
+# shards like test_onnx_io_kinds_cli. The two filters are each other's
+# complement, so every test of the binary still runs exactly once, and
+# `ctest -R test_c_api_onnx_io_kinds` selects every shard. A shard that
+# selects no test fails (FAIL_REGULAR_EXPRESSION) rather than passing with 0
+# tests.
+set(PIPER_PLUS_C_API_ONNX_IO_KINDS_SHARDS 3 CACHE STRING
+    "Number of ctest entries the OnnxIoKinds.* tests of test_c_api are split into")
+math(EXPR _c_api_onnx_io_kinds_last_shard "${PIPER_PLUS_C_API_ONNX_IO_KINDS_SHARDS} - 1")
+foreach(_shard RANGE 0 ${_c_api_onnx_io_kinds_last_shard})
+    add_test(NAME test_c_api_onnx_io_kinds_shard${_shard}
+        COMMAND test_c_api --gtest_filter=OnnxIoKinds.*)
+    set_tests_properties(test_c_api_onnx_io_kinds_shard${_shard} PROPERTIES
+        ENVIRONMENT "GTEST_TOTAL_SHARDS=${PIPER_PLUS_C_API_ONNX_IO_KINDS_SHARDS};GTEST_SHARD_INDEX=${_shard}"
+        FAIL_REGULAR_EXPRESSION "\\[  PASSED  \\] 0 tests"
+        TIMEOUT 300
+    )
+endforeach()
 
 # Stage zh_en_loanword.json next to the test_c_api binary so the bundled
 # loanword default-data path (resolved via piper_plus_get_exe_dir() +
