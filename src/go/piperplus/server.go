@@ -324,8 +324,10 @@ func parseSynthesizeQuery(r *http.Request) (synthesizeRequest, error) {
 		// or too large one: "piper-plus: speaker_id: out-of-range".
 		raw := q.Get("speaker")
 		if !jsonIntegerLiteral([]byte(raw)) {
-			return req, &JSONLIDError{Field: "speaker_id", Code: JSONLIDErrWrongDtype,
-				Value: strconv.Quote(raw), Want: "want an integer >= 0"}
+			return req, &JSONLIDError{
+				Field: "speaker_id", Code: JSONLIDErrWrongDtype,
+				Value: strconv.Quote(raw), Want: "want an integer >= 0",
+			}
 		}
 		id, err := parseJSONLID("speaker_id", json.RawMessage(raw))
 		if err != nil {
