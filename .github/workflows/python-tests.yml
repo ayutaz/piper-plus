@@ -75,6 +75,8 @@ on:
       - 'tests/fixtures/int16_conversion/**'
       - 'tests/fixtures/ort_session/**'
       - 'tests/fixtures/onnx_io_kinds/**'
+      # Output-file contract cases and the run-error model (docs/spec/output-file-contract.toml).
+      - 'tests/fixtures/output_file/**'
       # Run for real by src/python/tests/test_onnx_runtime_feed_kinds.py.
       - 'docker/python-inference/inference.py'
       - 'huggingface-space/app.py'
@@ -198,6 +200,8 @@ on:
       - 'tests/fixtures/int16_conversion/**'
       - 'tests/fixtures/ort_session/**'
       - 'tests/fixtures/onnx_io_kinds/**'
+      # Output-file contract cases and the run-error model (docs/spec/output-file-contract.toml).
+      - 'tests/fixtures/output_file/**'
       # Run for real by src/python/tests/test_onnx_runtime_feed_kinds.py.
       - 'docker/python-inference/inference.py'
       - 'huggingface-space/app.py'

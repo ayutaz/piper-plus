@@ -14,6 +14,8 @@ on:
       - 'tests/fixtures/int16_conversion/**'
       - 'tests/fixtures/ort_session/**'
       - 'tests/fixtures/onnx_io_kinds/**'
+      # Output-file contract cases and the run-error model (docs/spec/output-file-contract.toml).
+      - 'tests/fixtures/output_file/**'
       # Read by the G2P golden parity tests.
       - 'tests/fixtures/g2p/phoneme_test_cases_golden.json'
       - 'tests/fixtures/g2p/known_divergences.json'
@@ -63,6 +65,8 @@ on:
       - 'tests/fixtures/int16_conversion/**'
       - 'tests/fixtures/ort_session/**'
       - 'tests/fixtures/onnx_io_kinds/**'
+      # Output-file contract cases and the run-error model (docs/spec/output-file-contract.toml).
+      - 'tests/fixtures/output_file/**'
       # Read by the G2P golden parity tests.
       - 'tests/fixtures/g2p/phoneme_test_cases_golden.json'
       - 'tests/fixtures/g2p/known_divergences.json'

@@ -31,7 +31,7 @@
 # max_gaps. A new gap fails; closing a gap fails until max_gaps is lowered.
 
 schema_version = 1
-max_gaps = 169
+max_gaps = 178
 
 [meta]
 spec_version = "1.0"
@@ -2620,6 +2620,91 @@ note = "CLI は --output (WAV、既定 output.wav) と --sample-rate (出力の 
 [feature.cells."Docker webui"]
 status = "gap"
 reason = "--output-dir を宣言するが create_ui(model_dir, output_dir) の中で使っておらず、ファイルに保存しない。音声はブラウザの gr.Audio に numpy で返すだけ"
+
+[[feature]]
+key = "output_file_writes"
+label = "出力ファイルの書き方 (合成後に直接書く・symlink と mode を保つ・std デバイスは fd へ・timing は WAV の後) と、書けないとき / ORT の実行時エラーの 1 行"
+contract = "docs/spec/output-file-contract.toml"
+gates = ["check_output_file_contract.py", "check_contract_consumers.py"]
+test_pattern = "output_file|output-file|OutputFile"
+env = []
+cli_flags = ["output-file", "output-dir", "output-timing", "output"]
+
+[feature.cells."Python G2P"]
+status = "n/a"
+reason = "G2P (音素化) だけのパッケージで、音声合成と出力ファイルの入口が無い"
+
+[feature.cells."Python runtime"]
+status = "gap"
+reason = "この PR で直す: 一時ファイル + rename (symlink を置き換える)、--output-file の親を作る、/dev/stdout を開く、timing を WAV より先に書く、トレースバック、ORT のログ行。AudioResult.save も対象"
+
+[feature.cells."C# Core"]
+status = "gap"
+reason = "この PR で直す: WavWriter.Write(string) は [library] の書き方 (std デバイスは CLI が振り分ける)"
+
+[feature.cells."C# CLI"]
+status = "gap"
+reason = "この PR で直す: 書けないと Unhandled exception、/dev/stdout を FileMode.Create で開く (fd 1 の先を切り詰める)、timing を WAV より先に書く、ORT のログ行"
+
+[feature.cells."Rust core"]
+status = "gap"
+reason = "この PR で直す: audio::write_wav が hound::WavWriter::create で seek してヘッダを書き戻す"
+
+[feature.cells."Rust CLI"]
+status = "gap"
+reason = "この PR で直す: stdout は - だけ (/dev/stdout で壊れた WAV)、timing を WAV より先に書く、ort のログ行"
+
+[feature.cells."Rust G2P"]
+status = "n/a"
+reason = "G2P (音素化) だけの crate で、音声合成と出力ファイルの入口が無い"
+
+[feature.cells."Rust WASM"]
+status = "n/a"
+reason = "G2P と SSML 解析だけを公開する wasm-bindgen パッケージで、音声合成と出力ファイルの入口が無い"
+
+[feature.cells."Go runtime"]
+status = "n/a"
+reason = "ライブラリは io.Writer に書く (SynthesisResult.WriteTo / WriteWAV) だけでパスを開かない。パスは Go CLI の行"
+
+[feature.cells."Go CLI"]
+status = "gap"
+reason = "この PR で直す: writeFileAtomic の rename (symlink を置き換え、0644 に変える)、MkdirAll で親を作る、/dev/stdout を開く、JSONL が --output-file を無視する、ORT のログ行"
+
+[feature.cells."Go G2P"]
+status = "n/a"
+reason = "G2P (音素化) だけの Go module で、音声合成と出力ファイルの入口が無い"
+
+[feature.cells."WASM npm (TTS)"]
+status = "gap"
+reason = "この PR で直す: writeFileAtomic の rename (symlink を置き換え、0644)、エラー行が piper-plus: output: cannot write、logSeverityLevel が 3"
+
+[feature.cells."WASM npm (G2P)"]
+status = "n/a"
+reason = "G2P (音素化) だけの npm パッケージで、音声合成と CLI の入口が無い"
+
+[feature.cells."C API"]
+status = "gap"
+reason = "この PR で直す: C++ CLI (main.cpp) が ofstream を検査しない (exit 0 で WAV 無し)、/dev/stdout の WAV の後ろにパスを出す、WAV の失敗後に timing を書く、ORT のログ行"
+
+[feature.cells."iOS SPM"]
+status = "n/a"
+reason = "C API を再公開するだけで、サンプルを返しファイルを書かない。CLI が無い"
+
+[feature.cells."Swift G2P"]
+status = "n/a"
+reason = "Rust G2P の FFI ラッパーで G2P だけ。音声合成と出力ファイルの入口が無い"
+
+[feature.cells."Kotlin Android"]
+status = "n/a"
+reason = "G2P だけのパッケージ (C API の JNI)。音声合成と出力ファイルの入口が無い"
+
+[feature.cells."Docker python-inference"]
+status = "gap"
+reason = "この PR で直す: --output を soundfile で書く (/dev/stdout で TypeError、親が無いと LibsndfileError のトレースバック)、stdout に Audio saved to を出す"
+
+[feature.cells."Docker webui"]
+status = "n/a"
+reason = "音声を Gradio の UI に返すだけでファイルを書かない (--output-dir は宣言だけで使っていない。audio_output の行の gap)"
 
 [[feature]]
 key = "auto_play"

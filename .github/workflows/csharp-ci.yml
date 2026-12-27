@@ -55,6 +55,8 @@ on:
       - 'tests/fixtures/int16_conversion/**'
       - 'tests/fixtures/ort_session/**'
       - 'tests/fixtures/onnx_io_kinds/**'
+      # Output-file contract cases and the run-error model (docs/spec/output-file-contract.toml).
+      - 'tests/fixtures/output_file/**'
       # Read by the SSML fixture tests (#1091).
       - 'tests/fixtures/ssml/**'
       - 'test/fixtures/speaker_encoder_golden.json'
@@ -135,6 +137,8 @@ on:
       - 'tests/fixtures/int16_conversion/**'
       - 'tests/fixtures/ort_session/**'
       - 'tests/fixtures/onnx_io_kinds/**'
+      # Output-file contract cases and the run-error model (docs/spec/output-file-contract.toml).
+      - 'tests/fixtures/output_file/**'
       # Read by the SSML fixture tests (#1091).
       - 'tests/fixtures/ssml/**'
       - 'test/fixtures/speaker_encoder_golden.json'

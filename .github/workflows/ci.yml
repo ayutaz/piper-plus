@@ -180,6 +180,8 @@ jobs:
               # open (#1108).
               - 'tests/fixtures/ort_session/**'
               - 'tests/fixtures/onnx_io_kinds/**'
+              # Output-file contract cases and the run-error model (docs/spec/output-file-contract.toml).
+              - 'tests/fixtures/output_file/**'
               - 'tests/fixtures/short_text/**'
               - 'tests/fixtures/int16_conversion/**'
               - 'tests/fixtures/ssml/**'
@@ -244,6 +246,8 @@ jobs:
               # regression tests in test:npm-package:all (#1113).
               - 'tests/fixtures/ort_session/**'
               - 'tests/fixtures/onnx_io_kinds/**'
+              # Output-file contract cases and the run-error model (docs/spec/output-file-contract.toml).
+              - 'tests/fixtures/output_file/**'
               - 'tests/fixtures/short_text/**'
               - 'tests/fixtures/int16_conversion/**'
               - 'tests/fixtures/phoneme_timing/**'
