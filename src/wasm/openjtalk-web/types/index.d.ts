@@ -159,11 +159,16 @@ export interface SynthesizeOptions {
    */
   noiseW?: number;
   /**
-   * Optional speaker embedding for voice cloning (L2-normalized). Its length
-   * must equal the width resolved when the voice was loaded (the model's
-   * static width, or config.json `speaker_embedding_dim` for a dynamic one);
-   * any other length is refused with `piper-plus: speaker_embedding: wrong-dim`. When present, the VITS `speaker_embedding` and
-   * `speaker_embedding_mask` tensors are wired into the inference feed.
+   * Optional speaker embedding for voice cloning (dimension must match the model,
+   * L2-normalized). It is fed as the VITS `speaker_embedding` tensor, with
+   * `speaker_embedding_mask` = 1 when the model declares a mask. Without it,
+   * a model that declares `speaker_embedding` gets zeros of the width
+   * resolved when the voice was loaded (the model's static width, or
+   * config.json `speaker_embedding_dim` for a dynamic one) and mask 0. A
+   * length other than that width is refused before inference with an Error
+   * whose message starts with `piper-plus: speaker_embedding: wrong-dim`, and
+   * a value that is not a Float32Array with a TypeError starting with
+   * `piper-plus: speaker_embedding: wrong-dtype`.
    * Mirrors the `--speaker-embedding` flag in Python / Rust / Go / C# /
    * C++ runtimes.
    */
@@ -482,7 +487,10 @@ export function resolvePhonemeType(config: Partial<ModelConfig> | null | undefin
  * dynamic (a string, -1 or 0). Null when the model has no such input
  * (`graphDim` null, or `options.hasInput` false). Throws
  * `piper-plus: speaker_embedding: <code> (...)` with code
- * `invalid-config-dim`, `config-dim-mismatch` or `dim-unknown`.
+ * `invalid-config-dim`, `config-dim-mismatch` or `dim-unknown`. A config read
+ * from text by the package (PiperPlus.initialize(), the Node CLI) refuses a
+ * non-integer literal such as `192.0` with `invalid-config-dim`, although
+ * JSON.parse gives it as 192.
  */
 export function resolveSpeakerEmbeddingDim(
   graphDim: number | string | null | undefined,

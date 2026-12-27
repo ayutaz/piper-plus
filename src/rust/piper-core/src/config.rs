@@ -305,6 +305,17 @@ impl Default for AudioConfig {
     }
 }
 
+/// 呼び出し側が数値で指定した language ID の扱い
+/// ([`VoiceConfig::check_language_id`])。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallerLanguageId {
+    /// この ID を渡す。
+    Pass(i64),
+    /// `language_id_map` が無く `num_languages <= 1` のモデル: ID は渡さず、
+    /// 呼び出し側が警告を 1 行出す (グラフが lid を宣言していれば 0)。
+    NoMap,
+}
+
 /// config.json の `phoneme_type`。キーが無ければ [`PhonemeType::Multilingual`]。
 ///
 /// 受け付けるのは小文字の完全一致 `openjtalk` / `bilingual` / `multilingual`
@@ -456,12 +467,39 @@ impl VoiceConfig {
         self.num_languages > 1
     }
 
+    /// The languages a multilingual / bilingual phonemizer segments text
+    /// into, sorted: the keys of `language_id_map`, or, when the config has
+    /// none, the languages the Python runtime uses for such a config
+    /// (`PiperVoice._multilingual_languages`): `["en", "ja"]` for bilingual,
+    /// the six trained languages otherwise. A config without
+    /// language_id_map still loads (`docs/spec/onnx-io-signature.toml`
+    /// [runtime_feed] config_gates_load = false); the graph's lid gets 0.
+    pub fn phonemizer_languages(&self) -> Vec<String> {
+        let mut languages: Vec<String> = if self.language_id_map.is_empty() {
+            let fallback: &[&str] = if self.phoneme_type == PhonemeType::Bilingual {
+                &["ja", "en"]
+            } else {
+                &["ja", "en", "zh", "es", "fr", "pt"]
+            };
+            fallback.iter().map(|l| (*l).to_string()).collect()
+        } else {
+            self.language_id_map.keys().cloned().collect()
+        };
+        languages.sort();
+        languages
+    }
+
     /// sid テンソルが必要か
     pub fn needs_sid(&self) -> bool {
         self.is_multi_speaker() || self.is_multilingual()
     }
 
-    /// lid テンソルが必要か
+    /// config が多言語モデルを名乗っているか (`num_languages > 1`)。
+    ///
+    /// lid を渡すか・その値はこれで決めない: lid はグラフが宣言していれば
+    /// 渡し、値は呼び出し側の言語を `language_id_map` から引く
+    /// (`docs/spec/onnx-io-signature.toml` [runtime_feed] lid /
+    /// `config_gates_load = false`、`PiperVoice` のテキスト経路)。
     pub fn needs_lid(&self) -> bool {
         self.is_multilingual()
     }
@@ -495,6 +533,69 @@ impl VoiceConfig {
         let mut codes: Vec<&str> = self.language_id_map.keys().map(String::as_str).collect();
         codes.sort_unstable();
         codes
+    }
+
+    /// 入口 (CLI の JSONL `language_id` など) で呼び出し側が数値で指定した
+    /// language ID を、モデルに照らして決める
+    /// (`docs/spec/cli-flag-contract.toml` `[language_resolution]`)。
+    ///
+    /// - `language_id_map` があるモデル: `[0, N)` の ID は
+    ///   [`CallerLanguageId::Pass`]、それ以外 (負を含む) は
+    ///   `PiperError::InvalidArgument` (`piper-plus: language_id:
+    ///   out-of-range (...)`、1 行)。N は `num_languages` と map の大きさの
+    ///   大きい方 (`num_languages` の無い config は serde の既定値 1 になる
+    ///   ため、map の大きさで数える。`num_languages > 1` なら読み込み時の
+    ///   検証で両者は等しい)。
+    /// - map が無く `num_languages <= 1`: [`CallerLanguageId::NoMap`]。
+    ///   呼び出し側は警告を 1 行出し、ID は渡さない (グラフが lid を宣言
+    ///   していれば 0 が渡る)。
+    /// - map が無く `num_languages > 1`: `[0, num_languages)` の ID は
+    ///   [`CallerLanguageId::Pass`]、それ以外は map のあるモデルと同じ
+    ///   `piper-plus: language_id: out-of-range (...)` のエラー (`[language_resolution]`
+    ///   unknown_code の「A numeric id outside the model's languages is the
+    ///   same error」。正本は学習側 `check_unmapped_language_id`)。
+    ///
+    /// エンジンの層 ([`crate::engine::OnnxEngine::synthesize`] に
+    /// `SynthesisRequest::language_id` を直接渡す経路) はこれを通さず、ID を
+    /// 切り詰めない (`docs/spec/onnx-io-signature.toml` `[runtime_feed]` lid、
+    /// #1471)。
+    pub fn check_language_id(&self, id: i64) -> Result<CallerLanguageId, PiperError> {
+        if self.language_id_map.is_empty() {
+            if self.num_languages <= 1 {
+                return Ok(CallerLanguageId::NoMap);
+            }
+            let count = self.num_languages;
+            if usize::try_from(id).is_ok_and(|i| i < count) {
+                return Ok(CallerLanguageId::Pass(id));
+            }
+            return Err(PiperError::InvalidArgument {
+                reason: format!(
+                    "piper-plus: language_id: out-of-range (language_id {id} is not in [0, {count}) \
+                     for this model; it has no language_id_map)"
+                ),
+            });
+        }
+        let count = self.num_languages.max(self.language_id_map.len());
+        if usize::try_from(id).is_ok_and(|i| i < count) {
+            return Ok(CallerLanguageId::Pass(id));
+        }
+        let mut entries: Vec<(&str, i64)> = self
+            .language_id_map
+            .iter()
+            .map(|(code, &id)| (code.as_str(), id))
+            .collect();
+        entries.sort_unstable_by_key(|&(code, id)| (id, code));
+        let available = entries
+            .iter()
+            .map(|(code, id)| format!("{code}={id}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        Err(PiperError::InvalidArgument {
+            reason: format!(
+                "piper-plus: language_id: out-of-range (language_id {id} is not in [0, {count}) \
+                 for this model; available: {available})"
+            ),
+        })
     }
 
     /// prosody_features テンソルが必要か (config からの推定)
@@ -580,24 +681,22 @@ impl VoiceConfig {
             ));
         }
 
-        // 7-8. A multilingual model (num_languages > 1) needs a non-empty
-        //      language_id_map with one entry per language. `phoneme_type` is
-        //      multilingual when the key is absent (#1082), so a single-language
-        //      config (num_languages = 1) may still leave the map empty.
+        // 7-8. Multilingual/Bilingual: a language_id_map that is there must
+        // match num_languages. An empty one is valid: the phonemizer falls
+        // back to `phonemizer_languages()` and the graph's lid gets 0
+        // (onnx-io-signature.toml [runtime_feed] config_gates_load = false).
         if matches!(
             self.phoneme_type,
             PhonemeType::Multilingual | PhonemeType::Bilingual
-        ) {
-            if self.num_languages > 1 && self.language_id_map.is_empty() {
-                return Err("multilingual model requires non-empty language_id_map".to_string());
-            }
-            if self.num_languages > 1 && self.language_id_map.len() != self.num_languages {
-                return Err(format!(
-                    "num_languages={} but language_id_map has {} entries",
-                    self.num_languages,
-                    self.language_id_map.len()
-                ));
-            }
+        ) && !self.language_id_map.is_empty()
+            && self.num_languages > 1
+            && self.language_id_map.len() != self.num_languages
+        {
+            return Err(format!(
+                "num_languages={} but language_id_map has {} entries",
+                self.num_languages,
+                self.language_id_map.len()
+            ));
         }
 
         // 9. speaker_id_map warning (non-blocking)
@@ -745,18 +844,46 @@ mod tests {
         assert!(err.contains("out of range"), "Error: {err}");
     }
 
+    /// A multilingual / bilingual config without language_id_map is valid
+    /// (`docs/spec/onnx-io-signature.toml` [runtime_feed]
+    /// config_gates_load = false, case lid-without-language-map): the
+    /// phonemizer falls back to the Python runtime's languages and the
+    /// graph's lid gets 0. A map that is there must still match
+    /// num_languages.
     #[test]
     fn test_validate_multilingual_empty_lang_map() {
+        for (phoneme_type, expected) in [
+            ("multilingual", vec!["en", "es", "fr", "ja", "pt", "zh"]),
+            ("bilingual", vec!["en", "ja"]),
+        ] {
+            let json = format!(
+                r#"{{
+                "phoneme_id_map": {{"^": [1], "_": [0], "$": [2]}},
+                "audio": {{"sample_rate": 22050}},
+                "phoneme_type": "{phoneme_type}",
+                "num_languages": 6,
+                "language_id_map": {{}}
+            }}"#
+            );
+            let config: VoiceConfig = serde_json::from_str(&json).unwrap();
+            assert!(
+                config.validate().is_ok(),
+                "{phoneme_type}: {:?}",
+                config.validate()
+            );
+            assert_eq!(config.phonemizer_languages(), expected, "{phoneme_type}");
+        }
         let json = r#"{
             "phoneme_id_map": {"^": [1], "_": [0], "$": [2]},
             "audio": {"sample_rate": 22050},
             "phoneme_type": "multilingual",
             "num_languages": 6,
-            "language_id_map": {}
+            "language_id_map": {"ja": 0, "en": 1}
         }"#;
         let config: VoiceConfig = serde_json::from_str(json).unwrap();
         let err = config.validate().unwrap_err();
-        assert!(err.contains("requires non-empty"), "Error: {err}");
+        assert!(err.contains("num_languages=6"), "Error: {err}");
+        assert_eq!(config.phonemizer_languages(), ["en", "ja"]);
     }
 
     #[test]
@@ -836,6 +963,53 @@ mod tests {
         let config: VoiceConfig = serde_json::from_str(r#"{"phoneme_type": "openjtalk"}"#).unwrap();
         for code in ["ja", "pt-PT", "xx"] {
             assert_eq!(config.resolve_language_id(code).unwrap(), None, "{code}");
+        }
+    }
+
+    /// `[language_resolution]` for a numeric id: [0, N) with a map (N is
+    /// num_languages, or the map's size without it), dropped without a map
+    /// and num_languages <= 1, [0, num_languages) without a map otherwise.
+    #[test]
+    fn check_language_id_follows_the_language_map() {
+        let load = |json: &str| VoiceConfig::from_json_str(json).unwrap();
+        let mapped = load(r#"{"num_languages": 2, "language_id_map": {"ja": 0, "en": 1}}"#);
+        let map_only = load(r#"{"language_id_map": {"ja": 0, "en": 1}}"#);
+        for config in [&mapped, &map_only] {
+            assert_eq!(
+                config.check_language_id(1).unwrap(),
+                CallerLanguageId::Pass(1)
+            );
+            for id in [2, 4, -1] {
+                let Err(PiperError::InvalidArgument { reason }) = config.check_language_id(id)
+                else {
+                    panic!("{id} must be refused");
+                };
+                assert!(
+                    reason.starts_with("piper-plus: language_id: out-of-range (")
+                        && reason.contains("ja=0, en=1"),
+                    "{reason}"
+                );
+            }
+        }
+        let single = load("{}");
+        assert_eq!(
+            single.check_language_id(1).unwrap(),
+            CallerLanguageId::NoMap
+        );
+        let many = load(r#"{"num_languages": 3}"#);
+        assert_eq!(
+            many.check_language_id(2).unwrap(),
+            CallerLanguageId::Pass(2)
+        );
+        for id in [3, 5, -1] {
+            let Err(PiperError::InvalidArgument { reason }) = many.check_language_id(id) else {
+                panic!("{id} must be refused without a map too");
+            };
+            assert!(
+                reason.starts_with("piper-plus: language_id: out-of-range (")
+                    && reason.contains("[0, 3)"),
+                "{reason}"
+            );
         }
     }
 }

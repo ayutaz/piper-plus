@@ -72,6 +72,10 @@ internal static class CliRunner
         if (!p.WaitForExit(TimeSpan.FromMinutes(2)))
         {
             p.Kill(entireProcessTree: true);
+
+            // Wait for it to go before the caller deletes its directory: on
+            // Windows a running CLI still holds the model open.
+            p.WaitForExit();
             throw new TimeoutException("CLI did not exit within 2 minutes");
         }
 

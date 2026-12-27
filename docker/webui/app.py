@@ -23,10 +23,12 @@ from piper_train.infer_onnx import (
 )
 from piper_train.model_manager import print_model_notice
 from piper_train.ort_utils import (
+    build_conditioning_feed,
     create_session_with_cache,
     parse_phoneme_type,
     resolve_scales,
     resolve_session_speaker_embedding_dim,
+    run_and_read_outputs,
     warmup_onnx_session,
 )
 
@@ -77,8 +79,13 @@ def _get_session(model_path: str) -> onnxruntime.InferenceSession:
     """Return a cached InferenceSession, creating one if needed.
 
     The width of the ``speaker_embedding`` input is resolved here, when the
-    model loads (Issue #1082): the graph's static axis, checked against
-    config.json ``speaker_embedding_dim``; a dynamic axis needs that key.
+    model loads (docs/spec/inference-input-contract.toml
+    [speaker_embedding.resolution], the rule of PR #1418): the graph's
+    static axis, checked against config.json ``speaker_embedding_dim``; a
+    dynamic axis needs that key (no 192 / 256 is assumed). Raises
+    ``ValueError`` (``piper-plus: speaker_embedding: dim-unknown`` /
+    ``config-dim-mismatch`` / ``invalid-config-dim``) and caches nothing
+    then. The warmup feeds the resolved width.
     """
     config = _get_config(model_path)
     with _cache_lock:
@@ -202,83 +209,55 @@ def _build_session_inputs(
     noise_scale_w: float,
     speaker_embedding_dim: int | None = None,
 ) -> dict:
-    """Build the ONNX input feed for `session.run(None, ...)`.
+    """Build the ONNX input feed from the inputs the graph declares.
 
-    ``speaker_embedding_dim`` is the width resolved when the model loaded
-    (``_get_speaker_embedding_dim``, Issue #1082).
+    docs/spec/onnx-io-signature.toml [runtime_feed]: ``sid`` / ``lid``
+    whenever declared; the WebUI takes no embedding, so ``speaker_embedding``
+    is zeros of ``speaker_embedding_dim`` (the width resolved when the model
+    loaded, ``_get_speaker_embedding_dim``, Issue #1082; without it a dynamic
+    axis is ``piper-plus: speaker_embedding: dim-unknown``) and
+    ``speaker_embedding_mask``, only when declared, is 0 (Issue #426 models
+    then use ``emb_g(sid)``). The current zero-shot exports declare
+    ``speaker_embedding`` without the mask and get no mask.
 
-    Mirrors the dynamic-input-detection contract used by
-    `src/python_run/piper_plus/voice.py:200-208` and
-    `docker/python-inference/inference.py`. MB-iSTFT-VITS2 / Voice-Cloning
-    exports declare `speaker_embedding` + `speaker_embedding_mask`
-    unconditionally (PR #320); feeding zero embedding + mask=0 routes the
-    model to `emb_g(sid)` (`vits/models.py:1015-1037`). Without this,
-    ONNX Runtime rejects the call with "Required inputs missing"
-    (Issue #426).
+    ``lid`` is ``resolve_language_id``: the five pt dialect codes use the id
+    of ``pt`` and a code the map lacks raises ``LanguageNotInModelError``
+    (Issues #1399, #1019); no map or a combination such as ja-en is 0.
     """
-    input_specs = {inp.name: inp for inp in session.get_inputs()}
-    has_prosody = "prosody_features" in input_specs
-    has_sid = "sid" in input_specs
-    has_lid = "lid" in input_specs
-    # PR #320 declares speaker_embedding AND speaker_embedding_mask as a
-    # pair. Feeding only one to ORT would either raise "Required inputs
-    # missing" or "Unexpected input". Require both to be declared together
-    # so a malformed export fails with a clear error here rather than a
-    # cryptic ORT error downstream.
-    has_speaker_embedding = "speaker_embedding" in input_specs
-    has_speaker_embedding_mask = "speaker_embedding_mask" in input_specs
-    if has_speaker_embedding != has_speaker_embedding_mask:
-        raise RuntimeError(
-            f"Malformed ONNX export: speaker_embedding="
-            f"{has_speaker_embedding} but speaker_embedding_mask="
-            f"{has_speaker_embedding_mask}. PR #320 contract requires "
-            "both inputs to be declared together."
-        )
+    input_names = {inp.name for inp in session.get_inputs()}
 
     text_array = np.expand_dims(np.array(phoneme_ids, dtype=np.int64), 0)
     text_lengths = np.array([text_array.shape[1]], dtype=np.int64)
     scales = np.array([noise_scale, length_scale, noise_scale_w], dtype=np.float32)
 
+    language_id = None
+    if "lid" in input_names:
+        language_id = resolve_language_id(language, language_id_map)
+
     inputs: dict = {
         "input": text_array,
         "input_lengths": text_lengths,
         "scales": scales,
+        **build_conditioning_feed(
+            session,
+            speaker_id=int(speaker_id),
+            language_id=language_id,
+            speaker_embedding_dim=speaker_embedding_dim,
+        ),
     }
 
-    if has_sid:
-        inputs["sid"] = np.array([int(speaker_id)], dtype=np.int64)
-
-    if has_lid:
-        # The five pt dialect codes use the id of "pt"; a code the map lacks
-        # raises LanguageNotInModelError (Issues #1399, #1019). No map or a
-        # combination such as ja-en: 0, as before.
-        language_id = resolve_language_id(language, language_id_map)
-        inputs["lid"] = np.array(
-            [0 if language_id is None else language_id], dtype=np.int64
-        )
-
-    if has_prosody and prosody_features_data:
-        prosody_array = []
-        for pf in prosody_features_data:
-            if pf is None:
-                prosody_array.append([0, 0, 0])
-            else:
-                prosody_array.append([pf["a1"], pf["a2"], pf["a3"]])
-        inputs["prosody_features"] = np.expand_dims(
-            np.array(prosody_array, dtype=np.int64), 0
-        )
-
-    if has_speaker_embedding:
-        if speaker_embedding_dim is None:
-            # Resolved at load; no 192 / 256 is guessed (Issue #1082).
-            raise ValueError(
-                "piper-plus: speaker_embedding: dim-unknown (the width of the "
-                "model's speaker_embedding input was not resolved)"
-            )
-        inputs["speaker_embedding"] = np.zeros(
-            (1, speaker_embedding_dim), dtype=np.float32
-        )
-        inputs["speaker_embedding_mask"] = np.array([[0]], dtype=np.int64)
+    if "prosody_features" in input_names:
+        if prosody_features_data:
+            prosody_array = []
+            for pf in prosody_features_data:
+                if pf is None:
+                    prosody_array.append([0, 0, 0])
+                else:
+                    prosody_array.append([pf["a1"], pf["a2"], pf["a3"]])
+            prosody_np = np.expand_dims(np.array(prosody_array, dtype=np.int64), 0)
+        else:
+            prosody_np = np.zeros((1, text_array.shape[1], 3), dtype=np.int64)
+        inputs["prosody_features"] = prosody_np
 
     return inputs
 
@@ -344,15 +323,12 @@ def _synthesize_utterance(
         speaker_embedding_dim=speaker_embedding_dim,
     )
 
-    output_names = [o.name for o in session.get_outputs()]
-    outputs = session.run(None, inputs)
-    audio = outputs[0].squeeze(0)
+    # Outputs by name ([runtime_feed]); a non-float32 audio output raises
+    # "piper-plus: output: wrong-dtype", a graph without "output" raises
+    # "piper-plus: output: missing", and non-float32 durations are dropped
+    # with a warning.
+    audio, durations = run_and_read_outputs(session, inputs)
     audio = audio_float_to_int16(audio.squeeze())
-    durations = (
-        outputs[output_names.index("durations")]
-        if "durations" in output_names and len(outputs) == len(output_names)
-        else None
-    )
     return trim_short_text_output(
         audio, durations, plan, hop_size=hop_size, sample_rate=sample_rate
     )
@@ -472,6 +448,8 @@ def synthesize(
     )
     phoneme_type = parse_phoneme_type(config)
 
+    # The speaker_embedding width is resolved when the model loads; a model
+    # whose width cannot be resolved is a Gradio error before any run.
     try:
         session = _get_session(model_path)
         speaker_embedding_dim = _get_speaker_embedding_dim(model_path)

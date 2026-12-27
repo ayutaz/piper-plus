@@ -349,6 +349,11 @@ def main(argv: list[str] | None = None) -> int:
         ("[scales.resolution]", spec["scales"]["resolution"]),
         ("[phoneme_type]", spec["phoneme_type"]),
         ("[speaker_embedding.resolution]", spec["speaker_embedding"]["resolution"]),
+        # The same width rule, through the shared ONNX I/O kinds fixture.
+        (
+            "[speaker_embedding.resolution.onnx_io_kinds]",
+            spec["speaker_embedding"]["resolution"]["onnx_io_kinds"],
+        ),
     ):
         rule_errors += check_consumers(label, section, runtimes)
     rule_errors += check_fallback_sites(spec)

@@ -365,9 +365,12 @@ fn create_phonemizer(lang: &str) -> Result<Box<dyn Phonemizer>, String> {
 impl WasmPhonemizer {
     /// Create a new phonemizer from a config.json string.
     ///
-    /// The config must contain `phoneme_id_map`, and `language_id_map`
-    /// unless its `phoneme_type` is `openjtalk` (a Japanese-only model,
-    /// which reads every text with the Japanese phonemizer; #1082).
+    /// The config must contain `phoneme_id_map`. A `phoneme_type`
+    /// `openjtalk` config is a Japanese-only model, which reads every text
+    /// with the Japanese phonemizer (#1082). Otherwise the phonemizer uses
+    /// the languages of `language_id_map`, or, without one,
+    /// `VoiceConfig::phonemizer_languages` (the six trained languages, or
+    /// ja / en for a bilingual config).
     ///
     /// # Errors
     ///
@@ -382,7 +385,7 @@ impl WasmPhonemizer {
                 ERROR_CONFIG_PARSE,
                 &format!(
                     "Failed to parse config.json: {e}. \
-                     Ensure the JSON is valid and contains 'phoneme_id_map' and 'language_id_map'."
+                     Ensure the JSON is valid and contains 'phoneme_id_map'."
                 ),
             )
         })?;
@@ -419,16 +422,11 @@ impl WasmPhonemizer {
             });
         }
 
-        let languages: Vec<String> = config.language_id_map.keys().cloned().collect();
-
-        // WASM-specific: at least one language is always required for phonemizer init
-        if languages.is_empty() {
-            return Err(create_wasm_error(
-                ERROR_CONFIG_PARSE,
-                "language_id_map is empty in config.json. \
-                 At least one language must be defined.",
-            ));
-        }
+        // A config without language_id_map still loads, with the languages
+        // piper-core's PiperVoice and the Python runtime use for it
+        // (`docs/spec/onnx-io-signature.toml` [runtime_feed]
+        // config_gates_load = false).
+        let languages = config.phonemizer_languages();
 
         let mut phonemizers: HashMap<String, Box<dyn Phonemizer>> = HashMap::new();
         for lang in &languages {
@@ -596,8 +594,9 @@ impl WasmPhonemizer {
     /// Get the list of supported languages.
     ///
     /// Returns the language codes from the model's `language_id_map`
-    /// (e.g. `["ja", "en", "zh", ...]`), or `["ja"]` with `phoneme_type`
-    /// `openjtalk`.
+    /// (e.g. `["ja", "en", "zh", ...]`), `["ja"]` with `phoneme_type`
+    /// `openjtalk`, or the fallback languages when the config has no
+    /// `language_id_map` (`VoiceConfig::phonemizer_languages`).
     #[wasm_bindgen(js_name = getSupportedLanguages)]
     pub fn get_supported_languages(&self) -> Vec<String> {
         self.languages.clone()
@@ -1148,6 +1147,30 @@ mod tests {
         let config = make_test_config();
         let result = WasmPhonemizer::new(&config);
         assert!(result.is_ok());
+    }
+
+    /// A config without language_id_map still loads
+    /// (`docs/spec/onnx-io-signature.toml` [runtime_feed]
+    /// config_gates_load = false, case lid-without-language-map): the
+    /// phonemizer uses the languages the Python runtime and piper-core's
+    /// `PiperVoice` use for such a config (`VoiceConfig::phonemizer_languages`).
+    #[test]
+    fn test_constructor_without_language_id_map() {
+        let mut config: serde_json::Value =
+            serde_json::from_str(&make_multilingual_config()).unwrap();
+        let map = config.as_object_mut().unwrap();
+        map.remove("language_id_map");
+        map.remove("num_languages");
+        map.insert("phoneme_type".into(), "multilingual".into());
+        let phonemizer = WasmPhonemizer::new(&config.to_string())
+            .unwrap_or_else(|_| panic!("a config without language_id_map must load"));
+        let mut languages = phonemizer.get_supported_languages();
+        languages.sort();
+        assert_eq!(languages, ["en", "es", "fr", "ja", "pt", "zh"]);
+
+        let mut empty: serde_json::Value = serde_json::from_str(&make_test_config()).unwrap();
+        empty["language_id_map"] = serde_json::json!({});
+        assert!(WasmPhonemizer::new(&empty.to_string()).is_ok());
     }
 
     #[test]
@@ -2170,12 +2193,13 @@ mod wasm_tests {
             "language_id_map": {}
         })
         .to_string();
-        let result = WasmPhonemizer::new(&config);
-        assert!(result.is_err(), "empty language_id_map should error");
-        let err = result.unwrap_err();
-        let code =
-            js_sys::Reflect::get(&err, &"code".into()).expect("error should have a code property");
-        assert_eq!(code.as_string().unwrap(), "CONFIG_PARSE_ERROR");
+        // config_gates_load = false (onnx-io-signature.toml [runtime_feed]):
+        // an empty language_id_map loads with the fallback languages.
+        let phonemizer = WasmPhonemizer::new(&config)
+            .unwrap_or_else(|_| panic!("empty language_id_map must load"));
+        let mut languages = phonemizer.get_supported_languages();
+        languages.sort();
+        assert_eq!(languages, ["en", "es", "fr", "ja", "pt", "zh"]);
     }
 
     #[wasm_bindgen_test]

@@ -24,10 +24,11 @@ func testModelPath(t *testing.T) string {
 func TestDetectCapabilities(t *testing.T) {
 	modelPath := testModelPath(t)
 
-	caps, _, _, err := inspectModel(modelPath)
+	mio, err := inspectModel(modelPath)
 	if err != nil {
 		t.Fatalf("inspectModel failed: %v", err)
 	}
+	caps := mio.caps
 
 	// The test model (multilingual-test-medium.onnx) is a single-speaker
 	// finetuned model, so it does NOT have a speaker_id input.

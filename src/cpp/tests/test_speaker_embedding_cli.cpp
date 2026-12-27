@@ -345,7 +345,9 @@ TEST_F(SpeakerEmbeddingCliFileTest, LongRawIsTruncated) {
 }
 
 // An empty file (no values) is an error, not 192 zeros: only an embedding
-// with at least one value is padded, as the Rust and Go CLIs do.
+// with at least one value is padded, as the Rust and Go CLIs do. It is the
+// one "piper-plus: speaker_embedding: unreadable (...)" line of
+// docs/spec/onnx-io-signature.toml [runtime_feed.cli].
 TEST_F(SpeakerEmbeddingCliFileTest, EmptyFileIsRejected) {
     { std::ofstream(dir_ / "empty.bin", std::ios::binary); }
     const fs::path onnx = kModels / "zero-shot-test.onnx";
@@ -355,8 +357,9 @@ TEST_F(SpeakerEmbeddingCliFileTest, EmptyFileIsRejected) {
                                 "--json-input", "--output_file", wav.string(), "--no-warmup"},
                                input_);
     EXPECT_NE(result.status, 0) << result.output;
-    EXPECT_NE(result.output.find("Speaker embedding file is empty"), std::string::npos)
+    EXPECT_NE(result.output.find("piper-plus: speaker_embedding: unreadable ("), std::string::npos)
         << result.output;
+    EXPECT_NE(result.output.find("holds no values"), std::string::npos) << result.output;
     EXPECT_EQ(result.output.find("padding/truncating"), std::string::npos) << result.output;
     EXPECT_FALSE(fs::exists(wav));
 }

@@ -36,6 +36,10 @@ on:
       - 'tests/fixtures/ort_session/**'
       # Read by the SSML fixture tests (#1091).
       - 'tests/fixtures/ssml/**'
+      # One tiny model per ONNX kind (docs/spec/onnx-io-signature.toml
+      # [runtime_feed]), read by test_onnx_io_kinds.rs in piper-core and piper-cli.
+      - 'tests/fixtures/onnx_io_kinds/**'
+      - 'docs/spec/onnx-io-signature.toml'
       - 'tests/fixtures/cli_consumer/**'
       - 'test/fixtures/speaker_encoder_golden.json'
       - 'test/fixtures/kaldi_fbank_golden.json'
@@ -104,6 +108,10 @@ on:
       - 'tests/fixtures/ort_session/**'
       # Read by the SSML fixture tests (#1091).
       - 'tests/fixtures/ssml/**'
+      # One tiny model per ONNX kind (docs/spec/onnx-io-signature.toml
+      # [runtime_feed]), read by test_onnx_io_kinds.rs in piper-core and piper-cli.
+      - 'tests/fixtures/onnx_io_kinds/**'
+      - 'docs/spec/onnx-io-signature.toml'
       - 'tests/fixtures/cli_consumer/**'
       - 'test/fixtures/speaker_encoder_golden.json'
       - 'test/fixtures/kaldi_fbank_golden.json'
@@ -411,6 +419,16 @@ jobs:
       # step; the entry-point cases (PiperVoice, OnnxEngine, WasmVoice with
       # test/models/multilingual-test-medium.onnx) need onnx (#1084).
       run: cargo test -p piper-plus --features onnx --test test_scale_range --no-fail-fast 2>&1 | tee -a "$RUNNER_TEMP/rust-test.log"
+
+    - name: Run ONNX kind feed tests (onnx feature)
+      # test_onnx_io_kinds.rs runs every model of
+      # tests/fixtures/onnx_io_kinds/cases.json through OnnxEngine (synthesize
+      # and warmup), PiperVoice::warmup and WasmVoice: only the inputs the
+      # graph declares are fed, and a float16 audio output is refused
+      # (docs/spec/onnx-io-signature.toml [runtime_feed]). Gated behind onnx,
+      # so the default step skips it. .circleci/pr-offload.yml
+      # (rust-tests-ubuntu) runs the same step for an offloaded pull request.
+      run: cargo test -p piper-plus --features onnx --test test_onnx_io_kinds --no-fail-fast 2>&1 | tee -a "$RUNNER_TEMP/rust-test.log"
 
     - name: Run streaming inference-count tests (onnx feature)
       # test_streaming_api.rs counts ONNX session runs through

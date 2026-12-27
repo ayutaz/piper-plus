@@ -3,6 +3,7 @@ package piperplus
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -75,4 +76,77 @@ func (c *VoiceConfig) ResolveLanguageID(code string) (id int64, ok bool, err err
 	}
 	return 0, false, fmt.Errorf("%w %q; available: %s",
 		ErrUnsupportedLang, code, strings.Join(availableLanguageCodes(c.LanguageIDMap), ", "))
+}
+
+// languageCount is the number of language IDs a model takes: num_languages,
+// or the size of the language_id_map when that is larger (LoadConfig reads
+// an absent num_languages as 1).
+func (c *VoiceConfig) languageCount() int64 {
+	n := int64(c.NumLanguages)
+	if m := int64(len(c.LanguageIDMap)); m > n {
+		n = m
+	}
+	return n
+}
+
+// CheckLanguageID checks a numeric language ID given at an entry point (a
+// JSONL "language_id") against the model's languages
+// (docs/spec/cli-flag-contract.toml [language_resolution]).
+//
+//   - A model with a language_id_map takes the IDs 0 to N-1, N being
+//     num_languages (or the size of the map when that is larger): send is
+//     true for those, and any other ID is a *[JSONLIDError] with code
+//     [JSONLIDErrOutOfRange], before any inference.
+//   - A model without a language_id_map and num_languages N > 1 takes the
+//     IDs 0 to N-1 the same way (send is true), and any other ID is the same
+//     out-of-range error.
+//   - A model without a language_id_map and num_languages <= 1 has no ID to
+//     send: send is false with no error (a negative ID is still
+//     out-of-range), and the caller warns and feeds lid 0 when the graph
+//     declares it (as for a language code on such a model).
+//
+// The cases are tests/fixtures/onnx_io_kinds/jsonl_language_id_cases.json
+// (made from piper_train.infer_onnx.check_unmapped_language_id).
+//
+// The engine itself does not clamp: [Voice.SynthesizeFromIDs] feeds the
+// request's LanguageID as it is.
+func (c *VoiceConfig) CheckLanguageID(id int64) (send bool, err error) {
+	if len(c.LanguageIDMap) == 0 && c.NumLanguages <= 1 {
+		if id < 0 {
+			return false, &JSONLIDError{
+				Field: "language_id", Code: JSONLIDErrOutOfRange,
+				Value: strconv.FormatInt(id, 10),
+			}
+		}
+		return false, nil
+	}
+	if n := c.languageCount(); id < 0 || id >= n {
+		return false, &JSONLIDError{
+			Field: "language_id", Code: JSONLIDErrOutOfRange,
+			Value: strconv.FormatInt(id, 10),
+			Want:  fmt.Sprintf("the model takes 0 to %d", n-1),
+		}
+	}
+	return true, nil
+}
+
+// ResolveInputLanguageID returns the language ID to feed for a numeric
+// language ID given at an entry point, such as a JSONL "language_id" (see
+// [VoiceConfig.CheckLanguageID]): id itself when the model takes it, an
+// error for an ID outside the model's languages, and 0 after a warning (once
+// per Voice, on the Voice's logger) for a model without a language_id_map
+// and with num_languages <= 1.
+func (v *Voice) ResolveInputLanguageID(id int64) (int64, error) {
+	send, err := v.config.CheckLanguageID(id)
+	if err != nil {
+		return 0, err
+	}
+	if !send {
+		v.noLanguageMapIDWarn.Do(func() {
+			v.languageLogger().Warn("model has no language_id_map; the language_id is not sent as a language ID",
+				"language_id", id)
+		})
+		return 0, nil
+	}
+	return id, nil
 }

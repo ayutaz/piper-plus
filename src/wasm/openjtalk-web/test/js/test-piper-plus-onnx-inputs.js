@@ -92,18 +92,18 @@ describe("PiperPlus speaker feeds accepted by real ORT Web WASM", () => {
         const session = await ort.InferenceSession.create(bytes, { executionProviders: ["wasm"] });
         const piper = new PiperPlus();
         piper._ort = ort;
-        // A dynamic width comes from config.json (Issue #1082); the test
-        // without it checks the load fails instead of guessing.
-        piper._config = { language_id_map: { en: 0 } };
-        if (fixture.dimension === "embedding_dim" && supplied) {
-          piper._config.speaker_embedding_dim = 256;
-        }
+        // A dynamic width comes from config.json speaker_embedding_dim
+        // (Issue #1082): this fixture's graph computes with 192 values.
+        piper._config = {
+          language_id_map: { en: 0 },
+          ...(typeof fixture.dimension === "string" ? { speaker_embedding_dim: 192 } : {}),
+        };
         piper._session = session;
         piper._hasSpeakerEmbedding = session.inputNames.includes("speaker_embedding");
         try {
           const emb = supplied
             ? new Float32Array(
-                typeof fixture.dimension === "number" ? fixture.dimension : 256
+                typeof fixture.dimension === "number" ? fixture.dimension : 192
               ).fill(0.1)
             : undefined;
           const infer = () =>
@@ -114,13 +114,19 @@ describe("PiperPlus speaker feeds accepted by real ORT Web WASM", () => {
               speakerEmbedding: emb,
               language: "en",
             });
+          // A symbolic width takes speaker_embedding_dim values: the
+          // caller's embedding, or that many zeros without one.
+          const { audio } = await infer();
+          const expected = supplied ? 0.35 : 0.25;
+          assert.equal(audio.length, 16);
+          assert.ok(audio.every((x) => Number.isFinite(x) && Math.abs(x - expected) < 1e-5));
           if (fixture.dimension === "embedding_dim" && !supplied) {
+            assert.equal(piper._speakerInputContract.embedding.shape[1], "embedding_dim");
+            // Without speaker_embedding_dim the dynamic width is not
+            // guessed: the contract fails with dim-unknown.
+            piper._config = { language_id_map: { en: 0 } };
+            piper._speakerInputSession = null;
             await assert.rejects(infer, /piper-plus: speaker_embedding: dim-unknown/);
-          } else {
-            const { audio } = await infer();
-            const expected = supplied ? 0.35 : 0.25;
-            assert.equal(audio.length, 16);
-            assert.ok(audio.every((x) => Number.isFinite(x) && Math.abs(x - expected) < 1e-5));
           }
         } finally {
           await session.release();

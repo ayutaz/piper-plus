@@ -565,9 +565,13 @@ forbid = [
 # Python PiperVoice does (before this, Go used the multilingual phonemizer and
 # the padded layout for such a config). The lid given to the model is outside
 # this rule (see [language_id]). Fixture case: openjtalk_multi_language.
-# language_id_map is required only when num_languages > 1; a single-language
-# config without it loads (the warning for a missing map is #1019's rule), so
-# an absent phoneme_type (= multilingual) does not by itself demand the map.
+# No config needs a language_id_map to load: a single-language config without
+# it loads (the warning for a missing map is #1019's rule), so an absent
+# phoneme_type (= multilingual) does not by itself demand the map, and a
+# config with num_languages > 1 and no map loads too (it takes no language
+# code, only the numeric ids [0, num_languages):
+# cli-flag-contract.toml [language_resolution.jsonl_language_id]). Go refused
+# that last config at load until #1471, alone among the runtimes.
 [phoneme_type]
 config_key = "phoneme_type"
 default = "multilingual"
@@ -577,7 +581,7 @@ matching = "exact"
 checked_when = "voice-load"
 non_string_value = "error"
 phonemizer = { openjtalk = "japanese", multilingual = "multilingual" }
-language_id_map_required_when = "num_languages > 1"
+language_id_map_required_when = "never"
 phonemizer_depends_on = "phoneme_type"    # not num_languages / language_id_map
 fixture = "tests/fixtures/config/config_interpretation_cases.json"
 consumers = [
@@ -612,13 +616,18 @@ codes = ["unsupported-phoneme-type"]
 # ===========================================================================
 # speaker_id (sid) — multi-speaker models only
 # ===========================================================================
-# Optional ONNX input `sid: int64[1]`. Only present in multi-speaker
-# models (config.num_speakers > 1). For single-speaker models the
-# runtime MUST NOT pass `sid`; passing it triggers
-# `onnxruntime.InvalidArgument: too many inputs`.
+# Optional ONNX input `sid: int64[1]`. Fed if and only if the model graph
+# declares it (onnx-io-signature.toml [runtime_feed]), whatever
+# config.num_speakers says: a graph without `sid` MUST NOT get it (passing
+# it triggers `onnxruntime.InvalidArgument: too many inputs`), and a graph
+# that declares it gets it even when config.num_speakers is 1 or missing.
 #
-# For multi-speaker models with `sid` declared but no caller-provided
-# value, runtimes default to speaker 0.
+# With `sid` declared but no caller-provided value, runtimes default to
+# speaker 0. A speaker id and a speaker_embedding given together are not
+# exclusive: a graph that declares `sid` gets the caller's id beside the
+# embedding (Issue #426 models declare both; the mask picks the
+# conditioning). In JSONL, speaker_id must be a JSON integer >= 0
+# ([runtime_feed.jsonl_ids]): a string is `wrong-dtype`.
 #
 # Out-of-range values: the embedding lookup will silently index into
 # adjacent speakers (or crash on a CUDA bound check, depending on EP).
@@ -627,7 +636,7 @@ codes = ["unsupported-phoneme-type"]
 [speaker_id]
 dtype = "int64"
 shape = "(1,)"
-present_when = "config.num_speakers > 1"
+present_when = "model graph declares 'sid' input"
 default_value = 0
 range_min_inclusive = 0
 range_max_exclusive = "num_speakers"     # i.e. valid IDs are [0, num_speakers - 1]
@@ -635,8 +644,11 @@ range_max_exclusive = "num_speakers"     # i.e. valid IDs are [0, num_speakers -
 [speaker_id.error_codes]
 prefix = "piper-plus: speaker_id: "
 codes = [
-    "out-of-range",                        # >= num_speakers or < 0
-    "passed-to-single-speaker-model",      # sid given but num_speakers <= 1
+    # < 0. Some runtimes also refuse >= num_speakers when config.json gives
+    # num_speakers > 1; a config with num_speakers 1 or none never gates sid
+    # ([runtime_feed] sid; the former passed-to-single-speaker-model code is
+    # gone: such a sid is fed).
+    "out-of-range",
     "wrong-dtype",
 ]
 
@@ -655,7 +667,12 @@ codes = [
 # an integer still falls back to None ("unspecified"; the synthesis path
 # then defaults to lid=0 for declared-multilingual models). An empty
 # language code (?language=, --language "") is no language (rule 8). A
-# model without a language_id_map takes any integer id unchecked.
+# CLI's --language on a model without a language_id_map follows
+# cli-flag-contract.toml [language_resolution] no_map (a warning, and a
+# graph that declares lid is fed 0); a JSON-input line's integer
+# language_id follows [language_resolution.jsonl_language_id] there (no map
+# and num_languages <= 1: warn, lid 0; no map and num_languages N > 1: the
+# ids [0, N); outside the model's languages: an error before inference).
 
 [language_id]
 dtype = "int64"
@@ -765,6 +782,30 @@ consumers = [
     { runtime = "wasm-js", path = "src/wasm/openjtalk-web/test/js/test-config-interpretation.js" },
 ]
 
+# The kinds of tests/fixtures/onnx_io_kinds/cases.json exercise the same rule
+# through each runtime's load path (public API and CLI):
+# symbolic-embedding-width (config speaker_embedding_dim 192) and
+# symbolic-embedding-width-no-config-dim (load-error dim-unknown)
+# (onnx-io-signature.toml [runtime_feed]). The npm package reads the config
+# text with parseConfigJson, so it also refuses 192.0 when it loads
+# config.json; only a config object passed directly is read as a number.
+[speaker_embedding.resolution.onnx_io_kinds]
+fixture = "tests/fixtures/onnx_io_kinds/cases.json"
+consumers = [
+    { runtime = "python-runtime", path = "src/python_run/tests/test_onnx_io_kinds_feed.py" },
+    { runtime = "python-train", path = "src/python/tests/test_onnx_runtime_feed_kinds.py" },
+    { runtime = "docker", path = "src/python/tests/test_onnx_runtime_feed_kinds.py" },
+    { runtime = "rust", path = "src/rust/piper-core/tests/test_onnx_io_kinds.rs" },
+    { runtime = "rust", path = "src/rust/piper-cli/tests/test_onnx_io_kinds.rs" },
+    { runtime = "go", path = "src/go/piperplus/onnx_io_kinds_integration_test.go" },
+    { runtime = "go", path = "src/go/cmd/piper-plus/onnx_io_kinds_integration_test.go" },
+    { runtime = "csharp", path = "src/csharp/PiperPlus.Core.Tests/OnnxIoKindsContractTests.cs" },
+    { runtime = "csharp", path = "src/csharp/PiperPlus.Cli.Tests/OnnxIoKindsCliTests.cs" },
+    { runtime = "cpp", path = "src/cpp/tests/test_onnx_io_kinds.cpp" },
+    { runtime = "cpp", path = "src/cpp/tests/test_onnx_io_kinds_cli.cpp" },
+    { runtime = "wasm-js", path = "src/wasm/openjtalk-web/test/js/test-onnx-io-kinds.js" },
+]
+
 # The --speaker-embedding file of the CLIs (Issue #1422). Python reads .npy
 # only (np.load); Rust, Go, C# and C++ also read raw float32 little-endian,
 # telling the two apart by the .npy magic, not the file name. An .npy file is
@@ -774,10 +815,19 @@ consumers = [
 # A zero-shot model (speaker_embedding without speaker_embedding_mask) gets
 # the width resolved in [speaker_embedding.resolution] (192 for the public
 # models) in the Rust, Go, C# and C++ CLIs: fewer values are padded with
-# zeros, more are truncated, with a warning. A file with no values is an
-# error, not padded (an all-zero speaker would hide the broken file). Any
-# other model, an embedding in a JSONL line and one given to a library API
-# must already have that width; a different length is wrong-dim (#1082).
+# zeros, more are truncated, with a warning. Any other model, an embedding in
+# a JSONL line and one given to a library API must already have that width;
+# a different length is wrong-dim.
+#
+# Errors of the file itself are one stderr line, exit status 1, before any
+# synthesis (no output file): a path that does not exist is
+# `piper-plus: speaker_embedding: file-not-found (<path>...)`; anything else
+# that cannot be read is `piper-plus: speaker_embedding: unreadable (<path>:
+# <reason>)`: not a regular file (a directory) or not openable, a malformed
+# .npy (magic / version / header / dtype / fortran_order / truncated), raw
+# data that is not a multiple of 4 bytes, and a file with no values (0-byte
+# raw data, an .npy of shape (0,)): an all-zero speaker would hide the broken
+# file. Python's piper_plus CLI and piper_train.infer_onnx read .npy only.
 [speaker_embedding.file]
 npy_magic = "\\x93NUMPY"
 npy_versions = ["1.0", "2.0", "3.0"]
@@ -786,18 +836,22 @@ npy_order = "C; fortran_order only with at most one dimension above 1"
 npy_short_data = "error (truncated); bytes after the data are ignored"
 raw_format = "float32 little-endian, a multiple of 4 bytes (not read by Python)"
 zero_shot_length = 192
-empty_file = "error in the Rust, Go, C# and C++ CLIs; only a file with at least one value is padded"
+empty_file = "error (unreadable); only a file with at least one value is padded"
 zero_shot_length_source = "the width of [speaker_embedding.resolution]; zero_shot_length is the public models' width"
 other_length = "the width of [speaker_embedding.resolution]; a different length is wrong-dim (#1082)"
+missing_file_error = "file-not-found"
+unreadable_file_error = "unreadable"
 fixture = "tests/fixtures/speaker_embedding/cases.json"
 
 [speaker_embedding.error_codes]
 prefix = "piper-plus: speaker_embedding: "
 codes = [
-    "wrong-dim",                # dim != session.get_inputs()['speaker_embedding'].shape[1]
+    "wrong-dim",                # length != the width of [speaker_embedding.resolution]
     "config-dim-mismatch",      # config speaker_embedding_dim != static graph width
     "dim-unknown",              # dynamic graph width and no config speaker_embedding_dim
     "invalid-config-dim",       # config speaker_embedding_dim is not a positive integer
+    "file-not-found",           # --speaker-embedding path does not exist
+    "unreadable",               # --speaker-embedding file cannot be read or holds no values
     "not-l2-normalized",        # |norm - 1| > 1e-3
     "wrong-dtype",
     "wrong-rank",

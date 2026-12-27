@@ -504,6 +504,62 @@ LANGUAGE_RESOLUTION_RULES = {
 }
 
 
+# [language_resolution.jsonl_language_id]: the rules it must state, and the
+# runtimes (besides the `common` CLIs) whose JSONL entry point must run the
+# shared cases.
+JSONL_LANGUAGE_ID_RULES = {
+    "with_map": "error-outside-the-map",
+    "no_map_single": "warn-and-feed-0",
+    "no_map_multi": "feed-in-range-else-error",
+}
+JSONL_LANGUAGE_ID_EXTRA_RUNTIMES = ("python_train", "wasm_npm")
+
+
+def _jsonl_language_id_failures(
+    section: dict, common: list[str], root: Path = REPO_ROOT
+) -> list[str]:
+    """[language_resolution.jsonl_language_id] keeps its rules, its fixture,
+    and a test per runtime that names the fixture."""
+    table = section.get("jsonl_language_id")
+    if not isinstance(table, dict):
+        return ["  FAIL [language_resolution.jsonl_language_id] is missing"]
+    failures: list[str] = []
+    for key, value in JSONL_LANGUAGE_ID_RULES.items():
+        if table.get(key) != value:
+            failures.append(
+                f"  FAIL [language_resolution.jsonl_language_id].{key} must be "
+                f"{value!r}, got {table.get(key)!r}"
+            )
+    fixture = table.get("fixture")
+    if not isinstance(fixture, str) or not (root / fixture).is_file():
+        failures.append(
+            f"  FAIL [language_resolution.jsonl_language_id].fixture missing: {fixture!r}"
+        )
+        return failures
+    fixture_name = Path(fixture).name
+    covered: set[str] = set()
+    for row in table.get("consumers", []):
+        runtime, rel = row.get("runtime"), row.get("path")
+        if not isinstance(rel, str) or not (root / rel).is_file():
+            failures.append(
+                f"  FAIL [language_resolution.jsonl_language_id] {runtime}: missing {rel!r}"
+            )
+            continue
+        if fixture_name not in (root / rel).read_text(encoding="utf-8"):
+            failures.append(
+                f"  FAIL [language_resolution.jsonl_language_id] {runtime}: {rel} "
+                f"does not read {fixture_name}"
+            )
+            continue
+        covered.add(runtime)
+    for runtime in (*common, *JSONL_LANGUAGE_ID_EXTRA_RUNTIMES):
+        if runtime not in covered:
+            failures.append(
+                f"  FAIL [language_resolution.jsonl_language_id] has no test for {runtime!r}"
+            )
+    return failures
+
+
 def _language_resolution_failures(contract: dict, root: Path = REPO_ROOT) -> list[str]:
     """[language_resolution] keeps the #1019 rules and a test per `common` CLI.
 
@@ -538,6 +594,7 @@ def _language_resolution_failures(contract: dict, root: Path = REPO_ROOT) -> lis
             failures.append(f"  FAIL [language_resolution.tests].{key} missing: {rel}")
     for key in sorted(set(tests) - set(common)):
         failures.append(f"  FAIL [language_resolution.tests].{key} is not a `common` runtime")
+    failures.extend(_jsonl_language_id_failures(section, common, root))
     return failures
 
 

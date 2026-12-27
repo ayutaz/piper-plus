@@ -54,6 +54,7 @@ on:
       - 'tests/fixtures/short_text/**'
       - 'tests/fixtures/int16_conversion/**'
       - 'tests/fixtures/ort_session/**'
+      - 'tests/fixtures/onnx_io_kinds/**'
       # Read by the SSML fixture tests (#1091).
       - 'tests/fixtures/ssml/**'
       - 'test/fixtures/speaker_encoder_golden.json'
@@ -133,6 +134,7 @@ on:
       - 'tests/fixtures/short_text/**'
       - 'tests/fixtures/int16_conversion/**'
       - 'tests/fixtures/ort_session/**'
+      - 'tests/fixtures/onnx_io_kinds/**'
       # Read by the SSML fixture tests (#1091).
       - 'tests/fixtures/ssml/**'
       - 'test/fixtures/speaker_encoder_golden.json'
@@ -230,6 +232,7 @@ jobs:
               - 'src/csharp/PiperPlus.Core/Inference/TimingWriter.cs'
               - 'src/csharp/PiperPlus.Cli/FatalDiagnostics.cs'
               - 'src/csharp/PiperPlus.Core.Tests/CacheStorageTests.cs'
+              - 'src/csharp/PiperPlus.Core.Tests/ChildProcessGateTests.cs'
               - 'src/csharp/PiperPlus.Core.Tests/CliIntegrationTests.cs'
               - 'src/csharp/PiperPlus.Core.Tests/DictionaryManagerTests.cs'
               - 'src/csharp/PiperPlus.Core.Tests/ModelManagerTests.cs'

@@ -17,6 +17,7 @@ import sys
 import tempfile
 import wave
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -838,6 +839,10 @@ class _FakeSession:
     def get_inputs(self):
         return []
 
+    def get_outputs(self):
+        # The audio is read by name (ort_utils.check_audio_output_declared).
+        return [SimpleNamespace(name="output")]
+
     def get_providers(self):
         return ["CPUExecutionProvider"]
 
@@ -973,7 +978,8 @@ class TestMeasurementConditions:
 
         fake_utils = types.SimpleNamespace(
             create_session_with_cache=fake_create,
-            warmup_onnx_session=lambda session: None,
+            resolve_session_speaker_embedding_dim=lambda session, config: None,
+            warmup_onnx_session=lambda session, speaker_embedding_dim=None: None,
         )
         monkeypatch.setitem(sys.modules, "piper_train.ort_utils", fake_utils)
         session = generate_samples._create_onnx_session(
@@ -989,7 +995,9 @@ class TestMeasurementConditions:
         session = _FakeSession()
         requested = {}
 
-        def fake_create(path, device="cpu", intra_op_threads=1, inter_op_threads=1):
+        def fake_create(
+            path, device="cpu", config=None, intra_op_threads=1, inter_op_threads=1
+        ):
             requested.update(intra=intra_op_threads, inter=inter_op_threads)
             return session
 

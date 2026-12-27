@@ -12,17 +12,31 @@ import time
 import numpy as np
 import onnxruntime
 
-from .infer_onnx import parse_jsonl_prosody_features
+from .infer_onnx import (
+    LanguageNotInModelError,
+    check_unmapped_language_id,
+    parse_jsonl_id,
+    parse_jsonl_prosody_features,
+)
 from .ort_utils import (
+    build_conditioning_feed,
+    check_audio_output_declared,
     create_session_options,
+    declared_input_names,
     parse_phoneme_type,
     resolve_scales,
     resolve_session_speaker_embedding_dim,
+    run_and_read_outputs,
     warmup_onnx_session,
 )
 
 
 _LOGGER = logging.getLogger("piper_train.infer_onnx")
+
+# Output names of export_onnx_streaming's encoder ("g" only for a model with
+# speaker or language conditioning) and decoder; read by name, not position.
+ENCODER_OUTPUT_NAMES = ("z", "y_mask")
+ENCODER_CONDITIONING_OUTPUT = "g"
 
 
 # One fixed scale for every chunk. The batch tools (infer_onnx, the runtimes)
@@ -49,6 +63,16 @@ class SpeechStreamer:
         sample_rate: output sample rate
         chunk_size: number of mel frames to decode in each steps (time in secs = chunk_size * 256)
         chunk_padding: number of mel frames to be concatinated to the start and end of the current chunk to reduce decoding artifacts  # noqa: E501
+        config: the model's config.json (dict) or None; its optional
+            ``speaker_embedding_dim`` gives the width of a dynamic
+            ``speaker_embedding`` axis of the encoder
+
+    Raises ``ValueError`` starting with ``piper-plus: speaker_embedding:``
+    (``dim-unknown`` / ``config-dim-mismatch`` / ``invalid-config-dim``)
+    when the encoder's ``speaker_embedding`` width cannot be resolved, with
+    ``piper-plus: output: missing`` when the decoder has no ``output``
+    output, and ``ValueError`` when the encoder has no ``z`` / ``y_mask``
+    output.
     """
 
     def __init__(
@@ -70,43 +94,68 @@ class SpeechStreamer:
             decoder_path, sess_options=sess_options
         )
 
-        # Warmup encoder only (decoder requires encoder output as input).
-        # The speaker_embedding width is fixed here, at load (Issue #1082).
+        # The speaker_embedding width is fixed here, at load (the rule of PR
+        # #1418): the encoder's static width, else config.json
+        # speaker_embedding_dim; no 192 is guessed.
+        self.speaker_embedding_dim = resolve_session_speaker_embedding_dim(
+            self.encoder, config
+        )
+        # Outputs are read by name (docs/spec/onnx-io-signature.toml
+        # [runtime_feed]); a graph without them is refused here, at load.
+        encoder_outputs = {o.name for o in self.encoder.get_outputs()}
+        missing = [n for n in ENCODER_OUTPUT_NAMES if n not in encoder_outputs]
+        if missing:
+            raise ValueError(
+                f"the encoder has no {missing} output (outputs: "
+                f"{sorted(encoder_outputs)}); expected an export_onnx_streaming "
+                "encoder.onnx"
+            )
+        check_audio_output_declared(self.decoder)
+        self.decoder_input_names = declared_input_names(self.decoder)
+
+        # Warmup encoder only (decoder requires encoder output as input). The
+        # encoder has no "output" audio tensor, so its outputs are not read.
         warmup_onnx_session(
             self.encoder,
-            speaker_embedding_dim=resolve_session_speaker_embedding_dim(
-                self.encoder, config
-            ),
+            read_audio_output=False,
+            speaker_embedding_dim=self.speaker_embedding_dim,
         )
 
         self.sample_rate = sample_rate
         self.chunk_size = chunk_size
         self.chunk_padding = chunk_padding
 
-    def encoder_infer(self, enc_input):
+    def encoder_infer(self, enc_input) -> dict[str, np.ndarray]:
+        """Run the encoder; its outputs by name (``z``, ``y_mask`` [, ``g``])."""
         ENC_START = time.perf_counter()
-        enc_output = self.encoder.run(None, enc_input)
+        names = [o.name for o in self.encoder.get_outputs()]
+        enc_output = dict(zip(names, self.encoder.run(names, enc_input), strict=True))
         ENC_INFER = time.perf_counter() - ENC_START
         _LOGGER.debug(f"Encoder inference {round(ENC_INFER * 1000)}")
-        wav_length = enc_output[0].shape[2] * 256
+        wav_length = enc_output["z"].shape[2] * 256
         enc_rtf = round(ENC_INFER / (wav_length / self.sample_rate), 2)
         _LOGGER.debug(f"Encoder RTF {enc_rtf}")
         return enc_output
 
     def decoder_infer(self, z, y_mask, g=None):
+        # Only the inputs the decoder declares; "output" read by name (a
+        # non-float32 one raises "piper-plus: output: wrong-dtype").
         dec_input = {"z": z, "y_mask": y_mask}
-        if g is not None:
+        if g is not None and "g" in self.decoder_input_names:
             dec_input["g"] = g
         DEC_START = time.perf_counter()
-        audio = self.decoder.run(None, dec_input)[0].squeeze()
+        audio, _durations = run_and_read_outputs(self.decoder, dec_input)
+        audio = audio.squeeze()
         DEC_INFER = time.perf_counter() - DEC_START
         _LOGGER.debug(f"Decoder inference {round(DEC_INFER * 1000)}")
         dec_rtf = round(DEC_INFER / (len(audio) / self.sample_rate), 2)
         _LOGGER.debug(f"Decoder RTF {dec_rtf}")
         return audio
 
-    def chunk(self, enc_output):
-        z, y_mask, *dec_args = enc_output
+    def chunk(self, enc_output: dict[str, np.ndarray]):
+        z, y_mask = enc_output["z"], enc_output["y_mask"]
+        g = enc_output.get(ENCODER_CONDITIONING_OUTPUT)
+        dec_args = [] if g is None else [g]
         n_frames = z.shape[2]
         if n_frames <= (self.chunk_size + (2 * self.chunk_padding)):
             # Too short to stream: decode it whole. (This is a generator, so
@@ -159,14 +208,33 @@ class SpeechStreamer:
         _LOGGER.debug("Synthesis done!")
 
 
-def build_encoder_input(utt: dict, input_names: set, scales: np.ndarray) -> dict:
+def build_encoder_input(
+    utt: dict,
+    encoder,
+    scales: np.ndarray,
+    speaker_embedding_dim: int | None = None,
+) -> dict:
     """Encoder feed for one JSONL utterance, for the inputs the encoder declares.
 
-    Same JSONL fields as ``piper_train.infer_onnx``: ``phoneme_ids``,
-    ``language_id`` (default 0) for ``lid``, ``prosody_features`` (contract
-    ``[prosody_features.jsonl]``; zeros when absent) and ``speaker_embedding``
-    (192 floats, required by a multi-speaker encoder).
+    Same JSONL fields and rules as ``piper_train.infer_onnx``:
+    ``phoneme_ids``; ``speaker_id`` / ``language_id`` (a JSON integer >= 0,
+    ``null`` or absent = not given; ``parse_jsonl_id``, so ``"1"`` / ``true``
+    / ``1.7`` raise ``piper-plus: <key>: wrong-dtype`` and a negative one
+    ``piper-plus: <key>: out-of-range``); ``prosody_features`` (contract
+    ``[prosody_features.jsonl]``; zeros when absent); ``speaker_embedding``.
+    ``sid`` / ``lid`` / ``speaker_embedding`` / mask are fed by
+    ``build_conditioning_feed`` (docs/spec/onnx-io-signature.toml
+    [runtime_feed]): each only when the encoder declares it, the ids or 0,
+    the line's embedding (exactly ``speaker_embedding_dim`` values, the width
+    resolved when the encoder loaded, else
+    ``piper-plus: speaker_embedding: wrong-dim``) or zeros of that width.
+
+    ``encoder`` is the encoder session (only ``get_inputs()`` is read).
+    Every error is a ``ValueError`` raised before the encoder runs.
     """
+    rows = parse_jsonl_prosody_features(utt)
+    speaker_id = parse_jsonl_id(utt, "speaker_id")
+    language_id = parse_jsonl_id(utt, "language_id")
     phoneme_ids = utt["phoneme_ids"]
     text = np.expand_dims(np.array(phoneme_ids, dtype=np.int64), 0)
     feed = {
@@ -174,19 +242,16 @@ def build_encoder_input(utt: dict, input_names: set, scales: np.ndarray) -> dict
         "input_lengths": np.array([text.shape[1]], dtype=np.int64),
         "scales": scales,
     }
-    if "speaker_embedding" in input_names:
-        embedding = utt.get("speaker_embedding")
-        if embedding is None:
-            raise ValueError(
-                "speaker_embedding (192 floats) is required for a multi-speaker encoder"
-            )
-        feed["speaker_embedding"] = np.expand_dims(
-            np.array(embedding, dtype=np.float32), 0
+    feed.update(
+        build_conditioning_feed(
+            encoder,
+            speaker_id=speaker_id,
+            language_id=language_id,
+            speaker_embedding=utt.get("speaker_embedding"),
+            speaker_embedding_dim=speaker_embedding_dim,
         )
-    if "lid" in input_names:
-        feed["lid"] = np.array([utt.get("language_id", 0)], dtype=np.int64)
-    if "prosody_features" in input_names:
-        rows = parse_jsonl_prosody_features(utt)
+    )
+    if "prosody_features" in declared_input_names(encoder):
         if rows is None:
             feed["prosody_features"] = np.zeros((1, text.shape[1], 3), dtype=np.int64)
         else:
@@ -228,7 +293,10 @@ def main():
     parser.add_argument(
         "--config",
         default=None,
-        help="config.json of the model (inference scales, phoneme_type)",
+        help="config.json of the model (inference scales, phoneme_type, "
+        "language_id_map / num_languages: what a line's language_id is "
+        "checked against, and speaker_embedding_dim: the width of a dynamic "
+        "speaker_embedding axis)",
     )
     parser.add_argument(
         "--chunk-size",
@@ -260,18 +328,30 @@ def main():
         noise_w=args.noise_scale_w,
     )
 
-    streamer = SpeechStreamer(
-        encoder_path=os.fspath(args.encoder),
-        decoder_path=os.fspath(args.decoder),
-        sample_rate=args.sample_rate,
-        chunk_size=args.chunk_size,
-        chunk_padding=args.chunk_padding,
-        config=config,
-    )
+    try:
+        streamer = SpeechStreamer(
+            encoder_path=os.fspath(args.encoder),
+            decoder_path=os.fspath(args.decoder),
+            sample_rate=args.sample_rate,
+            chunk_size=args.chunk_size,
+            chunk_padding=args.chunk_padding,
+            config=config,
+        )
+    except ValueError as e:
+        if str(e).startswith("piper-plus: "):
+            raise SystemExit(str(e)) from None
+        raise
 
     output_buffer = sys.stdout.buffer
-
-    encoder_input_names = {i.name for i in streamer.encoder.get_inputs()}
+    language_id_map = (config or {}).get("language_id_map") or None
+    # A line's language_id under --config (docs/spec/cli-flag-contract.toml
+    # [language_resolution], as piper_train.infer_onnx reads it; cases:
+    # tests/fixtures/onnx_io_kinds/jsonl_language_id_cases.json): an id the
+    # map lacks stops the run; a config without a map and num_languages <= 1
+    # warns once and lid gets 0; without a map but num_languages N > 1, an id
+    # outside [0, N) stops the run (check_unmapped_language_id). Without
+    # --config the id goes to the encoder unchecked.
+    warned_no_language_map = False
 
     for line_number, line in enumerate(sys.stdin, start=1):
         line = line.strip()
@@ -279,19 +359,59 @@ def main():
             continue
 
         utt = json.loads(line)
+        try:
+            language_id = parse_jsonl_id(utt, "language_id")
+        except ValueError as e:
+            raise SystemExit(f"{e} [JSONL line {line_number}]") from None
+        if language_id is not None and language_id_map is not None:
+            if language_id not in language_id_map.values():
+                available = ", ".join(
+                    code
+                    for code, _ in sorted(language_id_map.items(), key=lambda kv: kv[1])
+                )
+                raise SystemExit(
+                    f"Error: language_id {language_id} is not in this model's "
+                    f"language_id_map (available: {available}) "
+                    f"[JSONL line {line_number}]"
+                )
+        elif language_id is not None and config is not None:
+            try:
+                kept = check_unmapped_language_id(config, language_id)
+            except LanguageNotInModelError as e:
+                raise SystemExit(f"Error: {e} [JSONL line {line_number}]") from None
+            if kept is None:
+                if not warned_no_language_map:
+                    _LOGGER.warning(
+                        "JSONL language_id %d: the model config has no "
+                        "language_id_map, so no language id is selected",
+                        language_id,
+                    )
+                    warned_no_language_map = True
+                utt = {**utt, "language_id": None}
         scales = np.array(
             [noise_scale, length_scale, noise_scale_w],
             dtype=np.float32,
         )
         try:
-            encoder_input = build_encoder_input(utt, encoder_input_names, scales)
+            encoder_input = build_encoder_input(
+                utt,
+                streamer.encoder,
+                scales,
+                speaker_embedding_dim=streamer.speaker_embedding_dim,
+            )
         except ValueError as e:
             raise SystemExit(f"{e} [JSONL line {line_number}]") from None
 
         stream = streamer.stream(encoder_input)
-        for wav_chunk in stream:
-            output_buffer.write(wav_chunk)
-            output_buffer.flush()
+        try:
+            for wav_chunk in stream:
+                output_buffer.write(wav_chunk)
+                output_buffer.flush()
+        except ValueError as e:
+            # The decoder's "output" (wrong-dtype): one line, exit 1.
+            if str(e).startswith("piper-plus: "):
+                raise SystemExit(f"{e} [JSONL line {line_number}]") from None
+            raise
 
 
 def denoise(

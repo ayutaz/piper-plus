@@ -7,7 +7,7 @@
       "package": "piper-plus",
       "ecosystem": "cargo",
       "tolerance": 0.05,
-      "size_bytes": 396678
+      "size_bytes": 419684
     },
     "maven::piper-plus-g2p-android": {
       "package": "piper-plus-g2p-android",

@@ -72,6 +72,41 @@ fn cli_language(cli: &Cli) -> Option<&str> {
     piper_plus::language_code::specified(cli.language.as_deref())
 }
 
+/// JSONL の `phoneme_ids` 行の `language_id` をモデルに照らす
+/// (`docs/spec/cli-flag-contract.toml` `[language_resolution]`、
+/// [`VoiceConfig::check_language_id`])。推論の前に呼ぶ。
+///
+/// - map が無く `num_languages <= 1`: ID を外し (グラフが lid を宣言して
+///   いれば 0)、警告を 1 回だけ出す (`warned`。`--quiet` では出さない)。
+/// - それ以外 (map がある、または `num_languages > 1`): `[0, N)` の ID は
+///   そのまま渡し、外は `piper-plus: language_id: out-of-range` のエラー。
+fn check_jsonl_language_id(
+    request: &mut SynthesisRequest,
+    config: &VoiceConfig,
+    quiet: bool,
+    warned: &mut bool,
+) -> Result<()> {
+    let Some(id) = request.language_id else {
+        return Ok(());
+    };
+    if config.check_language_id(id)? == piper_plus::CallerLanguageId::NoMap {
+        request.language_id = None;
+        if !quiet && !*warned {
+            eprintln!("{}", no_language_map_id_warning(id));
+        }
+        *warned = true;
+    }
+    Ok(())
+}
+
+/// map の無いモデルで JSONL の `language_id` が指定されたときの警告
+/// (stderr に 1 回)。
+fn no_language_map_id_warning(id: i64) -> String {
+    format!(
+        "warning: language_id {id}: this model has no language_id_map, so no language ID is passed"
+    )
+}
+
 /// map の無いモデルで `--language` が指定されたときの警告 (stderr に 1 回)。
 /// `--quiet` では出さない (エラーは `--quiet` でも出る)。
 fn no_language_map_warning(code: &str) -> String {
@@ -144,7 +179,7 @@ struct Cli {
     #[arg(long)]
     stream: bool,
 
-    /// 音素タイミングを PATH に書き出す (- で stdout、形式は --timing-format、--text 入力のみ。duration 出力を持つモデルが必要)
+    /// 音素タイミングを PATH に書き出す (- で stdout、形式は --timing-format、--text 入力のみ。durations が使えないモデルでは音声だけ書き、警告 1 行で exit 0)
     #[arg(long, value_name = "PATH", conflicts_with = "timing")]
     output_timing: Option<String>,
 
@@ -369,9 +404,11 @@ fn jsonl_stream_units(
     let Some(text) = value.get("text").and_then(serde_json::Value::as_str) else {
         anyhow::bail!("a JSONL line needs \"phoneme_ids\" or \"text\"");
     };
-    let speaker_id = params
-        .speaker_id
-        .or_else(|| value.get("speaker_id").and_then(serde_json::Value::as_i64));
+    // `[runtime_feed.jsonl_ids]`: a JSON integer >= 0 or null, as on a
+    // `phoneme_ids` line; "1", 1.5 or -1 is an error, not "not given".
+    let line_speaker_id = piper_plus::input::jsonl_id("speaker_id", value.get("speaker_id"))?;
+    piper_plus::input::jsonl_id("language_id", value.get("language_id"))?;
+    let speaker_id = params.speaker_id.or(line_speaker_id);
     // 1 行 = 1 入力: Strategy C は行全体 (辞書適用後の文をつないだもの) で
     // 1 回だけ判定する。`PiperVoice::synthesize_sentences` と同じ判定。
     let sentences = stream_sentences(text, dict);
@@ -522,6 +559,8 @@ fn run_streaming(
     } else {
         let mut engine = OnnxEngine::load(model_path, voice_config, &cli.device)
             .context("Failed to load ONNX model")?;
+        // The lazily loaded `PiperVoice` for `text` lines is the same model,
+        // so the embedding fitted to this engine fits it too.
         params.speaker_embedding = cli_speaker_embedding_for_model(
             cli,
             params.speaker_embedding.take(),
@@ -542,12 +581,26 @@ fn run_streaming(
             engine,
             voice: None,
         };
+        let mut language_warned = false;
         let units = std::io::BufRead::lines(std::io::stdin().lock())
             .enumerate()
             .flat_map(|(i, line)| {
                 let units = line
                     .context("Failed to read stdin")
                     .and_then(|line| jsonl_stream_units(&line, &params, dict))
+                    .and_then(|mut units| {
+                        for unit in &mut units {
+                            if let StreamUnit::Phonemes(request) = unit {
+                                check_jsonl_language_id(
+                                    request,
+                                    voice_config,
+                                    cli.quiet,
+                                    &mut language_warned,
+                                )?;
+                            }
+                        }
+                        Ok(units)
+                    })
                     .with_context(|| format!("Failed to parse JSONL line {}", i + 1));
                 match units {
                     Ok(units) => units.into_iter().map(Ok).collect(),
@@ -695,6 +748,20 @@ fn build_synthesis_params(
 
 /// `--text` の合成結果から音素タイミングを組み立てる。モデルが durations を
 /// 返さないときは `None`。
+/// Why a synthesis has no durations (so no phoneme timing): the engine's
+/// `piper-plus: durations: wrong-dtype (...)` warning, `missing` for a graph
+/// without a durations output, else `unavailable` (an SSML synthesis joins
+/// segments and has no aligned durations).
+fn durations_unavailable(engine: &OnnxEngine) -> String {
+    if let Some(warning) = engine.last_durations_warning() {
+        warning.to_string()
+    } else if !engine.capabilities().has_duration_output {
+        "piper-plus: durations: missing (the model has no durations output)".to_string()
+    } else {
+        "piper-plus: durations: unavailable (this synthesis has no aligned durations)".to_string()
+    }
+}
+
 fn text_timing(
     result: &piper_plus::SynthesisResult,
     config: &piper_plus::config::VoiceConfig,
@@ -863,7 +930,55 @@ fn resolve_model_dir_arg(
     cli_model_dir.or_else(|| env(MODEL_DIR_ENV).map(PathBuf::from))
 }
 
-fn main() -> Result<()> {
+/// Prefix of every CLI error line (`docs/spec/onnx-io-signature.toml`
+/// `[runtime_feed.cli]` `error_line_prefix`).
+const ERROR_LINE_PREFIX: &str = "piper-plus: ";
+
+/// The one stderr line a failed run ends with (`[runtime_feed.cli]`): it
+/// starts with `piper-plus: `, has no newline, and no `Error:` / `Caused by:`
+/// chain or backtrace.
+///
+/// When an error in the chain carries a contract code
+/// (`piper-plus: output: wrong-dtype ...`,
+/// `piper-plus: speaker_embedding: wrong-dim ...`,
+/// `piper-plus: speaker_id: wrong-dtype ...`, ...), the line starts with that
+/// message and the outer contexts follow in brackets. Any other error is the
+/// chain joined with `: ` after the prefix.
+fn error_line(err: &anyhow::Error) -> String {
+    let mut messages: Vec<String> = Vec::new();
+    for message in err.chain().map(|e| e.to_string()) {
+        // A PiperError that wraps another error shows the inner message too.
+        if messages.last().is_some_and(|prev| prev.ends_with(&message)) {
+            continue;
+        }
+        messages.push(message);
+    }
+    let line = match messages.iter().position(|m| m.contains(ERROR_LINE_PREFIX)) {
+        Some(idx) => {
+            let message = &messages[idx];
+            let coded = &message[message.find(ERROR_LINE_PREFIX).unwrap_or(0)..];
+            if idx == 0 {
+                coded.to_string()
+            } else {
+                format!("{coded} [{}]", messages[..idx].join(": "))
+            }
+        }
+        None => format!("{ERROR_LINE_PREFIX}{}", messages.join(": ")),
+    };
+    line.replace(['\r', '\n'], " ")
+}
+
+fn main() -> std::process::ExitCode {
+    match run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("{}", error_line(&err));
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<()> {
     let cli = Cli::parse();
 
     if cli.stream {
@@ -910,11 +1025,20 @@ fn main() -> Result<()> {
     } else {
         "info"
     };
+    let mut filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(env_filter));
+    if cli.output_timing.is_some() || cli.timing.is_some() {
+        // The timing output reports why there are no durations in its own
+        // line ("...; no timing written to PATH"): the engine's durations
+        // warning would be a second line for the same thing.
+        filter = filter.add_directive(
+            format!("{}=off", piper_plus::engine::DURATIONS_WARNING_TARGET)
+                .parse()
+                .expect("static directive"),
+        );
+    }
     tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(env_filter)),
-        )
+        .with_env_filter(filter)
         .with_writer(std::io::stderr)
         .init();
 
@@ -996,13 +1120,19 @@ fn main() -> Result<()> {
         );
     }
 
-    // Speaker conditioning の排他チェック (model 読み込みより前に fail-fast)。
-    // engine 側 `SynthesisRequest::validate()` と仕様一致。
+    // Speaker conditioning フラグの排他チェック (model 読み込みより前に fail-fast)。
+    // これはフラグの規則 (C# / Go の CLI も同じ)。ライブラリの
+    // `SynthesisRequest` と JSONL の 1 行は speaker_id と speaker_embedding を
+    // 両方受け、sid を宣言するグラフには両方を渡す
+    // (`docs/spec/onnx-io-signature.toml` `[runtime_feed]`)。
     if cli.reference_audio.is_some() && cli.speaker_embedding.is_some() {
         anyhow::bail!("--reference-audio and --speaker-embedding are mutually exclusive");
     }
     if cli.speaker.is_some() && cli.speaker_embedding.is_some() {
         anyhow::bail!("--speaker-id and --speaker-embedding are mutually exclusive");
+    }
+    if cli.speaker.is_some() && cli.reference_audio.is_some() {
+        anyhow::bail!("--speaker-id and --reference-audio are mutually exclusive");
     }
 
     // --noise-scale / --length-scale / --noise-w の範囲検査 (#1084、
@@ -1093,8 +1223,12 @@ fn main() -> Result<()> {
         anyhow::bail!("--speaker-encoder-model is required when using --reference-audio");
     }
 
+    // A `--speaker-embedding` file is read here, before the model, so a
+    // missing or unreadable file stops the run with one line
+    // (`[speaker_embedding.file]`); its values are fitted to the model's
+    // width once it is loaded ([`cli_speaker_embedding_for_model`]).
     let speaker_emb: Option<Vec<f32>> = if let Some(ref emb_path) = cli.speaker_embedding {
-        Some(load_speaker_embedding(emb_path)?)
+        Some(read_speaker_embedding_values(emb_path)?)
     } else if let Some(ref ref_audio) = cli.reference_audio {
         let enc_model = cli.speaker_encoder_model.as_ref().unwrap();
         tracing::info!("Loading speaker encoder: {}", enc_model.display());
@@ -1261,23 +1395,25 @@ fn main() -> Result<()> {
         if let Some(ref format) = cli.timing {
             match text_timing(&result, voice.config()) {
                 Ok(Some(timing)) => eprintln!("{}", format_timing(&timing, format)?),
-                Ok(None) => {
-                    tracing::warn!("Model does not output duration tensor; --timing ignored.")
-                }
+                Ok(None) => eprintln!(
+                    "{}; no timing written to stderr",
+                    durations_unavailable(voice.engine())
+                ),
                 Err(e) => tracing::warn!("Timing extraction failed: {}", e),
             }
         }
 
-        // --output-timing: 音素タイミングをファイル (- で stdout) に書き出す
+        // --output-timing: 音素タイミングをファイル (- で stdout) に書き出す。
+        // durations が使えなければ音声は書き、timing は作らず、警告 1 行で
+        // exit 0 (Go / C# / C++ と同じ)。
         if let Some(ref path) = cli.output_timing {
-            let timing = text_timing(&result, voice.config())
-                .context("Timing extraction failed")?
-                .ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "--output-timing needs a model with a 'durations' output; this model returned none"
-                    )
-                })?;
-            write_timing_output(path, &timing, &cli.timing_format)?;
+            match text_timing(&result, voice.config()).context("Timing extraction failed")? {
+                Some(timing) => write_timing_output(path, &timing, &cli.timing_format)?,
+                None => eprintln!(
+                    "{}; no timing written to {path}",
+                    durations_unavailable(voice.engine())
+                ),
+            }
         }
 
         // --sentence-silence: 文末に無音を追加 (SSML はライブラリが足す)
@@ -1330,6 +1466,7 @@ fn main() -> Result<()> {
         let stdin = std::io::stdin();
         let reader = JsonlReader::new(stdin.lock());
         let mut utt_count = 0u64;
+        let mut language_warned = false;
 
         for result in reader {
             let utterance = result.context("Failed to parse JSONL line")?;
@@ -1351,6 +1488,9 @@ fn main() -> Result<()> {
             if speaker_emb.is_some() {
                 request.speaker_embedding = speaker_emb.clone();
             }
+            // 行の language_id をモデルに照らす (範囲外は推論の前にエラー)
+            check_jsonl_language_id(&mut request, &voice_config, cli.quiet, &mut language_warned)
+                .with_context(|| format!("JSONL line {utt_count}"))?;
 
             // 推論実行
             let synthesis = piper_plus::segments::synthesize_phoneme_silence(
@@ -1402,21 +1542,6 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-/// Load a speaker embedding from a raw binary file (float32 little endian)
-/// or a NumPy .npy file (header + float32).
-///
-/// The values are returned as read. Once the model is loaded,
-/// [`cli_speaker_embedding_for_model`] fits them to a zero-shot model's width.
-fn load_speaker_embedding(path: &std::path::Path) -> Result<Vec<f32>> {
-    let embedding = read_speaker_embedding_values(path)?;
-
-    if embedding.is_empty() {
-        anyhow::bail!("Speaker embedding file is empty: {}", path.display());
-    }
-
-    Ok(embedding)
-}
-
 /// The CLI's speaker embedding as the loaded model gets it. Only a
 /// `--speaker-embedding` file is fitted ([`fit_speaker_embedding_to_model`]);
 /// a `--reference-audio` embedding, a JSONL line's `speaker_embedding` and the
@@ -1435,20 +1560,22 @@ fn cli_speaker_embedding_for_model(
     }
 }
 
-/// Fit `--speaker-embedding` file values to a zero-shot model: one that
-/// declares `speaker_embedding` and no `speaker_embedding_mask`. A short file
-/// is padded with zeros and a long one truncated to the width resolved at load
+/// Fit `--speaker-embedding` file values to a zero-shot model
+/// (`docs/spec/inference-input-contract.toml` `[speaker_embedding.file]`):
+/// one that declares `speaker_embedding` and no `speaker_embedding_mask`
+/// ([`ModelCapabilities::is_zero_shot`]). A short file is padded with zeros
+/// and a long one truncated to the width resolved at load
 /// (`ModelCapabilities::speaker_embedding_dim`: the graph's static width, else
-/// config.json `speaker_embedding_dim`), with a warning. A model with
-/// `speaker_embedding_mask` gets the values unchanged, so a wrong length fails
-/// with `wrong-dim`.
+/// config.json `speaker_embedding_dim`), with a warning, as the Go / C# / C++
+/// CLIs do. A model with `speaker_embedding_mask` (the v1.12 voice-cloning
+/// exports and the Issue #426 fixture) gets the values unchanged, so a wrong
+/// length fails with `wrong-dim` before the session runs.
 fn fit_speaker_embedding_to_model(
     mut embedding: Vec<f32>,
     capabilities: &ModelCapabilities,
 ) -> Vec<f32> {
     let dim = capabilities.speaker_embedding_dim;
-    let zero_shot = capabilities.has_speaker_embedding && !capabilities.has_speaker_embedding_mask;
-    if !zero_shot || dim == 0 || embedding.len() == dim {
+    if !capabilities.is_zero_shot() || dim == 0 || embedding.len() == dim {
         return embedding;
     }
     tracing::warn!(
@@ -1463,25 +1590,54 @@ fn fit_speaker_embedding_to_model(
 /// The values in a `--speaker-embedding` file, as read (before
 /// [`fit_speaker_embedding_to_model`]).
 fn read_speaker_embedding_values(path: &std::path::Path) -> Result<Vec<f32>> {
-    let bytes = std::fs::read(path)
-        .with_context(|| format!("Cannot open speaker embedding: {}", path.display()))?;
+    // `docs/spec/inference-input-contract.toml` `[speaker_embedding.file]`:
+    // a missing file is `file-not-found`; a file that cannot be read or
+    // parsed (a directory, a broken `.npy`, raw data that is not a whole
+    // number of float32 values, a file with no values) is `unreadable`.
+    // One line each.
+    let values = read_speaker_embedding_file(path)?;
+    if values.is_empty() {
+        anyhow::bail!(
+            "piper-plus: speaker_embedding: unreadable ({}: the file has no values)",
+            path.display()
+        );
+    }
+    Ok(values)
+}
+
+/// The float32 values of a raw or `.npy` file, possibly none.
+fn read_speaker_embedding_file(path: &std::path::Path) -> Result<Vec<f32>> {
+    let bytes = std::fs::read(path).map_err(|e| {
+        let code = if e.kind() == std::io::ErrorKind::NotFound {
+            "file-not-found"
+        } else {
+            "unreadable"
+        };
+        anyhow::anyhow!(
+            "piper-plus: speaker_embedding: {code} ({}: {e})",
+            path.display()
+        )
+    })?;
 
     if bytes.starts_with(b"\x93NUMPY") {
-        return parse_npy_f32(&bytes)
-            .with_context(|| format!("Invalid .npy speaker embedding: {}", path.display()));
+        return parse_npy_f32(&bytes).map_err(|e| {
+            anyhow::anyhow!(
+                "piper-plus: speaker_embedding: unreadable ({}: invalid .npy: {e:#})",
+                path.display()
+            )
+        });
     }
 
-    // Raw float32 little-endian; a trailing partial value is ignored
-    // (`as_chunks::<4>().0` holds only whole values, as `chunks_exact(4)` did;
-    // clippy's `chunks_exact_to_as_chunks` asks for it with a constant size).
-    let embedding: Vec<f32> = bytes
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|c| f32::from_le_bytes(*c))
-        .collect();
-
-    Ok(embedding)
+    // Raw float32 little-endian: a whole number of 4-byte values.
+    let (values, rest) = bytes.as_chunks::<4>();
+    if !rest.is_empty() {
+        anyhow::bail!(
+            "piper-plus: speaker_embedding: unreadable ({}: raw float32 data of {} bytes is not a multiple of 4)",
+            path.display(),
+            bytes.len()
+        );
+    }
+    Ok(values.iter().map(|c| f32::from_le_bytes(*c)).collect())
 }
 
 /// Parse a NumPy `.npy` file into float32 values, as
@@ -1599,6 +1755,78 @@ fn npy_shape(s: &str) -> Option<Vec<usize>> {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    /// `[runtime_feed.cli]`: one line, starting with `piper-plus: `; a coded
+    /// message from inside the chain comes first, the contexts after it.
+    #[test]
+    fn error_line_is_one_line_starting_with_the_prefix() {
+        let coded = anyhow::Error::new(piper_plus::PiperError::Inference(
+            "piper-plus: output: wrong-dtype (output \"output\" is f16, expected f32)".into(),
+        ))
+        .context("Inference failed for utterance 1");
+        assert_eq!(
+            error_line(&coded),
+            "piper-plus: output: wrong-dtype (output \"output\" is f16, expected f32) \
+             [Inference failed for utterance 1]"
+        );
+
+        let wrong_dim = anyhow::Error::new(piper_plus::PiperError::InvalidArgument {
+            reason:
+                "piper-plus: speaker_embedding: wrong-dim (got 193 values, the model expects 192)"
+                    .into(),
+        });
+        assert_eq!(
+            error_line(&wrong_dim),
+            "piper-plus: speaker_embedding: wrong-dim (got 193 values, the model expects 192)"
+        );
+
+        let plain = anyhow::anyhow!("first\nsecond").context("Failed to load ONNX model");
+        let line = error_line(&plain);
+        assert_eq!(line, "piper-plus: Failed to load ONNX model: first second");
+
+        let json = serde_json::from_str::<serde_json::Value>("{").unwrap_err();
+        let line = error_line(&anyhow::Error::new(piper_plus::PiperError::from(json)));
+        assert!(line.starts_with("piper-plus: JSON parse error: "), "{line}");
+        assert!(!line.contains('\n'), "{line}");
+    }
+
+    /// `[runtime_feed.jsonl_ids]` on a `--streaming` JSONL `text` line: the
+    /// ids are checked as on a `phoneme_ids` line.
+    #[test]
+    fn streaming_jsonl_text_line_checks_the_id_types() {
+        let params = SynthesisParams::default();
+        for (line, prefix) in [
+            (
+                r#"{"text": "One.", "speaker_id": "1"}"#,
+                "piper-plus: speaker_id: wrong-dtype",
+            ),
+            (
+                r#"{"text": "One.", "speaker_id": -1}"#,
+                "piper-plus: speaker_id: out-of-range",
+            ),
+            (
+                r#"{"text": "One.", "language_id": 1.5}"#,
+                "piper-plus: language_id: wrong-dtype",
+            ),
+            (
+                r#"{"phoneme_ids": [1, 2], "language_id": "1"}"#,
+                "piper-plus: language_id: wrong-dtype",
+            ),
+        ] {
+            let err = jsonl_stream_units(line, &params, None).expect_err(line);
+            let msg = error_line(&err);
+            assert!(msg.starts_with(prefix), "{line}: {msg}");
+        }
+        let units = jsonl_stream_units(r#"{"text": "One.", "speaker_id": null}"#, &params, None)
+            .expect("null speaker_id");
+        assert!(matches!(
+            &units[0],
+            StreamUnit::Text {
+                speaker_id: None,
+                ..
+            }
+        ));
+    }
 
     /// Two phonemes of 2 and 3 frames; `hop_size` comes from config.json.
     fn timing_with_hop(hop_json: &str) -> piper_plus::timing::TimingResult {
@@ -1892,11 +2120,67 @@ mod tests {
         }
     }
 
+    /// `[speaker_embedding.file]` codes: a missing file is
+    /// `file-not-found`; a directory, a broken `.npy` or raw data that is not
+    /// a multiple of 4 bytes is `unreadable`.
+    #[test]
+    fn speaker_embedding_file_error_codes() {
+        let dir = tempfile::tempdir().unwrap();
+        let code = |path: &std::path::Path| {
+            let err = read_speaker_embedding_values(path).expect_err("must fail");
+            error_line(&err)
+        };
+        let missing = code(&dir.path().join("missing.bin"));
+        assert!(
+            missing.starts_with("piper-plus: speaker_embedding: file-not-found"),
+            "{missing}"
+        );
+        let directory = code(dir.path());
+        assert!(
+            directory.starts_with("piper-plus: speaker_embedding: unreadable"),
+            "{directory}"
+        );
+        let odd = dir.path().join("odd.bin");
+        std::fs::write(&odd, [0u8; 7]).unwrap();
+        let odd = code(&odd);
+        assert!(
+            odd.starts_with("piper-plus: speaker_embedding: unreadable"),
+            "{odd}"
+        );
+        let npy = dir.path().join("broken.npy");
+        std::fs::write(&npy, b"\x93NUMPY\x01\x00").unwrap();
+        let npy = code(&npy);
+        assert!(
+            npy.starts_with("piper-plus: speaker_embedding: unreadable"),
+            "{npy}"
+        );
+        // A file with no values: 0-byte raw data and a shape (0,) `.npy`.
+        let empty_raw = dir.path().join("empty.bin");
+        std::fs::write(&empty_raw, b"").unwrap();
+        let header = "{'descr': '<f4', 'fortran_order': False, 'shape': (0,), }";
+        let mut bytes = b"\x93NUMPY\x01\x00".to_vec();
+        bytes.extend_from_slice(&(header.len() as u16).to_le_bytes());
+        bytes.extend_from_slice(header.as_bytes());
+        let empty_npy = dir.path().join("empty.npy");
+        std::fs::write(&empty_npy, bytes).unwrap();
+        for file in [&empty_raw, &empty_npy] {
+            let line = code(file);
+            assert!(
+                line.starts_with("piper-plus: speaker_embedding: unreadable (")
+                    && line.contains("no values"),
+                "{line}"
+            );
+        }
+    }
+
     #[test]
     fn test_load_speaker_embedding_raw_binary() {
         let values: Vec<f32> = (0..192).map(|i| i as f32 * 0.01).collect();
         let (_file, path) = write_raw_floats(&values);
-        let emb = load_speaker_embedding(&path).expect("load_speaker_embedding");
+        let emb = fit_speaker_embedding_to_model(
+            read_speaker_embedding_values(&path).expect("read_speaker_embedding_values"),
+            &speaker_embedding_capabilities(192, false),
+        );
         assert_eq!(emb.len(), 192);
         for (i, &v) in emb.iter().enumerate() {
             assert!(
@@ -1929,7 +2213,7 @@ mod tests {
     fn test_load_speaker_embedding_wrong_size_pads() {
         let values: Vec<f32> = (0..100).map(|i| i as f32).collect();
         let (_file, path) = write_raw_floats(&values);
-        let emb = load_speaker_embedding(&path).expect("load_speaker_embedding");
+        let emb = read_speaker_embedding_values(&path).expect("read_speaker_embedding_values");
         assert_eq!(emb, values, "the loader keeps the values it read");
 
         for dim in [192, 256] {
@@ -2003,7 +2287,11 @@ mod tests {
     #[test]
     fn test_load_speaker_embedding_rejects_an_empty_file() {
         let (_file, path) = write_raw_floats(&[]);
-        assert!(load_speaker_embedding(&path).is_err());
+        let line = error_line(&read_speaker_embedding_values(&path).expect_err("empty file"));
+        assert!(
+            line.starts_with("piper-plus: speaker_embedding: unreadable ("),
+            "{line}"
+        );
     }
 
     /// Scale flags are optional: an omitted flag takes the config's
@@ -2180,6 +2468,26 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    /// The width is the one resolved at load (graph, else config.json
+    /// `speaker_embedding_dim`), not a fixed 192.
+    #[test]
+    fn speaker_embedding_file_is_fitted_to_a_width_other_than_192() {
+        let values: Vec<f32> = (0..192).map(|i| i as f32).collect();
+        assert_eq!(
+            fit_speaker_embedding_to_model(
+                values.clone(),
+                &speaker_embedding_capabilities(100, false)
+            ),
+            values[..100]
+        );
+        let mut padded = values.clone();
+        padded.resize(256, 0.0);
+        assert_eq!(
+            fit_speaker_embedding_to_model(values, &speaker_embedding_capabilities(256, false)),
+            padded
+        );
     }
 
     // -----------------------------------------------------------------

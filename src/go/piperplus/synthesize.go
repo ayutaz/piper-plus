@@ -36,7 +36,7 @@ func createPhonemizer(config *VoiceConfig, dicts *dictData) (phonemize.Phonemize
 // defaultMultilingualLanguages, as the Python runtime does.
 func createPhonemizers(config *VoiceConfig, dicts *dictData) (phonemize.Phonemizer, map[string]phonemize.Phonemizer, error) {
 	if config.PhonemeType != PhonemeTypeOpenJTalk {
-		if config.IsMultilingual() {
+		if config.hasLanguageIDMap() {
 			return createMultilingualPhonemizers(config.LanguageIDMap, dicts)
 		}
 		if singleLanguageCode(config) == "" {
@@ -85,7 +85,7 @@ func createMultilingualPhonemizers(languageIDMap map[string]int64, dicts *dictDa
 // PiperVoice._multilingual_languages: ja + en for "bilingual", the six
 // trained languages otherwise. nil when the config names a language.
 func defaultMultilingualLanguages(config *VoiceConfig) map[string]int64 {
-	if config.IsMultilingual() || singleLanguageCode(config) != "" {
+	if config.hasLanguageIDMap() || singleLanguageCode(config) != "" {
 		return nil
 	}
 	codes := []string{"ja", "en", "zh", "es", "fr", "pt"}
@@ -174,7 +174,7 @@ func singleLanguageCode(config *VoiceConfig) string {
 // (piper_train.preprocess does not write one), and a multi-language one
 // may lack "ja"; both still need the OpenJTalk dictionary.
 func dictionaryLanguages(config *VoiceConfig) map[string]int64 {
-	if config.IsMultilingual() && config.PhonemeType != PhonemeTypeOpenJTalk {
+	if config.hasLanguageIDMap() && config.PhonemeType != PhonemeTypeOpenJTalk {
 		return config.LanguageIDMap
 	}
 	if defaults := defaultMultilingualLanguages(config); defaults != nil {
@@ -577,7 +577,27 @@ func (v *Voice) Synthesize(ctx context.Context, text string, opts ...SynthesisOp
 	if err := so.Validate(); err != nil {
 		return nil, err
 	}
+	if err := v.checkModelInput(so.SpeakerEmbedding); err != nil {
+		return nil, err
+	}
 	return v.synthesizeResolved(ctx, text, so)
+}
+
+// checkModelInput returns, before any G2P or inference, the errors the
+// engine would return for every request of this synthesis: a model without
+// a float32 "output" output (*OutputMissingError / *OutputDtypeError) and a
+// caller embedding of the wrong width (*SpeakerEmbeddingError). The
+// engine checks the same again for each request.
+func (v *Voice) checkModelInput(embedding []float32) error {
+	if v.engine == nil || v.engine.session == nil {
+		// No model to check (closed, or a G2P-only Voice): the engine
+		// reports ErrModelClosed when a request reaches it.
+		return nil
+	}
+	if err := v.engine.checkAudioOutput(); err != nil {
+		return err
+	}
+	return v.engine.checkSpeakerEmbeddingDim(embedding)
 }
 
 // synthesizeResolved is Synthesize after the options are resolved and
