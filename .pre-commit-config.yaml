@@ -239,11 +239,16 @@ repos:
         pass_filenames: false
 
       - id: pua-cross-runtime-consistency
-        name: PUA cross-runtime consistency (8 runtime tables + secondary tables vs pua.json)
-        entry: uv run --no-sync python scripts/check_pua_consistency.py --check-version
+        name: PUA cross-runtime consistency (8 runtime tables + secondary tables + C++ config reader vs pua.json)
+        # check_config_phoneme_keys.py: the configs in the repo load in the
+        # C++ reader, and piper.cpp's knownTokens are the contract's raw
+        # aliases (before, only pytest compared knownTokens, so a commit that
+        # changed piper.cpp passed this hook).
+        entry: bash -c 'uv run --no-sync python scripts/check_pua_consistency.py --check-version && uv run --no-sync python scripts/check_config_phoneme_keys.py --repo --cpp-aliases'
         language: system
         # Mirror of the pua filter in .github/workflows/sync-gates.yml
-        files: ^(src/python/g2p/piper_plus_g2p/data/pua\.json|src/python/g2p/piper_plus_g2p/encode/.+|src/python_run/piper_plus/phonemize/token_mapper\.py|src/rust/piper-plus-g2p/src/token_map\.rs|src/go/phonemize/pua\.go|src/go/phonemize/pua_test\.go|src/wasm/g2p/src/pua-map\.js|src/csharp/PiperPlus\.Core/Mapping/OpenJTalkToPiperMapping\.cs|src/cpp/phoneme_parser\.cpp|src/cpp/timing_helpers\.hpp|src/cpp/openjtalk_phonemize_utils\.cpp|src/python/jp_phoneme_map\.py|src/cpp/(chinese|korean|swedish|french|spanish|portuguese)_phonemize\.cpp|src/rust/piper-plus-g2p/src/(korean|french|spanish|portuguese)\.rs|src/rust/piper-core/src/phonemize/(korean|french|spanish|portuguese)\.rs|src/wasm/g2p/src/(ko|fr|es|pt)/index\.js|Sources/PiperPlusG2P/PUAMap\.swift|docs/spec/pua\-contract\.toml|scripts/check_pua_consistency\.py)$
+        # (tests/scripts/test_pua_hook_mirror.py compares them).
+        files: ^(src/python/g2p/piper_plus_g2p/data/pua\.json|src/python/g2p/piper_plus_g2p/encode/.+|src/python_run/piper_plus/phonemize/token_mapper\.py|src/rust/piper-plus-g2p/src/token_map\.rs|src/go/phonemize/pua\.go|src/go/phonemize/pua_test\.go|src/wasm/g2p/src/pua-map\.js|src/csharp/PiperPlus\.Core/Mapping/OpenJTalkToPiperMapping\.cs|src/cpp/phoneme_parser\.cpp|src/cpp/timing_helpers\.hpp|src/cpp/openjtalk_phonemize_utils\.cpp|src/python/jp_phoneme_map\.py|src/cpp/(chinese|korean|swedish|french|spanish|portuguese)_phonemize\.cpp|src/rust/piper-plus-g2p/src/(korean|french|spanish|portuguese)\.rs|src/rust/piper-core/src/phonemize/(korean|french|spanish|portuguese)\.rs|src/wasm/g2p/src/(ko|fr|es|pt)/index\.js|src/cpp/piper\.cpp|src/python/piper_train/update_model_config\.py|Sources/PiperPlusG2P/PUAMap\.swift|docs/spec/pua\-contract\.toml|scripts/check_pua_consistency\.py|scripts/check_config_phoneme_keys\.py|src/go/piperplus/testdata/invalid_json\.json)$
         pass_filenames: false
 
       - id: pua-fixture-drift

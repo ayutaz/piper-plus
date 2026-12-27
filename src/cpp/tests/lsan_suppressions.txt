@@ -1,0 +1,19 @@
+# LeakSanitizer suppressions for the C++ tests under AddressSanitizer
+# (cpp-tests.yml cpp-tests-asan -> _build-test-cpp.yml, which sets
+# LSAN_OPTIONS=suppressions=<absolute path of this file>:print_suppressions=0).
+#
+# Every leak LSan reported in that job (130 blocks over 22-23 ctest entries)
+# is a calloc whose only other frame is inside libonnxruntime.so: allocations
+# ONNX Runtime keeps for the life of the process and never frees. The C++ CLI
+# tests failed only because the child CLI exited 1 with the LSan report on
+# stderr.
+#
+# One rule, for ONNX Runtime only. tests/asan_lsan_suppressions.txt (Kotlin
+# G2P CI) also suppresses openjtalk_create, which here would match our own
+# statically linked wrapper and hide real leaks, so it is not used here.
+#
+# This rule also hides a leak of ours whose stack is only ORT frames (an
+# Ort::Value we take from ORT's allocator and never release, for example):
+# the two-frame stacks cannot tell them apart. When ONNX Runtime is upgraded,
+# run the asan job once without this file and check what it reports.
+leak:libonnxruntime.so
