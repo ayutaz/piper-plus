@@ -365,6 +365,18 @@ def show_model_notice(notice: list[str] | None, stream: Any = None) -> bool:
     return True
 
 
+def data_dirs_with_cwd(given: Iterable[str] | None) -> list[str]:
+    """The directories ``--data-dir`` searches: the working directory, then ``given``.
+
+    The ``--data-dir`` option has no parse-time default. The working directory
+    is read here, when a model is resolved, so that ``--help`` and
+    ``--version`` work from a deleted working directory, where ``getcwd``
+    fails (#784 / #735). ``--data-dir`` adds to the working directory; it does
+    not replace it.
+    """
+    return [str(Path.cwd()), *(given or [])]
+
+
 def find_voice(name: str, data_dirs: Iterable[str | Path]) -> tuple[Path, Path]:
     data_dirs = list(data_dirs)
 
