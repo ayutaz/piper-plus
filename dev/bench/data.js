@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798358924204,
+  "lastUpdate": 1798388620616,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -4854,6 +4854,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 223.1,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "89dbd8eb46511d0ef9b36807d877a77f72b44c59",
+          "message": "fix(cli): start the C# and Python CLIs from a deleted working directory (#1474)\n\n* fix(csharp): read the working directory only for directory output\n\n- --output_dir no longer has a DefaultValueFactory that called\n  Directory.GetCurrentDirectory() while the arguments were parsed, so --help and\n  --version started from a deleted working directory exited with a\n  FileNotFoundException. The directory is read once the output mode is known to\n  be a directory.\n- CliWorkingDirectoryTests starts the built CLI from a really deleted working\n  directory through /bin/sh (the old test went through the launcher that pins\n  the working directory, so it never reached the CLI). The 9d263063 seam tests\n  come back as CliDeletedWorkingDirectoryTests and run on every OS.\n- The --help reference no longer lists the runner path as the default.\n\n* fix(python): start the runtime CLIs from a deleted working directory\n\n- python -m piper_plus and python -m piper_plus.http_server no longer read\n  Path.cwd() for the --data-dir default while parsing; data_dirs_with_cwd()\n  adds the working directory (still searched first) only when a voice is\n  listed, downloaded or looked up.\n- voice.py falls back to its own session setup when the optional piper_train\n  import fails with an OSError (torch raises FileNotFoundError from a deleted\n  working directory), not only with an ImportError.\n- test_cli_deleted_cwd.py runs the entry points from a deleted directory, and\n  python-tests runs it.\n\n* test(csharp): hold ChildProcessGate while the cache tests load ORT sessions\n\nCacheStorageTests, SessionFactoryTests and ZeroShotE2ETests open model files\nthrough ORT, whose Windows handles are inheritable; a CLI child started by\nanother test at the same moment inherited them and the directory cleanup\nfailed. The loads now run under ChildProcessGate like the other session tests.\n\n* ci: prove the deleted working directory fix by writing the old default back\n\n- csharp-cwd-regression writes the old --output_dir DefaultValueFactory back\n  into Program.cs and requires CliWorkingDirectoryTests to fail with the\n  FileNotFoundException (RED), then runs the committed code and requires both\n  tests to execute and pass (GREEN, checked in the TRX because an empty filter\n  also exits 0).\n- The csharp-ci windows filter lists the files that hold Windows branches; the\n  skip allowlist names the new tests (Windows cannot delete the current\n  directory).\n\n* ci: run the Windows python-tests job when the deleted cwd test changes\n\ntest_cli_deleted_cwd.py skips on win32, so test_pr_windows_job_selection\nrequires it in the windows filter of python-tests.yml.\n\n* test(python): find piper_plus from a deleted working directory in CI\n\npython-tests (ubuntu-24.04, 3.14) imports piper_plus from the working\ndirectory rather than an installed package, so the child started from a removed\ndirectory failed with \"No module named piper_plus\". The child now gets the\npackage's parent directory, as an absolute path, first on PYTHONPATH.\n\n* test(python): start the deleted-cwd CLI child as an installed piper-plus\n\npiper_plus.voice imports piper_train.ort_utils, whose package loads torch when\nit is installed. The python-tests jobs install the training extras, and on\nLinux torch's oneMKL aborts in a deleted working directory (\"Cannot load\nlibtorch_cpu.so\"), so the child failed before argparse ran. An installed\npiper-plus has no torch and skips that import; the child now gets a directory\nwhose torch package fails to import, first on its import path, and runs the\nsame way.\n\n* test(cs): join the temporary output directory with Path.Join\n\nPath.Combine drops the earlier arguments when a later one is rooted, which\nCodeQL flags (cs/path-combine). The name is a fixed relative one here, but\nPath.Join never drops an argument and builds the same path.",
+          "timestamp": "2026-12-28T01:22:11+09:00",
+          "tree_id": "87b5adc1ef40111296103621bbe6367fc952c7e5",
+          "url": "https://github.com/ayutaz/piper-plus/commit/89dbd8eb46511d0ef9b36807d877a77f72b44c59"
+        },
+        "date": 1798388619270,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0593,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 15.1,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 15.4,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 531.4,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 215.2,
             "unit": "MB"
           },
           {
