@@ -218,7 +218,11 @@ try:
     )
 
     _HAS_SHARED_ORT_UTILS = True
-except ImportError:
+except (ImportError, OSError):
+    # OSError: piper_train imports torch, whose import fails with
+    # FileNotFoundError from a deleted working directory (inspect resolves a
+    # relative module path with getcwd). The inline session is used then, so
+    # the runtime still starts there (#784).
     _HAS_SHARED_ORT_UTILS = False
 
 # Multi-character phoneme to PUA character mapping — derived from token_mapper

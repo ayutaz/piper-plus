@@ -153,6 +153,21 @@ internal static partial class Program
         return 0f;
     }
 
+    /// <summary>
+    /// Reads the process working directory. A test replaces it to stand for a
+    /// deleted one, where getcwd fails with ENOENT (FileNotFoundException).
+    /// </summary>
+    internal static Func<string> CurrentDirectory { get; set; } = Directory.GetCurrentDirectory;
+
+    /// <summary>
+    /// The directory of directory output: --output_dir if given, else the
+    /// working directory, read here when a synthesis needs it rather than by a
+    /// default-value factory, which System.CommandLine runs during Parse()
+    /// (also for --version / --help; #784 / #735).
+    /// </summary>
+    internal static DirectoryInfo OutputDirectory(DirectoryInfo? given)
+        => given ?? new DirectoryInfo(CurrentDirectory());
+
     internal static RootCommand BuildRootCommand()
     {
         // --model / -m
@@ -168,10 +183,13 @@ internal static partial class Program
         { Description = "Output WAV file path ('-' for stdout)" };
 
         // --output_dir / --output-dir / -d
-        var outputDirOption = new Option<DirectoryInfo>("--output_dir", "--output-dir", "-d")
+        // No default-value factory: System.CommandLine runs those during
+        // Parse(), --version and --help included, and getcwd fails in a
+        // deleted working directory (FileNotFoundException, #784 / #735). The
+        // working directory is read only for directory output (OutputDirectory).
+        var outputDirOption = new Option<DirectoryInfo?>("--output_dir", "--output-dir", "-d")
         {
             Description = "Output directory (default: current directory)",
-            DefaultValueFactory = _ => new DirectoryInfo(Directory.GetCurrentDirectory()),
         };
 
         // --output_raw / --output-raw
@@ -761,7 +779,7 @@ internal static partial class Program
                 }
 
                 string? outputFile = parseResult.GetValue(outputFileOption);
-                DirectoryInfo outputDir = parseResult.GetValue(outputDirOption)!;
+                DirectoryInfo? givenOutputDir = parseResult.GetValue(outputDirOption);
 
                 // Validate --text and --json-input are mutually exclusive
                 if (!string.IsNullOrEmpty(textInput) && jsonInput)
@@ -1188,8 +1206,14 @@ internal static partial class Program
                     outputMode = OutputMode.Directory;
                 }
 
+                // Only directory output has an output directory; the working
+                // directory is read here, not at parse time (#784).
+                DirectoryInfo? outputDir = outputMode == OutputMode.Directory
+                    ? OutputDirectory(givenOutputDir)
+                    : null;
+
                 // Ensure output directory exists for directory mode
-                if (outputMode == OutputMode.Directory && !outputDir.Exists)
+                if (outputDir is not null && !outputDir.Exists)
                 {
                     outputDir.Create();
                     outputDir.Refresh();
@@ -2113,7 +2137,7 @@ internal static partial class Program
     private static void WriteTextModeOutput(
         OutputMode outputMode,
         string? outputFile,
-        DirectoryInfo outputDir,
+        DirectoryInfo? outputDir,
         short[] audio,
         int sampleRate,
         bool quiet)
@@ -2143,7 +2167,7 @@ internal static partial class Program
 
             case OutputMode.Directory:
                 {
-                    var wavPath = Path.Join(outputDir.FullName, "0.wav");
+                    var wavPath = Path.Join(outputDir!.FullName, "0.wav");
 
                     var parentDir = Path.GetDirectoryName(wavPath);
                     if (!string.IsNullOrEmpty(parentDir) && !Directory.Exists(parentDir))
@@ -2196,7 +2220,7 @@ internal static partial class Program
         Stream? stdoutStream,
         bool streaming,
         string? outputFile,
-        DirectoryInfo outputDir,
+        DirectoryInfo? outputDir,
         string? uttOutputFile,
         short[] audio,
         int sampleRate,
@@ -2235,6 +2259,8 @@ internal static partial class Program
 
             case OutputMode.Directory:
                 {
+                    // Set for directory output (OutputDirectory).
+                    DirectoryInfo dir = outputDir!;
                     string wavPath;
                     if (!string.IsNullOrEmpty(uttOutputFile))
                     {
@@ -2246,8 +2272,8 @@ internal static partial class Program
                             return;
                         }
 
-                        wavPath = Path.GetFullPath(Path.Join(outputDir.FullName, uttOutputFile));
-                        if (!wavPath.StartsWith(outputDir.FullName))
+                        wavPath = Path.GetFullPath(Path.Join(dir.FullName, uttOutputFile));
+                        if (!wavPath.StartsWith(dir.FullName))
                         {
                             LogError($"Rejected output_file outside output directory: {uttOutputFile}");
                             Environment.ExitCode = 1;
@@ -2257,7 +2283,7 @@ internal static partial class Program
                     else
                     {
                         wavPath = Path.Join(
-                            outputDir.FullName, $"{utteranceIndex}.wav");
+                            dir.FullName, $"{utteranceIndex}.wav");
                     }
 
                     // Ensure parent directory exists
