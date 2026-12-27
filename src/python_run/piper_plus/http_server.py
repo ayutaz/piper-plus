@@ -37,7 +37,13 @@ from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from . import PiperVoice
 from .config import SPEAKER_EMBEDDING_ERROR_PREFIX
 from .const import DEFAULT_SENTENCE_SILENCE
-from .download import ensure_voice_exists, find_voice, get_voices, print_model_notice
+from .download import (
+    data_dirs_with_cwd,
+    ensure_voice_exists,
+    find_voice,
+    get_voices,
+    print_model_notice,
+)
 from .inference_config import LanguageNotInModelError, resolve_language
 from .phonemize.ssml import SSMLInputError, SSMLParser
 from .scales import check_scale_args
@@ -602,7 +608,6 @@ def main() -> None:
         "--data-dir",
         "--data_dir",
         action="append",
-        default=[str(Path.cwd())],
         help="Data directory to check for downloaded models (default: current directory)",
     )
     parser.add_argument(
@@ -625,12 +630,15 @@ def main() -> None:
 
     _warn_if_public_bind(args.host)
 
-    if not args.download_dir:
-        args.download_dir = args.data_dir[0]
-
     model_arg = args.model
     model_path = Path(args.model)
     if not model_path.exists():
+        # The working directory is read only here, when a voice is looked up,
+        # and not as a parse-time default, so that --help works from a
+        # deleted one (#784).
+        args.data_dir = data_dirs_with_cwd(args.data_dir)
+        if not args.download_dir:
+            args.download_dir = args.data_dir[0]
         voices_info = get_voices(args.download_dir, update_voices=args.update_voices)
         aliases_info: dict[str, Any] = {}
         for voice_info in voices_info.values():
