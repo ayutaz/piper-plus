@@ -337,7 +337,9 @@ function openErrorCode(path, err) {
       return 'not-a-directory';
     case 'EACCES':
     case 'EPERM':
-      return 'permission-denied';
+      // Windows reports opening a directory for writing as access denied:
+      // look at the path only after the open failed, to name the error.
+      return isDirectory(path) ? 'is-directory' : 'permission-denied';
     case 'ENOENT': {
       let dir = dirname(path);
       for (;;) {
@@ -365,6 +367,15 @@ function openErrorCode(path, err) {
   }
 }
 
+/** Whether `path` is a directory now (false when it cannot be read). */
+function isDirectory(path) {
+  try {
+    return statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
+  } catch {
+    return false;
+  }
+}
+
 /** One `output-file: <code> (<path>: <detail>)` error (exit 1). */
 function outputFileError(code, path, err) {
   const detail = err?.message ? `: ${err.message}` : '';
@@ -381,16 +392,9 @@ function outputFileError(code, path, err) {
  * synthesis finished.
  */
 function writeOutputFile(path, data) {
-  let stat;
-  try {
-    stat = statSync(path, { throwIfNoEntry: false });
-  } catch {
-    stat = undefined; // ENOTDIR and the like: the open below reports it.
-  }
-  // Windows reports a directory as access denied; tell it apart first.
-  if (stat?.isDirectory()) {
-    throw outputFileError('is-directory', path, null);
-  }
+  // Opened first, with no check before it: what the open meets is what is
+  // written (no window between a check and the open); a failed open is
+  // named by openErrorCode.
   let fd;
   try {
     fd = openSync(path, 'w');
