@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798402791905,
+  "lastUpdate": 1798413115968,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -4962,6 +4962,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 215.9,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "9ff96fd5a85a3f1995ff10dcdab1703efe3b96ef",
+          "message": "test(python): replace the Windows check, not the shared os.name (#1477)\n\nThe closed-pipe tests replaced os.name with \"nt\" through output_file.os,\nwhich is the process's os module. On Python 3.11 pathlib then builds a\nWindowsPath for every Path() until the patch is undone; the skip-log pytest\nplugin makes one while it records the test's report, so the macOS 3.11 job\non dev stopped with INTERNALERROR \"cannot instantiate 'WindowsPath'\". Both\noutput_file modules check _is_windows() and the tests replace that.",
+          "timestamp": "2026-12-28T07:57:31+09:00",
+          "tree_id": "601610df8e947325fc77688cd6f9d0c3621f013c",
+          "url": "https://github.com/ayutaz/piper-plus/commit/9ff96fd5a85a3f1995ff10dcdab1703efe3b96ef"
+        },
+        "date": 1798413113416,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0657,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 16.7,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 17.8,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 545.5,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 216.1,
             "unit": "MB"
           },
           {
