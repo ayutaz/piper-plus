@@ -8,7 +8,9 @@ internal static partial class Program
 {
     internal static string? TimingPathForUtterance(string? path, int index)
     {
-        if (string.IsNullOrEmpty(path) || path == "-")
+        // A std device name (-, /dev/stdout, ...) is the stream itself, not a
+        // file name to number.
+        if (string.IsNullOrEmpty(path) || ClassifyOutputPath(path) != StdStream.None)
         {
             return path;
         }
@@ -104,14 +106,25 @@ internal static partial class Program
             return;
         }
 
-        using Stream output = path == "-" ? Console.OpenStandardOutput() : File.Create(path);
-        switch (format.ToLowerInvariant())
+        // Written like the WAV (output-file-contract [timing]): a std device
+        // is the stream, any other path is opened after the WAV was written,
+        // truncated, its parent not created; a failure is one
+        // "piper-plus: output-timing: <code> (<path>)" line.
+        string kind = format.ToLowerInvariant();
+        if (kind is not ("json" or "tsv" or "srt"))
         {
-            case "json": TimingWriter.WriteJson(output, entries, sampleRate); break;
-            case "tsv": TimingWriter.WriteTsv(output, entries); break;
-            case "srt": TimingWriter.WriteSrt(output, entries); break;
-            default: throw new ArgumentException($"Unknown timing format: {format}");
+            throw new ArgumentException($"Unknown timing format: {format}");
         }
+
+        WriteOutput(OutputTimingSubsystem, path, output =>
+        {
+            switch (kind)
+            {
+                case "json": TimingWriter.WriteJson(output, entries, sampleRate); break;
+                case "tsv": TimingWriter.WriteTsv(output, entries); break;
+                default: TimingWriter.WriteSrt(output, entries); break;
+            }
+        });
     }
 
     /// <summary>The ONNX name of an element type (<c>float16</c>, <c>int64</c>, ...).</summary>

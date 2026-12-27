@@ -284,6 +284,9 @@ jobs:
               - 'src/rust/piper-core/src/model_download.rs'
               - 'src/rust/piper-core/tests/test_embedding_dimensions.rs'
               - 'src/rust/piper-core/tests/test_model_download.rs'
+              # Output files (docs/spec/output-file-contract.toml).
+              - 'src/rust/piper-cli/src/output.rs'
+              - 'src/rust/piper-cli/tests/test_cli_output_file.rs'
             windows-bindings:
               - 'src/rust/Cargo.toml'
               - 'src/rust/Cargo.lock'

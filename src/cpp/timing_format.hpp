@@ -108,7 +108,7 @@ inline std::string formatSrtTimestamp(double ms) {
 //
 // The locale must be pinned, not inherited. The CLI installs a global
 // "en_US.UTF-8" locale (main.cpp) and every stream constructed afterwards --
-// including the ofstream behind --output-timing -- inherits its numpunct,
+// including the stream behind --output-timing -- inherits its numpunct,
 // which groups thousands. Any entry past one second was then written as
 // `1,011.541`, which no TSV consumer parses as a number and which
 // float_precision = 3 does not allow. It reproduced only where that locale

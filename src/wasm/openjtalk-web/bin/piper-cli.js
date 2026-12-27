@@ -73,24 +73,38 @@
  * `piper-plus: durations: wrong-dtype` warning (no duration-based trim).
  *
  * Errors ([runtime_feed.cli]): one line on stderr that starts with
- * `piper-plus: `, no stack trace, non-zero exit. onnxruntime-node logs at
- * the error level (env.logLevel = "error" before the first session, and
- * logSeverityLevel 3 for the session), so its warnings, such as the device
- * discovery warning of some cloud VMs, do not add lines to stderr. A WAV file
- * is written only after its line synthesized (through a temporary file
- * renamed into place; a device or a pipe such as a FIFO is written
- * directly), so a failing line leaves no file behind and does not truncate
- * an existing one; the files of the lines before it stay. `-`,
- * /dev/stdout, /dev/fd/1 and /proc/self/fd/1 write to the process's stdout
- * (fd 1), and /dev/stderr, /dev/fd/2 and /proc/self/fd/2 to its stderr (fd 2),
- * without opening the path: on Linux, opening them fails with ENXIO when the
- * stream is a socket (Node's spawn stdio 'pipe'). The CLI exits only after
- * such a write has been handed to the stream.
+ * `piper-plus: `, no stack trace, non-zero exit. Every ONNX Runtime session
+ * and run uses logSeverityLevel 4 (fatal), and env.logLevel is "fatal"
+ * before the first session, so ONNX Runtime prints none of its own lines
+ * (its "[E:onnxruntime:...]" error, the device discovery warning of some
+ * cloud VMs); a run that fails is `piper-plus: inference: run-failed
+ * (<reason>)` with exit 1 (docs/spec/output-file-contract.toml [ort_log],
+ * [error_line]).
+ *
+ * Output files (docs/spec/output-file-contract.toml): --output-file and a
+ * line's output_file are opened only after that line synthesized, so a
+ * failing line creates no file and leaves an existing one as it was; the
+ * files of the lines before it stay. The path itself is opened for writing
+ * (created with 0666 & ~umask, or truncated), the bytes written from the
+ * start without a seek, then closed: no temporary file and no rename, so a
+ * symlink is followed and stays a link, an existing file keeps its mode and
+ * hard links, and a FIFO or a device works as a path. A missing parent
+ * directory is not created. A path that cannot be written is one line
+ * `piper-plus: output-file: <code> (<path>: <detail>)` with exit 1, code one
+ * of parent-missing, is-directory, not-a-directory, permission-denied,
+ * open-failed, write-failed. `-`, /dev/stdout, /dev/fd/1 and
+ * /proc/self/fd/1 write to the process's stdout (fd 1), and /dev/stderr,
+ * /dev/fd/2 and /proc/self/fd/2 to its stderr (fd 2), without opening the
+ * path (on Linux, opening them fails with ENXIO when the stream is a socket,
+ * such as Node's spawn stdio 'pipe'); on Windows only `-` is stdout. The CLI
+ * exits only after such a write has been handed to the stream. A reader
+ * that went away (EPIPE, `| head -c 10`) stops the CLI with no message and
+ * exit 0.
  */
 
 import process, { argv, exit, stdin, stdout, stderr } from 'node:process';
-import { readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { closeSync, openSync, readFileSync, statSync, writeSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { createInterface } from 'node:readline';
 import {
   adjustScalesForShortInput,
@@ -289,24 +303,117 @@ function writeStream(stream, data) {
 }
 
 /**
- * Write a file whole: a temporary file in the same directory, renamed into
- * place. A device or a pipe (a FIFO) cannot be replaced by a rename, so it
- * is written directly, as the Go and Python CLIs do; the data is already
- * complete, so a failed synthesis still never opens it.
+ * Thrown when the reader of stdout / stderr went away (EPIPE): the CLI stops
+ * writing and exits 0 with no message ([std_device] broken_pipe), as a shell
+ * tool piped into `head` does.
  */
-function writeFileAtomic(path, data) {
-  const stat = statSync(path, { throwIfNoEntry: false });
-  if (stat !== undefined && !stat.isFile()) {
-    writeFileSync(path, data);
-    return;
+class BrokenPipe extends Error {}
+
+function isBrokenPipe(err) {
+  return err?.code === 'EPIPE' || err?.code === 'ERR_STREAM_DESTROYED';
+}
+
+// An EPIPE can also arrive as an 'error' event after the write's callback;
+// without a listener it would be an uncaught exception with a stack trace.
+for (const stream of [stdout, stderr]) {
+  stream.on('error', (err) => {
+    if (isBrokenPipe(err)) {
+      exit(0);
+    }
+  });
+}
+
+/**
+ * The error line's code for a path that could not be opened
+ * (docs/spec/output-file-contract.toml [error_line.codes]). ENOENT on
+ * Windows also means a parent component that is a file, so the nearest
+ * existing ancestor tells parent-missing from not-a-directory.
+ */
+function openErrorCode(path, err) {
+  switch (err?.code) {
+    case 'EISDIR':
+      return 'is-directory';
+    case 'ENOTDIR':
+      return 'not-a-directory';
+    case 'EACCES':
+    case 'EPERM':
+      return 'permission-denied';
+    case 'ENOENT': {
+      let dir = dirname(path);
+      for (;;) {
+        let stat;
+        try {
+          stat = statSync(dir, { throwIfNoEntry: false });
+        } catch (statErr) {
+          if (statErr?.code === 'ENOTDIR') {
+            return 'not-a-directory';
+          }
+          return 'parent-missing';
+        }
+        if (stat !== undefined) {
+          return stat.isDirectory() ? 'parent-missing' : 'not-a-directory';
+        }
+        const up = dirname(dir);
+        if (up === dir) {
+          return 'parent-missing';
+        }
+        dir = up;
+      }
+    }
+    default:
+      return 'open-failed';
   }
-  const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.tmp`);
+}
+
+/** One `output-file: <code> (<path>: <detail>)` error (exit 1). */
+function outputFileError(code, path, err) {
+  const detail = err?.message ? `: ${err.message}` : '';
+  return new CliError(`output-file: ${code} (${path}${detail})`);
+}
+
+/**
+ * Write a file whole, through the path itself ([regular_path]): open it for
+ * writing (created with 0666 & ~umask, or truncated), write every byte from
+ * the start without a seek, close. No temporary file and no rename, so a
+ * symlink is followed and stays a link, an existing file keeps its mode,
+ * owner and hard links, and a FIFO or a device is written in order. The
+ * parent directory is not created. The caller opens it only after the
+ * synthesis finished.
+ */
+function writeOutputFile(path, data) {
+  let stat;
   try {
-    writeFileSync(tmp, data);
-    renameSync(tmp, path);
+    stat = statSync(path, { throwIfNoEntry: false });
+  } catch {
+    stat = undefined; // ENOTDIR and the like: the open below reports it.
+  }
+  // Windows reports a directory as access denied; tell it apart first.
+  if (stat?.isDirectory()) {
+    throw outputFileError('is-directory', path, null);
+  }
+  let fd;
+  try {
+    fd = openSync(path, 'w');
   } catch (err) {
-    rmSync(tmp, { force: true });
-    throw err;
+    throw outputFileError(openErrorCode(path, err), path, err);
+  }
+  try {
+    let offset = 0;
+    while (offset < data.length) {
+      offset += writeSync(fd, data, offset, data.length - offset);
+    }
+  } catch (err) {
+    try {
+      closeSync(fd);
+    } catch {
+      // the write error is the one reported
+    }
+    throw outputFileError('write-failed', path, err);
+  }
+  try {
+    closeSync(fd);
+  } catch (err) {
+    throw outputFileError('write-failed', path, err);
   }
 }
 
@@ -351,6 +458,9 @@ function wavBytes(samples, sampleRate) {
   }
   return Buffer.concat([header, pcm]);
 }
+
+/** ORT's fatal level: no ONNX Runtime log line reaches stderr ([ort_log]). */
+const ORT_LOG_SEVERITY = 4;
 
 async function loadOrt() {
   try {
@@ -434,11 +544,14 @@ async function main() {
   // in the first InferenceSession.create() at this level, and the
   // environment's own warnings (device discovery on some cloud VMs) come
   // before any session option applies. The session's logger takes
-  // logSeverityLevel. Errors still reach the user as one `piper-plus: ` line.
-  ort.env.logLevel = 'error';
+  // logSeverityLevel, and a run's logger the run options' (env.logLevel
+  // alone does not stop the "[E:onnxruntime:...]" line of a failed run).
+  // Errors reach the user once, as one `piper-plus: ` line
+  // (docs/spec/output-file-contract.toml [ort_log]).
+  ort.env.logLevel = 'fatal';
   let session;
   try {
-    session = await ort.InferenceSession.create(opts.model, { logSeverityLevel: 3 });
+    session = await ort.InferenceSession.create(opts.model, { logSeverityLevel: ORT_LOG_SEVERITY });
   } catch (err) {
     throw new CliError(`model: cannot load ${opts.model} (${err.message})`);
   }
@@ -532,9 +645,14 @@ async function main() {
 
     // The outputs by name: "output" (float32) is the audio, a non-float32
     // "durations" is treated as absent.
-    const { audio: rawAudio, durations, durationsWarning } = readSynthesisOutputs(
-      await session.run(feeds),
-    );
+    let results;
+    try {
+      results = await session.run(feeds, { logSeverityLevel: ORT_LOG_SEVERITY });
+    } catch (err) {
+      // [error_line] inference: run-failed, the reason on one line.
+      throw new CliError(`inference: run-failed (${err?.message ?? err})`);
+    }
+    const { audio: rawAudio, durations, durationsWarning } = readSynthesisOutputs(results);
     if (durationsWarning) {
       // Once per line (one synthesis); the durations are treated as absent.
       stderr.write(errorLine(durationsWarning));
@@ -552,14 +670,17 @@ async function main() {
     const sink = (entry.output_file ?? opts.outputFile) || '-';
     const wav = wavBytes(audio, sampleRate);
     const stream = standardStream(sink);
-    try {
-      if (stream) {
+    if (stream) {
+      try {
         await writeStream(stream, wav);
-      } else {
-        writeFileAtomic(sink, wav);
+      } catch (err) {
+        if (isBrokenPipe(err)) {
+          throw new BrokenPipe();
+        }
+        throw outputFileError('write-failed', sink, err);
       }
-    } catch (err) {
-      throw new CliError(`output: cannot write ${sink} (${err.message})`);
+    } else {
+      writeOutputFile(sink, wav);
     }
     // Not on a WAV written to stdout or stderr itself.
     if (!stream) {
@@ -573,6 +694,10 @@ async function main() {
 main().then(
   (rc) => exit(rc ?? 0),
   (err) => {
+    // The reader of stdout / stderr went away: no message, exit 0.
+    if (err instanceof BrokenPipe) {
+      exit(0);
+    }
     // One line, no stack trace ([runtime_feed.cli]).
     stderr.write(errorLine(err?.message ?? err));
     exit(err instanceof CliError ? err.exitCode : 1);

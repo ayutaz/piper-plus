@@ -310,12 +310,12 @@ def test_std_device_lists_that_differ_fail(gate, tmp_path):
 
 def test_a_covered_row_must_list_the_cli_test(gate, tmp_path):
     root = _repo(tmp_path)
-    old = 'runtime = "Go CLI"\nstatus = "gap"\n'
+    old = 'test = "src/go/cmd/piper-plus/output_file_integration_test.go"\nentry_points'
     _edit(
         root,
         CONTRACT,
         old,
-        'runtime = "Go CLI"\nstatus = "covered"\ntest = "src/go/other_test.go"\nentry_points = ["main"]\n',
+        'test = "src/go/other_test.go"\nentry_points',
     )
     errors = gate.check(root)
     assert any(

@@ -223,6 +223,16 @@ jobs:
               - 'src/go/piperplus/model_manager.go'
               - 'src/go/cmd/piper-plus/version_test.go'
               - 'src/go/cmd/piper-plus/serve.go'
+              # Output files (docs/spec/output-file-contract.toml).
+              - 'src/go/cmd/piper-plus/output.go'
+              - 'src/go/cmd/piper-plus/output_unix.go'
+              - 'src/go/cmd/piper-plus/output_windows.go'
+              - 'src/go/cmd/piper-plus/output_path_test.go'
+              - 'src/go/cmd/piper-plus/cli_error_test.go'
+              - 'src/go/cmd/piper-plus/output_file_integration_test.go'
+              - 'src/go/cmd/piper-plus/output_file_integration_unix_test.go'
+              - 'src/go/cmd/piper-plus/output_file_integration_windows_test.go'
+              - 'src/go/cmd/piper-plus/output_stderr_only_integration_test.go'
 
   unit-test:
     # The pinned jobs keep their names (unit-test (<os>)). macOS and Windows

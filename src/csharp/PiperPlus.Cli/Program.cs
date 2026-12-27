@@ -92,7 +92,23 @@ internal static partial class Program
         try
         {
             RootCommand rootCommand = BuildRootCommand();
-            return rootCommand.Parse(args).Invoke();
+
+            // The action's exceptions reach the catches below instead of
+            // System.CommandLine's handler, which printed "Unhandled exception:"
+            // and the stack trace for an output that could not be written.
+            return rootCommand.Parse(args).Invoke(new InvocationConfiguration { EnableDefaultExceptionHandler = false });
+        }
+        catch (OutputFileException ex)
+        {
+            // One "piper-plus: <subsystem>: <code> (<path>)" line and exit 1
+            // (docs/spec/output-file-contract.toml [error_line]).
+            Console.Error.WriteLine(ex.Line);
+            return 1;
+        }
+        catch (StdStreamClosedException)
+        {
+            // The reader went away: stop, no message, exit 0 ([std_device] broken_pipe).
+            return 0;
         }
         catch (Exception ex)
         {
@@ -396,7 +412,15 @@ internal static partial class Program
                 }
 
                 bool debug = parseResult.GetValue(debugOption);
-                bool quiet = parseResult.GetValue(quietOption);
+
+                // When the audio or the timing goes to stderr (/dev/stderr), the
+                // CLI writes nothing else there: no log line, no warning
+                // (docs/spec/output-file-contract.toml [std_device]). An error
+                // line still goes there, as no output is written then.
+                bool outputOnStderr =
+                    ClassifyOutputPath(parseResult.GetValue(outputFileOption)) == StdStream.Stderr
+                    || ClassifyOutputPath(parseResult.GetValue(outputTimingOption)) == StdStream.Stderr;
+                bool quiet = parseResult.GetValue(quietOption) || outputOnStderr;
 
                 // ============================================================
                 // --list-models / --download-model (early return, no model needed)
@@ -1122,7 +1146,7 @@ internal static partial class Program
                 // durations warning of each synthesis is left out: the CLI prints
                 // one "piper-plus: durations: <code>" line per timing file it does
                 // not write instead (docs/spec/onnx-io-signature.toml [runtime_feed.cli]).
-                var coreLogger = new StderrWarningLogger(Console.Error, debug && !quiet)
+                var coreLogger = new StderrWarningLogger(outputOnStderr ? TextWriter.Null : Console.Error, debug && !quiet)
                 {
                     DropDurationsWarnings = !string.IsNullOrEmpty(outputTimingPath),
                 };
@@ -1175,8 +1199,12 @@ internal static partial class Program
                 {
                     outputMode = OutputMode.RawStdout;
                 }
-                else if (outputFile == "-")
+                else if (ClassifyOutputPath(outputFile) == StdStream.Stdout)
                 {
+                    // "-", and on POSIX /dev/stdout, /dev/fd/1 and
+                    // /proc/self/fd/1: written to fd 1, never opened
+                    // ([std_device]). /dev/stderr is a SingleFile path that
+                    // WriteOutput sends to fd 2.
                     outputMode = OutputMode.WavStdout;
                 }
                 else if (!string.IsNullOrEmpty(outputFile))
@@ -1188,11 +1216,12 @@ internal static partial class Program
                     outputMode = OutputMode.Directory;
                 }
 
-                // Ensure output directory exists for directory mode
-                if (outputMode == OutputMode.Directory && !outputDir.Exists)
+                // --output-dir is created with its parents when missing; a path
+                // that is not a directory is "piper-plus: output-dir:
+                // not-a-directory" ([output_dir]).
+                if (outputMode == OutputMode.Directory)
                 {
-                    outputDir.Create();
-                    outputDir.Refresh();
+                    EnsureOutputDir(outputDir, outputDir.ToString());
                 }
 
                 LogDebug(debug, quiet, $"Output mode: {outputMode}");
@@ -1344,16 +1373,18 @@ internal static partial class Program
                             return Environment.ExitCode;
                         }
 
-                        // Segmented synthesis has no aligned durations: the audio is
-                        // written and --output-timing gets one "unavailable" line (or
-                        // missing / wrong-dtype for a model without usable durations).
-                        WriteTimingOutput(
-                            outputTimingPath, timingFormat, [], sampleRate,
-                            unavailableReason: SsmlTimingUnavailable, durationsProblem);
-
                         WriteTextModeOutput(
                             outputMode, outputFile, outputDir,
                             ssmlAudio, sampleRate, quiet);
+
+                        // Segmented synthesis has no aligned durations: the audio is
+                        // written and --output-timing gets one "unavailable" line (or
+                        // missing / wrong-dtype for a model without usable durations).
+                        // After the audio, as a timing file is (output-file-contract
+                        // [timing] after_audio).
+                        WriteTimingOutput(
+                            outputTimingPath, timingFormat, [], sampleRate,
+                            unavailableReason: SsmlTimingUnavailable, durationsProblem);
                         if (streaming)
                         {
                             LogDebug(debug, quiet,
@@ -1433,11 +1464,13 @@ internal static partial class Program
                         timingEntries = timingEntries.Select(e => e with { StartMs = e.StartMs + offsetMs, EndMs = e.EndMs + offsetMs }).ToList();
                     }
 
-                    WriteTimingOutput(outputTimingPath, timingFormat, timingEntries, sampleRate, timingUnavailable ? NoDurationsReturned : null, durationsProblem);
-
                     WriteTextModeOutput(
                         outputMode, outputFile, outputDir,
                         audio, sampleRate, quiet);
+
+                    // After the WAV was written: a WAV that cannot be written
+                    // leaves no timing file (output-file-contract [timing]).
+                    WriteTimingOutput(outputTimingPath, timingFormat, timingEntries, sampleRate, timingUnavailable ? NoDurationsReturned : null, durationsProblem);
                     LogInfo(quiet, "Synthesized 1 utterance(s).");
 
                     return Environment.ExitCode;
@@ -2129,30 +2162,21 @@ internal static partial class Program
 
             case OutputMode.WavStdout:
                 {
-                    using Stream stdout = Console.OpenStandardOutput();
-                    WavWriter.Write(stdout, audio, sampleRate);
+                    short[] samples = audio;
+                    WriteStdout(stream => WavWriter.Write(stream, samples, sampleRate));
                     break;
                 }
 
             case OutputMode.SingleFile:
                 {
-                    WavWriter.Write(outputFile!, audio, sampleRate);
-                    LogInfo(quiet, outputFile!);
+                    WriteWavOutput(OutputFileSubsystem, outputFile!, audio, sampleRate, quiet);
                     break;
                 }
 
             case OutputMode.Directory:
                 {
-                    var wavPath = Path.Join(outputDir.FullName, "0.wav");
-
-                    var parentDir = Path.GetDirectoryName(wavPath);
-                    if (!string.IsNullOrEmpty(parentDir) && !Directory.Exists(parentDir))
-                    {
-                        Directory.CreateDirectory(parentDir);
-                    }
-
-                    WavWriter.Write(wavPath, audio, sampleRate);
-                    LogInfo(quiet, wavPath);
+                    // The directory was made (EnsureOutputDir); nothing else is.
+                    WriteWavOutput(OutputDirSubsystem, Path.Join(outputDir.FullName, "0.wav"), audio, sampleRate, quiet);
                     break;
                 }
         }
@@ -2227,15 +2251,14 @@ internal static partial class Program
                         LogInfo(quiet, $"Warning: --output_file overwrites previous utterance ({outputFile})");
                     }
 
-                    var path = outputFile!;
-                    WavWriter.Write(path, audio, sampleRate);
-                    LogInfo(quiet, path);
+                    WriteWavOutput(OutputFileSubsystem, outputFile!, audio, sampleRate, quiet);
                     break;
                 }
 
             case OutputMode.Directory:
                 {
                     string wavPath;
+                    string subsystem = OutputDirSubsystem;
                     if (!string.IsNullOrEmpty(uttOutputFile))
                     {
                         // Security: prevent path traversal from JSONL output_file
@@ -2253,6 +2276,11 @@ internal static partial class Program
                             Environment.ExitCode = 1;
                             return;
                         }
+
+                        // A line's output_file is written by the rules of
+                        // --output-file: its parent directory is not created
+                        // (output-file-contract [missing_parent]).
+                        subsystem = OutputFileSubsystem;
                     }
                     else
                     {
@@ -2260,16 +2288,7 @@ internal static partial class Program
                             outputDir.FullName, $"{utteranceIndex}.wav");
                     }
 
-                    // Ensure parent directory exists
-                    var parentDir = Path.GetDirectoryName(wavPath);
-                    if (!string.IsNullOrEmpty(parentDir)
-                        && !Directory.Exists(parentDir))
-                    {
-                        Directory.CreateDirectory(parentDir);
-                    }
-
-                    WavWriter.Write(wavPath, audio, sampleRate);
-                    LogInfo(quiet, wavPath);
+                    WriteWavOutput(subsystem, wavPath, audio, sampleRate, quiet);
                     break;
                 }
         }

@@ -139,7 +139,10 @@ cases = ["parent-missing", "wav-fails-no-timing", "timing-fails-wav-kept", "wind
 # - When the audio or the timing goes to a std device, the CLI writes nothing
 #   else to that stream: no "wrote <path>" line, no log line (C++ printed the
 #   output path to stdout after the WAV). With a regular path the C++ CLI may
-#   keep printing the path to stdout (upstream compatibility).
+#   keep printing the path to stdout (upstream compatibility). The one line
+#   still allowed there is the [error_line] of a run that fails; warnings
+#   such as "durations unavailable, no timing written" are held back too.
+#   Each CLI decides this from its startup flags (see [[limitations]]).
 # - Any other path, /dev/null and /dev/fd/3 included, is a regular path.
 #   path_classification in the fixture pins the strings.
 # - A reader that closed the stream before the CLI finished writing (EPIPE,
@@ -262,6 +265,9 @@ inference = ["run-failed"]
 #   log level ORT_LOGGING_LEVEL_FATAL. npm: logSeverityLevel 4 in the
 #   session options and the run options (env.logLevel alone does not stop
 #   the line).
+# - Library sessions (C API, C# Core, the Go and Python libraries) are not
+#   fixed by this contract; the implementations use 4 there as well, since
+#   the error reaches the caller as an error value.
 [ort_log]
 session_log_severity = 4
 applies_to = "every ORT session a CLI creates (model, speaker encoder)"
@@ -354,7 +360,7 @@ runtime = "Docker python-inference"
 entry = "python docker/python-inference/inference.py --output"
 flags = ["output-file"]
 input = "text"
-test = "docker/python-inference/test_cli_output_file.py"
+test = "src/python/tests/test_docker_inference_output_file.py"
 note = "The docker CLI spells --output-file as --output."
 
 # ---------------------------------------------------------------------------
@@ -365,48 +371,66 @@ fixture = "tests/fixtures/output_file/output_file_cases.json"
 
 [[consumers]]
 runtime = "Python runtime"
-status = "gap"
-reason = "Fixed in the PR that adds this contract: the CLI renames a temporary file (symlink replaced), creates a missing parent, opens /dev/stdout, writes --output-timing before the WAV and prints tracebacks; AudioResult.save is in scope too. The consumer test is src/python_run/tests/test_cli_output_file.py."
+status = "covered"
+test = "src/python_run/tests/test_cli_output_file.py"
+entry_points = ["run_case", "save"]
+note = "run_case starts python -m piper_plus with the case's flags (src/python/tests/output_file_harness.py); save is AudioResult.save."
 
 [[consumers]]
 runtime = "Rust CLI"
-status = "gap"
-reason = "Fixed in the PR that adds this contract: only \"-\" is stdout, hound seeks (a broken WAV on /dev/stdout), --output-timing is written before the WAV, and ort log lines reach stderr (up to 965 INFO lines on a default run). The consumer test is src/rust/piper-cli/tests/test_cli_output_file.rs."
+status = "covered"
+test = "src/rust/piper-cli/tests/test_cli_output_file.rs"
+entry_points = ["Command::new"]
+note = "Command::new starts the built piper-plus binary with the case's flags."
 
 [[consumers]]
 runtime = "Rust core"
-status = "gap"
-reason = "Fixed in the PR that adds this contract: audio::write_wav writes through hound::WavWriter::create, which seeks back to patch the header ([library], [regular_path] seek = false)."
+status = "covered"
+test = ["src/rust/piper-cli/tests/test_cli_output_file.rs", "src/rust/piper-core/src/audio.rs"]
+entry_points = ["write_wav", "wav_bytes"]
+note = "audio.rs's unit tests call the library writer; the CLI test reads the fixture and writes through wav_bytes."
 
 [[consumers]]
 runtime = "Go CLI"
-status = "gap"
-reason = "Fixed in the PR that adds this contract: writeFileAtomic renames (symlink replaced, mode forced to 0644), MkdirAll creates a missing parent, /dev/stdout is opened, JSONL ignores --output-file, and ORT log lines reach stderr. The consumer test is src/go/cmd/piper-plus/output_file_integration_test.go."
+status = "covered"
+test = "src/go/cmd/piper-plus/output_file_integration_test.go"
+entry_points = ["exec.CommandContext"]
+note = "exec.CommandContext starts the built piper-plus binary with the case's flags."
 
 [[consumers]]
 runtime = "C# CLI"
-status = "gap"
-reason = "Fixed in the PR that adds this contract: an unwritable path ends in an unhandled exception, /dev/stdout is opened with FileMode.Create (truncating the file fd 1 points at), --output-timing is written before the WAV, and ORT log lines reach stderr. The consumer test is src/csharp/PiperPlus.Cli.Tests/OutputFileCliTests.cs."
+status = "covered"
+test = "src/csharp/PiperPlus.Cli.Tests/OutputFileCliTests.cs"
+entry_points = ["Process.Start"]
+note = "Process.Start runs the built PiperPlus.Cli with the case's flags."
 
 [[consumers]]
 runtime = "C# Core"
-status = "gap"
-reason = "Fixed in the PR that adds this contract: WavWriter.Write(string) is the library writer of [library]; the CLI routes std devices before calling it."
+status = "covered"
+test = ["src/csharp/PiperPlus.Cli.Tests/OutputFileCliTests.cs", "src/csharp/PiperPlus.Core.Tests/WavWriterTests.cs"]
+entry_points = ["WavWriter.Write"]
+note = "WavWriterTests calls the library writer; the CLI test reads the fixture and writes regular paths through it."
 
 [[consumers]]
 runtime = "C API"
-status = "gap"
-reason = "Fixed in the PR that adds this contract: the C++ CLI (main.cpp) does not check the ofstream (exit 0 with no WAV), echoes the output path after a WAV on /dev/stdout, writes timing after a failed WAV, and ORT log lines reach stderr. The consumer test is src/cpp/tests/test_cli_output_file.cpp."
+status = "covered"
+test = "src/cpp/tests/test_cli_output_file.cpp"
+entry_points = ["execve", "CreateProcessW"]
+note = "execve (POSIX) and CreateProcessW (Windows) start the built piper-plus binary with the case's flags."
 
 [[consumers]]
 runtime = "WASM npm (TTS)"
-status = "gap"
-reason = "Fixed in the PR that adds this contract: writeFileAtomic renames (symlink replaced, mode 0644), the error line is \"piper-plus: output: cannot write\", and logSeverityLevel is 3. The consumer test is src/wasm/openjtalk-web/test/js/test-piper-cli-output-file.js."
+status = "covered"
+test = "src/wasm/openjtalk-web/test/js/test-piper-cli-output-file.js"
+entry_points = ["spawn"]
+note = "spawn runs node bin/piper-cli.js with the case's flags."
 
 [[consumers]]
 runtime = "Docker python-inference"
-status = "gap"
-reason = "Fixed in the PR that adds this contract: --output goes through soundfile (a TypeError traceback for /dev/stdout, a LibsndfileError traceback for a missing parent) and prints \"Audio saved to\" on stdout."
+status = "covered"
+test = "src/python/tests/test_docker_inference_output_file.py"
+entry_points = ["run_case"]
+note = "run_case starts python docker/python-inference/inference.py --output with the case's path."
 
 [[consumers]]
 runtime = "Go runtime"
@@ -439,3 +463,15 @@ reason = "The direct write of [regular_path] (decision 1 of B-4, the canonical's
 [[limitations]]
 what = "the run-error cases run with PIPER_PLUS_DISABLE_WARMUP=1"
 reason = "With warmup on, the run error of run-error.onnx happens during the warmup at load, where each runtime has its own rule for a failed warmup; the cases pin the synthesis path only."
+
+[[limitations]]
+what = "the Windows-only cases (and the Windows branches of each CLI test) run only in the Windows jobs of CI"
+reason = "The local runs that checked this contract were on macOS; the Windows jobs (C++ Windows Debug on every PR, the other runtimes' Windows representative when their windows filter matches) run them."
+
+[[limitations]]
+what = "a JSONL line whose output_file is /dev/stderr does not silence the CLI's own log lines"
+reason = "Each CLI decides whether stderr carries an output from its startup flags (-f / --output-timing); a JSONL line's output_file is only known after the model is loaded, so the notice and log lines before it cannot be held back."
+
+[[limitations]]
+what = "the C# CLI keeps synthesizing after EPIPE in --streaming and --output-raw"
+reason = "Console's stdout stream swallows EPIPE, so the CLI cannot tell that the reader went away; it still exits 0 with nothing on stderr, as [std_device] asks."

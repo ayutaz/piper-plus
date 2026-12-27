@@ -95,6 +95,11 @@ def create_session_options(
     # VITS has a linear graph with few parallel sub-graphs
     opts.execution_mode = onnxruntime.ExecutionMode.ORT_SEQUENTIAL
 
+    # ONNX Runtime's own log lines stay off stderr (fatal only): a run that
+    # fails reaches the user once, as the CLI's "piper-plus: inference:
+    # run-failed" line (docs/spec/output-file-contract.toml [ort_log]).
+    opts.log_severity_level = 4
+
     # Thread settings (matching C#/Rust engines)
     # Priority: PIPER_PLUS_INTRA_THREADS env > intra_op_threads arg > auto-detect
     env_threads = os.environ.get("PIPER_PLUS_INTRA_THREADS")

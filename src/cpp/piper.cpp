@@ -415,9 +415,12 @@ void loadModel(std::string modelPath, ModelSession &session,
   spdlog::debug("loadModel called with path: {}", modelPath);
   spdlog::debug("Creating ONNX Runtime environment");
   try {
-    session.env = Ort::Env(OrtLoggingLevel::ORT_LOGGING_LEVEL_WARNING,
-                           instanceName.c_str());
-    session.env.DisableTelemetryEvents();
+      // ONNX Runtime's own log lines ("[E:onnxruntime:, ...]") stay off
+      // stderr: a failed run reaches the user once, as the CLI's
+      // "piper-plus: inference: run-failed (...)" line
+      // (docs/spec/output-file-contract.toml [ort_log]).
+      session.env = Ort::Env(OrtLoggingLevel::ORT_LOGGING_LEVEL_FATAL, instanceName.c_str());
+      session.env.DisableTelemetryEvents();
   } catch (const std::exception& e) {
     spdlog::error("Failed to create ONNX Runtime environment: {}", e.what());
     throw;
@@ -463,6 +466,8 @@ void loadModel(std::string modelPath, ModelSession &session,
   }
   effectiveThreads = std::min(effectiveThreads, MAX_INTRA_THREADS);
   session.options.SetIntraOpNumThreads(effectiveThreads);
+  // Session log severity 4 (fatal), with the environment's ([ort_log]).
+  session.options.SetLogSeverityLevel(ORT_LOGGING_LEVEL_FATAL);
   spdlog::info("Set IntraOpNumThreads to {} (requested={}, hw_concurrency={})",
                effectiveThreads, numThreads,
                std::thread::hardware_concurrency());

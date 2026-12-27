@@ -213,4 +213,124 @@ public class WavWriterTests
             }
         }
     }
+
+    // ----------------------------------------------------------------
+    // 9. Write(string) follows docs/spec/output-file-contract.toml [library]:
+    //    the path itself is written (no temporary file, no rename), a
+    //    symlink is followed, an existing file keeps its mode and hard
+    //    links, the parent is not created, and nothing seeks.
+    // ----------------------------------------------------------------
+    [Fact]
+    public void WriteToFile_FollowsSymlink_AndKeepsTheTargetsMode()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Symlinks need a privilege on Windows, and file modes are POSIX.");
+            return;
+        }
+
+        using var dir = new TempDir();
+        string target = Path.Join(dir.Path, "target.wav");
+        string link = Path.Join(dir.Path, "output.wav");
+        File.WriteAllText(target, "OLD CONTENT" + new string('x', 4096));
+        File.SetUnixFileMode(target, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        File.CreateSymbolicLink(link, "target.wav");
+
+        short[] samples = [1, 2, 3];
+        WavWriter.Write(link, samples, DefaultSampleRate);
+
+        Assert.Equal("target.wav", new FileInfo(link).LinkTarget);
+        Assert.Equal(WavBytes(samples), File.ReadAllBytes(target));
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(target));
+    }
+
+    [Fact]
+    public void WriteToFile_TruncatesTheFileItself_SoAHardLinkSeesTheWav()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Skip("The hard link is made with ln, which Windows does not have.");
+            return;
+        }
+
+        using var dir = new TempDir();
+        string path = Path.Join(dir.Path, "output.wav");
+        string alias = Path.Join(dir.Path, "alias.wav");
+        File.WriteAllText(path, "OLD CONTENT" + new string('x', 4096));
+        RunTool("ln", path, alias);
+
+        short[] samples = [10, -10];
+        WavWriter.Write(path, samples, DefaultSampleRate);
+
+        Assert.Equal(WavBytes(samples), File.ReadAllBytes(path));
+        Assert.Equal(WavBytes(samples), File.ReadAllBytes(alias));
+    }
+
+    [Fact]
+    public void WriteToFile_MissingParent_IsAnErrorAndIsNotCreated()
+    {
+        using var dir = new TempDir();
+        string missing = Path.Join(dir.Path, "missing");
+
+        Assert.Throws<DirectoryNotFoundException>(
+            () => WavWriter.Write(Path.Join(missing, "output.wav"), new short[] { 1 }, DefaultSampleRate));
+        Assert.False(Directory.Exists(missing));
+    }
+
+    [Fact]
+    public async Task WriteToFile_NamedPipe_GetsTheBytesInOrder()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Named pipes made with mkfifo are POSIX.");
+            return;
+        }
+
+        using var dir = new TempDir();
+        string fifo = Path.Join(dir.Path, "output.wav");
+        RunTool("mkfifo", fifo);
+        Task<byte[]> read = Task.Run(
+            () =>
+            {
+                using var fs = new FileStream(fifo, FileMode.Open, FileAccess.Read);
+                using var ms = new MemoryStream();
+                fs.CopyTo(ms);
+                return ms.ToArray();
+            },
+            TestContext.Current.CancellationToken);
+
+        short[] samples = [5, 6, 7, 8];
+        WavWriter.Write(fifo, samples, DefaultSampleRate);
+
+        Assert.Equal(WavBytes(samples), await read.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+    }
+
+    private static byte[] WavBytes(short[] samples) => WriteToMemoryStream(samples).ToArray();
+
+    private static void RunTool(string name, params string[] args)
+    {
+        var psi = new System.Diagnostics.ProcessStartInfo(name) { UseShellExecute = false };
+        foreach (string a in args)
+        {
+            psi.ArgumentList.Add(a);
+        }
+
+        using var p = new System.Diagnostics.Process { StartInfo = psi };
+        ChildProcessGate.Start(p);
+        p.WaitForExit();
+        Assert.Equal(0, p.ExitCode);
+    }
+
+    private sealed class TempDir : IDisposable
+    {
+        internal TempDir()
+        {
+            Path = System.IO.Path.Join(System.IO.Path.GetTempPath(), $"piper_wav_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(Path);
+        }
+
+        internal string Path { get; }
+
+        public void Dispose() => Directory.Delete(Path, recursive: true);
+    }
 }

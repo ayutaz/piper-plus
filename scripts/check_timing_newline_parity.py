@@ -124,9 +124,17 @@ CSHARP_FORCE_LF_CALL = re.compile(
 # C++: every ofstream the CLI opens must be binary. MSVC's text mode rewrites
 # '\n' as "\r\n" on write, and the timing stream is one of several in the
 # file -- checking it by name alone missed the others (Issue #1060).
-CPP_FILES = ["src/cpp/main.cpp"]
+CPP_FILES = ["src/cpp/main.cpp", "src/cpp/cli_output_file.hpp"]
 # The stream that --output-timing writes to: an ofstream on this member.
 CPP_TIMING_TARGET = "outputTimingPath"
+# Since the output-file contract (output-file-contract.toml) the CLI
+# renders the timing in memory and writes it with piper_plus::writeOutput, whose
+# Windows open (_wopen in cli_output_file.hpp) must ask for _O_BINARY.
+CPP_MAIN = "src/cpp/main.cpp"
+CPP_WRITER = "src/cpp/cli_output_file.hpp"
+CPP_TIMING_ARGS = ("outputTimingGiven", "outputTimingPath")
+CPP_WRITE_CALL = re.compile(r"\bwriteOutput\s*\(")
+CPP_WOPEN_CALL = re.compile(r"\b_wopen\s*\(")
 CPP_OFSTREAM_DECL = re.compile(
     r"\b(?:std\s*::\s*)?(?:basic_)?w?ofstream\b(?:\s*<[^>]*>)?\s*(\w+)?\s*([({;])"
 )
@@ -209,6 +217,30 @@ def _cpp_writes_timing(code: str) -> bool:
     return False
 
 
+def _cpp_writes_timing_through_writer(code: str) -> bool:
+    """main.cpp hands the --output-timing path to writeOutput."""
+    return any(
+        any(arg in _balanced(code, m.end() - 1) for arg in CPP_TIMING_ARGS)
+        for m in CPP_WRITE_CALL.finditer(code)
+    )
+
+
+def cpp_writer_problems(rel: str, source: str) -> list[str]:
+    """Every _wopen in the writer opens in binary mode."""
+    code = strip_comments_and_strings(source, ".cpp")
+    calls = list(CPP_WOPEN_CALL.finditer(code))
+    if not calls:
+        return [
+            f"cpp ({rel}): no _wopen call in code; the Windows open mode cannot be checked"
+        ]
+    return [
+        f"cpp ({rel}:{_line(code, m.start())}): _wopen without _O_BINARY; "
+        "MSVC text mode writes \\r\\n for every \\n"
+        for m in calls
+        if "_O_BINARY" not in _balanced(code, m.end() - 1)
+    ]
+
+
 def _has_lf_literal(source: str, suffix: str) -> bool:
     return any(LF_ESCAPE.search(body) for body in string_literals(source, suffix))
 
@@ -288,11 +320,18 @@ def check(root: Path) -> list[str]:
         source = path.read_text(encoding="utf-8", errors="replace")
         problems, _ = cpp_problems(rel, source)
         failures += problems
-        if not _cpp_writes_timing(strip_comments_and_strings(source, ".cpp")):
-            failures.append(
-                f"cpp ({rel}): no ofstream is opened on {CPP_TIMING_TARGET} in "
-                "code; the timing file's mode cannot be checked"
-            )
+        if rel == CPP_WRITER:
+            failures += cpp_writer_problems(rel, source)
+        if rel == CPP_MAIN:
+            code = strip_comments_and_strings(source, ".cpp")
+            if not (
+                _cpp_writes_timing(code) or _cpp_writes_timing_through_writer(code)
+            ):
+                failures.append(
+                    f"cpp ({rel}): the --output-timing path ({CPP_TIMING_TARGET}) "
+                    "reaches neither an ofstream nor writeOutput in code; the "
+                    "timing file's mode cannot be checked"
+                )
 
     return failures
 

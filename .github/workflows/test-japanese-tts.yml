@@ -163,6 +163,8 @@ jobs:
               - 'cmake/find_onnxruntime_windows.cmake'
               - 'cmake/patch_r9y9_openjtalk.cmake'
               - 'cmake/verify_install_layout.cmake'
+              # Output files (docs/spec/output-file-contract.toml).
+              - 'src/cpp/cli_output_file.hpp'
               - 'src/cpp/custom_dictionary.cpp'
               - 'src/cpp/json.hpp'
               - 'src/cpp/library_path.c'

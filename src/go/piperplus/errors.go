@@ -60,6 +60,11 @@ func (e *ConfigError) Unwrap() error {
 type InferenceError struct {
 	Msg string
 	Err error
+	// RunFailed is true when ONNX Runtime's run of the model failed (Err is
+	// ONNX Runtime's error), as opposed to building the inputs or the run
+	// options. The CLI prints it as "piper-plus: inference: run-failed"
+	// (docs/spec/output-file-contract.toml [error_line]).
+	RunFailed bool
 }
 
 func (e *InferenceError) Error() string {

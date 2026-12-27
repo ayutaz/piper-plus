@@ -1029,6 +1029,20 @@ if(TARGET piper)
     # so it gets twice the 300 s budget of the other model-backed tests
     # (Issue #652) rather than 180 s.
     set_tests_properties(test_onnx_io_kinds_cli PROPERTIES TIMEOUT 600)
+
+    # docs/spec/output-file-contract.toml: --output_file / --output_dir /
+    # --output-timing written by the rules of
+    # tests/fixtures/output_file/output_file_cases.json, one CLI start per case
+    # (warmup off, as the fixture's env says).
+    add_executable(test_cli_output_file test_cli_output_file.cpp)
+    target_link_libraries(test_cli_output_file gtest_main)
+    add_dependencies(test_cli_output_file piper)
+    target_compile_definitions(test_cli_output_file PRIVATE
+        PIPER_PLUS_CLI_PATH="$<TARGET_FILE:piper>"
+        PIPER_PLUS_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    )
+    add_test(NAME test_cli_output_file COMMAND test_cli_output_file)
+    set_tests_properties(test_cli_output_file PROPERTIES TIMEOUT 300)
 endif()
 
 # Add test_ssml - self-contained SSML parser unit tests + contract fixture parity.

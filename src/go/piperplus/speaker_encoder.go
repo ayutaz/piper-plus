@@ -118,6 +118,9 @@ func newSpeakerEncoder(modelPath string, frontEnd *SpeakerFrontEnd) (*SpeakerEnc
 		return nil, fmt.Errorf("speaker encoder session options: %w", err)
 	}
 	defer func() { _ = sessOpts.Destroy() }()
+	if err := sessOpts.SetLogSeverityLevel(sessionLogSeverity); err != nil {
+		return nil, fmt.Errorf("speaker encoder log severity: %w", err)
+	}
 	if fe == SpeakerFrontEndKaldiFbank {
 		// ONNX Runtime 1.24-1.28 graph optimizations (even the basic level)
 		// change CAM++ output (cosine 0.998 against the unoptimized and

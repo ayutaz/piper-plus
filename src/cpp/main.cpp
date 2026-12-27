@@ -29,12 +29,15 @@
 #include <io.h>
 #include <windows.h>
 #include <shellapi.h>  // CommandLineToArgvW
+#else
+#include <csignal>
 #endif
 
 #include <onnxruntime_cxx_api.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include <spdlog/spdlog.h>
 
+#include "cli_output_file.hpp"
 #include "cli_streaming.hpp"
 #include "custom_dictionary.hpp"
 #include "hop_size.hpp"
@@ -76,6 +79,10 @@ struct RunConfig {
 
   // Path for output
   optional<filesystem::path> outputPath = filesystem::path(".");
+
+  // -f / --output_dir as the user wrote it: the path that is opened and the
+  // one an error line names (docs/spec/output-file-contract.toml).
+  string outputGiven = ".";
 
   // Numerical id of the default speaker (multi-speaker voices)
   optional<piper::SpeakerId> speakerId;
@@ -136,6 +143,8 @@ struct RunConfig {
 
   // Path for outputting phoneme timing information
   optional<filesystem::path> outputTimingPath;
+  // --output-timing as the user wrote it
+  string outputTimingGiven;
 
   // Format for timing output (json or tsv)
   string timingFormat = "json";
@@ -182,9 +191,8 @@ const string RunConfig::FORMAT_TSV = "tsv";
 const string RunConfig::FORMAT_SRT = "srt";
 
 void parseArgs(int argc, char *argv[], RunConfig &runConfig);
-void rawOutputProc(vector<int16_t> &sharedAudioBuffer, mutex &mutAudio,
-                   condition_variable &cvAudio, bool &audioReady,
-                   bool &audioFinished);
+void rawOutputProc(vector<int16_t>& sharedAudioBuffer, mutex& mutAudio, condition_variable& cvAudio,
+                   bool& audioReady, bool& audioFinished, std::atomic<bool>& stdoutClosed);
 void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperConfig,
                  piper::Voice &voice, piper::SynthesisResult &result,
                  bool jsonInput, std::unique_ptr<piper::CustomDictionary> &customDict);
@@ -474,8 +482,29 @@ int main(int argc, char *argv[]) {
   }
 #endif
 
+#ifndef _WIN32
+  // A reader of stdout / stderr that went away makes write() return EPIPE
+  // instead of killing the process, so the CLI can stop and exit 0 without a
+  // word ([std_device].broken_pipe of docs/spec/output-file-contract.toml).
+  std::signal(SIGPIPE, SIG_IGN);
+#endif
+
   RunConfig runConfig;
   parseArgs(argc, argv, runConfig);
+
+  // Audio or timing written to the process's own stderr: nothing else goes to
+  // that stream, so the log is off ([std_device].nothing_else_on_that_stream).
+  {
+      const bool audioToStderr =
+          (runConfig.outputType == OUTPUT_FILE || runConfig.outputType == OUTPUT_STDOUT) &&
+          piper_plus::classifyStdDevice(runConfig.outputGiven) == piper_plus::StdStream::Err;
+      const bool timingToStderr =
+          runConfig.outputTimingPath &&
+          piper_plus::classifyStdDevice(runConfig.outputTimingGiven) == piper_plus::StdStream::Err;
+      if (audioToStderr || timingToStderr) {
+          spdlog::set_level(spdlog::level::off);
+      }
+  }
 
   // Handle --list-models (early exit, no model loading needed)
   if (runConfig.listModels) {
@@ -668,7 +697,17 @@ int main(int argc, char *argv[]) {
   }
 
   if (runConfig.outputType == OUTPUT_DIRECTORY) {
-    runConfig.outputPath = filesystem::absolute(runConfig.outputPath.value());
+      // Created with its parents when missing; a path that is not a directory
+      // is one "piper-plus: output-dir: not-a-directory (...)" line, exit 1
+      // (docs/spec/output-file-contract.toml [output_dir]).
+      try {
+          runConfig.outputPath =
+              filesystem::absolute(piper_plus::ensureOutputDir(runConfig.outputGiven));
+      } catch (const piper_plus::OutputFileError& e) {
+          cerr << e.what() << endl;
+          piper::terminate(piperConfig);
+          return EXIT_FAILURE;
+      }
     spdlog::info("Output directory: {}", runConfig.outputPath.value().string());
   }
 
@@ -707,6 +746,17 @@ int main(int argc, char *argv[]) {
               }
           }
       }
+  } catch (const piper_plus::BrokenPipe&) {
+      // The reader of stdout / stderr went away: stop, say nothing, exit 0
+      // ([std_device].broken_pipe).
+      return EXIT_SUCCESS;
+  } catch (const Ort::Exception& e) {
+      // ONNX Runtime's run failed: one "piper-plus: inference: run-failed
+      // (<reason>)" line ([error_line]). Its own log line is off
+      // (ORT_LOGGING_LEVEL_FATAL, [ort_log]).
+      cerr << piper_plus::inferenceRunFailedLine(e.what()) << endl;
+      piper::terminate(piperConfig);
+      return EXIT_FAILURE;
   } catch (const std::exception& e) {
       cerr << e.what() << endl;
       piper::terminate(piperConfig);
@@ -720,36 +770,50 @@ int main(int argc, char *argv[]) {
 
 // ----------------------------------------------------------------------------
 
-void rawOutputProc(vector<int16_t> &sharedAudioBuffer, mutex &mutAudio,
-                   condition_variable &cvAudio, bool &audioReady,
-                   bool &audioFinished) {
-  vector<int16_t> internalAudioBuffer;
-  while (true) {
-    {
-      unique_lock lockAudio{mutAudio};
-      cvAudio.wait(lockAudio, [&audioReady] { return audioReady; });
+void rawOutputProc(vector<int16_t>& sharedAudioBuffer, mutex& mutAudio, condition_variable& cvAudio,
+                   bool& audioReady, bool& audioFinished, std::atomic<bool>& stdoutClosed) {
+    vector<int16_t> internalAudioBuffer;
+    while (true) {
+        {
+            unique_lock lockAudio{mutAudio};
+            cvAudio.wait(lockAudio, [&audioReady] { return audioReady; });
 
-      if (sharedAudioBuffer.empty() && audioFinished) {
-        break;
-      }
+            if (sharedAudioBuffer.empty() && audioFinished) {
+                break;
+            }
 
-      copy(sharedAudioBuffer.begin(), sharedAudioBuffer.end(),
-           back_inserter(internalAudioBuffer));
+            copy(sharedAudioBuffer.begin(), sharedAudioBuffer.end(),
+                 back_inserter(internalAudioBuffer));
 
-      sharedAudioBuffer.clear();
+            sharedAudioBuffer.clear();
 
-      if (!audioFinished) {
-        audioReady = false;
-      }
+            if (!audioFinished) {
+                audioReady = false;
+            }
+        }
+
+        // Straight to fd 1, as a WAV on stdout is written. A reader that went
+        // away (EPIPE) stops the writing; processLine then ends the run with exit
+        // 0 and no message ([std_device].broken_pipe).
+        if (!stdoutClosed && !internalAudioBuffer.empty()) {
+            try {
+                piper_plus::writeStdStream(
+                    piper_plus::StdStream::Out, "output-raw", "-",
+                    std::string(reinterpret_cast<const char*>(internalAudioBuffer.data()),
+                                sizeof(int16_t) * internalAudioBuffer.size()));
+            } catch (const piper_plus::BrokenPipe&) {
+                stdoutClosed = true;
+            } catch (const std::exception& e) {
+                // Any other write error stops the writing too; it used to be
+                // dropped silently by the stream's badbit.
+                spdlog::error("{}", e.what());
+                stdoutClosed = true;
+            }
+        }
+        internalAudioBuffer.clear();
     }
 
-    cout.write((const char *)internalAudioBuffer.data(),
-               sizeof(int16_t) * internalAudioBuffer.size());
-    cout.flush();
-    internalAudioBuffer.clear();
-  }
-
-} // rawOutputProc
+}  // rawOutputProc
 
 // ----------------------------------------------------------------------------
 
@@ -821,6 +885,9 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
   auto europeanPortuguese = voice.synthesisConfig.europeanPortuguese;
   auto speakerEmbedding = voice.synthesisConfig.speakerEmbedding;
   std::optional<filesystem::path> maybeOutputPath = runConfig.outputPath;
+  // The output path as the user wrote it (-f, or the JSONL line's
+  // output_file): opened as is and named by an error line.
+  std::string outputGiven = runConfig.outputGiven;
 
   // One SynthesisResult is shared by every stdin line, and the timing file is
   // rewritten per line, so the timing fields must start empty for each line.
@@ -877,7 +944,8 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
     } else if (lineRoot.contains("output_file")) {
         // Override output WAV file path
         outputType = OUTPUT_FILE;
-        maybeOutputPath = filesystem::path(lineRoot["output_file"].get<std::string>());
+        outputGiven = lineRoot["output_file"].get<std::string>();
+        maybeOutputPath = filesystem::path(outputGiven);
     }
 
     if (auto sid = jsonlNonNegativeId(lineRoot, "speaker_id")) {
@@ -992,6 +1060,21 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
   const bool ssmlActive = !runConfig.rawPhonemes && !jsonInput &&
                           (runConfig.ssmlMode || piper::ssml::isSsml(line));
 
+  // The output path is echoed on stdout after a WAV written to a regular
+  // path (upstream compatibility), but not when the audio or the timing goes
+  // to a std device: nothing else is written to that stream
+  // (docs/spec/output-file-contract.toml [std_device]).
+  const bool timingToStdDevice =
+      runConfig.outputTimingPath &&
+      piper_plus::classifyStdDevice(runConfig.outputTimingGiven) != piper_plus::StdStream::None;
+  // The complete WAV of audioBuffer, written only once synthesis is done.
+  auto wavBytes = [&voice](const vector<int16_t>& audioBuffer) {
+      std::ostringstream wav(std::ios::binary);
+      writeWavFromBuffer(audioBuffer, voice.synthesisConfig.sampleRate,
+                         voice.synthesisConfig.channels, wav);
+      return wav.str();
+  };
+
   if (outputType == OUTPUT_DIRECTORY) {
     // In --text mode, use "output.wav" instead of timestamp
     stringstream outputName;
@@ -1055,11 +1138,19 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
                            nullptr, externalProsodyPtr);
       }
       emittedSamples = audioBuffer.size();
-      ofstream audioFile(outputPath.string(), ios::binary);
-      writeWavFromBuffer(audioBuffer, voice.synthesisConfig.sampleRate,
-                         voice.synthesisConfig.channels, audioFile);
+      // <dir as given>/<name>: the same file as outputPath (the working
+      // directory does not change), named in an error line as the user wrote
+      // the directory.
+      std::string fileGiven = runConfig.outputGiven;
+      if (!fileGiven.empty() && fileGiven.back() != '/' && fileGiven.back() != '\\') {
+          fileGiven += '/';
+      }
+      fileGiven += outputName.str();
+      piper_plus::writeOutput("output-dir", fileGiven, wavBytes(audioBuffer));
     }
-    cout << outputPath.string() << endl;
+    if (!timingToStdDevice) {
+        cout << outputPath.string() << endl;
+    }
   } else if (outputType == OUTPUT_FILE) {
     if (!maybeOutputPath || maybeOutputPath->empty()) {
       throw runtime_error("No output path provided");
@@ -1113,11 +1204,16 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
                            nullptr, externalProsodyPtr);
       }
       emittedSamples = audioBuffer.size();
-      ofstream audioFile(outputPath.string(), ios::binary);
-      writeWavFromBuffer(audioBuffer, voice.synthesisConfig.sampleRate,
-                         voice.synthesisConfig.channels, audioFile);
+      // Opened (an existing file truncated) only now, as given: a symlink is
+      // followed, mode and hard links are kept, a missing parent is an error,
+      // and a std device name goes to its fd
+      // (docs/spec/output-file-contract.toml).
+      piper_plus::writeOutput("output-file", outputGiven, wavBytes(audioBuffer));
     }
-    cout << outputPath.string() << endl;
+    if (piper_plus::classifyStdDevice(outputGiven) == piper_plus::StdStream::None &&
+        !timingToStdDevice) {
+        cout << outputPath.string() << endl;
+    }
   } else if (outputType == OUTPUT_STDOUT) {
     // Output WAV to stdout
     {
@@ -1141,8 +1237,8 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
                            nullptr, externalProsodyPtr);
       }
       emittedSamples = audioBuffer.size();
-      writeWavFromBuffer(audioBuffer, voice.synthesisConfig.sampleRate,
-                         voice.synthesisConfig.channels, cout);
+      // Straight to fd 1, in order, with no seek ([std_device]).
+      piper_plus::writeOutput("output-file", "-", wavBytes(audioBuffer));
     }
   } else if (outputType == OUTPUT_RAW) {
     // Raw output to stdout
@@ -1152,6 +1248,7 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
     bool audioFinished = false;
     vector<int16_t> audioBuffer;
     vector<int16_t> sharedAudioBuffer;
+    std::atomic<bool> stdoutClosed{false};
 
 #ifdef _WIN32
     // Needed on Windows to avoid terminal conversions
@@ -1166,9 +1263,8 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
         piper::ssml::checkInputSize(line);
     }
 
-    thread rawOutputThread(rawOutputProc, ref(sharedAudioBuffer),
-                           ref(mutAudio), ref(cvAudio), ref(audioReady),
-                           ref(audioFinished));
+    thread rawOutputThread(rawOutputProc, ref(sharedAudioBuffer), ref(mutAudio), ref(cvAudio),
+                           ref(audioReady), ref(audioFinished), ref(stdoutClosed));
     // Signals the end of the audio and joins the output thread on every way
     // out of this block. The synthesis below may throw (e.g. "piper-plus:
     // output: wrong-dtype"); a joinable std::thread destroyed by the
@@ -1192,17 +1288,20 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
     if (runConfig.streamingMode) {
       // Streaming mode - use chunk callback
       spdlog::info("Using streaming mode for synthesis");
-      auto chunkCallback = [&sharedAudioBuffer, &mutAudio, &cvAudio,
-                           &audioReady,
-                           &emittedSamples](const std::vector<int16_t>& chunk) {
-        emittedSamples += chunk.size();
-        // Signal thread that audio chunk is ready
-        {
-          unique_lock lockAudio(mutAudio);
-          copy(chunk.begin(), chunk.end(), back_inserter(sharedAudioBuffer));
-          audioReady = true;
-          cvAudio.notify_one();
-        }
+      auto chunkCallback = [&sharedAudioBuffer, &mutAudio, &cvAudio, &audioReady, &emittedSamples,
+                            &stdoutClosed](const std::vector<int16_t>& chunk) {
+          // The reader of stdout went away: synthesize no more sentences.
+          if (stdoutClosed) {
+              throw piper_plus::BrokenPipe();
+          }
+          emittedSamples += chunk.size();
+          // Signal thread that audio chunk is ready
+          {
+              unique_lock lockAudio(mutAudio);
+              copy(chunk.begin(), chunk.end(), back_inserter(sharedAudioBuffer));
+              audioReady = true;
+              cvAudio.notify_one();
+          }
       };
 
       // Every chunk ends with the sentence silence (issue #1089).
@@ -1291,6 +1390,9 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
     // Signal thread that there is no more audio and wait for it to finish
     spdlog::info("Waiting for audio to finish playing...");
     finishRawOutput();
+    if (stdoutClosed) {
+        throw piper_plus::BrokenPipe();
+    }
   }
 
   spdlog::info("Real-time factor: {} (infer={} sec, audio={} sec)",
@@ -1299,44 +1401,44 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
 
   // Output phoneme timing information if requested
   if (runConfig.outputTimingPath && result.hasTimingInfo) {
-    // ios::binary: without it MSVC's text mode translates every '\n' into
-    // "\r\n", so Windows timing files byte-differ from every other platform
-    // while the contract pins '\n'
-    // (docs/spec/phoneme-timing-contract.toml [output_formats]).
-    ofstream timingFile(runConfig.outputTimingPath.value(), ios::binary);
-    if (timingFile.is_open()) {
-      if (runConfig.timingFormat == RunConfig::FORMAT_JSON) {
-        // Pass the emitted sample count so total_duration_ms is the stream
-        // length the caller received, not max(end_ms) over the entries
-        // (issue #662). Falls back to the legacy overload only if no output
-        // mode recorded a count, which would make the derived value wrong in
-        // the other direction.
-        if (emittedSamples > 0) {
-            piper::outputTimingsAsJSON(result.phonemeTimings, timingFile, line,
-                                       voice.synthesisConfig.sampleRate,
-                                       // frame_shift_ms is hop / sample_rate:
-                                       // the config's audio.hop_size, not the
-                                       // constant 256 (issue #1084 item 2).
-                                       piper::configHopSize(voice.configRoot), emittedSamples,
-                                       voice.synthesisConfig.channels);
-        } else {
-            piper::outputTimingsAsJSON(result.phonemeTimings, timingFile, line,
-                                       voice.synthesisConfig.sampleRate,
-                                       piper::configHopSize(voice.configRoot));
-        }
-      } else if (runConfig.timingFormat == RunConfig::FORMAT_TSV) {
-        piper::outputTimingsAsTSV(result.phonemeTimings, timingFile);
-      } else if (runConfig.timingFormat == RunConfig::FORMAT_SRT) {
-        piper::outputTimingsAsSRT(
-            result.phonemeTimings, timingFile,
-            static_cast<double>(voice.synthesisConfig.sampleRate));
+      // The bytes are written in binary mode (writeRegularFile opens with
+      // _O_BINARY): MSVC's text mode would translate every '\n' into "\r\n",
+      // while the contract pins '\n'
+      // (docs/spec/phoneme-timing-contract.toml [output_formats]).
+      // Written after the WAV, which is complete by now: a WAV that could not
+      // be written threw before this point, so no timing file is created and an
+      // existing one is left as it was. Rendered in memory, then written by the
+      // same rules as the WAV (docs/spec/output-file-contract.toml [timing]).
+      {
+          std::ostringstream timingFile(std::ios::binary);
+          if (runConfig.timingFormat == RunConfig::FORMAT_JSON) {
+              // Pass the emitted sample count so total_duration_ms is the stream
+              // length the caller received, not max(end_ms) over the entries
+              // (issue #662). Falls back to the legacy overload only if no output
+              // mode recorded a count, which would make the derived value wrong in
+              // the other direction.
+              if (emittedSamples > 0) {
+                  piper::outputTimingsAsJSON(result.phonemeTimings, timingFile, line,
+                                             voice.synthesisConfig.sampleRate,
+                                             // frame_shift_ms is hop / sample_rate:
+                                             // the config's audio.hop_size, not the
+                                             // constant 256 (issue #1084 item 2).
+                                             piper::configHopSize(voice.configRoot), emittedSamples,
+                                             voice.synthesisConfig.channels);
+              } else {
+                  piper::outputTimingsAsJSON(result.phonemeTimings, timingFile, line,
+                                             voice.synthesisConfig.sampleRate,
+                                             piper::configHopSize(voice.configRoot));
+              }
+          } else if (runConfig.timingFormat == RunConfig::FORMAT_TSV) {
+              piper::outputTimingsAsTSV(result.phonemeTimings, timingFile);
+          } else if (runConfig.timingFormat == RunConfig::FORMAT_SRT) {
+              piper::outputTimingsAsSRT(result.phonemeTimings, timingFile,
+                                        static_cast<double>(voice.synthesisConfig.sampleRate));
+          }
+          piper_plus::writeOutput("output-timing", runConfig.outputTimingGiven, timingFile.str());
+          spdlog::info("Wrote phoneme timing to {}", runConfig.outputTimingGiven);
       }
-      timingFile.close();
-      spdlog::info("Wrote phoneme timing to {}", runConfig.outputTimingPath.value().string());
-    } else {
-      spdlog::error("Failed to open timing output file: {}",
-                    runConfig.outputTimingPath.value().string());
-    }
   } else if (runConfig.outputTimingPath) {
       // Say so instead of exiting 0 with nothing written. A silent skip here is
       // byte-for-byte the observable behaviour of issue #652 (no file, no
@@ -1542,6 +1644,7 @@ void parseArgs(int argc, char *argv[], RunConfig &runConfig) {
       ensureArg(argc, argv, i);
       streamingConflicts.outputFile = true;
       std::string filePath = argv[++i];
+      runConfig.outputGiven = filePath;
       if (filePath == "-") {
         runConfig.outputType = OUTPUT_STDOUT;
         runConfig.outputPath = nullopt;
@@ -1553,7 +1656,8 @@ void parseArgs(int argc, char *argv[], RunConfig &runConfig) {
       ensureArg(argc, argv, i);
       streamingConflicts.outputDir = true;
       runConfig.outputType = OUTPUT_DIRECTORY;
-      runConfig.outputPath = filesystem::path(argv[++i]);
+      runConfig.outputGiven = argv[++i];
+      runConfig.outputPath = filesystem::path(runConfig.outputGiven);
     } else if (arg == "--output_raw" || arg == "--output-raw") {
       runConfig.outputType = OUTPUT_RAW;
     } else if (arg == "-s" || arg == "--speaker") {
@@ -1632,7 +1736,8 @@ void parseArgs(int argc, char *argv[], RunConfig &runConfig) {
     } else if (arg == "--output-timing" || arg == "--output_timing") {
       ensureArg(argc, argv, i);
       streamingConflicts.outputTiming = true;
-      runConfig.outputTimingPath = filesystem::path(argv[++i]);
+      runConfig.outputTimingGiven = argv[++i];
+      runConfig.outputTimingPath = filesystem::path(runConfig.outputTimingGiven);
     } else if (arg == "--timing-format" || arg == "--timing_format") {
       ensureArg(argc, argv, i);
       runConfig.timingFormat = argv[++i];

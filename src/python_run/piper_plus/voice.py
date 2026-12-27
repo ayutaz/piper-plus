@@ -473,6 +473,10 @@ def _load_session_inline(
         onnxruntime.GraphOptimizationLevel.ORT_ENABLE_ALL
     )
     sess_options.execution_mode = onnxruntime.ExecutionMode.ORT_SEQUENTIAL
+    # ONNX Runtime's own log lines stay off stderr (fatal only): a run that
+    # fails reaches the user once, as the CLI's "piper-plus: inference:
+    # run-failed" line (docs/spec/output-file-contract.toml [ort_log]).
+    sess_options.log_severity_level = 4
 
     # Thread settings: env var > auto-detect (sched_getaffinity > cpu_count)
     env_threads = os.environ.get("PIPER_PLUS_INTRA_THREADS")

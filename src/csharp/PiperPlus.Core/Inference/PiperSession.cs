@@ -548,7 +548,9 @@ public sealed class PiperSession
         FeedObserver?.Invoke(feed.Names, feed.Values);
 
         // ----- Run inference -----
-        using var runOptions = new RunOptions();
+        // No ONNX Runtime log line for a failed run: the exception is the
+        // report (docs/spec/output-file-contract.toml [ort_log]).
+        using var runOptions = new RunOptions { LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_FATAL };
         using IDisposableReadOnlyCollection<OrtValue> results = _model.Session.Run(
             runOptions,
             feed.Names,

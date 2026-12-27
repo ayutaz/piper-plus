@@ -113,6 +113,12 @@ pub const DURATIONS_DTYPE_WARNING_PREFIX: &str = "piper-plus: durations: wrong-d
 /// line; it reads the message with [`OnnxEngine::last_durations_warning`].
 pub const DURATIONS_WARNING_TARGET: &str = "piper_plus::durations";
 
+/// Start of the error when ONNX Runtime's run of the voice model fails
+/// (`docs/spec/output-file-contract.toml` `[error_line]`:
+/// `piper-plus: inference: run-failed (<reason>)`, the reason on one line).
+/// The CLI prints it as its one error line, with no context after it.
+pub const RUN_FAILED_ERROR_PREFIX: &str = "piper-plus: inference: run-failed";
+
 /// Prefix of the error raised before the session runs when the caller's
 /// speaker embedding is not as wide as the width resolved at load
 /// ([`crate::config::resolve_speaker_embedding_dim`]): `[runtime_feed]`
@@ -1488,10 +1494,12 @@ impl OnnxEngine {
 
         self.session_runs
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let outputs = self
-            .session
-            .run(inputs)
-            .map_err(|e| PiperError::Inference(e.to_string()))?;
+        let outputs = self.session.run(inputs).map_err(|e| {
+            PiperError::Inference(format!(
+                "{RUN_FAILED_ERROR_PREFIX} ({})",
+                e.to_string().replace(['\r', '\n'], " ")
+            ))
+        })?;
 
         let infer_seconds = start.elapsed().as_secs_f64();
 
