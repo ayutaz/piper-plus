@@ -859,6 +859,7 @@ internal static partial class Program
 
                         try
                         {
+                            QuietOrtEnvironment.Ensure();
                             using var encoder = new SpeakerEncoder(speakerEncoderModelPath);
                             speakerEmbedding = encoder.EncodeFile(referenceAudioPath);
                             LogDebug(debug, quiet,
@@ -1087,6 +1088,7 @@ internal static partial class Program
                 InferenceSession session;
                 try
                 {
+                    QuietOrtEnvironment.Ensure();
                     session = SessionFactory.Create(
                         modelPath,
                         useCuda: useCuda,

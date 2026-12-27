@@ -265,6 +265,15 @@ inference = ["run-failed"]
 #   log level ORT_LOGGING_LEVEL_FATAL. npm: logSeverityLevel 4 in the
 #   session options and the run options (env.logLevel alone does not stop
 #   the line).
+# - The environment logs too, before any session option applies: ONNX Runtime
+#   1.22+ creating it on a Linux host without a GPU (a container) prints
+#   "[W:onnxruntime:..., device_discovery.cc ...] GPU device discovery failed"
+#   at the default level (warning). The C# CLI creates OrtEnv at fatal before
+#   its first session (PiperPlus.Cli/QuietOrtEnvironment.cs); the C++ CLI's
+#   Ort::Env is fatal; onnxruntime_go creates its environment at error; the
+#   Rust CLI's tracing filter drops the ort lines; the npm CLI printed no such
+#   line on CircleCI (runtime-parity-deep dump-wasm). The Python CLIs were not
+#   seen on such a host with their stderr shown.
 # - Library sessions (C API, C# Core, the Go and Python libraries) are not
 #   fixed by this contract; the implementations use 4 there as well, since
 #   the error reaches the caller as an error value.
