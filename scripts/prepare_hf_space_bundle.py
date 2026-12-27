@@ -64,6 +64,11 @@ def prepare_bundle(output: Path, model: str = "multilingual-test-medium") -> Non
         REPO_ROOT / "src/python/piper_train/ort_utils.py",
         output / "piper_train/ort_utils.py",
     )
+    # infer_onnx imports the output-file writer (docs/spec/output-file-contract.toml).
+    _copy_file(
+        REPO_ROOT / "src/python/piper_train/output_file.py",
+        output / "piper_train/output_file.py",
+    )
     (output / "piper_train/__init__.py").touch()
     _copy_file(
         REPO_ROOT / "src/python/piper_train/vits/utils.py",

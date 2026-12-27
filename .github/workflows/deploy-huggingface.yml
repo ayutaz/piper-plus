@@ -9,6 +9,7 @@ on:
       - 'src/python/g2p/**'
       - 'src/python_run/piper_plus/**'
       - 'src/python/piper_train/infer_onnx.py'
+      - 'src/python/piper_train/output_file.py'
       - 'src/python/piper_train/ort_utils.py'
       - 'src/python/piper_train/vits/utils.py'
       - 'src/python/piper_train/vits/wavfile.py'

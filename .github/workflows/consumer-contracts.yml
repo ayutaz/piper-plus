@@ -42,6 +42,7 @@ on:
       # ... and the language code functions of piper_train.infer_onnx, which
       # the WebUI environment does not install (#1399).
       - 'src/python/piper_train/infer_onnx.py'
+      - 'src/python/piper_train/output_file.py'
       - '.github/workflows/consumer-contracts.yml'
       # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
       - '.github/actions/go-cache/**'
@@ -88,6 +89,7 @@ on:
       # ... and the language code functions of piper_train.infer_onnx, which
       # the WebUI environment does not install (#1399).
       - 'src/python/piper_train/infer_onnx.py'
+      - 'src/python/piper_train/output_file.py'
       - '.github/workflows/consumer-contracts.yml'
       # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
       - '.github/actions/go-cache/**'
