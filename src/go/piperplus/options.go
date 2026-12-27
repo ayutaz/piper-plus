@@ -72,14 +72,13 @@ func WithLanguage(lang string) SynthesisOption {
 	return func(o *SynthesisOptions) { o.Language = lang }
 }
 
-// WithSpeakerID sets the speaker ID for multi-speaker models.
-// Negative values are silently ignored.
+// WithSpeakerID sets the speaker ID for multi-speaker models. Synthesize,
+// SynthesizeStream and SynthesizeFromIDs refuse, before inference, a
+// negative ID and, when config.json gives num_speakers > 1, an ID >=
+// num_speakers ("piper-plus: speaker_id: out-of-range", a *[JSONLIDError];
+// docs/spec/inference-input-contract.toml [speaker_id]).
 func WithSpeakerID(id int64) SynthesisOption {
-	return func(o *SynthesisOptions) {
-		if id >= 0 {
-			o.SpeakerID = id
-		}
-	}
+	return func(o *SynthesisOptions) { o.SpeakerID = id }
 }
 
 // WithNoiseScale sets the generation noise scale. Synthesize,
@@ -217,11 +216,40 @@ func WithSpeakerEmbedding(emb []float32) SynthesisOption {
 // SynthesizeStream call it after filling the defaults from the model config.
 // A speaker id and a speaker embedding may be given together (see
 // SynthesisRequest.Validate). A nil receiver is valid.
+//
+// A negative SpeakerID is "piper-plus: speaker_id: out-of-range" (a
+// *[JSONLIDError]); the upper bound needs the model's config and is checked
+// by the Voice.
 func (o *SynthesisOptions) Validate() error {
 	if o == nil {
 		return nil
 	}
+	if err := checkSpeakerID(nil, o.SpeakerID); err != nil {
+		return err
+	}
 	return validateScales(o.NoiseScale, o.LengthScale, o.NoiseW)
+}
+
+// checkSpeakerID returns a *JSONLIDError ("piper-plus: speaker_id:
+// out-of-range") for a negative id and, when cfg gives num_speakers > 1, for
+// an id >= num_speakers, whether or not the graph declares sid. A config
+// with num_speakers 1 (or none) sets no upper bound
+// (docs/spec/inference-input-contract.toml [speaker_id]). cfg may be nil.
+func checkSpeakerID(cfg *VoiceConfig, id int64) error {
+	if id < 0 {
+		return &JSONLIDError{
+			Field: "speaker_id", Code: JSONLIDErrOutOfRange,
+			Value: strconv.FormatInt(id, 10), Want: "want a speaker id >= 0",
+		}
+	}
+	if cfg != nil && cfg.NumSpeakers > 1 && id >= int64(cfg.NumSpeakers) {
+		return &JSONLIDError{
+			Field: "speaker_id", Code: JSONLIDErrOutOfRange,
+			Value: strconv.FormatInt(id, 10),
+			Want:  fmt.Sprintf("the model takes 0 to %d", cfg.NumSpeakers-1),
+		}
+	}
+	return nil
 }
 
 // Validate checks a SynthesisRequest for cross-field invariants.
@@ -239,11 +267,18 @@ func (o *SynthesisOptions) Validate() error {
 // synthesize_ids_to_raw and the JSONL input of every runtime reject it. nil
 // means no prosody (the model gets zeros).
 //
+// A negative SpeakerID is "piper-plus: speaker_id: out-of-range" (a
+// *[JSONLIDError]); Voice.SynthesizeFromIDs also checks it against the
+// config's num_speakers.
+//
 // Other validations (PhonemeIDs non-empty, phoneme length cap) are enforced
 // by the engine.
 func (r *SynthesisRequest) Validate() error {
 	if r == nil {
 		return nil
+	}
+	if err := checkSpeakerID(nil, r.SpeakerID); err != nil {
+		return err
 	}
 	if r.ProsodyFeatures != nil && len(r.ProsodyFeatures) != len(r.PhonemeIDs) {
 		return &ProsodyFeaturesError{

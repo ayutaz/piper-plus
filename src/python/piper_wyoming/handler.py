@@ -110,6 +110,46 @@ def check_default_language(
         code for code, _ in sorted(language_id_map.items(), key=lambda kv: kv[1])
     )
     return (
-        f"--language: {language!r} is not in this model's language_id_map "
-        f"(available: {available})"
+        "piper-plus: language_id: unknown-language-code "
+        f"({language!r} is not in this model's language_id_map; "
+        f"available: {available}) [--language]"
     )
+
+
+# The sid input is int64 (docs/spec/inference-input-contract.toml
+# [speaker_id]); a larger id would overflow when it is fed.
+_INT64_MAX = 2**63 - 1
+
+
+def check_speaker_id(speaker_id: int, config: object = None) -> str | None:
+    """Why the server cannot start with ``--speaker-id`` (``None`` when it can).
+
+    docs/spec/inference-input-contract.toml [speaker_id]: a negative id, or
+    one >= config.json ``num_speakers`` when that is > 1, is the line
+    ``piper-plus: speaker_id: out-of-range (...)``. ``config`` is the
+    model's config dict (``None`` before the model loads: only the sign is
+    checked); a config with ``num_speakers`` 1 or without it sets no bound.
+    onnxruntime would read a negative id from the end of the speaker table.
+    """
+    if speaker_id < 0:
+        return (
+            f"piper-plus: speaker_id: out-of-range (got {speaker_id}; must be >= 0) "
+            "[--speaker-id]"
+        )
+    if speaker_id > _INT64_MAX:
+        return (
+            f"piper-plus: speaker_id: out-of-range (got {speaker_id}; must be <= "
+            f"{_INT64_MAX}) [--speaker-id]"
+        )
+    num_speakers = config.get("num_speakers") if isinstance(config, dict) else None
+    if (
+        isinstance(num_speakers, int)
+        and not isinstance(num_speakers, bool)
+        and num_speakers > 1
+        and speaker_id >= num_speakers
+    ):
+        return (
+            f"piper-plus: speaker_id: out-of-range (got {speaker_id}; the model has "
+            f"{num_speakers} speakers, ids 0..{num_speakers - 1}) [--speaker-id]"
+        )
+    return None

@@ -248,6 +248,8 @@ export class PiperPlus {
     this._ptEuAdapterPromise = null;
     // A language given to a model without language_id_map is warned once.
     this._warnedLanguageWithoutIdMap = false;
+    // A speaker embedding given to a model without the input is warned once.
+    this._warnedEmbeddingWithoutInput = false;
     this._ort = null;
     this._initialized = false;
     this._warmupPromise = null;
@@ -1354,6 +1356,16 @@ export class PiperPlus {
     const lidValue = language && languageIdMap ? languageId(language, languageIdMap) : undefined;
     Object.assign(feeds, createIdFeeds(ort, contract, { languageId: lidValue }));
 
+    // An embedding for a graph without speaker_embedding is not fed and is
+    // not an error (docs/spec/inference-input-contract.toml
+    // [speaker_embedding.api] undeclared_input): warned once per voice.
+    if (speakerEmbedding && !contract.embedding && !this._warnedEmbeddingWithoutInput) {
+      this._warnedEmbeddingWithoutInput = true;
+      console.warn(
+        "[piper-plus] speakerEmbedding was given, but the model has no " +
+          "speaker_embedding input; it is not used"
+      );
+    }
     Object.assign(feeds, createSpeakerFeeds(ort, contract, speakerEmbedding));
 
     // A model that declares prosody_features always gets it: the G2P rows,

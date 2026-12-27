@@ -226,7 +226,13 @@ static void applySynthOptions(piper::Voice& voice, const PiperPlusSynthOptions* 
         effectiveOpts = piper_plus_default_options();
     }
 
-    if (effectiveOpts.speaker_id >= 0) {
+    // speaker_id -1 is "not given" (the ABI's mark): the engine's own speaker
+    // stays, the default loadVoice set (0 for a multi-speaker config), since
+    // every call restores the config it changed. Any other value is kept as
+    // given, and validateSynthIds refuses -2 and below, and an id at or above
+    // a num_speakers > 1, before any ORT run
+    // (docs/spec/inference-input-contract.toml [speaker_id] c_api_not_given).
+    if (effectiveOpts.speaker_id != -1) {
         synthConfig.speakerId = effectiveOpts.speaker_id;
     }
     // language_id -1 takes the language of piper_plus_set_language (if any);
@@ -282,22 +288,25 @@ static PiperPlusStatus validateSynthScales(const PiperPlusEngine* engine) {
 /// PIPER_PLUS_OK on success, or an error status (with set_error) if out of
 /// range.
 ///
-/// speaker_id is only checked against a multi-speaker config (num_speakers >
-/// 1). With num_speakers 1 or missing, a graph that declares `sid` is still
-/// fed the caller's id (docs/spec/onnx-io-signature.toml [runtime_feed].sid,
-/// case sid-single-speaker-config).
+/// speaker_id (piper::checkSpeakerId): negative (-2 and below; -1 is "not
+/// given" and dropped by applySynthOptions) is out of range; the upper bound
+/// is num_speakers only for a multi-speaker config (num_speakers > 1),
+/// whether or not the graph declares `sid`. With num_speakers 1 or missing, a
+/// graph that declares `sid` is still fed the caller's id
+/// (docs/spec/onnx-io-signature.toml [runtime_feed].sid, case
+/// sid-single-speaker-config). The return code stays PIPER_PLUS_ERR_TEXT;
+/// the message is the contract line "piper-plus: speaker_id: out-of-range
+/// (...)" (docs/spec/inference-input-contract.toml [speaker_id]).
 /// language_id == -1 means auto-detect and is always valid.
 static PiperPlusStatus validateSynthIds(const PiperPlusEngine *engine) {
     const auto &synthConfig = engine->voice.synthesisConfig;
     const auto &modelConfig = engine->voice.modelConfig;
 
-    // speaker_id check: only for multi-speaker configs (numSpeakers > 1)
-    if (synthConfig.speakerId.has_value() && modelConfig.numSpeakers > 1) {
-        int64_t sid = static_cast<int64_t>(synthConfig.speakerId.value());
-        if (sid < 0 || sid >= static_cast<int64_t>(modelConfig.numSpeakers)) {
-            set_error("speaker_id " + std::to_string(sid) +
-                      " out of range [0, " +
-                      std::to_string(modelConfig.numSpeakers) + ")");
+    if (synthConfig.speakerId.has_value()) {
+        try {
+            piper::checkSpeakerId(static_cast<int64_t>(synthConfig.speakerId.value()), modelConfig);
+        } catch (const std::invalid_argument& e) {
+            set_error(e.what());
             return PIPER_PLUS_ERR_TEXT;
         }
     }
@@ -466,7 +475,12 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_create(
         // A contract error from the load (e.g. "piper-plus: speaker_embedding:
         // dim-unknown (...)", config_interpretation.hpp) is reported as is, so
         // piper_plus_get_last_error() starts with its code like every runtime's
-        // load error.
+        // load error. The model file's own errors ("piper-plus: model: missing
+        // / invalid-onnx", piper.cpp loadModel) keep PIPER_PLUS_ERR_MODEL.
+        if (msg.rfind("piper-plus: model: ", 0) == 0) {
+            set_error(msg);
+            return PIPER_PLUS_ERR_MODEL;
+        }
         if (msg.rfind("piper-plus: ", 0) == 0) {
             set_error(msg);
             return PIPER_PLUS_ERR_CONFIG;

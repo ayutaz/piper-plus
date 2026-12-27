@@ -66,9 +66,14 @@ describe("ONNX speaker input contract", () => {
   it("does not add speaker feeds to a model without speaker inputs", () => {
     const contract = readSpeakerInputContract({ inputNames: ["input"] });
     assert.deepEqual(createSpeakerFeeds(ort, contract), {});
+    // An embedding for a graph without the input is not fed and is not an
+    // error (inference-input-contract.toml [speaker_embedding.api]
+    // undeclared_input, B-2 D13); its type is still checked.
+    assert.deepEqual(createSpeakerFeeds(ort, contract, new Float32Array(192)), {});
     assert.throws(
-      () => createSpeakerFeeds(ort, contract, new Float32Array(192)),
-      /speaker_embedding.*not.*input/i
+      () => createSpeakerFeeds(ort, contract, new Float32Array(192).fill(NaN)),
+      (err) =>
+        err instanceof TypeError && /^piper-plus: speaker_embedding: wrong-dtype/.test(err.message)
     );
   });
   for (const emb of [new Float32Array(192), new Float32Array(0), new Float32Array(257)]) {
@@ -79,11 +84,18 @@ describe("ONNX speaker input contract", () => {
       );
     });
   }
-  for (const emb of [new Float32Array(256).fill(NaN), new Float32Array(256).fill(Infinity)]) {
-    it(`rejects invalid embedding length=${emb.length} first=${emb[0]}`, () => {
+  for (const emb of [
+    new Float32Array(256).fill(NaN),
+    new Float32Array(256).fill(Infinity),
+    new Float32Array(192).fill(-Infinity),
+  ]) {
+    it(`rejects a non-finite embedding length=${emb.length} first=${emb[0]} with wrong-dtype`, () => {
+      // Checked before the width ([speaker_embedding.api] non_finite, B-2 D1).
       assert.throws(
         () => createSpeakerFeeds(ort, readSpeakerInputContract(session()), emb),
-        /speaker_embedding/
+        (err) =>
+          err instanceof TypeError &&
+          /^piper-plus: speaker_embedding: wrong-dtype/.test(err.message)
       );
     });
   }
@@ -432,6 +444,18 @@ describe("sid / lid feeds and ids ([runtime_feed], [runtime_feed.jsonl_ids])", (
     assert.equal(checkIdValue(null, "speaker_id"), null);
     assert.equal(checkIdValue(undefined, "language_id"), null);
     assert.equal(checkIdValue(0, "speaker_id"), 0);
+  });
+  it("a BigInt id is read exactly within int64 (bin/piper-cli.js JSONL ids)", () => {
+    const max = 2n ** 63n - 1n;
+    assert.equal(checkIdValue(max, "speaker_id"), max);
+    const feeds = createIdFeeds(ort, readInputContract(idSession()), { speakerId: max });
+    assert.equal(feeds.sid.data[0], max);
+    for (const value of [-1n, 2n ** 63n]) {
+      assert.throws(
+        () => checkIdValue(value, "speaker_id"),
+        (err) => err.message.startsWith("piper-plus: speaker_id: out-of-range")
+      );
+    }
   });
 });
 

@@ -1,6 +1,7 @@
 package piperplus
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -26,6 +27,82 @@ type synthesizeRequest struct {
 	NoiseScale  *float32 `json:"noise_scale,omitempty"`
 	LengthScale *float32 `json:"length_scale,omitempty"`
 	NoiseW      *float32 `json:"noise_w,omitempty"`
+}
+
+// UnmarshalJSON decodes a POST body. speaker_id must be a JSON integer >= 0
+// within int64: a string ("1"), a boolean or a float is
+// "piper-plus: speaker_id: wrong-dtype", a negative or larger value
+// "piper-plus: speaker_id: out-of-range" (*JSONLIDError;
+// docs/spec/onnx-io-signature.toml [runtime_feed.http] json_speaker_id).
+//
+// noise_scale / length_scale / noise_w must be JSON numbers: another type
+// is "piper-plus: scales: wrong-dtype"; null is not given. A number beyond
+// float32 is read as infinite and refused by the range check.
+func (req *synthesizeRequest) UnmarshalJSON(data []byte) error {
+	type plain synthesizeRequest // no methods: avoids recursing
+	var aux struct {
+		plain
+		SpeakerID   json.RawMessage `json:"speaker_id,omitempty"`
+		NoiseScale  json.RawMessage `json:"noise_scale,omitempty"`
+		LengthScale json.RawMessage `json:"length_scale,omitempty"`
+		NoiseW      json.RawMessage `json:"noise_w,omitempty"`
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	*req = synthesizeRequest(aux.plain)
+	id, err := parseJSONLID("speaker_id", aux.SpeakerID)
+	if err != nil {
+		return err
+	}
+	req.SpeakerID = id
+	for _, f := range []struct {
+		name string
+		raw  json.RawMessage
+		dst  **float32
+	}{
+		{"noise_scale", aux.NoiseScale, &req.NoiseScale},
+		{"length_scale", aux.LengthScale, &req.LengthScale},
+		{"noise_w", aux.NoiseW, &req.NoiseW},
+	} {
+		raw := bytes.TrimSpace(f.raw)
+		if isJSONNull(raw) {
+			continue
+		}
+		if raw[0] != '-' && (raw[0] < '0' || raw[0] > '9') {
+			return &scaleDtypeError{name: f.name, value: string(raw)}
+		}
+		v, err := parseScaleNumber(f.name, string(raw))
+		if err != nil {
+			return err
+		}
+		*f.dst = v
+	}
+	return nil
+}
+
+// scaleDtypeError reports a scale given as something other than a number
+// (docs/spec/inference-input-contract.toml [scales.error_codes]
+// wrong-dtype).
+type scaleDtypeError struct {
+	name  string
+	value string
+}
+
+func (e *scaleDtypeError) Error() string {
+	return fmt.Sprintf("%swrong-dtype (%s=%s, expected a number)", scaleErrorPrefix, e.name, e.value)
+}
+
+// parseScaleNumber reads a scale written as a number. Text that is not a
+// number is a *scaleDtypeError; a number beyond float32 becomes an infinity,
+// which the range check refuses (NaN and infinities are out of range).
+func parseScaleNumber(name, text string) (*float32, error) {
+	f, err := strconv.ParseFloat(text, 64)
+	if err != nil && !errors.Is(err, strconv.ErrRange) {
+		return nil, &scaleDtypeError{name: name, value: strconv.Quote(text)}
+	}
+	v := float32(f)
+	return &v, nil
 }
 
 // synthesisOptions returns the options of the fields the request gives.
@@ -138,6 +215,11 @@ func (s *Server) handleSynthesize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
+		if isContractError(err) {
+			// "piper-plus: speaker_id: wrong-dtype (...)": the line itself.
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid request: %v", err))
 		return
 	}
@@ -153,22 +235,12 @@ func (s *Server) handleSynthesize(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	result, err := s.voice.Synthesize(ctx, req.Text, opts...)
-	if errors.Is(err, ErrUnsupportedLang) {
-		// A language code the model does not take is the caller's error.
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	// An out-of-range scale is the client's error (400). An explicit 0 is a
-	// value, not "unset": length_scale=0 is rejected, noise_scale=0 and
-	// noise_w=0 are accepted (docs/spec/inference-input-contract.toml [scales]).
-	var scaleErr *scaleRangeError
-	if errors.As(err, &scaleErr) {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
 	if err != nil {
-		s.logger.Error("synthesis failed", "error", err, "text_len", len(req.Text))
-		writeError(w, http.StatusInternalServerError, "synthesis failed")
+		status, msg := synthesisErrorResponse(err)
+		if status == http.StatusInternalServerError {
+			s.logger.Error("synthesis failed", "error", err, "text_len", len(req.Text))
+		}
+		writeError(w, status, msg)
 		return
 	}
 
@@ -191,6 +263,55 @@ func synthesizeOptions(req synthesizeRequest) []SynthesisOption {
 	return req.synthesisOptions()
 }
 
+// synthesisErrorResponse is the status and error text of a failed synthesis
+// (docs/spec/onnx-io-signature.toml [runtime_feed.http]): an error of the
+// request's input (speaker_id, language, speaker_embedding, prosody,
+// scales) is 400, an error of the model (no float32 "output") 500, both
+// with the contract line as the text. Anything else is the generic 500,
+// with no ONNX Runtime text in the response. An explicit 0 is a value, not
+// "unset": length_scale=0 is rejected, noise_scale=0 and noise_w=0 are
+// accepted (docs/spec/inference-input-contract.toml [scales]).
+func synthesisErrorResponse(err error) (int, string) {
+	var (
+		idErr      *JSONLIDError
+		langErr    *LanguageCodeError
+		embErr     *SpeakerEmbeddingError
+		prosodyErr *ProsodyFeaturesError
+		scaleErr   *scaleRangeError
+		dtypeScale *scaleDtypeError
+		missingErr *OutputMissingError
+		dtypeErr   *OutputDtypeError
+	)
+	switch {
+	case errors.As(err, &idErr), errors.As(err, &langErr), errors.As(err, &embErr),
+		errors.As(err, &prosodyErr), errors.As(err, &scaleErr), errors.As(err, &dtypeScale):
+		return http.StatusBadRequest, contractLine(err)
+	case errors.Is(err, ErrUnsupportedLang):
+		return http.StatusBadRequest, err.Error()
+	case errors.As(err, &missingErr), errors.As(err, &dtypeErr):
+		return http.StatusInternalServerError, contractLine(err)
+	default:
+		return http.StatusInternalServerError, "synthesis failed"
+	}
+}
+
+// contractLine returns the innermost error of err's chain whose text starts
+// with "piper-plus: ", else err's own text.
+func contractLine(err error) string {
+	line := err.Error()
+	for e := err; e != nil; e = errors.Unwrap(e) {
+		if strings.HasPrefix(e.Error(), "piper-plus: ") {
+			line = e.Error()
+		}
+	}
+	return line
+}
+
+// isContractError reports whether err's text is a contract line.
+func isContractError(err error) bool {
+	return strings.HasPrefix(err.Error(), "piper-plus: ")
+}
+
 func parseSynthesizeQuery(r *http.Request) (synthesizeRequest, error) {
 	q := r.URL.Query()
 	req := synthesizeRequest{
@@ -199,35 +320,36 @@ func parseSynthesizeQuery(r *http.Request) (synthesizeRequest, error) {
 	}
 
 	if q.Has("speaker") {
-		id, err := strconv.ParseInt(q.Get("speaker"), 10, 64)
-		if err != nil {
-			return req, fmt.Errorf("invalid speaker: %w", err)
+		// Not an integer: "piper-plus: speaker_id: wrong-dtype"; a negative
+		// or too large one: "piper-plus: speaker_id: out-of-range".
+		raw := q.Get("speaker")
+		if !jsonIntegerLiteral([]byte(raw)) {
+			return req, &JSONLIDError{Field: "speaker_id", Code: JSONLIDErrWrongDtype,
+				Value: strconv.Quote(raw), Want: "want an integer >= 0"}
 		}
-		req.SpeakerID = &id
+		id, err := parseJSONLID("speaker_id", json.RawMessage(raw))
+		if err != nil {
+			return req, err
+		}
+		req.SpeakerID = id
 	}
-	if q.Has("noise_scale") {
-		f, err := strconv.ParseFloat(q.Get("noise_scale"), 32)
-		if err != nil {
-			return req, fmt.Errorf("invalid noise_scale: %w", err)
+	// A scale that is not a number: "piper-plus: scales: wrong-dtype".
+	for _, f := range []struct {
+		name string
+		dst  **float32
+	}{
+		{"noise_scale", &req.NoiseScale},
+		{"length_scale", &req.LengthScale},
+		{"noise_w", &req.NoiseW},
+	} {
+		if !q.Has(f.name) {
+			continue
 		}
-		v := float32(f)
-		req.NoiseScale = &v
-	}
-	if q.Has("length_scale") {
-		f, err := strconv.ParseFloat(q.Get("length_scale"), 32)
+		v, err := parseScaleNumber(f.name, q.Get(f.name))
 		if err != nil {
-			return req, fmt.Errorf("invalid length_scale: %w", err)
+			return req, err
 		}
-		v := float32(f)
-		req.LengthScale = &v
-	}
-	if q.Has("noise_w") {
-		f, err := strconv.ParseFloat(q.Get("noise_w"), 32)
-		if err != nil {
-			return req, fmt.Errorf("invalid noise_w: %w", err)
-		}
-		v := float32(f)
-		req.NoiseW = &v
+		*f.dst = v
 	}
 	return req, nil
 }

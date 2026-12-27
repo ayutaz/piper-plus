@@ -1630,8 +1630,8 @@ fn engine_layer_feeds_the_language_id_as_it_is() {
 /// - `warn`: one map-less warning line (none with `--quiet`), exit 0, audio,
 ///   and the graph's lid gets `expect.lid`;
 /// - `pass`: no warning, exit 0, audio, lid gets `expect.lid`;
-/// - `error`: exit non-zero with one stderr line
-///   `piper-plus: language_id: out-of-range ...` (the only line with
+/// - `error`: exit 1 with one stderr line starting with `expect.line_prefix`
+///   (`piper-plus: language_id: out-of-range ...`; the only line with
 ///   `--quiet` and no `RUST_LOG`), no inference (no `onnx feed:` line), no
 ///   output file and an existing one left as it was, no PCM on `--streaming`.
 #[test]
@@ -1646,7 +1646,6 @@ fn jsonl_language_id_cases_every_case() {
     let cases = doc["cases"].as_array().expect("cases");
     assert!(!cases.is_empty(), "no cases");
     let tmp = tempfile::tempdir().unwrap();
-    let prefix = "piper-plus: language_id: out-of-range";
     for case in cases {
         let id = case["id"].as_str().expect("id");
         let model_name = case["model"].as_str().expect("model");
@@ -1710,11 +1709,16 @@ fn jsonl_language_id_cases_every_case() {
                 }
             }
             "error" => {
+                // The line every runtime prints (B-2 D9) and exit 1 (D8).
+                let prefix = case["expect"]["line_prefix"]
+                    .as_str()
+                    .expect("expect.line_prefix");
                 let out = dir.join("out.wav");
                 let out_arg = out.display().to_string();
                 let file_args = ["--no-warmup", "--output-file", out_arg.as_str()];
                 let output = run_model(&model, &config_path, &file_args, Some(stdin.clone()));
                 assert_error_line(id, "lid", &output, prefix);
+                assert_eq!(output.status.code(), Some(1), "{id}: exit 1");
                 let stderr = String::from_utf8_lossy(&output.stderr);
                 assert!(logged_feeds(&stderr).is_empty(), "{id}: ran: {stderr}");
                 assert!(

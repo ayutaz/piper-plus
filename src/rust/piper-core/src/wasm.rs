@@ -219,6 +219,11 @@ impl WasmVoice {
         if phoneme_len == 0 {
             return Err(PiperError::Inference("empty phoneme_ids".to_string()));
         }
+        // `docs/spec/inference-input-contract.toml` [speaker_id]: refused
+        // before the session runs, as in `OnnxEngine::synthesize`.
+        if let Some(id) = speaker_id {
+            self.config.check_speaker_id(id)?;
+        }
 
         // --- Build input tensors ---
 

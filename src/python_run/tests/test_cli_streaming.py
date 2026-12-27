@@ -759,7 +759,7 @@ def test_streaming_jsonl_rejects_a_line_it_cannot_stream(
     assert excinfo.value.code == 1
     err = capsys.readouterr().err
     assert message in err
-    assert "--json-input line 1" in err
+    assert "[JSONL line 1]" in err
     assert session.run.call_count == 0
 
 

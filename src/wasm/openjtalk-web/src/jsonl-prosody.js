@@ -16,6 +16,8 @@
  * Used by bin/piper-cli.js. Not part of the package `exports` map.
  */
 
+import { INT64_MAX, INT64_MIN, exactNumber, jsonInteger } from "./jsonl-input.js";
+
 export const PROSODY_ERROR_PREFIX = "piper-plus: prosody_features: ";
 
 const OBJECT_KEYS = ["a1", "a2", "a3"];
@@ -29,27 +31,41 @@ const FEATURE_DIM = OBJECT_KEYS.length;
  * @returns {Error & {code: string}}
  */
 function prosodyError(code, detail) {
-  const err = new Error(`${PROSODY_ERROR_PREFIX}${code}: ${detail}`);
+  const err = new Error(`${PROSODY_ERROR_PREFIX}${code} (${detail})`);
   err.code = code;
   return err;
 }
 
 /**
- * JSON numbers that are integers. Values past 2^53 cannot be held exactly by
- * a JS number, so they are rejected rather than silently rounded. JSON.parse
- * gives `3.0` and `3` the same value, so `3.0` passes as 3.
- * @param {unknown} value
- * @returns {boolean}
+ * A value of an element as a number (a BigInt past 2^53): a JSON integer
+ * within int64 (the prosody_features tensor is int64). With the source text
+ * of the JSONL line (`source`), 3.0 is not an integer and an integer past
+ * 2^53 keeps its exact value; without it (a value built in JS) only a safe
+ * integer passes, so nothing is silently rounded.
  */
-function isInteger(value) {
-  return typeof value === "number" && Number.isSafeInteger(value);
+function decodeValue(value, source, index) {
+  const big = jsonInteger(value, source);
+  if (big === null) {
+    throw prosodyError(
+      "invalid-element",
+      `element ${index} has the non-integer value ${source ?? JSON.stringify(value)}`
+    );
+  }
+  if (big < INT64_MIN || big > INT64_MAX) {
+    throw prosodyError(
+      "out-of-range",
+      `element ${index} has the value ${big}; must be within int64`
+    );
+  }
+  return exactNumber(big);
 }
 
-function decodeElement(element, index) {
+function decodeElement(element, index, sourceOf) {
   if (element === null) {
     return [0, 0, 0];
   }
   let row;
+  let keys;
   if (Array.isArray(element)) {
     if (element.length !== FEATURE_DIM) {
       throw prosodyError(
@@ -58,27 +74,21 @@ function decodeElement(element, index) {
       );
     }
     row = element;
+    keys = [0, 1, 2];
   } else if (typeof element === "object") {
     const missing = OBJECT_KEYS.filter((k) => !Object.hasOwn(element, k));
     if (missing.length > 0) {
       throw prosodyError("invalid-element", `element ${index} lacks ${missing.join(", ")}`);
     }
     row = OBJECT_KEYS.map((k) => element[k]);
+    keys = OBJECT_KEYS;
   } else {
     throw prosodyError(
       "invalid-element",
       `element ${index} is ${JSON.stringify(element)}, expected an object, [a1, a2, a3] or null`
     );
   }
-  for (const value of row) {
-    if (!isInteger(value)) {
-      throw prosodyError(
-        "invalid-element",
-        `element ${index} has the non-integer value ${JSON.stringify(value)}`
-      );
-    }
-  }
-  return [row[0], row[1], row[2]];
+  return row.map((value, i) => decodeValue(value, sourceOf?.(element, keys[i]), index));
 }
 
 /**
@@ -86,26 +96,29 @@ function decodeElement(element, index) {
  *
  * @param {unknown} field - `entry.prosody_features` (undefined when absent)
  * @param {number} numPhonemeIds - `entry.phoneme_ids.length`
+ * @param {Function} [sourceOf] - the source text of a number of the line
+ *   (parseJsonlLine in jsonl-input.js); without it only safe integers pass
  * @returns {number[][] | null} one [a1, a2, a3] row per phoneme id, or null
  *   when the line carries no prosody
  * @throws {Error & {code: string}} with code not-a-list,
- *   wrong-shape-time-dim, wrong-shape-feature-dim or invalid-element
+ *   wrong-shape-time-dim, wrong-shape-feature-dim, invalid-element or
+ *   out-of-range (a value outside int64)
  */
-export function parseJsonlProsodyFeatures(field, numPhonemeIds) {
+export function parseJsonlProsodyFeatures(field, numPhonemeIds, sourceOf) {
   if (field === undefined || field === null) {
     return null;
   }
   if (!Array.isArray(field)) {
     throw prosodyError("not-a-list", `expected an array or null, got ${typeof field}`);
   }
-  const rows = field.map(decodeElement);
-  if (rows.length !== numPhonemeIds) {
+  // The count first, as the training-side parse_jsonl_prosody_features.
+  if (field.length !== numPhonemeIds) {
     throw prosodyError(
       "wrong-shape-time-dim",
-      `${rows.length} elements for ${numPhonemeIds} phoneme_ids`
+      `${field.length} elements for ${numPhonemeIds} phoneme_ids`
     );
   }
-  return rows;
+  return field.map((element, index) => decodeElement(element, index, sourceOf));
 }
 
 /**

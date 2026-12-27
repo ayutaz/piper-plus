@@ -3,7 +3,6 @@ package main
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -73,19 +72,26 @@ var (
 // as piperplus.ReadJSONL.
 type jsonlInput = piperplus.JSONLInput
 
-// parseJSONLInput decodes one JSONL line. A malformed prosody_features field
-// is reported with its contract code ("piper-plus: prosody_features: <code>").
+// parseJSONLInput decodes one JSONL line with piperplus.ParseJSONLLine: a
+// line that is not a UTF-8 JSON object, a malformed phoneme_ids /
+// speaker_embedding / speaker_id / language_id / prosody_features field and
+// a line with neither phoneme_ids nor text are reported with their contract
+// line ("piper-plus: <field>: <code> (...)"; docs/spec/
+// inference-input-contract.toml [jsonl], [phoneme_ids.jsonl]).
 func parseJSONLInput(line string) (*jsonlInput, error) {
-	var input jsonlInput
-	if err := json.Unmarshal([]byte(line), &input); err != nil {
-		var perr *piperplus.ProsodyFeaturesError
-		var iderr *piperplus.JSONLIDError
-		if errors.As(err, &perr) || errors.As(err, &iderr) {
-			return nil, err
+	return piperplus.ParseJSONLLine([]byte(line))
+}
+
+// withoutContextIfContract returns err as it is when it carries a contract
+// line ("piper-plus: <field>: <code> ..."), so the CLI prints that line
+// alone, and wraps it in context otherwise.
+func withoutContextIfContract(context string, err error) error {
+	for e := err; e != nil; e = errors.Unwrap(e) {
+		if strings.HasPrefix(e.Error(), "piper-plus: ") {
+			return err
 		}
-		return nil, fmt.Errorf("invalid JSON: %w", err)
 	}
-	return &input, nil
+	return fmt.Errorf("%s: %w", context, err)
 }
 
 var rootCmd = &cobra.Command{
@@ -303,6 +309,13 @@ func runSynthesize(cmd *cobra.Command, args []string) error {
 	if err := checkStreamingFlags(streaming, cmd.Flags().Changed); err != nil {
 		return err
 	}
+	// A negative --speaker is refused before a model is resolved or loaded
+	// ("piper-plus: speaker_id: out-of-range"; docs/spec/
+	// cli-flag-contract.toml [speaker_resolution] negative). The upper
+	// bound needs the config: Voice checks it before inference.
+	if err := checkSpeakerFlag(speakerID); err != nil {
+		return err
+	}
 
 	// --version: print version and exit immediately.
 	if showVersion {
@@ -393,16 +406,27 @@ func runSynthesize(cmd *cobra.Command, args []string) error {
 	}
 
 	// Validate voice-cloning flags. --reference-audio and --speaker-embedding
-	// are mutually exclusive (matches Rust CLI behavior). When either is
-	// specified, an explicit --speaker is also rejected: a flag rule, as in
-	// the Rust and C# CLIs. The library and a JSONL line accept a speaker id
-	// with an embedding (sid gets the id, the embedding goes beside it;
-	// docs/spec/onnx-io-signature.toml [runtime_feed]).
+	// are mutually exclusive (matches Rust CLI behavior). --speaker may be
+	// given with either: sid gets the id when the graph declares it, and the
+	// embedding goes beside it (docs/spec/cli-flag-contract.toml
+	// [speaker_resolution] speaker_with_embedding = "both-fed").
 	if referenceAudio != "" && speakerEmbedding != "" {
 		return fmt.Errorf("--reference-audio and --speaker-embedding are mutually exclusive")
 	}
-	if (referenceAudio != "" || speakerEmbedding != "") && cmd.Flags().Changed("speaker") {
-		return fmt.Errorf("--speaker and --reference-audio/--speaker-embedding are mutually exclusive (speaker_id and speaker_embedding cannot both be specified)")
+	// The voice cloning files are checked before ONNX Runtime and the model
+	// are loaded, the reference recording first
+	// ("piper-plus: speaker_audio: missing", then
+	// "piper-plus: speaker_encoder: missing";
+	// docs/spec/inference-input-contract.toml [speaker_audio]).
+	if referenceAudio != "" {
+		if err := piperplus.CheckSpeakerAudioFile(referenceAudio); err != nil {
+			return err
+		}
+		if speakerEncoderModel != "" {
+			if err := piperplus.CheckSpeakerEncoderFile(speakerEncoderModel); err != nil {
+				return err
+			}
+		}
 	}
 
 	// Read --speaker-embedding before ONNX Runtime and the model are loaded:
@@ -446,7 +470,9 @@ func runSynthesize(cmd *cobra.Command, args []string) error {
 
 	voice, err := piperplus.LoadVoice(ctx, modelPath, loadOpts...)
 	if err != nil {
-		return fmt.Errorf("failed to load voice: %w", err)
+		// A missing / unreadable config, a missing or non-ONNX model:
+		// the contract line alone ("piper-plus: config: missing (...)").
+		return withoutContextIfContract("failed to load voice", err)
 	}
 	defer voice.Close() //nolint:errcheck
 
@@ -470,12 +496,12 @@ func runSynthesize(cmd *cobra.Command, args []string) error {
 		}
 		enc, err := piperplus.NewSpeakerEncoder(encoderPath)
 		if err != nil {
-			return fmt.Errorf("failed to load speaker encoder: %w", err)
+			return withoutContextIfContract("failed to load speaker encoder", err)
 		}
 		defer enc.Close()
 		emb, err := enc.EncodeFile(referenceAudio)
 		if err != nil {
-			return fmt.Errorf("failed to encode reference audio: %w", err)
+			return withoutContextIfContract("failed to encode reference audio", err)
 		}
 		resolvedSpeakerEmbedding = emb
 		logger.Info("extracted speaker embedding", "audio", referenceAudio, "dims", len(emb))
@@ -568,8 +594,19 @@ func scaleSynthOpts() []piperplus.SynthesisOption {
 	return opts
 }
 
+// checkSpeakerFlag refuses a negative --speaker with the library's
+// "piper-plus: speaker_id: out-of-range" error.
+func checkSpeakerFlag(id int64) error {
+	so := piperplus.ResolveSynthesisOptions(nil, piperplus.WithSpeakerID(id))
+	if err := so.Validate(); err != nil {
+		return fmt.Errorf("--speaker: %w", err)
+	}
+	return nil
+}
+
 // checkLanguageFlag rejects a --language code that is not in the model's
-// language_id_map, naming the code and the codes the model takes. The
+// language_id_map, naming the code and the codes the model takes
+// ("piper-plus: language_id: unknown-language-code (...) [--language]"). The
 // Portuguese codes pt-BR / pt-br / pt-PT / pt-pt take the ID of "pt"
 // (docs/spec/pt-dialect-contract.toml [language_codes]). An empty code and a
 // model without a language_id_map are not errors. The language of a JSONL
@@ -601,7 +638,7 @@ func buildSynthOpts() []piperplus.SynthesisOption {
 	opts = append(opts, piperplus.WithSpeakerID(speakerID))
 	opts = append(opts, scaleSynthOpts()...)
 	opts = append(opts, piperplus.WithSentenceSilence(sentenceSilence))
-	if len(resolvedSpeakerEmbedding) > 0 {
+	if resolvedSpeakerEmbedding != nil {
 		opts = append(opts, piperplus.WithSpeakerEmbedding(resolvedSpeakerEmbedding))
 	}
 	return opts
@@ -637,10 +674,13 @@ func buildSynthOptsFromJSONL(input *jsonlInput) []piperplus.SynthesisOption {
 	if input.Language != "" {
 		opts = append(opts, piperplus.WithLanguage(input.Language))
 	}
+	// The line's speaker_id / speaker_embedding win over the flags; only a
+	// missing key or null takes the flag's value, and [] is wrong-dim
+	// (docs/spec/onnx-io-signature.toml [runtime_feed.jsonl_speaker_embedding]).
 	if input.SpeakerID != nil {
 		opts = append(opts, piperplus.WithSpeakerID(*input.SpeakerID))
 	}
-	if len(input.SpeakerEmbedding) > 0 {
+	if input.SpeakerEmbedding != nil {
 		opts = append(opts, piperplus.WithSpeakerEmbedding(input.SpeakerEmbedding))
 	}
 	return opts
@@ -746,14 +786,16 @@ func runJSONLMode(ctx context.Context, voice *piperplus.Voice, logger *slog.Logg
 			continue
 		}
 
+		// N in "[JSONL line N]" is the physical stdin line, blank lines
+		// counted (docs/spec/inference-input-contract.toml [jsonl]).
 		input, err := parseJSONLInput(line)
 		if err != nil {
-			return fmt.Errorf("line %d: %w", lineNum, err)
+			return fmt.Errorf("JSONL line %d: %w", lineNum, err)
 		}
 
 		if streaming {
 			if err := streamJSONL(ctx, voice, stdout, input); err != nil {
-				return fmt.Errorf("synthesis failed on line %d: %w", lineNum, err)
+				return fmt.Errorf("JSONL line %d: %w", lineNum, err)
 			}
 			logger.Info("streamed", "line", lineNum)
 			continue
@@ -761,7 +803,7 @@ func runJSONLMode(ctx context.Context, voice *piperplus.Voice, logger *slog.Logg
 
 		result, err := synthesizeJSONL(ctx, voice, input)
 		if err != nil {
-			return fmt.Errorf("synthesis failed on line %d: %w", lineNum, err)
+			return fmt.Errorf("JSONL line %d: %w", lineNum, err)
 		}
 
 		// The line's output_file names its WAV, else --output-file, else
@@ -858,8 +900,9 @@ func buildRequest(config *piperplus.VoiceConfig, input *jsonlInput) *piperplus.S
 		if input.ProsodyFeatures != nil {
 			req.ProsodyFeatures = input.ProsodyFeatures
 		}
-		// JSONL-level embedding overrides CLI flag embedding.
-		if len(input.SpeakerEmbedding) > 0 {
+		// The line's embedding wins over the flag's; [] stays [] and is
+		// refused as wrong-dim, null / no key takes the flag's.
+		if input.SpeakerEmbedding != nil {
 			req.SpeakerEmbedding = input.SpeakerEmbedding
 		}
 	}

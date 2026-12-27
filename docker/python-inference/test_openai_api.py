@@ -2581,10 +2581,14 @@ class TestLanguageCodesCli:
     def _run(self, monkeypatch, tmp_path, language, capsys=None):
         import inference as inference_mod
 
+        # The CLI refuses a --model path with no file before it loads; the
+        # session itself is the fake of six_lang_engine.
+        model = tmp_path / "model.onnx"
+        model.write_bytes(b"")
         argv = [
             "inference.py",
             "--model",
-            "/nonexistent/model.onnx",
+            str(model),
             "--config",
             str(tmp_path / "config.json"),
             "--text",
@@ -2619,16 +2623,23 @@ class TestLanguageCodesCli:
         assert session.last_feed["lid"].tolist() == [0]
         assert "language_id_map" not in capsys.readouterr().err
 
-    def test_cli_unknown_language_exits_2(
+    def test_cli_unknown_language_is_one_line_exit_1(
         self, six_lang_engine, monkeypatch, tmp_path, capsys
     ):
+        """A code the model lacks is one line "piper-plus: language_id:
+        unknown-language-code (...)" and exit 1 (a str SystemExit code),
+        not argparse's usage and exit 2 (B-2 D8 / D9), before the model
+        loads."""
         _, session = six_lang_engine({"ja": 0, "en": 1})
         with pytest.raises(SystemExit) as excinfo:
             self._run(monkeypatch, tmp_path, "fr")
-        assert excinfo.value.code == 2
-        err = capsys.readouterr().err
-        assert "'fr'" in err
-        assert "available: ja, en" in err
+        line = excinfo.value.code
+        assert isinstance(line, str)
+        assert line.startswith("piper-plus: language_id: unknown-language-code")
+        assert "\n" not in line
+        assert "'fr'" in line
+        assert "available: ja, en" in line
+        assert "usage:" not in capsys.readouterr().err
         assert session.last_feed is None
 
 

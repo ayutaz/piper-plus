@@ -280,9 +280,9 @@ describe("piper-plus bin: scale range (scale_range_cases.json)", () => {
         assert.notEqual(out.status, 0);
       });
     } else {
-      it(`${testCase.name}: ${flag} ${testCase.value} exits 2 with ${testCase.error_code}`, () => {
+      it(`${testCase.name}: ${flag} ${testCase.value} exits 1 with ${testCase.error_code}`, () => {
         const out = runBin(args);
-        assert.equal(out.status, 2);
+        assert.equal(out.status, 1);
         assert.match(out.stderr.toString(), new RegExp(`${ERROR_PREFIX}${testCase.error_code}`));
       });
     }
@@ -299,7 +299,7 @@ describe("piper-plus bin: scale range (scale_range_cases.json)", () => {
         "--noise-w",
         value,
       ]);
-      assert.equal(out.status, 2, value);
+      assert.equal(out.status, 1, value);
       assert.match(out.stderr.toString(), /piper-plus: scales: noise-w-out-of-range/);
     }
   });

@@ -57,6 +57,8 @@ on:
       # Read by docker/python-inference/test_phoneme_encoding.py (the
       # inference-regression job): CJK punctuation with one Latin language.
       - 'tests/fixtures/g2p/cjk_punctuation_cases.json'
+      # Mounted for test_invalid_input_cases.py (B-2): the cases and their models.
+      - 'tests/fixtures/onnx_io_kinds/**'
       # Copied by the cpp-inference Dockerfiles and Dockerfile.test, or read
       # by their tests. A push that changes only these rebuilds cpp-inference
       # alone (see `changes`).
@@ -156,6 +158,8 @@ on:
       # inference regression in build-python-inference): CJK punctuation with
       # one Latin language.
       - 'tests/fixtures/g2p/cjk_punctuation_cases.json'
+      # Mounted for test_invalid_input_cases.py (B-2): the cases and their models.
+      - 'tests/fixtures/onnx_io_kinds/**'
       - 'scripts/fetch_nltk_data.py'
       # Copied by the cpp-inference Dockerfiles, or read by the PR checks of
       # the images (the test model).
@@ -257,6 +261,8 @@ jobs:
               - 'tests/fixtures/ssml/contract.json'
               # Read by the inference regression (test_phoneme_encoding.py).
               - 'tests/fixtures/g2p/cjk_punctuation_cases.json'
+              # Mounted for test_invalid_input_cases.py (B-2): the cases and their models.
+              - 'tests/fixtures/onnx_io_kinds/**'
               - &test_model 'test/models/multilingual-test-medium.onnx*'
               # The image copies src/python/ whole; its test trees are left
               # out (see the pull_request paths).
@@ -366,6 +372,8 @@ jobs:
               - 'tests/fixtures/g2p/pt_dialect_parity.json'
               - 'tests/fixtures/ssml/contract.json'
               - 'tests/fixtures/g2p/cjk_punctuation_cases.json'
+              # Mounted for test_invalid_input_cases.py (B-2): the cases and their models.
+              - 'tests/fixtures/onnx_io_kinds/**'
               - 'scripts/fetch_nltk_data.py'
             push_cpp_sources:
               - 'src/cpp/**'
@@ -476,15 +484,19 @@ jobs:
           # throwaway container. tests/fixtures/g2p goes next to the test
           # (/app/tests/fixtures/g2p), where it looks for the pt dialect
           # fixture, so those tests run instead of skipping (#1399).
+          # test_invalid_input_cases.py walks up from /app to
+          # tests/fixtures/onnx_io_kinds for the B-2 cases and their models.
           docker run --rm -u root \
             -v ${{ github.workspace }}/docker/python-inference/test_openai_api.py:/app/test_openai_api.py \
             -v ${{ github.workspace }}/tests/fixtures/text_splitter/contract.json:/app/text_splitter_contract.json:ro \
             -v ${{ github.workspace }}/tests/fixtures/config/config_interpretation_cases.json:/app/config_interpretation_cases.json:ro \
             -v ${{ github.workspace }}/tests/fixtures/g2p:/app/tests/fixtures/g2p:ro \
             -v ${{ github.workspace }}/tests/fixtures/ssml/contract.json:/app/ssml_contract.json:ro \
+            -v ${{ github.workspace }}/docker/python-inference/test_invalid_input_cases.py:/app/test_invalid_input_cases.py \
+            -v ${{ github.workspace }}/tests/fixtures/onnx_io_kinds:/app/tests/fixtures/onnx_io_kinds:ro \
             -e PYTHONUNBUFFERED=1 \
             piper-python-inference:test \
-            bash -c "uv pip install --system --no-cache pytest httpx && python -m pytest /app/test_openai_api.py -v --tb=short"
+            bash -c "uv pip install --system --no-cache pytest httpx && python -m pytest /app/test_openai_api.py /app/test_invalid_input_cases.py -v --tb=short"
 
       - name: WebUI smoke test
         if: github.event_name == 'pull_request'

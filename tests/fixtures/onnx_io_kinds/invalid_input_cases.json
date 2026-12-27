@@ -1285,14 +1285,14 @@
       "applies_to": [
         "python_train",
         "python_runtime",
-        "docker"
+        "docker",
+        "cpp",
+        "wasm_npm"
       ],
       "not_applies": {
-        "rust": "already one line with its own config code; invalid-json is the code of the three Python CLIs (B-2 item 10)",
-        "go": "already one line with its own config code; invalid-json is the code of the three Python CLIs (B-2 item 10)",
-        "csharp": "already one line with its own config code; invalid-json is the code of the three Python CLIs (B-2 item 10)",
-        "cpp": "already one line with its own config code; invalid-json is the code of the three Python CLIs (B-2 item 10)",
-        "wasm_npm": "already one line with its own config code; invalid-json is the code of the three Python CLIs (B-2 item 10)"
+        "rust": "already one line with its own config code; invalid-json is the code of the three Python CLIs, C++ and npm (B-2 item 10)",
+        "go": "already one line with its own config code; invalid-json is the code of the three Python CLIs, C++ and npm (B-2 item 10)",
+        "csharp": "already one line with its own config code; invalid-json is the code of the three Python CLIs, C++ and npm (B-2 item 10)"
       },
       "note": "the docker CLI reads --text only: run it with entry text",
       "expect": {
@@ -2721,7 +2721,8 @@
       "applies_to": [
         "python_runtime",
         "piper_python",
-        "wasm_npm"
+        "wasm_npm",
+        "csharp"
       ],
       "derived_from": "emb-non-finite",
       "expect": {

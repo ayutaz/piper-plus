@@ -61,7 +61,7 @@ func (e *OnnxEngine) buildFeed(f feedInputs) ([]ort.Value, error) {
 			v, err = newTensorValue(ort.NewShape(1, n, 3), prosody)
 		case "speaker_embedding":
 			emb := f.speakerEmbedding
-			if len(emb) == 0 {
+			if emb == nil {
 				emb = make([]float32, e.speakerEmbeddingDim)
 			}
 			v, err = newTensorValue(ort.NewShape(1, int64(len(emb))), emb)
@@ -97,11 +97,11 @@ func (e *OnnxEngine) checkAudioOutput() error {
 }
 
 // checkSpeakerEmbeddingDim returns a *SpeakerEmbeddingError
-// (SpeakerEmbeddingErrWrongDim) when a caller embedding (non-empty emb)
-// does not have the width resolved at load time. A graph without
-// speaker_embedding does not read emb.
+// (SpeakerEmbeddingErrWrongDim) when a caller embedding (non-nil emb, an
+// empty one included) does not have the width resolved at load time. nil
+// is "no embedding". A graph without speaker_embedding does not read emb.
 func (e *OnnxEngine) checkSpeakerEmbeddingDim(emb []float32) error {
-	if len(emb) == 0 || !e.capabilities.HasSpeakerEmbedding {
+	if emb == nil || !e.capabilities.HasSpeakerEmbedding {
 		return nil
 	}
 	if int64(len(emb)) != e.speakerEmbeddingDim {

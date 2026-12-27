@@ -1266,7 +1266,14 @@ fn voice_language_codes_resolve_through_the_map_without_num_languages() {
         };
         let before = runs.load(Ordering::Relaxed);
         match voice.synthesize_with_params("hello", &params) {
-            Err(PiperError::UnsupportedLanguage { code: message }) => {
+            Err(e @ PiperError::UnsupportedLanguage { .. }) => {
+                // `[language_id.error_codes]`: the error is the one coded
+                // line (B-2 D9), also as the error's Display.
+                let message = e.to_string();
+                assert!(
+                    message.starts_with(piper_plus::config::UNKNOWN_LANGUAGE_CODE_PREFIX),
+                    "{message}"
+                );
                 assert!(message.contains(&format!("'{code}'")), "{message}");
                 assert!(message.contains("available: ja, pt"), "{message}");
             }
@@ -1278,4 +1285,169 @@ fn voice_language_codes_resolve_through_the_map_without_num_languages() {
             "{code}: refused before the session runs"
         );
     }
+}
+
+/// `tests/fixtures/onnx_io_kinds/invalid_input_cases.json` `api_cases` for
+/// `rust` (B-2, `docs/spec/inference-input-contract.toml` `[speaker_id]` /
+/// `[speaker_embedding.api]`), through every public entry that takes a
+/// speaker id and an embedding: `OnnxEngine::synthesize`,
+/// `PiperVoice::synthesize_with_params` and
+/// `WasmVoice::synthesize_ids_with_embedding`. An error case fails with the
+/// case's `line_prefix` before the session runs; a success case feeds the
+/// case's `feed`.
+#[test]
+fn invalid_input_api_cases() {
+    let root = repo_root();
+    let path = root.join("tests/fixtures/onnx_io_kinds/invalid_input_cases.json");
+    let doc: Value = serde_json::from_str(
+        &std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display())),
+    )
+    .expect("invalid_input_cases.json parses");
+    let ids: Vec<i64> = doc["phoneme_ids"]
+        .as_array()
+        .expect("phoneme_ids")
+        .iter()
+        .map(|v| v.as_i64().expect("id"))
+        .collect();
+    let width = doc["embedding_files"]["width"].as_u64().expect("width") as usize;
+    let caller = vec![(1.0 / (width as f64).sqrt()) as f32; width];
+    let mut ran = 0;
+    for case in doc["api_cases"].as_array().expect("api_cases") {
+        let applies = case["applies_to"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|r| r == "rust"))
+            && case["not_applies"].get("rust").is_none();
+        if !applies {
+            continue;
+        }
+        let id = case["id"].as_str().unwrap();
+        let name = case["model"].as_str().unwrap();
+        let model = fixture_copy(&root, &format!("tests/fixtures/onnx_io_kinds/{name}.onnx"));
+        let config_path = fixture_copy(
+            &root,
+            &format!("tests/fixtures/onnx_io_kinds/{name}.onnx.json"),
+        );
+        let config = VoiceConfig::load(&config_path).expect("config");
+        let speaker_id = case["call"]["speaker_id"].as_i64();
+        let embedding: Option<Vec<f32>> = match &case["call"]["speaker_embedding"] {
+            Value::Null => None,
+            Value::String(s) if s == "caller" => Some(caller.clone()),
+            Value::Array(items) => Some(
+                items
+                    .iter()
+                    .map(|v| v.as_f64().expect("a number") as f32)
+                    .collect(),
+            ),
+            other => panic!("{id}: speaker_embedding {other} is not a Rust API value"),
+        };
+        let expect = &case["expect"];
+        let prefix = expect["line_prefix"].as_str();
+        let check = |entry: &str,
+                     result: Result<(), PiperError>,
+                     runs: u64,
+                     feed: Option<&ConditioningFeed>| {
+            match prefix {
+                Some(prefix) => {
+                    let msg = match result {
+                        Err(PiperError::InvalidArgument { reason }) => reason,
+                        other => panic!("{entry} [{id}]: expected {prefix:?}, got {other:?}"),
+                    };
+                    assert!(
+                        msg.starts_with(prefix),
+                        "{entry} [{id}]: expected {prefix:?}, got {msg:?}"
+                    );
+                    assert_eq!(runs, 0, "{entry} [{id}]: the session must not run");
+                }
+                None => {
+                    result.unwrap_or_else(|e| panic!("{entry} [{id}]: {e}"));
+                    let feed = serde_json::to_value(feed.expect("a feed")).expect("feed json");
+                    assert_feed_json_matches(entry, id, &feed, &expect["feed"]);
+                }
+            }
+        };
+
+        let mut engine = OnnxEngine::load(&model, &config, "cpu").expect("load");
+        let result = engine
+            .synthesize(&SynthesisRequest {
+                phoneme_ids: ids.clone(),
+                speaker_id,
+                speaker_embedding: embedding.clone(),
+                ..SynthesisRequest::default()
+            })
+            .map(|_| ());
+        let runs = engine.session_run_counter().load(Ordering::SeqCst);
+        check(
+            "OnnxEngine::synthesize",
+            result,
+            runs,
+            engine.last_conditioning_feed(),
+        );
+
+        let mut voice = PiperVoice::load(&model, Some(&config_path), "cpu").expect("load");
+        let params = SynthesisParams {
+            speaker_id,
+            speaker_embedding: embedding.clone(),
+            language_override: config
+                .language_id_map
+                .contains_key("en")
+                .then(|| "en".to_string()),
+            ..SynthesisParams::default()
+        };
+        let result = voice
+            .synthesize_with_params("a bad cab", &params)
+            .map(|_| ());
+        let runs = voice.engine().session_run_counter().load(Ordering::SeqCst);
+        let mut feed = voice.engine().last_conditioning_feed().cloned();
+        if let Some(feed) = feed.as_mut() {
+            // The text path feeds the language of the text; the case's feed
+            // is the phoneme-id one (lid 0).
+            feed.lid = None;
+        }
+        let mut voice_expect = expect.clone();
+        if let Some(f) = voice_expect.get_mut("feed").and_then(Value::as_object_mut) {
+            f.remove("lid");
+        }
+        match prefix {
+            Some(_) => check("PiperVoice::synthesize_with_params", result, runs, None),
+            None => {
+                result.unwrap_or_else(|e| panic!("PiperVoice [{id}]: {e}"));
+                let feed = serde_json::to_value(feed.expect("a feed")).expect("feed json");
+                assert_feed_json_matches(
+                    "PiperVoice::synthesize_with_params",
+                    id,
+                    &feed,
+                    &voice_expect["feed"],
+                );
+            }
+        }
+
+        let model_bytes = std::fs::read(&model).expect("model bytes");
+        let config_text = std::fs::read_to_string(&config_path).expect("config");
+        let mut wasm = WasmVoice::load_from_bytes(&model_bytes, &config_text).expect("load");
+        let result = wasm
+            .synthesize_ids_with_embedding(
+                &ids,
+                speaker_id,
+                None,
+                embedding.as_deref(),
+                0.667,
+                1.0,
+                0.8,
+            )
+            .map(|_| ());
+        let feed = wasm.last_conditioning_feed().cloned();
+        let runs = if prefix.is_some() && feed.is_some() {
+            1
+        } else {
+            0
+        };
+        check(
+            "WasmVoice::synthesize_ids_with_embedding",
+            result,
+            runs,
+            feed.as_ref(),
+        );
+        ran += 1;
+    }
+    assert!(ran >= 6, "expected the rust api_cases, ran {ran}");
 }

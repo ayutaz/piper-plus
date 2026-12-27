@@ -100,8 +100,10 @@ func TestParseSynthesizeQuery_InvalidSpeaker(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for invalid speaker, got nil")
 	}
-	if !strings.Contains(err.Error(), "invalid speaker") {
-		t.Errorf("error = %q, want to contain %q", err, "invalid speaker")
+	// docs/spec/onnx-io-signature.toml [runtime_feed.http]: a query value
+	// that is not an integer is the speaker_id wrong-dtype line.
+	if want := "piper-plus: speaker_id: wrong-dtype"; !strings.HasPrefix(err.Error(), want) {
+		t.Errorf("error = %q, want to start with %q", err, want)
 	}
 }
 
@@ -111,8 +113,10 @@ func TestParseSynthesizeQuery_InvalidNoiseScale(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for invalid noise_scale, got nil")
 	}
-	if !strings.Contains(err.Error(), "invalid noise_scale") {
-		t.Errorf("error = %q, want to contain %q", err, "invalid noise_scale")
+	// A scale that is not a number is the scales wrong-dtype line
+	// (docs/spec/inference-input-contract.toml [scales.error_codes]).
+	if want := "piper-plus: scales: wrong-dtype (noise_scale="; !strings.HasPrefix(err.Error(), want) {
+		t.Errorf("error = %q, want to start with %q", err, want)
 	}
 }
 
@@ -122,8 +126,10 @@ func TestParseSynthesizeQuery_InvalidLengthScale(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for invalid length_scale, got nil")
 	}
-	if !strings.Contains(err.Error(), "invalid length_scale") {
-		t.Errorf("error = %q, want to contain %q", err, "invalid length_scale")
+	// A scale that is not a number is the scales wrong-dtype line
+	// (docs/spec/inference-input-contract.toml [scales.error_codes]).
+	if want := "piper-plus: scales: wrong-dtype (length_scale="; !strings.HasPrefix(err.Error(), want) {
+		t.Errorf("error = %q, want to start with %q", err, want)
 	}
 }
 
@@ -133,8 +139,10 @@ func TestParseSynthesizeQuery_InvalidNoiseW(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for invalid noise_w, got nil")
 	}
-	if !strings.Contains(err.Error(), "invalid noise_w") {
-		t.Errorf("error = %q, want to contain %q", err, "invalid noise_w")
+	// A scale that is not a number is the scales wrong-dtype line
+	// (docs/spec/inference-input-contract.toml [scales.error_codes]).
+	if want := "piper-plus: scales: wrong-dtype (noise_w="; !strings.HasPrefix(err.Error(), want) {
+		t.Errorf("error = %q, want to start with %q", err, want)
 	}
 }
 
@@ -370,5 +378,59 @@ func TestWriteError(t *testing.T) {
 	}
 	if resp["error"] != "I'm a teapot" {
 		t.Errorf("error = %q, want %q", resp["error"], "I'm a teapot")
+	}
+}
+
+// TestHandler_Synthesize_JSONTypes: a POST body's speaker_id must be a JSON
+// integer >= 0 and a scale a JSON number; anything else is 400 with the
+// contract line as the error, refused before the voice is used
+// (docs/spec/onnx-io-signature.toml [runtime_feed.http] json_speaker_id,
+// inference-input-contract.toml [scales.error_codes]).
+func TestHandler_Synthesize_JSONTypes(t *testing.T) {
+	s := newTestServerWithMux()
+	for _, tc := range []struct {
+		field, value, want string
+	}{
+		{"speaker_id", `"1"`, "piper-plus: speaker_id: wrong-dtype"},
+		{"speaker_id", `true`, "piper-plus: speaker_id: wrong-dtype"},
+		{"speaker_id", `1.7`, "piper-plus: speaker_id: wrong-dtype"},
+		{"speaker_id", `1.0`, "piper-plus: speaker_id: wrong-dtype"},
+		{"speaker_id", `[1]`, "piper-plus: speaker_id: wrong-dtype"},
+		{"speaker_id", `-1`, "piper-plus: speaker_id: out-of-range"},
+		{"speaker_id", `9223372036854775808`, "piper-plus: speaker_id: out-of-range"},
+		{"noise_scale", `"0.5"`, "piper-plus: scales: wrong-dtype (noise_scale="},
+		{"length_scale", `true`, "piper-plus: scales: wrong-dtype (length_scale="},
+		{"noise_w", `{}`, "piper-plus: scales: wrong-dtype (noise_w="},
+	} {
+		t.Run(tc.field+"="+tc.value, func(t *testing.T) {
+			body := strings.NewReader(`{"text":"hello","` + tc.field + `":` + tc.value + `}`)
+			req := httptest.NewRequest(http.MethodPost, "/synthesize", body)
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			s.mux.ServeHTTP(w, req)
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want %d (body %s)", w.Code, http.StatusBadRequest, w.Body.String())
+			}
+			var errResp map[string]string
+			if err := json.Unmarshal(w.Body.Bytes(), &errResp); err != nil {
+				t.Fatalf("failed to decode error response: %v", err)
+			}
+			if !strings.HasPrefix(errResp["error"], tc.want) {
+				t.Errorf("error = %q, want to start with %q", errResp["error"], tc.want)
+			}
+		})
+	}
+}
+
+// TestSynthesizeRequest_JSON_NullFields: null is "not given" for
+// speaker_id and the scales.
+func TestSynthesizeRequest_JSON_NullFields(t *testing.T) {
+	var req synthesizeRequest
+	input := `{"text":"t","speaker_id":null,"noise_scale":null,"length_scale":null,"noise_w":null}`
+	if err := json.Unmarshal([]byte(input), &req); err != nil {
+		t.Fatalf("json.Unmarshal: %v", err)
+	}
+	if req.SpeakerID != nil || req.NoiseScale != nil || req.LengthScale != nil || req.NoiseW != nil {
+		t.Errorf("null fields gave %+v, want all nil", req)
 	}
 }

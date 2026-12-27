@@ -37,7 +37,11 @@ struct NormalizedLanguageCode {
 
 NormalizedLanguageCode normalizeLanguageCode(const std::string& code);
 
-// An unknown language code or an out-of-range language id.
+// An unknown language code or an out-of-range language id. what() is the
+// contract line (docs/spec/inference-input-contract.toml
+// [language_id.error_codes]): "piper-plus: language_id: unknown-language-code
+// (...)" / "piper-plus: language_id: out-of-range (...)", printed as is by the
+// CLI and returned as is by piper_plus_get_last_error().
 class LanguageCodeError : public std::runtime_error {
    public:
     using std::runtime_error::runtime_error;

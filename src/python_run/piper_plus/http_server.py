@@ -35,10 +35,15 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 
 from . import PiperVoice
-from .config import SPEAKER_EMBEDDING_ERROR_PREFIX
 from .const import DEFAULT_SENTENCE_SILENCE
 from .download import ensure_voice_exists, find_voice, get_voices, print_model_notice
 from .inference_config import LanguageNotInModelError, resolve_language
+from .input_checks import (
+    LANGUAGE_ID_OUT_OF_RANGE_ERROR,
+    SPEAKER_EMBEDDING_WRONG_DTYPE_ERROR,
+    check_speaker_id,
+    parse_speaker_embedding_values,
+)
 from .phonemize.ssml import SSMLInputError, SSMLParser
 from .scales import check_scale_args
 from .text_sanitize import strip_control_chars
@@ -48,6 +53,12 @@ from .voice import SPEAKER_EMBEDDING_WRONG_DIM_ERROR
 
 _LOGGER = logging.getLogger(__name__)
 _INTERNAL_ERROR_MESSAGE = "Internal server error"
+# docs/spec/onnx-io-signature.toml [runtime_feed.http] (B-2 D10): a
+# "piper-plus: " ValueError of the request's input is 400, one of the model's
+# output 500; the response's error is the one line. Other exceptions stay the
+# generic 500 (no onnxruntime text in the response).
+_ERROR_LINE_PREFIX = "piper-plus: "
+_MODEL_ERROR_PREFIXES = ("piper-plus: output: ",)
 
 
 def _sanitize_for_log(value: str) -> str:
@@ -111,8 +122,10 @@ def _resolve_language_id(
     ``?language_id=`` wins over it: an integer id the map does not have
     raises :class:`LanguageNotInModelError` too (400, like the CLI's
     ``--language 7``, docs/spec/inference-input-contract.toml
-    ``[language_id]``); a value that is not an integer falls back to
-    ``None`` as before. Without a map any integer is passed through.
+    ``[language_id]``; ``piper-plus: language_id: out-of-range (...)``); a
+    value that is not an integer falls back to ``None`` as before. Without
+    a map an integer >= 0 is passed through and a negative one is
+    out-of-range.
     """
     lmap = getattr(voice.config, "language_id_map", None) or None
     # Checked even when ?language_id= wins: the code also selects the G2P.
@@ -128,8 +141,15 @@ def _resolve_language_id(
                 code for code, _ in sorted(lmap.items(), key=lambda kv: kv[1])
             )
             raise LanguageNotInModelError(
-                f"language id {language_id} is not in this model's "
-                f"language_id_map (available: {available})"
+                f"{LANGUAGE_ID_OUT_OF_RANGE_ERROR} (language id {language_id} is "
+                f"not in this model's language_id_map; available: {available})"
+            )
+        if language_id < 0:
+            # Without a map: onnxruntime's Gather would read a negative id
+            # from the end of the language table.
+            raise LanguageNotInModelError(
+                f"{LANGUAGE_ID_OUT_OF_RANGE_ERROR} (language id {language_id}; "
+                "must be >= 0)"
             )
         return language_id
 
@@ -173,12 +193,17 @@ class _RequestTooLarge(Exception):
     """Internal sentinel for body-size enforcement."""
 
 
-class _InvalidEmbedding(Exception):
-    """Invalid speaker_embedding (wrong dimension or unparseable)."""
+class _InvalidRequest(Exception):
+    """An input of the request the contract refuses with 400 (*message* is
+    the one ``piper-plus: <field>: <code> (...)`` line)."""
 
     def __init__(self, message: str):
         super().__init__(message)
         self.message = message
+
+
+# The former name (a speaker_embedding of the wrong width or type).
+_InvalidEmbedding = _InvalidRequest
 
 
 def _voice_embedding_dim(voice: Any) -> int | None:
@@ -194,39 +219,33 @@ def _parse_speaker_embedding(value: Any, expected_dim: int | None) -> np.ndarray
 
     *expected_dim* is the loaded model's width (graph axis, or the config's
     ``speaker_embedding_dim``); ``None`` (no ``speaker_embedding`` input)
-    skips the size check. Raises ``_InvalidEmbedding`` when the size differs
-    (``piper-plus: speaker_embedding: wrong-dim``) or the value is malformed.
+    skips the size check. Raises ``_InvalidRequest`` with one contract line:
+    ``piper-plus: speaker_embedding: wrong-dtype`` for a value that is not a
+    flat list of finite numbers (``123``, ``{}``, ``"0.5"`` / ``true`` /
+    ``null`` / nested elements, NaN) or a string that is not base64 of
+    finite float32 values (B-2 D1), ``piper-plus: speaker_embedding:
+    wrong-dim`` when the size differs.
     """
     if isinstance(value, str):
         try:
-            raw = base64.b64decode(value)
+            raw = base64.b64decode(value, validate=True)
+            values = np.frombuffer(raw, dtype=np.float32).copy()
         except (binascii.Error, ValueError, TypeError) as exc:
-            raise _InvalidEmbedding(
-                "speaker_embedding must be valid base64-encoded float32 data"
-            ) from exc
-        try:
-            emb = np.frombuffer(raw, dtype=np.float32).copy()
-        except (ValueError, TypeError) as exc:
-            raise _InvalidEmbedding(
-                "speaker_embedding must be valid base64-encoded float32 data"
-            ) from exc
-    elif isinstance(value, (list, tuple)):
-        try:
-            emb = np.asarray(value, dtype=np.float32)
-        except (TypeError, ValueError, OverflowError) as exc:
-            raise _InvalidEmbedding(
-                "speaker_embedding must be a list of numbers or base64-encoded string"
+            raise _InvalidRequest(
+                f"{SPEAKER_EMBEDDING_WRONG_DTYPE_ERROR} (speaker_embedding must be a "
+                "flat list of finite numbers or base64-encoded float32 data)"
             ) from exc
     else:
-        raise _InvalidEmbedding(
-            "speaker_embedding must be a list[float] or base64-encoded string"
-        )
+        values = value
+    try:
+        emb = parse_speaker_embedding_values(values)
+    except ValueError:
+        # A fixed detail: the request's values are not echoed back.
+        raise _InvalidRequest(
+            f"{SPEAKER_EMBEDDING_WRONG_DTYPE_ERROR} (speaker_embedding must be a "
+            "flat list of finite numbers or base64-encoded float32 data)"
+        ) from None
 
-    if emb.ndim != 1:
-        raise _InvalidEmbedding(
-            f"{SPEAKER_EMBEDDING_ERROR_PREFIX}wrong-rank "
-            "(speaker_embedding must be a flat list of float32 values)"
-        )
     if expected_dim is not None and emb.shape[-1] != expected_dim:
         raise _InvalidEmbedding(
             f"{SPEAKER_EMBEDDING_WRONG_DIM_ERROR} (speaker_embedding must "
@@ -238,11 +257,16 @@ def _parse_speaker_embedding(value: Any, expected_dim: int | None) -> np.ndarray
 async def _parse_json_body(
     request: Request,
     expected_dim: int | None = None,
+    num_speakers: Any = None,
 ) -> tuple[str | None, np.ndarray | None, int | None]:
     """Parse a JSON POST body for ``text``, ``speaker_embedding``, ``speaker_id``.
 
     Returns ``(None, None, None)`` when the request is not JSON or body is empty.
-    Raises ``_RequestTooLarge`` / ``_InvalidEmbedding`` as appropriate.
+    Raises ``_RequestTooLarge`` / ``_InvalidRequest`` as appropriate:
+    ``speaker_id`` must be a JSON integer (a bool, a string or a float is
+    ``piper-plus: speaker_id: wrong-dtype``), >= 0, within int64 and, when
+    *num_speakers* (config.json) is > 1, below it (``out-of-range``), checked
+    before any synthesis (``inference-input-contract.toml`` ``[speaker_id]``).
     """
     if request.method != "POST":
         return None, None, None
@@ -283,11 +307,11 @@ async def _parse_json_body(
         emb = _parse_speaker_embedding(payload["speaker_embedding"], expected_dim)
 
     sid = payload.get("speaker_id")
-    if sid is not None and not isinstance(sid, int):
+    if sid is not None:
         try:
-            sid = int(sid)
-        except (ValueError, TypeError):
-            sid = None
+            sid = check_speaker_id(sid, num_speakers)
+        except ValueError as exc:
+            raise _InvalidRequest(str(exc).splitlines()[0]) from None
 
     return text, emb, sid
 
@@ -303,11 +327,32 @@ def _error_response(status_code: int, message: str) -> JSONResponse:
     return JSONResponse(status_code=status_code, content={"error": message})
 
 
+def _contract_error_response(exc: BaseException) -> JSONResponse | None:
+    """The response of a synthesis exception carrying a contract line.
+
+    A ``ValueError`` whose text starts with ``piper-plus: `` is answered
+    with its first line: 500 for the model's output errors
+    (``piper-plus: output: missing`` / ``wrong-dtype``), 400 for the
+    request's input (speaker_id, language_id, speaker_embedding, scales).
+    ``None`` for any other exception (the caller answers the generic 500).
+    """
+    if not isinstance(exc, ValueError):
+        return None
+    message = str(exc)
+    if not message.startswith(_ERROR_LINE_PREFIX):
+        return None
+    line = message.splitlines()[0]
+    status = 500 if line.startswith(_MODEL_ERROR_PREFIXES) else 400
+    return _error_response(status, line)
+
+
 def create_app(voice: Any, synthesize_args: dict[str, Any]) -> FastAPI:
     """Build a FastAPI app wired to the loaded voice."""
     # speaker_embedding payloads are checked against the width the voice
     # resolved when it loaded (no check for a model without the input).
     embedding_dim = _voice_embedding_dim(voice)
+    # The speaker id bound of config.json (num_speakers > 1 sets one).
+    num_speakers = getattr(getattr(voice, "config", None), "num_speakers", None)
     app = FastAPI(
         title="Piper TTS HTTP Server",
         description="Synthesize speech and return WAV audio.",
@@ -334,11 +379,11 @@ def create_app(voice: Any, synthesize_args: dict[str, Any]) -> FastAPI:
         body_text: str | None = None
         try:
             json_text, json_emb, json_sid = await _parse_json_body(
-                request, embedding_dim
+                request, embedding_dim, num_speakers
             )
         except _RequestTooLarge:
             return _error_response(413, f"Request body exceeds {MAX_TEXT_BYTES} bytes")
-        except _InvalidEmbedding as exc:
+        except _InvalidRequest as exc:
             return _error_response(400, exc.message)
 
         if json_text is not None or json_emb is not None or json_sid is not None:
@@ -401,7 +446,10 @@ def create_app(voice: Any, synthesize_args: dict[str, Any]) -> FastAPI:
                     ssml_chunk = await run_in_threadpool(_prefetch_ssml)
                 except SSMLInputError as exc:
                     return _error_response(400, exc.public_message)
-                except Exception:
+                except Exception as exc:
+                    contract = _contract_error_response(exc)
+                    if contract is not None:
+                        return contract
                     _LOGGER.exception("Streaming synthesis failed before headers")
                     return _error_response(500, _INTERNAL_ERROR_MESSAGE)
 
@@ -410,14 +458,36 @@ def create_app(voice: Any, synthesize_args: dict[str, Any]) -> FastAPI:
                     media_type="audio/wav",
                 )
 
-            def _iter_wav():
-                try:
-                    yield _build_streaming_wav_header(sample_rate)
-                    yield from voice.synthesize_stream_raw(
+            # The first sentence is synthesized before the headers, so an
+            # error it raises (an input the voice refuses, the model's output
+            # error) is still a status code and one line.
+            def _prefetch() -> tuple[Any, bytes | None]:
+                chunks = iter(
+                    voice.synthesize_stream_raw(
                         body_text,
                         **per_request_kwargs,
                         language_id=resolved_language_id,
                     )
+                )
+                return chunks, next(chunks, None)
+
+            try:
+                stream, first_chunk = await run_in_threadpool(_prefetch)
+            except SSMLInputError as exc:
+                return _error_response(400, exc.public_message)
+            except Exception as exc:
+                contract = _contract_error_response(exc)
+                if contract is not None:
+                    return contract
+                _LOGGER.exception("Streaming synthesis failed before headers")
+                return _error_response(500, _INTERNAL_ERROR_MESSAGE)
+
+            def _iter_wav():
+                try:
+                    yield _build_streaming_wav_header(sample_rate)
+                    if first_chunk is not None:
+                        yield first_chunk
+                        yield from stream
                 except Exception:
                     # Headers have already been sent — we cannot return 500.
                     # Log so operators can diagnose silent client truncation.
@@ -447,7 +517,10 @@ def create_app(voice: Any, synthesize_args: dict[str, Any]) -> FastAPI:
             wav_bytes = await run_in_threadpool(_do_synth)
         except SSMLInputError as exc:
             return _error_response(400, exc.public_message)
-        except Exception:
+        except Exception as exc:
+            contract = _contract_error_response(exc)
+            if contract is not None:
+                return contract
             _LOGGER.exception("Synthesis failed")
             return _error_response(500, _INTERNAL_ERROR_MESSAGE)
         return Response(content=wav_bytes, media_type="audio/wav")
@@ -472,11 +545,11 @@ def create_app(voice: Any, synthesize_args: dict[str, Any]) -> FastAPI:
         body_text: str | None = None
         try:
             json_text, json_emb, json_sid = await _parse_json_body(
-                request, embedding_dim
+                request, embedding_dim, num_speakers
             )
         except _RequestTooLarge:
             return _error_response(413, f"Request body exceeds {MAX_TEXT_BYTES} bytes")
-        except _InvalidEmbedding as exc:
+        except _InvalidRequest as exc:
             return _error_response(400, exc.message)
 
         if json_text is not None or json_emb is not None or json_sid is not None:
@@ -524,7 +597,10 @@ def create_app(voice: Any, synthesize_args: dict[str, Any]) -> FastAPI:
             _, timing_result = await run_in_threadpool(_do_timing)
         except SSMLInputError as exc:
             return _error_response(400, exc.public_message)
-        except Exception:
+        except Exception as exc:
+            contract = _contract_error_response(exc)
+            if contract is not None:
+                return contract
             _LOGGER.exception("Timing synthesis failed")
             return _error_response(500, _INTERNAL_ERROR_MESSAGE)
 
@@ -653,6 +729,14 @@ def main() -> None:
             raise
         print(message.splitlines()[0], file=sys.stderr)
         sys.exit(1)
+    if args.speaker is not None:
+        # --speaker before serving: negative, past int64 or >= num_speakers
+        # (num_speakers > 1) is one line and exit 1 ([speaker_id]).
+        try:
+            check_speaker_id(args.speaker, voice.config.num_speakers)
+        except ValueError as exc:
+            print(f"{exc} [--speaker]", file=sys.stderr)
+            sys.exit(1)
     synthesize_args: dict[str, Any] = {
         "speaker_id": args.speaker,
         "length_scale": args.length_scale,

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Text;
 
 namespace PiperPlus.Cli.Tests;
 
@@ -27,6 +28,25 @@ internal static class CliRunner
     /// <returns>The exit code, the stdout bytes and the whole stderr.</returns>
     internal static (int Exit, byte[] Stdout, string Stderr) RunCapturingStdout(
         IEnumerable<string> stdinLines, params string[] args)
+    {
+        // Each line as UTF-8 and "\n", the stdin encoding the CLI reads
+        // (docs/spec/inference-input-contract.toml [jsonl] not_utf8_error).
+        var stdin = new MemoryStream();
+        foreach (string line in stdinLines)
+        {
+            byte[] bytes = Encoding.UTF8.GetBytes(line + "\n");
+            stdin.Write(bytes, 0, bytes.Length);
+        }
+
+        return RunWithStdinBytes(stdin.ToArray(), args);
+    }
+
+    /// <summary>
+    /// Like <see cref="RunCapturingStdout"/>, with <paramref name="stdin"/>
+    /// written to the CLI's stdin as it is (bytes that are not UTF-8 too).
+    /// </summary>
+    /// <returns>The exit code, the stdout bytes and the whole stderr.</returns>
+    internal static (int Exit, byte[] Stdout, string Stderr) RunWithStdinBytes(byte[] stdin, params string[] args)
     {
         // The CLI is a ProjectReference, so its assembly sits next to ours.
         string cliDll = Path.Join(AppContext.BaseDirectory, "PiperPlus.Cli.dll");
@@ -54,11 +74,8 @@ internal static class CliRunner
         System.Threading.Tasks.Task stdout = p.StandardOutput.BaseStream.CopyToAsync(stdoutBytes);
         try
         {
-            foreach (string line in stdinLines)
-            {
-                p.StandardInput.WriteLine(line);
-            }
-
+            p.StandardInput.BaseStream.Write(stdin, 0, stdin.Length);
+            p.StandardInput.BaseStream.Flush();
             p.StandardInput.Close();
         }
         catch (IOException)

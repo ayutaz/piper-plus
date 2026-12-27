@@ -186,9 +186,11 @@ entry_points = [
   # PhonemeEncoder.Encode / EncodeDirect, before any phonemizer.
   {file = "src/csharp/PiperPlus.Core/Phonemize/PhonemeEncoder.cs", calls = "StripControlChars"},
   # The CLI: --text in test mode, --text with a model (before the custom
-  # dictionary, the short-text check, [[ ]] and sentence splitting) and the
-  # text of JSONL input.
-  {file = "src/csharp/PiperPlus.Cli/Program.cs", calls = "StripControlChars", count = 2},
+  # dictionary, the short-text check, [[ ]] and sentence splitting), the
+  # text of JSONL input, and the text of JSONL input in test mode (B-2 reads
+  # it through JsonlInput like the model path, so an empty text after the
+  # strip is decided the same way).
+  {file = "src/csharp/PiperPlus.Cli/Program.cs", calls = "StripControlChars", count = 3},
 ]
 notes = "CliInputSanitizeTests runs the CLI process with the test model. A command-line argument cannot hold a NUL, so its --text cases put DEL where a case has a NUL; JSONL carries the NUL itself."
 

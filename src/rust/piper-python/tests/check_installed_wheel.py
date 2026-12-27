@@ -6,7 +6,10 @@ runtime, and array conversion smoke test, not a speech quality measurement.
 
 import importlib
 import importlib.machinery
+import json
+import math
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -56,9 +59,86 @@ def smoke(model: Path, output: Path) -> None:
     print("Native CPU fixture, NumPy arrays and WAV passed:", module_path)
 
 
+def invalid_input_api_cases(fixtures: Path) -> None:
+    """The ``api_cases`` of tests/fixtures/onnx_io_kinds/invalid_input_cases.json
+    for ``piper_python`` (B-2): an error case raises ``ValueError`` whose
+    message starts with the case's ``line_prefix``; a success case
+    synthesizes. ``fixtures`` holds copies of the fixture models (the engine
+    writes its optimized-model cache next to a model).
+    """
+    import piper_plus
+
+    doc = json.loads(
+        (fixtures / "invalid_input_cases.json").read_text(encoding="utf-8")
+    )
+    width = doc["embedding_files"]["width"]
+    caller = [1.0 / math.sqrt(width)] * width
+    ran = 0
+    for case in doc["api_cases"]:
+        if "piper_python" not in case.get(
+            "applies_to", []
+        ) or "piper_python" in case.get("not_applies", {}):
+            continue
+        model = fixtures / f"{case['model']}.onnx"
+        config = json.loads(model.with_suffix(".onnx.json").read_text(encoding="utf-8"))
+        kwargs = {}
+        if "speaker_id" in case["call"]:
+            kwargs["speaker_id"] = case["call"]["speaker_id"]
+        embedding = case["call"].get("speaker_embedding")
+        if embedding == "caller":
+            embedding = caller
+        elif isinstance(embedding, dict):
+            embedding = list(caller if embedding["fill"] == "caller" else [])
+            embedding[0] = float(case["call"]["speaker_embedding"]["first"])
+        if embedding is not None:
+            kwargs["speaker_embedding"] = embedding
+        if "en" in (config.get("language_id_map") or {}):
+            kwargs["language"] = "en"
+        voice = piper_plus.PiperVoice(str(model), str(model.with_suffix(".onnx.json")))
+        prefix = case["expect"].get("line_prefix")
+        try:
+            result = voice.synthesize("a bad cab", **kwargs)
+        except ValueError as e:
+            assert prefix is not None, f"{case['id']}: unexpected {e!r}"
+            assert str(e).startswith(prefix), (
+                f"{case['id']}: {e!r}, expected {prefix!r}"
+            )
+        else:
+            assert prefix is None, f"{case['id']}: synthesized, expected {prefix!r}"
+            assert result.audio_seconds > 0, case["id"]
+        ran += 1
+    assert ran >= 8, f"expected the piper_python api_cases, ran {ran}"
+    # The other shapes `[speaker_embedding.api]` refuses as wrong-dtype
+    # before inference (B-2 D1): not a sequence, bool / None / nested
+    # elements, a NaN.
+    model = fixtures / "zero-shot-multilingual-prosody.onnx"
+    voice = piper_plus.PiperVoice(str(model), str(model.with_suffix(".onnx.json")))
+    for bad in (
+        "abc",
+        123,
+        {"a": 1},
+        [True] * width,
+        [None] * width,
+        [caller],
+        [math.nan] * width,
+    ):
+        try:
+            voice.synthesize("a bad cab", speaker_embedding=bad, language="en")
+        except ValueError as e:
+            assert str(e).startswith("piper-plus: speaker_embedding: wrong-dtype"), (
+                bad,
+                e,
+            )
+        else:
+            raise AssertionError(f"{bad!r:.40}: synthesized, expected wrong-dtype")
+    print("invalid_input_cases.json api_cases passed:", ran)
+
+
 def main() -> None:
     if sys.argv[1] == "--installed":
         smoke(Path(sys.argv[2]), Path(sys.argv[3]))
+        if len(sys.argv) > 4:
+            invalid_input_api_cases(Path(sys.argv[4]))
         return
 
     wheels = list(Path(sys.argv[1]).resolve().glob("*.whl"))
@@ -67,6 +147,14 @@ def main() -> None:
     assert model.is_file()
     with tempfile.TemporaryDirectory(prefix="piper-native-") as directory:
         root = Path(directory)
+        # Copies of the onnx_io_kinds fixture (B-2 api_cases): the engine
+        # writes its optimized-model cache next to the model.
+        fixtures = root / "onnx_io_kinds"
+        fixtures.mkdir()
+        source = Path(__file__).resolve().parents[4] / "tests/fixtures/onnx_io_kinds"
+        for item in source.iterdir():
+            if item.suffix in (".onnx", ".json"):
+                shutil.copy2(item, fixtures / item.name)
         env = root / "venv"
         venv.EnvBuilder(with_pip=True).create(env)
         python = env / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
@@ -84,6 +172,7 @@ def main() -> None:
                 "--installed",
                 str(model),
                 str(root / "output.wav"),
+                str(fixtures),
             ],
             cwd=root,
             check=True,

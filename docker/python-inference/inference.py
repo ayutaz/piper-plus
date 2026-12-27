@@ -28,14 +28,15 @@ required).
 
 import argparse
 import io
-import json
 import logging
 import os
+import re
 import struct
 import sys
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import soundfile as sf
@@ -64,12 +65,20 @@ from piper_train.infer_onnx import (
 )
 from piper_train.model_manager import print_model_notice
 from piper_train.ort_utils import (
+    SPEAKER_ID_ERROR_PREFIX,
     build_conditioning_feed,
+    check_flag_minimum,
+    check_scales,
+    check_speaker_id,
+    config_num_speakers,
     create_session_with_cache,
+    load_config_json,
+    load_onnx_session,
     parse_phoneme_type,
     resolve_scales,
     resolve_session_speaker_embedding_dim,
     run_and_read_outputs,
+    short_repr,
     warmup_onnx_session,
 )
 from piper_train.output_file import (
@@ -264,11 +273,27 @@ class PiperInferenceEngine:
         config_path: str,
         sample_rate: int | None = None,
         device: str = "auto",
+        *,
+        config: dict | None = None,
     ):
-        # Load config
-        with open(config_path, encoding="utf-8") as f:
-            config = json.load(f)
-        self.phoneme_id_map = config["phoneme_id_map"]
+        # config.json, read before the model is used: a file that is not
+        # there, cannot be read or is not a JSON object raises ValueError
+        # "piper-plus: config: missing / unreadable / invalid-json (<path>:
+        # ...)" (docs/spec/inference-input-contract.toml [config_file]).
+        # ``config`` is the dict the CLI already read from config_path.
+        if config is None:
+            config = load_config_json(config_path)
+        phoneme_id_map = config.get("phoneme_id_map")
+        if not phoneme_id_map:
+            # The server and the CLI read text: no IDs without the map.
+            raise ValueError(
+                f"piper-plus: config: missing-field (phoneme_id_map; {config_path} "
+                "has none and text input needs it)"
+            )
+        self.phoneme_id_map = phoneme_id_map
+        # Bounds a speaker id when > 1 (docs/spec/inference-input-contract.toml
+        # [speaker_id]); 1 or absent sets no bound.
+        self.num_speakers: int | None = config_num_speakers(config)
         # Selects the ID layout (openjtalk: no PAD between the IDs). An
         # unsupported value (espeak, text, ...) fails the load (Issue #1082).
         self.phoneme_type: str = parse_phoneme_type(config)
@@ -289,8 +314,11 @@ class PiperInferenceEngine:
         # (``docs/spec/phoneme-timing-contract.toml``).
         self.hop_size: int = resolve_hop_size(config)
 
-        # Load ONNX model with optimized session options + cache
-        self.model = create_session_with_cache(model_path, device=device)
+        # Load ONNX model with optimized session options + cache. A file ONNX
+        # Runtime cannot load raises "piper-plus: model: invalid-onnx".
+        self.model = load_onnx_session(
+            lambda: create_session_with_cache(model_path, device=device), model_path
+        )
         # Width of speaker_embedding, fixed at load (the rule of PR #1418,
         # docs/spec/inference-input-contract.toml
         # [speaker_embedding.resolution]): the graph's static axis, checked
@@ -350,6 +378,37 @@ class PiperInferenceEngine:
             length_scale=length_scale,
             noise_w=noise_scale_w,
         )
+
+    def validate_speaker_id(self, speaker_id) -> int:
+        """``speaker_id`` as an int, refused before any run.
+
+        docs/spec/inference-input-contract.toml [speaker_id]: not an integer
+        (a bool, a string, a float) raises ``ValueError`` "piper-plus:
+        speaker_id: wrong-dtype"; a negative id, one past int64, or one >=
+        config.json ``num_speakers`` when that is > 1 (also on a graph
+        without sid) "piper-plus: speaker_id: out-of-range". onnxruntime's
+        Gather would read a negative id from the end of the speaker table.
+        """
+        return check_speaker_id(speaker_id, self.num_speakers)
+
+    def check_request(
+        self,
+        speaker_id,
+        noise_scale: float | None = None,
+        length_scale: float | None = None,
+        noise_scale_w: float | None = None,
+    ) -> int:
+        """The speaker id and the scales of one call, before anything runs.
+
+        The scales the call gives, filled from config.json, must be in the
+        [scales] ranges of docs/spec/inference-input-contract.toml ("piper-plus:
+        scales: <code>"; NaN and infinities are out of range). Values derived
+        later (an SSML rate, Strategy B) are not checked again. Returns the
+        speaker id as an int.
+        """
+        speaker_id = self.validate_speaker_id(speaker_id)
+        check_scales(*self.resolve_scales(noise_scale, length_scale, noise_scale_w))
+        return speaker_id
 
     def _build_inputs(
         self,
@@ -446,8 +505,12 @@ class PiperInferenceEngine:
         Control characters are stripped first. SSML (``SSMLParser.is_ssml``)
         is rendered by :meth:`_synthesize_ssml`; plain text by
         :meth:`_synthesize_plain`. Raises :class:`SSMLInputError` for SSML
-        over the size limit.
+        over the size limit. The speaker id, the scales and the language are
+        checked first (:meth:`check_request`, :meth:`language_id`).
         """
+        speaker_id = self.check_request(
+            speaker_id, noise_scale, length_scale, noise_scale_w
+        )
         if language:
             # An unknown code fails on SSML too, even one with no text to
             # read (Issue #1399), as on plain text.
@@ -655,14 +718,21 @@ class PiperInferenceEngine:
         ``hop_length / sample_rate * 1000``. Byte-for-byte compatible with
         the Rust/Go/C++/C#/Python piper_plus.timing implementations
         (see ``docs/spec/phoneme-timing-contract.toml``).
+
+        The request is checked first, as in :meth:`synthesize`: an invalid
+        speaker id, scale or language raises ``ValueError`` even for a model
+        without durations.
         """
+        speaker_id = self.check_request(
+            speaker_id, noise_scale, length_scale, noise_scale_w
+        )
+        language_id = self.language_id(language)
         if not self.has_durations:
             return None
         noise_scale, length_scale, noise_scale_w = self.resolve_scales(
             noise_scale, length_scale, noise_scale_w
         )
 
-        language_id = self.language_id(language)
         encoded = _encode(
             text,
             self.phoneme_id_map,
@@ -744,7 +814,10 @@ class PiperInferenceEngine:
         SSML is treated as a single chunk (the phonemizer parses it
         end-to-end), so callers that pass ``<speak>...</speak>`` still get a
         valid response, just not a low-latency one. Control characters are
-        stripped before splitting (``_strip_control_chars``).
+        stripped before splitting (``_strip_control_chars``). Each sentence
+        goes through :meth:`synthesize`, which checks the speaker id and the
+        scales before it runs, so an invalid request fails on the first
+        chunk (the HTTP handler takes it before it sends the header).
         """
         if language:
             # An unknown code fails before the first chunk is sent.
@@ -772,6 +845,32 @@ def _language_arg(value: str) -> str | None:
     return value or None
 
 
+def _check_cli_language(
+    language: str | None, language_codes: list[str], config: dict
+) -> None:
+    """``--language`` before the model loads: a code this CLI does not read,
+    or one the model's ``language_id_map`` lacks, is one line
+    ``piper-plus: language_id: unknown-language-code (...) [--language]``
+    and exit 1 (docs/spec/inference-input-contract.toml
+    [language_id.error_codes]). A model without a map takes any of the
+    codes (it warns when it synthesizes)."""
+    if language is None:
+        return
+    if language not in language_codes:
+        raise SystemExit(
+            "piper-plus: language_id: unknown-language-code "
+            f"({language!r} is not a language this CLI reads; choices: "
+            f"{', '.join(language_codes)}) [--language]"
+        )
+    language_id_map = config.get("language_id_map")
+    try:
+        resolve_language_id(
+            language, language_id_map if isinstance(language_id_map, dict) else {}
+        )
+    except LanguageNotInModelError as e:
+        raise SystemExit(f"{e} [--language]") from None
+
+
 def main():
     logging.basicConfig(level=logging.INFO)
     parser = argparse.ArgumentParser(description="piper-plus Inference")
@@ -782,7 +881,7 @@ def main():
     parser.add_argument("--text", help="Text to synthesize")
     parser.add_argument("--output", default="output.wav", help="Output WAV path")
     parser.add_argument("--speaker-id", type=int, default=0, help="Speaker ID")
-    parser.add_argument(
+    language_arg = parser.add_argument(
         "--language",
         default=None,
         # The 6 languages of the 6lang model, plus the pt dialect codes of
@@ -813,6 +912,13 @@ def main():
         "the model has no such language; a model without a language_id_map "
         "warns and goes on (default: ja)",
     )
+    # A code outside these choices is a language error of the input, one line
+    # "piper-plus: language_id: unknown-language-code" with exit 1
+    # (docs/spec/cli-flag-contract.toml [language_resolution], B-2 D8 / D9),
+    # not argparse's usage text with exit 2: the list stays for the help and
+    # scripts/check_language_parity.py, and main() checks it.
+    language_codes = [code for code in language_arg.choices if code is not None]
+    language_arg.choices = None
     # No argparse default: an omitted flag takes config.json's ``inference``
     # section, then 0.4 / 1.0 / 0.5 (Issue #1071).
     parser.add_argument(
@@ -877,9 +983,21 @@ def main():
         _run_webui(args)
         return
 
-    # --model is required for CLI and server modes
+    # Each error of the input, the model or its config below is one
+    # "piper-plus: <field>: <code> (...)" line on stderr and exit 1, before
+    # the model loads (docs/spec/onnx-io-signature.toml [runtime_feed.cli]).
+    # --model is required for CLI and server modes.
     if not args.model:
-        parser.error("--model is required for CLI and server modes")
+        raise SystemExit(
+            "piper-plus: model: missing (--model is required for CLI and server modes)"
+        )
+    if not os.path.exists(args.model):
+        raise SystemExit(f"piper-plus: model: missing ({args.model}: no such file)")
+    if args.sample_rate is not None:
+        try:
+            check_flag_minimum("--sample-rate", args.sample_rate, 1)
+        except ValueError as e:
+            raise SystemExit(str(e)) from None
 
     # Resolve config path: {model}.json -> {dir}/config.json
     if args.config:
@@ -903,13 +1021,46 @@ def main():
     # Usage notice for models with terms (docs/reference/model-resolution.md §9)
     print_model_notice(args.model, stream=diag)
 
-    # A model that cannot be loaded as given (the speaker_embedding width,
+    # config.json that is missing, unreadable or not a JSON object
+    # (docs/spec/inference-input-contract.toml [config_file]).
+    try:
+        config = load_config_json(config_path)
+    except ValueError as e:
+        raise SystemExit(str(e)) from None
+
+    if not args.server:
+        # The request of the CLI, checked against the config before the
+        # model loads: the speaker id ([speaker_id]: negative, or >=
+        # num_speakers when that is > 1), the language and the scales.
+        try:
+            check_speaker_id(args.speaker_id, config_num_speakers(config))
+        except ValueError as e:
+            raise SystemExit(f"{e} [--speaker-id]") from None
+        _check_cli_language(args.language, language_codes, config)
+        try:
+            check_scales(
+                *resolve_scales(
+                    config.get("inference"),
+                    noise_scale=args.noise_scale,
+                    length_scale=args.length_scale,
+                    noise_w=args.noise_w,
+                )
+            )
+        except ValueError as e:
+            raise SystemExit(str(e)) from None
+
+    # A model that cannot be loaded as given (not an ONNX file, a config
+    # without phoneme_id_map, the speaker_embedding width,
     # docs/spec/inference-input-contract.toml [speaker_embedding.resolution])
     # is one "piper-plus: ..." line on stderr and exit 1, in CLI and server
     # mode alike.
     try:
         engine = PiperInferenceEngine(
-            args.model, config_path, sample_rate=args.sample_rate, device=args.device
+            args.model,
+            config_path,
+            sample_rate=args.sample_rate,
+            device=args.device,
+            config=config,
         )
     except ValueError as e:
         if str(e).startswith("piper-plus: "):
@@ -940,7 +1091,8 @@ def main():
                     noise_scale_w=args.noise_w,
                 )
         except LanguageNotInModelError as e:
-            parser.error(f"--language: {e}")
+            # "piper-plus: language_id: unknown-language-code (...)", exit 1.
+            raise SystemExit(f"{e} [--language]") from None
         except ErrorLine as e:
             raise SystemExit(e.line) from None
         except ValueError as e:
@@ -982,6 +1134,31 @@ def _parse_api_keys(raw: str | None) -> set[str]:
     if not raw:
         return set()
     return {k.strip() for k in raw.split(",") if k.strip()}
+
+
+_LINE_PREFIX = "piper-plus: "
+# Fields of a contract line that name the request's input: HTTP 400. Any
+# other line (the model's "output: missing" / "output: wrong-dtype", a
+# config or load error) is 500 (docs/spec/onnx-io-signature.toml
+# [runtime_feed.http]).
+_HTTP_INPUT_FIELDS = frozenset(
+    {
+        "speaker_id",
+        "language_id",
+        "speaker_embedding",
+        "scales",
+        "phoneme_ids",
+        "prosody_features",
+    }
+)
+# A query value that is an integer (ASCII digits, an optional minus sign).
+_QUERY_INTEGER = re.compile(r"-?[0-9]+")
+
+
+def _http_status_of_line(line: str) -> int:
+    """400 for a line about the request's input, else 500."""
+    field = line[len(_LINE_PREFIX) :].split(":", 1)[0]
+    return 400 if field in _HTTP_INPUT_FIELDS else 500
 
 
 def _env_flag(name: str, default: bool) -> bool:
@@ -1029,6 +1206,10 @@ def create_app(engine: PiperInferenceEngine, model_path: str):
     from slowapi.util import get_remote_address  # noqa: PLC0415
     from starlette.responses import JSONResponse  # noqa: PLC0415
 
+    # The OpenAPI schema of a speaker_id field (the field itself takes any
+    # JSON value so that the handler, not pydantic, refuses the wrong type).
+    _SPEAKER_ID_SCHEMA = {"type": "integer", "minimum": 0}
+
     class SpeechRequest(BaseModel):
         """OpenAI-compatible TTS request schema."""
 
@@ -1039,8 +1220,10 @@ def create_app(engine: PiperInferenceEngine, model_path: str):
         # Omitted speed / noise_scale / noise_w take config.json's
         # ``inference`` section, then 0.4 / 1.0 / 0.5 (Issue #1071).
         speed: float | None = Field(default=None, gt=0.0, le=4.0)
-        # piper-plus extensions
-        speaker_id: int = 0
+        # piper-plus extensions. A JSON integer >= 0; anything else is 400
+        # "piper-plus: speaker_id: wrong-dtype" from the handler, not
+        # pydantic's 422 (docs/spec/onnx-io-signature.toml [runtime_feed.http]).
+        speaker_id: Any = Field(default=0, json_schema_extra=_SPEAKER_ID_SCHEMA)
         # A code of the model's language_id_map (or a pt dialect code);
         # unset reads the text as Japanese. Unknown codes get 400.
         language: str | None = None
@@ -1063,7 +1246,8 @@ def create_app(engine: PiperInferenceEngine, model_path: str):
         text: str
         language: str | None = None
         voice: str = "default"
-        speaker_id: int = 0
+        # As SpeechRequest.speaker_id.
+        speaker_id: Any = Field(default=0, json_schema_extra=_SPEAKER_ID_SCHEMA)
         # Omitted scales take config.json's ``inference`` section, then
         # 0.4 / 1.0 / 0.5 (Issue #1071).
         noise_scale: float | None = None
@@ -1139,6 +1323,46 @@ def create_app(engine: PiperInferenceEngine, model_path: str):
         except LanguageNotInModelError as e:
             raise HTTPException(status_code=400, detail=str(e)) from None
 
+    def _request_speaker_id(value) -> int:
+        """A JSON body's speaker_id: 400 unless a JSON integer >= 0.
+
+        ``null`` is not given (speaker 0). The type and the sign are checked
+        here; the engine checks the num_speakers bound before it runs (400
+        through :func:`_contract_error`).
+        """
+        if value is None:
+            return 0
+        try:
+            return check_speaker_id(value)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from None
+
+    def _query_speaker_id(value: str | None) -> int:
+        """``?speaker_id=``: 400 unless the text is an integer >= 0."""
+        if value is None:
+            return 0
+        if not _QUERY_INTEGER.fullmatch(value):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"{SPEAKER_ID_ERROR_PREFIX}wrong-dtype (got {short_repr(value)}; "
+                    "expected an integer >= 0)"
+                ),
+            )
+        return _request_speaker_id(int(value))
+
+    def _contract_error(e: Exception, generic: str) -> HTTPException:
+        """The response for an exception of a synthesis
+        (docs/spec/onnx-io-signature.toml [runtime_feed.http]): a contract
+        line "piper-plus: <field>: ..." is the error text, with 400 for the
+        request's input and 500 for the model; anything else is the generic
+        500 (no onnxruntime text in the response)."""
+        if isinstance(e, ValueError) and str(e).startswith(_LINE_PREFIX):
+            line = " ".join(str(e).splitlines())
+            return HTTPException(status_code=_http_status_of_line(line), detail=line)
+        _LOGGER.error("%s", generic, exc_info=e)
+        return HTTPException(status_code=500, detail=generic)
+
     def _rate_limit_handler(request: Request, exc: RateLimitExceeded):
         # slowapi's default handler returns plain text; emit JSON with a
         # Retry-After header so OpenAI-compatible clients can back off
@@ -1190,7 +1414,9 @@ def create_app(engine: PiperInferenceEngine, model_path: str):
     def synthesize(
         request: Request,
         text: str = Query(...),
-        speaker_id: int = Query(0),
+        # Read as text: a value that is not an integer is 400 "piper-plus:
+        # speaker_id: wrong-dtype", not FastAPI's 422.
+        speaker_id: str | None = Query(None),
         language: str | None = Query(None),
         # Omitted scales take config.json's ``inference`` section, then
         # 0.4 / 1.0 / 0.5 (Issue #1071).
@@ -1198,12 +1424,13 @@ def create_app(engine: PiperInferenceEngine, model_path: str):
         length_scale: float | None = Query(None),
         noise_w: float | None = Query(None),
     ):
+        sid = _query_speaker_id(speaker_id)
         _check_language(language)
         try:
             audio = engine.synthesize(
                 text,
                 language=language,
-                speaker_id=speaker_id,
+                speaker_id=sid,
                 noise_scale=noise_scale,
                 length_scale=length_scale,
                 noise_scale_w=noise_w,
@@ -1223,7 +1450,7 @@ def create_app(engine: PiperInferenceEngine, model_path: str):
         except SSMLInputError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
         except Exception as e:
-            raise HTTPException(status_code=500, detail=str(e)) from e
+            raise _contract_error(e, "Synthesis failed") from None
 
     # --- OpenAI-compatible endpoints ---
 
@@ -1239,6 +1466,7 @@ def create_app(engine: PiperInferenceEngine, model_path: str):
             )
 
         length_scale = 1.0 / req.speed if req.speed is not None else None
+        speaker_id = _request_speaker_id(req.speaker_id)
         _check_language(req.language)
 
         headers: dict[str, str] = {}
@@ -1262,18 +1490,31 @@ def create_app(engine: PiperInferenceEngine, model_path: str):
             # the chunks get a valid WAV with ``0xFFFFFFFF`` size fields,
             # accepted by browsers / ffmpeg / soundfile.
             sample_rate = engine.sample_rate
+            chunks = engine.synthesize_stream_pcm(
+                req.input,
+                language=req.language,
+                speaker_id=speaker_id,
+                noise_scale=req.noise_scale,
+                length_scale=length_scale,
+                noise_scale_w=req.noise_w,
+            )
+            # The first sentence is synthesized before the header is sent, so
+            # that an invalid request (400) or the model's error (500) is
+            # still a status with the contract line
+            # (docs/spec/onnx-io-signature.toml [runtime_feed.http]).
+            try:
+                first = next(chunks, None)
+            except SSMLInputError as e:
+                raise HTTPException(status_code=400, detail=str(e)) from None
+            except Exception as e:
+                raise _contract_error(e, "Synthesis failed") from None
 
             def _iter_chunks() -> Iterator[bytes]:
                 try:
                     yield _build_streaming_wav_header(sample_rate)
-                    yield from engine.synthesize_stream_pcm(
-                        req.input,
-                        language=req.language,
-                        speaker_id=req.speaker_id,
-                        noise_scale=req.noise_scale,
-                        length_scale=length_scale,
-                        noise_scale_w=req.noise_w,
-                    )
+                    if first is not None:
+                        yield first
+                    yield from chunks
                 except Exception:
                     # Headers have already been sent \u2014 we can no longer return
                     # 500. Log so operators can diagnose client truncation.
@@ -1288,7 +1529,7 @@ def create_app(engine: PiperInferenceEngine, model_path: str):
             audio = engine.synthesize(
                 req.input,
                 language=req.language,
-                speaker_id=req.speaker_id,
+                speaker_id=speaker_id,
                 noise_scale=req.noise_scale,
                 length_scale=length_scale,
                 noise_scale_w=req.noise_w,
@@ -1299,9 +1540,8 @@ def create_app(engine: PiperInferenceEngine, model_path: str):
             return StreamingResponse(buf, media_type="audio/wav", headers=headers)
         except SSMLInputError as e:
             raise HTTPException(status_code=400, detail=str(e)) from None
-        except Exception:
-            _LOGGER.exception("Synthesis failed for /v1/audio/speech")
-            raise HTTPException(status_code=500, detail="Synthesis failed") from None
+        except Exception as e:
+            raise _contract_error(e, "Synthesis failed") from None
 
     @app.get("/v1/models", dependencies=[Depends(verify_api_key)])
     @limiter.limit(light_limit)
@@ -1342,22 +1582,20 @@ def create_app(engine: PiperInferenceEngine, model_path: str):
     def phoneme_timing(req: PhonemeTimingRequest):
         if not req.text or not req.text.strip():
             raise HTTPException(status_code=400, detail="text is required")
+        speaker_id = _request_speaker_id(req.speaker_id)
         _check_language(req.language)
 
         try:
             result = engine.synthesize_with_timing(
                 req.text,
                 language=req.language,
-                speaker_id=req.speaker_id,
+                speaker_id=speaker_id,
                 noise_scale=req.noise_scale,
                 length_scale=req.length_scale,
                 noise_scale_w=req.noise_w,
             )
-        except Exception:
-            _LOGGER.exception("Phoneme timing failed for /api/phoneme-timing")
-            raise HTTPException(
-                status_code=500, detail="Phoneme timing failed"
-            ) from None
+        except Exception as e:
+            raise _contract_error(e, "Phoneme timing failed") from None
 
         if result is None:
             # 400 (not 500) — the model is just missing the optional

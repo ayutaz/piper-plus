@@ -23,7 +23,13 @@ PT_DIALECT_CODES: Mapping[str, str] = {
 
 
 class LanguageNotInModelError(ValueError):
-    """A language code or id the model's ``language_id_map`` does not have."""
+    """A language code or id the model's ``language_id_map`` does not have.
+
+    The message is one line: ``piper-plus: language_id:
+    unknown-language-code (...)`` for a code, ``piper-plus: language_id:
+    out-of-range (...)`` for a numeric id (B-2 D9,
+    ``docs/spec/cli-flag-contract.toml`` ``[language_resolution]``).
+    """
 
 
 @dataclass(frozen=True)
@@ -79,14 +85,16 @@ def resolve_language(
         if language_id in language_id_map.values():
             return LanguageSelection(language_id, None)
         raise LanguageNotInModelError(
-            f"language id {language_id} is not in this model's "
-            f"language_id_map (available: {available})"
+            "piper-plus: language_id: out-of-range "
+            f"(language id {language_id} is not in this model's "
+            f"language_id_map; available: {available})"
         )
     if key in language_id_map:
         return LanguageSelection(int(language_id_map[key]), phonemizer_language)
     raise LanguageNotInModelError(
-        f"language {language!r} is not in this model's language_id_map "
-        f"(available: {available})"
+        "piper-plus: language_id: unknown-language-code "
+        f"(language {language!r} is not in this model's language_id_map; "
+        f"available: {available})"
     )
 
 

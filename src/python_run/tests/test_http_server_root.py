@@ -144,11 +144,17 @@ class TestResolveLanguageId:
         with pytest.raises(LanguageNotInModelError, match="language id -1"):
             _resolve_language_id(voice, "-1", None)
 
-    def test_negative_int_passes_when_map_is_none(self):
-        # Without a map, validation is skipped — even negatives pass through.
-        # Pin this behaviour so a future "always validate" refactor is intentional.
+    def test_negative_int_is_out_of_range_when_map_is_none(self):
+        # Without a map an id >= 0 is passed through, but a negative one is
+        # refused (B-2: onnxruntime's Gather would read it from the end of
+        # the language table, a silent wrong language).
         voice = _make_voice(language_id_map=None)
-        assert _resolve_language_id(voice, "-1", None) == -1
+        with pytest.raises(
+            LanguageNotInModelError,
+            match=r"^piper-plus: language_id: out-of-range \(language id -1",
+        ):
+            _resolve_language_id(voice, "-1", None)
+        assert _resolve_language_id(voice, "7", None) == 7
 
     def test_empty_language_string_with_map_returns_none(self):
         # `lmap.get("")` -> None for normal maps; should not crash.

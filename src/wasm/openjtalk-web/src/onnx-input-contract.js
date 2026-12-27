@@ -5,6 +5,9 @@
  */
 import { resolveSpeakerEmbeddingDim, speakerEmbeddingError } from "./config-contract.js";
 
+/** The largest id an int64 sid / lid tensor holds. */
+const INT64_MAX = 2n ** 63n - 1n;
+
 /** Message prefix when the audio output is not float32 ([runtime_feed] audio_dtype_error). */
 export const OUTPUT_DTYPE_ERROR = "piper-plus: output: wrong-dtype";
 
@@ -71,30 +74,46 @@ export function readSpeakerInputContract(session, config = null) {
 }
 
 /**
- * Refuse a caller embedding that is not a Float32Array with
- * `piper-plus: speaker_embedding: wrong-dtype` (a TypeError). undefined /
- * null pass unless `required` is set.
+ * Refuse a caller embedding that is not a Float32Array, or that holds a
+ * value that is not finite (NaN, an infinity), with
+ * `piper-plus: speaker_embedding: wrong-dtype` (a TypeError;
+ * docs/spec/inference-input-contract.toml [speaker_embedding.api]).
+ * undefined / null pass unless `required` is set.
  */
 export function checkSpeakerEmbeddingType(speakerEmbedding, required = false) {
   if (!required && (speakerEmbedding === undefined || speakerEmbedding === null)) {
     return;
   }
   if (!(speakerEmbedding instanceof Float32Array)) {
-    const error = new TypeError(
-      "piper-plus: speaker_embedding: wrong-dtype (speaker_embedding must be a Float32Array)"
+    throw speakerEmbeddingTypeError("speaker_embedding must be a Float32Array");
+  }
+  const index = speakerEmbedding.findIndex((v) => !Number.isFinite(v));
+  if (index !== -1) {
+    throw speakerEmbeddingTypeError(
+      `element ${index} is ${speakerEmbedding[index]}; expected finite numbers`
     );
-    error.code = "wrong-dtype";
-    throw error;
   }
 }
 
+function speakerEmbeddingTypeError(detail) {
+  const error = new TypeError(`piper-plus: speaker_embedding: wrong-dtype (${detail})`);
+  error.code = "wrong-dtype";
+  return error;
+}
+
+/**
+ * The speaker_embedding / speaker_embedding_mask feeds the graph declares.
+ * A caller embedding is checked for type first (checkSpeakerEmbeddingType,
+ * whether or not the graph takes one), then against the width resolved at
+ * load (`wrong-dim`). A graph without speaker_embedding gets no embedding
+ * and that is not an error ([speaker_embedding.api] undeclared_input; the
+ * caller may warn).
+ */
 export function createSpeakerFeeds(ort, contract, speakerEmbedding) {
-  const provided = speakerEmbedding !== undefined && speakerEmbedding !== null;
   const { embedding, mask } = contract;
   checkSpeakerEmbeddingType(speakerEmbedding);
-  if (provided && !embedding) {
-    throw new Error("speaker_embedding is not an input of the loaded model.");
-  }
+  const provided =
+    Boolean(embedding) && speakerEmbedding !== undefined && speakerEmbedding !== null;
   const feeds = {};
   if (embedding) {
     // Resolved by readSpeakerInputContract when the voice was loaded. Checked
@@ -106,9 +125,6 @@ export function createSpeakerFeeds(ort, contract, speakerEmbedding) {
         "wrong-dim",
         `expected ${dim} values, got ${speakerEmbedding.length}`
       );
-    }
-    if (provided && !speakerEmbedding.every(Number.isFinite)) {
-      throw new Error("speaker_embedding must contain only finite values.");
     }
     feeds.speaker_embedding = new ort.Tensor(
       "float32",
@@ -190,25 +206,39 @@ export function createIdFeeds(ort, contract, { speakerId, languageId } = {}) {
  * Check one speaker / language id (docs/spec/onnx-io-signature.toml
  * [runtime_feed.jsonl_ids], inference-input-contract.toml [speaker_id] /
  * [language_id]): undefined / null is "not given" (null is returned); an
- * integer >= 0 is the id; a negative integer is `out-of-range`; anything
- * else (a string such as "1", a non-integer number, a boolean) is
- * `wrong-dtype`.
+ * integer >= 0 is the id; a negative integer, or one the int64 tensor cannot
+ * hold, is `out-of-range`; anything else (a string such as "1", a
+ * non-integer number, a boolean) is `wrong-dtype`. A BigInt in
+ * [0, 2^63 - 1] is an id too (bin/piper-cli.js reads JSONL ids exactly).
  * @param {unknown} value
  * @param {"speaker_id"|"language_id"} name
- * @returns {number|null}
+ * @returns {number|bigint|null}
  */
 export function checkIdValue(value, name) {
   if (value === undefined || value === null) {
     return null;
+  }
+  if (typeof value === "bigint") {
+    if (value < 0n || value > INT64_MAX) {
+      throw new RangeError(
+        `piper-plus: ${name}: out-of-range (got ${value}; expected an integer in [0, ${INT64_MAX}])`
+      );
+    }
+    return value;
   }
   if (typeof value !== "number" || !Number.isInteger(value)) {
     throw new TypeError(
       `piper-plus: ${name}: wrong-dtype (got ${describeValue(value)}; expected an integer >= 0)`
     );
   }
-  if (value < 0 || !Number.isSafeInteger(value)) {
+  if (value < 0) {
+    throw new RangeError(`piper-plus: ${name}: out-of-range (got ${value}; must be >= 0)`);
+  }
+  if (!Number.isSafeInteger(value)) {
+    // A number past 2^53 is no longer the id the caller wrote; a BigInt is.
     throw new RangeError(
-      `piper-plus: ${name}: out-of-range (got ${value}; expected an integer >= 0)`
+      `piper-plus: ${name}: out-of-range (got ${value}; a number cannot hold an id past ` +
+        `${Number.MAX_SAFE_INTEGER} exactly, pass a BigInt)`
     );
   }
   return value;

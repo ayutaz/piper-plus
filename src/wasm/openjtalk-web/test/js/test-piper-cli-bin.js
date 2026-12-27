@@ -179,7 +179,7 @@ describe("piper-plus bin: floatToInt16 clamp logic (inline, mirrors bin)", () =>
 });
 
 describe("piper-plus bin: JSONL / config preflight", () => {
-  it("empty stdin exits 2 when --json-input is set", () => {
+  it("empty stdin with a model that does not load: the model error line", () => {
     const tmp = mkdtempSync(`${tmpdir()}/piper-cli-test-`);
     const config = `${tmp}/config.json`;
     const fakeModel = `${tmp}/model.onnx`;
@@ -190,11 +190,12 @@ describe("piper-plus bin: JSONL / config preflight", () => {
       "",
     );
     // onnxruntime-node が現環境で未 install なら import 失敗、 install 済み
-    // でも空モデルは load 失敗で exit 1。 空 stdin に到達するためには ORT
-    // load を通過する必要があるため、 「ORT 未 install / モデル不正」 の
-    // どちらかで、 `piper-plus: ` で始まる 1 行になるのが期待挙動。
+    // でも空モデルは load 失敗で exit 1。 stdin はモデルの load の後に読むため、
+    // 「ORT 未 install / モデル不正」 のどちらかで、 `piper-plus: ` で始まる
+    // 1 行になるのが期待挙動。 load できるモデルで空 stdin が exit 0 (エラー行
+    // なし) になることは test-invalid-input-cases.js が確かめる。
     const line = assertOneErrorLine(out);
-    assert.match(line, /onnxruntime-node|^piper-plus: model: |no JSONL input/);
+    assert.match(line, /onnxruntime-node|^piper-plus: model: /);
   });
 
   it("missing config file results in non-zero exit (ENOENT propagated)", () => {
@@ -236,13 +237,16 @@ describe("piper-plus bin: JSONL / config preflight", () => {
   it("sid / lid are not gated on config num_speakers / num_languages", () => {
     // docs/spec/onnx-io-signature.toml [runtime_feed]: fed whenever the graph
     // declares them (tests/fixtures/onnx_io_kinds runs them in
-    // test-onnx-io-kinds.js). The JSONL language_id is checked against the
-    // config's languages only at the entry, by resolveEntryLanguageId
-    // ([language_resolution]); the bin reads neither count itself.
+    // test-onnx-io-kinds.js). The JSONL ids are checked against the config
+    // only at the entry: language_id by resolveEntryLanguageId
+    // ([language_resolution]), speaker_id by checkSpeakerIdRange
+    // (inference-input-contract.toml [speaker_id], B-2); the bin reads
+    // neither count itself.
     const content = readFileSync(BIN, "utf8");
-    assert.doesNotMatch(content, /num_speakers/);
+    assert.doesNotMatch(content, /\.num_speakers|\[["']num_speakers["']\]/);
     assert.doesNotMatch(content, /\.num_languages|\[["']num_languages["']\]/);
     assert.match(content, /resolveEntryLanguageId\(/);
+    assert.match(content, /checkSpeakerIdRange\(speakerId, config\)/);
   });
 });
 
@@ -292,19 +296,20 @@ describe("piper-plus bin: JSONL handling edge cases", () => {
     );
     // ORT 不在環境では preflight 段で先に fail するので、 どちらの error 経路でも regression を捉えられればよい。
     const line = assertOneErrorLine(out);
-    assert.match(line, /onnxruntime-node|^piper-plus: model: |^piper-plus: jsonl: invalid JSON/);
+    assert.match(line, /onnxruntime-node|^piper-plus: model: |^piper-plus: jsonl: invalid-json/);
   });
 
   it("blank lines in JSONL are skipped (whitespace tolerance)", () => {
-    // bin の readJsonlLines は trim+skip 実装。 blank-only stdin = empty input
-    // と等価で「no JSONL input」 のエラーパスに乗ることを確認。
+    // bin は空行を trim+skip する。 blank-only stdin = empty input と等価
+    // (load できるモデルでは exit 0、 test-invalid-input-cases.js)。 ここでは
+    // 空モデルの load エラーの 1 行になることを確認。
     const { config, fakeModel } = makeStubFiles();
     const out = runBin(
       ["--model", fakeModel, "--config", config, "--json-input"],
       "\n   \n\t\n",
     );
     const line = assertOneErrorLine(out);
-    assert.match(line, /onnxruntime-node|^piper-plus: model: |no JSONL input/);
+    assert.match(line, /onnxruntime-node|^piper-plus: model: /);
   });
 });
 
@@ -336,7 +341,10 @@ describe("piper-plus bin: bin source structural contract", () => {
     assert.match(content, /readInputContract\(session, config\)/);
     assert.match(content, /createIdFeeds\(ort, contract/);
     assert.match(content, /contract\.prosody/);
-    assert.match(content, /createSpeakerFeeds\(ort, contract\)/);
+    // The line's speaker_embedding, checked for type on every model
+    // (src/jsonl-input.js), then for width by createSpeakerFeeds.
+    assert.match(content, /readJsonlSpeakerEmbedding\(entry, sourceOf\)/);
+    assert.match(content, /createSpeakerFeeds\(ort, contract, speakerEmbedding\)/);
     // 出力は名前で読み dtype を確かめる
     assert.match(content, /readSynthesisOutputs\(/);
   });
@@ -354,15 +362,21 @@ describe("piper-plus bin: bin source structural contract", () => {
     assert.match(content, /await writeStream\(stream, wav\)/);
   });
 
-  it("空 stdin → exit 2 (no JSONL input)", () => {
+  it("空 stdin → 何も書かず exit 0 (正本 piper_train.infer_onnx と同じ)", () => {
+    // The behavior is run in test-invalid-input-cases.js.
     const content = readFileSync(BIN, "utf8");
-    assert.match(content, /no JSONL input received on stdin/);
+    assert.match(content, /if \(lines\.length === 0\) \{\s*return 0;/);
+    assert.doesNotMatch(content, /no JSONL input received on stdin/);
   });
 
   it("phoneme_ids array validation を実装している", () => {
+    // The checks themselves are run by test-invalid-input-cases.js
+    // (tests/fixtures/onnx_io_kinds/invalid_input_cases.json).
     const content = readFileSync(BIN, "utf8");
-    assert.match(content, /Array\.isArray\(originalIds\)/);
-    assert.match(content, /phoneme_ids: missing/);
+    assert.match(content, /readJsonlPhonemeIds\(entry, sourceOf, numSymbols\)/);
+    const input = readFileSync(new URL("../../src/jsonl-input.js", import.meta.url), "utf8");
+    assert.match(input, /Array\.isArray\(value\)/);
+    assert.match(input, /"phoneme_ids",\s*"missing"/);
   });
 
   it("PiperPlus.synthesize() と同じ短文対策と EOS trim を src/short-text.js から使う", () => {

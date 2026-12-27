@@ -167,7 +167,7 @@ before loading the model with `--streaming cannot be combined with --<flag>`
 | `-c, --config` | auto-detected | Path to config.json |
 | `-t, --text` | | Text to synthesize (single utterance) |
 | `--language` | | Language code (ja, en, zh, ko, es, fr, pt, pt-PT, sv) |
-| `-s, --speaker` | `0` | Speaker ID for multi-speaker models. Not with `--reference-audio` / `--speaker-embedding` (a JSONL line may give `speaker_id` and `speaker_embedding` together) |
+| `-s, --speaker` | `0` | Speaker ID for multi-speaker models. May be given with `--reference-audio` / `--speaker-embedding`: a model with a `sid` input gets the id and the embedding goes beside it. A negative id, and one >= config.json's `num_speakers` when that is above 1, stops with `piper-plus: speaker_id: out-of-range` before inference. A JSONL line's `speaker_id` wins over the flag |
 | `-f, --output-file` | | Output WAV path (`-` for stdout) |
 | `-d, --output-dir` | `.` | Output directory for generated files |
 | `--noise-scale` | config `inference.noise_scale`, else `0.4` | Generation noise scale, in `[0, 5]` (0 = deterministic). A given flag always wins; an unset one takes the model config's `inference` value |
@@ -179,7 +179,7 @@ before loading the model with `--streaming cannot be combined with --<flag>`
 | `--streaming` | `false` | Synthesize sentence by sentence and write each sentence to stdout as raw PCM int16 (no WAV header) as soon as it is synthesized. Not with `--output-file`, `--output-dir` or `--output-timing` |
 | `--output-raw` | `false` | Write raw PCM int16 to stdout (no WAV header); each input is synthesized as one utterance |
 | `--batch` | | Batch file with one text line per utterance |
-| `--json-input` | `false` | Boolean: read JSONL (`{phoneme_ids, speaker_id?, ...}` or `{text, language?, ...}`) from stdin. Piped stdin is also read without this flag, but only when neither `--text` nor `--batch` is given: those win over a pipe, so callers that always attach one (`docker run -i`, `subprocess.run(stdin=PIPE)`) can still use them. `--text`, `--batch` and `--json-input` are mutually exclusive. A line may give `speaker_id` and `speaker_embedding` together: a model with a `sid` input gets the id, and the embedding goes beside it (`speaker_embedding_mask` 1 when the model has one) |
+| `--json-input` | `false` | Boolean: read JSONL (`{phoneme_ids, speaker_id?, ...}` or `{text, language?, ...}`) from stdin. Piped stdin is also read without this flag, but only when neither `--text` nor `--batch` is given: those win over a pipe, so callers that always attach one (`docker run -i`, `subprocess.run(stdin=PIPE)`) can still use them. `--text`, `--batch` and `--json-input` are mutually exclusive. A line may give `speaker_id` and `speaker_embedding` together: a model with a `sid` input gets the id, and the embedding goes beside it (`speaker_embedding_mask` 1 when the model has one). The line's values win over `--speaker` / `--speaker-embedding`; only a missing key or `null` takes the flag's |
 | `--output-timing` | | Write phoneme timing to file |
 | `--timing-format` | `json` | Timing output format (json / tsv / srt) |
 | `--reference-audio` | | Voice cloning input WAV; use with a compatible encoder model and the published zs-v1 preprocessing flow |
@@ -233,15 +233,35 @@ with those, pass a precomputed `--speaker-embedding` instead.
 
 A failed run exits with status 1 and prints one line on stderr that starts
 with `piper-plus:` and a space (no stack trace), e.g.
-`piper-plus: output: missing (...) [synthesis failed on line 1]`; a
+`piper-plus: output: missing (...) [JSONL line 1]`; a
 contract error comes first and the CLI's context follows in brackets
 (`docs/spec/onnx-io-signature.toml` `[runtime_feed.cli]`). Output files are
 written through a temporary file and renamed, so a failed synthesis leaves
 no file and does not truncate an existing one (files of earlier `--batch`
-lines stay). In JSONL input, `speaker_id` / `language_id` must be JSON
-integers >= 0: a string, float or boolean is
-`piper-plus: speaker_id: wrong-dtype` (or `language_id`), a negative
-integer `...: out-of-range`, and `null` means not given.
+lines stay).
+
+Invalid input stops before inference with one
+`piper-plus: <field>: <code> (...)` line (the shared cases:
+`tests/fixtures/onnx_io_kinds/invalid_input_cases.json`):
+
+- a JSONL line that is not UTF-8 / JSON / an object: `jsonl: invalid-utf8` /
+  `invalid-json` / `wrong-dtype`, with ` [JSONL line N]` (N counts blank lines);
+- `phoneme_ids` missing (and no `text`) or `null`: `phoneme_ids: missing`; not
+  an array of JSON integers: `wrong-dtype`; `[]`: `empty`; outside int64,
+  negative or >= the model's symbol count (`num_symbols`, else the largest
+  `phoneme_id_map` id + 1): `out-of-range`;
+- `speaker_id` / `language_id` not a JSON integer: `wrong-dtype`; negative,
+  above int64, a speaker id >= `num_speakers` (when above 1) or a language id
+  outside the model's languages: `out-of-range`; `null` means not given;
+- `speaker_embedding` not a flat array of finite numbers (also on a model
+  without `speaker_embedding`): `speaker_embedding: wrong-dtype`; `[]` or another
+  width: `wrong-dim`; `null` means not given;
+- a `--language` the `language_id_map` lacks: `language_id: unknown-language-code`;
+- `--config` missing / unreadable, no config beside the model:
+  `config: missing` / `unreadable`; no `phoneme_id_map`: `config: missing-field`;
+- `--model` missing / not ONNX: `model: missing` / `invalid-onnx`;
+- `--reference-audio` / `--speaker-encoder-model` missing (the audio is checked
+  first): `speaker_audio: missing` / `speaker_encoder: missing`.
 
 ## API Reference / APIリファレンス
 
@@ -360,7 +380,7 @@ A `phoneme_ids` line may carry `prosody_features`, one A1/A2/A3 entry per phonem
 | Function | Default | Description |
 |----------|---------|-------------|
 | `WithLanguage(lang string)` | `""` | Target language code (ja, en, zh, ko, es, fr, pt, sv). |
-| `WithSpeakerID(id int64)` | `0` | Speaker ID for multi-speaker models. |
+| `WithSpeakerID(id int64)` | `0` | Speaker ID for multi-speaker models. A negative id, or one >= config.json's `num_speakers` when that is above 1, fails before inference with `piper-plus: speaker_id: out-of-range`. |
 | `WithNoiseScale(v float32)` | config `inference.noise_scale`, else `0.4` | Generation noise scale (higher = more variation). |
 | `WithLengthScale(v float32)` | config `inference.length_scale`, else `1.0` | Speech rate (< 1.0 = faster, > 1.0 = slower). |
 | `WithNoiseW(v float32)` | config `inference.noise_w`, else `0.5` | Duration predictor noise scale. |
@@ -434,7 +454,7 @@ Synthesize text to WAV audio.
 }
 ```
 
-**Response:** `audio/wav` (200) or `application/json` error. A scale outside its range (including an explicit `length_scale` of 0) is rejected with 400 and an error starting with `piper-plus: scales: <code>`; the CLI flags, `Synthesize`, `SynthesizeStream` and `SynthesizeFromIDs` reject it the same way.
+**Response:** `audio/wav` (200) or `application/json` `{"error": "..."}`. An error of the request's input is 400 with the one contract line as the error, before inference: a scale outside its range (including an explicit `length_scale` of 0) or not a number (`piper-plus: scales: <code>`), a `speaker` / `speaker_id` that is not an integer (`piper-plus: speaker_id: wrong-dtype`; a JSON `"1"`, `true` or `1.7` too) or is negative / >= `num_speakers` (`out-of-range`), and a language the model's `language_id_map` lacks (`piper-plus: language_id: unknown-language-code`). A model without a float32 `output` is 500 with `piper-plus: output: missing` / `wrong-dtype`; any other failure is 500 `synthesis failed` (`docs/spec/onnx-io-signature.toml` `[runtime_feed.http]`). The CLI flags, `Synthesize`, `SynthesizeStream` and `SynthesizeFromIDs` reject the same inputs the same way.
 
 ```bash
 # GET example
@@ -557,14 +577,18 @@ flags such as `--text`, `--language`, or `--noise-scale` are not available to `s
 
 | Type | Description |
 |------|-------------|
-| `ModelLoadError` | Model loading failure (wraps underlying error). |
-| `ConfigError` | Configuration file error (missing, invalid JSON, validation). |
+| `ModelLoadError` | Model loading failure (wraps underlying error). `Code` `missing` / `invalid-onnx`: `piper-plus: model: <code> (<path>: <reason>)`. |
+| `ConfigError` | Configuration file error. `Code` `missing` / `unreadable` / `invalid-json` / `missing-field` (no `phoneme_id_map`): `piper-plus: config: <code> (<path>: <reason>)`; other validation errors keep the `piperplus: config error` form. |
+| `PhonemeIDsError` | `piper-plus: phoneme_ids: <code>`: a JSONL `phoneme_ids` that is `missing`, `empty`, not integers (`wrong-dtype`), or an id outside int64 / negative / >= the model's symbol count (`out-of-range`; `SynthesizeFromIDs` checks the symbol count too). |
+| `JSONLLineError` | `piper-plus: jsonl: <code>`: a JSONL line that is not UTF-8 (`invalid-utf8`), not JSON (`invalid-json`) or not an object (`wrong-dtype`). |
+| `LanguageCodeError` | `piper-plus: language_id: unknown-language-code (...)`: a language code the `language_id_map` lacks. Wraps `ErrUnsupportedLang`. |
+| `InputFileError` | `piper-plus: speaker_audio: missing` / `piper-plus: speaker_encoder: missing`: a voice cloning file that is not there (`EncodeFile`, `NewSpeakerEncoder`, `CheckSpeakerAudioFile`, `CheckSpeakerEncoderFile`). |
 | `InferenceError` | ONNX Runtime inference error. |
 | `PhonemeError` | Phonemization error for a specific language/phoneme. |
 | `PhonemeIDNotFoundError` | Missing phoneme in the ID map. |
 | `ProsodyFeaturesError` | Malformed `prosody_features` in a JSONL line; `Code` is one of the `ProsodyErr*` constants. |
-| `JSONLIDError` | `speaker_id` / `language_id` in a JSONL line that is not a JSON integer >= 0 (`piper-plus: speaker_id: wrong-dtype` / `out-of-range`). |
-| `SpeakerEmbeddingError` | `piper-plus: speaker_embedding: <code>`. `wrong-dim`: a caller embedding whose size is not the model's `speaker_embedding` width (`Voice.SpeakerEmbeddingDim()`), returned before inference. `dim-unknown` / `config-dim-mismatch` / `invalid-config-dim`: `LoadVoice` fails because the width cannot be resolved (a dynamic graph width needs config.json's `speaker_embedding_dim`; a static one must match it; the value must be a positive JSON integer). |
+| `JSONLIDError` | `speaker_id` / `language_id` in a JSONL line that is not a JSON integer >= 0 (`piper-plus: speaker_id: wrong-dtype` / `out-of-range`), and a speaker id the voice refuses (negative, or >= config.json's `num_speakers` when that is above 1). |
+| `SpeakerEmbeddingError` | `piper-plus: speaker_embedding: <code>`. `wrong-dtype`: a JSONL `speaker_embedding` that is not a flat array of finite numbers. `wrong-dim`: a caller embedding (an empty, non-nil one included; nil is no embedding) whose size is not the model's `speaker_embedding` width (`Voice.SpeakerEmbeddingDim()`), returned before inference. `dim-unknown` / `config-dim-mismatch` / `invalid-config-dim`: `LoadVoice` fails because the width cannot be resolved (a dynamic graph width needs config.json's `speaker_embedding_dim`; a static one must match it; the value must be a positive JSON integer). |
 | `OutputDtypeError` | The model's `output` (audio) is not float32 (`piper-plus: output: wrong-dtype`). |
 | `OutputMissingError` | The model has no output named `output` (`piper-plus: output: missing`); no other output is read as the audio. |
 | `DurationsError` | Why a model gives no durations (so no phoneme timing): `piper-plus: durations: wrong-dtype` (the `durations` output is not float32; it is ignored), `missing` or `unavailable` (`Voice.DurationsUnavailable()`). The CLI's `--output-timing` then writes the audio, prints one such line per timing file not written (also with `--quiet`) and exits 0. |

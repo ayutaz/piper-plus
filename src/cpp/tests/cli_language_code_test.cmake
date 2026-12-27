@@ -201,7 +201,7 @@ run_case(quiet_unknown_code_errors fail "" "xx.*available: en, es, fr, ja, pt, z
   --quiet ${common} --language xx --text "hello")
 
 # An empty code is no language (rule 8): no error, no warning.
-set(no_language_message "Unknown language|no language_id_map")
+set(no_language_message "unknown-language-code|no language_id_map")
 run_case_without(empty_language "" "${no_language_message}" TRUE
   --model "${MODEL}" --output_file "${out_wav}" --text "hello")
 run_case_without(empty_language_no_map "" "${no_language_message}" TRUE

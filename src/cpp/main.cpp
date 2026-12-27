@@ -1,7 +1,12 @@
+#include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
+#include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -54,6 +59,7 @@
 #include "ssml.hpp"
 #include "ssml_synth.hpp"
 #include "text_sanitize.hpp"
+#include "utf8.h"
 
 using namespace std;
 using json = nlohmann::json;
@@ -193,9 +199,9 @@ const string RunConfig::FORMAT_SRT = "srt";
 void parseArgs(int argc, char *argv[], RunConfig &runConfig);
 void rawOutputProc(vector<int16_t>& sharedAudioBuffer, mutex& mutAudio, condition_variable& cvAudio,
                    bool& audioReady, bool& audioFinished, std::atomic<bool>& stdoutClosed);
-void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperConfig,
-                 piper::Voice &voice, piper::SynthesisResult &result,
-                 bool jsonInput, std::unique_ptr<piper::CustomDictionary> &customDict);
+void processLine(string line, RunConfig& runConfig, piper::PiperConfig& piperConfig,
+                 piper::Voice& voice, piper::SynthesisResult& result, bool jsonInput,
+                 std::unique_ptr<piper::CustomDictionary>& customDict, std::size_t jsonlLine = 0);
 
 // The CLI rule for a speaker embedding given by --speaker-embedding
 // (docs/spec/onnx-io-signature.toml [runtime_feed]): a model with
@@ -256,9 +262,17 @@ static std::optional<std::int64_t> jsonlNonNegativeId(const json& lineRoot, cons
                                 ", expected an integer >= 0)");
 }
 
-// A JSONL line's "speaker_embedding": an array of numbers whose length is the
-// width resolved at load (ModelSession::speakerEmbeddingDim), not fitted to the model
-// ([runtime_feed].speaker_embedding_width_error); null is "not given".
+// A JSONL line's "speaker_embedding" (docs/spec/onnx-io-signature.toml
+// [runtime_feed.jsonl_speaker_embedding]): a flat array of finite JSON
+// numbers (not booleans) that fit float32. Anything else -- a value that is
+// not an array ("abc", 123, {}), an element that is not a number ("0.5",
+// true, null, a nested array), a number float32 cannot hold -- throws
+// "piper-plus: speaker_embedding: wrong-dtype", on every model. On a model
+// whose graph declares speaker_embedding the length must be the width
+// resolved at load (ModelSession::speakerEmbeddingDim), not fitted to it: an
+// empty [] is wrong-dim like any other wrong length (it used to mean "no
+// embedding" and dropped the --speaker-embedding of the flag). null or a
+// missing key is "not given".
 static std::optional<std::vector<float>> jsonlSpeakerEmbedding(const json& lineRoot,
                                                                const piper::ModelSession& session) {
     if (!lineRoot.contains("speaker_embedding") || lineRoot["speaker_embedding"].is_null()) {
@@ -266,24 +280,237 @@ static std::optional<std::vector<float>> jsonlSpeakerEmbedding(const json& lineR
     }
     const json& value = lineRoot["speaker_embedding"];
     if (!value.is_array()) {
-        throw std::invalid_argument("piper-plus: speaker_embedding: wrong-rank (" +
+        throw std::invalid_argument("piper-plus: speaker_embedding: wrong-dtype (" +
                                     std::string(value.type_name()) +
                                     ", expected an array of numbers)");
     }
     std::vector<float> emb;
     emb.reserve(value.size());
-    for (const auto& element : value) {
+    for (std::size_t i = 0; i < value.size(); ++i) {
+        const json& element = value[i];
         if (!element.is_number()) {
-            throw std::invalid_argument("piper-plus: speaker_embedding: wrong-dtype (" +
-                                        std::string(element.type_name()) +
-                                        " element, expected numbers)");
+            throw std::invalid_argument("piper-plus: speaker_embedding: wrong-dtype (element " +
+                                        std::to_string(i) + " is " + element.type_name() +
+                                        ", expected a number)");
         }
-        emb.push_back(element.get<float>());
+        const double v = element.get<double>();
+        if (!std::isfinite(v) ||
+            std::fabs(v) > static_cast<double>(std::numeric_limits<float>::max())) {
+            throw std::invalid_argument("piper-plus: speaker_embedding: wrong-dtype (element " +
+                                        std::to_string(i) + " " + element.dump() +
+                                        " is not a finite float32)");
+        }
+        emb.push_back(static_cast<float>(v));
     }
     if (session.hasSpeakerEmbeddingInput || session.hasSpeakerEmbedding) {
+        if (emb.empty()) {
+            throw std::invalid_argument(
+                "piper-plus: speaker_embedding: wrong-dim (got 0 values, the speaker_embedding "
+                "input is " +
+                std::to_string(session.speakerEmbeddingDim) + " wide)");
+        }
         piper::checkSpeakerEmbeddingWidth(emb, session);
     }
     return emb;
+}
+
+// The bound of a phoneme id (docs/spec/inference-input-contract.toml
+// [phoneme_ids.jsonl] upper_bound, first that applies): config.json
+// num_symbols when it is a JSON integer > 0, else the largest id in
+// phoneme_id_map + 1, else none.
+static std::optional<std::int64_t> phonemeIdUpperBound(const json& configRoot) {
+    if (configRoot.contains("num_symbols")) {
+        const json& n = configRoot["num_symbols"];
+        if (n.is_number_unsigned() || n.is_number_integer()) {
+            const auto v =
+                n.is_number_unsigned()
+                    ? static_cast<std::int64_t>(std::min<std::uint64_t>(
+                          n.get<std::uint64_t>(),
+                          static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())))
+                    : n.get<std::int64_t>();
+            if (v > 0) return v;
+        }
+    }
+    std::optional<std::int64_t> largest;
+    if (configRoot.contains("phoneme_id_map") && configRoot["phoneme_id_map"].is_object()) {
+        for (const auto& item : configRoot["phoneme_id_map"].items()) {
+            const json& ids = item.value();
+            if (!ids.is_array()) continue;
+            for (const auto& id : ids) {
+                if (!id.is_number_integer()) continue;
+                const auto v = id.get<std::int64_t>();
+                if (!largest || v > *largest) largest = v;
+            }
+        }
+    }
+    if (largest) return *largest + 1;
+    return std::nullopt;
+}
+
+// A JSONL line's "phoneme_ids" (docs/spec/inference-input-contract.toml
+// [phoneme_ids.jsonl]): an array of JSON integers, each in [0, upperBound).
+// A value that is not an array and an element that is not a JSON integer
+// ("a", 4.5, true, null) throw "piper-plus: phoneme_ids: wrong-dtype"; []
+// throws "...: empty"; an element outside int64, negative, or not below the
+// bound throws "...: out-of-range". nlohmann holds an integer >= 2^64 or below
+// -2^63 as a float, so such an element is wrong-dtype here (the contract's
+// known difference integer-beyond-2p64-as-float). The caller has checked
+// that the key is there and not null.
+static std::vector<piper::PhonemeId> jsonlPhonemeIds(const json& value,
+                                                     std::optional<std::int64_t> upperBound) {
+    if (!value.is_array()) {
+        throw std::invalid_argument("piper-plus: phoneme_ids: wrong-dtype (" +
+                                    std::string(value.type_name()) +
+                                    ", expected an array of integers)");
+    }
+    if (value.empty()) {
+        throw std::invalid_argument("piper-plus: phoneme_ids: empty (the array has no ids)");
+    }
+    std::vector<piper::PhonemeId> ids;
+    ids.reserve(value.size());
+    for (std::size_t i = 0; i < value.size(); ++i) {
+        const json& element = value[i];
+        const std::string where = "element " + std::to_string(i) + " ";
+        std::int64_t id = 0;
+        if (element.is_number_unsigned()) {
+            const auto u = element.get<std::uint64_t>();
+            if (u > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+                throw std::invalid_argument("piper-plus: phoneme_ids: out-of-range (" + where +
+                                            element.dump() + " is outside int64)");
+            }
+            id = static_cast<std::int64_t>(u);
+        } else if (element.is_number_integer()) {
+            id = element.get<std::int64_t>();
+        } else {
+            throw std::invalid_argument("piper-plus: phoneme_ids: wrong-dtype (" + where +
+                                        element.dump() + " is " + element.type_name() +
+                                        ", expected an integer)");
+        }
+        if (id < 0) {
+            throw std::invalid_argument("piper-plus: phoneme_ids: out-of-range (" + where +
+                                        std::to_string(id) + " is negative)");
+        }
+        if (upperBound && id >= *upperBound) {
+            throw std::invalid_argument("piper-plus: phoneme_ids: out-of-range (" + where +
+                                        std::to_string(id) + " is not below the symbol count " +
+                                        std::to_string(*upperBound) + ")");
+        }
+        ids.push_back(id);
+    }
+    return ids;
+}
+
+// A JSONL line's string field (text, output_file, speaker): std::nullopt when
+// absent or null; another type throws "piper-plus: <key>: wrong-dtype".
+static std::optional<std::string> jsonlString(const json& lineRoot, const char* key) {
+    if (!lineRoot.contains(key) || lineRoot[key].is_null()) {
+        return std::nullopt;
+    }
+    const json& value = lineRoot[key];
+    if (!value.is_string()) {
+        throw std::invalid_argument(std::string("piper-plus: ") + key + ": wrong-dtype (" +
+                                    value.type_name() + ", expected a string)");
+    }
+    return value.get<std::string>();
+}
+
+// One JSONL line as a JSON object (docs/spec/inference-input-contract.toml
+// [jsonl]). Bytes that are not UTF-8 throw "piper-plus: jsonl: invalid-utf8",
+// text that is not JSON "piper-plus: jsonl: invalid-json", and a line whose
+// top level is not an object "piper-plus: jsonl: wrong-dtype" (main() adds
+// " [JSONL line N]"). nlohmann refuses a number that overflows float64 (1e400)
+// while parsing (out_of_range 406); the training-side Python reads it as an
+// infinity and refuses it as an error of its field, so the line is refused
+// the same way here: the field that held the number gets its own code.
+namespace {
+class JsonlLineSax {
+   public:
+    explicit JsonlLineSax(json& root) : dom_(root, /*allow_exceptions=*/false) {}
+
+    bool null() { return dom_.null(); }
+    bool boolean(bool v) { return dom_.boolean(v); }
+    bool number_integer(json::number_integer_t v) { return dom_.number_integer(v); }
+    bool number_unsigned(json::number_unsigned_t v) { return dom_.number_unsigned(v); }
+    bool number_float(json::number_float_t v, const json::string_t& s) {
+        return dom_.number_float(v, s);
+    }
+    bool string(json::string_t& v) { return dom_.string(v); }
+    bool binary(json::binary_t& v) { return dom_.binary(v); }
+    bool start_object(std::size_t n) {
+        ++depth_;
+        return dom_.start_object(n);
+    }
+    bool key(json::string_t& k) {
+        if (depth_ == 1) topKey_ = k;
+        return dom_.key(k);
+    }
+    bool end_object() {
+        --depth_;
+        return dom_.end_object();
+    }
+    bool start_array(std::size_t n) {
+        ++depth_;
+        return dom_.start_array(n);
+    }
+    bool end_array() {
+        --depth_;
+        return dom_.end_array();
+    }
+    bool parse_error(std::size_t /*position*/, const std::string& /*token*/,
+                     const nlohmann::detail::exception& ex) {
+        errorId = ex.id;
+        errorText = ex.what();
+        // "[json.exception.parse_error.101] parse error at ..." -> "parse error at ..."
+        const auto close = errorText.find("] ");
+        if (errorText.rfind("[json.exception.", 0) == 0 && close != std::string::npos) {
+            errorText = errorText.substr(close + 2);
+        }
+        errorKey = depth_ >= 1 ? topKey_ : std::string{};
+        return false;
+    }
+
+    int errorId = 0;
+    std::string errorText;
+    std::string errorKey;
+
+   private:
+    nlohmann::detail::json_sax_dom_parser<json> dom_;
+    int depth_ = 0;
+    std::string topKey_;
+};
+}  // namespace
+
+static json parseJsonlLine(const std::string& line) {
+    const auto invalid = utf8::find_invalid(line.begin(), line.end());
+    if (invalid != line.end()) {
+        std::ostringstream reason;
+        reason << "byte 0x" << std::hex << std::setw(2) << std::setfill('0')
+               << static_cast<unsigned>(static_cast<unsigned char>(*invalid)) << std::dec
+               << " at offset " << (invalid - line.begin()) << " is not UTF-8";
+        throw std::invalid_argument("piper-plus: jsonl: invalid-utf8 (" + reason.str() + ")");
+    }
+    json root;
+    JsonlLineSax sax(root);
+    if (!json::sax_parse(line, &sax)) {
+        // out_of_range.406: a number beyond float64, refused as its field's error.
+        static const std::map<std::string, std::string> fieldError = {
+            {"speaker_embedding", "piper-plus: speaker_embedding: wrong-dtype"},
+            {"phoneme_ids", "piper-plus: phoneme_ids: wrong-dtype"},
+            {"speaker_id", "piper-plus: speaker_id: wrong-dtype"},
+            {"language_id", "piper-plus: language_id: wrong-dtype"},
+            {"prosody_features", "piper-plus: prosody_features: invalid-element"},
+        };
+        const auto field = fieldError.find(sax.errorKey);
+        if (sax.errorId == 406 && field != fieldError.end()) {
+            throw std::invalid_argument(field->second + " (" + sax.errorText + ")");
+        }
+        throw std::invalid_argument("piper-plus: jsonl: invalid-json (" + sax.errorText + ")");
+    }
+    if (!root.is_object()) {
+        throw std::invalid_argument(std::string("piper-plus: jsonl: wrong-dtype (the line is ") +
+                                    root.type_name() + ", expected an object)");
+    }
+    return root;
 }
 
 // The durations warning of the line being synthesized
@@ -490,7 +717,19 @@ int main(int argc, char *argv[]) {
 #endif
 
   RunConfig runConfig;
-  parseArgs(argc, argv, runConfig);
+  // The C++ CLI parses its arguments by hand: an argument it cannot use is
+  // one "piper-plus: ..." line and exit 1, never an abort on an uncaught
+  // exception (docs/spec/onnx-io-signature.toml [runtime_feed.cli]
+  // argument_syntax_errors).
+  try {
+      parseArgs(argc, argv, runConfig);
+  } catch (const std::exception& e) {
+      const std::string message = e.what();
+      cerr << (message.rfind("piper-plus: ", 0) == 0 ? message
+                                                     : "piper-plus: arguments: " + message)
+           << endl;
+      return EXIT_FAILURE;
+  }
 
   // Audio or timing written to the process's own stderr: nothing else goes to
   // that stream, so the log is off ([std_device].nothing_else_on_that_stream).
@@ -555,6 +794,27 @@ int main(int argc, char *argv[]) {
   spdlog::info("Loaded voice in {} second(s)",
                chrono::duration<double>(endTime - startTime).count());
 
+  // --speaker: below config num_speakers when that is > 1, and never
+  // negative, checked before any ORT run ("piper-plus: speaker_id:
+  // out-of-range", inference-input-contract.toml [speaker_id]). A JSONL
+  // line's speaker_id is checked per line (processLine).
+  if (runConfig.speakerId) {
+      try {
+          piper::checkSpeakerId(*runConfig.speakerId, voice.modelConfig);
+      } catch (const std::invalid_argument& e) {
+          cerr << e.what() << endl;
+          return EXIT_FAILURE;
+      }
+  }
+
+  // Text input needs phoneme_id_map ([config_file.missing_field]); JSONL
+  // phoneme ids do not.
+  if (!runConfig.jsonInput && !runConfig.testMode && !voice.configRoot.contains("phoneme_id_map")) {
+      cerr << "piper-plus: config: missing-field (" << runConfig.modelConfigPath.string()
+           << ": phoneme_id_map, needed for text input)" << endl;
+      return EXIT_FAILURE;
+  }
+
   // ORT warmup (docs/spec/ort-session-contract.toml [warmup]). The flag is
   // checked here; PIPER_PLUS_DISABLE_WARMUP inside warmupModel(). This call
   // was lost in #579, leaving --no-warmup with nothing to switch off (#1073).
@@ -579,7 +839,8 @@ int main(int argc, char *argv[]) {
                            selection.languageId.value());
           }
       } catch (const piper::LanguageCodeError& e) {
-          cerr << "piper-plus: --language: " << e.what() << endl;
+          // "piper-plus: language_id: unknown-language-code / out-of-range (...)"
+          cerr << e.what() << endl;
           return EXIT_FAILURE;
       }
   }
@@ -646,14 +907,13 @@ int main(int argc, char *argv[]) {
   //                      intent. Use the Python/Rust runtime to pre-compute
   //                      the embedding and pass it via --speaker-embedding.
   if (runConfig.referenceAudioPath) {
-    spdlog::error(
-        "--reference-audio is not yet implemented in the C++ runtime. "
-        "Speaker Encoder (ECAPA-TDNN) inference is not wired up yet "
-        "(see src/cpp/piper_plus_c_api.cpp speaker_encoder stub). "
-        "Workaround: pre-compute the embedding with the Python or Rust "
-        "runtime, save it as raw float32 little-endian, and pass it via "
-        "--speaker-embedding <path>.");
-    return EXIT_FAILURE;
+      // One plain line, also under --quiet ([runtime_feed.cli]).
+      cerr << "piper-plus: reference-audio: not-implemented (the C++ runtime has no "
+              "speaker encoder; pre-compute the embedding with the Python or Rust "
+              "runtime, save it as raw float32 little-endian or .npy, and pass it via "
+              "--speaker-embedding <path>)"
+           << endl;
+      return EXIT_FAILURE;
   }
   if (runConfig.speakerEmbeddingPath) {
       // Read once, as .npy or raw float32 told apart by the file's magic, like
@@ -735,11 +995,19 @@ int main(int argc, char *argv[]) {
               inputRejected = true;
           }
       } else {
-          // Interactive mode: read lines from stdin
+          // Interactive mode: read lines from stdin. In JSON input mode a blank
+          // line is no utterance, and N of "[JSONL line N]" counts every
+          // physical line, blank ones included ([jsonl] line_number).
+          std::size_t physicalLine = 0;
           while (getline(cin, line)) {
+              ++physicalLine;
+              if (runConfig.jsonInput &&
+                  line.find_first_not_of(" \t\r\n\f\v") == std::string::npos) {
+                  continue;
+              }
               try {
                   processLine(line, runConfig, piperConfig, voice, result, runConfig.jsonInput,
-                              customDict);
+                              customDict, physicalLine);
               } catch (const std::length_error& e) {
                   spdlog::error("Input line skipped: {}", e.what());
                   inputRejected = true;
@@ -876,379 +1144,389 @@ static void writeWavFromBuffer(const vector<int16_t> &audioBuffer,
             sizeof(int16_t) * audioBuffer.size());
 }
 
-void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperConfig,
-                 piper::Voice &voice, piper::SynthesisResult &result,
-                 bool jsonInput, std::unique_ptr<piper::CustomDictionary> &customDict) {
-  auto outputType = runConfig.outputType;
-  auto speakerId = voice.synthesisConfig.speakerId;
-  auto languageId = voice.synthesisConfig.languageId;
-  auto europeanPortuguese = voice.synthesisConfig.europeanPortuguese;
-  auto speakerEmbedding = voice.synthesisConfig.speakerEmbedding;
-  std::optional<filesystem::path> maybeOutputPath = runConfig.outputPath;
-  // The output path as the user wrote it (-f, or the JSONL line's
-  // output_file): opened as is and named by an error line.
-  std::string outputGiven = runConfig.outputGiven;
+void processLine(string line, RunConfig& runConfig, piper::PiperConfig& piperConfig,
+                 piper::Voice& voice, piper::SynthesisResult& result, bool jsonInput,
+                 std::unique_ptr<piper::CustomDictionary>& customDict, std::size_t jsonlLine) {
+    auto outputType = runConfig.outputType;
+    auto speakerId = voice.synthesisConfig.speakerId;
+    auto languageId = voice.synthesisConfig.languageId;
+    auto europeanPortuguese = voice.synthesisConfig.europeanPortuguese;
+    auto speakerEmbedding = voice.synthesisConfig.speakerEmbedding;
+    std::optional<filesystem::path> maybeOutputPath = runConfig.outputPath;
+    // The output path as the user wrote it (-f, or the JSONL line's
+    // output_file): opened as is and named by an error line.
+    std::string outputGiven = runConfig.outputGiven;
 
-  // One SynthesisResult is shared by every stdin line, and the timing file is
-  // rewritten per line, so the timing fields must start empty for each line.
-  // The library entry points reset them too, but the SSML branch below
-  // synthesizes into per-segment results and never touches `result`, which
-  // would otherwise publish the PREVIOUS line's phonemes as this line's
-  // timing (issue #652). audioSeconds / inferSeconds are deliberately left
-  // alone: their cross-line accumulation is the existing RTF semantics.
-  result.phonemeTimings.clear();
-  result.hasTimingInfo = false;
-  g_lineDurationsWarning.reset();
+    // One SynthesisResult is shared by every stdin line, and the timing file is
+    // rewritten per line, so the timing fields must start empty for each line.
+    // The library entry points reset them too, but the SSML branch below
+    // synthesizes into per-segment results and never touches `result`, which
+    // would otherwise publish the PREVIOUS line's phonemes as this line's
+    // timing (issue #652). audioSeconds / inferSeconds are deliberately left
+    // alone: their cross-line accumulation is the existing RTF semantics.
+    result.phonemeTimings.clear();
+    result.hasTimingInfo = false;
+    g_lineDurationsWarning.reset();
 
-  // Samples this line handed to the output sink. The timing aggregate total is
-  // the emitted stream length per `[concatenation].aggregate_total_duration_ms`
-  // (issue #662), and nothing in SynthesisResult carries it: `audioSeconds`
-  // sums the per-unit decoder output and excludes the inter-unit silence, and
-  // adding a field would change the struct's layout, which the ABI gate
-  // (`ABI diff (libpiper_plus.so head vs base)`) treats as a break. Every
-  // output mode therefore records it here.
-  std::size_t emittedSamples = 0;
+    // Samples this line handed to the output sink. The timing aggregate total is
+    // the emitted stream length per `[concatenation].aggregate_total_duration_ms`
+    // (issue #662), and nothing in SynthesisResult carries it: `audioSeconds`
+    // sums the per-unit decoder output and excludes the inter-unit silence, and
+    // adding a field would change the struct's layout, which the ABI gate
+    // (`ABI diff (libpiper_plus.so head vs base)`) treats as a break. Every
+    // output mode therefore records it here.
+    std::size_t emittedSamples = 0;
 
-  // External prosody features (from JSON input)
-  std::vector<piper::ProsodyFeature> externalProsody;
-  const std::vector<piper::ProsodyFeature> *externalProsodyPtr = nullptr;
+    // External prosody features (from JSON input)
+    std::vector<piper::ProsodyFeature> externalProsody;
+    const std::vector<piper::ProsodyFeature>* externalProsodyPtr = nullptr;
 
-  // External phoneme IDs (from JSON input). When non-empty, bypasses G2P
-  // entirely and feeds the IDs straight into piper::synthesize. Mirrors
-  // the Rust / Go / C# / Python `phoneme_ids` JSONL contract.
-  std::vector<piper::PhonemeId> externalPhonemeIds;
+    // External phoneme IDs (from JSON input). When non-empty, bypasses G2P
+    // entirely and feeds the IDs straight into piper::synthesize. Mirrors
+    // the Rust / Go / C# / Python `phoneme_ids` JSONL contract.
+    std::vector<piper::PhonemeId> externalPhonemeIds;
 
-  if (jsonInput) {
-    // Each line is a JSON object
-    json lineRoot = json::parse(line);
-
-    if (lineRoot.contains("phoneme_ids")) {
-      // Direct phoneme IDs path (G2P bypass)
-      for (const auto &id : lineRoot["phoneme_ids"]) {
-        externalPhonemeIds.push_back(id.get<piper::PhonemeId>());
-      }
-      // text becomes optional when phoneme_ids is present
-      line = lineRoot.value("text", std::string{});
-    } else {
-      // Text is required when phoneme_ids is absent
-      line = lineRoot["text"].get<std::string>();
-    }
-
-    if (lineRoot.contains("output_file") && runConfig.streamingMode) {
-        // --streaming writes every line to stdout (issue #1089); say so rather
-        // than drop the field without a word.
-        spdlog::warn(
-            "--streaming writes raw PCM to stdout; the line's "
-            "\"output_file\" ({}) is not written",
-            lineRoot["output_file"].dump());
-    } else if (lineRoot.contains("output_file")) {
-        // Override output WAV file path
-        outputType = OUTPUT_FILE;
-        outputGiven = lineRoot["output_file"].get<std::string>();
-        maybeOutputPath = filesystem::path(outputGiven);
-    }
-
-    if (auto sid = jsonlNonNegativeId(lineRoot, "speaker_id")) {
-        // Override speaker id
-        voice.synthesisConfig.speakerId = static_cast<piper::SpeakerId>(*sid);
-    } else if (lineRoot.contains("speaker")) {
-        // Resolve to id using speaker id map
-        auto speakerName = lineRoot["speaker"].get<std::string>();
-        if ((voice.modelConfig.speakerIdMap) &&
-            (voice.modelConfig.speakerIdMap->count(speakerName) > 0)) {
-            voice.synthesisConfig.speakerId = (*voice.modelConfig.speakerIdMap)[speakerName];
-        } else {
-            spdlog::warn("No speaker named: {}", speakerName);
-        }
-    }
-
-    // The line's language_id / language follow the --language rules: an
-    // unknown code or an out-of-range id ends the run (an id is out of range
-    // outside [0, num_languages) also without a language_id_map when
-    // num_languages >= 2), a model without a language_id_map and with
-    // num_languages <= 1 warns once (Issue #1019 / #1399, language_code.hpp).
-    // Before that, language_id must be a JSON integer >= 0 (else one
-    // wrong-dtype / out-of-range line, [runtime_feed.jsonl_ids]); null is
-    // "not given", as is "language": "". The id resolved here is fed as is:
-    // the engine does not narrow it ([runtime_feed].lid).
-    const auto jsonLid = jsonlNonNegativeId(lineRoot, "language_id");
-    const bool lineHasLanguage =
-        lineRoot.contains("language") && !lineRoot["language"].is_null() &&
-        !(lineRoot["language"].is_string() && lineRoot["language"].get<std::string>().empty());
-    if (jsonLid || lineHasLanguage) {
+    if (jsonInput) {
+        // Every error of the line's input is one "piper-plus: <field>: <code>
+        // (...)" line that ends with " [JSONL line N]" (N: the physical stdin line,
+        // blank lines counted; docs/spec/inference-input-contract.toml [jsonl]),
+        // thrown before anything is synthesized; main() prints it and exits 1.
         try {
-            const auto selection =
-                jsonLid ? piper::resolveLanguageId(*jsonLid, voice.modelConfig)
-                        : piper::resolveLanguageCode(lineRoot["language"].get<std::string>(),
-                                                     voice.modelConfig);
-            static bool warnedNoMap = false;
-            if (!selection.warning.empty() && !warnedNoMap) {
-                spdlog::warn("{}", selection.warning);
-                warnedNoMap = true;
+            const json lineRoot = parseJsonlLine(line);
+
+            // phoneme_ids (G2P bypass) when given; else the line's text. A line
+            // with neither (or "phoneme_ids": null and no text) is
+            // "phoneme_ids: missing" ([phoneme_ids.jsonl]).
+            const auto text = jsonlString(lineRoot, "text");
+            if (lineRoot.contains("phoneme_ids") && !lineRoot["phoneme_ids"].is_null()) {
+                externalPhonemeIds =
+                    jsonlPhonemeIds(lineRoot["phoneme_ids"], phonemeIdUpperBound(voice.configRoot));
+                // text becomes optional when phoneme_ids is present
+                line = text.value_or(std::string{});
+            } else if (text) {
+                line = *text;
+            } else {
+                throw std::invalid_argument(
+                    "piper-plus: phoneme_ids: missing (the line has neither phoneme_ids nor text)");
             }
-            piper::applyLanguageSelection(voice.synthesisConfig, selection);
-        } catch (const piper::LanguageCodeError& e) {
-            cerr << "piper-plus: JSON input: " << e.what() << endl;
-            exit(EXIT_FAILURE);
-        }
-    }
 
-    // Override speaker embedding from a JSON array of floats. Unlike
-    // --speaker-embedding it is not fitted to the model: its length must be
-    // the voice's speaker_embedding width (#1082), else it throws
-    // "piper-plus: speaker_embedding: wrong-dim", which main() prints as the
-    // line's one error line.
-    if (auto emb = jsonlSpeakerEmbedding(lineRoot, voice.session)) {
-        if (voice.session.hasSpeakerEmbeddingInput || voice.session.hasSpeakerEmbedding) {
-            voice.synthesisConfig.speakerEmbedding = std::move(*emb);
-        } else {
-            spdlog::warn(
-                "Model has no speaker_embedding input; the JSONL "
-                "speaker_embedding is ignored.");
-        }
-    }
+            if (lineRoot.contains("output_file") && runConfig.streamingMode) {
+                // --streaming writes every line to stdout (issue #1089); say so rather
+                // than drop the field without a word.
+                spdlog::warn(
+                    "--streaming writes raw PCM to stdout; the line's "
+                    "\"output_file\" ({}) is not written",
+                    lineRoot["output_file"].dump());
+            } else if (auto outputFile = jsonlString(lineRoot, "output_file")) {
+                // Override output WAV file path
+                outputType = OUTPUT_FILE;
+                outputGiven = *outputFile;
+                maybeOutputPath = filesystem::path(outputGiven);
+            }
 
-    // prosody_features: object / [a1,a2,a3] / null per phoneme id, validated
-    // here (before short-text padding, with or without the model input) per
-    // docs/spec/inference-input-contract.toml [prosody_features.jsonl]. Lines
-    // that carry `text` instead of `phoneme_ids` ignore the field: their
-    // prosody comes from G2P (Issue #1086).
-    if (!externalPhonemeIds.empty()) {
-        try {
-            if (auto rows = piper::parseJsonlProsody(lineRoot, externalPhonemeIds.size())) {
-                for (const auto& row : *rows) {
-                    externalProsody.push_back(piper::ProsodyFeature{row[0], row[1], row[2]});
+            // speaker_id: a JSON integer >= 0 ([runtime_feed.jsonl_ids]) below
+            // config num_speakers when that is > 1 ([speaker_id]); it wins over
+            // --speaker (cli-flag-contract.toml [speaker_resolution]).
+            if (auto sid = jsonlNonNegativeId(lineRoot, "speaker_id")) {
+                piper::checkSpeakerId(*sid, voice.modelConfig);
+                voice.synthesisConfig.speakerId = static_cast<piper::SpeakerId>(*sid);
+            } else if (auto speakerName = jsonlString(lineRoot, "speaker")) {
+                // Resolve to id using speaker id map
+                if ((voice.modelConfig.speakerIdMap) &&
+                    (voice.modelConfig.speakerIdMap->count(*speakerName) > 0)) {
+                    voice.synthesisConfig.speakerId =
+                        (*voice.modelConfig.speakerIdMap)[*speakerName];
+                } else {
+                    spdlog::warn("No speaker named: {}", *speakerName);
                 }
-                externalProsodyPtr = &externalProsody;
             }
-        } catch (const piper::JsonlProsodyError& e) {
-            cerr << e.what() << endl;
-            exit(EXIT_FAILURE);
+
+            // The line's language_id / language follow the --language rules: an
+            // unknown code ("language_id: unknown-language-code") or an
+            // out-of-range id ("language_id: out-of-range") ends the run (an id is
+            // out of range outside [0, num_languages) also without a
+            // language_id_map when num_languages >= 2), a model without a
+            // language_id_map and with num_languages <= 1 warns once (Issue #1019 /
+            // #1399, language_code.hpp). Before that, language_id must be a JSON
+            // integer >= 0 (else one wrong-dtype / out-of-range line,
+            // [runtime_feed.jsonl_ids]) and language a string; null is "not given",
+            // as is "language": "". The id resolved here is fed as is: the engine
+            // does not narrow it ([runtime_feed].lid).
+            const auto jsonLid = jsonlNonNegativeId(lineRoot, "language_id");
+            std::optional<std::string> lineLanguage;
+            if (lineRoot.contains("language") && !lineRoot["language"].is_null()) {
+                if (!lineRoot["language"].is_string()) {
+                    throw std::invalid_argument(
+                        std::string("piper-plus: language_id: wrong-dtype (language is ") +
+                        lineRoot["language"].type_name() + ", expected a language code)");
+                }
+                if (!lineRoot["language"].get<std::string>().empty()) {
+                    lineLanguage = lineRoot["language"].get<std::string>();
+                }
+            }
+            if (jsonLid || lineLanguage) {
+                const auto selection =
+                    jsonLid ? piper::resolveLanguageId(*jsonLid, voice.modelConfig)
+                            : piper::resolveLanguageCode(*lineLanguage, voice.modelConfig);
+                static bool warnedNoMap = false;
+                if (!selection.warning.empty() && !warnedNoMap) {
+                    spdlog::warn("{}", selection.warning);
+                    warnedNoMap = true;
+                }
+                piper::applyLanguageSelection(voice.synthesisConfig, selection);
+            }
+
+            // Override speaker embedding from a JSON array of floats
+            // (jsonlSpeakerEmbedding). Unlike --speaker-embedding it is not fitted
+            // to the model, and it wins over the flag: only null / no key keeps the
+            // flag's embedding, [] is wrong-dim ([runtime_feed.jsonl_speaker_embedding]).
+            if (auto emb = jsonlSpeakerEmbedding(lineRoot, voice.session)) {
+                if (voice.session.hasSpeakerEmbeddingInput || voice.session.hasSpeakerEmbedding) {
+                    voice.synthesisConfig.speakerEmbedding = std::move(*emb);
+                } else {
+                    spdlog::warn(
+                        "Model has no speaker_embedding input; the JSONL "
+                        "speaker_embedding is ignored.");
+                }
+            }
+
+            // prosody_features: object / [a1,a2,a3] / null per phoneme id, validated
+            // here (before short-text padding, with or without the model input) per
+            // docs/spec/inference-input-contract.toml [prosody_features.jsonl]. Lines
+            // that carry `text` instead of `phoneme_ids` ignore the field: their
+            // prosody comes from G2P (Issue #1086).
+            if (!externalPhonemeIds.empty()) {
+                if (auto rows = piper::parseJsonlProsody(lineRoot, externalPhonemeIds.size())) {
+                    for (const auto& row : *rows) {
+                        externalProsody.push_back(piper::ProsodyFeature{row[0], row[1], row[2]});
+                    }
+                    externalProsodyPtr = &externalProsody;
+                }
+            }
+        } catch (const std::exception& e) {
+            const std::string message = e.what();
+            if (message.rfind("piper-plus: ", 0) == 0 && jsonlLine > 0) {
+                throw std::runtime_error(message + " [JSONL line " + std::to_string(jsonlLine) +
+                                         "]");
+            }
+            throw;
         }
     }
-  }
 
-  // Before the custom dictionary and SSML detection
-  // (docs/spec/input-sanitize-contract.toml).
-  line = piper::stripControlChars(line);
+    // Before the custom dictionary and SSML detection
+    // (docs/spec/input-sanitize-contract.toml).
+    line = piper::stripControlChars(line);
 
-  // A blank --raw-phonemes line is no utterance (rules.raw of
-  // tests/fixtures/phoneme_input/inline_cases.json): no audio and no file, as
-  // the C# and Python CLIs skip a blank input line. --output_file joins all of
-  // stdin first and is checked below, after the join.
-  if (runConfig.rawPhonemes && !jsonInput && outputType != OUTPUT_FILE &&
-      piper::isBlankRawPhonemeLine(line)) {
-      return;
-  }
-
-  // Apply custom dictionary
-  if (customDict && !line.empty()) {
-    line = customDict->applyToText(line);
-  }
-
-  // Timestamp is used for path to output WAV file
-  const auto now = chrono::system_clock::now();
-  const auto timestamp =
-      chrono::duration_cast<chrono::nanoseconds>(now.time_since_epoch())
-          .count();
-
-  // SSML mode is enabled either explicitly (--ssml) or by auto-detection.
-  // Disabled for json_input and raw-phonemes modes (mutually exclusive
-  // input formats). When enabled, the input is parsed into segments which
-  // are synthesized in order with per-segment length_scale + silence; the
-  // resulting buffer is then written as a single WAV.
-  const bool ssmlActive = !runConfig.rawPhonemes && !jsonInput &&
-                          (runConfig.ssmlMode || piper::ssml::isSsml(line));
-
-  // The output path is echoed on stdout after a WAV written to a regular
-  // path (upstream compatibility), but not when the audio or the timing goes
-  // to a std device: nothing else is written to that stream
-  // (docs/spec/output-file-contract.toml [std_device]).
-  const bool timingToStdDevice =
-      runConfig.outputTimingPath &&
-      piper_plus::classifyStdDevice(runConfig.outputTimingGiven) != piper_plus::StdStream::None;
-  // The complete WAV of audioBuffer, written only once synthesis is done.
-  auto wavBytes = [&voice](const vector<int16_t>& audioBuffer) {
-      std::ostringstream wav(std::ios::binary);
-      writeWavFromBuffer(audioBuffer, voice.synthesisConfig.sampleRate,
-                         voice.synthesisConfig.channels, wav);
-      return wav.str();
-  };
-
-  if (outputType == OUTPUT_DIRECTORY) {
-    // In --text mode, use "output.wav" instead of timestamp
-    stringstream outputName;
-    // Pin the classic locale. main() installs a global "en_US.UTF-8" locale,
-    // and every stream constructed after that inherits its numpunct, which
-    // groups thousands -- the nanosecond timestamp came out as
-    // "1,790,576,108,571,824,000.wav" (measured). Commas in a filename are
-    // legal but break shell globbing and any consumer that parses the name,
-    // and the grouping only appears where that locale exists, since main()
-    // falls back to the classic locale when the runtime lacks it. Same defect
-    // class as the TSV/SRT writers, which pin the locale for the same reason.
-    outputName.imbue(std::locale::classic());
-    if (runConfig.textInput) {
-      outputName << "output.wav";
-    } else {
-      // Timestamp plus a monotonic counter. The timestamp alone is not
-      // unique: two utterances can land in the same clock tick, and the
-      // second file then overwrites the first with exit code 0 and a
-      // "Wrote ..." line for both (issue #696, measured on the Python CLI
-      // where the clock is coarser). chrono::system_clock has a finer
-      // resolution than Python's monotonic on Windows, so a collision here
-      // is far less likely -- but "less likely" is not a guarantee, and the
-      // failure mode is silent data loss.
-      //
-      // Zero-padded so names keep sorting in creation order; an unpadded
-      // suffix would sort 10 before 2.
-      static std::atomic<unsigned long long> autoNameCounter{0};
-      outputName << timestamp << "_" << std::setfill('0') << std::setw(4)
-                 << autoNameCounter.fetch_add(1) << ".wav";
-    }
-    filesystem::path outputPath = runConfig.outputPath.value();
-    outputPath.append(outputName.str());
-
-    // Reject an oversized SSML document before the WAV file is created, so
-    // the error does not leave an empty file behind (#1080).
-    if (ssmlActive) {
-        piper::ssml::checkInputSize(line);
-    }
-
-    // Output audio to automatically-named WAV file in a directory. The file
-    // is opened only after the synthesis succeeded, so a failure leaves no
-    // file behind ([runtime_feed.cli].leave_output_on_failure).
-    {
-      vector<int16_t> audioBuffer;
-      if (!externalPhonemeIds.empty()) {
-        // Direct phoneme_ids path (JSONL --json-input bypass G2P)
-        piper::phonemeIdsToAudio(piperConfig, voice, externalPhonemeIds, audioBuffer, result,
-                                 externalProsodyPtr);
-      } else if (runConfig.rawPhonemes) {
-        auto phonemeType =
-            static_cast<piper::PhonemeTypeInt>(voice.phonemizeConfig.phonemeType);
-        auto phonemes =
-            piper::parseRawPhonemeLine(line, phonemeType, &voice.phonemizeConfig.phonemeIdMap);
-        piper::phonemesToAudio(piperConfig, voice, phonemes, audioBuffer,
-                               result);
-      } else if (ssmlActive) {
-        piper::synthesizeSsmlToBuffer(line, piperConfig, voice, result,
-                                      audioBuffer);
-      } else {
-        piper::textToAudio(piperConfig, voice, line, audioBuffer, result,
-                           nullptr, externalProsodyPtr);
-      }
-      emittedSamples = audioBuffer.size();
-      // <dir as given>/<name>: the same file as outputPath (the working
-      // directory does not change), named in an error line as the user wrote
-      // the directory.
-      std::string fileGiven = runConfig.outputGiven;
-      if (!fileGiven.empty() && fileGiven.back() != '/' && fileGiven.back() != '\\') {
-          fileGiven += '/';
-      }
-      fileGiven += outputName.str();
-      piper_plus::writeOutput("output-dir", fileGiven, wavBytes(audioBuffer));
-    }
-    if (!timingToStdDevice) {
-        cout << outputPath.string() << endl;
-    }
-  } else if (outputType == OUTPUT_FILE) {
-    if (!maybeOutputPath || maybeOutputPath->empty()) {
-      throw runtime_error("No output path provided");
-    }
-
-    filesystem::path outputPath = maybeOutputPath.value();
-
-    if (!jsonInput && !runConfig.textInput) {
-      // Read all of standard input before synthesizing.
-      // Otherwise, we would overwrite the output file for each line.
-      stringstream text;
-      text << line;
-      while (getline(cin, line)) {
-          text << " " << piper::stripControlChars(line);
-      }
-
-      line = text.str();
-    }
-
-    if (runConfig.rawPhonemes && !jsonInput && piper::isBlankRawPhonemeLine(line)) {
-        spdlog::warn("No phonemes on stdin; nothing written to {}", outputPath.string());
+    // A blank --raw-phonemes line is no utterance (rules.raw of
+    // tests/fixtures/phoneme_input/inline_cases.json): no audio and no file, as
+    // the C# and Python CLIs skip a blank input line. --output_file joins all of
+    // stdin first and is checked below, after the join.
+    if (runConfig.rawPhonemes && !jsonInput && outputType != OUTPUT_FILE &&
+        piper::isBlankRawPhonemeLine(line)) {
         return;
     }
 
-    // Reject an oversized SSML document before the WAV file is created
-    // (#1080). `line` now holds all of stdin, which is what is parsed.
-    if (ssmlActive) {
-        piper::ssml::checkInputSize(line);
+    // Apply custom dictionary
+    if (customDict && !line.empty()) {
+        line = customDict->applyToText(line);
     }
 
-    // Output audio to WAV file, opened (and an existing one truncated) only
-    // after the synthesis succeeded ([runtime_feed.cli].leave_output_on_failure).
-    {
-      vector<int16_t> audioBuffer;
-      if (!externalPhonemeIds.empty()) {
-        // Direct phoneme_ids path (JSONL --json-input bypass G2P)
-        piper::phonemeIdsToAudio(piperConfig, voice, externalPhonemeIds, audioBuffer, result,
-                                 externalProsodyPtr);
-      } else if (runConfig.rawPhonemes) {
-        auto phonemeType =
-            static_cast<piper::PhonemeTypeInt>(voice.phonemizeConfig.phonemeType);
-        auto phonemes =
-            piper::parseRawPhonemeLine(line, phonemeType, &voice.phonemizeConfig.phonemeIdMap);
-        piper::phonemesToAudio(piperConfig, voice, phonemes, audioBuffer,
-                               result);
-      } else if (ssmlActive) {
-        piper::synthesizeSsmlToBuffer(line, piperConfig, voice, result,
-                                      audioBuffer);
-      } else {
-        piper::textToAudio(piperConfig, voice, line, audioBuffer, result,
-                           nullptr, externalProsodyPtr);
-      }
-      emittedSamples = audioBuffer.size();
-      // Opened (an existing file truncated) only now, as given: a symlink is
-      // followed, mode and hard links are kept, a missing parent is an error,
-      // and a std device name goes to its fd
-      // (docs/spec/output-file-contract.toml).
-      piper_plus::writeOutput("output-file", outputGiven, wavBytes(audioBuffer));
-    }
-    if (piper_plus::classifyStdDevice(outputGiven) == piper_plus::StdStream::None &&
-        !timingToStdDevice) {
-        cout << outputPath.string() << endl;
-    }
-  } else if (outputType == OUTPUT_STDOUT) {
-    // Output WAV to stdout
-    {
-      vector<int16_t> audioBuffer;
-      if (!externalPhonemeIds.empty()) {
-        // Direct phoneme_ids path (JSONL --json-input bypass G2P)
-        piper::phonemeIdsToAudio(piperConfig, voice, externalPhonemeIds, audioBuffer, result,
-                                 externalProsodyPtr);
-      } else if (runConfig.rawPhonemes) {
-        auto phonemeType =
-            static_cast<piper::PhonemeTypeInt>(voice.phonemizeConfig.phonemeType);
-        auto phonemes =
-            piper::parseRawPhonemeLine(line, phonemeType, &voice.phonemizeConfig.phonemeIdMap);
-        piper::phonemesToAudio(piperConfig, voice, phonemes, audioBuffer,
-                               result);
-      } else if (ssmlActive) {
-        piper::synthesizeSsmlToBuffer(line, piperConfig, voice, result,
-                                      audioBuffer);
-      } else {
-        piper::textToAudio(piperConfig, voice, line, audioBuffer, result,
-                           nullptr, externalProsodyPtr);
-      }
-      emittedSamples = audioBuffer.size();
-      // Straight to fd 1, in order, with no seek ([std_device]).
-      piper_plus::writeOutput("output-file", "-", wavBytes(audioBuffer));
-    }
-  } else if (outputType == OUTPUT_RAW) {
-    // Raw output to stdout
-    mutex mutAudio;
-    condition_variable cvAudio;
-    bool audioReady = false;
-    bool audioFinished = false;
-    vector<int16_t> audioBuffer;
-    vector<int16_t> sharedAudioBuffer;
-    std::atomic<bool> stdoutClosed{false};
+    // Timestamp is used for path to output WAV file
+    const auto now = chrono::system_clock::now();
+    const auto timestamp =
+        chrono::duration_cast<chrono::nanoseconds>(now.time_since_epoch()).count();
+
+    // SSML mode is enabled either explicitly (--ssml) or by auto-detection.
+    // Disabled for json_input and raw-phonemes modes (mutually exclusive
+    // input formats). When enabled, the input is parsed into segments which
+    // are synthesized in order with per-segment length_scale + silence; the
+    // resulting buffer is then written as a single WAV.
+    const bool ssmlActive =
+        !runConfig.rawPhonemes && !jsonInput && (runConfig.ssmlMode || piper::ssml::isSsml(line));
+
+    // The output path is echoed on stdout after a WAV written to a regular
+    // path (upstream compatibility), but not when the audio or the timing goes
+    // to a std device: nothing else is written to that stream
+    // (docs/spec/output-file-contract.toml [std_device]).
+    const bool timingToStdDevice =
+        runConfig.outputTimingPath &&
+        piper_plus::classifyStdDevice(runConfig.outputTimingGiven) != piper_plus::StdStream::None;
+    // The complete WAV of audioBuffer, written only once synthesis is done.
+    auto wavBytes = [&voice](const vector<int16_t>& audioBuffer) {
+        std::ostringstream wav(std::ios::binary);
+        writeWavFromBuffer(audioBuffer, voice.synthesisConfig.sampleRate,
+                           voice.synthesisConfig.channels, wav);
+        return wav.str();
+    };
+
+    if (outputType == OUTPUT_DIRECTORY) {
+        // In --text mode, use "output.wav" instead of timestamp
+        stringstream outputName;
+        // Pin the classic locale. main() installs a global "en_US.UTF-8" locale,
+        // and every stream constructed after that inherits its numpunct, which
+        // groups thousands -- the nanosecond timestamp came out as
+        // "1,790,576,108,571,824,000.wav" (measured). Commas in a filename are
+        // legal but break shell globbing and any consumer that parses the name,
+        // and the grouping only appears where that locale exists, since main()
+        // falls back to the classic locale when the runtime lacks it. Same defect
+        // class as the TSV/SRT writers, which pin the locale for the same reason.
+        outputName.imbue(std::locale::classic());
+        if (runConfig.textInput) {
+            outputName << "output.wav";
+        } else {
+            // Timestamp plus a monotonic counter. The timestamp alone is not
+            // unique: two utterances can land in the same clock tick, and the
+            // second file then overwrites the first with exit code 0 and a
+            // "Wrote ..." line for both (issue #696, measured on the Python CLI
+            // where the clock is coarser). chrono::system_clock has a finer
+            // resolution than Python's monotonic on Windows, so a collision here
+            // is far less likely -- but "less likely" is not a guarantee, and the
+            // failure mode is silent data loss.
+            //
+            // Zero-padded so names keep sorting in creation order; an unpadded
+            // suffix would sort 10 before 2.
+            static std::atomic<unsigned long long> autoNameCounter{0};
+            outputName << timestamp << "_" << std::setfill('0') << std::setw(4)
+                       << autoNameCounter.fetch_add(1) << ".wav";
+        }
+        filesystem::path outputPath = runConfig.outputPath.value();
+        outputPath.append(outputName.str());
+
+        // Reject an oversized SSML document before the WAV file is created, so
+        // the error does not leave an empty file behind (#1080).
+        if (ssmlActive) {
+            piper::ssml::checkInputSize(line);
+        }
+
+        // Output audio to automatically-named WAV file in a directory. The file
+        // is opened only after the synthesis succeeded, so a failure leaves no
+        // file behind ([runtime_feed.cli].leave_output_on_failure).
+        {
+            vector<int16_t> audioBuffer;
+            if (!externalPhonemeIds.empty()) {
+                // Direct phoneme_ids path (JSONL --json-input bypass G2P)
+                piper::phonemeIdsToAudio(piperConfig, voice, externalPhonemeIds, audioBuffer,
+                                         result, externalProsodyPtr);
+            } else if (runConfig.rawPhonemes) {
+                auto phonemeType =
+                    static_cast<piper::PhonemeTypeInt>(voice.phonemizeConfig.phonemeType);
+                auto phonemes = piper::parseRawPhonemeLine(line, phonemeType,
+                                                           &voice.phonemizeConfig.phonemeIdMap);
+                piper::phonemesToAudio(piperConfig, voice, phonemes, audioBuffer, result);
+            } else if (ssmlActive) {
+                piper::synthesizeSsmlToBuffer(line, piperConfig, voice, result, audioBuffer);
+            } else {
+                piper::textToAudio(piperConfig, voice, line, audioBuffer, result, nullptr,
+                                   externalProsodyPtr);
+            }
+            emittedSamples = audioBuffer.size();
+            // <dir as given>/<name>: the same file as outputPath (the working
+            // directory does not change), named in an error line as the user wrote
+            // the directory.
+            std::string fileGiven = runConfig.outputGiven;
+            if (!fileGiven.empty() && fileGiven.back() != '/' && fileGiven.back() != '\\') {
+                fileGiven += '/';
+            }
+            fileGiven += outputName.str();
+            piper_plus::writeOutput("output-dir", fileGiven, wavBytes(audioBuffer));
+        }
+        if (!timingToStdDevice) {
+            cout << outputPath.string() << endl;
+        }
+    } else if (outputType == OUTPUT_FILE) {
+        if (!maybeOutputPath || maybeOutputPath->empty()) {
+            throw runtime_error("No output path provided");
+        }
+
+        filesystem::path outputPath = maybeOutputPath.value();
+
+        if (!jsonInput && !runConfig.textInput) {
+            // Read all of standard input before synthesizing.
+            // Otherwise, we would overwrite the output file for each line.
+            stringstream text;
+            text << line;
+            while (getline(cin, line)) {
+                text << " " << piper::stripControlChars(line);
+            }
+
+            line = text.str();
+        }
+
+        if (runConfig.rawPhonemes && !jsonInput && piper::isBlankRawPhonemeLine(line)) {
+            spdlog::warn("No phonemes on stdin; nothing written to {}", outputPath.string());
+            return;
+        }
+
+        // Reject an oversized SSML document before the WAV file is created
+        // (#1080). `line` now holds all of stdin, which is what is parsed.
+        if (ssmlActive) {
+            piper::ssml::checkInputSize(line);
+        }
+
+        // Output audio to WAV file, opened (and an existing one truncated) only
+        // after the synthesis succeeded ([runtime_feed.cli].leave_output_on_failure).
+        {
+            vector<int16_t> audioBuffer;
+            if (!externalPhonemeIds.empty()) {
+                // Direct phoneme_ids path (JSONL --json-input bypass G2P)
+                piper::phonemeIdsToAudio(piperConfig, voice, externalPhonemeIds, audioBuffer,
+                                         result, externalProsodyPtr);
+            } else if (runConfig.rawPhonemes) {
+                auto phonemeType =
+                    static_cast<piper::PhonemeTypeInt>(voice.phonemizeConfig.phonemeType);
+                auto phonemes = piper::parseRawPhonemeLine(line, phonemeType,
+                                                           &voice.phonemizeConfig.phonemeIdMap);
+                piper::phonemesToAudio(piperConfig, voice, phonemes, audioBuffer, result);
+            } else if (ssmlActive) {
+                piper::synthesizeSsmlToBuffer(line, piperConfig, voice, result, audioBuffer);
+            } else {
+                piper::textToAudio(piperConfig, voice, line, audioBuffer, result, nullptr,
+                                   externalProsodyPtr);
+            }
+            emittedSamples = audioBuffer.size();
+            // Opened (an existing file truncated) only now, as given: a symlink is
+            // followed, mode and hard links are kept, a missing parent is an error,
+            // and a std device name goes to its fd
+            // (docs/spec/output-file-contract.toml).
+            piper_plus::writeOutput("output-file", outputGiven, wavBytes(audioBuffer));
+        }
+        if (piper_plus::classifyStdDevice(outputGiven) == piper_plus::StdStream::None &&
+            !timingToStdDevice) {
+            cout << outputPath.string() << endl;
+        }
+    } else if (outputType == OUTPUT_STDOUT) {
+        // Output WAV to stdout
+        {
+            vector<int16_t> audioBuffer;
+            if (!externalPhonemeIds.empty()) {
+                // Direct phoneme_ids path (JSONL --json-input bypass G2P)
+                piper::phonemeIdsToAudio(piperConfig, voice, externalPhonemeIds, audioBuffer,
+                                         result, externalProsodyPtr);
+            } else if (runConfig.rawPhonemes) {
+                auto phonemeType =
+                    static_cast<piper::PhonemeTypeInt>(voice.phonemizeConfig.phonemeType);
+                auto phonemes = piper::parseRawPhonemeLine(line, phonemeType,
+                                                           &voice.phonemizeConfig.phonemeIdMap);
+                piper::phonemesToAudio(piperConfig, voice, phonemes, audioBuffer, result);
+            } else if (ssmlActive) {
+                piper::synthesizeSsmlToBuffer(line, piperConfig, voice, result, audioBuffer);
+            } else {
+                piper::textToAudio(piperConfig, voice, line, audioBuffer, result, nullptr,
+                                   externalProsodyPtr);
+            }
+            emittedSamples = audioBuffer.size();
+            // Straight to fd 1, in order, with no seek ([std_device]).
+            piper_plus::writeOutput("output-file", "-", wavBytes(audioBuffer));
+        }
+    } else if (outputType == OUTPUT_RAW) {
+        // Raw output to stdout
+        mutex mutAudio;
+        condition_variable cvAudio;
+        bool audioReady = false;
+        bool audioFinished = false;
+        vector<int16_t> audioBuffer;
+        vector<int16_t> sharedAudioBuffer;
+        std::atomic<bool> stdoutClosed{false};
 
 #ifdef _WIN32
     // Needed on Windows to avoid terminal conversions
@@ -1393,7 +1671,7 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
     if (stdoutClosed) {
         throw piper_plus::BrokenPipe();
     }
-  }
+    }
 
   spdlog::info("Real-time factor: {} (infer={} sec, audio={} sec)",
                result.realTimeFactor, result.inferSeconds,
@@ -1479,7 +1757,7 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
   voice.synthesisConfig.europeanPortuguese = europeanPortuguese;
   voice.synthesisConfig.speakerEmbedding = speakerEmbedding;
 
-} // processLine
+}  // processLine
 
 // ----------------------------------------------------------------------------
 
@@ -1584,11 +1862,62 @@ void printUsage(char *argv[]) {
   cerr << endl;
 }
 
+// A flag given as the last argument, without its value: one line, exit 1
+// ([runtime_feed.cli] argument_syntax_errors), not the whole usage text.
 void ensureArg(int argc, char *argv[], int argi) {
   if ((argi + 1) >= argc) {
-    printUsage(argv);
-    exit(EXIT_FAILURE);
+      throw std::invalid_argument(std::string("piper-plus: arguments: missing-value (") +
+                                  argv[argi] + " needs a value; see --help)");
   }
+}
+
+// The flag's name in an error line: "--noise-scale" -> "noise-scale".
+static std::string flagField(const std::string& flag) {
+    std::string name = flag;
+    while (!name.empty() && name.front() == '-') name.erase(name.begin());
+    std::replace(name.begin(), name.end(), '_', '-');
+    return name;
+}
+
+// A float flag's value, all of it (std::stof read "1.5x" as 1.5 and aborted
+// the CLI on "abc"). A value that is not a number is "piper-plus: <flag>:
+// wrong-dtype"; one beyond float is kept as an infinity, which the scale
+// range check then refuses.
+static float parseFloatArg(const std::string& flag, const char* value) {
+    errno = 0;
+    char* end = nullptr;
+    const float parsed = std::strtof(value, &end);
+    if (end == value || *end != '\0') {
+        throw std::invalid_argument("piper-plus: " + flagField(flag) + ": wrong-dtype ('" + value +
+                                    "' is not a number)");
+    }
+    return parsed;
+}
+
+// An integer flag's value, all of it, as int64. Not an integer:
+// "piper-plus: <field>: wrong-dtype"; beyond int64: "...: out-of-range".
+static std::int64_t parseInt64Arg(const std::string& field, const char* value) {
+    errno = 0;
+    char* end = nullptr;
+    const long long parsed = std::strtoll(value, &end, 10);
+    if (end == value || *end != '\0') {
+        throw std::invalid_argument("piper-plus: " + field + ": wrong-dtype ('" + value +
+                                    "' is not an integer)");
+    }
+    if (errno == ERANGE) {
+        throw std::invalid_argument("piper-plus: " + field + ": out-of-range ('" + value +
+                                    "' is outside int64)");
+    }
+    return static_cast<std::int64_t>(parsed);
+}
+
+static int parseIntArg(const std::string& flag, const char* value) {
+    const auto parsed = parseInt64Arg(flagField(flag), value);
+    if (parsed < std::numeric_limits<int>::min() || parsed > std::numeric_limits<int>::max()) {
+        throw std::invalid_argument("piper-plus: " + flagField(flag) + ": out-of-range ('" + value +
+                                    "' is outside int)");
+    }
+    return static_cast<int>(parsed);
 }
 
 // Parse command-line arguments
@@ -1662,7 +1991,8 @@ void parseArgs(int argc, char *argv[], RunConfig &runConfig) {
       runConfig.outputType = OUTPUT_RAW;
     } else if (arg == "-s" || arg == "--speaker") {
       ensureArg(argc, argv, i);
-      runConfig.speakerId = (piper::SpeakerId)stol(argv[++i]);
+      // Checked against config num_speakers once the voice is loaded (main).
+      runConfig.speakerId = static_cast<piper::SpeakerId>(parseInt64Arg("speaker_id", argv[++i]));
     } else if (arg == "--speaker-embedding" || arg == "--speaker_embedding") {
       ensureArg(argc, argv, i);
       runConfig.speakerEmbeddingPath = filesystem::path(argv[++i]);
@@ -1677,16 +2007,16 @@ void parseArgs(int argc, char *argv[], RunConfig &runConfig) {
       }
     } else if (arg == "--noise_scale" || arg == "--noise-scale") {
       ensureArg(argc, argv, i);
-      runConfig.noiseScale = stof(argv[++i]);
+      runConfig.noiseScale = parseFloatArg(arg, argv[++i]);
     } else if (arg == "--length_scale" || arg == "--length-scale") {
       ensureArg(argc, argv, i);
-      runConfig.lengthScale = stof(argv[++i]);
+      runConfig.lengthScale = parseFloatArg(arg, argv[++i]);
     } else if (arg == "--noise_w" || arg == "--noise-w") {
       ensureArg(argc, argv, i);
-      runConfig.noiseW = stof(argv[++i]);
+      runConfig.noiseW = parseFloatArg(arg, argv[++i]);
     } else if (arg == "--sentence_silence" || arg == "--sentence-silence") {
       ensureArg(argc, argv, i);
-      runConfig.sentenceSilenceSeconds = stof(argv[++i]);
+      runConfig.sentenceSilenceSeconds = parseFloatArg(arg, argv[++i]);
     } else if (arg == "--phoneme_silence" || arg == "--phoneme-silence") {
       ensureArg(argc, argv, i);
       const auto first = std::string(argv[++i]);
@@ -1698,14 +2028,20 @@ void parseArgs(int argc, char *argv[], RunConfig &runConfig) {
           legacySeconds = std::string(argv[++i]);
       }
 
-      const auto value =
-          piper::parsePhonemeSilenceValue(first, legacySeconds ? &legacySeconds.value() : nullptr);
+      // std::stof inside: "abc" seconds used to abort the CLI with "stof".
+      piper::PhonemeSilenceValue value{};
+      try {
+          value = piper::parsePhonemeSilenceValue(first,
+                                                  legacySeconds ? &legacySeconds.value() : nullptr);
+      } catch (const std::exception& e) {
+          throw std::invalid_argument("piper-plus: phoneme-silence: wrong-dtype ('" + first +
+                                      (legacySeconds ? " " + *legacySeconds : std::string{}) +
+                                      "': " + e.what() + "; expected PHONEME:SECONDS)");
+      }
       const auto& phonemeStr = value.phoneme;
       if (!piper::isSingleCodepoint(phonemeStr)) {
-        std::cerr << "Phoneme '" << phonemeStr
-                  << "' is not a single codepoint (--phoneme_silence)"
-                  << std::endl;
-        exit(1);
+          throw std::invalid_argument("piper-plus: phoneme-silence: invalid ('" + phonemeStr +
+                                      "' is not a single codepoint)");
       }
 
       if (!runConfig.phonemeSilenceSeconds) {
@@ -1726,7 +2062,7 @@ void parseArgs(int argc, char *argv[], RunConfig &runConfig) {
       runConfig.useCuda = true;
     } else if (arg == "--gpu-device-id" || arg == "--gpu_device_id") {
       ensureArg(argc, argv, i);
-      runConfig.gpuDeviceId = stoi(argv[++i]);
+      runConfig.gpuDeviceId = parseIntArg(arg, argv[++i]);
     } else if (arg == "--raw-phonemes" || arg == "--raw_phonemes") {
       runConfig.rawPhonemes = true;
     } else if (arg == "--ssml") {
@@ -1744,8 +2080,8 @@ void parseArgs(int argc, char *argv[], RunConfig &runConfig) {
       if (runConfig.timingFormat != RunConfig::FORMAT_JSON &&
           runConfig.timingFormat != RunConfig::FORMAT_TSV &&
           runConfig.timingFormat != RunConfig::FORMAT_SRT) {
-        cerr << "Invalid timing format: " << runConfig.timingFormat << " (must be json, tsv or srt)" << endl;
-        exit(1);
+          throw std::invalid_argument("piper-plus: timing-format: invalid ('" +
+                                      runConfig.timingFormat + "'; must be json, tsv or srt)");
       }
     } else if (arg == "--custom-dict" || arg == "--custom_dict") {
       ensureArg(argc, argv, i);
@@ -1828,12 +2164,12 @@ void parseArgs(int argc, char *argv[], RunConfig &runConfig) {
           bestMatch = flag;
         }
       }
-      cerr << "Unknown option: " << arg << endl;
+      std::string details = arg;
       if (bestDist <= 3 && !bestMatch.empty()) {
-        cerr << "Did you mean: " << bestMatch << " ?" << endl;
+          details += "; did you mean " + bestMatch + "?";
       }
-      cerr << "Use --help for usage information." << endl;
-      exit(1);
+      throw std::invalid_argument("piper-plus: arguments: unknown-option (" + details +
+                                  "; see --help)");
     }
   }
 
@@ -1848,8 +2184,7 @@ void parseArgs(int argc, char *argv[], RunConfig &runConfig) {
   for (const auto& [range, value] : scaleArgs) {
       if (!value) continue;
       if (auto err = piper::checkScale(range, *value)) {
-          cerr << *err << endl;
-          exit(1);
+          throw std::invalid_argument(*err);
       }
   }
 
@@ -1868,19 +2203,22 @@ void parseArgs(int argc, char *argv[], RunConfig &runConfig) {
 
   // Validate --text and --json-input are mutually exclusive
   if (runConfig.textInput && runConfig.jsonInput) {
-    throw runtime_error("--text and --json-input are mutually exclusive");
+      throw runtime_error(
+          "piper-plus: arguments: conflict (--text and --json-input are mutually exclusive)");
   }
 
   // Voice cloning argument validation (parity with Python/Rust/Go/C#/WASM).
   // - --reference-audio and --speaker-embedding are mutually exclusive
   // - --reference-audio requires --speaker-encoder-model
   if (runConfig.referenceAudioPath && runConfig.speakerEmbeddingPath) {
-    throw runtime_error(
-        "--reference-audio and --speaker-embedding are mutually exclusive");
+      throw runtime_error(
+          "piper-plus: arguments: conflict (--reference-audio and --speaker-embedding are "
+          "mutually exclusive)");
   }
   if (runConfig.referenceAudioPath && !runConfig.speakerEncoderModelPath) {
-    throw runtime_error(
-        "--speaker-encoder-model is required when using --reference-audio");
+      throw runtime_error(
+          "piper-plus: arguments: missing-value (--speaker-encoder-model is required with "
+          "--reference-audio)");
   }
 
   // --list-models and --download-model don't require a model file
@@ -1894,9 +2232,9 @@ void parseArgs(int argc, char *argv[], RunConfig &runConfig) {
   // CodeQL sanitizer barrier for cpp/path-injection.
   auto safeModelPath = piper_plus::sanitizeCliPath(runConfig.modelPath);
   if (!safeModelPath) {
-    cerr << "Invalid or unsafe model path: " << runConfig.modelPath << endl;
-    cerr << "Path must not contain '..' traversal sequences." << endl;
-    exit(1);
+      throw std::invalid_argument("piper-plus: model: unsafe-path (" +
+                                  runConfig.modelPath.string() +
+                                  ": a path must not contain '..' traversal sequences)");
   }
   // The name/path as given, before alias resolution, for the usage notice.
   const string requestedModel = runConfig.modelPath.string();
@@ -1920,20 +2258,20 @@ void parseArgs(int argc, char *argv[], RunConfig &runConfig) {
                            pathStr.find('.') == string::npos;
       // Catalog names count too, including repo IDs ("owner/repo") with '/'.
       looksLikeName = looksLikeName || piper::findVoice(pathStr).has_value();
+      // One line each ([model_file] missing).
       if (looksLikeName) {
         auto voice = piper::findVoice(pathStr);
         if (voice) {
-          cerr << "Model '" << pathStr << "' was found in the catalog but is not downloaded yet." << endl;
-          cerr << "Run:  --download-model " << pathStr << endl;
-        } else {
-          cerr << "Model '" << pathStr << "' not found." << endl;
-          cerr << "Use --list-models to see available models, "
-               << "or specify a file path with --model /path/to/model.onnx" << endl;
+            throw std::invalid_argument("piper-plus: model: missing ('" + pathStr +
+                                        "' is in the catalog but not downloaded yet; run "
+                                        "--download-model " +
+                                        pathStr + ")");
         }
-      } else {
-        cerr << "Model file not found: " << pathStr << endl;
+        throw std::invalid_argument("piper-plus: model: missing ('" + pathStr +
+                                    "' is not a model file or a catalog name; see --list-models, "
+                                    "or give a path with --model /path/to/model.onnx)");
       }
-      exit(1);
+      throw std::invalid_argument("piper-plus: model: missing (" + pathStr + ")");
     }
   }
 
@@ -1956,12 +2294,34 @@ void parseArgs(int argc, char *argv[], RunConfig &runConfig) {
 
   // Verify model config exists. Same hard-reject pattern as the model path
   // above — fallback would re-introduce the taint flow.
+  // A path with no file is "config: missing", one that is there but cannot be
+  // read (a directory, no permission) "config: unreadable"
+  // (inference-input-contract.toml [config_file]); both used to abort the CLI
+  // (exit 134) or reach nlohmann's parser.
   auto safeModelConfigPath = piper_plus::sanitizeCliPath(runConfig.modelConfigPath);
   if (!safeModelConfigPath) {
-    throw runtime_error("Invalid or unsafe model config path");
+      throw std::invalid_argument("piper-plus: config: unsafe-path (" +
+                                  runConfig.modelConfigPath.string() +
+                                  ": a path must not contain '..' traversal sequences)");
   }
+  {
+      std::error_code ec;
+      const auto status = filesystem::status(*safeModelConfigPath, ec);
+      if (!filesystem::exists(status)) {
+          throw std::invalid_argument("piper-plus: config: missing (" +
+                                      runConfig.modelConfigPath.string() + ")");
+      }
+      if (!filesystem::is_regular_file(status)) {
+          throw std::invalid_argument("piper-plus: config: unreadable (" +
+                                      runConfig.modelConfigPath.string() + ": not a regular file)");
+      }
+  }
+  errno = 0;
   ifstream modelConfigFile(*safeModelConfigPath);
   if (!modelConfigFile.good()) {
-    throw runtime_error("Model config doesn't exist");
+      const std::string reason =
+          errno != 0 ? piper_plus::detail::errnoText(errno) : "cannot be opened";
+      throw std::invalid_argument("piper-plus: config: unreadable (" +
+                                  runConfig.modelConfigPath.string() + ": " + reason + ")");
   }
 }

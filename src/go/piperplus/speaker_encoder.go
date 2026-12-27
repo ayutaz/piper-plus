@@ -94,6 +94,11 @@ func (se *SpeakerEncoder) FrontEnd() SpeakerFrontEnd {
 }
 
 func newSpeakerEncoder(modelPath string, frontEnd *SpeakerFrontEnd) (*SpeakerEncoder, error) {
+	// No file: "piper-plus: speaker_encoder: missing"
+	// (docs/spec/inference-input-contract.toml [speaker_encoder]).
+	if err := CheckSpeakerEncoderFile(modelPath); err != nil {
+		return nil, err
+	}
 	// Dynamically read input/output names from the model graph.
 	inputs, outputs, err := ort.GetInputOutputInfo(modelPath)
 	if err != nil {
@@ -243,7 +248,12 @@ func l2Normalize(embedding []float32) ([]float32, error) {
 }
 
 // EncodeFile reads a WAV file and extracts a speaker embedding.
+// A path with no file is an *InputFileError ("piper-plus: speaker_audio:
+// missing").
 func (se *SpeakerEncoder) EncodeFile(path string) ([]float32, error) {
+	if err := CheckSpeakerAudioFile(path); err != nil {
+		return nil, err
+	}
 	samples, sampleRate, err := readWavFileForEncoder(path)
 	if err != nil {
 		return nil, fmt.Errorf("speaker encoder read WAV %s: %w", path, err)

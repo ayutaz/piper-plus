@@ -560,10 +560,10 @@ CASES: list[dict] = [
         "entry": "jsonl",
         "jsonl_text": _line(),
         "config_text": '{"audio": {"sample_rate": 22050',
-        "applies_to": ["python_train", "python_runtime", "docker"],
+        "applies_to": ["python_train", "python_runtime", "docker", "cpp", "wasm_npm"],
         "not_applies": dict.fromkeys(
-            ("rust", "go", "csharp", "cpp", "wasm_npm"),
-            "already one line with its own config code; invalid-json is the code of the three Python CLIs (B-2 item 10)",
+            ("rust", "go", "csharp"),
+            "already one line with its own config code; invalid-json is the code of the three Python CLIs, C++ and npm (B-2 item 10)",
         ),
         "note": "the docker CLI reads --text only: run it with entry text",
         "want": _err("config", "invalid-json"),
@@ -1041,7 +1041,8 @@ API_CASES: list[dict] = [
         "id": "api-emb-non-finite",
         "model": Z,
         "call": {"speaker_embedding": {"fill": "caller", "first": "+inf"}},
-        "applies_to": API_DYNAMIC,
+        # C# PiperSession refuses a non-finite embedding too, on every graph.
+        "applies_to": [*API_DYNAMIC, "csharp"],
         "derived_from": "emb-non-finite",
     },
     # C API: -1 is "not given", <= -2 is out-of-range (D6).

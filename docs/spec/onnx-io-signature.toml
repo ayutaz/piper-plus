@@ -387,7 +387,12 @@ durations_dtype_warning = "piper-plus: durations: wrong-dtype"
 #   the flag's type) keeps the CLI framework's status and wording (clap /
 #   argparse / the WASM Node CLI 2, System.CommandLine 1). The C++ CLI parses
 #   its arguments by hand: there such an error is one line and exit 1, never
-#   an abort (exit 134).
+#   an abort (exit 134): arguments: unknown-option / missing-value / conflict,
+#   <flag>: wrong-dtype for a value it cannot read whole. The WASM Node CLI's
+#   hand-written parser does not refuse a scale value (--noise-w abc reads as
+#   NaN), so that ends as the data error scales: <name>-out-of-range, exit 1.
+# - stdin with no JSONL line (empty, or blank lines only) synthesizes nothing
+#   and exits 0 without an error line, as the canonical does.
 # - a synthesis that fails leaves no output file behind: no 0-byte or
 #   44-byte header-only WAV is created, and an existing file is not
 #   truncated (synthesize first and write after, or write a temporary file
@@ -520,6 +525,10 @@ line_over_flag = true
 # (Python HTTP converted them; docker checks it in the handler, not with
 # pydantic's 422). A query parameter that is not an integer (Go
 # ?speaker=abc) is 400 wrong-dtype.
+# 400 for a line whose field is speaker_id, language_id, speaker_embedding,
+# scales, phoneme_ids or prosody_features; 500 for model, config and output.
+# FastAPI servers (Python runtime, docker) carry the line in `detail`; the
+# WebUI raises it as the gr.Error message.
 [runtime_feed.http]
 input_error_status = 400
 model_error_status = 500
@@ -535,6 +544,11 @@ json_speaker_id = "JSON integer only (bool / string / float: wrong-dtype)"
 # of their entry points (applies_to); the ledger row `feature` lists them,
 # and tests/scripts/test_invalid_input_cases_contract.py checks that an
 # implemented cell names the fixture.
+# expect.inference = true on an output case (output-missing / output-dtype)
+# records that the canonical ran the session before it found the output; a
+# runtime that reads the outputs the graph declares (Go, C#) refuses before
+# the session with the same line and exit. A test requires that the session
+# did not run only where expect.inference is false.
 [runtime_feed.invalid_input]
 fixture = "tests/fixtures/onnx_io_kinds/invalid_input_cases.json"
 generator = "tests/fixtures/onnx_io_kinds/build_invalid_input_cases.py"

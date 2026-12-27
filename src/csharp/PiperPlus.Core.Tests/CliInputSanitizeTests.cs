@@ -228,8 +228,10 @@ public sealed class CliInputSanitizeTests
                 "{\"text\":\"" + JsonEncodedText.Encode("\u0000" + OnlyControls) + "\"}\n", args);
             Assert.NotEqual(0, emptyExit);
             Assert.Equal(emptyExit, dirtyExit);
-            Assert.Contains("Missing or empty phoneme_ids", emptyErr, StringComparison.Ordinal);
-            Assert.Contains("Missing or empty phoneme_ids", dirtyErr, StringComparison.Ordinal);
+
+            // A line with neither phoneme_ids nor text (B-2, inference-input-contract.toml [phoneme_ids.jsonl]).
+            Assert.Contains("piper-plus: phoneme_ids: missing", emptyErr, StringComparison.Ordinal);
+            Assert.Contains("piper-plus: phoneme_ids: missing", dirtyErr, StringComparison.Ordinal);
         }
         finally
         {

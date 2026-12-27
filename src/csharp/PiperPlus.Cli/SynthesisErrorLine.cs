@@ -20,15 +20,18 @@ internal static partial class Program
     /// <c>piper-plus: output: wrong-dtype</c>, <c>piper-plus: output: missing</c>
     /// or <c>piper-plus: speaker_embedding: wrong-dim</c>, also when wrapped in
     /// another exception) is that message alone, on one line, followed by
-    /// <c> on line N</c> for an input line, without the
+    /// <c> on line N</c> for an input line (<c> [JSONL line N]</c> for a
+    /// JSONL line, <c>docs/spec/inference-input-contract.toml</c> <c>[jsonl]</c>
+    /// <c>line_suffix</c>), without the
     /// <c> (Parameter '...')</c> .NET appends to an argument error and without
     /// a stack trace. Any other error keeps <c>[ERR] {context}: {message}</c>.
     /// </summary>
     /// <param name="ex">The exception the synthesis threw.</param>
     /// <param name="context">The wording before a non-contract message, e.g. <c>Synthesis failed on line 2</c>.</param>
     /// <param name="line">The 1-based input line, or <c>null</c>.</param>
+    /// <param name="jsonl"><c>true</c> when <paramref name="line"/> is a physical JSONL line.</param>
     /// <returns>The line, without the newline.</returns>
-    internal static string SynthesisErrorLine(Exception ex, string context, int? line)
+    internal static string SynthesisErrorLine(Exception ex, string context, int? line, bool jsonl = false)
     {
         ArgumentNullException.ThrowIfNull(ex);
 
@@ -52,7 +55,7 @@ internal static partial class Program
                 message = message[..newline];
             }
 
-            return line is int n ? $"{message} on line {n}" : message;
+            return message + LineSuffix(line, jsonl);
         }
 
         // ONNX Runtime's run failed: "piper-plus: inference: run-failed (<reason>)"
@@ -62,9 +65,9 @@ internal static partial class Program
             if (e is Microsoft.ML.OnnxRuntime.OnnxRuntimeException)
             {
                 string reason = e.Message.ReplaceLineEndings(" ");
-                return line is int n
+                return line is int n && !jsonl
                     ? $"piper-plus: inference: run-failed ({reason} on line {n})"
-                    : $"piper-plus: inference: run-failed ({reason})";
+                    : $"piper-plus: inference: run-failed ({reason})" + LineSuffix(line, jsonl);
             }
         }
 
@@ -78,8 +81,16 @@ internal static partial class Program
     /// <param name="context">The wording before a non-contract message.</param>
     /// <param name="line">The 1-based input line, or <c>null</c>.</param>
     /// <param name="output">Where to write; stderr when <c>null</c>.</param>
-    internal static void ReportSynthesisError(Exception ex, string context, int? line, TextWriter? output = null)
+    /// <param name="jsonl"><c>true</c> when <paramref name="line"/> is a physical JSONL line.</param>
+    internal static void ReportSynthesisError(Exception ex, string context, int? line, TextWriter? output = null, bool jsonl = false)
     {
-        (output ?? Console.Error).WriteLine(SynthesisErrorLine(ex, context, line));
+        (output ?? Console.Error).WriteLine(SynthesisErrorLine(ex, context, line, jsonl));
     }
+
+    private static string LineSuffix(int? line, bool jsonl) => line switch
+    {
+        null => string.Empty,
+        int n when jsonl => JsonlInput.LineSuffix(n),
+        int n => $" on line {n}",
+    };
 }

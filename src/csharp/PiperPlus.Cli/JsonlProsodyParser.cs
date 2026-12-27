@@ -39,7 +39,7 @@ internal static class JsonlProsodyParser
             throw Error("not-a-list", $"expected an array or null, got {field.ValueKind}");
         }
 
-        int phonemeCount = utterance.PhonemeIds?.Length ?? 0;
+        int phonemeCount = utterance.PhonemeIds is { ValueKind: JsonValueKind.Array } ids ? ids.GetArrayLength() : 0;
         int count = field.GetArrayLength();
         if (count != phonemeCount)
         {
@@ -92,10 +92,20 @@ internal static class JsonlProsodyParser
         return flat;
     }
 
-    private static long Integer(JsonElement value, int index) =>
-        value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out long n)
-            ? n
-            : throw Error("invalid-element", $"element {index} has a non-integer value {value.GetRawText()}");
+    private static long Integer(JsonElement value, int index)
+    {
+        if (value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out long n))
+        {
+            return n;
+        }
+
+        // A JSON integer outside int64 is out-of-range (B-2, case prosody-2p63);
+        // a fraction, an exponent or another type stays invalid-element.
+        string raw = value.GetRawText();
+        return value.ValueKind == JsonValueKind.Number && raw.IndexOfAny(['.', 'e', 'E']) < 0
+            ? throw Error("out-of-range", $"element {index} has {raw}, outside int64")
+            : throw Error("invalid-element", $"element {index} has a non-integer value {raw}");
+    }
 
     private static FormatException Error(string code, string details) =>
         new($"{ErrorPrefix}{code} ({details})");

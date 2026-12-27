@@ -16,6 +16,7 @@ export const REQUIRED_FILES = Object.freeze([
   "src/cache-manager.js",
   "src/config-contract.js",
   "src/index.js",
+  "src/jsonl-input.js",
   "src/jsonl-prosody.js",
   "src/kaldi-fbank.js",
   "src/language-code.js",

@@ -167,8 +167,10 @@ export interface SynthesizeOptions {
    * config.json `speaker_embedding_dim` for a dynamic one) and mask 0. A
    * length other than that width is refused before inference with an Error
    * whose message starts with `piper-plus: speaker_embedding: wrong-dim`, and
-   * a value that is not a Float32Array with a TypeError starting with
-   * `piper-plus: speaker_embedding: wrong-dtype`.
+   * a value that is not a Float32Array, or that holds NaN or an infinity,
+   * with a TypeError starting with `piper-plus: speaker_embedding:
+   * wrong-dtype`. A model without a `speaker_embedding` input does not use
+   * the embedding (a console warning, once per instance; not an error).
    * Mirrors the `--speaker-embedding` flag in Python / Rust / Go / C# /
    * C++ runtimes.
    */
