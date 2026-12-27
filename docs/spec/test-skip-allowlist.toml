@@ -252,6 +252,14 @@ reason = "Tests Unix directory permissions; runs on Linux and macOS."
 
 [[entry]]
 runtime = "csharp"
+test = "PiperPlus.Core.Tests.WavWriterTests.WriteToFile_*"
+reason_pattern = "Symlinks need a privilege on Windows|mkfifo are POSIX|made with ln, which Windows does not have"
+kind = "harmless"
+platforms = ["windows"]
+reason = "The output-file cases of WavWriter that need a symlink (a privilege on Windows), a FIFO (mkfifo) or a hard link made with ln; they run on Linux and macOS (docs/spec/output-file-contract.toml)."
+
+[[entry]]
+runtime = "csharp"
 test = "PiperPlus.Core.Tests.CliWorkingDirectoryTests.Version_FromDeletedParentDirectory_Succeeds"
 kind = "harmless"
 platforms = ["macos", "windows"]

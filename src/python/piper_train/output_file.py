@@ -111,10 +111,24 @@ def silence_diagnostics():
 
 
 def _write_std(fd: int, data: bytes) -> None:
+    # A reader that went away raises BrokenPipeError, which the CLI ends
+    # quietly with exit 0 ([std_device] broken_pipe). Windows reports a write
+    # to a pipe whose reader closed as EINVAL instead, so that becomes
+    # BrokenPipeError too.
+    try:
+        _write_std_bytes(fd, data)
+    except BrokenPipeError:
+        raise
+    except OSError as e:
+        if os.name == "nt" and e.errno == errno.EINVAL:
+            raise BrokenPipeError(errno.EPIPE, e.strerror) from None
+        raise
+
+
+def _write_std_bytes(fd: int, data: bytes) -> None:
     # Text already printed to the stream goes first, then the bytes, in
     # order, through the fd the process was given (no open, seek or
-    # truncate). A reader that went away raises BrokenPipeError, which the
-    # CLI ends quietly with exit 0 ([std_device] broken_pipe).
+    # truncate).
     stream = sys.stdout if fd == 1 else sys.stderr
     stream.flush()
     buffer = getattr(stream, "buffer", None)
