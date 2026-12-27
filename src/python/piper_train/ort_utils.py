@@ -5,7 +5,10 @@ and Rust (engine.rs) engine implementations.
 """
 
 import itertools
+import json
 import logging
+import math
+import numbers
 import os
 import platform
 import sys
@@ -347,6 +350,189 @@ ACCEPTED_PHONEME_TYPES = ("openjtalk", "bilingual", "multilingual")
 DEFAULT_PHONEME_TYPE = "multilingual"
 CONFIG_ERROR_PREFIX = "piper-plus: config: "
 SPEAKER_EMBEDDING_ERROR_PREFIX = "piper-plus: speaker_embedding: "
+SPEAKER_ID_ERROR_PREFIX = "piper-plus: speaker_id: "
+# The largest id an int64 sid / lid tensor holds.
+INT64_MAX = 2**63 - 1
+
+
+def missing_config_error(path, reason: str) -> ValueError:
+    """``piper-plus: config: missing (<path>: <reason>)``."""
+    return ValueError(f"{CONFIG_ERROR_PREFIX}missing ({path}: {reason})")
+
+
+def load_config_json(path) -> dict:
+    """config.json as a dict.
+
+    Each failure is a ``ValueError`` with one line, before the model is used:
+
+    * no file at ``path``: ``piper-plus: config: missing (<path>: <reason>)``;
+    * a path that cannot be read (a directory, no permission, another
+      ``OSError``): ``piper-plus: config: unreadable (<path>: <reason>)``;
+    * a file that is not JSON (a syntax error, an empty file, bytes that are
+      not UTF-8) or whose top level is not an object:
+      ``piper-plus: config: invalid-json (<path>: <reason>)``.
+    """
+    try:
+        with open(path, "rb") as f:
+            raw = f.read()
+    except FileNotFoundError as e:
+        raise missing_config_error(path, e.strerror or str(e)) from None
+    except OSError as e:
+        raise ValueError(
+            f"{CONFIG_ERROR_PREFIX}unreadable ({path}: {e.strerror or e})"
+        ) from None
+    try:
+        config = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as e:
+        raise ValueError(f"{CONFIG_ERROR_PREFIX}invalid-json ({path}: {e})") from None
+    if not isinstance(config, dict):
+        raise ValueError(
+            f"{CONFIG_ERROR_PREFIX}invalid-json ({path}: the top level is "
+            f"{type(config).__name__}, expected an object)"
+        )
+    return config
+
+
+def config_num_speakers(config: dict | None) -> int | None:
+    """config.json's ``num_speakers`` when it is a JSON integer, else ``None``."""
+    if not isinstance(config, dict):
+        return None
+    value = config.get("num_speakers")
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    return None
+
+
+def config_num_symbols(config: dict | None) -> int | None:
+    """How many phoneme ids the model has, from config.json, else ``None``.
+
+    ``num_symbols`` when it is a positive JSON integer (what training writes
+    and the encoder's embedding has rows for); without it, the largest id in
+    ``phoneme_id_map`` plus one. ``None`` when neither gives a number: only a
+    negative id is refused then.
+    """
+    if not isinstance(config, dict):
+        return None
+    value = config.get("num_symbols")
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    id_map = config.get("phoneme_id_map")
+    if not isinstance(id_map, dict):
+        return None
+    ids = [
+        i
+        for v in id_map.values()
+        for i in (v if isinstance(v, list) else [v])
+        if isinstance(i, int) and not isinstance(i, bool)
+    ]
+    return max(ids) + 1 if ids else None
+
+
+SCALES_ERROR_PREFIX = "piper-plus: scales: "
+# docs/spec/inference-input-contract.toml [scales]: name, code, whether 0 is
+# accepted; every range ends at 5 (inclusive). As piper_plus.scales.
+_SCALE_RANGES = (
+    ("noise_scale", "noise-scale-out-of-range", True),
+    ("length_scale", "length-scale-out-of-range", False),
+    ("noise_w", "noise-w-out-of-range", True),
+)
+SCALE_MAX = 5.0
+
+
+def check_scales(noise_scale: float, length_scale: float, noise_w: float) -> None:
+    """Refuse a scale outside its contract range (after the config filled
+    the unset ones; Strategy B's lowered values are not checked again).
+
+    ``piper-plus: scales: <code> (<name>=<value>, expected <range>)``; the
+    first of noise_scale, length_scale, noise_w out of range is named. NaN
+    and infinities are out of range.
+    """
+    for (name, code, zero_ok), value in zip(
+        _SCALE_RANGES, (noise_scale, length_scale, noise_w), strict=True
+    ):
+        v = float(value)
+        if math.isfinite(v) and v <= SCALE_MAX and (v >= 0.0 if zero_ok else v > 0.0):
+            continue
+        lower = "[" if zero_ok else "("
+        raise ValueError(
+            f"{SCALES_ERROR_PREFIX}{code} ({name}={value}, expected {lower}0, "
+            f"{SCALE_MAX:g}])"
+        )
+
+
+def check_flag_minimum(flag: str, value: int, minimum: int) -> None:
+    """``piper-plus: <flag without dashes>: out-of-range (<flag> <value>;
+    must be >= <minimum>)`` for an integer flag below ``minimum``."""
+    if value < minimum:
+        raise ValueError(
+            f"piper-plus: {flag.lstrip('-')}: out-of-range ({flag} {value}; "
+            f"must be >= {minimum})"
+        )
+
+
+MODEL_ERROR_PREFIX = "piper-plus: model: "
+
+
+def model_missing_error(path) -> ValueError:
+    """``piper-plus: model: missing (<path>)``."""
+    return ValueError(f"{MODEL_ERROR_PREFIX}missing ({path})")
+
+
+def load_onnx_session(load, path):
+    """``load()`` (an ``InferenceSession`` factory for ``path``), with a file
+    ONNX Runtime cannot load (not a model, a truncated or broken graph) as
+    one line ``piper-plus: model: invalid-onnx (<path>: <reason>)``."""
+    try:
+        return load()
+    except (
+        onnxruntime.capi.onnxruntime_pybind11_state.Fail,
+        onnxruntime.capi.onnxruntime_pybind11_state.InvalidArgument,
+        onnxruntime.capi.onnxruntime_pybind11_state.InvalidGraph,
+        onnxruntime.capi.onnxruntime_pybind11_state.InvalidProtobuf,
+        onnxruntime.capi.onnxruntime_pybind11_state.NoSuchFile,
+        onnxruntime.capi.onnxruntime_pybind11_state.NotImplemented,
+        onnxruntime.capi.onnxruntime_pybind11_state.RuntimeException,
+    ) as e:
+        reason = " ".join(str(e).split())
+        raise ValueError(
+            f"{MODEL_ERROR_PREFIX}invalid-onnx ({path}: {reason})"
+        ) from None
+
+
+def check_speaker_id(speaker_id, num_speakers: int | None = None) -> int:
+    """``speaker_id`` as an int, refused before any inference.
+
+    * Not an integer (a bool, a string, a float) raises ``ValueError``
+      ``piper-plus: speaker_id: wrong-dtype``.
+    * A negative id, one past int64, or (when ``num_speakers`` > 1) one
+      ``>= num_speakers`` raises ``piper-plus: speaker_id: out-of-range``.
+      ``num_speakers`` 1 or ``None`` sets no upper bound: a single-speaker
+      config whose graph declares ``sid`` still takes the caller's id.
+    """
+    if isinstance(speaker_id, bool | np.bool_) or not isinstance(
+        speaker_id, numbers.Integral
+    ):
+        raise ValueError(
+            f"{SPEAKER_ID_ERROR_PREFIX}wrong-dtype (got "
+            f"{type(speaker_id).__name__} {short_repr(speaker_id)}; expected an "
+            "integer >= 0)"
+        )
+    value = int(speaker_id)
+    if value < 0:
+        raise ValueError(
+            f"{SPEAKER_ID_ERROR_PREFIX}out-of-range (got {value}; must be >= 0)"
+        )
+    if value > INT64_MAX:
+        raise ValueError(
+            f"{SPEAKER_ID_ERROR_PREFIX}out-of-range (got {value}; must be "
+            f"<= {INT64_MAX})"
+        )
+    if num_speakers is not None and num_speakers > 1 and value >= num_speakers:
+        raise ValueError(
+            f"{SPEAKER_ID_ERROR_PREFIX}out-of-range (got {value}; the model has "
+            f"{num_speakers} speakers, ids 0..{num_speakers - 1})"
+        )
+    return value
 
 
 def _inference_value(inference: dict | None, *keys: str) -> float | None:
@@ -497,6 +683,59 @@ def resolve_session_speaker_embedding_dim(session, config: dict | None) -> int |
     )
 
 
+def short_repr(value, limit: int = 40) -> str:
+    """``repr(value)`` cut to ``limit`` characters for a one-line error."""
+    text = repr(value)
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+def _embedding_wrong_dtype(reason: str) -> ValueError:
+    return ValueError(f"{SPEAKER_EMBEDDING_WRONG_DTYPE_ERROR} ({reason})")
+
+
+def parse_speaker_embedding_values(value) -> np.ndarray:
+    """A caller's speaker embedding as a flat float32 array, checked for type.
+
+    Accepted: a list / tuple of finite numbers (not bool; a JSON array of
+    JSON numbers), or a numpy array of an integer / float dtype with finite
+    values (flattened). Anything else raises ``ValueError``
+    ``piper-plus: speaker_embedding: wrong-dtype``: a value that is not an
+    array (``"abc"``, ``123``, ``{}``), an element that is not a number
+    (``"0.5"``, ``true``, ``null``, a nested array), a value that is not
+    finite as float32 (NaN, ``1e400``). The width is not checked here: an
+    empty array passes and is ``wrong-dim`` against the model's width
+    (:func:`check_speaker_embedding_dim`).
+    """
+    if isinstance(value, np.ndarray):
+        if value.dtype.kind not in "iuf":
+            raise _embedding_wrong_dtype(f"an array of {value.dtype}, expected numbers")
+        array = value.astype(np.float32).reshape(-1)
+    elif isinstance(value, list | tuple):
+        for index, element in enumerate(value):
+            if isinstance(element, bool | np.bool_) or not isinstance(
+                element, numbers.Real
+            ):
+                raise _embedding_wrong_dtype(
+                    f"element {index} is {type(element).__name__} "
+                    f"{short_repr(element)}, expected a number"
+                )
+        try:
+            array = np.array([float(e) for e in value], dtype=np.float64)
+        except OverflowError:
+            array = np.array([np.inf])
+        with np.errstate(over="ignore"):
+            array = array.astype(np.float32)
+    else:
+        raise _embedding_wrong_dtype(
+            f"got {type(value).__name__}, expected an array of numbers"
+        )
+    finite = np.isfinite(array)
+    if not finite.all():
+        index = int(np.argmin(finite))
+        raise _embedding_wrong_dtype(f"element {index} is not a finite float32 number")
+    return array
+
+
 def check_speaker_embedding_dim(embedding: np.ndarray, dim: int, source: str) -> None:
     """Raise ``wrong-dim`` unless ``embedding`` is one vector of ``dim`` values."""
     shape = tuple(np.shape(embedding))
@@ -525,8 +764,12 @@ def build_conditioning_feed(
       or, when not given, the graph's static width (a dynamic axis then
       raises ``piper-plus: speaker_embedding: dim-unknown``). An embedding whose size
       is not that width raises ``ValueError`` starting with
-      ``piper-plus: speaker_embedding: wrong-dim`` (one that is not numbers,
-      ``piper-plus: speaker_embedding: wrong-dtype``) before any run.
+      ``piper-plus: speaker_embedding: wrong-dim`` (one that is not a flat
+      array of finite numbers, ``piper-plus: speaker_embedding: wrong-dtype``,
+      :func:`parse_speaker_embedding_values`) before any run.
+    * ``speaker_id``: a negative id or one past int64 raises
+      ``piper-plus: speaker_id: out-of-range`` (:func:`check_speaker_id`;
+      the ``num_speakers`` bound is the caller's, which has the config).
     * ``speaker_embedding_mask``: only when declared (the current zero-shot
       exports do not); 1 with an embedding, 0 for the zero fallback.
 
@@ -534,8 +777,10 @@ def build_conditioning_feed(
     """
     names = declared_input_names(session)
     feed: dict[str, np.ndarray] = {}
+    if speaker_id is not None:
+        speaker_id = check_speaker_id(speaker_id)
     if "sid" in names:
-        sid = 0 if speaker_id is None else int(speaker_id)
+        sid = 0 if speaker_id is None else speaker_id
         feed["sid"] = np.array([sid], dtype=np.int64)
     if "lid" in names:
         lid = 0 if language_id is None else int(language_id)
@@ -551,14 +796,7 @@ def build_conditioning_feed(
         if speaker_embedding is None:
             embedding = np.zeros((1, width), dtype=np.float32)
         else:
-            try:
-                embedding = np.asarray(speaker_embedding, dtype=np.float32)
-            except (TypeError, ValueError):
-                raise ValueError(
-                    f"{SPEAKER_EMBEDDING_WRONG_DTYPE_ERROR}: expected numbers, "
-                    f"got {type(speaker_embedding).__name__}"
-                ) from None
-            embedding = embedding.reshape(-1)
+            embedding = parse_speaker_embedding_values(speaker_embedding)
             check_speaker_embedding_dim(embedding, width, "the speaker embedding")
             embedding = embedding.reshape(1, width)
         feed["speaker_embedding"] = embedding

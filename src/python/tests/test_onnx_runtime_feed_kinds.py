@@ -737,8 +737,28 @@ def _run_cli_process(
     stdin_text: str,
     extra_argv: list[str] | None = None,
     config_dim=_KEEP,
+    config_text: str | None = None,
+    config_kind: str = "file",
+    stdin_bytes: bytes | None = None,
+    model_bytes: bytes | None = None,
+    remove_model: bool = False,
 ) -> tuple[subprocess.CompletedProcess, Path]:
-    model, _ = _copy_case(case, tmp_path, config_dim=config_dim)
+    """``config_text`` (when given) replaces the copied config.json;
+    ``config_kind`` ``"absent"`` removes it, ``"directory"`` puts a
+    directory in its place. ``stdin_bytes`` is fed instead of
+    ``stdin_text`` (bytes that are not UTF-8); ``model_bytes`` replaces the
+    copied model file; ``remove_model`` deletes it (the config stays)."""
+    model, config = _copy_case(case, tmp_path, config_dim=config_dim)
+    if model_bytes is not None:
+        model.write_bytes(model_bytes)
+    if remove_model:
+        model.unlink()
+    if config_text is not None:
+        config.write_text(config_text, encoding="utf-8")
+    if config_kind in ("absent", "directory"):
+        config.unlink()
+    if config_kind == "directory":
+        config.mkdir()
     out_dir = tmp_path / "out"
     env = {
         **os.environ,
@@ -760,14 +780,15 @@ def _run_cli_process(
             "cpu",
             *(extra_argv or []),
         ],
-        input=stdin_text,
+        input=stdin_text.encode("utf-8") if stdin_bytes is None else stdin_bytes,
         capture_output=True,
-        text=True,
         env=env,
         cwd=tmp_path,
         timeout=300,
         check=False,
     )
+    proc.stdout = proc.stdout.decode("utf-8", "replace")
+    proc.stderr = proc.stderr.decode("utf-8", "replace")
     return proc, out_dir
 
 
@@ -1048,7 +1069,9 @@ class TestInferOnnxJsonlLanguageId:
         assert [f["lid"].tolist() for f in run.spy.feeds] == [[1]]
 
     @pytest.mark.parametrize(
-        "case", _JSONL_LANGUAGE_ID_CASES, ids=[c["id"] for c in _JSONL_LANGUAGE_ID_CASES]
+        "case",
+        _JSONL_LANGUAGE_ID_CASES,
+        ids=[c["id"] for c in _JSONL_LANGUAGE_ID_CASES],
     )
     def test_jsonl_language_id_cases(self, case, tmp_path, caplog):
         """Every case of jsonl_language_id_cases.json through ``main()``."""
@@ -1138,6 +1161,696 @@ class TestInferOnnxJsonlLanguageId:
         assert "\n" not in message
         assert _no_map_warnings(caplog) == []
         assert sink[0].spy.feeds == []
+
+
+# ---------------------------------------------------------------------------
+# infer_onnx: invalid input is refused before any inference with one
+# "piper-plus: <field>: <code>" line and exit 1 (B-2):
+#
+# * speaker_embedding (JSONL): a flat array of finite JSON numbers (not
+#   bool). Any other value is wrong-dtype, checked before the width (an
+#   empty array is wrong-dim) and whether or not the model declares the
+#   input. null / absent is "not given". The line wins over the flags.
+# * speaker_id: negative, past int64, or >= num_speakers when the config's
+#   num_speakers is > 1 is out-of-range, from a JSONL line or --speaker-id.
+# * language_id: a code the map lacks is unknown-language-code (exit 1, also
+#   --language), an id the model does not have is out-of-range.
+# * phoneme_ids: an array of JSON integers (not bool), else wrong-dtype.
+# * config.json that is not JSON: piper-plus: config: invalid-json.
+# ---------------------------------------------------------------------------
+_Z = "zero-shot-multilingual-prosody"  # speaker_embedding 192, lid, num_speakers 2
+_L = "legacy-upstream-multispeaker"  # sid only, num_speakers 2
+_M = "fixture-426-sid-mask"  # sid + speaker_embedding 192 + mask, num_speakers 2
+_ML = "multilingual-prosody"  # lid, map {ja: 0, en: 1}
+_S1 = "sid-single-speaker-config"  # sid declared, num_speakers 1
+_W = 192
+
+
+def _raw_line(case: dict, **raw: str) -> str:
+    """A JSONL line of ``case`` with each ``raw`` value written as JSON text
+    as given (``1e400``, ``NaN``, integers past 2^63)."""
+    row: dict = {"phoneme_ids": _PHONEME_IDS}
+    if case["language_id"] is not None:
+        row["language_id"] = case["language_id"]
+    for key in raw:
+        row.pop(key, None)
+    body = json.dumps(row)[:-1]
+    extra = ", ".join(f'"{key}": {text}' for key, text in raw.items())
+    sep = ", " if row and extra else ""
+    return body + sep + extra + "}\n"
+
+
+def _floats(value: str, n: int = _W) -> str:
+    return "[" + ", ".join([value] * n) + "]"
+
+
+_EMB_WRONG_DTYPE = [
+    pytest.param('"abc"', id="string"),
+    pytest.param("123", id="number"),
+    pytest.param("{}", id="object"),
+    pytest.param("true", id="bool"),
+    pytest.param(_floats('"0.5"'), id="string-elements"),
+    pytest.param(_floats("true"), id="bool-elements"),
+    pytest.param(_floats("null"), id="null-elements"),
+    pytest.param("[" + _floats("0.05") + "]", id="nested"),
+    pytest.param("[1e400, " + _floats("0.05", _W - 1)[1:], id="non-finite"),
+    pytest.param("[NaN, " + _floats("0.05", _W - 1)[1:], id="nan"),
+    pytest.param('["0.5"]', id="type-before-width"),
+]
+
+_SPEAKER_ID_OUT_OF_RANGE = [
+    pytest.param(_L, "2", id="legacy-at-num-speakers"),
+    pytest.param(_M, "2", id="mask-at-num-speakers"),
+    pytest.param(_Z, "2", id="zero-shot-at-num-speakers"),
+    pytest.param(_L, "2147483648", id="2p31"),
+    pytest.param(_L, "9223372036854775808", id="2p63"),
+    pytest.param(_L, "18446744073709551616", id="2p64"),
+]
+
+_PHONEME_IDS_WRONG_DTYPE = [
+    pytest.param('[1, "a", 2]', id="string-element"),
+    pytest.param("[1, 4.5, 2]", id="float-element"),
+    pytest.param("[1, null, 2]", id="null-element"),
+    pytest.param("[1, true, 2]", id="bool-element"),
+    pytest.param('"abc"', id="string"),
+    pytest.param("{}", id="object"),
+    pytest.param("5", id="number"),
+]
+
+
+class TestInvalidInputProcess:
+    """``python -m piper_train.infer_onnx``: exit 1, one line, no output."""
+
+    @staticmethod
+    def _refused(proc, out_dir: Path, prefix: str) -> None:
+        _assert_one_error_line(proc, prefix)
+        assert proc.returncode == 1, proc.stderr
+        if out_dir.exists():
+            assert not list(out_dir.glob("*.wav"))
+
+    @pytest.mark.parametrize("raw", _EMB_WRONG_DTYPE)
+    def test_jsonl_speaker_embedding_wrong_dtype(self, raw, tmp_path):
+        case = _case(_Z)
+        proc, out_dir = _run_cli_process(
+            case, tmp_path, stdin_text=_raw_line(case, speaker_embedding=raw)
+        )
+        self._refused(proc, out_dir, "piper-plus: speaker_embedding: wrong-dtype (")
+        assert "[JSONL line 1]" in proc.stderr
+
+    @pytest.mark.parametrize(
+        "raw",
+        ['"abc"', _floats("true"), "[" + _floats("0.05") + "]"],
+        ids=["string", "bool-elements", "nested"],
+    )
+    def test_jsonl_speaker_embedding_type_on_a_model_without_the_input(
+        self, raw, tmp_path
+    ):
+        case = _case(_L)
+        proc, out_dir = _run_cli_process(
+            case, tmp_path, stdin_text=_raw_line(case, speaker_embedding=raw)
+        )
+        self._refused(proc, out_dir, "piper-plus: speaker_embedding: wrong-dtype (")
+
+    def test_jsonl_speaker_embedding_on_a_model_without_the_input_is_ignored(
+        self, tmp_path
+    ):
+        case = _case(_L)
+        proc, out_dir = _run_cli_process(
+            case,
+            tmp_path,
+            stdin_text=_raw_line(case, speaker_embedding=_floats("0.05")),
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert (out_dir / "0.wav").stat().st_size > 44
+
+    @pytest.mark.parametrize("name", [_Z, _M])
+    def test_jsonl_empty_embedding_is_wrong_dim_even_with_the_flag(
+        self, name, tmp_path
+    ):
+        case = _case(name)
+        npy = tmp_path / "speaker.npy"
+        np.save(npy, _caller_embedding(case))
+        proc, out_dir = _run_cli_process(
+            case,
+            tmp_path,
+            stdin_text=_raw_line(case, speaker_embedding="[]"),
+            extra_argv=["--speaker-embedding", str(npy)],
+        )
+        self._refused(proc, out_dir, _WRONG_DIM)
+
+    @pytest.mark.parametrize(("name", "raw"), _SPEAKER_ID_OUT_OF_RANGE)
+    def test_jsonl_speaker_id_out_of_range(self, name, raw, tmp_path):
+        case = _case(name)
+        proc, out_dir = _run_cli_process(
+            case, tmp_path, stdin_text=_raw_line(case, speaker_id=raw)
+        )
+        self._refused(proc, out_dir, "piper-plus: speaker_id: out-of-range (")
+        assert "[JSONL line 1]" in proc.stderr
+
+    @pytest.mark.parametrize("value", ["-1", "2", "9223372036854775808"])
+    @pytest.mark.parametrize("mode", ["jsonl", "text"])
+    def test_speaker_id_flag_out_of_range(self, value, mode, tmp_path):
+        case = _case(_L)
+        if mode == "jsonl":
+            stdin_text = _jsonl(case)
+            argv = [f"--speaker-id={value}"]
+        else:
+            stdin_text = ""
+            argv = [f"--speaker-id={value}", "--text", "abc def", "--language", "en"]
+        proc, out_dir = _run_cli_process(
+            case, tmp_path, stdin_text=stdin_text, extra_argv=argv
+        )
+        self._refused(proc, out_dir, "piper-plus: speaker_id: out-of-range (")
+
+    @pytest.mark.parametrize("raw", _PHONEME_IDS_WRONG_DTYPE)
+    def test_jsonl_phoneme_ids_wrong_dtype(self, raw, tmp_path):
+        case = _case(_L)
+        line = '{"phoneme_ids": ' + raw + "}\n"
+        proc, out_dir = _run_cli_process(case, tmp_path, stdin_text=line)
+        self._refused(proc, out_dir, "piper-plus: phoneme_ids: wrong-dtype (")
+        assert "[JSONL line 1]" in proc.stderr
+
+    def test_unknown_language_flag_is_exit_1(self, tmp_path):
+        proc, out_dir = _run_cli_process(
+            _case(_ML),
+            tmp_path,
+            stdin_text="",
+            extra_argv=["--text", "abc def", "--language", "de"],
+        )
+        self._refused(proc, out_dir, "piper-plus: language_id: unknown-language-code (")
+        assert "'de'" in proc.stderr and "available: ja, en" in proc.stderr
+
+    @pytest.mark.parametrize("language", ["de", "ja-de"])
+    def test_jsonl_unknown_language_code(self, language, tmp_path):
+        line = {"phoneme_ids": _PHONEME_IDS, "language": language}
+        proc, out_dir = _run_cli_process(
+            _case(_ML), tmp_path, stdin_text=json.dumps(line) + "\n"
+        )
+        self._refused(proc, out_dir, "piper-plus: language_id: unknown-language-code (")
+        assert "[JSONL line 1]" in proc.stderr
+
+    @pytest.mark.parametrize("raw", ["4", "9223372036854775808"])
+    def test_jsonl_language_id_out_of_range(self, raw, tmp_path):
+        case = _case(_ML)
+        proc, out_dir = _run_cli_process(
+            case, tmp_path, stdin_text=_raw_line(case, language_id=raw)
+        )
+        self._refused(proc, out_dir, "piper-plus: language_id: out-of-range (")
+        assert "[JSONL line 1]" in proc.stderr
+
+    def test_jsonl_language_id_outside_num_languages_without_a_map(self, tmp_path):
+        case = _case("lid-without-language-map")
+        config = json.loads((_REPO_ROOT / case["config"]).read_text(encoding="utf-8"))
+        config["num_languages"] = 2
+        proc, out_dir = _run_cli_process(
+            case,
+            tmp_path,
+            stdin_text=_raw_line(case, language_id="5"),
+            config_text=json.dumps(config),
+        )
+        self._refused(proc, out_dir, "piper-plus: language_id: out-of-range (")
+
+    @pytest.mark.parametrize(
+        "text", ["{not json", "", "[1, 2]"], ids=["syntax", "empty", "not-an-object"]
+    )
+    @pytest.mark.parametrize("mode", ["jsonl", "text", "explicit-config"])
+    def test_broken_config_json(self, text, mode, tmp_path):
+        case = _case(_L)
+        config = tmp_path / Path(case["config"]).name
+        argv: list[str] = []
+        stdin_text = _jsonl(case)
+        if mode == "text":
+            stdin_text = ""
+            argv = ["--text", "abc def", "--language", "en"]
+        elif mode == "explicit-config":
+            argv = ["--config", str(config)]
+        proc, out_dir = _run_cli_process(
+            case, tmp_path, stdin_text=stdin_text, extra_argv=argv, config_text=text
+        )
+        self._refused(proc, out_dir, "piper-plus: config: invalid-json (")
+        assert str(config) in proc.stderr
+
+    @pytest.mark.parametrize(
+        "line",
+        ['{"speaker_id": 0}', '{"phoneme_ids": null}'],
+        ids=["absent", "null"],
+    )
+    def test_jsonl_phoneme_ids_missing(self, line, tmp_path):
+        proc, out_dir = _run_cli_process(_case(_L), tmp_path, stdin_text=line + "\n")
+        self._refused(proc, out_dir, "piper-plus: phoneme_ids: missing (")
+        assert "[JSONL line 1]" in proc.stderr
+
+    @pytest.mark.parametrize(
+        "raw", ["9223372036854775808", "-9223372036854775809"], ids=["2p63", "-2p63-1"]
+    )
+    def test_jsonl_phoneme_id_past_int64_is_out_of_range(self, raw, tmp_path):
+        line = '{"phoneme_ids": [1, ' + raw + ", 2]}\n"
+        proc, out_dir = _run_cli_process(_case(_L), tmp_path, stdin_text=line)
+        self._refused(proc, out_dir, "piper-plus: phoneme_ids: out-of-range (")
+        assert "[JSONL line 1]" in proc.stderr
+
+    @pytest.mark.parametrize("mode", ["jsonl", "text", "explicit-config"])
+    def test_config_that_is_a_directory_is_unreadable(self, mode, tmp_path):
+        case = _case(_L)
+        config = tmp_path / Path(case["config"]).name
+        argv: list[str] = []
+        stdin_text = _jsonl(case)
+        if mode == "text":
+            stdin_text = ""
+            argv = ["--text", "abc def", "--language", "en"]
+        elif mode == "explicit-config":
+            argv = ["--config", str(config)]
+        proc, out_dir = _run_cli_process(
+            case,
+            tmp_path,
+            stdin_text=stdin_text,
+            extra_argv=argv,
+            config_kind="directory",
+        )
+        self._refused(proc, out_dir, "piper-plus: config: unreadable (")
+        assert str(config) in proc.stderr
+
+    @pytest.mark.parametrize("mode", ["jsonl-language", "text", "explicit-config"])
+    def test_missing_config_is_one_line(self, mode, tmp_path):
+        """A JSONL line's language code, --text and an explicit --config need
+        config.json: without it, one ``piper-plus: config: missing`` line."""
+        case = _case(_ML)
+        argv: list[str] = []
+        if mode == "jsonl-language":
+            row = {"phoneme_ids": _PHONEME_IDS, "language": "en"}
+            stdin_text = json.dumps(row) + "\n"
+        elif mode == "text":
+            stdin_text = ""
+            argv = ["--text", "abc def", "--language", "en"]
+        else:
+            stdin_text = _jsonl(case)
+            argv = ["--config", str(tmp_path / "nowhere.json")]
+        proc, out_dir = _run_cli_process(
+            case,
+            tmp_path,
+            stdin_text=stdin_text,
+            extra_argv=argv,
+            config_kind="absent",
+        )
+        self._refused(proc, out_dir, "piper-plus: config: missing (")
+
+    @pytest.mark.parametrize(
+        "line", ["{bad", '{"phoneme_ids": [1, 2]'], ids=["syntax", "unterminated"]
+    )
+    def test_jsonl_line_that_is_not_json(self, line, tmp_path):
+        proc, out_dir = _run_cli_process(_case(_L), tmp_path, stdin_text=line + "\n")
+        self._refused(proc, out_dir, "piper-plus: jsonl: invalid-json (")
+        assert "[JSONL line 1]" in proc.stderr
+
+    @pytest.mark.parametrize(
+        ("line", "kind"),
+        [("[1, 2]", "list"), ("5", "int"), ('"s"', "str"), ("null", "null")],
+    )
+    def test_jsonl_line_that_is_not_an_object(self, line, kind, tmp_path):
+        proc, out_dir = _run_cli_process(_case(_L), tmp_path, stdin_text=line + "\n")
+        self._refused(
+            proc,
+            out_dir,
+            f"piper-plus: jsonl: wrong-dtype (the line is {kind}, expected an "
+            "object) [JSONL line 1]",
+        )
+
+    def test_blank_lines_are_still_skipped(self, tmp_path):
+        case = _case(_L)
+        proc, out_dir = _run_cli_process(
+            case, tmp_path, stdin_text="\n   \n" + _jsonl(case) + "\n"
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert sorted(p.name for p in out_dir.glob("*.wav")) == ["0.wav"]
+
+    # The line number is the physical stdin line: blank lines count.
+    def test_jsonl_line_number_counts_blank_lines(self, tmp_path):
+        case = _case(_L)
+        stdin = "\n" + _jsonl(case) + "   \n" + _raw_line(case, phoneme_ids='"x"')
+        proc, out_dir = _run_cli_process(case, tmp_path, stdin_text=stdin)
+        self._refused(proc, out_dir, "piper-plus: phoneme_ids: wrong-dtype (")
+        assert proc.stderr.rstrip().endswith("[JSONL line 4]"), proc.stderr
+
+    def test_jsonl_invalid_json_line_number_counts_blank_lines(self, tmp_path):
+        proc, out_dir = _run_cli_process(_case(_L), tmp_path, stdin_text="\n\n{bad\n")
+        self._refused(proc, out_dir, "piper-plus: jsonl: invalid-json (")
+        assert proc.stderr.rstrip().endswith("[JSONL line 3]"), proc.stderr
+
+    def test_jsonl_language_line_number_counts_blank_lines(self, tmp_path):
+        case = _case(_ML)
+        stdin = "\n" + _jsonl(case) + _jsonl(case, language_id=4)
+        proc, out_dir = _run_cli_process(case, tmp_path, stdin_text=stdin)
+        self._refused(proc, out_dir, "piper-plus: language_id: out-of-range (")
+        assert proc.stderr.rstrip().endswith("[JSONL line 3]"), proc.stderr
+
+    def test_jsonl_phoneme_ids_empty(self, tmp_path):
+        case = _case(_L)
+        proc, out_dir = _run_cli_process(
+            case, tmp_path, stdin_text=_raw_line(case, phoneme_ids="[]")
+        )
+        self._refused(proc, out_dir, "piper-plus: phoneme_ids: empty (")
+        assert "[JSONL line 1]" in proc.stderr
+
+    # The fixture configs say num_symbols 40 (phoneme_id_map up to 39).
+    @pytest.mark.parametrize(
+        ("raw", "config_edit"),
+        [
+            pytest.param("[1, -1, 2]", None, id="negative"),
+            pytest.param("[1, 40, 2]", None, id="num-symbols"),
+            pytest.param("[1, 999, 2]", None, id="far-past-vocab"),
+            pytest.param("[1, 40, 2]", "drop-num-symbols", id="map-max-plus-1"),
+        ],
+    )
+    def test_jsonl_phoneme_id_outside_the_vocabulary(self, raw, config_edit, tmp_path):
+        case = _case(_L)
+        config_text = None
+        if config_edit == "drop-num-symbols":
+            data = json.loads((_REPO_ROOT / case["config"]).read_text("utf-8"))
+            del data["num_symbols"]
+            config_text = json.dumps(data)
+        proc, out_dir = _run_cli_process(
+            case,
+            tmp_path,
+            stdin_text=_raw_line(case, phoneme_ids=raw),
+            config_text=config_text,
+        )
+        self._refused(proc, out_dir, "piper-plus: phoneme_ids: out-of-range (")
+        assert "[JSONL line 1]" in proc.stderr
+
+    def test_jsonl_phoneme_id_below_num_symbols_is_accepted(self, tmp_path):
+        case = _case(_L)
+        proc, out_dir = _run_cli_process(
+            case, tmp_path, stdin_text=_raw_line(case, phoneme_ids="[1, 39, 0, 2]")
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert (out_dir / "0.wav").exists()
+
+    @pytest.mark.parametrize(
+        "value",
+        ["9223372036854775808", "-9223372036854775809"],
+        ids=["2p63", "-2p63-1"],
+    )
+    def test_jsonl_prosody_value_outside_int64(self, value, tmp_path):
+        case = _case(_ML)
+        n = len(_PHONEME_IDS)
+        rows = ", ".join(["[0, 0, 0]"] * (n - 1) + [f"[{value}, 0, 0]"])
+        proc, out_dir = _run_cli_process(
+            case, tmp_path, stdin_text=_raw_line(case, prosody_features=f"[{rows}]")
+        )
+        self._refused(proc, out_dir, "piper-plus: prosody_features: out-of-range (")
+        assert "[JSONL line 1]" in proc.stderr
+
+    @pytest.mark.parametrize(
+        ("argv", "expected"),
+        [
+            (
+                ["--noise-scale", "nan"],
+                "piper-plus: scales: noise-scale-out-of-range "
+                "(noise_scale=nan, expected [0, 5])",
+            ),
+            (
+                ["--noise-scale", "6"],
+                "piper-plus: scales: noise-scale-out-of-range "
+                "(noise_scale=6.0, expected [0, 5])",
+            ),
+            (
+                ["--length-scale", "0"],
+                "piper-plus: scales: length-scale-out-of-range "
+                "(length_scale=0.0, expected (0, 5])",
+            ),
+            (
+                ["--length-scale", "inf"],
+                "piper-plus: scales: length-scale-out-of-range "
+                "(length_scale=inf, expected (0, 5])",
+            ),
+            (
+                ["--noise-scale-w", "-0.1"],
+                "piper-plus: scales: noise-w-out-of-range "
+                "(noise_w=-0.1, expected [0, 5])",
+            ),
+        ],
+        ids=["noise-nan", "noise-6", "length-0", "length-inf", "noise-w-neg"],
+    )
+    @pytest.mark.parametrize("mode", ["jsonl", "text"])
+    def test_scale_flag_out_of_range(self, argv, expected, mode, tmp_path):
+        case = _case(_L)
+        text_argv = ["--text", "abc", "--language", "en"] if mode == "text" else []
+        proc, out_dir = _run_cli_process(
+            case,
+            tmp_path,
+            stdin_text=_jsonl(case) if mode == "jsonl" else "",
+            extra_argv=[*argv, *text_argv],
+        )
+        self._refused(proc, out_dir, expected)
+
+    def test_config_scale_out_of_range(self, tmp_path):
+        case = _case(_L)
+        data = json.loads((_REPO_ROOT / case["config"]).read_text("utf-8"))
+        data["inference"] = {"length_scale": 0}
+        proc, out_dir = _run_cli_process(
+            case, tmp_path, stdin_text=_jsonl(case), config_text=json.dumps(data)
+        )
+        self._refused(proc, out_dir, "piper-plus: scales: length-scale-out-of-range (")
+
+    @pytest.mark.parametrize("value", ["0", "-1"])
+    def test_sample_rate_out_of_range(self, value, tmp_path):
+        case = _case(_L)
+        proc, out_dir = _run_cli_process(
+            case,
+            tmp_path,
+            stdin_text=_jsonl(case),
+            extra_argv=["--sample-rate", value],
+        )
+        self._refused(
+            proc,
+            out_dir,
+            f"piper-plus: sample-rate: out-of-range (--sample-rate {value}; "
+            "must be >= 1)",
+        )
+
+    def test_model_that_is_not_onnx(self, tmp_path):
+        case = _case(_L)
+        proc, out_dir = _run_cli_process(
+            case, tmp_path, stdin_text=_jsonl(case), model_bytes=b"not an onnx model"
+        )
+        self._refused(proc, out_dir, "piper-plus: model: invalid-onnx (")
+        assert Path(case["model"]).name in proc.stderr
+
+    def test_model_missing(self, tmp_path):
+        case = _case(_L)
+        model = tmp_path / Path(case["model"]).name
+        proc, out_dir = _run_cli_process(
+            case, tmp_path, stdin_text=_jsonl(case), remove_model=True
+        )
+        self._refused(proc, out_dir, f"piper-plus: model: missing ({model}")
+
+    def test_jsonl_stdin_that_is_not_utf8(self, tmp_path):
+        case = _case(_L)
+        proc, out_dir = _run_cli_process(
+            case,
+            tmp_path,
+            stdin_text="",
+            stdin_bytes=_jsonl(case).encode()
+            + b'{"phoneme_ids": [1, 2], "x": "\xff"}\n',
+        )
+        self._refused(proc, out_dir, "piper-plus: jsonl: invalid-utf8 (")
+        assert proc.stderr.rstrip().endswith("[JSONL line 2]"), proc.stderr
+
+    def test_speaker_audio_missing(self, tmp_path):
+        case = _case(_Z)
+        missing = tmp_path / "missing.wav"
+        proc, out_dir = _run_cli_process(
+            case,
+            tmp_path,
+            stdin_text=_jsonl(case),
+            extra_argv=["--speaker-audio", str(missing)],
+        )
+        self._refused(proc, out_dir, f"piper-plus: speaker_audio: missing ({missing}")
+
+    @pytest.mark.parametrize("given", [True, False], ids=["flag", "beside-the-model"])
+    def test_speaker_encoder_missing(self, given, tmp_path):
+        import wave
+
+        case = _case(_Z)
+        audio = tmp_path / "ref.wav"
+        with wave.open(str(audio), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(16000)
+            w.writeframes(b"\x00\x00" * 1600)
+        missing = tmp_path / "missing-encoder.onnx"
+        argv = ["--speaker-audio", str(audio)]
+        if given:
+            argv += ["--speaker-encoder", str(missing)]
+        proc, out_dir = _run_cli_process(
+            case, tmp_path, stdin_text=_jsonl(case), extra_argv=argv
+        )
+        self._refused(proc, out_dir, "piper-plus: speaker_encoder: missing (")
+        if given:
+            assert str(missing) in proc.stderr
+
+    def test_text_config_without_phoneme_id_map(self, tmp_path):
+        case = _case(_L)
+        data = json.loads((_REPO_ROOT / case["config"]).read_text("utf-8"))
+        del data["phoneme_id_map"]
+        proc, out_dir = _run_cli_process(
+            case,
+            tmp_path,
+            stdin_text="",
+            config_text=json.dumps(data),
+            extra_argv=["--text", "abc", "--language", "en"],
+        )
+        self._refused(
+            proc, out_dir, "piper-plus: config: missing-field (phoneme_id_map"
+        )
+
+
+class TestInvalidInputFeed:
+    """What reaches the session when the input is valid (in process)."""
+
+    def test_line_speaker_id_wins_over_the_flag(self, tmp_path):
+        case = _case(_L)
+        model, _ = _copy_case(case, tmp_path)
+        run = _run_infer_onnx(
+            model,
+            tmp_path / "out",
+            stdin_text=_jsonl(case, speaker_id=1),
+            extra_argv=["--speaker-id", "0"],
+        )
+        assert run.spy.feeds[-1]["sid"].tolist() == [1]
+
+    def test_single_speaker_config_takes_any_speaker_id(self, tmp_path):
+        """num_speakers 1: no upper bound (with_speaker_id_1 feeds sid 1)."""
+        case = _case(_S1)
+        model, _ = _copy_case(case, tmp_path)
+        run = _run_infer_onnx(
+            model, tmp_path / "out", stdin_text=_jsonl(case, speaker_id=1)
+        )
+        _assert_feed_matches_expected(case, run.spy.feeds[-1], "with_speaker_id_1")
+
+    def test_null_line_embedding_takes_the_flag(self, tmp_path):
+        case = _case(_M)
+        model, _ = _copy_case(case, tmp_path)
+        npy = tmp_path / "speaker.npy"
+        np.save(npy, _caller_embedding(case))
+        run = _run_infer_onnx(
+            model,
+            tmp_path / "out",
+            stdin_text=_jsonl(case, speaker_embedding=None),
+            extra_argv=["--speaker-embedding", str(npy)],
+        )
+        _assert_feed_matches_expected(case, run.spy.feeds[-1], "with_embedding")
+
+    def test_integer_elements_are_numbers(self, tmp_path):
+        """A JSON number may be written as an integer (``1``) in the array."""
+        case = _case(_Z)
+        model, _ = _copy_case(case, tmp_path)
+        row = {"phoneme_ids": _PHONEME_IDS, "language_id": 0}
+        row["speaker_embedding"] = [0] * (_W - 1) + [1]
+        run = _run_infer_onnx(
+            model, tmp_path / "out", stdin_text=json.dumps(row) + "\n"
+        )
+        fed = run.spy.feeds[-1]["speaker_embedding"]
+        assert fed.dtype == np.float32
+        assert fed.reshape(-1).tolist() == [0.0] * (_W - 1) + [1.0]
+
+
+class TestBuildConditioningFeedValues:
+    """``ort_utils.build_conditioning_feed``, the reference every caller uses."""
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "abc",
+            123,
+            ["0.5"] * _W,
+            [True] * _W,
+            [None] * _W,
+            [[0.05] * _W],
+            [float("nan")] * _W,
+            [float("inf")] * _W,
+            np.array(["0.5"] * _W),
+            np.array([True] * _W),
+            np.full(_W, np.nan, dtype=np.float32),
+        ],
+        ids=[
+            "str",
+            "int",
+            "str-elements",
+            "bool-elements",
+            "none-elements",
+            "nested",
+            "nan",
+            "inf",
+            "ndarray-str",
+            "ndarray-bool",
+            "ndarray-nan",
+        ],
+    )
+    def test_wrong_dtype(self, value, tmp_path):
+        model, _ = _copy_case(_case(_Z), tmp_path)
+        session = onnxruntime.InferenceSession(str(model))
+        with pytest.raises(
+            ValueError, match=r"^piper-plus: speaker_embedding: wrong-dtype \("
+        ):
+            ort_utils.build_conditioning_feed(
+                session, speaker_embedding=value, speaker_embedding_dim=_W
+            )
+
+    @pytest.mark.parametrize("value", [-1, 2**63])
+    def test_speaker_id_out_of_range(self, value, tmp_path):
+        model, _ = _copy_case(_case(_L), tmp_path)
+        session = onnxruntime.InferenceSession(str(model))
+        with pytest.raises(
+            ValueError, match=r"^piper-plus: speaker_id: out-of-range \("
+        ):
+            ort_utils.build_conditioning_feed(session, speaker_id=value)
+
+    @pytest.mark.parametrize(
+        ("value", "num_speakers", "ok"),
+        [
+            (0, 2, True),
+            (1, 2, True),
+            (2, 2, False),
+            (5, 1, True),
+            (5, None, True),
+            (-1, None, False),
+            (2**63, None, False),
+            (True, 2, False),
+            ("1", 2, False),
+        ],
+    )
+    def test_check_speaker_id(self, value, num_speakers, ok):
+        if ok:
+            assert ort_utils.check_speaker_id(value, num_speakers) == value
+            return
+        code = "wrong-dtype" if isinstance(value, bool | str) else "out-of-range"
+        with pytest.raises(ValueError, match=rf"^piper-plus: speaker_id: {code} \("):
+            ort_utils.check_speaker_id(value, num_speakers)
+
+    @pytest.mark.parametrize(
+        ("error", "code"),
+        [
+            (PermissionError(13, "Permission denied"), "unreadable"),
+            (IsADirectoryError(21, "Is a directory"), "unreadable"),
+            (FileNotFoundError(2, "No such file or directory"), "missing"),
+        ],
+        ids=["permission", "directory", "not-found"],
+    )
+    def test_load_config_json_that_cannot_be_opened(self, error, code, tmp_path):
+        path = tmp_path / "config.json"
+
+        def refuse(*_args, **_kwargs):
+            raise error
+
+        with (
+            patch("builtins.open", side_effect=refuse),
+            pytest.raises(ValueError) as excinfo,
+        ):
+            ort_utils.load_config_json(path)
+        message = str(excinfo.value)
+        assert message.startswith(f"piper-plus: config: {code} ({path}: "), message
+        assert "\n" not in message
 
 
 # ---------------------------------------------------------------------------

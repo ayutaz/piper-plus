@@ -848,16 +848,24 @@ def main(argv: list[str] | None = None) -> None:
         if args.text is not None and len(pairs) > 1:
             result = _run_text_benchmark_isolated(model_path, config_path, args)
         else:
-            result = benchmark_model(
-                model_path,
-                config_path,
-                language=args.language,
-                text=args.text,
-                n_warmup=args.n_warmup,
-                n_runs=args.n_runs,
-                speaker_id=args.speaker_id,
-                threads=args.threads,
-            )
+            try:
+                result = benchmark_model(
+                    model_path,
+                    config_path,
+                    language=args.language,
+                    text=args.text,
+                    n_warmup=args.n_warmup,
+                    n_runs=args.n_runs,
+                    speaker_id=args.speaker_id,
+                    threads=args.threads,
+                )
+            except ValueError as e:
+                # A model / input error the contract names ("piper-plus:
+                # output: missing", "piper-plus: output: wrong-dtype", ...)
+                # is one stderr line and exit 1, not a stack trace.
+                if str(e).startswith("piper-plus: "):
+                    raise SystemExit(str(e)) from None
+                raise
         results.append(result)
 
     # Format output
