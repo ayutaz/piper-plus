@@ -354,6 +354,8 @@ jobs:
               - 'src/python_run/piper_plus/voice.py'
               - 'src/python_run/tests/test_piper_plus_engine.py'
               - 'src/python_run/tests/test_runtime.py'
+              # Windows cannot delete the current directory; the test skips there.
+              - 'src/python_run/tests/test_cli_deleted_cwd.py'
               # Windows float32 ULP tolerance.
               - 'src/python/tests/test_spline_host_sync.py'
 
