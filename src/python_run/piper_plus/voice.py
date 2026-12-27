@@ -13,9 +13,11 @@ from typing import Any
 
 import numpy as np
 
+from .ort_import import import_onnxruntime
+
 
 try:
-    import onnxruntime
+    onnxruntime = import_onnxruntime()
 except ImportError as exc:
     raise ImportError(
         'Select an ONNX Runtime provider: install "piper-plus[cpu]" or "piper-plus[gpu]" in a clean environment.'

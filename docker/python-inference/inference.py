@@ -40,6 +40,15 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
+
+# isort: split
+# pyopenjtalk (under piper_plus_g2p) imports onnxruntime on its own; the first
+# import must be the one that keeps ONNX Runtime's start-up lines off stderr
+# (docs/spec/output-file-contract.toml [ort_log]).
+import piper_train.quiet_onnxruntime  # noqa: F401
+
+
+# isort: split
 from piper_plus_g2p.base import Phonemizer
 from piper_plus_g2p.ssml import SSMLParser, is_ssml_envelope
 from piper_train.infer_onnx import (

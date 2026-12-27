@@ -13,6 +13,7 @@ import logging
 import shutil
 import sys
 import threading
+import types
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -33,11 +34,19 @@ def _load_ort_utils():
     """piper_train/ort_utils.py, which app.py imports its feed helpers from.
 
     piper_train is not installed in the WebUI test environment; the module
-    needs only numpy and onnxruntime, so it is loaded from its file.
+    needs only numpy, onnxruntime and its sibling ort_import, so it is loaded
+    from its file, under a stand-in parent package (piper_train/__init__.py
+    would import torch) that resolves ``from .ort_import import ...``.
     """
-    path = _REPO_ROOT / "src" / "python" / "piper_train" / "ort_utils.py"
-    spec = importlib.util.spec_from_file_location("webui_test_ort_utils", path)
+    package_dir = _REPO_ROOT / "src" / "python" / "piper_train"
+    package = types.ModuleType("webui_test_piper_train")
+    package.__path__ = [str(package_dir)]
+    sys.modules.setdefault("webui_test_piper_train", package)
+    spec = importlib.util.spec_from_file_location(
+        "webui_test_piper_train.ort_utils", package_dir / "ort_utils.py"
+    )
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 

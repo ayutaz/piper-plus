@@ -10,7 +10,6 @@ import time
 
 # from pathlib import Path  # noqa: F401 - May be used in future
 import numpy as np
-import onnxruntime
 
 from .infer_onnx import (
     LanguageNotInModelError,
@@ -18,6 +17,7 @@ from .infer_onnx import (
     parse_jsonl_id,
     parse_jsonl_prosody_features,
 )
+from .ort_import import import_onnxruntime
 from .ort_utils import (
     build_conditioning_feed,
     check_audio_output_declared,
@@ -31,6 +31,8 @@ from .ort_utils import (
 )
 from .output_file import exit_quietly_on_closed_stream
 
+
+onnxruntime = import_onnxruntime()
 
 _LOGGER = logging.getLogger("piper_train.infer_onnx")
 

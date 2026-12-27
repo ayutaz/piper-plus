@@ -272,8 +272,13 @@ inference = ["run-failed"]
 #   its first session (PiperPlus.Cli/QuietOrtEnvironment.cs); the C++ CLI's
 #   Ort::Env is fatal; onnxruntime_go creates its environment at error; the
 #   Rust CLI's tracing filter drops the ort lines; the npm CLI printed no such
-#   line on CircleCI (runtime-parity-deep dump-wasm). The Python CLIs were not
-#   seen on such a host with their stderr shown.
+#   line on CircleCI (runtime-parity-deep dump-wasm). Python creates the
+#   environment inside `import onnxruntime`, at warning, with no setting
+#   before it; some GitHub-hosted runners then printed "device_discovery.cc:95
+#   GetPciBusId] Skipping pci_bus_id ..." to fd 2. piper_train.ort_import /
+#   piper_plus.ort_import import onnxruntime with fd 2 pointed at os.devnull,
+#   and each CLI makes that the first import (pyopenjtalk imports onnxruntime
+#   too, so the docker CLI imports piper_train.quiet_onnxruntime first).
 # - Library sessions (C API, C# Core, the Go and Python libraries) are not
 #   fixed by this contract; the implementations use 4 there as well, since
 #   the error reaches the caller as an error value.
