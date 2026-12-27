@@ -19,6 +19,7 @@ import argparse
 import json
 import logging
 import os
+import platform
 import re
 import subprocess
 import sys
@@ -165,27 +166,165 @@ def _summarize_rtf(results: list[dict]) -> dict[tuple[str, str], dict]:
     return summary
 
 
-def _create_onnx_session(model_path: str, device: str = "cpu"):
-    """Create an ONNX Runtime InferenceSession."""
+def _create_onnx_session(
+    model_path: str,
+    device: str = "cpu",
+    intra_op_threads: int = 1,
+    inter_op_threads: int = 1,
+):
+    """Create an ONNX Runtime InferenceSession with fixed thread counts.
+
+    Both paths (``piper_train.ort_utils`` and the plain ``InferenceSession``
+    fallback) receive the same thread counts. ``PIPER_PLUS_INTRA_THREADS``
+    can still override the ort_utils argument, so the caller reads the
+    settings back from the session (:func:`_session_threads`) before recording
+    them.
+    """
     try:
         from piper_train.ort_utils import (  # noqa: PLC0415
             create_session_with_cache,
             warmup_onnx_session,
         )
-
-        session = create_session_with_cache(model_path, device=device)
-        warmup_onnx_session(session)
-        return session
     except ImportError:
         import onnxruntime  # noqa: PLC0415
 
         _LOGGER.warning(
-            "piper_train.ort_utils not available; using default session options"
+            "piper_train.ort_utils not available; using a plain InferenceSession"
         )
-        session = onnxruntime.InferenceSession(
-            model_path, providers=["CPUExecutionProvider"]
+        options = onnxruntime.SessionOptions()
+        options.intra_op_num_threads = intra_op_threads
+        options.inter_op_num_threads = inter_op_threads
+        return onnxruntime.InferenceSession(
+            model_path, sess_options=options, providers=["CPUExecutionProvider"]
         )
-        return session
+    session = create_session_with_cache(
+        model_path,
+        device=device,
+        intra_op_threads=intra_op_threads,
+        inter_op_threads=inter_op_threads,
+    )
+    warmup_onnx_session(session)
+    return session
+
+
+def _session_threads(session) -> tuple[int | None, int | None]:
+    """Read the thread counts a session actually uses (None when unknown)."""
+    getter = getattr(session, "get_session_options", None)
+    if getter is None:
+        return None, None
+    options = getter()
+    return (
+        getattr(options, "intra_op_num_threads", None),
+        getattr(options, "inter_op_num_threads", None),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Measurement conditions
+# ---------------------------------------------------------------------------
+
+PERCENTILE_METHOD = (
+    "linear interpolation between closest ranks (rank = (n - 1) * q / 100)"
+)
+
+
+def _percentile(values: list[float], q: float) -> float | None:
+    """Return the q-th percentile by linear interpolation, or None when empty.
+
+    Same as ``numpy.percentile(method="linear")``; an empty list is missing,
+    not 0.
+    """
+    ordered = sorted(float(v) for v in values)
+    if not ordered:
+        return None
+    rank = (len(ordered) - 1) * q / 100.0
+    lower = int(rank)
+    upper = min(lower + 1, len(ordered) - 1)
+    return ordered[lower] + (ordered[upper] - ordered[lower]) * (rank - lower)
+
+
+def _measure(run_once, *, warmup: int, repeats: int):
+    """Run ``run_once`` ``warmup`` times unmeasured, then ``repeats`` times.
+
+    ``run_once`` returns ``(result, elapsed_sec)``. Returns the result of the
+    last measured run and the list of measured latencies.
+    """
+    if repeats < 1:
+        raise ValueError(f"repeats must be >= 1, got {repeats}")
+    if warmup < 0:
+        raise ValueError(f"warmup must be >= 0, got {warmup}")
+    for _ in range(warmup):
+        run_once()
+    latencies: list[float] = []
+    result = None
+    for _ in range(repeats):
+        result, elapsed = run_once()
+        latencies.append(elapsed)
+    return result, latencies
+
+
+def _peak_rss_bytes() -> tuple[int | None, str | None]:
+    """Return the process peak RSS in bytes, or (None, reason)."""
+    try:
+        import resource  # noqa: PLC0415
+    except ImportError:
+        resource = None
+    if resource is None:
+        return None, "resource module unavailable on this platform"
+    maxrss = int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+    # macOS reports bytes, Linux and the BSDs report KiB.
+    if sys.platform == "darwin":
+        return maxrss, None
+    return maxrss * 1024, None
+
+
+def _onnxruntime_version() -> str | None:
+    try:
+        import onnxruntime  # noqa: PLC0415
+    except ImportError:
+        return None
+    return getattr(onnxruntime, "__version__", None)
+
+
+def _measurement_conditions(
+    *,
+    warmup: int,
+    repeats: int,
+    intra_op_threads: int,
+    inter_op_threads: int,
+    device: str,
+) -> dict:
+    return {
+        "warmup": warmup,
+        "repeats": repeats,
+        "intra_op_threads": intra_op_threads,
+        "inter_op_threads": inter_op_threads,
+        "device": device,
+        "onnxruntime_version": _onnxruntime_version(),
+        "providers": ["CPUExecutionProvider"] if device == "cpu" else None,
+        "platform": platform.platform(),
+        "machine": platform.machine(),
+        "processor": platform.processor(),
+        "cpu_count": os.cpu_count(),
+        "python_version": platform.python_version(),
+        "percentile_method": PERCENTILE_METHOD,
+        "rtf_definition": "median measured latency / audio duration",
+    }
+
+
+def _timing_fields(latencies: list[float], audio_duration: float) -> dict:
+    """Per-sample latency / RTF fields; RTF is None for a clip with no audio."""
+    p50 = _percentile(latencies, 50)
+    p95 = _percentile(latencies, 95)
+    rtf_p50 = None if p50 is None else _rtf(p50, audio_duration)
+    rtf_p95 = None if p95 is None else _rtf(p95, audio_duration)
+    return {
+        "latency_sec": [round(v, 6) for v in latencies],
+        "inference_sec": None if p50 is None else round(p50, 4),
+        "rtf": None if rtf_p50 is None else round(rtf_p50, 4),
+        "rtf_p50": None if rtf_p50 is None else round(rtf_p50, 4),
+        "rtf_p95": None if rtf_p95 is None else round(rtf_p95, 4),
+    }
 
 
 def _get_session_info(session) -> dict[str, bool]:
@@ -337,8 +476,19 @@ def _generate_for_piper_model(
     languages: list[str],
     speaker_id_overrides: list[int] | None,
     device: str,
+    *,
+    warmup: int = 2,
+    repeats: int = 1,
+    intra_op_threads: int = 1,
+    inter_op_threads: int = 1,
+    model_info: dict | None = None,
 ) -> list[dict]:
-    """Generate samples for a piper-plus ONNX model."""
+    """Generate samples for a piper-plus ONNX model.
+
+    Every sentence is synthesized ``warmup`` times unmeasured and ``repeats``
+    times measured with the session thread counts fixed. ``model_info`` (when
+    given) receives the model size, thread settings and providers.
+    """
     model_name = model_def["name"]
     model_path = model_def["path"]
     config_path = model_def.get("config", "")
@@ -368,8 +518,38 @@ def _generate_for_piper_model(
 
     # Create session
     _LOGGER.info("Loading model: %s (%s)", model_name, model_path)
-    session = _create_onnx_session(model_path, device=device)
+    session = _create_onnx_session(
+        model_path,
+        device=device,
+        intra_op_threads=intra_op_threads,
+        inter_op_threads=inter_op_threads,
+    )
+    actual_intra, actual_inter = _session_threads(session)
+    for name, requested, actual in (
+        ("intra_op_threads", intra_op_threads, actual_intra),
+        ("inter_op_threads", inter_op_threads, actual_inter),
+    ):
+        if actual is not None and actual != requested:
+            raise RuntimeError(
+                f"{model_name}: session uses {name}={actual}, requested "
+                f"{requested} (is PIPER_PLUS_INTRA_THREADS set?); refusing to "
+                "record measurement conditions that differ from the run"
+            )
     session_info = _get_session_info(session)
+    if model_info is not None:
+        model_info.update(
+            {
+                "type": "piper-plus",
+                "path": str(model_path),
+                "model_size_bytes": Path(model_path).stat().st_size,
+                "threads_controlled": True,
+                "intra_op_threads": actual_intra,
+                "inter_op_threads": actual_inter,
+                "providers": list(session.get_providers())
+                if hasattr(session, "get_providers")
+                else None,
+            }
+        )
 
     # Per-language speaker IDs from model definition
     model_speaker_ids = model_def.get("speaker_ids", {})
@@ -427,40 +607,49 @@ def _generate_for_piper_model(
                 if len(language_id_map) > 1:
                     language_id = _detect_language_id(text, language_id_map, lang)
 
-                audio, infer_sec = _synthesize_piper_plus(
-                    session,
-                    session_info,
-                    phoneme_ids,
-                    prosody,
-                    speaker_id=sid,
+                def run_once(
+                    phoneme_ids=phoneme_ids,
+                    prosody=prosody,
+                    sid=sid,
                     language_id=language_id,
-                )
+                ):
+                    return _synthesize_piper_plus(
+                        session,
+                        session_info,
+                        phoneme_ids,
+                        prosody,
+                        speaker_id=sid,
+                        language_id=language_id,
+                    )
+
+                audio, latencies = _measure(run_once, warmup=warmup, repeats=repeats)
 
                 _write_wav(str(out_path), SAMPLE_RATE, audio)
                 audio_duration = audio.shape[0] / SAMPLE_RATE
-                rtf = _rtf(infer_sec, audio_duration)
+                timing = _timing_fields(latencies, audio_duration)
 
                 result = {
                     "model": model_name,
                     "language": lang,
                     "text_id": text_id,
                     "text": text,
+                    "input_chars": len(text),
+                    "input_phonemes": len(phoneme_ids),
                     "speaker_id": sid,
                     "output_path": str(out_path),
                     "audio_duration_sec": round(audio_duration, 4),
-                    "inference_sec": round(infer_sec, 4),
-                    "rtf": None if rtf is None else round(rtf, 4),
+                    **timing,
                     "sample_rate": SAMPLE_RATE,
                 }
                 results.append(result)
                 _LOGGER.info(
-                    "[%s/%s/%s] RTF=%s (infer=%.3fs, audio=%.3fs)",
+                    "[%s/%s/%s] RTF p50=%s (audio=%.3fs, %d runs)",
                     model_name,
                     lang,
                     text_id,
-                    "n/a" if rtf is None else f"{rtf:.3f}",
-                    infer_sec,
+                    "n/a" if timing["rtf"] is None else f"{timing['rtf']:.3f}",
                     audio_duration,
+                    len(latencies),
                 )
 
     return results
@@ -471,8 +660,16 @@ def _generate_for_external_model(
     texts: dict[str, list[str]],
     output_dir: Path,
     languages: list[str],
+    *,
+    warmup: int = 2,
+    repeats: int = 1,
+    model_info: dict | None = None,
 ) -> list[dict]:
-    """Generate samples for an external TTS model."""
+    """Generate samples for an external TTS model.
+
+    The command runs ``warmup`` + ``repeats`` times per sentence like a
+    piper-plus model, but its threads are not controlled by this script.
+    """
     model_name = model_def["name"]
     command_template = model_def.get("command", "")
     voices = model_def.get("voices", {})
@@ -480,6 +677,18 @@ def _generate_for_external_model(
     if not command_template:
         _LOGGER.error("No command defined for external model: %s", model_name)
         return []
+
+    if model_info is not None:
+        model_info.update(
+            {
+                "type": "external",
+                "model_size_bytes": None,
+                "threads_controlled": False,
+                "intra_op_threads": None,
+                "inter_op_threads": None,
+                "providers": None,
+            }
+        )
 
     results = []
     for lang in languages:
@@ -498,44 +707,49 @@ def _generate_for_external_model(
             text_id = f"{text_idx:03d}"
             out_path = lang_dir / f"{text_id}.wav"
 
-            infer_sec = _synthesize_external(
-                command_template, text, lang, voice, str(out_path)
-            )
+            def run_once(text=text, lang=lang, voice=voice, out_path=out_path):
+                return None, _synthesize_external(
+                    command_template, text, lang, voice, str(out_path)
+                )
 
-            if infer_sec < 0 or not out_path.exists():
+            _, latencies = _measure(run_once, warmup=warmup, repeats=repeats)
+            failed = any(value < 0 for value in latencies)
+
+            if failed or not out_path.exists():
                 _LOGGER.warning(
                     "Failed to generate %s/%s/%s", model_name, lang, text_id
                 )
                 continue
 
             audio_duration = _read_wav_duration(str(out_path))
-            rtf = _rtf(infer_sec, audio_duration)
+            timing = _timing_fields(latencies, audio_duration)
 
             result = {
                 "model": model_name,
                 "language": lang,
                 "text_id": text_id,
                 "text": text,
+                "input_chars": len(text),
+                "input_phonemes": None,
                 "output_path": str(out_path),
                 "audio_duration_sec": round(audio_duration, 4),
-                "inference_sec": round(infer_sec, 4),
-                "rtf": None if rtf is None else round(rtf, 4),
+                **timing,
             }
             results.append(result)
             _LOGGER.info(
-                "[%s/%s/%s] RTF=%s (infer=%.3fs, audio=%.3fs)",
+                "[%s/%s/%s] RTF p50=%s (audio=%.3fs, %d runs)",
                 model_name,
                 lang,
                 text_id,
-                "n/a" if rtf is None else f"{rtf:.3f}",
-                infer_sec,
+                "n/a" if timing["rtf"] is None else f"{timing['rtf']:.3f}",
                 audio_duration,
+                len(latencies),
             )
 
     return results
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         description="Generate benchmark audio samples from multiple TTS models.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -603,12 +817,42 @@ Examples:
         help="Skip external (non-piper-plus) models",
     )
     parser.add_argument(
+        "--warmup",
+        type=int,
+        default=2,
+        help="Unmeasured runs per sentence before measuring (default: 2)",
+    )
+    parser.add_argument(
+        "--repeats",
+        type=int,
+        default=1,
+        help="Measured runs per sentence; RTF uses their median (default: 1)",
+    )
+    parser.add_argument(
+        "--intra-op-threads",
+        type=int,
+        default=1,
+        help="ONNX Runtime intra-op threads for piper-plus models (default: 1)",
+    )
+    parser.add_argument(
+        "--inter-op-threads",
+        type=int,
+        default=1,
+        help="ONNX Runtime inter-op threads for piper-plus models (default: 1)",
+    )
+    parser.add_argument(
         "-v",
         "--verbose",
         action="store_true",
         help="Enable debug logging",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.repeats < 1:
+        parser.error("--repeats must be >= 1")
+    if args.warmup < 0:
+        parser.error("--warmup must be >= 0")
+    if args.intra_op_threads < 1 or args.inter_op_threads < 1:
+        parser.error("--intra-op-threads / --inter-op-threads must be >= 1")
 
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
@@ -638,6 +882,7 @@ Examples:
 
     # Generate samples
     all_results: list[dict] = []
+    models_info: dict[str, dict] = {}
     for model_def in models:
         model_name = model_def["name"]
         model_type = model_def.get("type", "piper-plus")
@@ -652,6 +897,7 @@ Examples:
 
         _LOGGER.info("=== Generating samples for: %s (%s) ===", model_name, model_type)
 
+        model_info: dict = {}
         if model_type == "piper-plus":
             results = _generate_for_piper_model(
                 model_def,
@@ -660,6 +906,11 @@ Examples:
                 languages,
                 speaker_id_overrides,
                 args.device,
+                warmup=args.warmup,
+                repeats=args.repeats,
+                intra_op_threads=args.intra_op_threads,
+                inter_op_threads=args.inter_op_threads,
+                model_info=model_info,
             )
         elif model_type == "external":
             results = _generate_for_external_model(
@@ -667,6 +918,9 @@ Examples:
                 texts,
                 args.output_dir,
                 languages,
+                warmup=args.warmup,
+                repeats=args.repeats,
+                model_info=model_info,
             )
         else:
             _LOGGER.warning(
@@ -675,6 +929,13 @@ Examples:
             continue
 
         all_results.extend(results)
+        if model_info:
+            peak_rss, peak_rss_reason = _peak_rss_bytes()
+            model_info["peak_rss_bytes"] = peak_rss
+            model_info["peak_rss_scope"] = "process maximum since start"
+            if peak_rss_reason:
+                model_info["peak_rss_reason"] = peak_rss_reason
+            models_info[model_name] = model_info
 
     # Save results
     results_path = args.output_dir / "generation_results.json"
@@ -683,6 +944,15 @@ Examples:
             {
                 "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                 "languages": languages,
+                "measurement_conditions": _measurement_conditions(
+                    warmup=args.warmup,
+                    repeats=args.repeats,
+                    intra_op_threads=args.intra_op_threads,
+                    inter_op_threads=args.inter_op_threads,
+                    device=args.device,
+                ),
+                "models": models_info,
+                "argv": sys.argv[1:] if argv is None else list(argv),
                 "total_samples": len(all_results),
                 "results": all_results,
             },
