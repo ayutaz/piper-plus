@@ -141,6 +141,60 @@ quiet = "no-warning"
 empty_code = "unspecified"
 combined_codes = "error-if-any-unknown"
 numeric_id_over_http = "400"
+# B-3: the languages of a model, the same for every entry point (a code, a
+# numeric id, a JSONL line, an HTTP query):
+# - language_set: with a language_id_map, the map's values (num_languages
+#   is not read: the producer prepare_multilingual_dataset.py writes
+#   max(id) + 1, so a map may skip ids, and a config may carry a stale
+#   count); without one, [0, N) when num_languages N > 1; otherwise none
+#   (no_map). Taking max(num_languages, map size) or num_languages before
+#   the map gives a different set and is not used.
+# - empty_map: "language_id_map": {} is no map.
+# - config_counts: num_speakers (0 or absent) and num_languages (0, absent,
+#   or disagreeing with the map) never stop a config from loading; the graph
+#   says which inputs it takes (onnx-io-signature.toml).
+# - jsonl_language_code: a JSONL line's "language" is read like
+#   --language: with a map, a code it lacks (a combination such as "ja-en"
+#   included) is unknown_code; without one it is no_map (one warning, lid
+#   0). "language_id" wins when a line has both.
+# - jsonl_text_line: on a JSONL text line (a line with "text", where a CLI
+#   takes one) the line's "language" picks both the G2P and the lid, as
+#   --language does for the whole run; a line's "language_id" (checked
+#   against the language_set) gives the lid and, with a map, the G2P of the
+#   map's code for that id. With both, "language_id" wins for the lid and
+#   the G2P (a pt-PT dialect of the "language" is then lost). Without a
+#   map an id names no G2P; the line's "language" is not read then either,
+#   and the G2P follows --language. A line with neither follows --language. Before B-3 the Go CLI dropped a text line's
+#   "language_id", the C# CLI read the line's code for the lid but kept the
+#   run's G2P, and the Rust --streaming CLI dropped both.
+# - no_map_unknown_text_code: without a map, a language code that no G2P
+#   of the runtime reads (e.g. "xx") stops text input with one line
+#   "piper-plus: language_id: unknown-language-code (...)" before inference
+#   (exit 1 for a CLI, the runtime's error for a library or the C API, 400
+#   over HTTP). It holds for every entry point that sends text to the G2P:
+#   --language, a JSONL text line's "language", a library call, the C API
+#   (piper_plus_set_language / the synthesize language argument) and an
+#   HTTP language (the Python server's ?language=, the Go server's ?lang= and
+#   body "language"). The canonical stopped with a traceback, three CLIs went
+#   on. A JSONL phoneme_ids line's code needs no G2P and stays no_map.
+#   "Reads" is decided by the code, not by the model's phoneme_type: a
+#   map-less openjtalk model given --language xx stops too, and a
+#   combination stops when any of its codes is unknown (combined_codes).
+# - A numeric --language (the Python runtime and C++ CLIs take one; the
+#   canonical, Rust, Go and C# take codes only) is a numeric id under the
+#   JSONL rules: in the language_set, or [0, N) / warn-and-feed-0 without a
+#   map.
+# - library_no_map_warning: a library voice given a language code for a
+#   model without a map warns once per voice (as the docker server, Go,
+#   npm and the C API did); a CLI that prints its own warning shows one
+#   line, not two.
+language_set = "map-values-else-num-languages-range-else-none"
+empty_map = "no-map"
+config_counts = "never-reject"
+jsonl_language_code = "same-as-language-flag"
+jsonl_text_line = "line-picks-g2p-and-lid-language-id-wins"
+no_map_unknown_text_code = "error"
+library_no_map_warning = "once-per-voice"
 
 [[language_resolution.known_differences]]
 id = "wyoming-per-request-language"
@@ -191,6 +245,27 @@ consumers = [
     { runtime = "cpp", path = "src/cpp/tests/test_onnx_io_kinds_cli.cpp" },
     { runtime = "wasm_npm", path = "src/wasm/openjtalk-web/test/js/test-onnx-io-kinds.js" },
 ]
+
+# B-3: a numeric ?language_id= over HTTP (only the Python HTTP server takes
+# one; the Go server and the docker server take codes) follows the JSONL
+# rules above: with a map, an id outside the map's values is 400; without
+# one, num_languages N <= 1 (or absent) logs one warning and feeds 0, N > 1
+# feeds [0, N) and answers 400 outside it; a negative id is 400 in every
+# case (before B-3 a map-less server fed -1, which onnxruntime's Gather read
+# as the last row, and answered 500 for an id past the table). A value that
+# is not an integer (e.g. ?language_id=abc) is 400 "piper-plus: language_id:
+# wrong-dtype (...)", as a JSONL line's string id is; before B-3 it was read
+# as "not given". Only decimal digits with an optional leading "-" are an
+# id ("+1", "1.5", "1_0" and padded spaces are wrong-dtype); an empty value
+# (?language_id=) is "not given", as for empty_code. The body has the same shape as that server's other 400s:
+# {"error": "<the one line>"} in the Python HTTP server (http_server.py),
+# {"detail": "<the one line>"} in docker/python-inference (FastAPI).
+[language_resolution.http_language_id]
+with_map = "400-outside-the-map"
+no_map_single = "warn-and-feed-0"
+no_map_multi = "feed-in-range-else-400"
+negative = "400"
+not_an_integer = "400-wrong-dtype"
 
 [language_resolution.tests]
 python_runtime = "src/python_run/tests/test_cli_language.py"

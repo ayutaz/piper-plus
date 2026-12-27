@@ -1403,11 +1403,11 @@ fn language_warnings(stderr: &str) -> Vec<&str> {
 /// `phoneme_ids` line's `language_id` (non-streaming and `--streaming`):
 ///
 /// - a model with a `language_id_map` (`multilingual-prosody`: ja 0 / en 1,
-///   num_languages 2): an id in [0, N) is fed as it is; an id at or above N
-///   is one error line `piper-plus: language_id: out-of-range`, exit
+///   num_languages 2): an id among the map's values is fed as it is; any
+///   other id is one error line `piper-plus: language_id: out-of-range`, exit
 ///   non-zero, no output file (an existing one is left as it was) and no
-///   inference (no `onnx feed:` line). N is `num_languages`, or the size of
-///   the map when the config has no `num_languages`;
+///   inference (no `onnx feed:` line). `num_languages` is not read (a sparse
+///   map and a stale count are in [`jsonl_language_id_cases_every_case`]);
 /// - a model without a map and `num_languages` <= 1
 ///   (`lid-without-language-map`): the id is dropped with one warning line
 ///   (none with `--quiet`, and one per run for several lines) and the
@@ -1559,7 +1559,133 @@ fn language_code_without_a_map_warns_and_feeds_lid_0() {
                 usize::from(!quiet),
                 "{label}: {stderr}"
             );
+            // The library's once-per-voice warning is not a second line
+            // (`[language_resolution]` library_no_map_warning).
+            assert!(
+                !stderr.contains(piper_plus::voice::NO_LANGUAGE_MAP_WARNING_TARGET),
+                "{label}: the library warning is shown too: {stderr}"
+            );
         }
+    }
+}
+
+/// `[language_resolution]` no_map_unknown_text_code: on a model without a
+/// `language_id_map`, a `--language` code that no G2P reads (`xx`) stops text
+/// input with one line `piper-plus: language_id: unknown-language-code`,
+/// exit 1, before inference (no `onnx feed:` line, no output, no PCM); with
+/// `--quiet` and no `RUST_LOG` it is the only stderr line.
+#[test]
+fn unknown_language_code_without_a_map_stops_text_input() {
+    let (_, cases) = load_cases();
+    let tmp = tempfile::tempdir().unwrap();
+    let case = cases
+        .iter()
+        .find(|c| c.name == "lid-without-language-map")
+        .expect("lid-without-language-map");
+    let (model, config) = edited_copy(case, &tmp.path().join("m0"), |_| {});
+    let out = tmp.path().join("out.wav");
+    let out_arg = out.display().to_string();
+    let prefix = "piper-plus: language_id: unknown-language-code";
+    for streaming in [false, true] {
+        let label = format!("--language xx streaming={streaming}");
+        let mut extra = vec!["--no-warmup", "--language", "xx", "--text", "hello world."];
+        if streaming {
+            extra.push("--streaming");
+        } else {
+            extra.extend(["--output-file", out_arg.as_str()]);
+        }
+        let output = run_model(&model, &config, &extra, None);
+        assert_error_line(&label, "lid", &output, prefix);
+        assert_eq!(output.status.code(), Some(1), "{label}: exit 1");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(logged_feeds(&stderr).is_empty(), "{label}: ran: {stderr}");
+        assert!(!out.exists(), "{label}: output written");
+        assert!(output.stdout.is_empty(), "{label}: PCM written");
+
+        let output = cli()
+            .env_remove("RUST_LOG")
+            .args(["--model", model.to_str().unwrap()])
+            .args(["--config", config.to_str().unwrap()])
+            .args(&extra)
+            .arg("--quiet")
+            .output()
+            .expect("run piper-plus-cli");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let lines: Vec<&str> = stderr.lines().filter(|l| !l.is_empty()).collect();
+        assert_eq!(output.status.code(), Some(1), "{label} quiet: {stderr}");
+        assert_eq!(lines.len(), 1, "{label} quiet: {stderr}");
+        assert!(lines[0].starts_with(prefix), "{label} quiet: {stderr}");
+    }
+}
+
+/// `[language_resolution]` jsonl_language_code / no_map_unknown_text_code
+/// on the `--streaming` JSONL `text` line, the entry that sends a line's text
+/// to the G2P:
+///
+/// - map-less model (`lid-without-language-map`): `"language": "en"` warns
+///   once (none with `--quiet`) and lid gets 0; `"language": "xx"` (no G2P
+///   reads it) is one line `piper-plus: language_id: unknown-language-code`,
+///   exit 1, no inference, no PCM;
+/// - model with a map (`multilingual-prosody`, ja 0 / en 1): `"en"` feeds
+///   lid 1 with no warning; `"de"` is the unknown-language-code line.
+#[test]
+fn streaming_jsonl_text_line_language_follows_the_language_flag() {
+    let (_, cases) = load_cases();
+    let tmp = tempfile::tempdir().unwrap();
+    let find = |name: &str| cases.iter().find(|c| c.name == name).expect(name);
+    let map_less = edited_copy(
+        find("lid-without-language-map"),
+        &tmp.path().join("no-map"),
+        |_| {},
+    );
+    let mapped = edited_copy(
+        find("multilingual-prosody"),
+        &tmp.path().join("map"),
+        |_| {},
+    );
+    let line = |code: &str| format!("{{\"text\": \"hello world.\", \"language\": \"{code}\"}}\n");
+    for (label, (model, config), code, lid, warnings) in [
+        ("no map, en", &map_less, "en", 0, 1),
+        ("map, en", &mapped, "en", 1, 0),
+    ] {
+        for quiet in [false, true] {
+            let label = format!("{label} quiet={quiet}");
+            let mut extra = vec!["--no-warmup", "--streaming"];
+            if quiet {
+                extra.push("--quiet");
+            }
+            let output = run_model(model, config, &extra, Some(line(code)));
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{label}: {stderr}");
+            assert!(!output.stdout.is_empty(), "{label}: no PCM");
+            let feeds = logged_feeds(&stderr);
+            assert!(!feeds.is_empty(), "{label}: no feed: {stderr}");
+            for feed in &feeds {
+                assert_feed_matches(&label, "lid", feed, &lid_feed(lid));
+            }
+            let want = if quiet { 0 } else { warnings };
+            assert_eq!(language_warnings(&stderr).len(), want, "{label}: {stderr}");
+            assert!(
+                !stderr.contains(piper_plus::voice::NO_LANGUAGE_MAP_WARNING_TARGET),
+                "{label}: the library warning is shown too: {stderr}"
+            );
+        }
+    }
+    let prefix = "piper-plus: language_id: unknown-language-code";
+    for (label, (model, config), code) in
+        [("no map, xx", &map_less, "xx"), ("map, de", &mapped, "de")]
+    {
+        let output = run_model(
+            model,
+            config,
+            &["--no-warmup", "--streaming"],
+            Some(line(code)),
+        );
+        assert_error_line(label, "lid", &output, prefix);
+        assert_eq!(output.status.code(), Some(1), "{label}: exit 1");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(logged_feeds(&stderr).is_empty(), "{label}: ran: {stderr}");
+        assert!(output.stdout.is_empty(), "{label}: PCM written");
     }
 }
 
@@ -1631,7 +1757,8 @@ fn engine_layer_feeds_the_language_id_as_it_is() {
 ///   and the graph's lid gets `expect.lid`;
 /// - `pass`: no warning, exit 0, audio, lid gets `expect.lid`;
 /// - `error`: exit 1 with one stderr line starting with `expect.line_prefix`
-///   (`piper-plus: language_id: out-of-range ...`; the only line with
+///   (`piper-plus: language_id: out-of-range ...` for an id,
+///   `unknown-language-code` for a line's `"language"`; the only line with
 ///   `--quiet` and no `RUST_LOG`), no inference (no `onnx feed:` line), no
 ///   output file and an existing one left as it was, no PCM on `--streaming`.
 #[test]
@@ -1646,10 +1773,151 @@ fn jsonl_language_id_cases_every_case() {
     let cases = doc["cases"].as_array().expect("cases");
     assert!(!cases.is_empty(), "no cases");
     let tmp = tempfile::tempdir().unwrap();
+    // Every case runs; the failing ones are listed together at the end.
+    let mut failed = Vec::new();
     for case in cases {
         let id = case["id"].as_str().expect("id");
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_jsonl_language_id_case(case, &fixtures, tmp.path());
+        }));
+        if outcome.is_err() {
+            failed.push(id.to_string());
+        }
+    }
+    assert!(failed.is_empty(), "failed cases: {failed:?}");
+}
+
+/// The shared JSONL `language_id` cases
+/// (`tests/fixtures/onnx_io_kinds/jsonl_language_id_cases.json`) on the
+/// `--streaming` JSONL `text` line: the line's `phoneme_ids` are replaced by
+/// `"text": "hello world."`, the rest of the line (`language_id`,
+/// `"language"`) and `expect` stay. `[language_resolution]`
+/// jsonl_language_code holds for every entry that sends text to the G2P, so
+/// the expectations are the fixture's, with one rule of the contract on top:
+/// no_map_unknown_text_code, a map-less model given a `"language"` (and no
+/// `language_id`) that no G2P reads (`xx`) stops with
+/// `piper-plus: language_id: unknown-language-code` instead of warning.
+#[test]
+fn jsonl_language_id_cases_on_streaming_text_lines() {
+    let root = repo_root();
+    let fixtures = root.join("tests/fixtures/onnx_io_kinds");
+    let doc: Value = serde_json::from_str(
+        &std::fs::read_to_string(fixtures.join("jsonl_language_id_cases.json"))
+            .expect("read jsonl_language_id_cases.json"),
+    )
+    .expect("jsonl_language_id_cases.json parses");
+    let cases = doc["cases"].as_array().expect("cases");
+    let tmp = tempfile::tempdir().unwrap();
+    let mut failed = Vec::new();
+    for case in cases {
+        let id = case["id"].as_str().expect("id");
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_text_line_language_case(case, &fixtures, tmp.path());
+        }));
+        if outcome.is_err() {
+            failed.push(id.to_string());
+        }
+    }
+    assert!(failed.is_empty(), "failed cases: {failed:?}");
+}
+
+/// One case of [`jsonl_language_id_cases_on_streaming_text_lines`].
+fn run_text_line_language_case(case: &Value, fixtures: &Path, tmp: &Path) {
+    let id = case["id"].as_str().expect("id");
+    let model_name = case["model"].as_str().expect("model");
+    let dir = tmp.join(id);
+    std::fs::create_dir_all(&dir).unwrap();
+    let model = dir.join("model.onnx");
+    std::fs::copy(fixtures.join(format!("{model_name}.onnx")), &model).expect("copy model");
+    let mut config: Value = serde_json::from_str(
+        &std::fs::read_to_string(fixtures.join(format!("{model_name}.onnx.json")))
+            .expect("read config"),
+    )
+    .expect("config json");
+    for (key, value) in case["config_patch"].as_object().expect("config_patch") {
+        let object = config.as_object_mut().expect("config object");
+        if value.is_null() {
+            object.remove(key);
+        } else {
+            object.insert(key.clone(), value.clone());
+        }
+    }
+    let map_less = config["language_id_map"]
+        .as_object()
+        .is_none_or(|map| map.is_empty());
+    let config_path = dir.join("model.onnx.json");
+    std::fs::write(&config_path, serde_json::to_string(&config).unwrap()).unwrap();
+
+    let mut line = case["jsonl"].as_object().expect("jsonl").clone();
+    line.remove("phoneme_ids");
+    line.insert("text".into(), "hello world.".into());
+    let stdin = format!("{}\n", serde_json::to_string(&line).unwrap());
+
+    let code = line
+        .get("language")
+        .and_then(Value::as_str)
+        .filter(|_| line.get("language_id").is_none_or(Value::is_null));
+    let unknown_text_code =
+        map_less && code.is_some_and(|c| !piper_plus::config::G2P_LANGUAGE_CODES.contains(&c));
+    let (result, prefix) = if unknown_text_code {
+        ("error", "piper-plus: language_id: unknown-language-code")
+    } else {
+        (
+            case["expect"]["result"].as_str().expect("expect.result"),
+            case["expect"]["line_prefix"].as_str().unwrap_or_default(),
+        )
+    };
+    match result {
+        "warn" | "pass" => {
+            let lid = case["expect"]["lid"].as_i64().expect("expect.lid");
+            for quiet in [false, true] {
+                let label = format!("{id} text line quiet={quiet}");
+                let mut extra = vec!["--no-warmup", "--streaming"];
+                if quiet {
+                    extra.push("--quiet");
+                }
+                let output = run_model(&model, &config_path, &extra, Some(stdin.clone()));
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                assert!(output.status.success(), "{label}: {stderr}");
+                assert!(!output.stdout.is_empty(), "{label}: no PCM");
+                let feeds = logged_feeds(&stderr);
+                assert!(!feeds.is_empty(), "{label}: no feed: {stderr}");
+                for feed in &feeds {
+                    assert_feed_matches(&label, "lid", feed, &lid_feed(lid));
+                }
+                let want = usize::from(result == "warn" && !quiet);
+                let got = language_warnings(&stderr);
+                assert_eq!(got.len(), want, "{label}: warnings {got:?}\n{stderr}");
+                assert!(
+                    !stderr.contains(piper_plus::voice::NO_LANGUAGE_MAP_WARNING_TARGET),
+                    "{label}: the library warning is shown too: {stderr}"
+                );
+            }
+        }
+        "error" => {
+            let label = format!("{id} text line");
+            let output = run_model(
+                &model,
+                &config_path,
+                &["--no-warmup", "--streaming"],
+                Some(stdin.clone()),
+            );
+            assert_error_line(&label, "lid", &output, prefix);
+            assert_eq!(output.status.code(), Some(1), "{label}: exit 1");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(logged_feeds(&stderr).is_empty(), "{label}: ran: {stderr}");
+            assert!(output.stdout.is_empty(), "{label}: PCM written");
+        }
+        other => panic!("{id}: unknown expect.result {other:?}"),
+    }
+}
+
+/// One case of [`jsonl_language_id_cases_every_case`].
+fn run_jsonl_language_id_case(case: &Value, fixtures: &Path, tmp: &Path) {
+    {
+        let id = case["id"].as_str().expect("id");
         let model_name = case["model"].as_str().expect("model");
-        let dir = tmp.path().join(id);
+        let dir = tmp.join(id);
         std::fs::create_dir_all(&dir).unwrap();
         let model = dir.join("model.onnx");
         std::fs::copy(fixtures.join(format!("{model_name}.onnx")), &model).expect("copy model");

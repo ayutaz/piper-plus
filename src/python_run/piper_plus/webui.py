@@ -384,14 +384,10 @@ def synthesize_speech(
         # The voice resolves the code (Issue #1019 / #1399): its id in the
         # model's language_id_map (pt-PT etc. take pt's, with their
         # dialect's G2P), an error for a code the map does not have, the
-        # code's G2P rules alone for a model without a map.
+        # code's G2P rules alone for a model without a map (the voice warns
+        # once, [language_resolution] library_no_map_warning; a code no G2P
+        # reads is an error, no_map_unknown_text_code).
         language = language_code if language_code and language_code != "auto" else None
-        if language is not None and not voice.config.language_id_map:
-            logger.warning(
-                "Language '%s': the model has no language_id_map; "
-                "the model gets no language id",
-                _sanitize_for_log(language),
-            )
 
         # Create in-memory WAV file
         wav_buffer = io.BytesIO()
@@ -419,6 +415,14 @@ def synthesize_speech(
             audio = np.frombuffer(frames, dtype=np.int16)
 
         return voice.config.sample_rate, audio
+    except ValueError as e:
+        message = str(e)
+        if message.startswith("piper-plus: "):
+            # An input the voice refuses (a language, a speaker id, ...):
+            # its one line, as the CLI and the HTTP server show it.
+            raise gr.Error(message.splitlines()[0]) from None
+        logger.error(f"Synthesis error: {e}")
+        raise gr.Error(f"Synthesis failed: {e!s}") from e
     except Exception as e:
         logger.error(f"Synthesis error: {e}")
         raise gr.Error(f"Synthesis failed: {e!s}") from e

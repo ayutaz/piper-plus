@@ -16,6 +16,7 @@ package piperplus
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -248,7 +249,8 @@ func TestLanguageCode_NotInMap(t *testing.T) {
 }
 
 // TestLanguageCode_NoMapWarnsOnce: a model without a language_id_map takes
-// any code, sends language ID 0 and warns once per Voice.
+// any code a phonemizer reads, sends language ID 0 and warns once per Voice
+// (a code no phonemizer reads is an error: TestLanguageCode_NoMapUnknownCode).
 func TestLanguageCode_NoMapWarnsOnce(t *testing.T) {
 	config := &VoiceConfig{
 		NumLanguages: 1,
@@ -262,7 +264,7 @@ func TestLanguageCode_NoMapWarnsOnce(t *testing.T) {
 	}
 	var buf bytes.Buffer
 	v := newCodeTestVoice(t, config, slog.New(slog.NewTextHandler(&buf, nil)))
-	for _, code := range []string{"de", "fr"} {
+	for _, code := range []string{"sv", "fr"} {
 		so := defaultSynthesisOptions()
 		so.Language = code
 		req, _, err := v.prepareSynthesisRequest("hola", so)
@@ -276,7 +278,7 @@ func TestLanguageCode_NoMapWarnsOnce(t *testing.T) {
 	if n := strings.Count(buf.String(), "level=WARN"); n != 1 {
 		t.Errorf("got %d warnings, want 1:\n%s", n, buf.String())
 	}
-	if !strings.Contains(buf.String(), "de") {
+	if !strings.Contains(buf.String(), "sv") {
 		t.Errorf("warning does not name the code:\n%s", buf.String())
 	}
 
@@ -288,6 +290,58 @@ func TestLanguageCode_NoMapWarnsOnce(t *testing.T) {
 	}
 	if strings.Contains(buf.String(), "level=WARN") {
 		t.Errorf("warned without a language code:\n%s", buf.String())
+	}
+}
+
+// TestLanguageCode_NoMapUnknownCode: on a model without a language_id_map (an
+// empty map is none), a code no phonemizer of the Go runtime reads stops the
+// text path with one "piper-plus: language_id: unknown-language-code" line
+// before phonemizing or inference, whatever the phoneme_type
+// (docs/spec/cli-flag-contract.toml [language_resolution]
+// no_map_unknown_text_code), with no warning. Synthesize and the SSML path
+// refuse it before any segment; the HTTP server answers 400.
+func TestLanguageCode_NoMapUnknownCode(t *testing.T) {
+	idMap := map[string][]int64{"_": {0}, "^": {1}, "$": {2}, " ": {3}, "o": {4}, "l": {5}, "a": {6}, "ˈ": {7}}
+	inference := InferenceConfig{NoiseScale: 0.4, LengthScale: 1.0, NoiseW: 0.5}
+	for name, config := range map[string]*VoiceConfig{
+		"no-map":     {NumLanguages: 1, Language: &LanguageConfig{Code: "es"}, PhonemeIDMap: idMap, Inference: inference},
+		"no-map-two": {NumLanguages: 2, Language: &LanguageConfig{Code: "es"}, PhonemeIDMap: idMap, Inference: inference},
+		"empty-map":  {NumLanguages: 1, LanguageIDMap: map[string]int64{}, Language: &LanguageConfig{Code: "es"}, PhonemeIDMap: idMap, Inference: inference},
+	} {
+		var buf bytes.Buffer
+		v := newCodeTestVoice(t, config, slog.New(slog.NewTextHandler(&buf, nil)))
+		for _, code := range []string{"xx", "de", "ja-en"} {
+			so := defaultSynthesisOptions()
+			so.Language = code
+			_, _, err := v.prepareSynthesisRequest("hola", so)
+			if !errors.Is(err, ErrUnsupportedLang) ||
+				!strings.HasPrefix(err.Error(), "piper-plus: language_id: unknown-language-code (\""+code+"\"") {
+				t.Errorf("%s: %q: prepareSynthesisRequest = %v; want unknown-language-code", name, code, err)
+			}
+			for _, text := range []string{"hola", "<speak>hola</speak>"} {
+				if _, err := v.Synthesize(context.Background(), text, WithLanguage(code)); !errors.Is(err, ErrUnsupportedLang) {
+					t.Errorf("%s: %q: Synthesize(%q) = %v; want unknown-language-code", name, code, text, err)
+				}
+			}
+		}
+		if strings.Contains(buf.String(), "level=WARN") {
+			t.Errorf("%s: warned for a refused code:\n%s", name, buf.String())
+		}
+
+		s := NewServer(v, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
+		req := httptest.NewRequest(http.MethodPost, "/synthesize", strings.NewReader(`{"text":"hola","language":"xx"}`))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, req)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "unknown-language-code") {
+			t.Errorf("%s: HTTP language xx: status %d body %s; want 400 unknown-language-code", name, w.Code, w.Body.String())
+		}
+		// GET takes the code as ?lang= and goes through the same check.
+		w = httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/synthesize?text=hola&lang=xx", nil))
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "unknown-language-code") {
+			t.Errorf("%s: HTTP GET ?lang=xx: status %d body %s; want 400 unknown-language-code", name, w.Code, w.Body.String())
+		}
 	}
 }
 
@@ -342,7 +396,7 @@ func TestLanguageCode_WarningsGoToVoiceLogger(t *testing.T) {
 		config *VoiceConfig
 		code   string
 	}{
-		{"code on a model without a map", noMap, "de"},
+		{"code on a model without a map", noMap, "sv"},
 		{"no code on a multilingual model", multi, ""},
 	} {
 		var shown bytes.Buffer

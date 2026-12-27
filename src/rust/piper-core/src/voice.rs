@@ -154,12 +154,25 @@ pub struct SynthesisParams {
     pub speaker_id: Option<i64>,
     /// 言語オーバーライド (マルチリンガルモデル用、phonemizer の自動検出を上書き)
     ///
-    /// language ID は [`VoiceConfig::resolve_language_id`] で決まる。モデルの
-    /// `language_id_map` に無いコードは [`PiperError::UnsupportedLanguage`]
-    /// (Issue #1019)。`pt` / `pt-BR` / `pt-br` はブラジル、`pt-PT` / `pt-pt`
+    /// language ID は [`VoiceConfig::resolve_text_language_id`] で決まる。モデルの
+    /// `language_id_map` に無いコード (Issue #1019)、map の無いモデルでは
+    /// どの G2P も読まないコード (`xx`) は [`PiperError::UnsupportedLanguage`]
+    /// (`piper-plus: language_id: unknown-language-code (...)`)。map の無い
+    /// モデルで G2P の読むコードは、voice ごとに 1 回警告して ID なしで続行。`pt` / `pt-BR` / `pt-br` はブラジル、`pt-PT` / `pt-pt`
     /// は欧州ポルトガル語として読み、どれも `"pt"` の ID を使う (Issue #1399)。
     /// `Some("")` は `None` と同じ (自動判定)。
     pub language_override: Option<String>,
+    /// 呼び出し側が数値で指定した language ID (CLI の JSONL `text` 行の
+    /// `language_id` など)。`Some` なら lid にこの ID を渡し、
+    /// `language_override` や自動判定から引いた ID より優先する (phonemizer
+    /// の言語は `language_override` か自動判定のまま)。モデルの言語の集合に
+    /// 照らす ([`VoiceConfig::check_language_id`]、
+    /// `docs/spec/cli-flag-contract.toml` `[language_resolution]`
+    /// language_set): map の値 (map が無く `num_languages` N > 1 なら
+    /// `[0, N)`) に無い ID・負の ID は `piper-plus: language_id: out-of-range
+    /// (...)` で、推論の前に止める。map が無く N <= 1 なら ID を渡さず、voice
+    /// ごとに 1 回警告する。
+    pub language_id: Option<i64>,
     /// ノイズスケール (音声の変動量、0.0-1.0)
     pub noise_scale: f32,
     /// 長さスケール (話速、1.0 = 標準)
@@ -184,6 +197,7 @@ impl Default for SynthesisParams {
             phoneme_silence: std::collections::HashMap::new(),
             speaker_id: None,
             language_override: None,
+            language_id: None,
             noise_scale: crate::config::DEFAULT_NOISE_SCALE,
             length_scale: crate::config::DEFAULT_LENGTH_SCALE,
             noise_w: crate::config::DEFAULT_NOISE_W,
@@ -209,7 +223,21 @@ pub struct PiperVoice {
     config: VoiceConfig,
     engine: OnnxEngine,
     phonemizer: Box<dyn Phonemizer>,
+    /// Whether this voice has logged [`NO_LANGUAGE_MAP_WARNING_TARGET`]'s
+    /// warning (once per voice).
+    no_language_map_warned: std::sync::atomic::AtomicBool,
 }
+
+/// The `tracing` target of the warning a [`PiperVoice`] logs once when it is
+/// given a language code (`SynthesisParams::language_override`,
+/// [`PiperVoice::phonemize_to_ids_with_language`]) and the model's config has
+/// no `language_id_map` (`docs/spec/cli-flag-contract.toml`
+/// `[language_resolution]` library_no_map_warning: once per voice, as the Go
+/// / npm / C API libraries and the docker server do). The code only selects
+/// the phonemizer; no language ID is passed (the graph's lid gets 0). A CLI
+/// that prints its own warning for the same thing turns this target off, so
+/// the user sees one line.
+pub const NO_LANGUAGE_MAP_WARNING_TARGET: &str = "piper_plus::no_language_map";
 
 impl PiperVoice {
     /// モデルとconfigを読み込んで初期化
@@ -264,7 +292,56 @@ impl PiperVoice {
             config,
             engine,
             phonemizer,
+            no_language_map_warned: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// The language ID of a code the caller gave for text
+    /// ([`VoiceConfig::resolve_text_language_id`]): a code the map lacks, or,
+    /// for a model without a `language_id_map`, a code no G2P reads, is
+    /// `piper-plus: language_id: unknown-language-code (...)`. `None` for a
+    /// map-less model, with the warning of [`NO_LANGUAGE_MAP_WARNING_TARGET`]
+    /// the first time for this voice (its end follows the `phoneme_type`:
+    /// [`VoiceConfig::no_language_map_effect`]).
+    fn resolve_caller_language_id(&self, code: &str) -> Result<Option<i64>, PiperError> {
+        let id = self.config.resolve_text_language_id(code)?;
+        if id.is_none()
+            && !self
+                .no_language_map_warned
+                .swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            tracing::warn!(
+                target: NO_LANGUAGE_MAP_WARNING_TARGET,
+                "language {code:?}: this model has no language_id_map, so no language ID is \
+                 passed; {}",
+                self.config.no_language_map_effect()
+            );
+        }
+        Ok(id)
+    }
+
+    /// A numeric language id the caller gave ([`SynthesisParams::language_id`])
+    /// against the model's languages ([`VoiceConfig::check_language_id`]):
+    /// `Some(id)` to feed, an error outside the language set, `None` for a
+    /// map-less model with one language, with the warning of
+    /// [`NO_LANGUAGE_MAP_WARNING_TARGET`] the first time for this voice.
+    fn check_caller_language_id(&self, id: i64) -> Result<Option<i64>, PiperError> {
+        match self.config.check_language_id(id)? {
+            crate::config::CallerLanguageId::Pass(id) => Ok(Some(id)),
+            crate::config::CallerLanguageId::NoMap => {
+                if !self
+                    .no_language_map_warned
+                    .swap(true, std::sync::atomic::Ordering::Relaxed)
+                {
+                    tracing::warn!(
+                        target: NO_LANGUAGE_MAP_WARNING_TARGET,
+                        "language_id {id}: this model has no language_id_map, so no language \
+                         ID is passed"
+                    );
+                }
+                Ok(None)
+            }
+        }
     }
 
     /// phoneme_type に基づいて Phonemizer を生成する。
@@ -606,7 +683,13 @@ impl PiperVoice {
         let language_override =
             piper_plus_g2p::language_code::specified(params.language_override.as_deref());
         let override_language_id = match language_override {
-            Some(code) => self.config.resolve_language_id(code)?,
+            Some(code) => self.resolve_caller_language_id(code)?,
+            None => None,
+        };
+        // A numeric id the caller gave is checked against the model's
+        // languages before phonemizing (`SynthesisParams::language_id`).
+        let caller_language_id = match params.language_id {
+            Some(id) => Some(self.check_caller_language_id(id)?),
             None => None,
         };
 
@@ -627,10 +710,13 @@ impl PiperVoice {
         //    `config_gates_load = false`): num_languages の無い config でも、
         //    グラフが lid を宣言していれば言語の id を渡す。map が無ければ
         //    引くものが無いので None (engine は宣言された lid に 0 を渡す)。
-        let language_id = match language_override {
-            Some(_) => override_language_id,
-            None if self.config.language_id_map.is_empty() => None,
-            None => Some(
+        //    呼び出し側が数値の ID を指定していれば、それが勝つ
+        //    (`SynthesisParams::language_id`。map が無く N <= 1 なら None)。
+        let language_id = match (caller_language_id, language_override) {
+            (Some(id), _) => id,
+            (None, Some(_)) => override_language_id,
+            (None, None) if self.config.language_id_map.is_empty() => None,
+            (None, None) => Some(
                 self.config
                     .language_id_map
                     .get(self.detect_language(text))
@@ -807,7 +893,8 @@ impl PiperVoice {
 
     /// [`Self::phonemize_to_ids`] で、`language` を指定した場合は
     /// [`SynthesisParams::language_override`] と同じくラテン文字をその言語として読む。
-    /// モデルの `language_id_map` に無いコードは [`PiperError::UnsupportedLanguage`]。
+    /// モデルの `language_id_map` に無いコード、map の無いモデルでどの G2P も
+    /// 読まないコードは [`PiperError::UnsupportedLanguage`] (合成と同じ)。
     /// `Some("")` は `None` と同じ (自動判定)。
     pub fn phonemize_to_ids_with_language(
         &self,
@@ -815,10 +902,12 @@ impl PiperVoice {
         language: Option<&str>,
     ) -> Result<Vec<i64>, PiperError> {
         // The same check as synthesis: a code the model's language_id_map
-        // lacks is an error (Issue #1019), and "" is no language (#1399).
+        // lacks, or no G2P reads on a map-less model, is an error (Issue
+        // #1019, `[language_resolution]` no_map_unknown_text_code), and "" is
+        // no language (#1399).
         let language = piper_plus_g2p::language_code::specified(language);
         if let Some(code) = language {
-            self.config.resolve_language_id(code)?;
+            self.resolve_caller_language_id(code)?;
         }
         let (ids, _prosody) =
             text_to_ids_and_prosody(self.phonemizer.as_ref(), &self.config, text, language)?;
@@ -1771,6 +1860,7 @@ mod tests {
         let params = SynthesisParams {
             speaker_id: Some(5),
             language_override: Some("en".into()),
+            language_id: Some(1),
             phoneme_silence: Default::default(),
             noise_scale: 0.333,
             length_scale: 1.5,
@@ -1780,6 +1870,7 @@ mod tests {
         };
         assert_eq!(params.speaker_id, Some(5));
         assert_eq!(params.language_override.as_deref(), Some("en"));
+        assert_eq!(params.language_id, Some(1));
         assert!((params.noise_scale - 0.333).abs() < 1e-6);
         assert!((params.length_scale - 1.5).abs() < 1e-6);
         assert!((params.noise_w - 0.5).abs() < 1e-6);

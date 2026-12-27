@@ -288,17 +288,14 @@ func (c *VoiceConfig) Validate() error {
 	if c.Audio.SampleRate <= 0 {
 		return fmt.Errorf("audio.sample_rate must be > 0, got %d", c.Audio.SampleRate)
 	}
-	if c.NumSpeakers <= 0 {
-		return fmt.Errorf("num_speakers must be > 0, got %d", c.NumSpeakers)
-	}
-	if c.NumLanguages <= 0 {
-		return fmt.Errorf("num_languages must be > 0, got %d", c.NumLanguages)
-	}
-	// num_languages > 1 without a language_id_map loads: such a model takes
-	// the numeric language IDs 0 to num_languages-1 and no language code
-	// (VoiceConfig.CheckLanguageID; the shared cases in
-	// tests/fixtures/onnx_io_kinds/jsonl_language_id_cases.json), as the
-	// other runtimes read it.
+	// num_speakers and num_languages never stop a config from loading
+	// (docs/spec/cli-flag-contract.toml [language_resolution] config_counts):
+	// 0, an absent key or a num_languages that disagrees with the
+	// language_id_map all load, as in the training-side piper_train.infer_onnx.
+	// The graph says which inputs the model takes (sid / lid), and the
+	// languages are the language set of VoiceConfig.CheckLanguageID (the
+	// map's values, else 0 to num_languages-1 when num_languages > 1); the
+	// shared cases are tests/fixtures/onnx_io_kinds/jsonl_language_id_cases.json.
 	switch c.PhonemeType {
 	case PhonemeTypeOpenJTalk, PhonemeTypeBilingual, PhonemeTypeMultilingual:
 	default:
@@ -316,16 +313,25 @@ func (c *VoiceConfig) IsMultiSpeaker() bool {
 	return c.NumSpeakers > 1
 }
 
-// IsMultilingual reports whether the model supports multiple languages.
+// IsMultilingual reports whether the model supports multiple languages: a
+// language_id_map that names two or more languages, or, without a map (an
+// empty one included), num_languages > 1. With a map, num_languages is not
+// read: the producer writes max(id) + 1, and a config may carry a stale
+// count (docs/spec/cli-flag-contract.toml [language_resolution]
+// language_set).
 func (c *VoiceConfig) IsMultilingual() bool {
+	if len(c.LanguageIDMap) > 0 {
+		return c.hasLanguageIDMap()
+	}
 	return c.NumLanguages > 1
 }
 
 // hasLanguageIDMap reports whether a multilingual model names its languages
-// in a language_id_map. A multilingual model without one (num_languages > 1
-// only) phonemizes like a single-language model.
+// in a language_id_map (two or more entries, whatever num_languages says).
+// A multilingual model without one (num_languages > 1 only) phonemizes like
+// a single-language model.
 func (c *VoiceConfig) hasLanguageIDMap() bool {
-	return c.IsMultilingual() && len(c.LanguageIDMap) > 0
+	return len(c.LanguageIDMap) >= 2
 }
 
 // NeedsSID reports whether speaker ID input is required for inference.

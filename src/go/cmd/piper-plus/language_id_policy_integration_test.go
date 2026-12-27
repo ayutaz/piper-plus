@@ -270,12 +270,28 @@ func TestCLI_JSONLLanguageIDTypes(t *testing.T) {
 	}
 }
 
-// Row B: a --language on a model without a language_id_map (a code, or a
-// number, which the CLI reads as a code) warns once and feeds lid 0.
+// Row B: a --language on a model without a language_id_map warns once and
+// feeds lid 0 when a phonemizer reads the code. A number is read as a code
+// that no phonemizer reads: since B-3 it stops the CLI before inference
+// with one unknown-language-code line (docs/spec/cli-flag-contract.toml
+// [language_resolution] no_map_unknown_text_code), as "xx" does; before B-3
+// it warned and fed lid 0.
 func TestCLI_LanguageFlagWithoutMapFeedsLid0(t *testing.T) {
 	t.Parallel()
 	noMap := copyOnnxIOKindModel(t, lidNoMapModel)
-	for _, code := range []string{"en", "1"} {
+	t.Run("number", func(t *testing.T) {
+		t.Parallel()
+		out := filepath.Join(t.TempDir(), "b.wav")
+		res := runCLI(t, nil, "--model", noMap, "--debug", "--language", "1", "--text", "a bad cab", "--output-file", out)
+		requireErrorLine(t, "--language 1", res, "piper-plus: language_id: unknown-language-code")
+		if _, err := os.Stat(out); err == nil {
+			t.Errorf("--language 1 wrote %s", out)
+		}
+		if feeds := feedRecords(t, res.stderr)["synthesis"]; len(feeds) != 0 {
+			t.Errorf("--language 1 ran inference (%d feeds):\n%s", len(feeds), res.stderr)
+		}
+	})
+	for _, code := range []string{"en"} {
 		t.Run(code, func(t *testing.T) {
 			t.Parallel()
 			out := filepath.Join(t.TempDir(), "b.wav")

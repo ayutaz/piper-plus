@@ -18,9 +18,9 @@ use piper_plus::{
 /// ポルトガル語は `docs/spec/pt-dialect-contract.toml` `[language_codes]` の
 /// 5 つ: `pt` / `pt-BR` / `pt-br` はブラジル、`pt-PT` / `pt-pt` は欧州
 /// (Issue #1399)。
-const SUPPORTED_LANGUAGES: &[&str] = &[
-    "ja", "en", "zh", "ko", "es", "fr", "pt", "pt-BR", "pt-br", "pt-PT", "pt-pt", "sv",
-];
+/// ([`config::G2P_LANGUAGE_CODES`]: the library's text entry points read the
+/// same list.)
+const SUPPORTED_LANGUAGES: &[&str] = config::G2P_LANGUAGE_CODES;
 
 /// `--language` をモデルに照らした結果 (Issue #1019 / #1399)。
 #[derive(Debug, PartialEq, Eq)]
@@ -79,30 +79,51 @@ fn cli_language(cli: &Cli) -> Option<&str> {
     piper_plus::language_code::specified(cli.language.as_deref())
 }
 
-/// JSONL の `phoneme_ids` 行の `language_id` をモデルに照らす
-/// (`docs/spec/cli-flag-contract.toml` `[language_resolution]`、
-/// [`VoiceConfig::check_language_id`])。推論の前に呼ぶ。
+/// JSONL の `phoneme_ids` 行の `language_id` / `"language"` をモデルに照らす
+/// (`docs/spec/cli-flag-contract.toml` `[language_resolution]`
+/// language_set / jsonl_language_code、[`VoiceConfig::check_language_id`] /
+/// [`VoiceConfig::check_language_code`])。推論の前に呼ぶ。
 ///
-/// - map が無く `num_languages <= 1`: ID を外し (グラフが lid を宣言して
-///   いれば 0)、警告を 1 回だけ出す (`warned`。`--quiet` では出さない)。
-/// - それ以外 (map がある、または `num_languages > 1`): `[0, N)` の ID は
-///   そのまま渡し、外は `piper-plus: language_id: out-of-range` のエラー。
+/// - `language_id` があれば `language_id` が勝つ (`"language"` は見ない)。
+///   map があれば map の値の集合、map が無く `num_languages` N > 1 なら
+///   `[0, N)` に入る ID はそのまま渡し、外は `piper-plus: language_id:
+///   out-of-range` のエラー。map が無く N <= 1 なら ID を外し (グラフが lid
+///   を宣言していれば 0)、警告を出す。
+/// - `"language"` だけなら `--language` と同じ: map にあるコードはその ID、
+///   無いコード (組み合わせを含む) は `piper-plus: language_id:
+///   unknown-language-code` のエラー。map が無ければ ID を渡さず警告を出す
+///   (phoneme_ids は G2P を通らないので、どの G2P も知らないコードでも止めない)。
+/// - 警告は実行ごとに 1 回だけ (`warned`。`--quiet` では出さない)。
 fn check_jsonl_language_id(
     request: &mut SynthesisRequest,
+    language: Option<&str>,
     config: &VoiceConfig,
     quiet: bool,
     warned: &mut bool,
 ) -> Result<()> {
-    let Some(id) = request.language_id else {
+    let warning = if let Some(id) = request.language_id {
+        match config.check_language_id(id)? {
+            piper_plus::CallerLanguageId::Pass(_) => return Ok(()),
+            piper_plus::CallerLanguageId::NoMap => {
+                request.language_id = None;
+                no_language_map_id_warning(id)
+            }
+        }
+    } else if let Some(code) = language {
+        match config.check_language_code(code)? {
+            piper_plus::CallerLanguageId::Pass(id) => {
+                request.language_id = Some(id);
+                return Ok(());
+            }
+            piper_plus::CallerLanguageId::NoMap => no_language_map_code_warning(code),
+        }
+    } else {
         return Ok(());
     };
-    if config.check_language_id(id)? == piper_plus::CallerLanguageId::NoMap {
-        request.language_id = None;
-        if !quiet && !*warned {
-            eprintln!("{}", no_language_map_id_warning(id));
-        }
-        *warned = true;
+    if !quiet && !*warned {
+        eprintln!("{warning}");
     }
+    *warned = true;
     Ok(())
 }
 
@@ -141,10 +162,11 @@ fn apply_cli_speaker(
 
 /// A JSONL `phoneme_ids` line against the model, before inference: the
 /// phoneme ids ([`VoiceConfig::check_phoneme_ids`]), the speaker id
-/// ([`VoiceConfig::check_speaker_id`]) and the language id
-/// ([`check_jsonl_language_id`]).
+/// ([`VoiceConfig::check_speaker_id`]) and the language id or code
+/// ([`check_jsonl_language_id`]; `language` is the line's `"language"`).
 fn check_jsonl_request(
     request: &mut SynthesisRequest,
+    language: Option<&str>,
     config: &VoiceConfig,
     quiet: bool,
     warned: &mut bool,
@@ -153,7 +175,7 @@ fn check_jsonl_request(
     if let Some(sid) = request.speaker_id {
         config.check_speaker_id(sid)?;
     }
-    check_jsonl_language_id(request, config, quiet, warned)
+    check_jsonl_language_id(request, language, config, quiet, warned)
 }
 
 /// map の無いモデルで JSONL の `language_id` が指定されたときの警告
@@ -164,12 +186,34 @@ fn no_language_map_id_warning(id: i64) -> String {
     )
 }
 
-/// map の無いモデルで `--language` が指定されたときの警告 (stderr に 1 回)。
-/// `--quiet` では出さない (エラーは `--quiet` でも出る)。
-fn no_language_map_warning(code: &str) -> String {
+/// map の無いモデルで JSONL の `phoneme_ids` 行の `"language"` が指定された
+/// ときの警告 (stderr に 1 回)。
+fn no_language_map_code_warning(code: &str) -> String {
     format!(
-        "warning: --language {code}: this model has no language_id_map, so no language ID is passed; \
-         the language only selects the phonemizer"
+        "warning: language {code:?}: this model has no language_id_map, so no language ID is passed"
+    )
+}
+
+/// map の無いモデルで `--language` が指定されたときの警告 (stderr に 1 回)。
+/// `--quiet` では出さない (エラーは `--quiet` でも出る)。末尾は
+/// `phoneme_type` で出し分ける: openjtalk モデルはコードによらず日本語で読む
+/// (`docs/spec/cli-flag-contract.toml` `[language_resolution]`
+/// no_map_openjtalk、[`VoiceConfig::no_language_map_effect`])。
+fn no_language_map_warning(code: &str, config: &VoiceConfig) -> String {
+    format!(
+        "warning: --language {code}: this model has no language_id_map, so no language ID is \
+         passed; {}",
+        config.no_language_map_effect()
+    )
+}
+
+/// map の無いモデルで JSONL の `text` 行の `"language"` が指定されたときの
+/// 警告 (stderr に 1 回)。末尾は [`no_language_map_warning`] と同じ出し分け。
+fn no_language_map_text_warning(code: &str, config: &VoiceConfig) -> String {
+    format!(
+        "warning: language {code:?}: this model has no language_id_map, so no language ID is \
+         passed; {}",
+        config.no_language_map_effect()
     )
 }
 
@@ -411,6 +455,11 @@ enum StreamUnit {
     Text {
         text: String,
         speaker_id: Option<i64>,
+        /// 行の言語コード (検証済み。`language_id` の行は map でその ID を
+        /// 持つコード)。`None` なら `--language` を使う。
+        language: Option<String>,
+        /// 行の `language_id` (検証済み)。lid にこの ID を渡す。
+        language_id: Option<i64>,
         /// 行全体の Strategy C 判定。同じ行の全部の文で同じ値 (Issue #1421)。
         input_is_short: bool,
     },
@@ -454,27 +503,34 @@ fn jsonl_stream_units(
         _ => None,
     };
     let Some(text) = text else {
-        let mut request = JsonlUtterance::parse(line)?.to_request(
-            params.noise_scale,
-            params.length_scale,
-            params.noise_w,
-        );
+        let mut utterance = JsonlUtterance::parse(line)?;
+        let language = utterance.language.take();
+        let mut request =
+            utterance.to_request(params.noise_scale, params.length_scale, params.noise_w);
         apply_cli_speaker(
             &mut request,
             params.speaker_id,
             params.speaker_embedding.as_ref(),
         );
-        check_jsonl_request(&mut request, config, quiet, language_warned)?;
+        check_jsonl_request(
+            &mut request,
+            language.as_deref(),
+            config,
+            quiet,
+            language_warned,
+        )?;
         return Ok(vec![StreamUnit::Phonemes(request)]);
     };
     // `[runtime_feed.jsonl_ids]`: a JSON integer >= 0 or null, as on a
     // `phoneme_ids` line; "1", 1.5 or -1 is an error, not "not given".
     let line_speaker_id = piper_plus::input::jsonl_id("speaker_id", object.get("speaker_id"))?;
-    piper_plus::input::jsonl_id("language_id", object.get("language_id"))?;
+    let line_language_id = piper_plus::input::jsonl_id("language_id", object.get("language_id"))?;
     let speaker_id = line_speaker_id.or(params.speaker_id);
     if let Some(sid) = speaker_id {
         config.check_speaker_id(sid)?;
     }
+    let (language, language_id) =
+        text_line_language(&object, line_language_id, config, quiet, language_warned)?;
     // 1 行 = 1 入力: Strategy C は行全体 (辞書適用後の文をつないだもの) で
     // 1 回だけ判定する。`PiperVoice::synthesize_sentences` と同じ判定。
     let sentences = stream_sentences(text, dict);
@@ -484,9 +540,76 @@ fn jsonl_stream_units(
         .map(|text| StreamUnit::Text {
             text,
             speaker_id,
+            language: language.clone(),
+            language_id,
             input_is_short,
         })
         .collect())
+}
+
+/// The language of a `--streaming` JSONL `text` line, read like `--language`
+/// (`docs/spec/cli-flag-contract.toml` `[language_resolution]`
+/// jsonl_language_code / no_map_unknown_text_code / language_set), before
+/// inference: `(code, id)` for the line's synthesis, `(None, None)` to take
+/// `--language`.
+///
+/// - `language_id` wins over `"language"`. It is checked against the model's
+///   language set ([`VoiceConfig::check_language_id`]): with a map, an id of
+///   the map's values is fed and the text is read in that id's code (as the
+///   Python runtime's `line_language`); without a map and with
+///   `num_languages` N above 1, an id in `[0, N)` is fed (the phonemizer
+///   follows `--language` or detection); outside the set is
+///   `piper-plus: language_id: out-of-range`.
+///   Without a map and N <= 1 the id is dropped with one warning.
+/// - `"language"` is a code ([`resolve_cli_language`]): a code the map lacks,
+///   or, without a map, a code no G2P reads, is `piper-plus: language_id:
+///   unknown-language-code`; a map-less model warns once and the code only
+///   does what [`VoiceConfig::no_language_map_effect`] says.
+/// - The warning is printed once per run (`warned`; none with `--quiet`).
+fn text_line_language(
+    object: &serde_json::Map<String, serde_json::Value>,
+    line_language_id: Option<i64>,
+    config: &VoiceConfig,
+    quiet: bool,
+    warned: &mut bool,
+) -> Result<(Option<String>, Option<i64>)> {
+    let mut warn = |warning: String| {
+        if !quiet && !*warned {
+            eprintln!("{warning}");
+        }
+        *warned = true;
+    };
+    if let Some(id) = line_language_id {
+        return Ok(match config.check_language_id(id)? {
+            piper_plus::CallerLanguageId::Pass(id) => {
+                let code = config
+                    .language_id_map
+                    .iter()
+                    .filter(|&(_, &value)| value == id)
+                    .map(|(code, _)| code.clone())
+                    .min();
+                (code, Some(id))
+            }
+            piper_plus::CallerLanguageId::NoMap => {
+                warn(no_language_map_id_warning(id));
+                (None, None)
+            }
+        });
+    }
+    let Some(code) = object
+        .get("language")
+        .and_then(piper_plus::input::jsonl_language_code)
+    else {
+        return Ok((None, None));
+    };
+    match resolve_cli_language(Some(&code), config)? {
+        LanguageChoice::Mapped { code, id } => Ok((Some(code), Some(id))),
+        LanguageChoice::Unmapped { code } => {
+            warn(no_language_map_text_warning(&code, config));
+            Ok((Some(code), None))
+        }
+        LanguageChoice::Auto => Ok((None, None)),
+    }
 }
 
 /// チャンクを 1 つ取り出すたびに、`--sentence-silence` の無音を付けた
@@ -559,6 +682,8 @@ impl JsonlStreamSynth<'_> {
             StreamUnit::Text {
                 text,
                 speaker_id,
+                language,
+                language_id,
                 input_is_short,
             } => {
                 let voice = match self.voice.take() {
@@ -567,6 +692,10 @@ impl JsonlStreamSynth<'_> {
                 };
                 let mut params = self.params.clone();
                 params.speaker_id = speaker_id;
+                if language.is_some() {
+                    params.language_override = language;
+                }
+                params.language_id = language_id;
                 Ok(self.voice.insert(voice).synthesize_sentence_of_input(
                     &text,
                     &params,
@@ -1279,6 +1408,16 @@ fn run() -> Result<()> {
                 .expect("static directive"),
         );
     }
+    // `--language` on a model without a language_id_map: the CLI prints its
+    // own warning once, before the model loads (every input mode); the
+    // library's once-per-voice warning would be a second line for the same
+    // thing (`docs/spec/cli-flag-contract.toml` `[language_resolution]`
+    // library_no_map_warning).
+    filter = filter.add_directive(
+        format!("{}=off", piper_plus::voice::NO_LANGUAGE_MAP_WARNING_TARGET)
+            .parse()
+            .expect("static directive"),
+    );
     if !rust_log_names_ort(std::env::var("RUST_LOG").ok().as_deref()) {
         // ONNX Runtime's own log lines (the ort crate's `ort::logging`
         // tracing events: up to 965 INFO lines on a default run) do not reach
@@ -1481,7 +1620,7 @@ fn run() -> Result<()> {
         }
         LanguageChoice::Unmapped { code } => {
             if !cli.quiet {
-                eprintln!("{}", no_language_map_warning(&code));
+                eprintln!("{}", no_language_map_warning(&code, &voice_config));
             }
         }
     }
@@ -1788,11 +1927,12 @@ fn run() -> Result<()> {
             // [JSONL line N] は stdin の物理行 (空の行も数える、
             // `docs/spec/inference-input-contract.toml` `[jsonl]`)。
             let line_number = reader.line_number();
-            let utterance = result.with_context(|| jsonl_line_context(line_number))?;
+            let mut utterance = result.with_context(|| jsonl_line_context(line_number))?;
             utt_count += 1;
 
-            // output_file を先に取り出す (to_request が self を消費するため)
+            // output_file / language を先に取り出す (to_request が self を消費するため)
             let output_file = utterance.output_file.clone();
+            let language = utterance.language.take();
 
             // SynthesisRequest 構築 (move semantics — clone を回避)。
             // 省いた scale フラグは config の inference 節 → 既定値で決める。
@@ -1806,8 +1946,14 @@ fn run() -> Result<()> {
             // line_over_flag)。行の `[]` はフラグで打ち消さず wrong-dim。
             apply_cli_speaker(&mut request, cli.speaker, speaker_emb.as_ref());
             // 行をモデルに照らす (範囲外は推論の前にエラー)
-            check_jsonl_request(&mut request, &voice_config, cli.quiet, &mut language_warned)
-                .with_context(|| jsonl_line_context(line_number))?;
+            check_jsonl_request(
+                &mut request,
+                language.as_deref(),
+                &voice_config,
+                cli.quiet,
+                &mut language_warned,
+            )
+            .with_context(|| jsonl_line_context(line_number))?;
 
             // 推論実行
             let synthesis = piper_plus::segments::synthesize_phoneme_silence(
@@ -2148,6 +2294,67 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    /// `[language_resolution]` jsonl_language_code /
+    /// no_map_unknown_text_code for a `--streaming` JSONL `text` line: the
+    /// line's `"language"` is read like `--language` and carried to the
+    /// synthesis of its sentences. With a map a code it lacks is
+    /// unknown-language-code; without one a code a G2P reads warns once (the
+    /// flag is set) and a code none reads (`xx`) is unknown-language-code.
+    #[test]
+    fn streaming_jsonl_text_line_language_follows_the_language_flag() -> TestResult {
+        let params = SynthesisParams::default();
+        let language_of = |units: &[StreamUnit]| -> Vec<Option<String>> {
+            units
+                .iter()
+                .map(|unit| match unit {
+                    StreamUnit::Text { language, .. } => language.clone(),
+                    StreamUnit::Phonemes(_) => None,
+                })
+                .collect()
+        };
+        let mapped = VoiceConfig::from_json_str(r#"{"language_id_map": {"ja": 0, "en": 1}}"#)?;
+        let map_less = VoiceConfig::from_json_str(r#"{"phoneme_type": "openjtalk"}"#)?;
+        let run = |line: &str, config: &VoiceConfig, warned: &mut bool| {
+            jsonl_stream_units(line, &params, None, config, true, warned)
+        };
+
+        let mut warned = false;
+        let units = run(
+            r#"{"text": "One. Two.", "language": "en"}"#,
+            &mapped,
+            &mut warned,
+        )?;
+        assert_eq!(
+            language_of(&units),
+            vec![Some("en".into()), Some("en".into())]
+        );
+        assert!(!warned, "a mapped code does not warn");
+        let units = run(r#"{"text": "One.", "language": ""}"#, &mapped, &mut warned)?;
+        assert_eq!(language_of(&units), vec![None]);
+
+        let units = run(
+            r#"{"text": "One.", "language": "en"}"#,
+            &map_less,
+            &mut warned,
+        )?;
+        assert_eq!(language_of(&units), vec![Some("en".into())]);
+        assert!(warned, "a map-less code warns");
+
+        for (line, config) in [
+            (r#"{"text": "One.", "language": "de"}"#, &mapped),
+            (r#"{"text": "One.", "language": "ja-en"}"#, &mapped),
+            (r#"{"text": "One.", "language": "xx"}"#, &map_less),
+        ] {
+            let mut warned = false;
+            let err = run(line, config, &mut warned).expect_err(line);
+            assert!(
+                error_line(&err).starts_with("piper-plus: language_id: unknown-language-code ("),
+                "{line}: {err}"
+            );
+        }
+        Ok(())
     }
 
     /// Two phonemes of 2 and 3 frames; `hop_size` comes from config.json.
@@ -2758,9 +2965,29 @@ mod tests {
             resolve_cli_language(None, &config).ok(),
             Some(LanguageChoice::Auto)
         );
-        let warning = no_language_map_warning("ja");
+        // An openjtalk model reads the text as Japanese whatever the code
+        // (`[language_resolution]` no_map_openjtalk): the warning says so,
+        // not that the language picks the phonemizer.
+        let warning = no_language_map_warning("ja", &config);
         assert!(warning.starts_with("warning: --language ja:"), "{warning}");
         assert!(warning.contains("no language_id_map"), "{warning}");
+        assert!(warning.contains("read"), "{warning}");
+        assert!(warning.contains("as Japanese"), "{warning}");
+        assert!(!warning.contains("phonemizer"), "{warning}");
+        let multilingual: VoiceConfig =
+            serde_json::from_str(r#"{"phoneme_type": "multilingual"}"#)?;
+        let warning = no_language_map_warning("en", &multilingual);
+        assert!(warning.contains("only selects the phonemizer"), "{warning}");
+        // A code no G2P reads stops a map-less model, openjtalk too
+        // (`[language_resolution]` no_map_unknown_text_code).
+        for model in [&config, &multilingual] {
+            let err = resolve_cli_language(Some("xx"), model).expect_err("xx on a map-less model");
+            assert!(
+                err.to_string()
+                    .starts_with("piper-plus: language_id: unknown-language-code ("),
+                "{err}"
+            );
+        }
         Ok(())
     }
 

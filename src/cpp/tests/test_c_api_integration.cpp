@@ -688,7 +688,8 @@ TEST_F(CApiIntegrationTest, SetLanguageAppliesToPhonemizeWithoutLanguage) {
 }
 
 // A model config without a language_id_map: set_language warns and returns
-// PIPER_PLUS_OK for any code (the dialect is kept), and synthesis goes on.
+// PIPER_PLUS_OK for a code a phonemizer reads (the dialect is kept), and
+// synthesis goes on; "xx" is PIPER_PLUS_ERR_TEXT.
 TEST_F(CApiIntegrationTest, SetLanguageWithoutLanguageIdMap) {
     std::ifstream in(g_config_path, std::ios::binary);
     ASSERT_TRUE(in);
@@ -708,9 +709,16 @@ TEST_F(CApiIntegrationTest, SetLanguageWithoutLanguageIdMap) {
     PiperPlusEngine* engine = nullptr;
     ASSERT_EQ(piper_plus_create(&cfg, &engine), PIPER_PLUS_OK) << piper_plus_get_last_error();
 
-    for (const char* code : {"pt-PT", "xx", ""}) {
+    for (const char* code : {"pt-PT", "en", ""}) {
         EXPECT_EQ(piper_plus_set_language(engine, code), PIPER_PLUS_OK) << code;
     }
+    // A code no phonemizer reads stops text input also without a map
+    // (cli-flag-contract.toml [language_resolution] no_map_unknown_text_code).
+    EXPECT_EQ(piper_plus_set_language(engine, "xx"), PIPER_PLUS_ERR_TEXT);
+    EXPECT_NE(std::string(piper_plus_get_last_error())
+                  .rfind("piper-plus: language_id: unknown-language-code ('xx'", 0),
+              std::string::npos)
+        << piper_plus_get_last_error();
     ASSERT_EQ(piper_plus_set_language(engine, "pt-PT"), PIPER_PLUS_OK);
     float* samples = nullptr;
     int32_t n = 0, sr = 0;

@@ -1,4 +1,5 @@
-"""The runtime CLI reads a JSONL line's ``language_id`` as the shared cases say.
+"""The runtime CLI reads a JSONL line's ``language_id`` / ``language`` as the
+shared cases say.
 
 docs/spec/cli-flag-contract.toml ``[language_resolution]``: the cases come
 from ``tests/fixtures/onnx_io_kinds/jsonl_language_id_cases.json`` (made by
@@ -12,7 +13,8 @@ and ``--streaming --json-input``.
   gets ``expect.lid`` (0). The runtime CLI has no ``--quiet``.
 - ``pass``: no stderr line, exit 0, audio, ``lid`` gets ``expect.lid``.
 - ``error``: one stderr line starting with ``expect.line_prefix``
-  (``piper-plus: language_id: out-of-range``, ending in ``[JSONL line 1]``),
+  (``piper-plus: language_id: out-of-range`` for an id,
+  ``unknown-language-code`` for a code), ending in ``[JSONL line 1]``,
   exit 1, no audio (an existing output file is left as it was) and no
   inference.
 
@@ -59,6 +61,14 @@ LOG_PREFIXES = ("INFO:", "DEBUG:")
 
 def ORT_LOG(line: str) -> bool:  # noqa: N802 — reads as a constant predicate
     return "[I:onnxruntime" in line or "[W:onnxruntime" in line
+
+
+def _named_value(line: dict) -> str:
+    """What an error line names: the line's ``language_id``, else its
+    ``language`` code (quoted)."""
+    if line.get("language_id") is not None:
+        return str(line["language_id"])
+    return repr(line["language"])
 
 
 # What an existing output file holds before an error case runs.
@@ -159,7 +169,7 @@ def test_cli_jsonl_language_id_case(
         assert len(err_lines) == 1, err_lines
         assert err_lines[0].startswith(expect["line_prefix"]), err_lines
         assert err_lines[0].endswith("[JSONL line 1]"), err_lines
-        assert str(case["jsonl"]["language_id"]) in err_lines[0], err_lines
+        assert _named_value(case["jsonl"]) in err_lines[0], err_lines
         assert feed_spy == [], "the line was synthesized"
         assert out.read_bytes() == EXISTING_BYTES
         assert captured.out == b""

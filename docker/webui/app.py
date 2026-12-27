@@ -13,6 +13,7 @@ from piper_plus_g2p.base import Phonemizer
 from piper_plus_g2p.ssml import SSMLParser
 from piper_train.infer_onnx import (
     LanguageNotInModelError,
+    check_text_language_without_map,
     ids_have_bos_eos,
     prepare_short_text_input,
     resolve_hop_size,
@@ -468,9 +469,14 @@ def synthesize(
 
     language_id_map = config.get("language_id_map", {})
     # A language the model does not have stops here with the available codes
-    # instead of being read with the Japanese language id (Issue #1019).
+    # instead of being read with the Japanese language id (Issue #1019). A
+    # model without a map ({} included) still needs a G2P for the code: one
+    # no G2P reads is "unknown-language-code" too (docs/spec/
+    # cli-flag-contract.toml [language_resolution] no_map_unknown_text_code).
     try:
         resolve_language_id(language, language_id_map)
+        if not language_id_map and language:
+            check_text_language_without_map(language)
     except LanguageNotInModelError as e:
         raise gr.Error(str(e)) from None
 

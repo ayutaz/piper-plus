@@ -1113,7 +1113,11 @@ def test_infer_streaming_cli_jsonl_language_id_case(
         message = str(exc.code)
         assert exc.code != 0 and isinstance(exc.code, str), exc.code
         assert "\n" not in message
-        assert f"language_id {case['jsonl']['language_id']} " in message, message
+        assert message.startswith(expect["line_prefix"]), message
+        if case["jsonl"].get("language_id") is not None:
+            assert f"language_id {case['jsonl']['language_id']} " in message, message
+        else:
+            assert repr(case["jsonl"]["language"]) in message, message
         assert message.endswith("[JSONL line 1]"), message
         assert samples.size == 0
         assert lid_spy == []

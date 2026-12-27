@@ -143,7 +143,7 @@ public sealed class OnnxIoKindsLanguageIdCliTests
         {
             SynthesisGroup g = GroupOf(MapLanguageId1);
             Assert.True(JsonNode.DeepEquals(g.Config, OriginalConfig(MapCase)), $"{MapLanguageId1}: the group's config is not the case's");
-            Assert.Equal(id, g.LanguageId(MapLanguageId1));
+            Assert.Equal((long?)id, g.LanguageId(MapLanguageId1));
             int n = g.LineOf(MapLanguageId1);
             string label = g.Label(MapLanguageId1, "--json-input");
             Assert.True(g.Json.Exit == 0, $"{label}: CLI exited {g.Json.Exit}: {g.Json.Stderr}");
@@ -231,9 +231,11 @@ public sealed class OnnxIoKindsLanguageIdCliTests
     ///         (read from the <c>--debug</c> feed lines, which <c>--quiet</c>
     ///         also hides).</item>
     ///   <item><c>pass</c>: no warning, exit 0, audio, lid <c>expect.lid</c> fed.</item>
-    ///   <item><c>error</c>: one error line that names the id (and, without a
-    ///         map, the range <c>[0, num_languages)</c>), exit 1, no audio (an
-    ///         existing file is left as it was), no synthesis run.</item>
+    ///   <item><c>error</c>: one error line that starts with
+    ///         <c>expect.line_prefix</c> and names the id (and, without a
+    ///         map, the range <c>[0, num_languages)</c>) or the line's
+    ///         <c>"language"</c> code, exit 1, no audio (an existing file is
+    ///         left as it was), no synthesis run.</item>
     /// </list>
     /// The <c>warn</c> and <c>pass</c> cases are lines of their group's runs
     /// (<see cref="SynthesisGroup"/>): the warning is once per run, so a run
@@ -302,30 +304,45 @@ public sealed class OnnxIoKindsLanguageIdCliTests
         JsonObject config = PatchedConfig(modelName, c.GetProperty("config_patch"));
         using var dir = new CaseDir(Case(modelName), config.ToJsonString());
         string[] baseArgs = WithoutLanguage(dir.BaseArgs);
-        string line = JsonNode.Parse(c.GetProperty("jsonl").GetRawText())!.ToJsonString();
-        long languageId = c.GetProperty("jsonl").GetProperty("language_id").GetInt64();
-        string? range = config.ContainsKey("language_id_map")
-            ? null
-            : $"[0, {config["num_languages"]!.GetValue<long>().ToString(CultureInfo.InvariantCulture)})";
+        JsonElement jsonl = c.GetProperty("jsonl");
+        string line = JsonNode.Parse(jsonl.GetRawText())!.ToJsonString();
+        string prefix = c.GetProperty("expect").GetProperty("line_prefix").GetString()!;
+
+        // The line names what it gave: "language_id <id>" (and, without a
+        // map, the range [0, num_languages)) for an id, "'<code>'" for a
+        // "language" code alone (language_id wins when a line has both).
+        string named;
+        string? range = null;
+        if (jsonl.TryGetProperty("language_id", out JsonElement languageId) && languageId.ValueKind != JsonValueKind.Null)
+        {
+            named = $"language_id {languageId.GetInt64().ToString(CultureInfo.InvariantCulture)}";
+            range = config["language_id_map"] is JsonObject { Count: > 0 }
+                ? null
+                : $"[0, {config["num_languages"]!.GetValue<long>().ToString(CultureInfo.InvariantCulture)})";
+        }
+        else
+        {
+            named = $"'{jsonl.GetProperty("language").GetString()}'";
+        }
 
         (int exit, string stderr) = CliRunner.Run([line], [.. baseArgs, "--json-input", "--output-dir", dir.OutDir]);
-        AssertSharedLanguageIdError(exit, stderr, languageId, range, $"{id} --json-input");
+        AssertSharedLanguageIdError(exit, stderr, prefix, named, range, $"{id} --json-input");
         Assert.Empty(Directory.GetFiles(dir.OutDir, "*", SearchOption.AllDirectories));
         Assert.Empty(FeedLines(stderr, warmup: false));
 
         (int streamExit, byte[] stdout, string streamStderr) =
             CliRunner.RunCapturingStdout([line], [.. baseArgs, "--json-input", "--streaming"]);
-        AssertSharedLanguageIdError(streamExit, streamStderr, languageId, range, $"{id} --streaming");
+        AssertSharedLanguageIdError(streamExit, streamStderr, prefix, named, range, $"{id} --streaming");
         Assert.Empty(stdout);
         Assert.Empty(FeedLines(streamStderr, warmup: false));
 
         (exit, stderr) = CliRunner.Run([line], [.. baseArgs, "--json-input", "--test-mode"]);
-        AssertSharedLanguageIdError(exit, stderr, languageId, range, $"{id} --test-mode");
+        AssertSharedLanguageIdError(exit, stderr, prefix, named, range, $"{id} --test-mode");
 
         string existing = Path.Join(dir.Root, "keep.wav");
         File.WriteAllBytes(existing, [1, 2, 3]);
         (exit, stderr) = CliRunner.Run([line], [.. baseArgs, "--json-input", "--output-file", existing]);
-        AssertSharedLanguageIdError(exit, stderr, languageId, range, $"{id} --output-file");
+        AssertSharedLanguageIdError(exit, stderr, prefix, named, range, $"{id} --output-file");
         Assert.Equal([1, 2, 3], File.ReadAllBytes(existing));
         Assert.Empty(FeedLines(stderr, warmup: false));
     }
@@ -347,7 +364,7 @@ public sealed class OnnxIoKindsLanguageIdCliTests
         SynthesisGroup g = GroupOf(NoMapLanguageId1);
         Assert.Equal(NoMapCase, c.GetProperty("name").GetString());
         Assert.True(JsonNode.DeepEquals(g.Config, OriginalConfig(NoMapCase)), $"{NoMapLanguageId1}: the group's config is not the case's");
-        Assert.Equal(1, g.LanguageId(NoMapLanguageId1));
+        Assert.Equal((long?)1, g.LanguageId(NoMapLanguageId1));
         return g;
     }
 
@@ -373,9 +390,9 @@ public sealed class OnnxIoKindsLanguageIdCliTests
     private sealed class SynthesisGroup
     {
         private readonly string[] _ids;
-        private readonly long[] _languageIds;
+        private readonly long?[] _languageIds;
 
-        private SynthesisGroup(string[] ids, long[] languageIds, JsonObject config, string outDir, string quietOutDir)
+        private SynthesisGroup(string[] ids, long?[] languageIds, JsonObject config, string outDir, string quietOutDir)
         {
             _ids = ids;
             _languageIds = languageIds;
@@ -404,8 +421,19 @@ public sealed class OnnxIoKindsLanguageIdCliTests
 
         internal (int Exit, string Stderr) TestQuiet { get; private set; }
 
-        internal static string Key(JsonElement c) =>
-            $"{c.GetProperty("model").GetString()} {c.GetProperty("config_patch").GetRawText()} {c.GetProperty("expect").GetProperty("result").GetString()}";
+        /// <summary>
+        /// The group of a case: its model, <c>config_patch</c> and result, and
+        /// whether its line gives a <c>language_id</c> or a <c>"language"</c>
+        /// code only, so that the once-per-run warning of an id line cannot
+        /// stand in for a code line that warns nothing.
+        /// </summary>
+        internal static string Key(JsonElement c)
+        {
+            string given = c.GetProperty("jsonl").TryGetProperty("language_id", out JsonElement v) && v.ValueKind != JsonValueKind.Null
+                ? "language_id"
+                : "language";
+            return $"{c.GetProperty("model").GetString()} {c.GetProperty("config_patch").GetRawText()} {c.GetProperty("expect").GetProperty("result").GetString()} {given}";
+        }
 
         internal static SynthesisGroup Start(string key)
         {
@@ -429,7 +457,9 @@ public sealed class OnnxIoKindsLanguageIdCliTests
 
             var g = new SynthesisGroup(
                 members.Select(m => m.GetProperty("id").GetString()!).ToArray(),
-                members.Select(m => m.GetProperty("jsonl").GetProperty("language_id").GetInt64()).ToArray(),
+                members.Select(m => m.GetProperty("jsonl").TryGetProperty("language_id", out JsonElement v) && v.ValueKind != JsonValueKind.Null
+                    ? v.GetInt64()
+                    : (long?)null).ToArray(),
                 config,
                 outDir,
                 quietOutDir)
@@ -455,7 +485,8 @@ public sealed class OnnxIoKindsLanguageIdCliTests
             return line;
         }
 
-        internal long LanguageId(string id) => _languageIds[LineOf(id)];
+        /// <summary>The line's <c>language_id</c>, or <c>null</c> for a line with a <c>"language"</c> code only.</summary>
+        internal long? LanguageId(string id) => _languageIds[LineOf(id)];
 
         /// <summary>"&lt;id&gt; &lt;entry point&gt; (JSONL line n of one run of k: ...)", for the failure messages.</summary>
         internal string Label(string id, string entryPoint) =>
@@ -507,17 +538,21 @@ public sealed class OnnxIoKindsLanguageIdCliTests
     }
 
     /// <summary>
-    /// Exit 1 and one error line that names the id (and <paramref name="range"/>
-    /// when given), no stack trace.
+    /// Exit 1 and one error line that starts with <paramref name="prefix"/>
+    /// (the case's <c>expect.line_prefix</c>), names what the line gave
+    /// (<paramref name="named"/>) and <paramref name="range"/> when given,
+    /// and ends with <c>[JSONL line 1]</c>; no warning before it, no stack trace.
     /// </summary>
-    private static void AssertSharedLanguageIdError(int exit, string stderr, long id, string? range, string label)
+    private static void AssertSharedLanguageIdError(int exit, string stderr, string prefix, string named, string? range, string label)
     {
         Assert.True(exit == 1, $"{label}: CLI exited {exit}: {stderr}");
         string[] errors = Lines(stderr).Where(l => !l.StartsWith("[DBG]", StringComparison.Ordinal)
             && !l.StartsWith("[INF]", StringComparison.Ordinal)
             && !l.Contains("[W:onnxruntime", StringComparison.Ordinal)).ToArray();
         Assert.True(errors.Length == 1, $"{label}: expected one error line: {stderr}");
-        Assert.Contains($"language_id {id.ToString(CultureInfo.InvariantCulture)}", errors[0], StringComparison.Ordinal);
+        Assert.StartsWith(prefix + " (", errors[0], StringComparison.Ordinal);
+        Assert.EndsWith("[JSONL line 1]", errors[0], StringComparison.Ordinal);
+        Assert.Contains(named, errors[0], StringComparison.Ordinal);
         if (range is not null)
         {
             Assert.Contains(range, errors[0], StringComparison.Ordinal);

@@ -22,6 +22,7 @@ import binascii
 import io
 import json
 import logging
+import re
 import struct
 import sys
 import wave
@@ -43,8 +44,14 @@ from .download import (
     get_voices,
     print_model_notice,
 )
-from .inference_config import LanguageNotInModelError, resolve_language
+from .inference_config import (
+    LanguageNotInModelError,
+    check_text_language_without_map,
+    model_languages_without_map,
+    resolve_language,
+)
 from .input_checks import (
+    LANGUAGE_ID_ERROR_PREFIX,
     LANGUAGE_ID_OUT_OF_RANGE_ERROR,
     SPEAKER_EMBEDDING_WRONG_DTYPE_ERROR,
     check_speaker_id,
@@ -65,6 +72,9 @@ _INTERNAL_ERROR_MESSAGE = "Internal server error"
 # generic 500 (no onnxruntime text in the response).
 _ERROR_LINE_PREFIX = "piper-plus: "
 _MODEL_ERROR_PREFIXES = ("piper-plus: output: ",)
+# A ?language_id= value read as an id: decimal digits, a leading "-" (then
+# out-of-range). int() alone would also take " 1", "+1" and "1_0".
+_INTEGER_QUERY = re.compile(r"-?[0-9]+")
 
 
 def _sanitize_for_log(value: str) -> str:
@@ -125,39 +135,74 @@ def _resolve_language_id(
     ``pt``). ``?language=`` with no value is no language (rule 8). A code
     the map does not have raises :class:`LanguageNotInModelError` (the
     routes answer 400); a model without a map gets ``None``.
-    ``?language_id=`` wins over it: an integer id the map does not have
-    raises :class:`LanguageNotInModelError` too (400, like the CLI's
-    ``--language 7``, docs/spec/inference-input-contract.toml
-    ``[language_id]``; ``piper-plus: language_id: out-of-range (...)``); a
-    value that is not an integer falls back to ``None`` as before. Without
-    a map an integer >= 0 is passed through and a negative one is
-    out-of-range.
+
+    ``?language_id=`` wins over it and follows
+    ``docs/spec/cli-flag-contract.toml``
+    ``[language_resolution.http_language_id]`` (the JSONL rules): a
+    negative id is out-of-range in every case; with a map, an id outside
+    the map's values is out-of-range; without one, ``num_languages`` N > 1
+    takes ``[0, N)`` and refuses an id outside it, and N <= 1 (or absent)
+    logs the voice's no_map warning (once per voice) and gets ``None``
+    (``lid`` 0). A value that is not a decimal integer (``abc``, ``1.5``,
+    ``1_0``) is ``piper-plus: language_id: wrong-dtype``; an empty value is
+    not given (as ``?language=``). Without a map, a ``?language=`` code no
+    G2P reads is ``unknown-language-code``. Each error is a
+    :class:`LanguageNotInModelError` with one line, the routes' 400.
     """
     lmap = getattr(voice.config, "language_id_map", None) or None
     # Checked even when ?language_id= wins: the code also selects the G2P.
     selection = resolve_language(language, lmap) if language else None
+    if selection is not None and lmap is None:
+        # no_map_unknown_text_code: the text needs a G2P for the code.
+        check_text_language_without_map(language)
 
-    if language_id_raw is not None:
-        try:
-            language_id = int(language_id_raw)
-        except (ValueError, TypeError):
-            return None
-        if lmap is not None and language_id not in set(lmap.values()):
-            available = ", ".join(
-                code for code, _ in sorted(lmap.items(), key=lambda kv: kv[1])
-            )
+    if language_id_raw:
+        if not _INTEGER_QUERY.fullmatch(language_id_raw):
+            # not_an_integer: as a JSONL line's string id.
             raise LanguageNotInModelError(
-                f"{LANGUAGE_ID_OUT_OF_RANGE_ERROR} (language id {language_id} is "
-                f"not in this model's language_id_map; available: {available})"
+                f"{LANGUAGE_ID_ERROR_PREFIX}wrong-dtype (language id "
+                f"{_sanitize_for_log(language_id_raw)[:40]!r}; expected an "
+                "integer >= 0)"
             )
+        language_id = int(language_id_raw)
+        if lmap is not None:
+            if language_id not in set(lmap.values()):
+                available = ", ".join(
+                    code for code, _ in sorted(lmap.items(), key=lambda kv: kv[1])
+                )
+                raise LanguageNotInModelError(
+                    f"{LANGUAGE_ID_OUT_OF_RANGE_ERROR} (language id {language_id} "
+                    f"is not in this model's language_id_map; available: {available})"
+                )
+            return language_id
         if language_id < 0:
-            # Without a map: onnxruntime's Gather would read a negative id
-            # from the end of the language table.
+            # Without a map too (a map's values hold none): onnxruntime's
+            # Gather would read a negative id from the end of the table.
             raise LanguageNotInModelError(
                 f"{LANGUAGE_ID_OUT_OF_RANGE_ERROR} (language id {language_id}; "
                 "must be >= 0)"
             )
-        return language_id
+        count = model_languages_without_map(
+            getattr(voice.config, "num_languages", None)
+        )
+        if count is not None:
+            if language_id >= count:
+                raise LanguageNotInModelError(
+                    f"{LANGUAGE_ID_OUT_OF_RANGE_ERROR} (language id {language_id} "
+                    f"is not in this model's languages [0, {count}); no "
+                    "language_id_map in the config)"
+                )
+            return language_id
+        warn = getattr(voice, "_warn_no_language_map", None)
+        message = (
+            f"language id {language_id}: the model config has no "
+            "language_id_map; the model gets no language id"
+        )
+        if callable(warn):
+            warn(message)
+        else:
+            _LOGGER.warning("%s", message)
+        return None
 
     if selection is not None:
         return selection.language_id

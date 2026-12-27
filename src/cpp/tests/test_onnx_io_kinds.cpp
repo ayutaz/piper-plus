@@ -1141,3 +1141,185 @@ TEST(OnnxIoKinds, CApiSetLanguageUnknownCodeIsTheContractLine) {
         startsWith(piper_plus_get_last_error(), "piper-plus: language_id: unknown-language-code"))
         << piper_plus_get_last_error();
 }
+
+namespace {
+
+// A copy of a fixture model's config after `patch` (a null value removes the
+// key), as tests/fixtures/onnx_io_kinds/jsonl_language_id_cases.json writes
+// its config_patch. Returns the config's path.
+std::string patchedConfig(const std::string& model, const json& patch, const std::string& stem) {
+    std::ifstream in(kRoot + "/tests/fixtures/onnx_io_kinds/" + model + ".onnx.json",
+                     std::ios::binary);
+    if (!in) throw std::runtime_error("cannot open the config of " + model);
+    std::stringstream buf;
+    buf << in.rdbuf();
+    json config = json::parse(buf.str());
+    for (auto it = patch.begin(); it != patch.end(); ++it) {
+        if (it.value().is_null()) {
+            config.erase(it.key());
+        } else {
+            config[it.key()] = it.value();
+        }
+    }
+    const auto path =
+        (std::filesystem::temp_directory_path() / ("piper_plus_b3_" + stem + ".onnx.json"))
+            .string();
+    std::ofstream(path, std::ios::binary) << config.dump();
+    return path;
+}
+
+struct PatchedCApiModel {
+    PatchedCApiModel(const std::string& name, const json& patch, const std::string& stem)
+        : model(kRoot + "/tests/fixtures/onnx_io_kinds/" + name + ".onnx"),
+          config(patchedConfig(name, patch, stem)) {
+        PiperPlusConfig cfg{};
+        cfg.model_path = model.c_str();
+        cfg.config_path = config.c_str();
+        status = piper_plus_create(&cfg, &engine);
+    }
+    ~PatchedCApiModel() {
+        piper_plus_free(engine);
+        std::filesystem::remove(config);
+    }
+    std::string model;
+    std::string config;
+    PiperPlusEngine* engine = nullptr;
+    PiperPlusStatus status = PIPER_PLUS_ERR;
+};
+
+json loadJsonlLanguageIdCases() {
+    std::ifstream in(kRoot + "/tests/fixtures/onnx_io_kinds/jsonl_language_id_cases.json",
+                     std::ios::binary);
+    if (!in) throw std::runtime_error("cannot open jsonl_language_id_cases.json");
+    std::stringstream buf;
+    buf << in.rdbuf();
+    return json::parse(buf.str());
+}
+
+}  // namespace
+
+// Every config of tests/fixtures/onnx_io_kinds/jsonl_language_id_cases.json
+// (num_speakers 0 or absent, num_languages 0, absent or disagreeing with the
+// map, a sparse or empty map) loads through piper_plus_create
+// (docs/spec/cli-flag-contract.toml [language_resolution] config_counts);
+// before B-3 a config without num_speakers failed with nlohmann's
+// "[json.exception.type_error.302]". An absent num_speakers reads as 1, and an
+// empty language_id_map ({}) is no map (empty_map): no code has an index.
+TEST(OnnxIoKinds, CApiLoadsEveryConfigOfTheLanguageIdCases) {
+    const json cases = loadJsonlLanguageIdCases();
+    size_t checked = 0;
+    for (const auto& c : cases.at("cases")) {
+        const std::string id = c.at("id").get<std::string>();
+        SCOPED_TRACE(id);
+        PatchedCApiModel m(c.at("model").get<std::string>(), c.at("config_patch"), id);
+        ASSERT_EQ(m.status, PIPER_PLUS_OK) << piper_plus_get_last_error();
+        const auto& patch = c.at("config_patch");
+        if (patch.contains("num_speakers") && patch.at("num_speakers").is_null()) {
+            EXPECT_EQ(piper_plus_num_speakers(m.engine), 1);
+        }
+        if (patch.contains("language_id_map") && patch.at("language_id_map").empty()) {
+            EXPECT_EQ(piper_plus_language_id(m.engine, "en"), -1);
+            const char* languages = piper_plus_available_languages(m.engine);
+            EXPECT_TRUE(languages == nullptr || std::string(languages).empty())
+                << (languages ? languages : "");
+        }
+        ++checked;
+    }
+    EXPECT_GE(checked, 31u);
+}
+
+// A library voice given a language code for a model without a map (or with
+// an empty one) warns once per engine, whichever call gives the code
+// ([language_resolution] library_no_map_warning: piper_plus_set_language
+// warned on every call before B-3, piper_plus_phonemize once per process). A
+// code no phonemizer reads ("xx") is PIPER_PLUS_ERR_TEXT with the contract
+// line, as the CLI's text input (no_map_unknown_text_code), and leaves the
+// engine's language as it was.
+TEST(OnnxIoKinds, CApiCodeWithoutAMapWarnsOncePerEngine) {
+    for (const json& patch :
+         {json{{"num_languages", nullptr}}, json{{"language_id_map", json::object()}}}) {
+        SCOPED_TRACE(patch.dump());
+        WarningCapture warnings;
+        for (int engineNo = 0; engineNo < 2; ++engineNo) {
+            PatchedCApiModel m("lid-without-language-map", patch,
+                               "no-map-warn-" + std::to_string(engineNo));
+            ASSERT_EQ(m.status, PIPER_PLUS_OK) << piper_plus_get_last_error();
+            EXPECT_EQ(piper_plus_set_language(m.engine, "en"), PIPER_PLUS_OK);
+            EXPECT_EQ(piper_plus_set_language(m.engine, "pt-PT"), PIPER_PLUS_OK);
+            PiperPlusPhonemeResult result{};
+            EXPECT_EQ(piper_plus_phonemize(m.engine, "hello", "en", &result), PIPER_PLUS_OK)
+                << piper_plus_get_last_error();
+
+            EXPECT_EQ(piper_plus_set_language(m.engine, "xx"), PIPER_PLUS_ERR_TEXT);
+            EXPECT_TRUE(startsWith(piper_plus_get_last_error(),
+                                   "piper-plus: language_id: unknown-language-code ('xx'"))
+                << piper_plus_get_last_error();
+            EXPECT_EQ(piper_plus_phonemize(m.engine, "hello", "xx", &result), PIPER_PLUS_ERR_TEXT);
+            EXPECT_TRUE(startsWith(piper_plus_get_last_error(),
+                                   "piper-plus: language_id: unknown-language-code ('xx'"))
+                << piper_plus_get_last_error();
+        }
+        // One line per engine: two engines, two lines.
+        size_t lines = 0;
+        std::istringstream in(warnings.text());
+        for (std::string line; std::getline(in, line);) {
+            lines += line.find("no language_id_map") != std::string::npos;
+        }
+        EXPECT_EQ(lines, 2u) << warnings.text();
+    }
+}
+
+// speaker_embedding_mask is fed whenever the graph declares it, also without
+// a speaker_embedding input: (1, 1) int64, 1 when the caller gives an
+// embedding, else 0, as the training side's ort_utils.fill_declared_inputs
+// and the Rust (engine.rs), Go (onnx_feed.go), C# and npm feeds do. No
+// fixture model declares the mask alone, so the feed is read from
+// conditioningFeedOf on a session with those input flags (before B-3 the mask
+// was fed only inside the speaker_embedding + mask path, and such a graph got
+// "Required inputs missing").
+TEST(OnnxIoKinds, MaskWithoutEmbeddingIsFed) {
+    piper::ModelSession session;
+    session.hasSpeakerEmbeddingMask = true;
+    piper::InferenceInputs inputs;
+    inputs.phonemeIds = {1, 8, 9, 10, 2};
+
+    auto feed = piper::conditioningFeedOf(inputs, session);
+    ASSERT_EQ(feed.count("speaker_embedding_mask"), 1u);
+    EXPECT_EQ(feed.count("speaker_embedding"), 0u);
+    const auto& mask = feed.at("speaker_embedding_mask");
+    EXPECT_EQ(mask.dtype, "int64");
+    EXPECT_EQ(mask.shape, (std::vector<int64_t>{1, 1}));
+    EXPECT_EQ(mask.ints, (std::vector<int64_t>{0}));
+
+    // A graph without the mask gets none.
+    piper::ModelSession none;
+    EXPECT_EQ(piper::conditioningFeedOf(inputs, none).count("speaker_embedding_mask"), 0u);
+
+    // speaker_embedding + mask (Issue #426): both, mask 0 without an embedding
+    // and 1 with one.
+    piper::ModelSession both;
+    both.hasSpeakerEmbeddingInput = true;
+    both.hasSpeakerEmbeddingMask = true;
+    both.speakerEmbeddingDim = 4;
+    feed = piper::conditioningFeedOf(inputs, both);
+    EXPECT_EQ(feed.at("speaker_embedding").shape, (std::vector<int64_t>{1, 4}));
+    EXPECT_EQ(feed.at("speaker_embedding_mask").ints, (std::vector<int64_t>{0}));
+    inputs.speakerEmbedding = {0.1f, 0.2f, 0.3f, 0.4f};
+    feed = piper::conditioningFeedOf(inputs, both);
+    EXPECT_EQ(feed.at("speaker_embedding_mask").ints, (std::vector<int64_t>{1}));
+}
+
+// The loaded session records the mask the graph declares
+// (fixture-426-sid-mask: speaker_embedding + mask; multilingual-prosody:
+// neither).
+TEST(OnnxIoKinds, SessionRecordsTheDeclaredMask) {
+    const json fixture = loadCases();
+    for (const auto& c : fixture.at("cases")) {
+        if (expectsLoadError(c)) continue;
+        SCOPED_TRACE(c.at("name").get<std::string>());
+        LoadedCase loaded;
+        loadCase(c, loaded);
+        EXPECT_EQ(loaded.voice.session.hasSpeakerEmbeddingMask,
+                  c.at("inputs").contains("speaker_embedding_mask"));
+    }
+}

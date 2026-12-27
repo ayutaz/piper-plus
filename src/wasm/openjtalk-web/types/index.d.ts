@@ -131,7 +131,8 @@ export interface SynthesizeOptions {
    * Target language. Omit, or pass `''`, for auto-detection. A code the
    * model's language_id_map lacks, or a combined code such as `ja-en`, is
    * rejected (`piper-plus: language_id: unknown-language-code`); a model
-   * without the map warns once.
+   * without the map (or with an empty `{}`) rejects a code no G2P of the
+   * package reads the same way, and warns once for any other code.
    */
   language?: LanguageCode | '';
   /**

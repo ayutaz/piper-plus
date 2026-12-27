@@ -474,9 +474,13 @@ def test_expected_feed_combined_is_embedding_with_speaker_id_1(case):
 
 
 def test_jsonl_language_id_errors_carry_the_coded_line():
-    """D9: the error line is the same in every runtime."""
+    """D9: the error line is the same in every runtime: an id outside the
+    language set is out-of-range, a code the map lacks is
+    unknown-language-code (B-3, cli-flag-contract.toml [language_resolution])."""
     errors = [c for c in LANGUAGE_ID_CASES["cases"] if c["expect"]["result"] == "error"]
     assert errors
     for case in errors:
-        assert case["expect"]["line_prefix"] == "piper-plus: language_id: out-of-range"
+        line = case["jsonl"]
+        code = "unknown-language-code" if "language_id" not in line else "out-of-range"
+        assert case["expect"]["line_prefix"] == f"piper-plus: language_id: {code}", case["id"]
     assert "each runtime's own" not in LANGUAGE_ID_CASES["description"]

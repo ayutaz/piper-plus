@@ -24,7 +24,7 @@ pytest.importorskip("httpx")
 pytest.importorskip("uvicorn")
 
 from fastapi.testclient import TestClient  # noqa: E402
-from piper_plus.inference_config import LanguageNotInModelError  # noqa: E402
+
 from piper_plus.http_server import (  # noqa: E402
     MAX_TEXT_BYTES,
     _parse_bool_flag,
@@ -32,6 +32,7 @@ from piper_plus.http_server import (  # noqa: E402
     _warn_if_public_bind,
     create_app,
 )
+from piper_plus.inference_config import LanguageNotInModelError  # noqa: E402
 
 
 pytestmark = pytest.mark.unit
@@ -67,9 +68,16 @@ class TestResolveLanguageId:
         voice = _make_voice(language_id_map={"en": 0, "ja": 1})
         assert _resolve_language_id(voice, None, None) is None
 
-    def test_parse_error_falls_back_to_none(self):
-        voice = _make_voice(language_id_map={"en": 0, "ja": 1})
-        assert _resolve_language_id(voice, "abc", None) is None
+    @pytest.mark.parametrize("lmap", [{"en": 0, "ja": 1}, None])
+    def test_not_an_integer_is_wrong_dtype(self, lmap):
+        # [language_resolution.http_language_id] not_an_integer (B-3): 400
+        # wrong-dtype, as a JSONL line's string id (it was "not given").
+        voice = _make_voice(language_id_map=lmap)
+        with pytest.raises(
+            LanguageNotInModelError,
+            match=r"^piper-plus: language_id: wrong-dtype \(language id 'abc'",
+        ):
+            _resolve_language_id(voice, "abc", None)
 
     def test_out_of_range_raises(self):
         # An id the map does not have is an error, like an unknown code
@@ -84,10 +92,30 @@ class TestResolveLanguageId:
         voice = _make_voice(language_id_map={"en": 0, "ja": 1})
         assert _resolve_language_id(voice, "1", None) == 1
 
-    def test_int_passes_when_map_is_none(self):
-        # No language_id_map → no validation, accept any int
+    def test_int_without_map_or_languages_warns_and_is_none(self):
+        # docs/spec/cli-flag-contract.toml [language_resolution.http_language_id]
+        # no_map_single: no map and num_languages <= 1 (here absent) log the
+        # voice's no_map warning and feed 0 (before B-3 the id went to the
+        # model as given: 500 from onnxruntime's Gather past the table).
         voice = _make_voice(language_id_map=None)
-        assert _resolve_language_id(voice, "42", None) == 42
+        voice.config.num_languages = 1
+        assert _resolve_language_id(voice, "42", None) is None
+        voice._warn_no_language_map.assert_called_once()
+
+    def test_int_without_map_takes_num_languages_range(self):
+        # no_map_multi: [0, N) is fed, an id outside it is 400.
+        voice = _make_voice(language_id_map=None)
+        voice.config.num_languages = 3
+        assert _resolve_language_id(voice, "2", None) == 2
+        with pytest.raises(LanguageNotInModelError, match=r"\[0, 3\)"):
+            _resolve_language_id(voice, "3", None)
+
+    @pytest.mark.parametrize("lmap", [None, {"en": 0, "ja": 1}])
+    def test_negative_int_is_out_of_range(self, lmap):
+        voice = _make_voice(language_id_map=lmap)
+        voice.config.num_languages = 2
+        with pytest.raises(LanguageNotInModelError, match="out-of-range"):
+            _resolve_language_id(voice, "-1", None)
 
     def test_language_string_lookup(self):
         voice = _make_voice(language_id_map={"en": 0, "ja": 1, "zh": 2})
@@ -121,21 +149,23 @@ class TestResolveLanguageId:
         # Both supplied: language_id wins
         assert _resolve_language_id(voice, "0", "ja") == 0
 
-    def test_float_string_rejected_as_unparseable(self):
-        # `int("1.5")` raises ValueError (no implicit float coercion).
-        # Production must fall back to None, not crash.
+    @pytest.mark.parametrize("raw", ["1.5", "+1", "1_0", " 1"])
+    def test_float_and_other_spellings_are_wrong_dtype(self, raw):
+        # Only decimal digits (with a leading "-") are an id; int() alone
+        # would take "+1", "1_0" and " 1" (B-3 not_an_integer).
         voice = _make_voice(language_id_map={"en": 0, "ja": 1})
-        assert _resolve_language_id(voice, "1.5", None) is None
+        with pytest.raises(LanguageNotInModelError, match="wrong-dtype"):
+            _resolve_language_id(voice, raw, None)
 
-    def test_empty_string_rejected_as_unparseable(self):
-        # `int("")` raises ValueError. Treat as no input -> None.
+    def test_empty_string_is_not_given(self):
+        # ``?language_id=`` with no value is not given, as ``?language=``.
         voice = _make_voice(language_id_map={"en": 0, "ja": 1})
         assert _resolve_language_id(voice, "", None) is None
 
-    def test_whitespace_only_string_rejected(self):
-        # `int(" ")` raises ValueError too.
+    def test_whitespace_only_string_is_wrong_dtype(self):
         voice = _make_voice(language_id_map={"en": 0, "ja": 1})
-        assert _resolve_language_id(voice, "   ", None) is None
+        with pytest.raises(LanguageNotInModelError, match="wrong-dtype"):
+            _resolve_language_id(voice, "   ", None)
 
     def test_negative_int_is_out_of_range_when_map_set(self):
         # Negative IDs are not in any map -> an error, like any other id
@@ -145,33 +175,32 @@ class TestResolveLanguageId:
             _resolve_language_id(voice, "-1", None)
 
     def test_negative_int_is_out_of_range_when_map_is_none(self):
-        # Without a map an id >= 0 is passed through, but a negative one is
-        # refused (B-2: onnxruntime's Gather would read it from the end of
-        # the language table, a silent wrong language).
+        # Without a map a negative id is refused (B-2: onnxruntime's Gather
+        # would read it from the end of the language table, a silent wrong
+        # language); an id >= 0 of a model without languages (num_languages
+        # <= 1) feeds 0 with the no_map warning (B-3, http_language_id).
         voice = _make_voice(language_id_map=None)
         with pytest.raises(
             LanguageNotInModelError,
             match=r"^piper-plus: language_id: out-of-range \(language id -1",
         ):
             _resolve_language_id(voice, "-1", None)
-        assert _resolve_language_id(voice, "7", None) == 7
+        voice.config.num_languages = 1
+        assert _resolve_language_id(voice, "7", None) is None
 
     def test_empty_language_string_with_map_returns_none(self):
         # `lmap.get("")` -> None for normal maps; should not crash.
         voice = _make_voice(language_id_map={"en": 0, "ja": 1})
         assert _resolve_language_id(voice, None, "") is None
 
-    def test_language_id_with_leading_plus_accepted(self):
-        # `int("+1")` succeeds in Python, so positive-prefixed ids parse.
-        # Pin this behaviour so any future stricter parser fail flags the
-        # change explicitly.
+    @pytest.mark.parametrize("raw", ["+1", "  1  "])
+    def test_language_id_with_plus_or_spaces_is_wrong_dtype(self, raw):
+        # Pinned before B-3 as accepted (int() takes them) "so any future
+        # stricter parser flags the change": B-3 not_an_integer reads only
+        # decimal digits as an id, as a JSONL line takes only a JSON integer.
         voice = _make_voice(language_id_map={"en": 0, "ja": 1})
-        assert _resolve_language_id(voice, "+1", None) == 1
-
-    def test_language_id_with_extra_whitespace_accepted(self):
-        # `int("  1  ")` strips whitespace and parses to 1.
-        voice = _make_voice(language_id_map={"en": 0, "ja": 1})
-        assert _resolve_language_id(voice, "  1  ", None) == 1
+        with pytest.raises(LanguageNotInModelError, match="wrong-dtype"):
+            _resolve_language_id(voice, raw, None)
 
 
 # ---------------------------------------------------------------------------

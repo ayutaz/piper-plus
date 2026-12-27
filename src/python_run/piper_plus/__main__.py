@@ -21,7 +21,13 @@ from .download import (
     get_voices,
     print_model_notice,
 )
-from .inference_config import InferenceConfig, LanguageNotInModelError, resolve_language
+from .inference_config import (
+    NO_LANGUAGE_MAP_WARNING_ATTR,
+    InferenceConfig,
+    LanguageNotInModelError,
+    check_text_language_without_map,
+    resolve_language,
+)
 from .input_checks import (
     LANGUAGE_ID_OUT_OF_RANGE_ERROR,
     check_speaker_id,
@@ -226,6 +232,16 @@ class _DropDurationsWarnings(logging.Filter):
         return not record.getMessage().startswith(_DURATIONS_WARNING_PREFIX)
 
 
+class _DropNoLanguageMapWarnings(logging.Filter):
+    """Drops the library's no_map warning (``PiperVoice`` given a language
+    code for a model without a ``language_id_map``): the CLI prints its own
+    line, so stderr has one warning, not two ([language_resolution]
+    ``library_no_map_warning``)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return not getattr(record, NO_LANGUAGE_MAP_WARNING_ATTR, False)
+
+
 def _wav_bytes(sample_rate: int, write_frames) -> bytes:
     """A whole mono 16-bit WAV made in memory by *write_frames(wav_file)*.
 
@@ -419,7 +435,12 @@ def _run_streaming(
     warned_no_language_map = False
     if config.language is not None:
         try:
-            selection = resolve_language(config.language, language_id_map)
+            selection = resolve_language(
+                config.language, language_id_map, tts.config.get("num_languages")
+            )
+            if not json_input and not language_id_map:
+                # no_map_unknown_text_code: text needs a G2P for the code.
+                check_text_language_without_map(config.language)
         except LanguageNotInModelError as e:
             # One line, exit 1: piper-plus: language_id:
             # unknown-language-code / out-of-range (...).
@@ -429,6 +450,12 @@ def _run_streaming(
         warned_no_language_map = True
         config.language_id = selection.language_id
         language_code = selection.phonemizer_language
+        if language_code is None and selection.language_id is not None:
+            if not language_id_map:
+                # A numeric id of a map-less model with num_languages > 1:
+                # the text API takes it as the language (resolved the same
+                # way), since there is no code for it.
+                language_code = config.language
     if language_code is None:
         language_code = language_by_id.get(config.language_id)
 
@@ -483,7 +510,7 @@ def _run_streaming(
         sys.exit(1)
 
     def line_language(
-        entry: dict, line_language_id: int | None, where: str
+        entry: dict, line_language_id: int | None, where: str, text_line: bool
     ) -> tuple[int | None, str | None]:
         """A line's ``(language_id, code)`` under the --language rules.
 
@@ -493,7 +520,10 @@ def _run_streaming(
         ``"language": ""``) takes the ``--language`` value.
         *line_language_id* is the line's ``language_id`` already checked by
         :func:`parse_jsonl_id` (an integer >= 0, ``None`` when absent or
-        null).
+        null). A *text_line* of a model without a map needs a G2P for its
+        code, its own or ``--language``'s ([language_resolution]
+        no_map_unknown_text_code: unknown-language-code otherwise); a
+        phoneme_ids line's code needs none and stays no_map.
         """
         nonlocal warned_no_language_map
         if line_language_id is not None:
@@ -501,18 +531,22 @@ def _run_streaming(
             if not language_id_map and _takes_unmapped_language_ids(num_languages):
                 # No map but several languages: an id in [0, num_languages)
                 # (LanguageNotInModelError, one line, outside it).
-                return _check_unmapped_language_id(
-                    num_languages, line_language_id
-                ), None
+                kept = _check_unmapped_language_id(num_languages, line_language_id)
+                # The id as the text API's language (no code names it).
+                return kept, str(kept)
             # A map checks the id; without one (num_languages <= 1) it
             # warns once and gets no id.
             language = str(line_language_id)
         elif entry.get("language"):
             language = str(entry["language"])
         else:
+            if text_line and not language_id_map and language_code:
+                check_text_language_without_map(language_code)
             return config.language_id, language_code
         # An unknown code / id raises LanguageNotInModelError (one line).
         selection = resolve_language(language, language_id_map)
+        if text_line and selection.warning is not None:
+            check_text_language_without_map(language)
         if selection.warning is not None and not warned_no_language_map:
             print(f"Warning: {selection.warning} {where}", file=sys.stderr)
             warned_no_language_map = True
@@ -549,7 +583,9 @@ def _run_streaming(
                 check_speaker_id(line_speaker_id, num_speakers)
             line_language_id = parse_jsonl_id(entry, "language_id")
             line_embedding = parse_jsonl_speaker_embedding(entry)
-            language_id, language = line_language(entry, line_language_id, where)
+            language_id, language = line_language(
+                entry, line_language_id, where, text_line
+            )
         except ValueError as e:
             raise _on_line(e, where) from None
         speaker_id = (
@@ -640,16 +676,19 @@ def main() -> None:
 
 
 def _remove_durations_warning_filters() -> None:
-    """Take off the ``--output-timing`` filter of :func:`_main`, so an
-    in-process caller of :func:`main` gets the library's ``piper-plus:
-    durations:`` warning again once the run is over."""
+    """Take off the filters of :func:`_main` (``--output-timing``'s and the
+    no_map one), so an in-process caller of :func:`main` gets the library's
+    ``piper-plus: durations:`` and no_map warnings again once the run is
+    over."""
     voice_logger = logging.getLogger("piper_plus.voice")
     for log_filter in list(voice_logger.filters):
-        if isinstance(log_filter, _DropDurationsWarnings):
+        if isinstance(log_filter, _DropDurationsWarnings | _DropNoLanguageMapWarnings):
             voice_logger.removeFilter(log_filter)
 
 
 def _main() -> None:
+    # The CLI prints its own no_map warning (once per run).
+    logging.getLogger("piper_plus.voice").addFilter(_DropNoLanguageMapWarnings())
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "text",
@@ -1026,7 +1065,14 @@ def _main() -> None:
     # map warns once and gets no id.
     if config.language is not None:
         try:
-            selection = resolve_language(config.language, voice.config.language_id_map)
+            selection = resolve_language(
+                config.language,
+                voice.config.language_id_map,
+                voice.config.num_languages,
+            )
+            if not args.json_input and not voice.config.language_id_map:
+                # no_map_unknown_text_code: text needs a G2P for the code.
+                check_text_language_without_map(config.language)
         except LanguageNotInModelError as e:
             # One line, exit 1: piper-plus: language_id:
             # unknown-language-code / out-of-range (...).

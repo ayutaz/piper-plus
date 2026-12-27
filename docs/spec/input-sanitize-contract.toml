@@ -189,8 +189,10 @@ entry_points = [
   # dictionary, the short-text check, [[ ]] and sentence splitting), the
   # text of JSONL input, and the text of JSONL input in test mode (B-2 reads
   # it through JsonlInput like the model path, so an empty text after the
-  # strip is decided the same way).
-  {file = "src/csharp/PiperPlus.Cli/Program.cs", calls = "StripControlChars", count = 3},
+  # strip is decided the same way). B-3: the two JSONL paths (synthesis and
+  # test mode) also strip a line's text to decide whether it is a text line
+  # for the language rules (an empty text after the strip is no text line).
+  {file = "src/csharp/PiperPlus.Cli/Program.cs", calls = "StripControlChars", count = 5},
 ]
 notes = "CliInputSanitizeTests runs the CLI process with the test model. A command-line argument cannot hold a NUL, so its --text cases put DEL where a case has a NUL; JSONL carries the NUL itself."
 

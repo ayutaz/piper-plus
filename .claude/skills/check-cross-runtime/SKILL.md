@@ -168,6 +168,7 @@ uv run --no-sync python scripts/cross_runtime_check.py features
 | 出力ファイルの書き方 (合成後に直接書く・symlink と mode を保つ・std デバイスは fd へ・timing は WAV の後) と、書けないとき / ORT の実行時エラーの 1 行 (`output_file_writes`) | `docs/spec/output-file-contract.toml` | Python runtime, C# Core, C# CLI, Rust core, Rust CLI, Go CLI, WASM npm (TTS), C API, Docker python-inference | - |
 | 合成後の自動再生 (`auto_play`) | なし | Python runtime, Rust core | C# CLI, Rust CLI, Go CLI, WASM npm (TTS), C API, Docker webui |
 | CLI の --language (`cli_language`) | `docs/spec/cli-flag-contract.toml` | Python runtime, C# CLI, Rust core, Rust CLI, Go runtime, Go CLI, WASM npm (TTS), C API, iOS SPM, Docker python-inference, Docker webui | - |
+| モデルの言語の集合と言語コード・言語 ID の判定 (全入口で同じ規則) (`language_resolution`) | `docs/spec/cli-flag-contract.toml` | Python runtime, C# CLI, Rust core, Rust CLI, Rust WASM, Go runtime, Go CLI, WASM npm (TTS), C API, iOS SPM, Docker python-inference, Docker webui | - |
 | CLI 共通の操作 (help / version / debug / quiet) (`cli_common`) | `docs/spec/cli-flag-contract.toml` | Python runtime, C# CLI, Rust CLI, Go CLI, C API | WASM npm (TTS), Docker python-inference |
 | 旧 piper 互換で受け取るだけのフラグ (--espeak-data / --tashkeel-model) (`legacy_noop_flags`) | `docs/spec/cli-flag-contract.toml` | C# CLI | Python runtime, Rust CLI, Go CLI, C API |
 | CPU 推論最適化 (ORT セッション設定・warmup・.opt.onnx キャッシュ・intra threads) (`ort_session`) | `docs/spec/ort-session-contract.toml` | Python runtime, C# Core, C# CLI, Rust core, Rust CLI, Go runtime, Go CLI, WASM npm (TTS), C API, iOS SPM, Docker python-inference, Docker webui | - |

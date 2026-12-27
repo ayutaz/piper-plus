@@ -889,6 +889,45 @@ def resolve_language_id(
     )
 
 
+def g2p_language_codes() -> list[str]:
+    """The single language codes a G2P of ``piper_plus_g2p`` reads.
+
+    The registered languages (``ko`` only with its extra installed) and the
+    five Portuguese codes of :data:`PT_DIALECT_CODES`.
+    """
+    from piper_plus_g2p import available_languages  # noqa: PLC0415
+
+    codes = {
+        code
+        for code in available_languages()
+        if "-" not in code or code in PT_DIALECT_CODES
+    }
+    codes.update(PT_DIALECT_CODES)
+    return sorted(codes)
+
+
+def check_text_language_without_map(language: str) -> None:
+    """Refuse a ``--language`` no G2P reads, for a model without a map.
+
+    docs/spec/cli-flag-contract.toml ``[language_resolution]``
+    ``no_map_unknown_text_code``: without a ``language_id_map`` the code is
+    not checked against the model, but text input still needs a G2P for it.
+    A code (or one code of a ``-`` combination) that no G2P reads raises
+    :class:`LanguageNotInModelError` (``piper-plus: language_id:
+    unknown-language-code (...)``), before the G2P and the inference; the
+    model's ``phoneme_type`` does not matter (an ``openjtalk`` model reads the
+    text as Japanese, but ``xx`` is still no language).
+    """
+    known = g2p_language_codes()
+    unknown = [code for code in split_language_codes(language) if code not in known]
+    if unknown:
+        raise LanguageNotInModelError(
+            f"{UNKNOWN_LANGUAGE_CODE_ERROR} (language {language!r}: "
+            f"{unknown[0]!r} is not a language the G2P reads, and the model "
+            f"config has no language_id_map; G2P languages: {', '.join(known)})"
+        )
+
+
 def resolve_jsonl_language_ids(
     utterances: list[dict],
     language_id_map: dict[str, int] | None,
@@ -1596,6 +1635,57 @@ def _no_map_warning(what: str) -> str:
     )
 
 
+def apply_jsonl_languages(
+    utterances: list[dict],
+    model_config: dict,
+    line_numbers: list[int] | None = None,
+) -> str | None:
+    """Set each JSONL line's ``language_id`` against ``model_config``.
+
+    docs/spec/cli-flag-contract.toml ``[language_resolution]`` (cases:
+    ``tests/fixtures/onnx_io_kinds/jsonl_language_id_cases.json``). The
+    model's languages are the ``language_id_map``'s values when it has one
+    (``{}`` is no map; ``num_languages`` is not read), else ``[0, N)`` when
+    ``num_languages`` N > 1, else none. A line's ``language_id`` outside them
+    stops the run, as does a ``language`` code the map lacks
+    (:func:`resolve_jsonl_language_ids`); without a map, a code (a phoneme_ids
+    line needs no G2P) and an id of a model with no languages drop the line's
+    id (``lid`` gets 0). Returns the warning for those lines (the first one;
+    the caller logs it once), ``None`` when there is nothing to warn about.
+    Every error is a ``SystemExit`` with one line ending in ``[JSONL line N]``,
+    raised before any synthesis.
+    """
+    if line_numbers is None:
+        line_numbers = list(range(1, len(utterances) + 1))
+    language_id_map = model_config.get("language_id_map") or None
+    try:
+        ids = resolve_jsonl_language_ids(utterances, language_id_map, line_numbers)
+    except ValueError as e:
+        # piper-plus: language_id: wrong-dtype / out-of-range /
+        # unknown-language-code (...) [JSONL line N]
+        raise SystemExit(str(e)) from None
+    for utt, language_id in zip(utterances, ids, strict=True):
+        if language_id is not None:
+            utt["language_id"] = language_id
+    if language_id_map is not None:
+        return None
+    warning = None
+    for line_number, utt in zip(line_numbers, utterances, strict=True):
+        if utt.get("language_id") is not None:
+            try:
+                kept = check_unmapped_language_id(model_config, utt["language_id"])
+            except LanguageNotInModelError as e:
+                raise SystemExit(f"{e} [JSONL line {line_number}]") from None
+            if kept is None:
+                warning = warning or _no_map_warning(
+                    f"language_id {utt['language_id']}"
+                )
+                utt["language_id"] = None
+        elif utt.get("language"):
+            warning = warning or _no_map_warning(f"language {utt['language']!r}")
+    return warning
+
+
 def _resolve_jsonl_languages(
     utterances: list[dict],
     model: str,
@@ -1605,14 +1695,11 @@ def _resolve_jsonl_languages(
     """Set each JSONL line's ``language_id`` from its ``language`` code.
 
     The lines are checked against the config's ``language_id_map`` before
-    any synthesis (Issue #1019 rule 5, :func:`resolve_jsonl_language_ids`):
-    a code or id the map lacks stops the run. A model without a map warns
-    once for the lines that name a language; a line's ``language_id`` is
-    dropped with that warning (``lid`` gets 0) unless the config has
-    ``num_languages`` > 1, where an id outside ``[0, num_languages)`` stops
-    the run (:func:`check_unmapped_language_id`). Without a
-    config, a line's numeric ``language_id`` goes to the model unchecked, as
-    before, and a ``language`` code is an error (nothing to resolve it with).
+    any synthesis (Issue #1019 rule 5, :func:`apply_jsonl_languages`): a
+    code or id the model lacks stops the run; a model without a map warns
+    once for the lines that name a language. Without a config, a line's
+    numeric ``language_id`` goes to the model unchecked, as before, and a
+    ``language`` code is an error (nothing to resolve it with).
     ``line_numbers``: the stdin line of each utterance (1, 2, ... when not
     given), for ``[JSONL line N]``.
     """
@@ -1637,32 +1724,7 @@ def _resolve_jsonl_languages(
             )
         return
     model_config = _load_config_or_exit(config_path)
-    language_id_map = model_config.get("language_id_map") or None
-    try:
-        ids = resolve_jsonl_language_ids(utterances, language_id_map, line_numbers)
-    except ValueError as e:
-        # piper-plus: language_id: wrong-dtype / out-of-range /
-        # unknown-language-code (...) [JSONL line N]
-        raise SystemExit(str(e)) from None
-    for utt, language_id in zip(utterances, ids, strict=True):
-        if language_id is not None:
-            utt["language_id"] = language_id
-    if language_id_map is not None:
-        return
-    warning = None
-    for line_number, utt in zip(line_numbers, utterances, strict=True):
-        if utt.get("language_id") is not None:
-            try:
-                kept = check_unmapped_language_id(model_config, utt["language_id"])
-            except LanguageNotInModelError as e:
-                raise SystemExit(f"{e} [JSONL line {line_number}]") from None
-            if kept is None:
-                warning = warning or _no_map_warning(
-                    f"language_id {utt['language_id']}"
-                )
-                utt["language_id"] = None
-        elif utt.get("language"):
-            warning = warning or _no_map_warning(f"language {utt['language']!r}")
+    warning = apply_jsonl_languages(utterances, model_config, line_numbers)
     if warning is not None:
         _LOGGER.warning(warning)
 
@@ -2072,6 +2134,13 @@ def main():
                 print(f"{e} [--language]", file=sys.stderr)
                 sys.exit(1)
         if args.language is not None and not config_language_id_map:
+            # Without a map a code no G2P reads stops the run here, before
+            # the G2P (it raised a traceback there before B-3).
+            try:
+                check_text_language_without_map(language)
+            except LanguageNotInModelError as e:
+                print(f"{e} [--language]", file=sys.stderr)
+                sys.exit(1)
             _LOGGER.warning(
                 "--language %r: the model config has no language_id_map, so no "
                 "language id is selected; the text is read as %r",

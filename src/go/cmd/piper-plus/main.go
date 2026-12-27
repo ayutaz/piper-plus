@@ -608,11 +608,15 @@ func checkSpeakerFlag(id int64) error {
 // language_id_map, naming the code and the codes the model takes
 // ("piper-plus: language_id: unknown-language-code (...) [--language]"). The
 // Portuguese codes pt-BR / pt-br / pt-PT / pt-pt take the ID of "pt"
-// (docs/spec/pt-dialect-contract.toml [language_codes]). An empty code and a
-// model without a language_id_map are not errors. The language of a JSONL
-// line is checked by the library when the line is synthesized.
+// (docs/spec/pt-dialect-contract.toml [language_codes]). On a model without
+// a language_id_map, a code no phonemizer reads ("xx") is the same error,
+// before any inference (docs/spec/cli-flag-contract.toml
+// [language_resolution] no_map_unknown_text_code); any other code goes on
+// and the library warns once. An empty code is not an error. The language of
+// a JSONL line is checked when the line is synthesized (buildJSONLRequest
+// for a phoneme_ids line, the library for a text line).
 func checkLanguageFlag(cfg *piperplus.VoiceConfig, code string) error {
-	if _, _, err := cfg.ResolveLanguageID(code); err != nil {
+	if _, _, err := cfg.ResolveTextLanguageID(code); err != nil {
 		return fmt.Errorf("--language: %w", err)
 	}
 	return nil
@@ -668,10 +672,18 @@ func synthesizeJSONL(ctx context.Context, voice *piperplus.Voice, input *jsonlIn
 }
 
 // buildSynthOptsFromJSONL builds SynthesisOption values by merging JSONL fields
-// over CLI flag defaults.
+// over CLI flag defaults. The line's language (docs/spec/cli-flag-contract.toml
+// [language_resolution] jsonl_text_line): "language_id" is checked against
+// the model's language set by the library (out-of-range before inference),
+// fed as lid and, with a map, picks the map's code for the G2P, winning over
+// the line's "language" and --language; else the line's "language" picks
+// the G2P and the lid, as --language does; else --language.
 func buildSynthOptsFromJSONL(input *jsonlInput) []piperplus.SynthesisOption {
 	opts := buildSynthOpts()
-	if input.Language != "" {
+	switch {
+	case input.LanguageID != nil:
+		opts = append(opts, piperplus.WithLanguageID(*input.LanguageID))
+	case input.Language != "":
 		opts = append(opts, piperplus.WithLanguage(input.Language))
 	}
 	// The line's speaker_id / speaker_embedding win over the flags; only a
@@ -850,18 +862,34 @@ func synthesizeLine(ctx context.Context, voice *piperplus.Voice, line string) (*
 type jsonlRequester interface {
 	Config() *piperplus.VoiceConfig
 	ResolveInputLanguageID(id int64) (int64, error)
+	ResolveInputLanguageCode(code string) (int64, error)
 }
 
 // buildJSONLRequest builds the request of a phoneme_ids JSONL entry
-// (buildRequest) and checks its language_id as every entry point does
-// (docs/spec/cli-flag-contract.toml [language_resolution]): an ID outside
-// the model's languages stops the entry before inference, and on a model
-// without a language_id_map the ID is dropped (lid 0) with one warning that
-// --quiet hides. Voice.SynthesizeFromIDs itself feeds the ID unchanged.
+// (buildRequest) and checks its language as every entry point does
+// (docs/spec/cli-flag-contract.toml [language_resolution]):
+//
+//   - "language_id": an ID outside the model's language set stops the entry
+//     before inference, and on a model without a language_id_map (and
+//     num_languages <= 1) the ID is dropped (lid 0) with one warning that
+//     --quiet hides.
+//   - "language" (when the line has no "language_id", which wins): read
+//     like --language (jsonl_language_code). With a map, a code it lacks
+//     ("xx", "ja-en") is "piper-plus: language_id: unknown-language-code"
+//     before inference; without one, lid 0 with the same one warning.
+//
+// Voice.SynthesizeFromIDs itself feeds the ID unchanged.
 func buildJSONLRequest(voice jsonlRequester, input *jsonlInput) (*piperplus.SynthesisRequest, error) {
 	req := buildRequest(voice.Config(), input)
-	if input.LanguageID != nil {
+	switch {
+	case input.LanguageID != nil:
 		id, err := voice.ResolveInputLanguageID(*input.LanguageID)
+		if err != nil {
+			return nil, err
+		}
+		req.LanguageID = id
+	case input.Language != "":
+		id, err := voice.ResolveInputLanguageCode(input.Language)
 		if err != nil {
 			return nil, err
 		}

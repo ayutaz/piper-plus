@@ -45,8 +45,10 @@ max_pct = 0.32
 description = "PyO3 binding — Python 側に Result/PyErr で伝播するべき"
 
 [crates.piper-wasm]
-current_pct = 7.91  # 174 / 2200
-max_pct = 8.11
+# B-3: +10 in the unit tests of config loading (num_speakers / num_languages
+# 0, absent or disagreeing with the map) and of unknown codes without a map.
+current_pct = 8.15  # 230 / 2821
+max_pct = 8.36
 description = "WASM binding — wasm_bindgen の constraint で panic relaxed"
 
 [crates.piper-plus-g2p]

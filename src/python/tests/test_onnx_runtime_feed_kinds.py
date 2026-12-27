@@ -1000,6 +1000,13 @@ def _no_map_warnings(caplog) -> list[str]:
     ]
 
 
+def _named_value(line: dict) -> str:
+    """What an error line names: ``language_id N``, else the code's repr."""
+    if line.get("language_id") is not None:
+        return f"language_id {line['language_id']}"
+    return repr(line["language"])
+
+
 def test_jsonl_language_id_cases_are_generated_from_infer_onnx():
     """jsonl_language_id_cases.json is what its generator writes today."""
     generator = _load_module(
@@ -1085,7 +1092,9 @@ class TestInferOnnxJsonlLanguageId:
                 _run_infer_onnx(model, out_dir, stdin_text=stdin_text, sink=sink)
             message = str(excinfo.value.code)
             assert "\n" not in message
-            assert f"language_id {case['jsonl']['language_id']}" in message
+            assert message.startswith(expect["line_prefix"]), message
+            assert message.endswith("[JSONL line 1]"), message
+            assert _named_value(case["jsonl"]) in message, message
             assert sink[0].spy.feeds == [], "the session ran"
             assert not out_dir.exists() or not list(out_dir.glob("*.wav"))
             return
@@ -1339,6 +1348,44 @@ class TestInvalidInputProcess:
         )
         self._refused(proc, out_dir, "piper-plus: language_id: unknown-language-code (")
         assert "'de'" in proc.stderr and "available: ja, en" in proc.stderr
+
+    # docs/spec/cli-flag-contract.toml [language_resolution]
+    # no_map_unknown_text_code: without a map, a --language no G2P reads
+    # stops text input with one line before the G2P (a traceback from the
+    # G2P registry before B-3), whatever the phoneme_type.
+    @pytest.mark.parametrize("language", ["xx", "ja-xx"])
+    @pytest.mark.parametrize("phoneme_type", ["multilingual", "openjtalk"])
+    def test_unknown_language_flag_without_a_map_is_exit_1(
+        self, language, phoneme_type, tmp_path
+    ):
+        case = _case("lid-without-language-map")
+        config = json.loads((_REPO_ROOT / case["config"]).read_text(encoding="utf-8"))
+        config["phoneme_type"] = phoneme_type
+        proc, out_dir = _run_cli_process(
+            case,
+            tmp_path,
+            stdin_text="",
+            extra_argv=["--text", "abc def", "--language", language],
+            config_text=json.dumps(config),
+        )
+        self._refused(proc, out_dir, "piper-plus: language_id: unknown-language-code (")
+        assert "'xx'" in proc.stderr and "[--language]" in proc.stderr
+        # No warning first: the error is the one line about the code.
+        assert not [x for x in proc.stderr.splitlines() if x.startswith("WARNING")]
+
+    def test_known_language_flag_without_a_map_warns(self, tmp_path):
+        """The control: a code the G2P reads still warns once and goes on."""
+        proc, out_dir = _run_cli_process(
+            _case("lid-without-language-map"),
+            tmp_path,
+            stdin_text="",
+            extra_argv=["--text", "abc def", "--language", "en"],
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert "Traceback" not in proc.stderr
+        warnings = [x for x in proc.stderr.splitlines() if _NO_MAP_WARNING in x]
+        assert len(warnings) == 1, proc.stderr
+        assert (out_dir / "output.wav").stat().st_size > 44
 
     @pytest.mark.parametrize("language", ["de", "ja-de"])
     def test_jsonl_unknown_language_code(self, language, tmp_path):

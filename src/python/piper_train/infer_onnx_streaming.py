@@ -11,9 +11,7 @@ import time
 import numpy as np
 
 from .infer_onnx import (
-    LANGUAGE_ID_OUT_OF_RANGE_ERROR,
-    LanguageNotInModelError,
-    check_unmapped_language_id,
+    apply_jsonl_languages,
     iter_jsonl_lines,
     parse_jsonl_id,
     parse_jsonl_phoneme_ids,
@@ -392,14 +390,14 @@ def main():
         raise
 
     output_buffer = sys.stdout.buffer
-    language_id_map = (config or {}).get("language_id_map") or None
-    # A line's language_id under --config (docs/spec/cli-flag-contract.toml
-    # [language_resolution], as piper_train.infer_onnx reads it; cases:
-    # tests/fixtures/onnx_io_kinds/jsonl_language_id_cases.json): an id the
-    # map lacks stops the run; a config without a map and num_languages <= 1
-    # warns once and lid gets 0; without a map but num_languages N > 1, an id
-    # outside [0, N) stops the run (check_unmapped_language_id). Without
-    # --config the id goes to the encoder unchecked.
+    # A line's language_id / language under --config
+    # (docs/spec/cli-flag-contract.toml [language_resolution], as
+    # piper_train.infer_onnx reads them: apply_jsonl_languages; cases:
+    # tests/fixtures/onnx_io_kinds/jsonl_language_id_cases.json): an id or
+    # code the model lacks stops the run; a config without a map warns once
+    # and lid gets 0, unless num_languages N > 1 takes the ids [0, N).
+    # Without --config the id goes to the encoder unchecked and a code is an
+    # error (nothing to resolve it with).
     warned_no_language_map = False
 
     num_symbols = config_num_symbols(config)
@@ -415,35 +413,25 @@ def main():
             # piper-plus: jsonl: invalid-utf8 / invalid-json / wrong-dtype (...)
             # [JSONL line N]
             raise SystemExit(str(e)) from None
-        try:
-            language_id = parse_jsonl_id(utt, "language_id")
-        except ValueError as e:
-            raise SystemExit(f"{e} [JSONL line {line_number}]") from None
-        if language_id is not None and language_id_map is not None:
-            if language_id not in language_id_map.values():
-                available = ", ".join(
-                    code
-                    for code, _ in sorted(language_id_map.items(), key=lambda kv: kv[1])
-                )
-                raise SystemExit(
-                    f"{LANGUAGE_ID_OUT_OF_RANGE_ERROR} (language_id {language_id} "
-                    "is not in this model's language_id_map; available: "
-                    f"{available}) [JSONL line {line_number}]"
-                )
-        elif language_id is not None and config is not None:
+        if config is not None:
+            # wrong-dtype / out-of-range / unknown-language-code (...)
+            # [JSONL line N] as SystemExit, before this line's inference.
+            utt = dict(utt)
+            warning = apply_jsonl_languages([utt], config, [line_number])
+            if warning is not None and not warned_no_language_map:
+                _LOGGER.warning(warning)
+                warned_no_language_map = True
+        else:
             try:
-                kept = check_unmapped_language_id(config, language_id)
-            except LanguageNotInModelError as e:
+                parse_jsonl_id(utt, "language_id")
+            except ValueError as e:
                 raise SystemExit(f"{e} [JSONL line {line_number}]") from None
-            if kept is None:
-                if not warned_no_language_map:
-                    _LOGGER.warning(
-                        "JSONL language_id %d: the model config has no "
-                        "language_id_map, so no language id is selected",
-                        language_id,
-                    )
-                    warned_no_language_map = True
-                utt = {**utt, "language_id": None}
+            if utt.get("language") and utt.get("language_id") is None:
+                raise SystemExit(
+                    "piper-plus: config: missing (--config: not given; a "
+                    "line's language code needs the model's language_id_map) "
+                    f"[JSONL line {line_number}]"
+                )
         scales = np.array(
             [noise_scale, length_scale, noise_scale_w],
             dtype=np.float32,

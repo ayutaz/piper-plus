@@ -400,6 +400,29 @@ describe("PiperPlus language codes", () => {
       }
     });
 
+    // docs/spec/cli-flag-contract.toml [language_resolution] empty_map:
+    // "language_id_map": {} is no map (shared case empty-map-code-en). Before,
+    // it was read as a map holding no code, so every code was
+    // unknown-language-code with "available: " and nothing after it.
+    it("an empty language_id_map is no map: warns once and feeds lid 0", async () => {
+      const piper = await initPiper({ ...BASE_CONFIG, language_id_map: {} });
+      try {
+        const ex = EXAMPLES[0];
+        const warnings = await captureWarnings(async () => {
+          await piper.synthesize(ex.word, { language: "pt-PT" });
+          assert.deepEqual(lastTokens(), ex.eu.map(toPua));
+          assert.equal(lastLid(), 0);
+          await piper.synthesize(ex.word, { language: "en" });
+          assert.equal(lastLid(), 0);
+        });
+        const languageWarnings = warnings.filter((w) => w.includes("language_id_map"));
+        assert.equal(languageWarnings.length, 1, warnings.join("\n"));
+        assert.match(languageWarnings[0], /pt-PT/);
+      } finally {
+        piper.dispose();
+      }
+    });
+
     it("does not warn when no language is given", async () => {
       const piper = await initPiper(BASE_CONFIG);
       try {
@@ -411,6 +434,79 @@ describe("PiperPlus language codes", () => {
       } finally {
         piper.dispose();
       }
+    });
+
+    // docs/spec/cli-flag-contract.toml [language_resolution]
+    // no_map_unknown_text_code: without a map, a code no G2P of the package
+    // reads stops text input with unknown-language-code before inference, at
+    // every entry that sends text to the G2P. "Reads" is decided by the
+    // code, not by phoneme_type, and the package's G2P takes no combination.
+    // Before, the code was warned about and then failed inside the JS G2P
+    // ("G2P: language "xx" is not initialised"), or, for an openjtalk model,
+    // was ignored and the text read in Japanese.
+    describe("a code no G2P reads is unknown-language-code (no_map_unknown_text_code)", () => {
+      const entries = {
+        synthesize: (p, language) => p.synthesize("noite", { language }),
+        synthesizeStreaming: (p, language) =>
+          p.synthesizeStreaming("noite.", { language, onChunk: () => {} }),
+        synthesizeSsml: (p, language) => p.synthesizeSsml("<speak>noite</speak>", { language }),
+        "synthesize (SSML text)": (p, language) =>
+          p.synthesize("<speak>noite</speak>", { language }),
+        synthesizeWithVoiceCloning: (p, language) =>
+          p.synthesizeWithVoiceCloning("noite", new Float32Array(4).fill(0.5), { language }),
+        findDroppedSymbols: (p, language) => p.findDroppedSymbols("noite", { language }),
+      };
+      const models = {
+        "no map": [BASE_CONFIG, {}],
+        "empty map {}": [{ ...BASE_CONFIG, language_id_map: {} }, {}],
+        "openjtalk, no map": [
+          { ...BASE_CONFIG, phoneme_type: "openjtalk" },
+          { wasmLoader: async () => mockWasmModule([]) },
+        ],
+      };
+      for (const [modelName, [config, options]] of Object.entries(models)) {
+        for (const [name, call] of Object.entries(entries)) {
+          for (const code of ["xx", "de", "en-es", "ja-en"]) {
+            it(`${modelName}: ${name} rejects "${code}" before inference`, async () => {
+              const piper = await initPiper(config, options);
+              try {
+                const warnings = await captureWarnings(async () => {
+                  await assert.rejects(call(piper, code), (err) => {
+                    assert.match(err.message, /^piper-plus: language_id: unknown-language-code/);
+                    assert.ok(err.message.includes(`"${code}"`), err.message);
+                    return true;
+                  });
+                });
+                assert.equal(runs.length, 0, "the model must not run");
+                assert.deepEqual(
+                  warnings.filter((w) => w.includes("language_id_map")),
+                  [],
+                  "no no_map warning for a refused code"
+                );
+              } finally {
+                piper.dispose();
+              }
+            });
+          }
+        }
+      }
+
+      it("a code the G2P reads still warns once and goes on after a refused one", async () => {
+        const piper = await initPiper(BASE_CONFIG);
+        try {
+          const warnings = await captureWarnings(async () => {
+            await assert.rejects(piper.synthesize("noite", { language: "xx" }));
+            await piper.synthesize("noite", { language: "es" });
+            assert.equal(lastLid(), 0);
+            await piper.synthesize("noite", { language: "pt-br" });
+          });
+          const languageWarnings = warnings.filter((w) => w.includes("language_id_map"));
+          assert.equal(languageWarnings.length, 1, warnings.join("\n"));
+          assert.match(languageWarnings[0], /"es"/);
+        } finally {
+          piper.dispose();
+        }
+      });
     });
 
     it("reads Chinese with the JS G2P and refuses Japanese with the reason", async () => {

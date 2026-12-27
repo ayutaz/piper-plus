@@ -507,6 +507,14 @@ LANGUAGE_RESOLUTION_RULES = {
     # B-5: a map-less phoneme_type "openjtalk" model reads Japanese.
     "no_map_openjtalk": "warn-and-read-japanese",
     "numeric_id_over_http": "400",
+    # B-3: the language set, the config counts and the line's code.
+    "language_set": "map-values-else-num-languages-range-else-none",
+    "empty_map": "no-map",
+    "config_counts": "never-reject",
+    "jsonl_language_code": "same-as-language-flag",
+    "jsonl_text_line": "line-picks-g2p-and-lid-language-id-wins",
+    "no_map_unknown_text_code": "error",
+    "library_no_map_warning": "once-per-voice",
     # The ids of the [[language_resolution.known_differences]] rows.
     "known_differences": ["wyoming-per-request-language", "npm-map-less-japanese"],
 }

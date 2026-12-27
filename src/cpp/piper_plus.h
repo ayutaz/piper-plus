@@ -253,8 +253,11 @@ PIPER_PLUS_API int32_t piper_plus_language_id(
  *          "piper-plus: language_id: unknown-language-code (...)", naming
  *          the code and the codes the model has) and the language is left as
  *          it was; PIPER_PLUS_ERR on a NULL engine. A model without a
- *          language_id_map logs a warning and returns PIPER_PLUS_OK: no index
- *          is passed, only the dialect is kept.
+ *          language_id_map (or with an empty one) logs a warning, once per
+ *          engine, and returns PIPER_PLUS_OK: no index is passed, only the
+ *          dialect is kept. Without a map, a code that no phonemizer of the
+ *          runtime reads (e.g. "xx") is PIPER_PLUS_ERR_TEXT with
+ *          "piper-plus: language_id: unknown-language-code (...)".
  *  @threading Same contract as the other engine calls (one thread per
  *             engine). */
 PIPER_PLUS_API PiperPlusStatus piper_plus_set_language(PiperPlusEngine* engine,
@@ -492,7 +495,9 @@ typedef struct PiperPlusPhonemeResult {
  *  pt / pt-BR / pt-br read Brazilian and pt-PT / pt-pt European Portuguese,
  *  all with the language "pt". A code that the model's language_id_map
  *  lacks returns PIPER_PLUS_ERR_TEXT (the message names the available
- *  codes); a model without a language_id_map logs a warning and goes on. */
+ *  codes); a model without a language_id_map logs a warning (once per
+ *  engine) and goes on, except for a code no phonemizer reads (e.g. "xx"),
+ *  which is PIPER_PLUS_ERR_TEXT. */
 PIPER_PLUS_API PiperPlusStatus piper_plus_phonemize(
     PiperPlusEngine         *engine,
     const char              *text,

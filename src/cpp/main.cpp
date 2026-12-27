@@ -520,6 +520,10 @@ static json parseJsonlLine(const std::string& line) {
 // the --output-timing outcome so the timing does not get a second warning.
 static std::optional<std::string> g_lineDurationsWarning;
 
+// Whether the run already printed the "no language_id_map" warning (from
+// --language or a JSONL line): one per run ([language_resolution] no_map).
+static bool g_warnedNoLanguageMap = false;
+
 // One warning line on stderr, unless --quiet turned logging off.
 static void printWarningLine(const std::string& line) {
     if (spdlog::should_log(spdlog::level::warn)) {
@@ -825,13 +829,20 @@ int main(int argc, char *argv[]) {
   // Resolve --language (a numeric id or a code; pt-PT / pt-pt also pick the
   // European Portuguese phonemizer). A code the model's language_id_map
   // lacks or an out-of-range id ends the run; a model without a map warns
-  // and goes on (Issue #1019 / #1399, language_code.hpp).
+  // and goes on (Issue #1019 / #1399, language_code.hpp), except for text
+  // input with a code no phonemizer reads ("xx"), which ends the run before
+  // inference (cli-flag-contract.toml [language_resolution]
+  // no_map_unknown_text_code). With --json-input the code is checked again
+  // for each text line that has no language of its own (processLine);
+  // --raw-phonemes reads no text.
   if (runConfig.language) {
       try {
-          const auto selection =
-              piper::resolveLanguageOption(runConfig.language.value(), voice.modelConfig);
+          const bool textInput = !runConfig.jsonInput && !runConfig.rawPhonemes;
+          const auto selection = piper::resolveLanguageOption(runConfig.language.value(),
+                                                              voice.modelConfig, textInput);
           if (!selection.warning.empty()) {
               spdlog::warn("{}", selection.warning);
+              g_warnedNoLanguageMap = true;
           }
           piper::applyLanguageSelection(voice.synthesisConfig, selection);
           if (selection.languageId) {
@@ -1243,10 +1254,11 @@ void processLine(string line, RunConfig& runConfig, piper::PiperConfig& piperCon
 
             // The line's language_id / language follow the --language rules: an
             // unknown code ("language_id: unknown-language-code") or an
-            // out-of-range id ("language_id: out-of-range") ends the run (an id is
-            // out of range outside [0, num_languages) also without a
-            // language_id_map when num_languages >= 2), a model without a
-            // language_id_map and with num_languages <= 1 warns once (Issue #1019 /
+            // out-of-range id ("language_id: out-of-range": not one of the
+            // language_id_map's values, or without a map outside
+            // [0, num_languages) when num_languages >= 2) ends the run, a model
+            // without a language_id_map and with num_languages <= 1 warns once
+            // ("language_id" wins over "language"; Issue #1019 /
             // #1399, language_code.hpp). Before that, language_id must be a JSON
             // integer >= 0 (else one wrong-dtype / out-of-range line,
             // [runtime_feed.jsonl_ids]) and language a string; null is "not given",
@@ -1264,14 +1276,22 @@ void processLine(string line, RunConfig& runConfig, piper::PiperConfig& piperCon
                     lineLanguage = lineRoot["language"].get<std::string>();
                 }
             }
+            // A text line reads its code through a phonemizer: without a map, a
+            // code none reads ("xx") is an error, from the line or from
+            // --language (no_map_unknown_text_code). A phoneme_ids line needs
+            // no phonemizer and only warns (jsonl_language_code).
+            const bool textLine = externalPhonemeIds.empty();
+            if (textLine && !jsonLid && !lineLanguage && runConfig.language) {
+                piper::resolveLanguageOption(*runConfig.language, voice.modelConfig, true);
+            }
             if (jsonLid || lineLanguage) {
                 const auto selection =
-                    jsonLid ? piper::resolveLanguageId(*jsonLid, voice.modelConfig)
-                            : piper::resolveLanguageCode(*lineLanguage, voice.modelConfig);
-                static bool warnedNoMap = false;
-                if (!selection.warning.empty() && !warnedNoMap) {
+                    jsonLid    ? piper::resolveLanguageId(*jsonLid, voice.modelConfig)
+                    : textLine ? piper::resolveTextLanguageCode(*lineLanguage, voice.modelConfig)
+                               : piper::resolveLanguageCode(*lineLanguage, voice.modelConfig);
+                if (!selection.warning.empty() && !g_warnedNoLanguageMap) {
                     spdlog::warn("{}", selection.warning);
-                    warnedNoMap = true;
+                    g_warnedNoLanguageMap = true;
                 }
                 piper::applyLanguageSelection(voice.synthesisConfig, selection);
             }

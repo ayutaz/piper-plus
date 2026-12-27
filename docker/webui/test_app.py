@@ -100,6 +100,9 @@ _INFER_ONNX_NAMES = (
     "split_language_codes",
     "_available_languages",
     "resolve_language_id",
+    "LANGUAGE_ID_ERROR_PREFIX",
+    "UNKNOWN_LANGUAGE_CODE_ERROR",
+    "check_text_language_without_map",
     "DEFAULT_HOP_SIZE",
     "resolve_hop_size",
 )
@@ -160,6 +163,13 @@ _ns: dict = {
     "run_and_read_outputs": _ort_utils.run_and_read_outputs,
     "SSMLParser": _G2P_SSML.SSMLParser,
 }
+# check_text_language_without_map asks piper_plus_g2p (not installed here)
+# for the G2P languages through g2p_language_codes: the registry's languages
+# (ko with its extra) and the five Portuguese codes stand in for it.
+_ns["g2p_language_codes"] = lambda: sorted(
+    {"ja", "en", "zh", "ko", "es", "fr", "pt", "pt-PT", "sv"}
+    | {"pt-BR", "pt-br", "pt-pt"}
+)
 exec(_infer_onnx_language_source(), _ns)  # noqa: S102
 exec(_extract_function("_is_short_text"), _ns)  # noqa: S102
 _is_short_text = _ns["_is_short_text"]
@@ -642,6 +652,7 @@ def _load_synthesize(phoneme_ids, config, session, calls):
         "np": np,
         "run_and_read_outputs": _ort_utils.run_and_read_outputs,
         "resolve_language_id": _ns["resolve_language_id"],
+        "check_text_language_without_map": _ns["check_text_language_without_map"],
         "LanguageNotInModelError": _ns["LanguageNotInModelError"],
         "_build_session_inputs": _build_session_inputs,
         "_is_short_text": _is_short_text,
@@ -772,6 +783,33 @@ class TestSynthesizeLanguage:
         with pytest.raises(RuntimeError, match=r"'fr'.*available: ja, en"):
             synthesize("Bonjour tout le monde.", "model.onnx", 0, "fr", 0.4, 1.0, 0.5)
         assert session.last_feed is None
+
+    @pytest.mark.parametrize("language_id_map", [{}, None, "absent"])
+    @pytest.mark.parametrize("code", ["xx", "ja-xx"])
+    def test_code_no_g2p_reads_without_map_is_a_gradio_error(
+        self, code, language_id_map
+    ):
+        """[language_resolution] no_map_unknown_text_code: a model without a
+        map ({} is no map) still needs a G2P for the code."""
+        config = {**self.CONFIG, "language_id_map": language_id_map}
+        if language_id_map == "absent":
+            del config["language_id_map"]
+        session = _SynthSession()
+        synthesize = _load_synthesize([9, 5, 10], config, session, [])
+        with pytest.raises(
+            RuntimeError,
+            match=r"^piper-plus: language_id: unknown-language-code .*'xx'",
+        ):
+            synthesize("Hello there friend.", "model.onnx", 0, code, 0.4, 1.0, 0.5)
+        assert session.last_feed is None
+
+    @pytest.mark.parametrize("code", ["en", "ja-en", "pt-PT"])
+    def test_code_g2p_reads_without_map_synthesizes(self, code):
+        config = {**self.CONFIG, "language_id_map": {}}
+        session = _SynthSession()
+        synthesize = _load_synthesize([9, 5, 10], config, session, [])
+        synthesize("Hello there friend.", "model.onnx", 0, code, 0.4, 1.0, 0.5)
+        assert session.last_feed is not None
 
     @pytest.mark.parametrize("code", ["pt", "pt-BR", "pt-br", "pt-PT", "pt-pt"])
     def test_ssml_segments_read_the_code_with_the_pt_id(self, code):
@@ -925,6 +963,7 @@ def _synthesize_for_kind(
         # #1399), read from the source tree.
         "resolve_hop_size": _ns["resolve_hop_size"],
         "resolve_language_id": _ns["resolve_language_id"],
+        "check_text_language_without_map": _ns["check_text_language_without_map"],
         "LanguageNotInModelError": _ns["LanguageNotInModelError"],
         "print_model_notice": lambda *_a, **_kw: None,
         "_is_short_text": _is_short_text,
@@ -1614,6 +1653,7 @@ def _load_app_synthesize(
         "run_and_read_outputs": _ort_utils.run_and_read_outputs,
         # app.py imports these from piper_train.infer_onnx (Issue #1399).
         "resolve_language_id": _ns["resolve_language_id"],
+        "check_text_language_without_map": _ns["check_text_language_without_map"],
         "LanguageNotInModelError": _ns["LanguageNotInModelError"],
     }
     for node in _tree.body:

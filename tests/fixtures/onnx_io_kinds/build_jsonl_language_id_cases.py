@@ -28,14 +28,93 @@ OUT = HERE / "jsonl_language_id_cases.json"
 
 sys.path.insert(0, str(REPO / "src" / "python"))
 
-# (model, config patch, label). A patch value None removes the key.
+# (model, config patch, label, lines). A patch value None removes the key.
+# Each line is the JSONL object after "phoneme_ids". The fixture models'
+# emb_lang has 2 rows, so a line that passes feeds lid 0 or 1.
+_IDS = [{"language_id": 0}, {"language_id": 1}, {"language_id": 5}]
 CONFIGS = [
-    ("lid-without-language-map", {"num_languages": None}, "no-map-no-num-languages"),
-    ("lid-without-language-map", {"num_languages": 1}, "no-map-one-language"),
-    ("lid-without-language-map", {"num_languages": 2}, "no-map-two-languages"),
-    ("multilingual-prosody", {}, "map-two-languages"),
+    (
+        "lid-without-language-map",
+        {"num_languages": None},
+        "no-map-no-num-languages",
+        _IDS,
+    ),
+    ("lid-without-language-map", {"num_languages": 1}, "no-map-one-language", _IDS),
+    ("lid-without-language-map", {"num_languages": 2}, "no-map-two-languages", _IDS),
+    ("multilingual-prosody", {}, "map-two-languages", _IDS),
+    # The language set of a model with a map is the map's values; its
+    # num_languages is not read (the producer writes max(id) + 1, so a map
+    # may skip ids: prepare_multilingual_dataset.py).
+    (
+        "multilingual-prosody",
+        {"num_languages": 3},
+        "map-two-num-languages-three",
+        [{"language_id": 1}, {"language_id": 2}],
+    ),
+    (
+        "multilingual-prosody",
+        {"num_languages": 1},
+        "map-two-num-languages-one",
+        [{"language_id": 1}],
+    ),
+    (
+        "multilingual-prosody",
+        {"num_languages": None},
+        "map-two-no-num-languages",
+        [{"language_id": 1}],
+    ),
+    (
+        "multilingual-prosody",
+        {"language_id_map": {"ja": 0, "en": 2}, "num_languages": 3},
+        "sparse-map",
+        [{"language_id": 0}, {"language_id": 1}, {"language": "ja"}],
+    ),
+    # An empty language_id_map is no map.
+    (
+        "lid-without-language-map",
+        {"language_id_map": {}},
+        "empty-map",
+        [{"language_id": 0}, {"language": "en"}],
+    ),
+    # A line's language code is read like --language; language_id wins.
+    (
+        "multilingual-prosody",
+        {},
+        "map-two-languages",
+        [
+            {"language": "en"},
+            {"language": "pt-PT"},
+            {"language": "xx"},
+            {"language": "ja-en"},
+            {"language": "ja", "language_id": 1},
+        ],
+    ),
+    (
+        "lid-without-language-map",
+        {"num_languages": None},
+        "no-map-no-num-languages",
+        [{"language": "en"}, {"language": "xx"}],
+    ),
+    # num_speakers and num_languages do not stop the config from loading.
+    (
+        "multilingual-prosody",
+        {"num_speakers": 0},
+        "num-speakers-zero",
+        [{"language_id": 1}],
+    ),
+    (
+        "multilingual-prosody",
+        {"num_speakers": None},
+        "num-speakers-absent",
+        [{"language_id": 1}],
+    ),
+    (
+        "lid-without-language-map",
+        {"num_languages": 0},
+        "no-map-num-languages-zero",
+        [{"language_id": 0}],
+    ),
 ]
-LANGUAGE_IDS = [0, 1, 5]
 PHONEME_IDS = [1, 8, 9, 10, 2]
 LINE_PREFIX = re.compile(r"piper-plus: language_id: [a-z0-9-]+")
 
@@ -59,10 +138,10 @@ class _Collect(logging.Handler):
         self.records.append(record.getMessage())
 
 
-def _outcome(config: dict, language_id: int) -> dict:
+def _outcome(config: dict, line: dict) -> dict:
     from piper_train import infer_onnx
 
-    utterance = {"phoneme_ids": list(PHONEME_IDS), "language_id": language_id}
+    utterance = {"phoneme_ids": list(PHONEME_IDS), **line}
     handler = _Collect()
     logger = logging.getLogger("piper_train.infer_onnx")
     logger.addHandler(handler)
@@ -97,23 +176,30 @@ def _outcome(config: dict, language_id: int) -> dict:
 
 def build() -> dict:
     cases = []
-    for model, patch, label in CONFIGS:
+    for model, patch, label, lines in CONFIGS:
         config = _patched_config(model, patch)
-        for language_id in LANGUAGE_IDS:
+        for line in lines:
+            name = "-".join(
+                f"{'id' if key == 'language_id' else 'code'}-{value}"
+                for key, value in line.items()
+            )
             cases.append(
                 {
-                    "id": f"{label}-id-{language_id}",
+                    "id": f"{label}-{name}",
                     "model": model,
                     "config_patch": patch,
-                    "jsonl": {"phoneme_ids": PHONEME_IDS, "language_id": language_id},
-                    "expect": _outcome(config, language_id),
+                    "jsonl": {"phoneme_ids": PHONEME_IDS, **line},
+                    "expect": _outcome(config, line),
                 }
             )
+    ids = [case["id"] for case in cases]
+    if len(ids) != len(set(ids)):
+        raise AssertionError(f"duplicate case ids: {ids}")
     return {
         "schema_version": 1,
         "description": (
-            "A CLI's JSONL line with an integer language_id, read against the "
-            "model's config.json. Each case runs <model>.onnx with "
+            "A CLI's JSONL line with an integer language_id or a language "
+            "code, read against the model's config.json. Each case runs <model>.onnx with "
             "<model>.onnx.json after config_patch (a null value removes the "
             "key). expect.result: 'warn' = one warning line on stderr (none "
             "with --quiet), exit 0, the graph's lid is fed expect.lid (0); "

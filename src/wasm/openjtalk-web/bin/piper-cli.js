@@ -47,6 +47,8 @@
  *   phoneme_ids: int[]   required
  *   speaker_id: int?     optional, fed as sid when the graph declares it (else 0)
  *   language_id: int?    optional, fed as lid when the graph declares it (else 0)
+ *   language: str?       optional language code, used when language_id is not
+ *     given (see below)
  *   speaker_embedding: number[]?  optional, fed when the graph declares
  *     speaker_embedding (mask 1); else zeros of the resolved width (mask 0)
  *   output_file: str?    optional (overrides --output-file per line)
@@ -78,13 +80,21 @@
  *     config num_speakers > 1, a speaker_id >= num_speakers is
  *     `speaker_id: out-of-range` too, whether or not the graph declares sid
  *     (inference-input-contract.toml [speaker_id]). language_id is then
- *     checked against config.json as the other CLIs check --language
- *     (docs/spec/cli-flag-contract.toml [language_resolution]): with
- *     language_id_map, an id outside [0, num_languages) (the map's size when
- *     num_languages is absent) is `language_id: out-of-range`, and so is an
- *     id outside [0, num_languages) without the map when num_languages > 1;
- *     without the map and with at most one language, one `piper-plus:
- *     warning: language_id ...` line per run and no id (a declared lid is 0);
+ *     checked against the model's languages as the other CLIs check
+ *     --language (docs/spec/cli-flag-contract.toml [language_resolution]
+ *     language_set): with language_id_map (an empty {} is none), an id that
+ *     is not one of the map's values is `language_id: out-of-range`
+ *     (num_languages is not read); without the map, an id outside
+ *     [0, num_languages) when num_languages > 1 is the same error; without
+ *     the map and with at most one language, one `piper-plus: warning:
+ *     language_id ...` line per run and no id (a declared lid is 0);
+ *   - language: str?   optional, read only when language_id is not given
+ *     (language_id wins), as --language (jsonl_language_code): with
+ *     language_id_map, the code's id (a Portuguese code takes pt's), and a
+ *     code the map lacks (a combination such as "ja-en" included) is
+ *     `language_id: unknown-language-code`; without the map, one
+ *     `piper-plus: warning: language ...` line per run (shared with the
+ *     language_id warning) and no id;
  *   - speaker_embedding: a flat array of finite JSON numbers (not bool),
  *     checked on every model: anything else is `speaker_embedding:
  *     wrong-dtype`, and a length other than the resolved width (an empty []
@@ -157,7 +167,7 @@ import {
   readInputContract,
   readSynthesisOutputs,
 } from '../src/onnx-input-contract.js';
-import { resolveEntryLanguageId } from '../src/language-code.js';
+import { resolveEntryLanguageCode, resolveEntryLanguageId } from '../src/language-code.js';
 import {
   checkSpeakerIdRange,
   configNumSymbols,
@@ -622,7 +632,7 @@ async function main() {
   }
 
   const numSymbols = configNumSymbols(config);
-  let warnedLanguageId = false;
+  let warnedLanguage = false;
   let warnedEmbedding = false;
   for (const { lineNo, text } of lines) {
     // Everything the line gives is checked before anything is fed; an error
@@ -645,14 +655,20 @@ async function main() {
       if (speakerId !== undefined) {
         checkSpeakerIdRange(speakerId, config);
       }
-      // The id against the config's languages ([language_resolution]): out of
-      // [0, N) is an error for a model with language_id_map or with
-      // num_languages > 1; a single-language model without the map warns once
-      // and feeds no id (lid 0).
-      const resolved = resolveEntryLanguageId(readJsonlId(entry, 'language_id', sourceOf), config);
+      // The id against the config's languages ([language_resolution]
+      // language_set): with language_id_map, an id that is not one of its
+      // values is an error; without it, an id outside [0, N) when
+      // num_languages N > 1. A model with no languages warns once and feeds no
+      // id (lid 0). Without a language_id, the line's "language" code is read
+      // as --language (jsonl_language_code): a code the map lacks is
+      // unknown-language-code, and a model without the map warns.
+      const lineLanguageId = readJsonlId(entry, 'language_id', sourceOf);
+      const resolved = lineLanguageId === undefined
+        ? resolveEntryLanguageCode(entry.language, config)
+        : resolveEntryLanguageId(lineLanguageId, config);
       languageId = resolved.languageId;
-      if (resolved.warning && !warnedLanguageId) {
-        warnedLanguageId = true;
+      if (resolved.warning && !warnedLanguage) {
+        warnedLanguage = true;
         stderr.write(errorLine(resolved.warning));
       }
       // The type on every model, then the width of a model that takes it

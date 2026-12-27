@@ -8,8 +8,11 @@
 #     and the message names the code and the codes the model has.
 #   - pt / pt-BR / pt-br / pt-PT / pt-pt are accepted (the language id of pt),
 #     and the phonemes (--output-timing) are the fixture's BR / EU tokens.
-#   - A model config without a language_id_map: a warning, then synthesis.
-#     With --quiet the warning is not printed; an error still is.
+#   - A model config without a language_id_map (or with an empty one): a
+#     warning, then synthesis. With --quiet the warning is not printed; an
+#     error still is. A code no G2P reads ("xx") is an error for text input.
+#   - With a map, the language ids are the map's values (a sparse map skips
+#     ids; num_languages is not read).
 #   - An empty code (--language "", a JSON line's "language": "") is no
 #     language: no error and no warning.
 
@@ -184,10 +187,80 @@ file(WRITE "${WORK_DIR}/no_map.onnx.json" "${config_text}")
 run_case(no_map_warns ok "" "no language_id_map"
   --model "${MODEL}" --config "${WORK_DIR}/no_map.onnx.json"
   --output_file "${out_wav}" --language en --text "hello")
-file(WRITE "${WORK_DIR}/no_map.jsonl" "{\"text\": \"hello\", \"language\": \"xx\"}\n")
+file(WRITE "${WORK_DIR}/no_map.jsonl" "{\"text\": \"hello\", \"language\": \"en\"}\n")
 run_case(no_map_json_warns ok "${WORK_DIR}/no_map.jsonl" "no language_id_map"
   --model "${MODEL}" --config "${WORK_DIR}/no_map.onnx.json"
   --output_file "${out_wav}" --json-input)
+
+# Without a map, a code no G2P of the C++ runtime reads stops text input with
+# one line, exit 1, before inference and with no audio
+# (cli-flag-contract.toml [language_resolution] no_map_unknown_text_code),
+# also under --quiet and for a JSONL text line. A JSONL phoneme_ids line's
+# code needs no G2P and stays a warning (jsonl_language_id_cases.json,
+# test_onnx_io_kinds_cli.cpp).
+set(unknown_text_code "piper-plus: language_id: unknown-language-code \\('xx'")
+file(WRITE "${WORK_DIR}/no_map_xx.jsonl" "{\"text\": \"hello\", \"language\": \"xx\"}\n")
+foreach(quiet "" --quiet)
+  file(REMOVE "${out_wav}")
+  run_case(no_map_unknown_text_code${quiet} fail "" "${unknown_text_code}"
+    ${quiet} --model "${MODEL}" --config "${WORK_DIR}/no_map.onnx.json"
+    --output_file "${out_wav}" --language xx --text "hello")
+  file(REMOVE "${out_wav}")
+  run_case(no_map_json_unknown_text_code${quiet} fail "${WORK_DIR}/no_map_xx.jsonl"
+    "${unknown_text_code}"
+    ${quiet} --model "${MODEL}" --config "${WORK_DIR}/no_map.onnx.json"
+    --output_file "${out_wav}" --json-input)
+  if(EXISTS "${out_wav}")
+    message(STATUS "FAIL no_map_unknown_text_code${quiet}: audio written")
+    list(APPEND failures "no_map_unknown_text_code${quiet}_audio")
+  endif()
+endforeach()
+# --language xx with --json-input: a text line without a language of its own
+# reads --language, so it stops too; a phoneme_ids line only warns.
+file(WRITE "${WORK_DIR}/no_map_text_line.jsonl" "{\"text\": \"hello\"}\n")
+run_case(no_map_flag_unknown_code_json_text_line fail "${WORK_DIR}/no_map_text_line.jsonl"
+  "${unknown_text_code}"
+  --model "${MODEL}" --config "${WORK_DIR}/no_map.onnx.json"
+  --output_file "${out_wav}" --language xx --json-input)
+file(WRITE "${WORK_DIR}/no_map_ids_line.jsonl" "{\"phoneme_ids\": [1, 8, 9, 10, 2]}\n")
+run_case(no_map_flag_unknown_code_json_ids_line ok "${WORK_DIR}/no_map_ids_line.jsonl"
+  "no language_id_map"
+  --model "${MODEL}" --config "${WORK_DIR}/no_map.onnx.json"
+  --output_file "${out_wav}" --language xx --json-input)
+
+# The language set (cli-flag-contract.toml [language_resolution]
+# language_set / empty_map / config_counts): with a map, its values, whatever
+# num_languages says; "language_id_map": {} is no map; num_speakers absent
+# still loads.
+string(JSON sparse_config SET "${model_config}" language_id_map "{\"ja\": 0, \"en\": 2}")
+file(WRITE "${WORK_DIR}/sparse_map.onnx.json" "${sparse_config}")
+run_case(sparse_map_id_outside_the_map fail "" "piper-plus: language_id: out-of-range \\("
+  --model "${MODEL}" --config "${WORK_DIR}/sparse_map.onnx.json"
+  --output_file "${out_wav}" --language 1 --text "hello")
+run_case(sparse_map_id_in_the_map ok "" ""
+  --model "${MODEL}" --config "${WORK_DIR}/sparse_map.onnx.json"
+  --output_file "${out_wav}" --language 2 --text "hello")
+string(JSON one_language_config SET "${model_config}" num_languages 1)
+file(WRITE "${WORK_DIR}/map_num_languages_1.onnx.json" "${one_language_config}")
+run_case(map_num_languages_1_id_1 ok "" ""
+  --model "${MODEL}" --config "${WORK_DIR}/map_num_languages_1.onnx.json"
+  --output_file "${out_wav}" --language 1 --text "hello")
+run_case(map_num_languages_1_code_en ok "" ""
+  --model "${MODEL}" --config "${WORK_DIR}/map_num_languages_1.onnx.json"
+  --output_file "${out_wav}" --language en --text "hello")
+string(JSON empty_map_config SET "${model_config}" language_id_map "{}")
+file(WRITE "${WORK_DIR}/empty_map.onnx.json" "${empty_map_config}")
+run_case(empty_map_code_warns ok "" "no language_id_map"
+  --model "${MODEL}" --config "${WORK_DIR}/empty_map.onnx.json"
+  --output_file "${out_wav}" --language en --text "hello")
+run_case(empty_map_unknown_text_code fail "" "${unknown_text_code}"
+  --model "${MODEL}" --config "${WORK_DIR}/empty_map.onnx.json"
+  --output_file "${out_wav}" --language xx --text "hello")
+string(JSON no_speakers_config REMOVE "${model_config}" num_speakers)
+file(WRITE "${WORK_DIR}/no_num_speakers.onnx.json" "${no_speakers_config}")
+run_case(num_speakers_absent_loads ok "" ""
+  --model "${MODEL}" --config "${WORK_DIR}/no_num_speakers.onnx.json"
+  --output_file "${out_wav}" --language en --text "hello")
 
 # --quiet: no warning for a model without a map (rule 7); an unknown code on
 # a model with a map is still an error with its message.
@@ -251,6 +324,80 @@ if(timing_absent STREQUAL "" OR NOT timing_empty STREQUAL timing_absent)
 else()
   message(STATUS "PASS json_line_empty_language_keeps_run_language")
 endif()
+
+# A JSONL text line's language (cli-flag-contract.toml [language_resolution]
+# jsonl_text_line): "language" acts as --language does (the G2P that reads
+# Latin text, and lid); "language_id" is checked against the language set,
+# fed as lid, and with a map its code picks the G2P too; with both,
+# "language_id" wins in both. A Portuguese word reads differently with the
+# en and pt G2P, so the phonemes of the timing output show the G2P used, and
+# the --debug feed line shows the lid. The references are the --language runs.
+# timing_phonemes(<name> <stdin file or ""> <want lid> <out var> <args...>)
+function(timing_phonemes name stdin_file want_lid out_var)
+  set(timing "${WORK_DIR}/timing_${name}.json")
+  file(REMOVE "${timing}")
+  set(input_args "")
+  if(stdin_file)
+    set(input_args INPUT_FILE "${stdin_file}")
+  endif()
+  execute_process(
+    COMMAND "${PIPER_CLI}" --no-warmup --debug ${ARGN}
+      --output-timing "${timing}" --timing-format json
+    ${input_args}
+    RESULT_VARIABLE rc
+    OUTPUT_VARIABLE out
+    ERROR_VARIABLE err
+    TIMEOUT 120)
+  set(got "")
+  if(rc EQUAL 0 AND EXISTS "${timing}")
+    file(READ "${timing}" timing_json)
+    string(JSON got_count LENGTH "${timing_json}" phonemes)
+    if(got_count GREATER 0)
+      math(EXPR got_last "${got_count} - 1")
+      foreach(t RANGE ${got_last})
+        string(JSON token GET "${timing_json}" phonemes ${t} phoneme)
+        list(APPEND got "${token}")
+      endforeach()
+    endif()
+  endif()
+  set(lid_regex "\"lid\":{\"dtype\":\"int64\",\"shape\":\\[1\\],\"values\":\\[${want_lid}\\]}")
+  if(NOT rc EQUAL 0 OR got STREQUAL "" OR NOT err MATCHES "${lid_regex}")
+    message(STATUS "FAIL ${name}: exit ${rc}, phonemes '${got}', want lid ${want_lid}\n${err}")
+    set(failures "${failures};${name}" PARENT_SCOPE)
+  endif()
+  set(${out_var} "${got}" PARENT_SCOPE)
+endfunction()
+
+set(line_word "noite")
+timing_phonemes(line_ref_pt "" 5 ref_pt ${common} --language pt --text "${line_word}")
+timing_phonemes(line_ref_en "" 1 ref_en ${common} --language en --text "${line_word}")
+if(ref_pt STREQUAL ref_en)
+  message(STATUS "FAIL line_refs: the pt and en G2P read '${line_word}' alike ('${ref_pt}')")
+  list(APPEND failures "line_refs")
+endif()
+# name | line fields | want lid | want G2P
+set(line_cases
+  "line_code_pt|\"language\": \"pt\"|5|pt"
+  "line_id_pt|\"language_id\": 5|5|pt"
+  "line_id_wins_over_en|\"language\": \"en\", \"language_id\": 5|5|pt"
+  "line_id_wins_over_pt|\"language\": \"pt-PT\", \"language_id\": 1|1|en")
+foreach(line_case IN LISTS line_cases)
+  string(REPLACE "|" ";" fields "${line_case}")
+  list(GET fields 0 case_name)
+  list(GET fields 1 case_json)
+  list(GET fields 2 case_lid)
+  list(GET fields 3 case_g2p)
+  file(WRITE "${WORK_DIR}/${case_name}.jsonl"
+    "{\"text\": \"${line_word}\", ${case_json}}\n")
+  timing_phonemes(${case_name} "${WORK_DIR}/${case_name}.jsonl" ${case_lid} got
+    ${common} --json-input)
+  if(NOT got STREQUAL "${ref_${case_g2p}}")
+    message(STATUS "FAIL ${case_name}: phonemes '${got}', want the ${case_g2p} G2P '${ref_${case_g2p}}'")
+    list(APPEND failures "${case_name}_g2p")
+  else()
+    message(STATUS "PASS ${case_name}: lid ${case_lid}, ${case_g2p} G2P '${got}'")
+  endif()
+endforeach()
 
 if(failures)
   message(FATAL_ERROR "failed cases:${failures}")
