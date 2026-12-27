@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798388620616,
+  "lastUpdate": 1798402791905,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -4908,6 +4908,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 215.2,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "c8bb2563bb6b0e6ec9079935a2b1d167b7222e6c",
+          "message": "fix(cli): write output files and report write failures one way (#1475)\n\n* docs(spec): add the output file contract and its shared fixture\n\n- docs/spec/output-file-contract.toml: how every CLI writes --output-file,\n  --output-dir and --output-timing (direct truncating write that keeps\n  symlinks, modes and hard links; no parent creation; the std device names;\n  timing after the WAV; one \"piper-plus: <subsystem>: <code> (...)\" line with\n  exit 1; ORT sessions at severity 4) and the library writers.\n- tests/fixtures/output_file/: the cases generated from the canonical\n  piper_train.infer_onnx and run-error.onnx, a 1 KB graph that loads and fails\n  at run time.\n- scripts/check_output_file_contract.py gates the contract, the fixture and\n  the consumer tests; the feature matrix gets output_file_writes (gap in every\n  runtime with an output path until the runtimes are fixed). The commit hook\n  comes with the runtime tests it lists.\n\n* fix(cli): write output files and report write and run failures one way\n\nEvery CLI (Python runtime, piper_train.infer_onnx, docker inference.py, Rust,\nGo, C#, C++, npm) now writes --output-file / --output-dir / --output-timing as\ndocs/spec/output-file-contract.toml says:\n\n- a regular path is opened after the synthesis and written directly, in\n  order, without a temporary file, a rename or a seek: symlinks, modes and\n  hard links are kept, a missing parent is an error;\n- \"-\", /dev/stdout, /dev/fd/1, /proc/self/fd/1 and the stderr names go to\n  the fd without opening the path (only \"-\" on Windows); when stderr carries\n  the audio or timing, nothing else is printed there; a reader that closes\n  early ends the CLI quietly with exit 0;\n- --output-timing is written after the WAV and not at all when it fails;\n- a file that cannot be written and a run that fails inside ONNX Runtime are\n  one \"piper-plus: <subsystem>: <code> (...)\" line with exit 1, and ONNX\n  Runtime sessions use log severity 4 (no ORT log lines on stderr).\n\nEach runtime has a consumer test that runs its CLI on\ntests/fixtures/output_file/output_file_cases.json, so the contract's consumer\nrows are covered and the feature matrix row is implemented (169 gaps). The\nworkflows list the new files with a Windows branch, the timing newline gate\nfollows the C++ writer (writeOutput and _wopen with _O_BINARY), the skip\nallowlist names the per-OS fixture cases, and the output-file-contract hook\nwatches the consumer tests.\n\n* fix(hf-space): ship piper_train/output_file.py in the Space bundle\n\npiper_train.infer_onnx now imports the output-file writer, and the HF Space\nbundle copies piper_train file by file, so test-hf-space failed with \"No module\nnamed 'piper_train.output_file'\". prepare_hf_space_bundle.py copies it, and the\nworkflows that read infer_onnx.py also run when it changes.\n\n* fix(cs): create the CLI's ONNX Runtime environment at log level fatal\n\nThe session's LogSeverityLevel does not cover what ONNX Runtime logs while it\ncreates the environment. OrtEnv.Instance() uses the default level (warning),\nand on a Linux host without a GPU ONNX Runtime 1.24 printed \"[W:onnxruntime:\nCSharpOnnxRuntime, device_discovery.cc ...] GPU device discovery failed\" on\nevery CLI run, which the output-file cases reject (the CircleCI run of\nOutputFileCliTests; macOS and the GitHub-hosted runners do not print it).\nThe CLI now creates OrtEnv at fatal right before the model and speaker\nencoder sessions, and sets an existing environment to fatal.\n\n* fix(python): import onnxruntime with stderr silenced in the CLIs\n\nimport onnxruntime creates ONNX Runtime's environment at log level warning and\nruns device discovery there, before any session option applies; on some\nGitHub-hosted runners it wrote \"[W:onnxruntime:Default, device_discovery.cc:95\nGetPciBusId] Skipping pci_bus_id ...\" to fd 2, which every output-file case\nof the canonical and docker CLIs rejects. No API sets the level before the\nimport, so piper_train.ort_import and piper_plus.ort_import import it with fd 2\npointed at os.devnull (an import error is still raised), ort_utils,\ninfer_onnx_streaming and piper_plus.voice use them, and the docker CLI imports\npiper_train.quiet_onnxruntime before piper_plus_g2p, since pyopenjtalk imports\nonnxruntime on its own. The HF Space bundle ships ort_import.py, and the WebUI\ntest loads ort_utils under a stand-in parent package so that its relative\nimport resolves.\n\n* fix(cli): address the CodeQL alerts of the output-file changes\n\n- scripts/build_output_file_fixtures.py: restore the case directories as\n  0o700, not world-readable 0o755 (only the cleanup needs them back).\n- silence_diagnostics returns a stream that drops what it is given instead\n  of an os.devnull file that was never closed.\n- OutputFileCliTests disposes the stdout and stderr MemoryStreams.\n- The except clauses that only pass say why.\n\n* fix(npm): open the output file first and name the failure afterwards\n\nCodeQL flagged writeOutputFile: it stat'ed the path to spot a directory and\nthen opened it, so the path could change between the check and the open. The\nCLI now opens the path directly; only when the open fails with EACCES or EPERM\n(how Windows reports a directory) does openErrorCode look at the path, to tell\nis-directory from permission-denied.\n\n* test(python): give the docker CLI its text_splitter copy in the quiet-import test\n\nThe python-tests job does not install the piper_plus runtime, so the docker\ncase of test_ort_import_quiet failed on \"No module named\n'piper_plus_text_splitter'\". The child gets the Dockerfiles' COPY of\ntext_splitter.py on its PYTHONPATH, as test_docker_inference_output_file does.\n\n* fix(python): end a closed stdout reader on Windows quietly\n\nWindows reports a write to a pipe whose reader closed as OSError EINVAL, not\nBrokenPipeError, so the docker CLI printed a traceback and exited 120 on\nwindows-latest (dash-stdout-closed-early). write_output turns EINVAL on\nWindows into BrokenPipeError, which the CLIs end with exit 0 and no message\n([std_device] broken_pipe), in both output_file copies.\n\nThe WavWriter cases that need a symlink, a FIFO or ln skip on Windows; they\nget a harmless allowlist entry (csharp-ci's skip gate failed on them).\n\n* ci: accept the output-file skips as CI reports them and give a slow C++ test 300 s\n\n- The output-file harness names POSIX \"posix\" in its skip reason, which the\n  allowlist patterns (linux|macos|windows) did not accept, so the skip gate\n  of every POSIX python-tests job failed.\n- The streaming closed-stdout test skips on Windows (EPIPE is POSIX there)\n  and gets a harmless entry.\n- test_config_interpretation loads the fixture model but had only ctest's\n  120 s; it took 104 s on windows-2022 Debug and timed out under parallel\n  ctest. It gets the 300 s of the other model-backed tests.\n\n* refactor: address the CodeQL notes of the output-file changes\n\n- The docker CLI imports piper_train.ort_utils, whose names it uses, before\n  piper_plus_g2p; ort_utils imports onnxruntime quietly, so the side-effect\n  module piper_train.quiet_onnxruntime (an unused import to CodeQL) goes.\n- The output-file test filters the real directories with Where before it\n  restores their modes.",
+          "timestamp": "2026-12-28T05:12:21+09:00",
+          "tree_id": "83e809d068b5bf381f0af6fd5189ae0ccc56da03",
+          "url": "https://github.com/ayutaz/piper-plus/commit/c8bb2563bb6b0e6ec9079935a2b1d167b7222e6c"
+        },
+        "date": 1798402790042,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0755,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 19.3,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 19.6,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 435.2,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 215.9,
             "unit": "MB"
           },
           {
