@@ -252,10 +252,19 @@ reason = "Tests Unix directory permissions; runs on Linux and macOS."
 
 [[entry]]
 runtime = "csharp"
-test = "PiperPlus.Core.Tests.CliWorkingDirectoryTests.Version_FromDeletedParentDirectory_Succeeds"
+test = "PiperPlus.Core.Tests.CliWorkingDirectoryTests.Flag_FromDeletedWorkingDirectory_Succeeds*"
+reason_pattern = "^Windows cannot remove a process's working directory\\.$"
 kind = "harmless"
-platforms = ["macos", "windows"]
-reason = "A Linux-only regression (getcwd returning ENOENT after the current directory is deleted); runs on Linux."
+platforms = ["windows"]
+reason = "Starts the CLI from a deleted working directory (getcwd fails with ENOENT, #784), which Windows cannot make: it refuses to remove a process's working directory. Runs on Linux and macOS; PiperPlus.Cli.Tests.CliDeletedWorkingDirectoryTests checks on every OS that parsing does not read the working directory."
+
+[[entry]]
+runtime = "python"
+test = "src/python_run/tests/test_cli_deleted_cwd.py::test_entry_point_flag_works_from_a_deleted_working_directory*"
+reason_pattern = "^Windows cannot remove a process's working directory\\.$"
+kind = "harmless"
+platforms = ["windows"]
+reason = "Starts python -m piper_plus / piper_plus.http_server from a deleted working directory (getcwd fails, #784), which Windows cannot make: it refuses to remove a process's working directory. Runs on Linux and macOS."
 
 [[entry]]
 runtime = "csharp"
