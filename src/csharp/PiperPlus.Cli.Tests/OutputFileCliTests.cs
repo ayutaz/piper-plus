@@ -674,12 +674,12 @@ public sealed partial class OutputFileCliTests : IClassFixture<OutputFileModels>
         {
             if (!OperatingSystem.IsWindows())
             {
-                foreach (string d in Directory.GetDirectories(Path, "*", SearchOption.AllDirectories))
+                IEnumerable<string> realDirectories = Directory
+                    .GetDirectories(Path, "*", SearchOption.AllDirectories)
+                    .Where(d => new DirectoryInfo(d).LinkTarget is null);
+                foreach (string d in realDirectories)
                 {
-                    if (new DirectoryInfo(d).LinkTarget is null)
-                    {
-                        File.SetUnixFileMode(d, (UnixFileMode)Convert.ToInt32("755", 8));
-                    }
+                    File.SetUnixFileMode(d, (UnixFileMode)Convert.ToInt32("755", 8));
                 }
             }
 

@@ -42,10 +42,18 @@ import soundfile as sf
 
 
 # isort: split
-# pyopenjtalk (under piper_plus_g2p) imports onnxruntime on its own; the first
-# import must be the one that keeps ONNX Runtime's start-up lines off stderr
-# (docs/spec/output-file-contract.toml [ort_log]).
-import piper_train.quiet_onnxruntime  # noqa: F401
+# pyopenjtalk (under piper_plus_g2p) imports onnxruntime on its own; ort_utils
+# imports it first, the way that keeps ONNX Runtime's start-up lines off
+# stderr (docs/spec/output-file-contract.toml [ort_log]).
+from piper_train.ort_utils import (
+    build_conditioning_feed,
+    create_session_with_cache,
+    parse_phoneme_type,
+    resolve_scales,
+    resolve_session_speaker_embedding_dim,
+    run_and_read_outputs,
+    warmup_onnx_session,
+)
 
 
 # isort: split
@@ -63,15 +71,6 @@ from piper_train.infer_onnx import (
     trim_short_text_output,
 )
 from piper_train.model_manager import print_model_notice
-from piper_train.ort_utils import (
-    build_conditioning_feed,
-    create_session_with_cache,
-    parse_phoneme_type,
-    resolve_scales,
-    resolve_session_speaker_embedding_dim,
-    run_and_read_outputs,
-    warmup_onnx_session,
-)
 from piper_train.output_file import (
     ErrorLine,
     carries_stderr,
