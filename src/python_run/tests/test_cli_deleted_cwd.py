@@ -20,6 +20,11 @@ from pathlib import Path
 
 import pytest
 
+import piper_plus
+
+
+# The directory that holds the piper_plus package under test.
+_PACKAGE_PARENT = str(Path(piper_plus.__file__).resolve().parent.parent)
 
 # $1 is the directory to enter and remove; the rest is the command.
 _ENTER_REMOVE_AND_EXEC = 'cd "$1" && rmdir "$1" && shift && exec "$@"'
@@ -30,6 +35,12 @@ def _run_from_removed_directory(
 ) -> subprocess.CompletedProcess:
     env = dict(os.environ)
     env["PIPER_PLUS_DISABLE_WARMUP"] = "1"
+    # Some CI jobs import piper_plus from the working directory instead of an
+    # installed package; that directory is gone here, so put the package's
+    # parent (as an absolute path) first on the child's import path.
+    env["PYTHONPATH"] = os.pathsep.join(
+        p for p in (_PACKAGE_PARENT, env.get("PYTHONPATH", "")) if p
+    )
     return subprocess.run(  # noqa: S603 — /bin/sh, sys.executable and args are trusted
         ["/bin/sh", "-c", _ENTER_REMOVE_AND_EXEC, "sh", str(directory), *command],
         capture_output=True,
