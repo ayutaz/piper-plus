@@ -215,6 +215,10 @@ func readUntilG2P(t *testing.T, label string, run func(v *Voice) error) []string
 }
 
 func TestInputSanitize_Synthesize(t *testing.T) {
+	// Synthesize phonemizes the sentences of plain text in parallel (#1503).
+	// One worker: the sentences reach G2P in order, so the recorded texts
+	// show where the text was split.
+	t.Setenv("PIPER_PLUS_G2P_PARALLELISM", "1")
 	for _, c := range append(sanitizeCasesFor(t, "es"), goLocalSanitizeCases...) {
 		read := func(text string) []string {
 			return readUntilG2P(t, c.label(), func(v *Voice) error {
