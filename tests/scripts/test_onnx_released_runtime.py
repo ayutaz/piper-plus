@@ -328,6 +328,86 @@ def test_install_checks_the_nuget_sha512(tmp_path):
         released.install(record, tmp_path / "csharp", download=download, run=None)
 
 
+# The layout of piper-plus-cpp-linux-x64.tar.gz (v2.1.0, `tar -tzf`): the
+# CLI in piper-plus/bin and the ONNX Runtime it links in piper-plus/lib. The
+# binary does not find the library by itself (run 52248711945: "error while
+# loading shared libraries: libonnxruntime.so.1").
+CPP_TAR = {
+    "piper-plus/bin/piper-plus": b"\x7fELF",
+    "piper-plus/lib/libonnxruntime.so": b"so",
+    "piper-plus/lib/libonnxruntime.so.1": b"so",
+    "piper-plus/lib/libonnxruntime.so.1.20.0": b"so",
+    "piper-plus/lib/libonnxruntime_providers_shared.so": b"so",
+}
+
+
+def _cpp_record(body: bytes) -> dict:
+    record = released.resolve_cpp(registry())
+    record["artifact"]["sha256"] = hashlib.sha256(body).hexdigest()
+    return record
+
+
+def test_cpp_install_puts_the_tar_lib_on_the_loader_path(tmp_path):
+    body = _tarball(tmp_path / "cpp.tar.gz", CPP_TAR)
+
+    def download(url, path):
+        path.write_bytes(body)
+
+    got = released.install(_cpp_record(body), tmp_path / "cpp", download=download, run=None)
+    assert got["command"] == [str(tmp_path / "cpp" / "piper-plus" / "bin" / "piper-plus")]
+    lib = tmp_path / "cpp" / "piper-plus" / "lib"
+    assert got["env"] == {"LD_LIBRARY_PATH": str(lib)}
+    assert (lib / "libonnxruntime.so.1").is_file()
+    json.dumps(got)  # written to the installs file between the stages
+
+
+def test_cpp_install_without_the_onnx_runtime_lib_fails(tmp_path):
+    members = {k: v for k, v in CPP_TAR.items() if not k.startswith("piper-plus/lib/")}
+    body = _tarball(tmp_path / "cpp.tar.gz", members)
+
+    def download(url, path):
+        path.write_bytes(body)
+
+    with pytest.raises(released.InstallError, match="libonnxruntime.so.1"):
+        released.install(_cpp_record(body), tmp_path / "cpp", download=download, run=None)
+
+
+def test_run_all_hands_the_install_env_to_the_runtime_driver(tmp_path, monkeypatch):
+    """The driver runs the CLI as its child and passes its own environment
+    on (onnx_parity_driver.py case_env), so the lib path must reach it."""
+    calls = []
+
+    class Done:
+        returncode = 0
+
+    def fake_run(cmd, check=False, env=None, **_):
+        calls.append((cmd, env))
+        return Done()
+
+    monkeypatch.setattr(released.subprocess, "run", fake_run)
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/opt/other")
+    lib = str(tmp_path / "cpp" / "piper-plus" / "lib")
+    installs = {
+        "runtimes": {
+            "cpp": {
+                "runtime": "cpp",
+                "version": "2.1.0",
+                "command": [str(tmp_path / "cpp" / "piper-plus" / "bin" / "piper-plus")],
+                "env": {"LD_LIBRARY_PATH": lib},
+            },
+            "rust": {"runtime": "rust", "version": "0.5.4", "command": ["/bin/true"]},
+        }
+    }
+    codes = released.run_all(installs, "python3", tmp_path / "dumps", released.CASES)
+    assert codes == {"reference": 0, "rust": 0, "cpp": 0}
+    by_runtime = {cmd[cmd.index("--runtime") + 1] if "--runtime" in cmd else None: env
+                  for cmd, env in calls[1:]}
+    assert by_runtime["cpp"]["LD_LIBRARY_PATH"] == f"{lib}:/opt/other"
+    # The reference and a runtime without an install env keep the job's.
+    assert calls[0][1] is None or calls[0][1].get("LD_LIBRARY_PATH") == "/opt/other"
+    assert by_runtime["rust"] is None or by_runtime["rust"]["LD_LIBRARY_PATH"] == "/opt/other"
+
+
 def test_install_all_keeps_going_after_one_runtime_fails(tmp_path):
     versions = released.resolve_all(fetch_json=registry())
     versions["runtimes"]["wasm"] = {"runtime": "wasm", "error": "HTTP 503"}

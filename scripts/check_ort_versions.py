@@ -47,7 +47,7 @@ Issue #383 follow-up で ORT 1.17.0 → 1.20.0 に上げた際、6 ファイル 
 3. **Go shared-library group** (Issue #1133) — the Go runtime does not get
     ORT from a package manager: ``onnxruntime_go`` (floor group, ``go.mod``)
     dlopens the ORT shared library that CI and the Docker image download from
-    the official NuGet package. That version is written out in five places.
+    the official NuGet package. That version is written out in six places.
     Source of truth: ``env.ORT_VERSION`` of ``.github/workflows/go-ci.yml``.
 
     * ``.github/workflows/go-ci.yml`` (source; Go unit / integration CI)
@@ -55,11 +55,13 @@ Issue #383 follow-up で ORT 1.17.0 → 1.20.0 に上げた際、6 ファイル 
     * ``.github/workflows/public-base-runtime.yml`` (top-level ``ORT_VERSION``)
     * ``.github/workflows/multi-runtime-rtf.yml`` — only the
       ``Download ONNX Runtime for Go`` step
+    * ``.github/workflows/onnx-released-runtime.yml`` (top-level
+      ``ORT_VERSION``; the released Go CLI, #1442)
     * ``src/go/docker/Dockerfile`` (``ARG ORT_VERSION``)
 
     Every site must yield exactly the source version, the source must be
     ``>= canonical``, and ``scripts/install_onnxruntime_nuget.sh`` must carry
-    a SHA-512 for ``<source>:linux-x64`` (the five sites download that RID;
+    a SHA-512 for ``<source>:linux-x64`` (the six sites download that RID;
     a version without one passes a looser gate and fails CI at download
     time). A site that yields no version fails, as in the groups above.
 
@@ -311,7 +313,7 @@ FLOOR_TARGETS: list[tuple[Path, str]] = [
 ]
 
 # ---------------------------------------------------------------------------
-# Go shared-library group: the five sites must agree (Issue #1133)
+# Go shared-library group: the six sites must agree (Issue #1133)
 # ---------------------------------------------------------------------------
 
 # Source of truth for the ORT shared library the Go runtime loads. The other
@@ -481,7 +483,7 @@ def nuget_versions(text: str, rid: str) -> set[str]:
 
 
 def check_go_shared_lib(canonical: str, verbose: bool = False) -> list[str]:
-    """Issue #1133: the five Go ORT shared-library pins agree with the
+    """Issue #1133: the six Go ORT shared-library pins agree with the
     source, the source is >= canonical, and the NuGet script can fetch it."""
     failures: list[str] = []
     if GO_SHARED_LIB_SOURCE not in GO_SHARED_LIB_TARGETS:

@@ -470,6 +470,8 @@ def install(record: dict, dest: Path, *, download=download_file, run=_run) -> di
     artifact = record["artifact"]
     dest.mkdir(parents=True, exist_ok=True)
     downloaded = None
+    # Variables the runtime's CLI needs, for the driver that runs it.
+    env: dict[str, str] = {}
     if runtime != "go":
         downloads = dest / "download"
         downloads.mkdir(exist_ok=True)
@@ -498,6 +500,15 @@ def install(record: dict, dest: Path, *, download=download_file, run=_run) -> di
     elif runtime == "cpp":
         _extract(downloaded, dest)
         command = [str(dest / "piper-plus" / "bin" / "piper-plus")]
+        # The tar holds the ONNX Runtime the CLI links in piper-plus/lib
+        # (libonnxruntime.so.1 and the providers library), and the binary
+        # does not find it by itself: the loader must be pointed there.
+        lib = dest / "piper-plus" / "lib"
+        if not (lib / "libonnxruntime.so.1").is_file():
+            raise InstallError(
+                f"{artifact['name']}: no piper-plus/lib/libonnxruntime.so.1 in the archive"
+            )
+        env = {"LD_LIBRARY_PATH": str(lib)}
     elif runtime == "csharp":
         feed = dest / "feed"
         feed.mkdir(exist_ok=True)
@@ -519,8 +530,8 @@ def install(record: dict, dest: Path, *, download=download_file, run=_run) -> di
         )
         command = [str(dest / "tool" / "piper-plus")]
     elif runtime == "go":
-        env = dict(os.environ, GOBIN=str(dest), GOFLAGS="-mod=mod")
-        run(["go", "install", f"{artifact['package']}@{version}"], env=env)
+        go_env = dict(os.environ, GOBIN=str(dest), GOFLAGS="-mod=mod")
+        run(["go", "install", f"{artifact['package']}@{version}"], env=go_env)
         downloaded = dest / "piper-plus"
         command = [str(downloaded)]
     elif runtime == "wasm":
@@ -550,12 +561,15 @@ def install(record: dict, dest: Path, *, download=download_file, run=_run) -> di
     else:
         raise InstallError(f"unknown runtime {runtime}")
 
-    return {
+    out = {
         "runtime": runtime,
         "version": version,
         "command": command,
         "artifact_sha256": _sha256(downloaded),
     }
+    if env:
+        out["env"] = env
+    return out
 
 
 def install_all(versions: dict, root: Path, *, install=install) -> dict:
@@ -605,7 +619,22 @@ def _write_json(path: Path, data) -> None:
     )
 
 
-def _driver(runtime: str, command: list[str], out: Path, cases: Path, keys, commit):
+def _child_env(extra: dict | None) -> dict | None:
+    """The job's environment with an install's variables in front (a
+    LD_LIBRARY_PATH the job already has stays after the install's)."""
+    if not extra:
+        return None
+    env = dict(os.environ)
+    for name, value in extra.items():
+        if name == "LD_LIBRARY_PATH" and env.get(name):
+            value = f"{value}{os.pathsep}{env[name]}"
+        env[name] = value
+    return env
+
+
+def _driver(
+    runtime: str, command: list[str], out: Path, cases: Path, keys, commit, env=None
+):
     cmd = [
         sys.executable,
         str(DRIVER),
@@ -623,7 +652,9 @@ def _driver(runtime: str, command: list[str], out: Path, cases: Path, keys, comm
     ]
     if commit:
         cmd += ["--commit", commit]
-    return subprocess.run(cmd, check=False).returncode
+    # The driver runs the CLI as its child with its own environment
+    # (onnx_parity_driver.py case_env), so the install's variables reach it.
+    return subprocess.run(cmd, check=False, env=_child_env(env)).returncode
 
 
 def _env(fixture: dict, case: dict) -> tuple[dict, dict]:
@@ -770,7 +801,13 @@ def run_all(
             )
         else:
             codes[runtime] = _driver(
-                runtime, record["command"], out / runtime, cases_path, keys, commit
+                runtime,
+                record["command"],
+                out / runtime,
+                cases_path,
+                keys,
+                commit,
+                env=record.get("env"),
             )
     return codes
 
