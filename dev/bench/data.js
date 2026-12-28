@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798477628291,
+  "lastUpdate": 1798484835129,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -5340,6 +5340,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 222.4,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "1638f71bb98c4259a28004ca1f9ba0677fe946d2",
+          "message": "feat(train): add a read-only dataset audit tool (#1505)\n\npiper_train.tools.audit_dataset measures every utterance of a training\ndataset without touching the manifests or the audio, and writes a\nkeep / review / reject candidate per row with its reasons, measurements,\nmissing values, the checks not run and the tool revision.\n\n- Clipping, silence, percentile SNR, the v9 band gate (hi_ratio >=\n  0.0005 and fmax999 >= 6000 Hz) and F0 through pyworld when present.\n- Audio / text / speaker overlap between splits, and retention per\n  split, language, corpus and speaker in a summary.\n- Thresholds without evidence only flag rows for review; ASR, phoneme\n  recognition and forced alignment are recorded as not run.\n\nRefs #1450",
+          "timestamp": "2026-12-29T03:55:09+09:00",
+          "tree_id": "d4e482af9a56bfa029a553f751f0bcbc90e1ba5d",
+          "url": "https://github.com/ayutaz/piper-plus/commit/1638f71bb98c4259a28004ca1f9ba0677fe946d2"
+        },
+        "date": 1798484833407,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0869,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 22.1,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 23.6,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 648.5,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 228.4,
             "unit": "MB"
           },
           {
