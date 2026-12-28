@@ -2122,11 +2122,24 @@ endif()
 if(TARGET openjtalk_external)
     add_dependencies(test_c_api_config_interpretation openjtalk_external)
 endif()
-add_test(NAME test_c_api_config_interpretation COMMAND test_c_api_config_interpretation)
-set_tests_properties(test_c_api_config_interpretation PROPERTIES
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-    TIMEOUT 300
-)
+# Registered as PIPER_PLUS_C_API_CONFIG_INTERPRETATION_SHARDS ctest entries,
+# each running one GoogleTest shard, the way test_c_api_integration is: each
+# default_languages case (#1442) creates engines that load the CMU and pinyin
+# dictionaries, about 4 s each on the Windows Debug job, and as one entry the
+# binary passed its 300 s TIMEOUT. The names keep the
+# test_c_api_config_interpretation prefix for `ctest -R`.
+set(PIPER_PLUS_C_API_CONFIG_INTERPRETATION_SHARDS 4 CACHE STRING
+    "Number of ctest entries test_c_api_config_interpretation is split into")
+math(EXPR _c_api_config_last_shard "${PIPER_PLUS_C_API_CONFIG_INTERPRETATION_SHARDS} - 1")
+foreach(_shard RANGE 0 ${_c_api_config_last_shard})
+    add_test(NAME test_c_api_config_interpretation_shard${_shard}
+        COMMAND test_c_api_config_interpretation)
+    set_tests_properties(test_c_api_config_interpretation_shard${_shard} PROPERTIES
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        ENVIRONMENT "GTEST_TOTAL_SHARDS=${PIPER_PLUS_C_API_CONFIG_INTERPRETATION_SHARDS};GTEST_SHARD_INDEX=${_shard}"
+        TIMEOUT 300
+    )
+endforeach()
 
 # ---- test_cli_config_interpretation: config.json rules through the CLI ----
 # Issues #1071 / #1082: runs the built piper-plus binary (target `piper`)

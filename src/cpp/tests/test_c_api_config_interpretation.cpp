@@ -21,10 +21,12 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -445,21 +447,74 @@ LatinCheck latinCheck(const json& section, const json& c) {
 // piper_plus_set_language, each case's latin_texts entry is its phonemes
 // (latinCheck). A case without a code does not read swedish_text with the
 // Swedish rules.
-TEST_F(CApiConfigInterpretation, LatinTextIsReadWithTheRulesOfTheCode) {
+//
+// Each case is its own test (CApiDefaultLanguages/<case>), so the ctest shards
+// of this binary split the cases: every case creates an engine, which loads the
+// CMU and pinyin dictionaries (about 4 s on the Windows Debug job), and the
+// cases in one test took the binary past its 300 s TIMEOUT.
+class CApiDefaultLanguages : public CApiConfigInterpretation,
+                             public ::testing::WithParamInterface<std::string> {
+   protected:
+    static const json& section() { return fixture().at("default_languages"); }
+    static const json& caseNamed(const std::string& name) {
+        for (const auto& c : section().at("cases")) {
+            if (c.at("name").get<std::string>() == name) return c;
+        }
+        throw std::runtime_error("no default_languages case named " + name);
+    }
+};
+
+namespace {
+
+std::vector<std::string> defaultLanguageCaseNames() {
+    std::vector<std::string> names;
+    for (const auto& c : fixture().at("default_languages").at("cases")) {
+        names.push_back(c.at("name").get<std::string>());
+    }
+    return names;
+}
+
+std::string testNameOf(const ::testing::TestParamInfo<std::string>& info) {
+    std::string out;
+    for (const char ch : info.param) {
+        out += std::isalnum(static_cast<unsigned char>(ch)) ? ch : '_';
+    }
+    return out;
+}
+
+}  // namespace
+
+INSTANTIATE_TEST_SUITE_P(Cases, CApiDefaultLanguages,
+                         ::testing::ValuesIn(defaultLanguageCaseNames()), testNameOf);
+
+// Which cases the Latin test pins: sv x3, es x2, fr x2, pt / pt-BR, pt-PT;
+// bilingual es / pt-PT / sv and the 6 cases without a code are read but not
+// pinned; en / ja are not read.
+TEST_F(CApiConfigInterpretation, LatinTextCasesAreCounted) {
     const auto& section = fixture().at("default_languages");
-    const std::string sj = "\xC9\xA7";  // U+0267, the Swedish sj-sound
     int pinnedCases = 0;
     int unpinnedCases = 0;
     for (const auto& c : section.at("cases")) {
+        const auto check = latinCheck(section, c);
+        if (check.key.empty() && !c.value("language", std::string()).empty()) continue;
+        (check.pinned ? pinnedCases : unpinnedCases)++;
+    }
+    EXPECT_EQ(pinnedCases, 10);
+    EXPECT_EQ(unpinnedCases, 9);
+}
+
+TEST_P(CApiDefaultLanguages, LatinTextIsReadWithTheRulesOfTheCode) {
+    const std::string sj = "\xC9\xA7";  // U+0267, the Swedish sj-sound
+    const auto& c = caseNamed(GetParam());
+    {
         const auto name = c.at("name").get<std::string>();
         const auto language = c.value("language", std::string());
-        const auto check = latinCheck(section, c);
-        if (check.key.empty() && !language.empty()) continue;  // en / ja: not pinned
-        const auto& entry = check.key.empty() ? section.at("swedish_text")
-                                              : section.at("latin_texts").at(check.key);
+        const auto check = latinCheck(section(), c);
+        if (check.key.empty() && !language.empty()) return;  // en / ja: not pinned (counted above)
+        const auto& entry = check.key.empty() ? section().at("swedish_text")
+                                              : section().at("latin_texts").at(check.key);
         const auto text = entry.at("text").get<std::string>();
         const auto phonemes = entry.at("phonemes").get<std::vector<std::string>>();
-        (check.pinned ? pinnedCases : unpinnedCases)++;
 
         auto r = create(defaultLanguagesConfig(baseConfig(), c), "default_languages_" + name);
         ASSERT_EQ(r.status, PIPER_PLUS_OK) << name << ": " << r.error;
@@ -487,18 +542,13 @@ TEST_F(CApiConfigInterpretation, LatinTextIsReadWithTheRulesOfTheCode) {
         }
         piper_plus_free(r.engine);
     }
-    // sv x3, es x2, fr x2, pt / pt-BR, pt-PT; bilingual es / pt-PT / sv and
-    // the 6 cases without a code.
-    EXPECT_EQ(pinnedCases, 10);
-    EXPECT_EQ(unpinnedCases, 9);
 }
 
 // The language set of every case is expected_languages: the engine without a
 // map reads each probe text as an engine whose language_id_map holds exactly
 // those languages (given the case's code when the map has it). A set of ja/en
 // (the old fallback) reads the Chinese and the accented Latin words otherwise.
-TEST_F(CApiConfigInterpretation, LanguagesWithoutAMapAreTheFixtureSet) {
-    const auto& section = fixture().at("default_languages");
+TEST_P(CApiDefaultLanguages, LanguagesWithoutAMapAreTheFixtureSet) {
     const std::vector<std::string> probes = {
         "\xE3\x81\x93\xE3\x82\x93\xE3\x81\xAB\xE3\x81\xA1\xE3\x81\xAF",  // こんにちは
         "\xE4\xBD\xA0\xE5\xA5\xBD",                                      // 你好
@@ -507,9 +557,10 @@ TEST_F(CApiConfigInterpretation, LanguagesWithoutAMapAreTheFixtureSet) {
         "a\xC3\xA7\xC3\xA3o",  // ação
         "gar\xC3\xA7on",       // garçon
         "sjuk och hej",
-        section.at("swedish_text").at("text").get<std::string>(),
+        section().at("swedish_text").at("text").get<std::string>(),
     };
-    for (const auto& c : section.at("cases")) {
+    {
+        const auto& c = caseNamed(GetParam());
         const auto name = c.at("name").get<std::string>();
         const auto expected = c.at("expected_languages").get<std::vector<std::string>>();
         const auto language = c.value("language", std::string());
