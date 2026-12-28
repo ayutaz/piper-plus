@@ -343,7 +343,7 @@ func applyConfigJSON(cfg *VoiceConfig, top map[string]any) {
 		cfg.Dataset = s
 	}
 	if audio, ok := top["audio"].(map[string]any); ok {
-		if i, ok := configInt(audio["sample_rate"]); ok {
+		if i, ok := configInt(audio["sample_rate"]); ok && i >= math.MinInt32 && i <= math.MaxInt32 {
 			cfg.Audio.SampleRate = int(i)
 		}
 		if s, ok := audio["quality"].(string); ok {
@@ -352,7 +352,7 @@ func applyConfigJSON(cfg *VoiceConfig, top map[string]any) {
 		if hop := audio["hop_size"]; hop != nil {
 			// At most 2^31 - 1 (checked); an integer below int64 is one of
 			// the "0 and below" values that fall back to 256.
-			if i, ok := configInt(hop); ok {
+			if i, ok := configInt(hop); ok && i <= math.MaxInt32 {
 				cfg.Audio.HopSize = int(max(i, -1))
 			} else {
 				cfg.Audio.HopSize = 0
@@ -408,7 +408,7 @@ func applyConfigJSON(cfg *VoiceConfig, top map[string]any) {
 		"num_speakers":  &cfg.NumSpeakers,
 		"num_languages": &cfg.NumLanguages,
 	} {
-		if i, ok := configInt(top[key]); ok {
+		if i, ok := configInt(top[key]); ok && i >= math.MinInt32 && i <= math.MaxInt32 {
 			*dst = int(i)
 		}
 	}
