@@ -133,9 +133,7 @@ def _write_custom_dict(path: Path) -> None:
         json.dumps(
             {
                 "version": "2.0",
-                "entries": {
-                    "UniqueZZZ": {"pronunciation": "テスト", "priority": 100}
-                },
+                "entries": {"UniqueZZZ": {"pronunciation": "テスト", "priority": 100}},
             }
         ),
         encoding="utf-8",
@@ -510,7 +508,9 @@ def test_explicit_custom_dictionary_changes_openjtalk_preprocess(tmp_path):
     dictionary = tmp_path / "custom.json"
     _write_custom_dict(dictionary)
 
-    _, baseline_rows = _preprocess_texts(tmp_path / "baseline", "ja", ["UniqueZZZです。"])
+    _, baseline_rows = _preprocess_texts(
+        tmp_path / "baseline", "ja", ["UniqueZZZです。"]
+    )
     custom_in = tmp_path / "custom" / "in"
     custom_out = tmp_path / "custom" / "out"
     _write_metadata(custom_in, ["UniqueZZZです。"])
@@ -726,3 +726,88 @@ def test_single_language_with_audio_and_finetune_alignment(tmp_path):
     assert sorted(r["phoneme_ids"] for r in ft_rows) == sorted(
         r["phoneme_ids"] for r in rows
     )
+
+
+SIX_LANGUAGES = "ja-en-zh-es-fr-pt"
+JA_TEXTS = ["今日はいい天気ですね。", "どこへ行きますか？"]
+
+
+def _ja_dataset_with_audio(in_dir: Path, out_dir: Path, language: str) -> None:
+    _write_metadata(in_dir, JA_TEXTS)
+    for i in range(len(JA_TEXTS)):
+        _write_sine_wav(in_dir / "wavs" / f"utt{i:02d}.wav")
+    _run_preprocess(in_dir, out_dir, language, skip_audio=False)
+
+
+def _six_language_base(tmp_path: Path) -> Path:
+    """A ``zs-v1``-shaped base config: 6 languages, multilingual, 571 speakers."""
+    in_dir, out_dir = tmp_path / "base-in", tmp_path / "base-out"
+    _write_metadata(in_dir, JA_TEXTS)
+    _run_preprocess(in_dir, out_dir, SIX_LANGUAGES)
+    config, _ = _read_output(out_dir)
+    config["num_speakers"] = 571
+    path = tmp_path / "base.json"
+    path.write_text(json.dumps(config), encoding="utf-8")
+    return path
+
+
+def _run_prepare_finetune(
+    source: Path, base: Path, output: Path
+) -> subprocess.CompletedProcess:
+    script = REPO_ROOT / "scripts" / "prepare_single_speaker_finetune.py"
+    return subprocess.run(
+        [
+            sys.executable,
+            str(script),
+            "--input-dir",
+            str(source),
+            "--base-config",
+            str(base),
+            "--output-dir",
+            str(output),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _has_pad_layout(ids: list[int]) -> bool:
+    """``^ _ x _ y _ ... $``: every ID but the last is a pad or followed by one."""
+    return all(a == PAD or b == PAD for a, b in zip(ids, ids[1:]))
+
+
+@pytest.mark.integration
+def test_openjtalk_dataset_is_refused_for_a_multilingual_base(tmp_path):
+    """``--language ja`` writes no pad between phonemes; the ``zs-v1`` base
+    (multilingual) is trained and synthesized with one. Aligning the two
+    would train a model on IDs the runtime never sends, so the alignment
+    stops and names the preprocessing that matches the base."""
+    base = _six_language_base(tmp_path)
+    prepared, aligned = tmp_path / "prepared", tmp_path / "aligned"
+    _ja_dataset_with_audio(tmp_path / "in", prepared, "ja")
+    config, rows = _read_output(prepared)
+    assert config["phoneme_type"] == "openjtalk"
+    assert not any(_has_pad_layout(r["phoneme_ids"]) for r in rows)
+
+    proc = _run_prepare_finetune(prepared, base, aligned)
+    assert proc.returncode == 1, proc.stderr
+    assert "openjtalk" in proc.stderr
+    assert f"--language {SIX_LANGUAGES}" in proc.stderr
+    assert not aligned.exists()
+
+
+@pytest.mark.integration
+def test_six_language_preprocess_aligns_japanese_data_to_the_base(tmp_path):
+    """The documented route: preprocess with the base's languages."""
+    base = _six_language_base(tmp_path)
+    prepared, aligned = tmp_path / "prepared", tmp_path / "aligned"
+    _ja_dataset_with_audio(tmp_path / "in", prepared, SIX_LANGUAGES)
+
+    proc = _run_prepare_finetune(prepared, base, aligned)
+    assert proc.returncode == 0, proc.stderr
+    config, rows = _read_output(aligned)
+    assert config["phoneme_type"] == "multilingual"
+    assert config["num_speakers"] == 1
+    assert [r["language_id"] for r in rows] == [0, 0]  # "ja" in the base
+    assert all(_has_pad_layout(r["phoneme_ids"]) for r in rows)

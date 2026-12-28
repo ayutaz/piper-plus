@@ -175,9 +175,9 @@ revision、config、音素・言語 ID を Model Card に記録してくださ�
 ### 1. データセット準備
 
 ```bash
-# LJSpeech形式を前処理（シングルスピーカーの基本経路）
+# LJSpeech形式を前処理（日本語のシングルスピーカー。base と同じ 6 言語の経路）
 uv run python -m piper_train.preprocess \
-  --language ja \
+  --language ja-en-zh-es-fr-pt \
   --input-dir /path/to/your/ljspeech \
   --output-dir /path/to/preprocessed \
   --dataset-format ljspeech \
@@ -191,9 +191,23 @@ uv run python scripts/prepare_single_speaker_finetune.py \
   --output-dir /path/to/dataset
 ```
 
+日本語のデータセットは `--language ja` ではなく、base と同じ 6 言語の
+`--language ja-en-zh-es-fr-pt` で前処理します。`zs-v1` は音素の間に pad を
+入れた ID 列 (`phoneme_type` `multilingual`) で学習されており、推論でも同じ
+並びで ID を作ります。`--language ja` (`openjtalk`) は pad を入れないため、
+その出力で学習すると推論の入力と食い違ったモデルになります。
+`prepare_single_speaker_finetune.py` は、入力と base で pad の並び
+(`phoneme_type`) が違うデータセットや、pad の無い ID 列を見つけると、合わせる
+`--language` を示してエラーで止まります。6 言語の経路は文字から言語を決める
+ため、仮名を含まない文 (漢字だけの文など) は中国語として音素化されます。
+`dataset.jsonl` の `language_id` が 0 (`ja`) でない行は、仮名を含む文に
+直すか除いてください。
+
 日本語以外の単言語データセットは `--language en` / `zh` / `es` / `fr` /
-`pt` (ブラジル) / `sv` で前処理します。前処理は piper-plus 独自の G2P だけを
-使い、eSpeak の経路 (`--phoneme-type espeak` / `text`) は廃止されました。
+`pt` (ブラジル) で前処理します (この経路は pad を入れ、ラテン文字をその言語の
+規則で読みます)。`sv` も前処理はできますが、`zs-v1` の言語 (`ja` / `en` / `zh`
+/ `es` / `fr` / `pt`) に無いため整列で止まります。前処理は piper-plus 独自の
+G2P だけを使い、eSpeak の経路 (`--phoneme-type espeak` / `text`) は廃止されました。
 `ko` 単独・`pt-PT`・`en-gb` などはエラーになります。対応表と旧 eSpeak
 データセットからの移行は
 [学習ガイド](docs/guides/training/training-guide.md#pre-processing)を参照して
