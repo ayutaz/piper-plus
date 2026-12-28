@@ -972,20 +972,11 @@ internal static partial class Program
                                       ?? config?.PhonemeIdMap
                                       ?? new Dictionary<string, int[]>();
 
-                    long[] phonemeIdsLong;
-
                     // Check for [[ phoneme ]] inline notation
                     List<TextOrPhonemes> testSegments = InlinePhonemeParser.Parse(textInput);
-                    if (testSegments.Any(s => s.IsPhonemes))
-                    {
-                        (phonemeIdsLong, _) = InlinePhonemeAssembler.Encode(
-                            testSegments, phonemizer, phonemeIdMap);
-                    }
-                    else
-                    {
-                        (phonemeIdsLong, _) = PhonemeEncoder.EncodeDirect(
-                            phonemizer, textInput, phonemeIdMap);
-                    }
+                    (long[] phonemeIdsLong, _) = testSegments.Any(s => s.IsPhonemes)
+                        ? InlinePhonemeAssembler.Encode(testSegments, phonemizer, phonemeIdMap)
+                        : PhonemeEncoder.EncodeDirect(phonemizer, textInput, phonemeIdMap);
 
                     Console.Error.WriteLine(
                         $"[test-mode] phoneme_ids({phonemeIdsLong.Length}): " +

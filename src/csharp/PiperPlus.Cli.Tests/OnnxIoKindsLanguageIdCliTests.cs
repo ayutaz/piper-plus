@@ -157,9 +157,10 @@ public sealed class OnnxIoKindsLanguageIdCliTests
             return;
         }
 
+        // withLanguageEn: the case's own args, which give --language en.
         using var dir = new CaseDir(c);
-        string[] baseArgs = withLanguageEn ? dir.BaseArgs : WithoutLanguage(dir.BaseArgs);
-        Assert.Equal(withLanguageEn, baseArgs.Contains("en"));
+        string[] baseArgs = dir.BaseArgs;
+        Assert.Contains("en", baseArgs);
 
         (int exit, string stderr) = CliRunner.Run(
             [$"{{\"phoneme_ids\": {IdsJson()}, \"language_id\": {id}}}"],

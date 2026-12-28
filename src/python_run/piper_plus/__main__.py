@@ -1373,7 +1373,9 @@ def _main() -> None:
                 # Clean up temp file
                 try:
                     os.unlink(temp_path)
-                except Exception:
+                except OSError:
+                    # The audio has been played; a temp file that is already
+                    # gone or cannot be removed does not fail the run.
                     pass
             else:
                 # Write to stdout

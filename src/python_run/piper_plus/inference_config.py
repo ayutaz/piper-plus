@@ -47,6 +47,13 @@ class LanguageNotInModelError(ValueError):
     ``docs/spec/cli-flag-contract.toml`` ``[language_resolution]``).
     """
 
+    def __init__(self, message: str):
+        super().__init__(message)
+        # The line for an HTTP 400: the handlers send this field instead of
+        # serializing the exception object, which CodeQL treats as a
+        # possible stack-trace exposure (the text is the same).
+        self.public_message = message
+
 
 @dataclass(frozen=True)
 class LanguageSelection:
