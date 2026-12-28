@@ -541,6 +541,10 @@ public sealed class OnnxIoKindsLanguageIdCliTests
             && !l.StartsWith("[INF]", StringComparison.Ordinal)
             && !l.Contains("[W:onnxruntime", StringComparison.Ordinal)).ToArray();
         string error = Assert.Single(errors);
+
+        // One contract line, no "[ERR] " (B-2 D9, invalid_input_cases.json lid-line-out-of-map).
+        Assert.StartsWith("piper-plus: language_id: out-of-range (", error, StringComparison.Ordinal);
+        Assert.EndsWith("[JSONL line 1]", error, StringComparison.Ordinal);
         Assert.Contains("language_id 4", error, StringComparison.Ordinal);
         Assert.Contains("ja=0, en=1", error, StringComparison.Ordinal);
         Assert.DoesNotContain("Stack trace", stderr, StringComparison.Ordinal);

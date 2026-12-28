@@ -13,14 +13,25 @@ from pathlib import Path
 import numpy as np
 
 from .ort_utils import (
+    INT64_MAX,
     SPEAKER_EMBEDDING_ERROR_PREFIX,
     build_conditioning_feed,
+    check_flag_minimum,
+    check_scales,
     check_speaker_embedding_dim,
+    check_speaker_id,
+    config_num_speakers,
+    config_num_symbols,
     create_session_with_cache,
+    load_config_json,
+    load_onnx_session,
+    missing_config_error,
     parse_phoneme_type,
+    parse_speaker_embedding_values,
     resolve_scales,
     resolve_session_speaker_embedding_dim,
     run_and_read_outputs,
+    short_repr,
     warmup_onnx_session,
 )
 from .output_file import (
@@ -48,22 +59,76 @@ NOISE_SCALE_MIN_RATIO = 0.5
 NOISE_W_MIN_RATIO = 0.4
 
 
+def iter_jsonl_lines(stream):
+    """``(line_number, utterance)`` for each non-blank line of a JSONL stream.
+
+    ``line_number`` is the physical line, counted from 1 with blank lines
+    included, as every ``[JSONL line N]`` of this CLI and of
+    ``infer_onnx_streaming`` is. Empty lines (including pure whitespace) are
+    skipped. ``stream`` yields ``str`` or ``bytes`` lines; pass the binary
+    stream (``sys.stdin.buffer``) so a line that is not UTF-8 is named.
+
+    Raises ``ValueError`` with one line ending in ``[JSONL line N]``:
+    ``piper-plus: jsonl: invalid-utf8 (<reason>)`` for bytes that are not
+    UTF-8, ``piper-plus: jsonl: invalid-json (<reason>)`` for a line that is
+    not JSON, ``piper-plus: jsonl: wrong-dtype (the line is <type>, expected
+    an object)`` for one that is JSON but not an object. A text stream that
+    cannot decode its bytes raises ``invalid-utf8`` for the line after the
+    last one read.
+    """
+    line_number = 0
+    lines = iter(stream)
+    while True:
+        try:
+            raw = next(lines)
+        except StopIteration:
+            return
+        except UnicodeDecodeError as e:
+            raise ValueError(
+                f"piper-plus: jsonl: invalid-utf8 ({e}) [JSONL line {line_number + 1}]"
+            ) from None
+        line_number += 1
+        if isinstance(raw, bytes):
+            try:
+                raw = raw.decode("utf-8")
+            except UnicodeDecodeError as e:
+                raise ValueError(
+                    f"piper-plus: jsonl: invalid-utf8 ({e}) [JSONL line {line_number}]"
+                ) from None
+        line = raw.strip()
+        if line:
+            yield line_number, parse_jsonl_line(line, f"JSONL line {line_number}")
+
+
 def parse_jsonl_stream(stream) -> list[dict]:
     """Parse a JSONL stream into a list of utterance dicts.
 
     Canonical implementation of the JSONL stdin input path used by
-    ``piper_train.infer_onnx``. Empty lines (including pure whitespace)
-    are skipped; remaining lines are parsed via ``json.loads``. Errors
-    are propagated to the caller. Exposed at module scope so unit tests
-    in ``test_infer_onnx_jsonl.py`` can exercise the canonical loop
-    without copying it.
+    ``piper_train.infer_onnx`` (:func:`iter_jsonl_lines` without the line
+    numbers). Empty lines (including pure whitespace) are skipped;
+    remaining lines are parsed via ``json.loads``. Exposed at module scope
+    so unit tests in ``test_infer_onnx_jsonl.py`` can exercise the
+    canonical loop without copying it. Errors as :func:`iter_jsonl_lines`.
     """
-    utterances: list[dict] = []
-    for line in stream:
-        line = line.strip()
-        if line:
-            utterances.append(json.loads(line))
-    return utterances
+    return [utt for _, utt in iter_jsonl_lines(stream)]
+
+
+def _json_type_name(value) -> str:
+    return "null" if value is None else type(value).__name__
+
+
+def parse_jsonl_line(line: str, where: str) -> dict:
+    """One non-blank JSONL line as a dict (see :func:`parse_jsonl_stream`)."""
+    try:
+        utt = json.loads(line)
+    except json.JSONDecodeError as e:
+        raise ValueError(f"piper-plus: jsonl: invalid-json ({e}) [{where}]") from None
+    if not isinstance(utt, dict):
+        raise ValueError(
+            f"piper-plus: jsonl: wrong-dtype (the line is {_json_type_name(utt)}, "
+            f"expected an object) [{where}]"
+        )
+    return utt
 
 
 _PROSODY_ERROR_PREFIX = "piper-plus: prosody_features: "
@@ -103,6 +168,12 @@ def _decode_prosody_element(index: int, element) -> list[int]:
             raise ValueError(
                 f"{_PROSODY_ERROR_PREFIX}invalid-element (element {index} has "
                 f"non-integer value {value!r})"
+            )
+        if not -INT64_MAX - 1 <= value <= INT64_MAX:
+            # The prosody_features tensor is int64.
+            raise ValueError(
+                f"{_PROSODY_ERROR_PREFIX}out-of-range (element {index} has value "
+                f"{value}; must be within int64)"
             )
     return values
 
@@ -149,7 +220,8 @@ def parse_jsonl_id(utt: dict, key: str) -> int | None:
     integer >= 0. ``null`` or a missing key is "not given" (``None``; the
     feed then gets 0 when the graph declares the input). A string (``"1"``),
     a float, a boolean or any other type raises ``ValueError`` starting with
-    ``piper-plus: <key>: wrong-dtype``, a negative integer one starting with
+    ``piper-plus: <key>: wrong-dtype``, a negative integer or one past int64
+    (2^63 and above: the sid / lid tensors are int64) one starting with
     ``piper-plus: <key>: out-of-range``.
     """
     value = utt.get(key)
@@ -158,11 +230,90 @@ def parse_jsonl_id(utt: dict, key: str) -> int | None:
     if not _is_json_int(value):
         raise ValueError(
             f"piper-plus: {key}: wrong-dtype (got {type(value).__name__} "
-            f"{value!r}; expected a JSON integer >= 0)"
+            f"{short_repr(value)}; expected a JSON integer >= 0)"
         )
     if value < 0:
         raise ValueError(f"piper-plus: {key}: out-of-range (got {value}; must be >= 0)")
+    if value > INT64_MAX:
+        raise ValueError(
+            f"piper-plus: {key}: out-of-range (got {value}; must be <= {INT64_MAX})"
+        )
     return value
+
+
+def parse_jsonl_phoneme_ids(utt: dict, num_symbols: int | None = None) -> list[int]:
+    """``phoneme_ids`` of one JSONL utterance: an array of JSON integers.
+
+    Each error is a ``ValueError`` starting with ``piper-plus: phoneme_ids:``:
+
+    * ``missing``: no ``phoneme_ids`` key, or ``null``;
+    * ``wrong-dtype``: a value that is not an array (``"abc"``, ``5``,
+      ``{}``) or an element that is not a JSON integer (``"a"``, ``4.5``,
+      ``null``, ``true``; a float is never truncated to an id);
+    * ``empty``: ``[]`` (the encoder needs at least one id);
+    * ``out-of-range``: an element outside int64 (the ``input`` tensor is
+      int64), a negative id, or (when ``num_symbols`` is given,
+      :func:`~piper_train.ort_utils.config_num_symbols`) an id
+      ``>= num_symbols``: the encoder's embedding has no row for it (ONNX
+      Runtime's Gather would fail, or read a negative id from the end).
+    """
+    value = utt.get("phoneme_ids")
+    if value is None:
+        raise ValueError(
+            "piper-plus: phoneme_ids: missing (the line has no phoneme_ids; "
+            "expected an array of JSON integers)"
+        )
+    if not isinstance(value, list):
+        raise ValueError(
+            f"piper-plus: phoneme_ids: wrong-dtype (got {type(value).__name__} "
+            f"{short_repr(value)}; expected an array of JSON integers)"
+        )
+    if not value:
+        raise ValueError(
+            "piper-plus: phoneme_ids: empty (the line has no phoneme ids; "
+            "expected at least one)"
+        )
+    for index, element in enumerate(value):
+        if not _is_json_int(element):
+            raise ValueError(
+                f"piper-plus: phoneme_ids: wrong-dtype (element {index} is "
+                f"{type(element).__name__} {short_repr(element)}; expected a "
+                "JSON integer)"
+            )
+        if not -INT64_MAX - 1 <= element <= INT64_MAX:
+            raise ValueError(
+                f"piper-plus: phoneme_ids: out-of-range (element {index} is "
+                f"{element}; must be within int64)"
+            )
+    for index, element in enumerate(value):
+        if element < 0:
+            raise ValueError(
+                f"piper-plus: phoneme_ids: out-of-range (element {index} is "
+                f"{element}; must be >= 0)"
+            )
+        if num_symbols is not None and element >= num_symbols:
+            raise ValueError(
+                f"piper-plus: phoneme_ids: out-of-range (element {index} is "
+                f"{element}; the model has {num_symbols} symbols, ids "
+                f"0..{num_symbols - 1})"
+            )
+    return value
+
+
+def parse_jsonl_speaker_embedding(utt: dict) -> np.ndarray | None:
+    """``speaker_embedding`` of one JSONL utterance, checked for type.
+
+    ``null`` or a missing key is "not given" (``None``). Anything else must
+    be a flat array of finite JSON numbers (not bool), else ``ValueError``
+    ``piper-plus: speaker_embedding: wrong-dtype``
+    (:func:`~piper_train.ort_utils.parse_speaker_embedding_values`). Checked
+    whether or not the model declares the input; the width is checked
+    against the model afterwards (an empty array is ``wrong-dim`` there).
+    """
+    value = utt.get("speaker_embedding")
+    if value is None:
+        return None
+    return parse_speaker_embedding_values(value)
 
 
 # Minimum body length (excluding BOS/EOS) for Strategy A to apply.
@@ -650,8 +801,19 @@ PT_DIALECT_CODES: dict[str, str] = {
 }
 
 
+LANGUAGE_ID_ERROR_PREFIX = "piper-plus: language_id: "
+UNKNOWN_LANGUAGE_CODE_ERROR = f"{LANGUAGE_ID_ERROR_PREFIX}unknown-language-code"
+LANGUAGE_ID_OUT_OF_RANGE_ERROR = f"{LANGUAGE_ID_ERROR_PREFIX}out-of-range"
+
+
 class LanguageNotInModelError(ValueError):
-    """A language code that the model's ``language_id_map`` does not have."""
+    """A language code or id the model does not have.
+
+    The message is one line starting with ``piper-plus: language_id:
+    unknown-language-code`` (a code the ``language_id_map`` lacks) or
+    ``piper-plus: language_id: out-of-range`` (a numeric id the model does
+    not have).
+    """
 
 
 def split_language_codes(language: str) -> list[str]:
@@ -699,6 +861,8 @@ def resolve_language_id(
     the code (and, for a combination, the language the map lacks) and the
     available codes for any other value.
     """
+    # The message is written out here (not UNKNOWN_LANGUAGE_CODE_ERROR):
+    # docker/webui/test_app.py runs this function's source on its own.
     if not language or not language_id_map:
         return None
     key = "pt" if language in PT_DIALECT_CODES else language
@@ -714,17 +878,21 @@ def resolve_language_id(
         if not missing:
             return None
         raise LanguageNotInModelError(
-            f"language {language!r}: {missing[0]!r} is not in this model's "
-            f"language_id_map (available: {_available_languages(language_id_map)})"
+            "piper-plus: language_id: unknown-language-code "
+            f"(language {language!r}: {missing[0]!r} is not in this model's "
+            f"language_id_map; available: {_available_languages(language_id_map)})"
         )
     raise LanguageNotInModelError(
-        f"language {language!r} is not in this model's language_id_map "
-        f"(available: {_available_languages(language_id_map)})"
+        "piper-plus: language_id: unknown-language-code "
+        f"(language {language!r} is not in this model's language_id_map; "
+        f"available: {_available_languages(language_id_map)})"
     )
 
 
 def resolve_jsonl_language_ids(
-    utterances: list[dict], language_id_map: dict[str, int] | None
+    utterances: list[dict],
+    language_id_map: dict[str, int] | None,
+    line_numbers: list[int] | None = None,
 ) -> list[int | None]:
     """The ``lid`` of each JSONL line (Issue #1019 rule 5).
 
@@ -739,9 +907,13 @@ def resolve_jsonl_language_ids(
     available codes. A ``language_id`` that is not a JSON integer >= 0
     raises a plain ``ValueError`` (``piper-plus: language_id: wrong-dtype``
     / ``out-of-range``, :func:`parse_jsonl_id`); ``null`` is "not given".
+    ``line_numbers`` are the stdin lines of ``utterances`` (1, 2, ... when
+    not given) for the ``[JSONL line N]`` of each error.
     """
+    if line_numbers is None:
+        line_numbers = list(range(1, len(utterances) + 1))
     ids: list[int | None] = []
-    for line_number, utt in enumerate(utterances, start=1):
+    for line_number, utt in zip(line_numbers, utterances, strict=True):
         where = f"JSONL line {line_number}"
         if utt.get("language_id") is not None:
             # wrong-dtype / out-of-range first ([runtime_feed.jsonl_ids]);
@@ -752,9 +924,9 @@ def resolve_jsonl_language_ids(
                 raise ValueError(f"{e} [{where}]") from None
             if language_id_map and value not in language_id_map.values():
                 raise LanguageNotInModelError(
-                    f"{where}: language_id {value!r} is not in this model's "
-                    "language_id_map "
-                    f"(available: {_available_languages(language_id_map)})"
+                    f"{LANGUAGE_ID_OUT_OF_RANGE_ERROR} (language_id {value!r} is "
+                    "not in this model's language_id_map; available: "
+                    f"{_available_languages(language_id_map)}) [{where}]"
                 )
             ids.append(value)
             continue
@@ -768,13 +940,14 @@ def resolve_jsonl_language_ids(
         language = str(language)
         if len(split_language_codes(language)) > 1:
             raise LanguageNotInModelError(
-                f"{where}: language {language!r} is not in this model's "
-                f"language_id_map (available: {_available_languages(language_id_map)})"
+                f"{UNKNOWN_LANGUAGE_CODE_ERROR} (language {language!r} is not in "
+                "this model's language_id_map; available: "
+                f"{_available_languages(language_id_map)}) [{where}]"
             )
         try:
             ids.append(resolve_language_id(language, language_id_map))
         except LanguageNotInModelError as e:
-            raise LanguageNotInModelError(f"{where}: {e}") from None
+            raise LanguageNotInModelError(f"{e} [{where}]") from None
     return ids
 
 
@@ -867,10 +1040,18 @@ def _check_embedding_dim(emb: np.ndarray, dim: int, source: str) -> None:
         raise SystemExit(str(e)) from None
 
 
+def _load_config_or_exit(path: Path) -> dict:
+    """config.json, or exit with ``piper-plus: config: invalid-json (...)``
+    when it is not a JSON object (:func:`~piper_train.ort_utils.load_config_json`)."""
+    try:
+        return load_config_json(path)
+    except ValueError as e:
+        raise SystemExit(str(e)) from None
+
+
 def _load_config(path: Path) -> dict:
     """Read config.json and check ``phoneme_type`` (Issue #1082)."""
-    with open(path, encoding="utf-8") as f:
-        config = json.load(f)
+    config = _load_config_or_exit(path)
     try:
         parse_phoneme_type(config)
     except ValueError as e:
@@ -948,19 +1129,21 @@ def _resolve_speaker_embedding(
     if speaker_audio is not None:
         audio_path = Path(speaker_audio)
         if not audio_path.exists():
-            _LOGGER.error("Speaker audio file not found: %s", audio_path)
-            sys.exit(1)
+            raise SystemExit(f"piper-plus: speaker_audio: missing ({audio_path})")
         # Resolve encoder path
         if speaker_encoder is not None:
             encoder_path = Path(speaker_encoder)
+            if not encoder_path.exists():
+                raise SystemExit(
+                    f"piper-plus: speaker_encoder: missing ({encoder_path})"
+                )
         else:
             encoder_path = _find_speaker_encoder(model_path)
-        if encoder_path is None or not encoder_path.exists():
-            _LOGGER.error(
-                "Speaker encoder (campplus.onnx) not found. "
-                "Specify --speaker-encoder or place campplus.onnx near the model."
-            )
-            sys.exit(1)
+            if encoder_path is None or not encoder_path.exists():
+                raise SystemExit(
+                    "piper-plus: speaker_encoder: missing (no campplus.onnx near "
+                    f"{model_path}; use --speaker-encoder)"
+                )
         emb = np.asarray(
             _extract_speaker_embedding_from_audio(audio_path, encoder_path),
             dtype=np.float32,
@@ -1399,8 +1582,9 @@ def check_unmapped_language_id(config: dict, value: int) -> int | None:
     num_languages = config["num_languages"]
     if value >= num_languages:
         raise LanguageNotInModelError(
-            f"language_id {value!r} is outside this model's languages "
-            f"[0, {num_languages}) (the config has no language_id_map)"
+            f"{LANGUAGE_ID_OUT_OF_RANGE_ERROR} (language_id {value!r} is outside "
+            f"this model's languages [0, {num_languages}); the config has no "
+            "language_id_map)"
         )
     return value
 
@@ -1413,7 +1597,10 @@ def _no_map_warning(what: str) -> str:
 
 
 def _resolve_jsonl_languages(
-    utterances: list[dict], model: str, config: str | None
+    utterances: list[dict],
+    model: str,
+    config: str | None,
+    line_numbers: list[int] | None = None,
 ) -> None:
     """Set each JSONL line's ``language_id`` from its ``language`` code.
 
@@ -1426,7 +1613,11 @@ def _resolve_jsonl_languages(
     the run (:func:`check_unmapped_language_id`). Without a
     config, a line's numeric ``language_id`` goes to the model unchecked, as
     before, and a ``language`` code is an error (nothing to resolve it with).
+    ``line_numbers``: the stdin line of each utterance (1, 2, ... when not
+    given), for ``[JSONL line N]``.
     """
+    if line_numbers is None:
+        line_numbers = list(range(1, len(utterances) + 1))
     named = [
         u for u in utterances if u.get("language") or u.get("language_id") is not None
     ]
@@ -1436,20 +1627,22 @@ def _resolve_jsonl_languages(
     if not config_path.exists():
         if any(u.get("language") and u.get("language_id") is None for u in named):
             raise SystemExit(
-                f"Error: JSONL language: config.json not found at {config_path}; "
-                "a line's language code needs the model's language_id_map "
-                "(use --config)"
+                str(
+                    missing_config_error(
+                        config_path,
+                        "not found; a line's language code needs the model's "
+                        "language_id_map (use --config)",
+                    )
+                )
             )
         return
-    with open(config_path, encoding="utf-8") as f:
-        model_config = json.load(f)
+    model_config = _load_config_or_exit(config_path)
     language_id_map = model_config.get("language_id_map") or None
     try:
-        ids = resolve_jsonl_language_ids(utterances, language_id_map)
-    except LanguageNotInModelError as e:
-        raise SystemExit(f"Error: {e}") from None
+        ids = resolve_jsonl_language_ids(utterances, language_id_map, line_numbers)
     except ValueError as e:
-        # piper-plus: language_id: wrong-dtype / out-of-range [JSONL line N]
+        # piper-plus: language_id: wrong-dtype / out-of-range /
+        # unknown-language-code (...) [JSONL line N]
         raise SystemExit(str(e)) from None
     for utt, language_id in zip(utterances, ids, strict=True):
         if language_id is not None:
@@ -1457,12 +1650,12 @@ def _resolve_jsonl_languages(
     if language_id_map is not None:
         return
     warning = None
-    for line_number, utt in enumerate(utterances, start=1):
+    for line_number, utt in zip(line_numbers, utterances, strict=True):
         if utt.get("language_id") is not None:
             try:
                 kept = check_unmapped_language_id(model_config, utt["language_id"])
             except LanguageNotInModelError as e:
-                raise SystemExit(f"Error: JSONL line {line_number}: {e}") from None
+                raise SystemExit(f"{e} [JSONL line {line_number}]") from None
             if kept is None:
                 warning = warning or _no_map_warning(
                     f"language_id {utt['language_id']}"
@@ -1673,6 +1866,12 @@ def main():
         )
         sys.exit(1)
 
+    # Integer flags before anything is read or written (one line, exit 1).
+    try:
+        check_flag_minimum("--sample-rate", args.sample_rate, 1)
+    except ValueError as e:
+        raise SystemExit(str(e)) from None
+
     if args.output_dir is None:
         if args.text:
             # --text mode: default to "output.wav" in current directory
@@ -1689,13 +1888,11 @@ def main():
     if resolved:
         args.model = resolved
     elif not os.path.exists(args.model):
-        print(f"Error: Model not found: {args.model}", file=sys.stderr)
-        print(
-            "Use --list-models to see available models, "
-            "or --download-model to download one.",
-            file=sys.stderr,
+        # One line, exit 1 (docs/spec/inference-input-contract.toml).
+        raise SystemExit(
+            f"piper-plus: model: missing ({args.model}: no such file and not a "
+            "known model name; see --list-models or --download-model)"
         )
-        sys.exit(1)
 
     # Usage notice for models with terms (docs/reference/model-resolution.md §9)
     if print_model_notice is not None:
@@ -1718,14 +1915,44 @@ def main():
     if config_path.exists():
         config = _load_config(config_path)
     elif args.text or args.config:
-        _LOGGER.error(
-            "config.json not found at %s. Use --config to specify path.",
-            config_path,
+        # --text needs the phoneme_id_map; an explicit --config must exist.
+        raise SystemExit(
+            str(missing_config_error(config_path, "not found (use --config)"))
         )
-        sys.exit(1)
+
+    # --speaker-id before any inference: negative, past int64, or >=
+    # num_speakers when the config's num_speakers is > 1 is out-of-range
+    # (also in JSONL mode, where a line without speaker_id takes it).
+    num_speakers = config_num_speakers(config)
+    if args.speaker_id is not None:
+        try:
+            check_speaker_id(args.speaker_id, num_speakers)
+        except ValueError as e:
+            raise SystemExit(f"{e} [--speaker-id]") from None
+
+    # Explicit flags > config.json "inference" > 0.4 / 1.0 / 0.5 (Issue #1071),
+    # then the contract ranges (docs/spec/inference-input-contract.toml
+    # [scales]): a value outside them stops the run before the model loads.
+    noise_scale, length_scale, noise_scale_w = resolve_scales(
+        config.get("inference") if config else None,
+        noise_scale=args.noise_scale,
+        length_scale=args.length_scale,
+        noise_w=args.noise_scale_w,
+    )
+    try:
+        check_scales(noise_scale, length_scale, noise_scale_w)
+    except ValueError as e:
+        raise SystemExit(str(e)) from None
 
     _LOGGER.debug("Loading model from %s", args.model)
-    model = create_session_with_cache(args.model, device=args.device)
+    try:
+        # A file ONNX Runtime cannot load: piper-plus: model: invalid-onnx.
+        model = load_onnx_session(
+            lambda: create_session_with_cache(args.model, device=args.device),
+            args.model,
+        )
+    except ValueError as e:
+        raise SystemExit(str(e)) from None
     _LOGGER.info(
         "Loaded model from %s (providers: %s)", args.model, model.get_providers()
     )
@@ -1742,13 +1969,6 @@ def main():
     # below exits with "piper-plus: output: wrong-dtype".
     warmup_onnx_session(model, speaker_embedding_dim=spk_emb_dim)
 
-    # Explicit flags > config.json "inference" > 0.4 / 1.0 / 0.5 (Issue #1071).
-    noise_scale, length_scale, noise_scale_w = resolve_scales(
-        config.get("inference") if config else None,
-        noise_scale=args.noise_scale,
-        length_scale=args.length_scale,
-        noise_w=args.noise_scale_w,
-    )
     _LOGGER.info(
         "Scales: noise_scale=%s length_scale=%s noise_w=%s",
         noise_scale,
@@ -1818,8 +2038,10 @@ def main():
         assert config is not None  # checked when the model loaded
         phoneme_id_map = config.get("phoneme_id_map")
         if not phoneme_id_map:
-            _LOGGER.error("phoneme_id_map not found in config.json")
-            sys.exit(1)
+            raise SystemExit(
+                f"piper-plus: config: missing-field (phoneme_id_map; {config_path} "
+                "has none and --text needs it)"
+            )
 
         # If --hop-size was left at the default, take the config's hop so
         # the durations-based trim has the right sample/frame conversion
@@ -1845,8 +2067,10 @@ def main():
                     language, config_language_id_map
                 )
             except LanguageNotInModelError as e:
-                print(f"Error: --language: {e}", file=sys.stderr)
-                sys.exit(2)
+                # One line, exit 1 (piper-plus: language_id:
+                # unknown-language-code (...)).
+                print(f"{e} [--language]", file=sys.stderr)
+                sys.exit(1)
         if args.language is not None and not config_language_id_map:
             _LOGGER.warning(
                 "--language %r: the model config has no language_id_map, so no "
@@ -1895,35 +2119,50 @@ def main():
                 args.speaker_id if args.speaker_id is not None else 0
             )
         utterances = [utt_data]
+        line_numbers = [1]  # unused: --text errors carry no line
     else:
         # Read from stdin (JSONL mode)
-        utterances = parse_jsonl_stream(sys.stdin)
-        _resolve_jsonl_languages(utterances, args.model, args.config)
+        # The binary stream, so bytes that are not UTF-8 name their line.
+        try:
+            numbered = list(iter_jsonl_lines(getattr(sys.stdin, "buffer", sys.stdin)))
+        except ValueError as e:
+            # piper-plus: jsonl: invalid-utf8 / invalid-json / wrong-dtype (...)
+            # [JSONL line N]
+            raise SystemExit(str(e)) from None
+        line_numbers = [n for n, _ in numbered]
+        utterances = [utt for _, utt in numbered]
+        _resolve_jsonl_languages(utterances, args.model, args.config, line_numbers)
 
-    # prosody_features is validated for every line before any synthesis,
-    # before padding and whether or not the model declares the input
-    # (Issue #1086, docs/spec/inference-input-contract.toml).
-    # speaker_id / language_id likewise: a JSON integer >= 0, null or absent
-    # (docs/spec/onnx-io-signature.toml [runtime_feed.jsonl_ids]).
+    # Every line is checked before any synthesis, so no output file is
+    # written for a run that fails: phoneme_ids (JSON integers);
+    # prosody_features, before padding and whether or not the model declares
+    # the input (Issue #1086, docs/spec/inference-input-contract.toml);
+    # speaker_id / language_id, a JSON integer >= 0, null or absent
+    # (docs/spec/onnx-io-signature.toml [runtime_feed.jsonl_ids]), and the
+    # speaker_id below the config's num_speakers when that is > 1;
+    # speaker_embedding, a flat array of finite numbers whether or not the
+    # model declares the input, then the model's width.
     prosody_rows: list[list[list[int]] | None] = []
     line_ids: list[tuple[int | None, int | None]] = []
-    for line_number, utt in enumerate(utterances, start=1):
+    line_embeddings: list[np.ndarray | None] = []
+    num_symbols = config_num_symbols(config)
+    for line_number, utt in zip(line_numbers, utterances, strict=True):
         try:
+            parse_jsonl_phoneme_ids(utt, num_symbols)
             prosody_rows.append(parse_jsonl_prosody_features(utt))
-            line_ids.append(
-                (parse_jsonl_id(utt, "speaker_id"), parse_jsonl_id(utt, "language_id"))
-            )
+            line_speaker_id = parse_jsonl_id(utt, "speaker_id")
+            if line_speaker_id is not None:
+                check_speaker_id(line_speaker_id, num_speakers)
+            line_ids.append((line_speaker_id, parse_jsonl_id(utt, "language_id")))
+            line_embeddings.append(parse_jsonl_speaker_embedding(utt))
         except ValueError as e:
             where = "" if args.text else f" [JSONL line {line_number}]"
             raise SystemExit(f"{e}{where}") from None
-        # A per-line speaker_embedding must be numbers as wide as the model's
-        # input; checked for every line before any synthesis so no output
-        # file is written for a run that fails.
-        if has_spk_emb and utt.get("speaker_embedding") is not None:
+        if has_spk_emb and line_embeddings[-1] is not None:
             try:
                 build_conditioning_feed(
                     model,
-                    speaker_embedding=utt["speaker_embedding"],
+                    speaker_embedding=line_embeddings[-1],
                     speaker_embedding_dim=spk_emb_dim,
                 )
             except ValueError as e:
@@ -1970,10 +2209,9 @@ def main():
         # of the graph width with mask 0.
         spk_emb = None
         if has_spk_emb:
-            # A JSONL embedding goes to build_conditioning_feed as given: one
-            # that is not numbers or not the graph width is refused there
-            # (wrong-dtype / wrong-dim), never fitted to the model.
-            utt_spk_emb = utt.get("speaker_embedding")
+            # The line's embedding (checked above: numbers of the graph width,
+            # never fitted to the model) wins; null / absent takes the CLI's.
+            utt_spk_emb = line_embeddings[i]
             spk_emb = utt_spk_emb if utt_spk_emb is not None else resolved_spk_emb
         if speaker_id is None:
             speaker_id = args.speaker_id

@@ -2281,6 +2281,125 @@ refs = ["tests/fixtures/onnx_io_kinds/cases.json"]
 note = "_build_session_inputs が build_conditioning_feed を使い、SSML の区間も build_conditioning_feed / run_and_read_outputs を通す。埋め込みの幅は読み込みで決める (resolve_session_speaker_embedding_dim)。韻律が空のときに prosody_features が欠けていたのも直した"
 
 [[feature]]
+key = "invalid_input_rejection"
+label = "不正な入力 (埋め込み・話者 ID・言語 ID・phoneme_ids・config) を推論の前に 1 行のエラーで止める"
+contract = "docs/spec/onnx-io-signature.toml"
+gates = ["check_cli_flag_parity.py"]
+test_pattern = "invalid_input|InvalidInput|invalid-input"
+env = []
+cli_flags = []
+
+[feature.cells."Python G2P"]
+status = "n/a"
+reason = "G2P (音素化) だけのパッケージで、音声合成の入口が無い"
+
+[feature.cells."Python runtime"]
+status = "implemented"
+files = ["src/python_run/piper_plus/__main__.py", "src/python_run/piper_plus/input_checks.py", "src/python_run/piper_plus/voice.py", "src/python_run/piper_plus/api/engine.py", "src/python_run/piper_plus/http_server.py"]
+tests = ["src/python_run/tests/test_invalid_input_cases.py", "src/python_run/tests/test_invalid_input_http.py"]
+refs = ["invalid_input_cases.json"]
+note = "CLI (--json-input と --streaming --json-input、positional と --streaming) を本番の main() で回し、代表の case は子プロセス python -m piper_plus でも回す。公開 API は PiperVoice と PiperPlus の 5 つの入口、HTTP は POST /・?streaming=true・/api/phoneme-timing。sid は graph が sid を宣言しなくても推論の前に範囲を確かめる。runtime CLI の scale の範囲外は今も argparse の usage 行と exit 2 (scales.range_cases が固定)。公開 API は phoneme id の範囲を確かめない (CLI の JSONL だけ)"
+
+[feature.cells."C# Core"]
+status = "implemented"
+files = ["src/csharp/PiperPlus.Core/Inference/PiperSession.cs", "src/csharp/PiperPlus.Core/Inference/SpeakerIdRange.cs", "src/csharp/PiperPlus.Core/Inference/OnnxFeed.cs"]
+tests = ["src/csharp/PiperPlus.Core.Tests/InvalidInputApiTests.cs"]
+refs = ["invalid_input_cases.json"]
+note = "PiperSession の Synthesize / SynthesizeStream / SynthesizeStreamAsync が推論の前に speaker_id の範囲 (負、num_speakers > 1 で num_speakers 以上) と非有限の埋め込み (wrong-dtype、どのグラフでも) を確かめる。公開 API は phoneme id の上限を確かめない (CLI の JSONL だけ。上限は PiperConfig.PhonemeIdUpperBound)"
+
+[feature.cells."C# CLI"]
+status = "implemented"
+files = ["src/csharp/PiperPlus.Cli/Program.cs", "src/csharp/PiperPlus.Cli/JsonlInput.cs", "src/csharp/PiperPlus.Cli/CliErrorLines.cs", "src/csharp/PiperPlus.Cli/LanguageCodes.cs"]
+tests = ["src/csharp/PiperPlus.Cli.Tests/InvalidInputCliTests.cs"]
+refs = ["invalid_input_cases.json"]
+note = "CLI の子プロセスで fixture の csharp の case を回す (--quiet の再実行を含む)。JSONL は物理行ごとに厳密な UTF-8 で読み、[JSONL line N] を付ける。--speaker と声質複製の併用を許す (D4)"
+
+[feature.cells."Rust core"]
+status = "implemented"
+files = ["src/rust/piper-core/src/input.rs", "src/rust/piper-core/src/config.rs", "src/rust/piper-core/src/engine.rs", "src/rust/piper-python/src/lib.rs"]
+tests = ["src/rust/piper-core/tests/test_onnx_io_kinds.rs"]
+refs = ["invalid_input_cases.json"]
+note = "OnnxEngine::synthesize / PiperVoice::synthesize_with_params / WasmVoice::synthesize_ids_with_embedding が推論の前に speaker_id を確かめる (invalid_input_api_cases)。piper-python は piper-plus: で始まるエラーを ValueError にし (D16)、埋め込みの型を確かめる (check_installed_wheel.py、job piper-plus-python build)"
+
+[feature.cells."Rust CLI"]
+status = "implemented"
+files = ["src/rust/piper-cli/src/main.rs", "src/rust/piper-core/src/input.rs"]
+tests = ["src/rust/piper-cli/tests/test_invalid_input_cases.rs"]
+refs = ["invalid_input_cases.json"]
+note = "fixture の rust の CLI case を --output-file と --streaming の両方で子プロセスとして回す。JSONL の行の値がフラグに勝ち、[JSONL line N] は物理行。--speaker と --speaker-embedding の併用を許す (D4)。clap は --speaker -1 を受けない (--speaker=-1 なら届く)"
+
+[feature.cells."Rust G2P"]
+status = "n/a"
+reason = "G2P (音素化) だけの crate で、音声合成の入口が無い"
+
+[feature.cells."Rust WASM"]
+status = "n/a"
+reason = "G2P (音素化) と SSML 解析だけを公開する wasm-bindgen パッケージで、ONNX の入力を作る入口が無い"
+
+[feature.cells."Go runtime"]
+status = "implemented"
+files = ["src/go/piperplus/voice.go", "src/go/piperplus/jsonl.go", "src/go/piperplus/errors.go", "src/go/piperplus/server.go"]
+tests = ["src/go/piperplus/invalid_input_cases_integration_test.go"]
+refs = ["invalid_input_cases.json"]
+note = "Voice の公開 API (3 つの入口) と serve の HTTP (GET と POST) で fixture の case を回す。埋め込みなしの警告は Voice ごとに 1 回 (D15)。グラフが宣言しない出力は実行の前に止める (output-missing / output-dtype の行は正本と同じ)"
+
+[feature.cells."Go CLI"]
+status = "implemented"
+files = ["src/go/cmd/piper-plus/main.go", "src/go/piperplus/jsonl.go"]
+tests = ["src/go/cmd/piper-plus/invalid_input_cases_integration_test.go"]
+refs = ["invalid_input_cases.json"]
+note = "CLI を子プロセスで起動し fixture の go の case を回す (integration タグ、go-ci の integration-test job)。CLI の JSONL の読み込みを ParseJSONLLine に一本化した"
+
+[feature.cells."Go G2P"]
+status = "n/a"
+reason = "G2P (音素化) だけの Go module で、音声合成の入口が無い"
+
+[feature.cells."WASM npm (TTS)"]
+status = "implemented"
+files = ["src/wasm/openjtalk-web/bin/piper-cli.js", "src/wasm/openjtalk-web/src/jsonl-input.js", "src/wasm/openjtalk-web/src/onnx-input-contract.js"]
+tests = ["src/wasm/openjtalk-web/test/js/test-invalid-input-cases.js"]
+refs = ["invalid_input_cases.json"]
+note = "Node CLI を子プロセスで、公開 API を synthesize / synthesizeStreaming / synthesizeSsml / synthesizeWithVoiceCloning の 4 入口で回す。数は JSON の原文から BigInt で読む。データの誤りは exit 1。公開 API に speaker id を渡す手段は無い"
+
+[feature.cells."WASM npm (G2P)"]
+status = "n/a"
+reason = "G2P (音素化) だけの npm パッケージで、音声合成の入口が無い"
+
+[feature.cells."C API"]
+status = "implemented"
+files = ["src/cpp/main.cpp", "src/cpp/piper.cpp", "src/cpp/language_code.cpp", "src/cpp/piper_plus_c_api.cpp"]
+tests = ["src/cpp/tests/test_cli_input_rejection.cpp", "src/cpp/tests/test_onnx_io_kinds.cpp"]
+refs = ["invalid_input_cases.json"]
+note = "C++ CLI を子プロセスで (3 shard)、C API を piper_plus_synthesize / streaming / synth_start で回す。C API の speaker_id は -1 が指定なし、-2 以下と num_speakers 以上が ERR_TEXT と契約の行 (D6)。--reference-audio は未実装 (reference-audio: not-implemented)"
+
+[feature.cells."iOS SPM"]
+status = "implemented"
+via = "C API"
+files = ["Sources/PiperPlus/PiperPlus.swift"]
+note = "C API の戻り値と piper_plus_get_last_error の文言をそのまま返す"
+
+[feature.cells."Swift G2P"]
+status = "n/a"
+reason = "Rust G2P の FFI ラッパーで G2P だけ。音声合成の入口が無い"
+
+[feature.cells."Kotlin Android"]
+status = "n/a"
+reason = "G2P (音素化) だけの Android ライブラリで、音声合成の入口が無い"
+
+[feature.cells."Docker python-inference"]
+status = "implemented"
+files = ["docker/python-inference/inference.py"]
+tests = ["docker/python-inference/test_invalid_input_cases.py"]
+refs = ["invalid_input_cases.json"]
+note = "CLI を子プロセスで、HTTP を TestClient で 4 つの endpoint に送る。入力の誤りは 400、モデル・出力・config の誤りは 500 (本文のキーは detail)。piper-plus: で始まらない例外は汎用の 500 で ORT の文言を出さない。Wyoming (src/python/piper_wyoming) も起動時の --speaker-id / --language を同じ 1 行で止める (test_wyoming_handler.py)"
+
+[feature.cells."Docker webui"]
+status = "implemented"
+files = ["docker/webui/app.py"]
+tests = ["docker/webui/test_app.py"]
+refs = ["invalid_input_cases.json"]
+note = "config・話者・scale・出力のエラーを 1 行の gr.Error にする。Speaker ID 欄が空なら話者 0"
+[[feature]]
 key = "speaker_select"
 label = "話者 ID の指定"
 contract = "docs/spec/inference-input-contract.toml"

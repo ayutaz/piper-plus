@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
-	"strings"
 )
 
 // Language codes on the text synthesis path (Issue #1399 / #1019).
@@ -65,8 +64,9 @@ func availableLanguageCodes(m map[string]int64) []string {
 //
 // ok is false, with no error, when code is empty or the model has no
 // language_id_map (a single-language model): there is no ID to send. A code
-// that is not in the map is an error wrapping [ErrUnsupportedLang] that names
-// the code and the codes the model takes.
+// that is not in the map is a *[LanguageCodeError]
+// ("piper-plus: language_id: unknown-language-code (...)", wrapping
+// [ErrUnsupportedLang]) that names the code and the codes the model takes.
 func (c *VoiceConfig) ResolveLanguageID(code string) (id int64, ok bool, err error) {
 	if code == "" || len(c.LanguageIDMap) == 0 {
 		return 0, false, nil
@@ -74,8 +74,7 @@ func (c *VoiceConfig) ResolveLanguageID(code string) (id int64, ok bool, err err
 	if id, ok := c.LanguageIDMap[languageMapKey(code)]; ok {
 		return id, true, nil
 	}
-	return 0, false, fmt.Errorf("%w %q; available: %s",
-		ErrUnsupportedLang, code, strings.Join(availableLanguageCodes(c.LanguageIDMap), ", "))
+	return 0, false, &LanguageCodeError{Code: code, Available: availableLanguageCodes(c.LanguageIDMap)}
 }
 
 // languageCount is the number of language IDs a model takes: num_languages,

@@ -27,7 +27,8 @@ namespace PiperPlus.Core.Inference;
 ///   <item><c>speaker_embedding</c>: the caller's embedding, else zeros of
 ///   the width resolved when the model was loaded
 ///   (<see cref="SpeakerEmbeddingWidth"/>: the graph's static axis, else
-///   config.json's <c>speaker_embedding_dim</c>; no width is assumed);</item>
+///   config.json's <c>speaker_embedding_dim</c>; no width is assumed); an
+///   empty caller embedding is the wrong width, not "none";</item>
 ///   <item><c>speaker_embedding_mask</c>: only when declared; 1 with a
 ///   caller embedding, 0 for the zero fallback;</item>
 ///   <item>outputs are read by name; the audio output must be named
@@ -49,6 +50,9 @@ internal sealed class OnnxFeed : IDisposable
 
     /// <summary>Message prefix of the error for an embedding of another width than the graph's.</summary>
     internal const string WrongDimError = "piper-plus: speaker_embedding: wrong-dim";
+
+    /// <summary>Message prefix of the error for an embedding that holds a NaN or an infinity.</summary>
+    internal const string WrongDtypeEmbeddingError = "piper-plus: speaker_embedding: wrong-dtype";
 
     /// <summary>Message prefix of the warning for a <c>durations</c> output that is not float32.</summary>
     internal const string DurationsWrongDtypeWarning = "piper-plus: durations: wrong-dtype";
@@ -83,7 +87,11 @@ internal sealed class OnnxFeed : IDisposable
     /// <param name="prosodyFlat">
     /// A1/A2/A3 rows, <c>T * 3</c> values; anything else (or <c>null</c>) feeds zeros.
     /// </param>
-    /// <param name="speakerEmbedding">The caller's embedding, or <c>null</c> / empty for none.</param>
+    /// <param name="speakerEmbedding">
+    /// The caller's embedding, or <c>null</c> for none. An empty array is an
+    /// embedding of the wrong width, not "none"
+    /// (<c>docs/spec/onnx-io-signature.toml</c> <c>[runtime_feed.jsonl_speaker_embedding]</c>).
+    /// </param>
     /// <param name="speakerEmbeddingDim">
     /// The <c>speaker_embedding</c> width resolved at load
     /// (<see cref="PiperModel.SpeakerEmbeddingDim"/>); <c>null</c> when the
@@ -91,8 +99,11 @@ internal sealed class OnnxFeed : IDisposable
     /// </param>
     /// <returns>The feed; the caller disposes it after the run.</returns>
     /// <exception cref="ArgumentException">
-    /// The embedding's length differs from <paramref name="speakerEmbeddingDim"/>.
-    /// The message starts with <see cref="WrongDimError"/>.
+    /// The embedding holds a NaN or an infinity (the message starts with
+    /// <see cref="WrongDtypeEmbeddingError"/>), or the graph declares
+    /// <c>speaker_embedding</c> and the embedding's length differs from
+    /// <paramref name="speakerEmbeddingDim"/> (the message starts with
+    /// <see cref="WrongDimError"/>).
     /// </exception>
     /// <exception cref="InvalidOperationException">
     /// The graph declares <c>speaker_embedding</c> and no width was given
@@ -113,7 +124,23 @@ internal sealed class OnnxFeed : IDisposable
         ArgumentNullException.ThrowIfNull(scales);
 
         int phonemeLength = phonemeIds.Length;
-        bool hasEmbedding = speakerEmbedding is { Length: > 0 };
+        bool hasEmbedding = speakerEmbedding is not null;
+
+        // A value that is not finite is refused on every graph, before the
+        // width ([runtime_feed.jsonl_speaker_embedding], B-2 D1 / D13).
+        if (speakerEmbedding is not null)
+        {
+            int bad = Array.FindIndex(speakerEmbedding, v => !float.IsFinite(v));
+            if (bad >= 0)
+            {
+                throw new ArgumentException(
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"{WrongDtypeEmbeddingError} (element {bad} is {speakerEmbedding[bad]}, expected a finite float32)"),
+                    nameof(speakerEmbedding));
+            }
+        }
+
         bool declaresEmbedding = inputs.ContainsKey("speaker_embedding");
         if (declaresEmbedding && speakerEmbeddingDim is not > 0)
         {

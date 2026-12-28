@@ -236,7 +236,9 @@ def test_build_inputs_symbolic_embedding_width_without_a_width_is_dim_unknown():
         [*_BASE_INPUTS, ("speaker_embedding", ["batch", "dim"])],
         {"output": np.zeros((1, 1, 8), dtype=np.float32)},
     )
-    with pytest.raises(ValueError, match=r"^piper-plus: speaker_embedding: dim-unknown"):
+    with pytest.raises(
+        ValueError, match=r"^piper-plus: speaker_embedding: dim-unknown"
+    ):
         benchmark._build_inputs(session, [1, 8, 2])
 
 
@@ -555,3 +557,18 @@ def test_symbolic_embedding_width_with_config_dim_runs_through_the_cli(tmp_path)
     proc = _run_benchmark_cli(model, config)
     assert proc.returncode == 0, proc.stderr
     assert json.loads(proc.stdout)
+
+
+@_parametrize_kinds(lambda c: c["expect"] == "error")
+def test_fixture_kind_output_error_cli(case, tmp_path):
+    """missing-output / fp16-output: ``benchmark.py --model --config`` stops
+    with the one ``piper-plus: output: ...`` line and exit 1, not the
+    ValueError's stack trace."""
+    import shutil
+
+    model = tmp_path / Path(case["model"]).name
+    config = tmp_path / Path(case["config"]).name
+    shutil.copyfile(REPO_ROOT / case["model"], model)
+    shutil.copyfile(REPO_ROOT / case["config"], config)
+    proc = _run_benchmark_cli(model, config)
+    _assert_one_error_line(proc, _KINDS["errors"][case["error"]])

@@ -116,7 +116,7 @@ func (v *Voice) SynthesizeStream(
 	// any G2P or inference, so these errors are returned as they are
 	// ("piper-plus: output: ..." / "piper-plus: speaker_embedding:
 	// wrong-dim"), not wrapped per sentence.
-	if err := v.checkModelInput(so.SpeakerEmbedding); err != nil {
+	if err := v.checkModelInput(so); err != nil {
 		_ = sink.Close()
 		return err
 	}

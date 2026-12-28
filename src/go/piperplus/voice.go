@@ -143,6 +143,15 @@ func LoadVoice(ctx context.Context, modelPath string, opts ...LoadOption) (*Voic
 // different count is rejected before inference with a
 // *[ProsodyFeaturesError] (code [ProsodyErrWrongShapeTimeDim]), see
 // [SynthesisRequest.Validate].
+//
+// Before inference, req.SpeakerID must be >= 0 and, when config.json gives
+// num_speakers > 1, below it ("piper-plus: speaker_id: out-of-range", a
+// *[JSONLIDError]), and each phoneme ID must be in [0, symbol count)
+// ("piper-plus: phoneme_ids: out-of-range", a *[PhonemeIDsError]; the
+// symbol count is config.json's num_symbols when > 0, else the largest
+// phoneme_id_map ID + 1). A non-nil req.SpeakerEmbedding, an empty one
+// included, must have the model's width (wrong-dim otherwise); nil is no
+// embedding.
 func (v *Voice) SynthesizeFromIDs(ctx context.Context, req *SynthesisRequest) (*SynthesisResult, error) {
 	if v.closed.Load() {
 		return nil, ErrModelClosed
@@ -156,7 +165,54 @@ func (v *Voice) SynthesizeFromIDs(ctx context.Context, req *SynthesisRequest) (*
 	if err := validateScales(req.NoiseScale, req.LengthScale, req.NoiseW); err != nil {
 		return nil, err
 	}
+	if err := checkSpeakerID(v.config, req.SpeakerID); err != nil {
+		return nil, err
+	}
+	if err := checkPhonemeIDRange(v.config, req.PhonemeIDs); err != nil {
+		return nil, err
+	}
 	return v.synthesizeRequest(ctx, req)
+}
+
+// symbolCount is the number of phoneme IDs the model takes: config.json's
+// num_symbols when it is > 0, else the largest phoneme_id_map ID + 1, else
+// 0 (no bound) (docs/spec/inference-input-contract.toml [phoneme_ids.jsonl]
+// upper_bound).
+func (c *VoiceConfig) symbolCount() int64 {
+	if c == nil {
+		return 0
+	}
+	if c.NumSymbols > 0 {
+		return int64(c.NumSymbols)
+	}
+	var n int64
+	for _, ids := range c.PhonemeIDMap {
+		for _, id := range ids {
+			if id+1 > n {
+				n = id + 1
+			}
+		}
+	}
+	return n
+}
+
+// checkPhonemeIDRange returns a *PhonemeIDsError (PhonemeIDsErrOutOfRange)
+// for a negative ID or one >= the model's symbol count.
+func checkPhonemeIDRange(cfg *VoiceConfig, ids []int64) error {
+	n := cfg.symbolCount()
+	for i, id := range ids {
+		if id < 0 || (n > 0 && id >= n) {
+			want := "want an id >= 0"
+			if n > 0 {
+				want = fmt.Sprintf("the model takes 0 to %d", n-1)
+			}
+			return &PhonemeIDsError{
+				Code:   PhonemeIDsErrOutOfRange,
+				Detail: fmt.Sprintf("element %d is %d; %s", i, id, want),
+			}
+		}
+	}
+	return nil
 }
 
 // synthesizeRequest runs one request through the engine, splitting it at

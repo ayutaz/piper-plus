@@ -11,6 +11,7 @@
 #include <fstream>
 #include <limits>
 #include <locale>
+#include <mutex>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -504,7 +505,22 @@ void loadModel(std::string modelPath, ModelSession &session,
   auto modelPathStr = modelPath.c_str();
 #endif
 
-  session.onnx = Ort::Session(session.env, modelPathStr, session.options);
+  // A model file that is not there, or that onnxruntime cannot load, is one
+  // contract line (docs/spec/inference-input-contract.toml [model_file]):
+  // "piper-plus: model: missing (<path>)" / "...: invalid-onnx (<path>:
+  // <reason>)". The C API returns it with PIPER_PLUS_ERR_MODEL.
+  {
+      std::error_code existsError;
+      if (!std::filesystem::exists(std::filesystem::path(modelPath), existsError)) {
+          throw std::runtime_error("piper-plus: model: missing (" + modelPath + ")");
+      }
+  }
+  try {
+      session.onnx = Ort::Session(session.env, modelPathStr, session.options);
+  } catch (const Ort::Exception& e) {
+      throw std::runtime_error("piper-plus: model: invalid-onnx (" + modelPath + ": " + e.what() +
+                               ")");
+  }
 
   auto endTime = std::chrono::steady_clock::now();
   spdlog::debug("Loaded onnx model in {} second(s)",
@@ -650,7 +666,21 @@ void loadVoice(PiperConfig &config, std::string modelPath,
   if (!modelConfigFile.is_open()) {
     throw std::runtime_error("Failed to open model config file: " + modelConfigPath);
   }
-  voice.configRoot = json::parse(modelConfigFile);
+  // A config.json that is not JSON is one contract line
+  // (docs/spec/inference-input-contract.toml [config_file.error_codes]
+  // invalid-json), not nlohmann's own text: the CLI prints it as its one
+  // error line and the C API returns it with PIPER_PLUS_ERR_CONFIG.
+  try {
+      voice.configRoot = json::parse(modelConfigFile);
+  } catch (const json::parse_error& e) {
+      throw std::runtime_error("piper-plus: config: invalid-json (" + modelConfigPath + ": " +
+                               e.what() + ")");
+  }
+  if (!voice.configRoot.is_object()) {
+      throw std::runtime_error("piper-plus: config: invalid-json (" + modelConfigPath +
+                               ": the top level is " + voice.configRoot.type_name() +
+                               ", expected an object)");
+  }
 
   parsePhonemizeConfig(voice.configRoot, voice.phonemizeConfig);
   parseSynthesisConfig(voice.configRoot, voice.synthesisConfig);
@@ -856,6 +886,36 @@ void checkSpeakerEmbeddingWidth(const std::vector<float>& embedding, const Model
     }
 }
 
+void checkSpeakerId(int64_t speakerId, const ModelConfig& modelConfig) {
+    if (speakerId < 0) {
+        throw std::invalid_argument("piper-plus: speaker_id: out-of-range (got " +
+                                    std::to_string(speakerId) + "; a speaker id is >= 0)");
+    }
+    if (modelConfig.numSpeakers > 1 && speakerId >= modelConfig.numSpeakers) {
+        throw std::invalid_argument("piper-plus: speaker_id: out-of-range (got " +
+                                    std::to_string(speakerId) + "; expected [0, " +
+                                    std::to_string(modelConfig.numSpeakers) + "))");
+    }
+}
+
+namespace {
+// The voices already told that they synthesize without a speaker embedding
+// (inference-input-contract.toml [speaker_embedding.no_embedding_warning]: at
+// most once per loaded voice, through spdlog so --quiet silences it; it used
+// to go to std::cerr for every synthesis). Keyed by the session's address
+// rather than a new ModelSession field, so the struct's layout stays as it is.
+std::mutex g_noEmbeddingWarnedMutex;
+std::set<const ModelSession*> g_noEmbeddingWarned;
+
+void warnNoEmbeddingOnce(const ModelSession& session) {
+    {
+        std::lock_guard<std::mutex> lock(g_noEmbeddingWarnedMutex);
+        if (!g_noEmbeddingWarned.insert(&session).second) return;
+    }
+    spdlog::warn("Model expects 'speaker_embedding' but none provided; using zero vector");
+}
+}  // namespace
+
 // Buffers (phonemeIdsBuf, etc.) are written by this function and MUST remain
 // alive until after session.onnx.Run() returns, because Ort::Value::CreateTensor
 // holds a raw pointer into them.
@@ -932,9 +992,7 @@ buildInputTensors(
   // Both feed vectors of session.speakerEmbeddingDim, resolved at load.
   if (session.hasSpeakerEmbedding) {
       if (inputs.speakerEmbedding.empty()) {
-          std::cerr
-              << "WARNING: Model expects 'speaker_embedding' but none provided; using zero vector"
-              << std::endl;
+          warnNoEmbeddingOnce(session);
           speakerEmbBuf.assign(static_cast<size_t>(session.speakerEmbeddingDim), 0.0f);
       } else {
           speakerEmbBuf = inputs.speakerEmbedding;  // copy

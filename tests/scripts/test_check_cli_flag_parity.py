@@ -894,6 +894,8 @@ def test_jsonl_language_id_drift_fails(mutate, expected):
         ("combined_codes", "ignore-unknown"),
         ("numeric_id_over_http", "fallback"),
         ("known_differences", []),
+        # B-5: a map-less openjtalk model reads Japanese whatever --language says.
+        ("no_map_openjtalk", "warn-and-continue"),
     ],
 )
 def test_language_resolution_second_stage_rules_are_pinned(key, value):
@@ -904,3 +906,59 @@ def test_language_resolution_second_stage_rules_are_pinned(key, value):
 
     failures = gate._language_resolution_failures(contract)
     assert any(f"[language_resolution].{key} must be" in failure for failure in failures)
+
+
+def test_speaker_and_output_timing_rules_hold_on_the_contract():
+    gate = _load()
+    contract = gate._load_contract()
+    assert gate._speaker_resolution_failures(contract) == []
+    assert gate._output_timing_failures(contract) == []
+
+
+@pytest.mark.parametrize(
+    ("mutate", "expected"),
+    [
+        (lambda c: c.pop("speaker_resolution"), "[speaker_resolution] is missing"),
+        (
+            lambda c: c["speaker_resolution"].update(speaker_with_embedding="error"),
+            "speaker_with_embedding must be 'both-fed'",
+        ),
+        (
+            lambda c: c["speaker_resolution"].update(line_over_flag="flag"),
+            "line_over_flag must be 'line'",
+        ),
+        (
+            lambda c: c["speaker_resolution"].update(negative="ignored"),
+            "negative must be 'out-of-range'",
+        ),
+        (
+            lambda c: c["speaker_resolution"].pop("upper_bound"),
+            "upper_bound must be 'num-speakers-above-1'",
+        ),
+        (
+            lambda c: c["speaker_resolution"].update(
+                fixture="tests/fixtures/onnx_io_kinds/no_such.json"
+            ),
+            "[speaker_resolution].fixture missing",
+        ),
+    ],
+)
+def test_speaker_resolution_drift_fails(mutate, expected):
+    """B-2: --speaker with --speaker-embedding, the line over the flag and the
+    negative id stay in the contract."""
+    gate = _load()
+    contract = copy.deepcopy(gate._load_contract())
+    mutate(contract)
+
+    failures = gate._speaker_resolution_failures(contract)
+    assert any(expected in failure for failure in failures), failures
+
+
+def test_output_timing_known_difference_is_pinned():
+    """B-5: dropping the timing file name row fails the gate."""
+    gate = _load()
+    contract = copy.deepcopy(gate._load_contract())
+    contract["output_timing"]["known_differences"] = []
+
+    failures = gate._output_timing_failures(contract)
+    assert any("per-runtime-timing-file-names" in failure for failure in failures), failures

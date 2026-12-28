@@ -39,6 +39,9 @@ enum LanguageChoice {
 /// - [`SUPPORTED_LANGUAGES`] に無いコードはエラー。
 /// - map があり、そのコード (pt の方言は `"pt"`) が map に無ければエラー。
 ///   メッセージに指定されたコードと map のコード一覧を入れる。
+/// - どちらのエラーも 1 行の `piper-plus: language_id: unknown-language-code
+///   (...)` (`docs/spec/inference-input-contract.toml`
+///   `[language_id.error_codes]`、exit 1)。
 /// - map が無いモデルでは [`LanguageChoice::Unmapped`]。
 /// - `""` は `--language` なしと同じ (自動判定、Issue #1399)。
 fn resolve_cli_language(language: Option<&str>, config: &VoiceConfig) -> Result<LanguageChoice> {
@@ -47,7 +50,8 @@ fn resolve_cli_language(language: Option<&str>, config: &VoiceConfig) -> Result<
     };
     if !SUPPORTED_LANGUAGES.contains(&code) {
         anyhow::bail!(
-            "Unsupported language: '{}'. Supported languages: {}",
+            "{}('{}' is not a supported language code; supported: {})",
+            config::UNKNOWN_LANGUAGE_CODE_PREFIX,
             code,
             SUPPORTED_LANGUAGES.join(", "),
         );
@@ -61,7 +65,8 @@ fn resolve_cli_language(language: Option<&str>, config: &VoiceConfig) -> Result<
             code: code.to_string(),
         }),
         Err(_) => anyhow::bail!(
-            "Language '{}' is not available in this model. Available: {}",
+            "{}('{}' is not in this model's language_id_map; available: {})",
+            config::UNKNOWN_LANGUAGE_CODE_PREFIX,
             code,
             config.available_languages().join(", "),
         ),
@@ -99,6 +104,56 @@ fn check_jsonl_language_id(
         *warned = true;
     }
     Ok(())
+}
+
+/// The context of an error found on a JSONL line: the error line ends with
+/// `[JSONL line N]` (N = the physical stdin line, blank lines counted;
+/// `docs/spec/inference-input-contract.toml` `[jsonl]`).
+#[derive(Debug, Clone, Copy)]
+struct JsonlLine(usize);
+
+impl std::fmt::Display for JsonlLine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "JSONL line {}", self.0)
+    }
+}
+
+fn jsonl_line_context(line_number: usize) -> JsonlLine {
+    JsonlLine(line_number)
+}
+
+/// The CLI's `--speaker` / `--speaker-embedding` for a JSONL line: the
+/// line's value wins, the flag fills only a `null` / missing key
+/// (`docs/spec/cli-flag-contract.toml` `[speaker_resolution]`
+/// line_over_flag).
+fn apply_cli_speaker(
+    request: &mut SynthesisRequest,
+    speaker: Option<i64>,
+    embedding: Option<&Vec<f32>>,
+) {
+    if request.speaker_id.is_none() {
+        request.speaker_id = speaker;
+    }
+    if request.speaker_embedding.is_none() {
+        request.speaker_embedding = embedding.cloned();
+    }
+}
+
+/// A JSONL `phoneme_ids` line against the model, before inference: the
+/// phoneme ids ([`VoiceConfig::check_phoneme_ids`]), the speaker id
+/// ([`VoiceConfig::check_speaker_id`]) and the language id
+/// ([`check_jsonl_language_id`]).
+fn check_jsonl_request(
+    request: &mut SynthesisRequest,
+    config: &VoiceConfig,
+    quiet: bool,
+    warned: &mut bool,
+) -> Result<()> {
+    config.check_phoneme_ids(&request.phoneme_ids)?;
+    if let Some(sid) = request.speaker_id {
+        config.check_speaker_id(sid)?;
+    }
+    check_jsonl_language_id(request, config, quiet, warned)
 }
 
 /// map の無いモデルで JSONL の `language_id` が指定されたときの警告
@@ -377,40 +432,49 @@ impl StreamUnit {
 
 /// JSONL stdin の 1 行を合成単位にする。`phoneme_ids` の行は非 streaming と
 /// 同じ [`JsonlUtterance::parse`] で読み (prosody_features の検証込み)、
-/// 1 行 = 1 単位。`text` の行は文単位。CLI の `--speaker` /
-/// `--speaker-embedding` は行の値より優先する。
+/// 同じ [`check_jsonl_request`] でモデルに照らして、1 行 = 1 単位。`text`
+/// の行 (`phoneme_ids` を持たず `text` が文字列) は文単位。行の
+/// `speaker_id` / `speaker_embedding` が CLI の `--speaker` /
+/// `--speaker-embedding` より優先する ([`apply_cli_speaker`])。
 fn jsonl_stream_units(
     line: &str,
     params: &SynthesisParams,
     dict: Option<&CustomDictionary>,
+    config: &VoiceConfig,
+    quiet: bool,
+    language_warned: &mut bool,
 ) -> Result<Vec<StreamUnit>> {
     let line = line.trim();
     if line.is_empty() {
         return Ok(Vec::new());
     }
-    let value: serde_json::Value = serde_json::from_str(line)?;
-    if value.get("phoneme_ids").is_some() {
+    let object = piper_plus::input::parse_jsonl_object(line)?;
+    let text = match (object.get("phoneme_ids"), object.get("text")) {
+        (None, Some(serde_json::Value::String(text))) => Some(text),
+        _ => None,
+    };
+    let Some(text) = text else {
         let mut request = JsonlUtterance::parse(line)?.to_request(
             params.noise_scale,
             params.length_scale,
             params.noise_w,
         );
-        if params.speaker_id.is_some() {
-            request.speaker_id = params.speaker_id;
-        }
-        if params.speaker_embedding.is_some() {
-            request.speaker_embedding = params.speaker_embedding.clone();
-        }
+        apply_cli_speaker(
+            &mut request,
+            params.speaker_id,
+            params.speaker_embedding.as_ref(),
+        );
+        check_jsonl_request(&mut request, config, quiet, language_warned)?;
         return Ok(vec![StreamUnit::Phonemes(request)]);
-    }
-    let Some(text) = value.get("text").and_then(serde_json::Value::as_str) else {
-        anyhow::bail!("a JSONL line needs \"phoneme_ids\" or \"text\"");
     };
     // `[runtime_feed.jsonl_ids]`: a JSON integer >= 0 or null, as on a
     // `phoneme_ids` line; "1", 1.5 or -1 is an error, not "not given".
-    let line_speaker_id = piper_plus::input::jsonl_id("speaker_id", value.get("speaker_id"))?;
-    piper_plus::input::jsonl_id("language_id", value.get("language_id"))?;
-    let speaker_id = params.speaker_id.or(line_speaker_id);
+    let line_speaker_id = piper_plus::input::jsonl_id("speaker_id", object.get("speaker_id"))?;
+    piper_plus::input::jsonl_id("language_id", object.get("language_id"))?;
+    let speaker_id = line_speaker_id.or(params.speaker_id);
+    if let Some(sid) = speaker_id {
+        config.check_speaker_id(sid)?;
+    }
     // 1 行 = 1 入力: Strategy C は行全体 (辞書適用後の文をつないだもの) で
     // 1 回だけ判定する。`PiperVoice::synthesize_sentences` と同じ判定。
     let sentences = stream_sentences(text, dict);
@@ -438,8 +502,14 @@ where
     let mut written = 0;
     for chunk in chunks {
         let idx = written + 1;
-        let (label, result, has_silence) =
-            chunk.with_context(|| format!("Synthesis failed for chunk {idx}"))?;
+        // An error of a JSONL line ends with its `[JSONL line N]` only.
+        let (label, result, has_silence) = chunk.map_err(|e| {
+            if e.downcast_ref::<JsonlLine>().is_some() {
+                e
+            } else {
+                e.context(format!("Synthesis failed for chunk {idx}"))
+            }
+        })?;
         let mut audio_data = result.audio;
         // SSML の単位はライブラリが文末無音を付け済み (#1080)。
         if !has_silence {
@@ -584,31 +654,28 @@ fn run_streaming(
             voice: None,
         };
         let mut language_warned = false;
-        let units = std::io::BufRead::lines(std::io::stdin().lock())
-            .enumerate()
-            .flat_map(|(i, line)| {
+        // [JSONL line N] は stdin の物理行 (空の行も数える)。
+        let units = piper_plus::input::JsonlLines::new(std::io::stdin().lock()).flat_map(
+            |(number, line)| {
                 let units = line
-                    .context("Failed to read stdin")
-                    .and_then(|line| jsonl_stream_units(&line, &params, dict))
-                    .and_then(|mut units| {
-                        for unit in &mut units {
-                            if let StreamUnit::Phonemes(request) = unit {
-                                check_jsonl_language_id(
-                                    request,
-                                    voice_config,
-                                    cli.quiet,
-                                    &mut language_warned,
-                                )?;
-                            }
-                        }
-                        Ok(units)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|line| {
+                        jsonl_stream_units(
+                            &line,
+                            &params,
+                            dict,
+                            voice_config,
+                            cli.quiet,
+                            &mut language_warned,
+                        )
                     })
-                    .with_context(|| format!("Failed to parse JSONL line {}", i + 1));
+                    .with_context(|| jsonl_line_context(number));
                 match units {
                     Ok(units) => units.into_iter().map(Ok).collect(),
                     Err(e) => vec![Err(e)],
                 }
-            });
+            },
+        );
         let chunks = units.map(|unit: Result<StreamUnit>| {
             let unit = unit?;
             let label = unit.label();
@@ -1044,6 +1111,70 @@ fn error_line(err: &anyhow::Error) -> String {
     line.replace(['\r', '\n'], " ")
 }
 
+/// `--model` given as a path (it has a path separator or ends with `.onnx`)
+/// that names no file: `piper-plus: model: missing (<path>: ...)`. A model
+/// name or alias is resolved by `resolve_model_path`.
+fn check_model_path(model: &Path) -> Result<()> {
+    let text = model.to_string_lossy();
+    let path_like = text.contains('/')
+        || text.contains(std::path::MAIN_SEPARATOR)
+        || text.to_ascii_lowercase().ends_with(".onnx");
+    if path_like && !text.contains("://") && std::fs::metadata(model).is_err() {
+        anyhow::bail!(
+            "piper-plus: model: missing ({}: no such file)",
+            model.display()
+        );
+    }
+    Ok(())
+}
+
+/// A file the CLI reads, checked before it is used:
+/// `piper-plus: <field>: missing (<path>: <OS error>)` when there is no file.
+fn check_input_file(field: &str, path: &Path) -> Result<()> {
+    match std::fs::metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            anyhow::bail!("piper-plus: {field}: missing ({}: {e})", path.display())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Find and read config.json (`docs/spec/inference-input-contract.toml`
+/// `[config_file]`): `--config` (or `PIPER_PLUS_DEFAULT_CONFIG`) when given,
+/// else `<model>.onnx.json`, else `config.json` beside the model.
+///
+/// - no file at the given path, or none beside the model:
+///   `piper-plus: config: missing (...)`;
+/// - a path that exists but cannot be read (a directory, no permission):
+///   `piper-plus: config: unreadable (<path>: <OS error>)`.
+fn load_cli_config(model_path: &Path, config_arg: Option<&Path>) -> Result<(PathBuf, VoiceConfig)> {
+    let config_path = match config_arg {
+        Some(path) => path.to_path_buf(),
+        None => config::VoiceConfig::resolve_config_path(model_path, None).map_err(|_| {
+            anyhow::anyhow!(
+                "piper-plus: config: missing (no {} or config.json beside {}; pass --config)",
+                model_path.with_extension("onnx.json").display(),
+                model_path.display()
+            )
+        })?,
+    };
+    let content = std::fs::read_to_string(&config_path).map_err(|e| {
+        let code = if e.kind() == std::io::ErrorKind::NotFound {
+            "missing"
+        } else {
+            "unreadable"
+        };
+        anyhow::anyhow!(
+            "piper-plus: config: {code} ({}: {e})",
+            config_path.display()
+        )
+    })?;
+    tracing::info!("Config: {}", config_path.display());
+    let voice_config =
+        VoiceConfig::from_json_str(&content).context("Failed to load config.json")?;
+    Ok((config_path, voice_config))
+}
+
 fn main() -> std::process::ExitCode {
     match run() {
         Ok(()) => std::process::ExitCode::SUCCESS,
@@ -1240,19 +1371,13 @@ fn run() -> Result<()> {
         );
     }
 
-    // Speaker conditioning フラグの排他チェック (model 読み込みより前に fail-fast)。
-    // これはフラグの規則 (C# / Go の CLI も同じ)。ライブラリの
-    // `SynthesisRequest` と JSONL の 1 行は speaker_id と speaker_embedding を
-    // 両方受け、sid を宣言するグラフには両方を渡す
-    // (`docs/spec/onnx-io-signature.toml` `[runtime_feed]`)。
+    // `--reference-audio` と `--speaker-embedding` はどちらも埋め込みを決める
+    // ので排他 (model 読み込みより前に fail-fast)。`--speaker` はどちらとも
+    // 併用でき、sid を宣言するグラフには両方を渡す
+    // (`docs/spec/cli-flag-contract.toml` `[speaker_resolution]`
+    // speaker_with_embedding、`docs/spec/onnx-io-signature.toml` `[runtime_feed]`)。
     if cli.reference_audio.is_some() && cli.speaker_embedding.is_some() {
         anyhow::bail!("--reference-audio and --speaker-embedding are mutually exclusive");
-    }
-    if cli.speaker.is_some() && cli.speaker_embedding.is_some() {
-        anyhow::bail!("--speaker-id and --speaker-embedding are mutually exclusive");
-    }
-    if cli.speaker.is_some() && cli.reference_audio.is_some() {
-        anyhow::bail!("--speaker-id and --reference-audio are mutually exclusive");
     }
 
     // --noise-scale / --length-scale / --noise-w の範囲検査 (#1084、
@@ -1281,24 +1406,30 @@ fn run() -> Result<()> {
             anyhow::anyhow!("--model is required for synthesis (or set PIPER_PLUS_DEFAULT_MODEL env var). Only --list-devices, --list-models, and --download-model work without it.")
         })?;
         let model_str = model_str.to_string_lossy();
+        // パスの形 (区切り文字を含む / .onnx で終わる) でファイルが無ければ、
+        // モデル名として探さずに `piper-plus: model: missing` で止める
+        // (`docs/spec/inference-input-contract.toml` `[model_file]`)。
+        check_model_path(model_arg.as_deref().unwrap_or(Path::new("")))?;
         // 入力 (名前・パス・URL) で判定し、解決後のファイル名でも判定する
         // (部分一致や説明一致で解決したときもファイル名で拾うため)。
         print_model_notice_once(&[&model_str]);
+        // No file and no model of that name: `piper-plus: model: missing`.
         let resolved =
             piper_plus::model_download::resolve_model_path(&model_str, model_dir_arg.as_deref())
-                .context("Failed to resolve model")?;
+                .map_err(|e| match e {
+                    piper_plus::PiperError::ModelLoad(message) if message.contains("not found") => {
+                        anyhow::anyhow!("piper-plus: model: missing ({model_str}: {message})")
+                    }
+                    other => anyhow::Error::new(other).context("Failed to resolve model"),
+                })?;
         print_model_notice_once(&[&resolved.to_string_lossy()]);
         resolved
     };
 
-    // config.json 検出 (env: PIPER_PLUS_DEFAULT_CONFIG)
-    let config_path = config::VoiceConfig::resolve_config_path(&model_path, config_arg.as_deref())
-        .context("config.json not found")?;
-
-    tracing::info!("Config: {}", config_path.display());
-
-    // 設定読み込み
-    let voice_config = VoiceConfig::load(&config_path).context("Failed to load config.json")?;
+    // config.json 検出 (env: PIPER_PLUS_DEFAULT_CONFIG) と読み込み。無い・
+    // 読めないは `piper-plus: config: missing` / `unreadable` の 1 行
+    // (`docs/spec/inference-input-contract.toml` `[config_file]`)。
+    let (config_path, voice_config) = load_cli_config(&model_path, config_arg.as_deref())?;
 
     tracing::info!(
         "Model: speakers={}, languages={}, type={:?}",
@@ -1306,6 +1437,26 @@ fn run() -> Result<()> {
         voice_config.num_languages,
         voice_config.phoneme_type,
     );
+
+    // --speaker の範囲 (`docs/spec/cli-flag-contract.toml` `[speaker_resolution]`):
+    // 負の ID と、num_speakers > 1 のときの num_speakers 以上は、モデルを読む前に
+    // `piper-plus: speaker_id: out-of-range` で止める (全入力モード)。
+    if let Some(sid) = cli.speaker {
+        voice_config.check_speaker_id(sid)?;
+    }
+
+    // --text / --batch はテキストを phoneme_id_map で ID にする: 無ければ
+    // モデルを読む前に `piper-plus: config: missing-field` で止める。
+    if (cli.text.is_some() || cli.batch.is_some())
+        && !cli.test_mode
+        && voice_config.phoneme_id_map.is_empty()
+    {
+        anyhow::bail!(
+            "piper-plus: config: missing-field ({}: phoneme_id_map is missing; --text and --batch \
+             need it)",
+            config_path.display()
+        );
+    }
 
     // 出力ディレクトリ作成
     // (`docs/spec/output-file-contract.toml` `[output_dir]`: 親ごと作る。
@@ -1356,6 +1507,11 @@ fn run() -> Result<()> {
         Some(read_speaker_embedding_values(emb_path)?)
     } else if let Some(ref ref_audio) = cli.reference_audio {
         let enc_model = cli.speaker_encoder_model.as_ref().unwrap();
+        // 参照音声を先に、次にエンコーダーを見る: 無ければ
+        // `piper-plus: speaker_audio: missing` / `speaker_encoder: missing`
+        // (`docs/spec/inference-input-contract.toml` `[speaker_audio]`)。
+        check_input_file("speaker_audio", ref_audio)?;
+        check_input_file("speaker_encoder", enc_model)?;
         tracing::info!("Loading speaker encoder: {}", enc_model.display());
         let mut encoder = piper_plus::speaker_encoder::SpeakerEncoder::new(enc_model)
             .context("Failed to load speaker encoder model")?;
@@ -1624,12 +1780,15 @@ fn run() -> Result<()> {
         }
 
         let stdin = std::io::stdin();
-        let reader = JsonlReader::new(stdin.lock());
+        let mut reader = JsonlReader::new(stdin.lock());
         let mut utt_count = 0u64;
         let mut language_warned = false;
 
-        for result in reader {
-            let utterance = result.context("Failed to parse JSONL line")?;
+        while let Some(result) = reader.next() {
+            // [JSONL line N] は stdin の物理行 (空の行も数える、
+            // `docs/spec/inference-input-contract.toml` `[jsonl]`)。
+            let line_number = reader.line_number();
+            let utterance = result.with_context(|| jsonl_line_context(line_number))?;
             utt_count += 1;
 
             // output_file を先に取り出す (to_request が self を消費するため)
@@ -1641,16 +1800,14 @@ fn run() -> Result<()> {
             let mut request =
                 utterance.to_request(scales.noise_scale, scales.length_scale, scales.noise_w);
 
-            // CLI の speaker_id / speaker_embedding でオーバーライド
-            if let Some(sid) = cli.speaker {
-                request.speaker_id = Some(sid);
-            }
-            if speaker_emb.is_some() {
-                request.speaker_embedding = speaker_emb.clone();
-            }
-            // 行の language_id をモデルに照らす (範囲外は推論の前にエラー)
-            check_jsonl_language_id(&mut request, &voice_config, cli.quiet, &mut language_warned)
-                .with_context(|| format!("JSONL line {utt_count}"))?;
+            // 行の speaker_id / speaker_embedding が CLI のフラグより優先する。
+            // 行の null / キー無しのときだけフラグの値を使う
+            // (`docs/spec/cli-flag-contract.toml` `[speaker_resolution]`
+            // line_over_flag)。行の `[]` はフラグで打ち消さず wrong-dim。
+            apply_cli_speaker(&mut request, cli.speaker, speaker_emb.as_ref());
+            // 行をモデルに照らす (範囲外は推論の前にエラー)
+            check_jsonl_request(&mut request, &voice_config, cli.quiet, &mut language_warned)
+                .with_context(|| jsonl_line_context(line_number))?;
 
             // 推論実行
             let synthesis = piper_plus::segments::synthesize_phoneme_silence(
@@ -1910,6 +2067,14 @@ fn npy_shape(s: &str) -> Option<Vec<usize>> {
 
 #[cfg(test)]
 mod tests {
+    /// [`jsonl_stream_units`] against a config that bounds nothing (one
+    /// speaker, no symbol count, three languages without a map).
+    fn stream_units(line: &str, params: &SynthesisParams) -> Result<Vec<StreamUnit>> {
+        let config = VoiceConfig::from_json_str(r#"{"num_languages": 3}"#)?;
+        let mut warned = false;
+        jsonl_stream_units(line, params, None, &config, true, &mut warned)
+    }
+
     use super::*;
     use std::io::Write;
 
@@ -1970,11 +2135,11 @@ mod tests {
                 "piper-plus: language_id: wrong-dtype",
             ),
         ] {
-            let err = jsonl_stream_units(line, &params, None).expect_err(line);
+            let err = stream_units(line, &params).expect_err(line);
             let msg = error_line(&err);
             assert!(msg.starts_with(prefix), "{line}: {msg}");
         }
-        let units = jsonl_stream_units(r#"{"text": "One.", "speaker_id": null}"#, &params, None)
+        let units = stream_units(r#"{"text": "One.", "speaker_id": null}"#, &params)
             .expect("null speaker_id");
         assert!(matches!(
             &units[0],
@@ -2551,8 +2716,12 @@ mod tests {
             let err = resolve_cli_language(Some(code), &config)
                 .unwrap_err()
                 .to_string();
+            assert!(
+                err.starts_with(config::UNKNOWN_LANGUAGE_CODE_PREFIX),
+                "{err}"
+            );
             assert!(err.contains(&format!("'{code}'")), "{err}");
-            assert!(err.contains("Available: en, es, fr, ja, pt, zh"), "{err}");
+            assert!(err.contains("available: en, es, fr, ja, pt, zh"), "{err}");
         }
         Ok(())
     }
@@ -2565,7 +2734,10 @@ mod tests {
                 .unwrap_err()
                 .to_string();
             assert!(
-                err.contains(&format!("Unsupported language: '{code}'")),
+                err.starts_with(&format!(
+                    "{}('{code}' is not a supported language code",
+                    config::UNKNOWN_LANGUAGE_CODE_PREFIX
+                )),
                 "{err}"
             );
             assert!(err.contains("pt-BR, pt-br, pt-PT, pt-pt"), "{err}");
@@ -2630,7 +2802,10 @@ mod tests {
                 .map(|e| e.to_string())
                 .unwrap_or_default();
             assert!(
-                err.contains(&format!("Unsupported language: '{code}'")),
+                err.starts_with(&format!(
+                    "{}('{code}' is not a supported language code",
+                    config::UNKNOWN_LANGUAGE_CODE_PREFIX
+                )),
                 "{code}: {err}"
             );
         }
@@ -2890,12 +3065,9 @@ mod tests {
             assert!(stream_sentences(input, None).is_empty(), "{input:?}");
             let params = SynthesisParams::default();
             let line = format!("{{\"text\": {}}}", serde_json::to_string(input)?);
-            assert!(
-                jsonl_stream_units(&line, &params, None)?.is_empty(),
-                "{line}"
-            );
+            assert!(stream_units(&line, &params)?.is_empty(), "{line}");
         }
-        assert!(jsonl_stream_units("   ", &SynthesisParams::default(), None)?.is_empty());
+        assert!(stream_units("   ", &SynthesisParams::default())?.is_empty());
 
         let calls = std::cell::Cell::new(0usize);
         let chunks =
@@ -2934,11 +3106,12 @@ mod tests {
 
     /// Rule 4: a JSONL `phoneme_ids` line is one unit read like the
     /// non-streaming path (prosody_features and all); `--speaker` /
-    /// `--speaker-embedding` (rule 6) override the line.
+    /// `--speaker-embedding` fill only what the line leaves out
+    /// (`docs/spec/cli-flag-contract.toml` `[speaker_resolution]`).
     #[test]
     fn streaming_jsonl_phoneme_ids_line_is_one_unit() -> TestResult {
         let line = r#"{"phoneme_ids": [1, 10, 0, 2], "speaker_id": 4, "language_id": 2, "prosody_features": [null, [1, 2, 3], {"a1": -1, "a2": 0, "a3": 5}, null]}"#;
-        let units = jsonl_stream_units(line, &SynthesisParams::default(), None)?;
+        let units = stream_units(line, &SynthesisParams::default())?;
         let [StreamUnit::Phonemes(request)] = units.as_slice() else {
             return Err(format!("one phoneme unit expected: {units:?}").into());
         };
@@ -2954,17 +3127,26 @@ mod tests {
             speaker_id: Some(7),
             ..SynthesisParams::default()
         };
-        let units = jsonl_stream_units(line, &params, None)?;
+        let units = stream_units(line, &params)?;
         let [StreamUnit::Phonemes(request)] = units.as_slice() else {
             return Err("one phoneme unit expected".into());
         };
-        assert_eq!(request.speaker_id, Some(7), "--speaker wins over the line");
+        assert_eq!(
+            request.speaker_id,
+            Some(4),
+            "the line's speaker_id wins over --speaker (line_over_flag)"
+        );
+        let units = stream_units(r#"{"phoneme_ids": [1, 2]}"#, &params)?;
+        let [StreamUnit::Phonemes(request)] = units.as_slice() else {
+            return Err("one phoneme unit expected".into());
+        };
+        assert_eq!(request.speaker_id, Some(7), "--speaker fills a missing key");
 
         let params = SynthesisParams {
             speaker_embedding: Some(vec![0.5; 192]),
             ..SynthesisParams::default()
         };
-        let units = jsonl_stream_units(r#"{"phoneme_ids": [1, 2]}"#, &params, None)?;
+        let units = stream_units(r#"{"phoneme_ids": [1, 2]}"#, &params)?;
         let [StreamUnit::Phonemes(request)] = units.as_slice() else {
             return Err("one phoneme unit expected".into());
         };
@@ -2976,10 +3158,9 @@ mod tests {
     /// with neither field, or a bad prosody shape, is an error, not skipped.
     #[test]
     fn streaming_jsonl_text_line_is_split_into_sentences() -> TestResult {
-        let units = jsonl_stream_units(
+        let units = stream_units(
             r#"{"text": "One. Two.", "speaker_id": 2}"#,
             &SynthesisParams::default(),
-            None,
         )?;
         assert_eq!(texts(&units), vec!["One.", "Two."]);
         assert!(units.iter().all(|unit| matches!(
@@ -2990,17 +3171,17 @@ mod tests {
             }
         )));
 
-        let Err(err) =
-            jsonl_stream_units(r#"{"speaker_id": 1}"#, &SynthesisParams::default(), None)
-        else {
+        let Err(err) = stream_units(r#"{"speaker_id": 1}"#, &SynthesisParams::default()) else {
             return Err("a line without phoneme_ids or text must fail".into());
         };
-        assert!(err.to_string().contains("\"phoneme_ids\" or \"text\""));
+        assert!(
+            error_line(&err).starts_with("piper-plus: phoneme_ids: missing"),
+            "{err}"
+        );
 
-        let Err(err) = jsonl_stream_units(
+        let Err(err) = stream_units(
             r#"{"phoneme_ids": [1, 2], "prosody_features": [null]}"#,
             &SynthesisParams::default(),
-            None,
         ) else {
             return Err("a prosody length mismatch must fail".into());
         };
@@ -3018,7 +3199,7 @@ mod tests {
             (r#"{"text": "Hi. Yes."}"#, true),
             (r#"{"text": "How are you?"}"#, true),
         ] {
-            let units = jsonl_stream_units(line, &SynthesisParams::default(), None)?;
+            let units = stream_units(line, &SynthesisParams::default())?;
             assert!(!units.is_empty(), "{line}");
             for unit in &units {
                 let StreamUnit::Text { input_is_short, .. } = unit else {

@@ -33,7 +33,8 @@ namespace piper {
 
 // Rejected `prosody_features`. what() is
 // "piper-plus: prosody_features: <code> (<details>)"; code() is one of
-// not-a-list / wrong-shape-time-dim / wrong-shape-feature-dim / invalid-element.
+// not-a-list / wrong-shape-time-dim / wrong-shape-feature-dim / invalid-element /
+// out-of-range.
 class JsonlProsodyError : public std::runtime_error {
    public:
     JsonlProsodyError(std::string code, const std::string& details)
@@ -57,6 +58,14 @@ inline int intValue(const nlohmann::json& value, std::size_t index, const char* 
     std::int64_t v = 0;
     if (value.is_number_unsigned()) {
         const auto u = value.get<std::uint64_t>();
+        // An integer above int64 is out-of-range (B-2, case prosody-2p63 of
+        // tests/fixtures/onnx_io_kinds/invalid_input_cases.json), not a
+        // non-integer.
+        if (u > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+            throw JsonlProsodyError("out-of-range", "element " + std::to_string(index) + ": " +
+                                                        what +
+                                                        " is outside int64: " + value.dump());
+        }
         ok = u <= static_cast<std::uint64_t>(std::numeric_limits<int>::max());
         v = static_cast<std::int64_t>(u);
     } else if (value.is_number_integer()) {

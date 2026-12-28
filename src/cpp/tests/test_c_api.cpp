@@ -665,9 +665,12 @@ TEST(CApiCreate, StatusCodeErrOrt) {
 // ===== Boundary value tests for speaker_id / language_id =====
 
 TEST(CApiBoundary, SpeakerIdNegative) {
-    // speaker_id=-1 should be silently ignored by applySynthOptions
-    // (the condition is "if (speaker_id >= 0)"), so it never sets speakerId.
-    // With NULL engine the call returns ERR (null-safety), not a boundary error.
+    // speaker_id=-1 means "not given": applySynthOptions resets the speaker
+    // to the default (0 on a multi-speaker model, none otherwise), and only
+    // -2 and below are out of range (inference-input-contract.toml
+    // [speaker_id]; test_onnx_io_kinds.cpp CApiInvalidInputCases covers it on
+    // a real engine). With NULL engine the call returns ERR (null-safety),
+    // not a boundary error.
     PiperPlusSynthOptions opts = piper_plus_default_options();
     opts.speaker_id = -1;
 

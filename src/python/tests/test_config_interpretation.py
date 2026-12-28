@@ -11,6 +11,7 @@ docker inference server, the docker WebUI and the Hugging Face Space. The
 
 from __future__ import annotations
 
+import io
 import json
 import shutil
 import sys
@@ -303,8 +304,9 @@ def _run_main(tmp_path, session, extra_args=(), *, jsonl=None, **config):
     _write_config(tmp_path / "model.onnx.json", **config)
     out_dir = tmp_path / "out"
     lines = jsonl if jsonl is not None else [{"phoneme_ids": LONG_IDS}]
-    stdin = MagicMock()
-    stdin.__iter__.return_value = iter([json.dumps(line) + "\n" for line in lines])
+    # A text stream without .buffer (a MagicMock would hand the CLI an empty
+    # mock .buffer, which it reads in preference to the text stream).
+    stdin = io.StringIO("".join(json.dumps(line) + "\n" for line in lines))
     argv = [
         "piper_train.infer_onnx",
         "--model",
@@ -435,10 +437,7 @@ class TestInferOnnxCliRealModel:
                 feeds.append(feed)
                 return real.run(output_names, feed)
 
-        stdin = MagicMock()
-        stdin.__iter__.return_value = iter(
-            [json.dumps({"phoneme_ids": [1] + [5] * 30 + [2]}) + "\n"]
-        )
+        stdin = io.StringIO(json.dumps({"phoneme_ids": [1] + [5] * 30 + [2]}) + "\n")
         argv = [
             "piper_train.infer_onnx",
             "--model",
@@ -485,8 +484,7 @@ class TestStreamingCliScales:
                 captured["scales"] = inputs["scales"].tolist()
                 return iter(())
 
-        stdin = MagicMock()
-        stdin.__iter__.return_value = iter([json.dumps({"phoneme_ids": LONG_IDS})])
+        stdin = io.StringIO(json.dumps({"phoneme_ids": LONG_IDS}))
         argv = [
             "piper_train.infer_onnx_streaming",
             "--encoder",

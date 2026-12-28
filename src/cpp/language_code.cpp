@@ -49,8 +49,8 @@ LanguageSelection resolveLanguageCode(const std::string& code, const ModelConfig
 
     auto it = modelConfig.languageIdMap->find(normalized.key);
     if (it == modelConfig.languageIdMap->end()) {
-        throw LanguageCodeError("Unknown language '" + code +
-                                "' (available: " + availableLanguageCodes(modelConfig) + ")");
+        throw LanguageCodeError("piper-plus: language_id: unknown-language-code ('" + code +
+                                "'; available: " + availableLanguageCodes(modelConfig) + ")");
     }
     selection.languageId = it->second;
     return selection;
@@ -64,8 +64,9 @@ LanguageSelection resolveLanguageId(int64_t id, const ModelConfig& modelConfig) 
         return selection;
     }
     if (id < 0 || id >= modelConfig.numLanguages) {
-        throw LanguageCodeError("Language id " + std::to_string(id) + " out of range [0, " +
-                                std::to_string(modelConfig.numLanguages) + ")");
+        throw LanguageCodeError("piper-plus: language_id: out-of-range (language id " +
+                                std::to_string(id) + " is out of range [0, " +
+                                std::to_string(modelConfig.numLanguages) + "))");
     }
     selection.languageId = static_cast<LanguageId>(id);
     return selection;

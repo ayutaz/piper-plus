@@ -286,9 +286,19 @@ fixture_builder = "tests/fixtures/onnx_io_kinds/build_fixtures.py"
 feed_only_declared = true
 # sid: whenever declared (also when a speaker_embedding is given); the
 # caller's speaker id, else 0. A caller that gives both a speaker id and an
-# embedding gets both fed: they are not exclusive (Python / Rust / Go / C# /
-# C++). Not gated on config num_speakers (1 or missing included: case
-# sid-single-speaker-config).
+# embedding gets both fed: they are not exclusive, in every runtime and at
+# every layer, the library call and the CLI alike (--speaker with
+# --speaker-embedding, cli-flag-contract.toml [speaker_resolution]; before
+# B-2 the C# / Go / Rust CLIs refused the pair). Whether sid is fed is not
+# gated on config num_speakers (1 or missing included: case
+# sid-single-speaker-config). The id's range is checked before the session
+# runs, at every entry (CLI flag, JSONL line, public API, HTTP, C API): a
+# negative id is "piper-plus: speaker_id: out-of-range" (onnxruntime's
+# Gather would read it from the end of the table: the last speaker's voice
+# with no error), and so is an id >= num_speakers when config.json gives
+# num_speakers > 1, also on a graph without sid (a zero-shot model with
+# num_speakers 2: case sid-line-at-num-speakers-zero-shot; the id is then
+# checked and not fed) (inference-input-contract.toml [speaker_id]).
 sid = "declared -> speaker id or 0"
 # lid: whenever declared; the language id, else 0. Not gated on config
 # language_id_map or on a language being passed (warmup included; case
@@ -359,18 +369,47 @@ durations_dtype_policy = "warn-and-ignore"
 durations_dtype_warning = "piper-plus: durations: wrong-dtype"
 
 # What a CLI does with these errors (Python runtime / Rust / Go / C# / C++ /
-# WASM Node CLI, and piper_train.infer_onnx):
-# - the error is one line on stderr that starts with "piper-plus: " (the
-#   codes above, speaker_id / language_id codes of
-#   inference-input-contract.toml); no stack trace; non-zero exit.
+# WASM Node CLI, the docker CLI, and piper_train.infer_onnx):
+# - the error is one line on stderr of the form
+#   "piper-plus: <field>: <code> (<details>)" (the codes above, the
+#   speaker_id / speaker_embedding / language_id / phoneme_ids /
+#   prosody_features / config / jsonl / model / speaker_audio /
+#   speaker_encoder codes of inference-input-contract.toml, and
+#   cli-flag-contract.toml [canonical_flag_ranges]); the details in
+#   parentheses are free, and an error of a JSONL line may end with
+#   " [JSONL line N]"; no stack trace, no second line printed by the runtime itself
+#   ([ERR], WARNING:, the JSON parser's text), and no other prefix before
+#   "piper-plus: ".
+# - exit status 1 for every error of the input data, the model or its
+#   config (B-2 D8: the WASM Node CLI's data errors, infer_onnx's and the
+#   Python runtime's --language errors used to exit 2). An argument the
+#   flag parser itself refuses (an unknown flag, a value it cannot parse as
+#   the flag's type) keeps the CLI framework's status and wording (clap /
+#   argparse / the WASM Node CLI 2, System.CommandLine 1). The C++ CLI parses
+#   its arguments by hand: there such an error is one line and exit 1, never
+#   an abort (exit 134): arguments: unknown-option / missing-value / conflict,
+#   <flag>: wrong-dtype for a value it cannot read whole. The WASM Node CLI's
+#   hand-written parser does not refuse a scale value (--noise-w abc reads as
+#   NaN), so that ends as the data error scales: <name>-out-of-range, exit 1.
+# - stdin with no JSONL line (empty, or blank lines only) synthesizes nothing
+#   and exits 0 without an error line, as the canonical does.
 # - a synthesis that fails leaves no output file behind: no 0-byte or
 #   44-byte header-only WAV is created, and an existing file is not
 #   truncated (synthesize first and write after, or write a temporary file
 #   and rename it). Files of lines that succeeded before the failure stay.
+# - with --quiet (where the CLI has it) the error line is the only stderr
+#   line, also for the output errors above (C++ used to print
+#   "WARNING: Model expects 'speaker_embedding' but none provided" on
+#   std::cerr, inference-input-contract.toml
+#   [speaker_embedding.no_embedding_warning]).
 [runtime_feed.cli]
 error_line_prefix = "piper-plus: "
+error_line_format = "piper-plus: <field>: <code> (<details>)"
 stack_trace = false
 leave_output_on_failure = false
+exit_status = 1
+argument_syntax_errors = "the CLI framework's own (status and wording); C++ hand-written parser: one line, exit 1"
+quiet_stderr = "the error line only"
 
 # --output-timing when the durations cannot be used (Python runtime / Rust /
 # Go / C# / C++ CLIs; the WASM Node CLI, piper_train.infer_onnx and the
@@ -416,8 +455,103 @@ shown_with_quiet = true
 # negative integer with "...: out-of-range". The line is refused as one
 # error line, as above; null or a missing key means "not given" (0 when the
 # graph declares the input).
+# The ids are int64 (B-2 D7): an integer above 2^63 - 1 is out-of-range, as
+# is any id outside the model's speakers / languages (inference-input-
+# contract.toml [speaker_id], cli-flag-contract.toml
+# [language_resolution.jsonl_language_id]); before B-2 the training-side
+# Python stopped with a numpy OverflowError traceback. The same int64 limit
+# holds for a phoneme_ids element: an id outside [-2^63, 2^63 - 1] is
+# "piper-plus: phoneme_ids: out-of-range" (inference-input-contract.toml
+# [phoneme_ids.jsonl]; cases pid-2p63 / pid-2p64 / pid-minus-2p63-1). A
+# JSON parser that holds an integer >= 2^64 (or, for a phoneme id, below
+# -2^63) as a float (Rust serde_json, C++ nlohmann) may report wrong-dtype
+# for it instead, for speaker_id / language_id and for a phoneme_ids
+# element alike (the known difference below; the shared
+# fixture lists both codes for those runtimes in expect_any). C# reads the
+# ids as int32 and calls 2^31 and above out-of-range: with the range check
+# every such id is out-of-range anyway, so the code is the same.
 [runtime_feed.jsonl_ids]
 accepted = "JSON integer >= 0"
 non_integer_error = "wrong-dtype"
 negative_error = "out-of-range"
 null_means = "not given"
+max = "int64"
+beyond_int64_error = "out-of-range"
+
+[[runtime_feed.jsonl_ids.known_differences]]
+id = "integer-beyond-2p64-as-float"
+runtime = ["Rust CLI", "C API"]
+what = "serde_json (Rust CLI) and nlohmann::json (C++ CLI) parse a JSON integer >= 2^64 as a float, so speaker_id / language_id 18446744073709551616, or that value (or -9223372036854775809) as a phoneme_ids element, may be refused with wrong-dtype instead of out-of-range (cases sid-line-2p64, pid-2p64, pid-minus-2p63-1)."
+reason = "The line is still refused before inference with one coded line; telling the two apart would need the raw number text (serde_json's arbitrary_precision / raw_value), a parser change for an id no model can have."
+
+# speaker_embedding in a JSONL line (every runtime that reads JSONL;
+# B-2 D1 / D2 / D3). Accepted: a flat array of finite JSON numbers (not a
+# boolean). Everything else is refused before inference with
+# "piper-plus: speaker_embedding: wrong-dtype": a value that is not an array
+# ("abc", 123, {}), an element that is not a number ("0.5", true, null, a
+# nested array) and a number that is not finite (1e400 overflows float64;
+# a runtime whose parser refuses the number reports wrong-dtype too). The
+# type is checked before the width and on every model, also one whose graph
+# does not declare speaker_embedding; a well-typed embedding on such a model
+# is not fed (a warning is the runtime's own). An empty array [] has the
+# right type and the wrong width: wrong-dim
+# ([runtime_feed] speaker_embedding_width_error); before B-2 Go / C# / C++
+# and the npm CLI read it as "no embedding". null or a missing key is "not
+# given". The line's value wins over the CLI flag (--speaker-embedding):
+# only null / a missing key takes the flag's embedding, and [] is wrong-dim
+# even when the flag is given (Rust let the flag win; C# and C++ let [] drop
+# the flag's embedding). The same rule holds for a line's speaker_id over
+# --speaker (cli-flag-contract.toml [speaker_resolution] line_over_flag).
+[runtime_feed.jsonl_speaker_embedding]
+accepted = "flat array of finite JSON numbers (not bool)"
+not_array_error = "wrong-dtype"
+non_number_element_error = "wrong-dtype"
+non_finite_error = "wrong-dtype"
+empty_error = "wrong-dim"
+null_means = "not given"
+type_checked = "when the line is read, on every model"
+width_checked = "when the graph declares speaker_embedding"
+line_over_flag = true
+
+# HTTP servers (Python runtime http_server.py, Go `serve`, docker
+# python-inference /synthesize, /v1/audio/speech, /api/phoneme-timing;
+# B-2 D10). An error of the request's input (speaker_id, language /
+# language_id, speaker_embedding, scales) is 400 and an error of the model
+# ("piper-plus: output: missing" / "piper-plus: output: wrong-dtype") is
+# 500; either way the response's error text is the one contract line. An
+# exception whose text does not start with "piper-plus: " stays the generic
+# 500 (no onnxruntime text in the response). A JSON speaker_id must be a
+# JSON integer: a boolean, a string ("1") or a float is 400 wrong-dtype
+# (Python HTTP converted them; docker checks it in the handler, not with
+# pydantic's 422). A query parameter that is not an integer (Go
+# ?speaker=abc) is 400 wrong-dtype.
+# 400 for a line whose field is speaker_id, language_id, speaker_embedding,
+# scales, phoneme_ids or prosody_features; 500 for model, config and output.
+# FastAPI servers (Python runtime, docker) carry the line in `detail`; the
+# WebUI raises it as the gr.Error message.
+[runtime_feed.http]
+input_error_status = 400
+model_error_status = 500
+body = "the one contract line"
+other_errors = "generic 500, no runtime text"
+json_speaker_id = "JSON integer only (bool / string / float: wrong-dtype)"
+
+# The shared cases of the rules above (B-2). Each CLI case is run through
+# the canonical `python -m piper_train.infer_onnx` by `generator`, which
+# records the exit status, the coded line, whether the session ran and the
+# conditioning inputs fed; api_cases and http_cases take the outcome of the
+# CLI case they name. The runtimes' tests read `fixture` and run every case
+# of their entry points (applies_to); the ledger row `feature` lists them,
+# and tests/scripts/test_invalid_input_cases_contract.py checks that an
+# implemented cell names the fixture.
+# expect.inference = true on an output case (output-missing / output-dtype)
+# records that the canonical ran the session before it found the output; a
+# runtime that reads the outputs the graph declares (Python runtime, Go, C#)
+# refuses before the session with the same line and exit. A test requires
+# that the session did not run only where expect.inference is false.
+[runtime_feed.invalid_input]
+fixture = "tests/fixtures/onnx_io_kinds/invalid_input_cases.json"
+generator = "tests/fixtures/onnx_io_kinds/build_invalid_input_cases.py"
+canonical = "python -m piper_train.infer_onnx"
+feature = "invalid_input_rejection"
+checked_before_inference = true

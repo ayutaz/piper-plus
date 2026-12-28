@@ -3,12 +3,16 @@ package piperplus
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"math"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	ort "github.com/yalue/onnxruntime_go"
@@ -65,6 +69,11 @@ type OnnxEngine struct {
 	// feedObserver, when set (tests only), sees every feed right before the
 	// session runs it ("synthesis" or "warmup"), in inputNames order.
 	feedObserver func(run string, names []string, values []ort.Value)
+	// noEmbeddingWarn logs "model expects 'speaker_embedding' but none was
+	// provided" once per engine (that is, per Voice), not per synthesis
+	// (docs/spec/inference-input-contract.toml
+	// [speaker_embedding.no_embedding_warning]).
+	noEmbeddingWarn sync.Once
 }
 
 // modelIO is what inspectModel reads from the ONNX graph.
@@ -100,11 +109,18 @@ func containsName(infos []ort.InputOutputInfo, name string) bool {
 // second axis of speaker_embedding (see modelIO), whether it declares
 // speaker_embedding_mask, and the element type of the audio output.
 func inspectModel(modelPath string) (*modelIO, error) {
+	// A path with no file is "piper-plus: model: missing", a file ONNX
+	// Runtime cannot read as a model "piper-plus: model: invalid-onnx"
+	// (docs/spec/inference-input-contract.toml [model_file]).
+	if _, err := os.Stat(modelPath); err != nil && errors.Is(err, fs.ErrNotExist) {
+		return nil, &ModelLoadError{Path: modelPath, Err: err, Code: ModelErrMissing}
+	}
 	inputs, outputs, err := ort.GetInputOutputInfo(modelPath)
 	if err != nil {
 		return nil, &ModelLoadError{
 			Path: modelPath,
 			Err:  fmt.Errorf("failed to read model info: %w", err),
+			Code: ModelErrInvalidONNX,
 		}
 	}
 
@@ -372,13 +388,17 @@ func (e *OnnxEngine) Synthesize(ctx context.Context, req *SynthesisRequest) (*Sy
 	}
 
 	// One tensor per declared input, in e.inputNames order.
+	// nil is "no embedding"; an empty, non-nil one was refused above
+	// (wrong-dim) on a graph that declares speaker_embedding.
 	var embedding []float32
-	if len(req.SpeakerEmbedding) > 0 {
+	if req.SpeakerEmbedding != nil {
 		embedding = req.SpeakerEmbedding
 	} else if e.capabilities.HasSpeakerEmbedding && !e.hasSpeakerEmbeddingMask {
 		// A zero-shot graph has no mask to fall back to emb_g(sid); the
 		// zero vector is a placeholder, not a speaker.
-		e.logger.Warn("model expects 'speaker_embedding' but none was provided; using zero vector")
+		e.noEmbeddingWarn.Do(func() {
+			e.logger.Warn("model expects 'speaker_embedding' but none was provided; using zero vector")
+		})
 	}
 	var prosodyData []int64
 	if e.capabilities.HasProsody {
@@ -400,7 +420,7 @@ func (e *OnnxEngine) Synthesize(ctx context.Context, req *SynthesisRequest) (*Sy
 		languageID:          req.LanguageID,
 		prosody:             prosodyData,
 		speakerEmbedding:    embedding,
-		embeddingFromCaller: len(embedding) > 0,
+		embeddingFromCaller: embedding != nil,
 	})
 	if err != nil {
 		return nil, &InferenceError{Msg: "failed to create input tensors", Err: err}

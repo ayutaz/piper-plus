@@ -40,6 +40,11 @@ from .inline_phonemes import (
     has_inline_phonemes,
     parse_inline_phonemes,
 )
+from .input_checks import (
+    check_language_id,
+    check_speaker_id,
+    parse_speaker_embedding_values,
+)
 from .phonemize.prosody import ProsodyPhonemes, ProsodyRow, prosody_of
 from .phonemize.ssml import SSMLParser, is_ssml_envelope
 from .phonemize.token_mapper import FIXED_PUA_MAPPING
@@ -259,6 +264,7 @@ def fill_declared_inputs(
     speaker_embedding: np.ndarray | None = None,
     input_names: set[str] | None = None,
     speaker_embedding_dim: int | None = None,
+    num_speakers: int | None = None,
 ) -> None:
     """Add ``sid`` / ``lid`` / ``speaker_embedding`` / mask as the graph declares.
 
@@ -279,10 +285,24 @@ def fill_declared_inputs(
 
     A caller embedding whose size is not that width raises ``ValueError``
     starting with ``piper-plus:
-    speaker_embedding: wrong-dim`` before the session runs; a graph without
-    ``speaker_embedding`` ignores the embedding.
+    speaker_embedding: wrong-dim`` before the session runs (one that is not
+    a flat array of finite numbers, ``piper-plus: speaker_embedding:
+    wrong-dtype``); a graph without ``speaker_embedding`` ignores the
+    embedding.
+
+    The ids are checked before the session runs, whether or not the graph
+    declares ``sid`` / ``lid`` (``inference-input-contract.toml``
+    ``[speaker_id]``): a negative or past-int64 *speaker_id*, or one
+    ``>= num_speakers`` when *num_speakers* (config.json's) is > 1, raises
+    ``piper-plus: speaker_id: out-of-range``; a negative *language_id*
+    ``piper-plus: language_id: out-of-range`` (onnxruntime's Gather would
+    read a negative id from the end of the table).
     """
     names = input_names if input_names is not None else _graph_input_names(session)
+    if speaker_id is not None:
+        speaker_id = check_speaker_id(speaker_id, num_speakers)
+    if language_id is not None:
+        language_id = check_language_id(language_id)
     if "sid" in names:
         feed["sid"] = np.array(
             [speaker_id if speaker_id is not None else 0], dtype=np.int64
@@ -317,9 +337,11 @@ def check_speaker_embedding_width(speaker_embedding: Any, width: int) -> np.ndar
     Raises ``ValueError`` starting with ``piper-plus: speaker_embedding:
     wrong-dim`` (``docs/spec/inference-input-contract.toml``
     ``[speaker_embedding.error_codes]``) instead of leaving the mismatch to
-    onnxruntime.
+    onnxruntime; values that are not finite numbers (a string, a bool,
+    ``None``, NaN, a nested list) raise ``piper-plus: speaker_embedding:
+    wrong-dtype`` first.
     """
-    emb = np.asarray(speaker_embedding, dtype=np.float32).reshape(-1)
+    emb = parse_speaker_embedding_values(speaker_embedding)
     if emb.size != width:
         raise ValueError(
             f"{SPEAKER_EMBEDDING_WRONG_DIM_ERROR} "
@@ -2126,6 +2148,7 @@ class PiperVoice:
             speaker_embedding=speaker_embedding,
             input_names=input_names,
             speaker_embedding_dim=emb_dim,
+            num_speakers=self.config.num_speakers,
         )
 
         # Synthesize through Onnx; outputs are read by name and the audio

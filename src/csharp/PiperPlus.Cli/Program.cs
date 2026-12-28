@@ -20,8 +20,14 @@ namespace PiperPlus.Cli;
 /// </summary>
 internal sealed class JsonlUtterance
 {
+    /// <summary>
+    /// Kept raw here and read by <see cref="JsonlInput.PhonemeIds"/>: an
+    /// array of JSON integers in <c>[0, num_symbols)</c>, else
+    /// <c>piper-plus: phoneme_ids: &lt;code&gt;</c>
+    /// (<c>docs/spec/inference-input-contract.toml</c> <c>[phoneme_ids.jsonl]</c>).
+    /// </summary>
     [JsonPropertyName("phoneme_ids")]
-    public int[]? PhonemeIds { get; set; }
+    public JsonElement? PhonemeIds { get; set; }
 
     /// <summary>
     /// Kept raw here and read by <see cref="JsonlIdParser"/>: a JSON integer
@@ -65,14 +71,19 @@ internal sealed class JsonlUtterance
     public string? Speaker { get; set; }
 
     /// <summary>
-    /// Speaker embedding for zero-shot TTS, as wide as the model's
-    /// <c>speaker_embedding</c> input (resolved when the model is loaded; a
-    /// line of another width is <c>piper-plus: speaker_embedding: wrong-dim</c>).
-    /// A model that also declares <c>sid</c> still gets <see cref="SpeakerId"/>
-    /// (<c>docs/spec/onnx-io-signature.toml</c> <c>[runtime_feed]</c>).
+    /// Speaker embedding for zero-shot TTS, kept raw here and read by
+    /// <see cref="JsonlInput.SpeakerEmbedding"/>: a flat array of finite
+    /// numbers (else <c>piper-plus: speaker_embedding: wrong-dtype</c>, on
+    /// every model), as wide as the model's <c>speaker_embedding</c> input
+    /// (resolved when the model is loaded; another width, <c>[]</c> included,
+    /// is <c>piper-plus: speaker_embedding: wrong-dim</c>). It wins over
+    /// <c>--speaker-embedding</c>; only <c>null</c> / a missing key takes the
+    /// flag's. A model that also declares <c>sid</c> still gets
+    /// <see cref="SpeakerId"/> (<c>docs/spec/onnx-io-signature.toml</c>
+    /// <c>[runtime_feed]</c> / <c>[runtime_feed.jsonl_speaker_embedding]</c>).
     /// </summary>
     [JsonPropertyName("speaker_embedding")]
-    public float[]? SpeakerEmbedding { get; set; }
+    public JsonElement? SpeakerEmbedding { get; set; }
 }
 
 /// <summary>
@@ -564,34 +575,11 @@ internal static partial class Program
                     }
                 }
 
-                // Validate --speaker × voice-cloning options are mutually exclusive.
-                // Run BEFORE model resolution so the user gets a precise mutex
-                // error instead of a misleading "Model not found" when both
-                // are passed together.  A model is conditioned on either a
-                // discrete sid or a speaker embedding, never both.
-                // System.CommandLine v2 returns a non-null OptionResult even
-                // for the default value, so distinguish "user typed --speaker"
-                // from "default 0 applied" via Tokens.Count > 0.
-                {
-                    string? earlyReferenceAudioPath = parseResult.GetValue(referenceAudioOption);
-                    string? earlySpeakerEmbeddingPath = parseResult.GetValue(speakerEmbeddingOption);
-                    OptionResult? earlySpeakerResult = parseResult.GetResult(speakerOption);
-                    bool earlySpeakerExplicit = earlySpeakerResult is { Tokens.Count: > 0 };
-                    bool earlyHasCloningSource =
-                        !string.IsNullOrEmpty(earlyReferenceAudioPath)
-                        || !string.IsNullOrEmpty(earlySpeakerEmbeddingPath);
-
-                    if (earlySpeakerExplicit && earlyHasCloningSource)
-                    {
-                        LogError(
-                            "--speaker and voice-cloning options "
-                            + "(--reference-audio / --speaker-embedding) "
-                            + "are mutually exclusive.");
-                        Environment.ExitCode = 1;
-                        return Environment.ExitCode;
-                    }
-                }
-
+                // --speaker and a voice-cloning source (--speaker-embedding /
+                // --reference-audio) may be given together: a graph that declares
+                // sid gets the id beside the embedding, as in the library and the
+                // other CLIs (cli-flag-contract.toml [speaker_resolution]
+                // speaker_with_embedding, B-2 D4).
                 // Check --noise-scale / --length-scale / --noise-w against the
                 // ranges in docs/spec/inference-input-contract.toml [scales]
                 // (Issue #1084) before resolving or downloading the model.
@@ -649,7 +637,9 @@ internal static partial class Program
                     }
                     catch (FileNotFoundException ex)
                     {
-                        LogError(ex.Message);
+                        // Neither a file nor a model name: one "piper-plus: model:
+                        // missing" line (inference-input-contract.toml, case model-missing).
+                        Console.Error.WriteLine($"piper-plus: model: missing ({modelPath}: {OneLine(ex.Message)})");
                         Environment.ExitCode = 1;
                         return Environment.ExitCode;
                     }
@@ -667,12 +657,14 @@ internal static partial class Program
                 string? configPath = PiperConfig.FindConfigPath(
                     explicitConfig, modelPath);
 
+                // One "piper-plus: config: missing / unreadable" line
+                // (inference-input-contract.toml [config_file]): an explicit
+                // --config with no file there, one that cannot be read (a
+                // directory), or no config.json beside the model. --test-mode
+                // goes on without a config ([config_file.missing] not_covered).
                 if (string.IsNullOrEmpty(configPath) && !testMode)
                 {
-                    LogError(
-                        $"config.json not found. Searched: {modelPath}.json, " +
-                        $"{Path.GetDirectoryName(modelPath)}/config.json. " +
-                        "Use --config to specify.");
+                    Console.Error.WriteLine(ConfigNotFoundLine(explicitConfig, modelPath));
                     Environment.ExitCode = 1;
                     return Environment.ExitCode;
                 }
@@ -685,6 +677,12 @@ internal static partial class Program
                     try
                     {
                         config = PiperConfig.LoadFromFile(configPath);
+                    }
+                    catch (Exception ex) when (ConfigErrorLine(ex, configPath) is { } configError)
+                    {
+                        Console.Error.WriteLine(configError);
+                        Environment.ExitCode = 1;
+                        return Environment.ExitCode;
                     }
                     catch (Exception ex)
                     {
@@ -792,7 +790,9 @@ internal static partial class Program
                 CliLanguage cliLanguage = ResolveCliLanguage(config, language, explicitLanguage is not null);
                 if (cliLanguage.Error is not null)
                 {
-                    LogError(cliLanguage.Error);
+                    // One "piper-plus: language_id: unknown-language-code" line,
+                    // no "[ERR] " (inference-input-contract.toml [language_id.error_codes]).
+                    Console.Error.WriteLine(cliLanguage.Error);
                     Environment.ExitCode = 1;
                     return Environment.ExitCode;
                 }
@@ -820,9 +820,8 @@ internal static partial class Program
                 //                        (path supplied via --speaker-encoder-model).
                 // Cross-runtime parity: src/rust/piper-cli/src/main.rs:381-390,
                 //                       src/go/cmd/piper-plus/main.go:108-109,232-241.
-                // The --speaker × cloning mutex is enforced earlier (line 413),
-                // so by the time we reach here the two inputs are not both set
-                // alongside an explicit --speaker.
+                // An explicit --speaker is fed beside the embedding when the graph
+                // declares sid (cli-flag-contract.toml [speaker_resolution]).
                 float[]? speakerEmbedding = null;
 
                 // true when speakerEmbedding came from --speaker-embedding: only that
@@ -865,12 +864,30 @@ internal static partial class Program
                     }
                     else if (!string.IsNullOrEmpty(referenceAudioPath))
                     {
-                        // Encode reference WAV via Speaker Encoder ONNX model.
+                        // Encode reference WAV via Speaker Encoder ONNX model. The
+                        // files are checked before anything is loaded: the audio,
+                        // then the encoder ("piper-plus: speaker_audio: missing" /
+                        // "piper-plus: speaker_encoder: missing", cases
+                        // speaker-audio-missing / speaker-encoder-missing).
                         if (string.IsNullOrEmpty(speakerEncoderModelPath))
                         {
-                            LogError(
-                                "--reference-audio requires --speaker-encoder-model "
-                                + "(path to the speaker encoder ONNX model).");
+                            Console.Error.WriteLine(
+                                "piper-plus: speaker_encoder: missing (--reference-audio requires "
+                                + "--speaker-encoder-model, the path to the speaker encoder ONNX model)");
+                            Environment.ExitCode = 1;
+                            return Environment.ExitCode;
+                        }
+
+                        if (!File.Exists(referenceAudioPath))
+                        {
+                            Console.Error.WriteLine($"piper-plus: speaker_audio: missing ({referenceAudioPath})");
+                            Environment.ExitCode = 1;
+                            return Environment.ExitCode;
+                        }
+
+                        if (!File.Exists(speakerEncoderModelPath))
+                        {
+                            Console.Error.WriteLine($"piper-plus: speaker_encoder: missing ({speakerEncoderModelPath})");
                             Environment.ExitCode = 1;
                             return Environment.ExitCode;
                         }
@@ -958,28 +975,23 @@ internal static partial class Program
                 {
                     LogDebug(debug, quiet, "[test-mode] Processing stdin without inference.");
 
-                    using var stdinReader = new StreamReader(
-                        Console.OpenStandardInput(), Console.InputEncoding);
-
-                    int lineNum = 0;
-                    string? line;
-
-                    // The warning of a language_id the model takes no ID for
-                    // is printed once per run, as the one of --language.
-                    bool languageIdWarned = false;
-                    while ((line = stdinReader.ReadLine()) is not null)
+                    if (rawPhonemes)
                     {
-                        // A blank line is no utterance in either mode
-                        // (InlinePhonemeAssembler.IsBlankRawLine).
-                        if (InlinePhonemeAssembler.IsBlankRawLine(line))
+                        using var stdinReader = new StreamReader(
+                            Console.OpenStandardInput(), Console.InputEncoding);
+                        int lineNum = 0;
+                        string? line;
+                        while ((line = stdinReader.ReadLine()) is not null)
                         {
-                            continue;
-                        }
+                            // A blank line is no utterance
+                            // (InlinePhonemeAssembler.IsBlankRawLine).
+                            if (InlinePhonemeAssembler.IsBlankRawLine(line))
+                            {
+                                continue;
+                            }
 
-                        lineNum++;
+                            lineNum++;
 
-                        if (rawPhonemes)
-                        {
                             // The IDs inference would get (Issue #1015). Without a
                             // config there is no phoneme map: echo the line.
                             if (config?.PhonemeIdMap is { } rawIdMap)
@@ -995,41 +1007,47 @@ internal static partial class Program
                                 Console.Error.WriteLine(
                                     $"[test-mode] raw-phonemes line {lineNum}: {line.Trim()}");
                             }
+                        }
 
+                        return Environment.ExitCode;
+                    }
+
+                    // JSONL: each line is checked as synthesis checks it (the
+                    // line itself, speaker_id / language_id, speaker_embedding,
+                    // the language_id against the model's language_id_map,
+                    // phoneme_ids and prosody_features), so --test-mode rejects
+                    // what synthesis would reject, with the same one line and
+                    // the physical line number ([JSONL line N]).
+                    // The warning of a language_id the model takes no ID for
+                    // is printed once per run, as the one of --language.
+                    bool languageIdWarned = false;
+                    using var testStdin = new BufferedStream(Console.OpenStandardInput());
+                    foreach ((int lineNum, string? line, string? utf8Error) in JsonlInput.ReadLines(testStdin))
+                    {
+                        if (line is null)
+                        {
+                            Console.Error.WriteLine(utf8Error + JsonlInput.LineSuffix(lineNum));
+                            Environment.ExitCode = 1;
+                            return Environment.ExitCode;
+                        }
+
+                        // A blank line is no utterance (InlinePhonemeAssembler.IsBlankRawLine).
+                        if (InlinePhonemeAssembler.IsBlankRawLine(line))
+                        {
                             continue;
                         }
 
-                        // JSONL mode
                         try
                         {
-                            JsonlUtterance? utterance = JsonSerializer.Deserialize(
-                                line, CliJsonContext.Default.JsonlUtterance);
+                            JsonlUtterance utterance = JsonlInput.Parse(line);
+                            _ = JsonlIdParser.Read(utterance.SpeakerId, "speaker_id");
+                            int? testLanguageId = JsonlIdParser.Read(utterance.LanguageId, "language_id");
+                            _ = JsonlInput.SpeakerEmbedding(utterance.SpeakerEmbedding);
 
-                            // speaker_id / language_id are checked as inference
-                            // checks them: the type and range first (JsonlIdParser),
-                            // then the language_id against the model's
-                            // language_id_map (Issue #1019).
-                            int? testLanguageId;
-                            try
-                            {
-                                _ = JsonlIdParser.Read(utterance?.SpeakerId, "speaker_id");
-                                testLanguageId = JsonlIdParser.Read(utterance?.LanguageId, "language_id");
-                            }
-                            catch (FormatException ex)
-                            {
-                                Console.Error.WriteLine($"{ex.Message} on line {lineNum}");
-                                Environment.ExitCode = 1;
-                                return Environment.ExitCode;
-                            }
-
-                            // --test-mode rejects the language_id synthesis would
-                            // reject, and warns where synthesis warns.
                             JsonlLanguage testLanguage = ResolveJsonlLanguageId(config, testLanguageId);
                             if (testLanguage.Error is { } languageIdError)
                             {
-                                LogError($"{languageIdError} (line {lineNum})");
-                                Environment.ExitCode = 1;
-                                return Environment.ExitCode;
+                                throw new FormatException(languageIdError);
                             }
 
                             if (testLanguage.Warning is { } languageIdWarning && !languageIdWarned)
@@ -1038,38 +1056,26 @@ internal static partial class Program
                                 languageIdWarned = true;
                             }
 
-                            if (utterance?.PhonemeIds is not null)
-                            {
-                                // prosody_features is checked as inference checks it
-                                // (JsonlProsodyParser), so --test-mode rejects what
-                                // synthesis would reject.
-                                try
-                                {
-                                    _ = JsonlProsodyParser.FromUtterance(utterance);
-                                }
-                                catch (FormatException ex)
-                                {
-                                    // No "[ERR] " so the line matches the contract's "^piper-plus: ".
-                                    Console.Error.WriteLine($"{ex.Message} on line {lineNum}");
-                                    Environment.ExitCode = 1;
-                                    return Environment.ExitCode;
-                                }
-
-                                Console.Error.WriteLine(
-                                    $"[test-mode] line {lineNum}: phoneme_ids({utterance.PhonemeIds.Length}): " +
-                                    $"[{string.Join(", ", utterance.PhonemeIds)}]");
-                            }
-                            else if (utterance?.Text is not null)
+                            string testText = utterance.Text is { } rawTestText
+                                ? TextSanitizer.StripControlChars(rawTestText)
+                                : string.Empty;
+                            if (testText.Length > 0)
                             {
                                 Console.Error.WriteLine(
                                     $"[test-mode] line {lineNum}: text=\"{utterance.Text}\"");
+                                continue;
                             }
+
+                            long[] testIds = JsonlInput.PhonemeIds(utterance.PhonemeIds, config?.PhonemeIdUpperBound);
+                            _ = JsonlProsodyParser.FromUtterance(utterance);
+                            Console.Error.WriteLine(
+                                $"[test-mode] line {lineNum}: phoneme_ids({testIds.Length}): " +
+                                $"[{string.Join(", ", testIds)}]");
                         }
-                        catch (JsonException ex)
+                        catch (FormatException ex)
                         {
-                            // Exit 1, as the JSONL inference path does: --test-mode
-                            // rejects what synthesis would reject.
-                            LogError($"Invalid JSON on line {lineNum}: {ex.Message}");
+                            // No "[ERR] " so the line matches the contract's "^piper-plus: ".
+                            Console.Error.WriteLine(ex.Message + JsonlInput.LineSuffix(lineNum));
                             Environment.ExitCode = 1;
                             return Environment.ExitCode;
                         }
@@ -1090,10 +1096,7 @@ internal static partial class Program
 
                 if (config is null)
                 {
-                    LogError(
-                        $"config.json not found. Searched: {modelPath}.json, " +
-                        $"{Path.GetDirectoryName(modelPath)}/config.json. " +
-                        "Use --config to specify.");
+                    Console.Error.WriteLine(ConfigNotFoundLine(explicitConfig, modelPath));
                     Environment.ExitCode = 1;
                     return Environment.ExitCode;
                 }
@@ -1114,7 +1117,12 @@ internal static partial class Program
                 }
                 catch (Exception ex)
                 {
-                    LogError($"Failed to load ONNX model: {ex.Message}");
+                    // One "piper-plus: model: invalid-onnx" line for a file ORT
+                    // cannot load (case model-invalid-onnx), "missing" for one
+                    // that went away.
+                    Console.Error.WriteLine(ex is FileNotFoundException or DirectoryNotFoundException
+                        ? $"piper-plus: model: missing ({modelPath})"
+                        : $"piper-plus: model: invalid-onnx ({modelPath}: {OneLine(ex.Message)})");
                     Environment.ExitCode = 1;
                     return Environment.ExitCode;
                 }
@@ -1137,6 +1145,20 @@ internal static partial class Program
                 }
 
                 using PiperModel model = loadedModel;
+
+                // --speaker against the model before any run, whatever the
+                // input: negative, or >= num_speakers when config.json gives
+                // more than one (inference-input-contract.toml [speaker_id]).
+                try
+                {
+                    model.ValidateSpeakerId(speaker);
+                }
+                catch (ArgumentOutOfRangeException ex)
+                {
+                    Console.Error.WriteLine(ex.Message);
+                    Environment.ExitCode = 1;
+                    return Environment.ExitCode;
+                }
 
                 // A --speaker-embedding file is padded / cut to a zero-shot model's
                 // width (speaker_embedding without speaker_embedding_mask; the width
@@ -1613,66 +1635,74 @@ internal static partial class Program
                         : null;
                     try
                     {
-                        // Read stdin line by line
+                        // Read stdin line by line. utteranceIndex counts the
+                        // utterances (it names the output files); an error names
+                        // the physical stdin line, blank lines counted
+                        // ([JSONL line N], inference-input-contract.toml [jsonl]).
                         int utteranceIndex = 0;
-                        string? line;
 
                         // The warning of a language_id the model takes no ID for
                         // is printed once per run, as the one of --language.
                         bool languageIdWarned = false;
 
-                        using var stdinReader = new StreamReader(
-                            Console.OpenStandardInput(), Console.InputEncoding);
+                        // The bound a line's phoneme ids must stay below
+                        // ([phoneme_ids.jsonl] upper_bound).
+                        long? phonemeIdBound = config.PhonemeIdUpperBound;
 
-                        while ((line = stdinReader.ReadLine()) is not null)
+                        using var jsonlStdin = new BufferedStream(Console.OpenStandardInput());
+                        foreach ((int physicalLine, string? line, string? utf8Error) in JsonlInput.ReadLines(jsonlStdin))
                         {
+                            if (line is null)
+                            {
+                                Console.Error.WriteLine(utf8Error + JsonlInput.LineSuffix(physicalLine));
+                                Environment.ExitCode = 1;
+                                return Environment.ExitCode;
+                            }
+
                             if (string.IsNullOrWhiteSpace(line))
                             {
                                 continue;
                             }
 
-                            // Parse JSONL input
-                            JsonlUtterance? utterance;
-                            try
-                            {
-                                utterance = JsonSerializer.Deserialize(
-                                    line, CliJsonContext.Default.JsonlUtterance);
-                            }
-                            catch (JsonException ex)
-                            {
-                                LogError($"Invalid JSON on line {utteranceIndex + 1}: {ex.Message}");
-                                Environment.ExitCode = 1;
-                                return Environment.ExitCode;
-                            }
-
-                            // speaker_id / language_id: a JSON integer >= 0, null or
-                            // missing (docs/spec/onnx-io-signature.toml
-                            // [runtime_feed.jsonl_ids]); anything else is one
-                            // "piper-plus: <field>: <code>" line and exit 1.
+                            // The line and the fields the CLI feeds are checked
+                            // before anything is synthesized: a line that is not a
+                            // JSON object, speaker_id / language_id that are not
+                            // JSON integers >= 0 (docs/spec/onnx-io-signature.toml
+                            // [runtime_feed.jsonl_ids]), a speaker_embedding that
+                            // is not an array of finite numbers
+                            // ([runtime_feed.jsonl_speaker_embedding], on every
+                            // model). Each is one "piper-plus: <field>: <code>"
+                            // line and exit 1.
+                            JsonlUtterance utterance;
                             int? lineSpeakerId;
                             int? lineLanguageId;
+                            float[]? lineSpeakerEmbedding;
                             try
                             {
-                                lineSpeakerId = JsonlIdParser.Read(utterance?.SpeakerId, "speaker_id");
-                                lineLanguageId = JsonlIdParser.Read(utterance?.LanguageId, "language_id");
+                                utterance = JsonlInput.Parse(line);
+                                lineSpeakerId = JsonlIdParser.Read(utterance.SpeakerId, "speaker_id");
+                                lineLanguageId = JsonlIdParser.Read(utterance.LanguageId, "language_id");
+                                lineSpeakerEmbedding = JsonlInput.SpeakerEmbedding(utterance.SpeakerEmbedding);
                             }
                             catch (FormatException ex)
                             {
-                                Console.Error.WriteLine($"{ex.Message} on line {utteranceIndex + 1}");
+                                Console.Error.WriteLine(ex.Message + JsonlInput.LineSuffix(physicalLine));
                                 Environment.ExitCode = 1;
                                 return Environment.ExitCode;
                             }
 
                             // ---------------------------------------------------
                             // Resolve speaker: speaker_id > "speaker" name > CLI default
-                            // (C++ compatible: speaker_id takes precedence)
+                            // (C++ compatible: speaker_id takes precedence; the
+                            // line's id wins over --speaker, cli-flag-contract.toml
+                            // [speaker_resolution] line_over_flag)
                             // ---------------------------------------------------
                             int uttSpeaker;
                             if (lineSpeakerId is int jsonlSpeakerId)
                             {
                                 uttSpeaker = jsonlSpeakerId;
                             }
-                            else if (!string.IsNullOrEmpty(utterance?.Speaker)
+                            else if (!string.IsNullOrEmpty(utterance.Speaker)
                                 && config.SpeakerIdMap is not null)
                             {
                                 if (config.SpeakerIdMap.TryGetValue(
@@ -1696,15 +1726,29 @@ internal static partial class Program
                                 uttSpeaker = speaker;
                             }
 
+                            // The line's id against the model, before any run
+                            // (inference-input-contract.toml [speaker_id]).
+                            try
+                            {
+                                model.ValidateSpeakerId(uttSpeaker);
+                            }
+                            catch (ArgumentOutOfRangeException ex)
+                            {
+                                Console.Error.WriteLine(ex.Message + JsonlInput.LineSuffix(physicalLine));
+                                Environment.ExitCode = 1;
+                                return Environment.ExitCode;
+                            }
+
                             // Resolve language_id from JSONL (overrides CLI default).
-                            // An ID the model's language_id_map does not have is an
-                            // error, as an unknown --language is (Issue #1019); a
-                            // model without a map and with num_languages <= 1 takes
-                            // no ID: a warning, and the CLI default is fed.
+                            // An ID the model's language_id_map does not have is
+                            // "piper-plus: language_id: out-of-range", as an unknown
+                            // --language is an error (Issue #1019, B-2 D9); a model
+                            // without a map and with num_languages <= 1 takes no ID:
+                            // a warning, and the CLI default is fed.
                             JsonlLanguage lineLanguage = ResolveJsonlLanguageId(config, lineLanguageId);
                             if (lineLanguage.Error is { } languageIdError)
                             {
-                                LogError($"{languageIdError} (line {utteranceIndex + 1})");
+                                Console.Error.WriteLine(languageIdError + JsonlInput.LineSuffix(physicalLine));
                                 Environment.ExitCode = 1;
                                 return Environment.ExitCode;
                             }
@@ -1717,8 +1761,11 @@ internal static partial class Program
 
                             int uttLanguageId = lineLanguage.LanguageId ?? languageId;
 
-                            // Resolve speaker_embedding: JSONL > CLI default
-                            float[]? uttSpeakerEmbedding = utterance?.SpeakerEmbedding ?? speakerEmbedding;
+                            // Resolve speaker_embedding: the line's wins; only null
+                            // or a missing key takes --speaker-embedding. An empty
+                            // array is an embedding of the wrong width (wrong-dim
+                            // from the session), not "none".
+                            float[]? uttSpeakerEmbedding = lineSpeakerEmbedding ?? speakerEmbedding;
 
                             // ---------------------------------------------------
                             // JSONL "text" field: phonemize inline
@@ -1734,7 +1781,7 @@ internal static partial class Program
                             // Before the emptiness check, the custom dictionary and
                             // the short-text check (docs/spec/input-sanitize-contract.toml):
                             // a text of only control characters is an empty text.
-                            string uttText = utterance?.Text is { } rawText
+                            string uttText = utterance.Text is { } rawText
                                 ? TextSanitizer.StripControlChars(rawText)
                                 : string.Empty;
 
@@ -1802,7 +1849,7 @@ internal static partial class Program
                                     }
                                     catch (Exception ex)
                                     {
-                                        ReportSynthesisError(ex, $"Synthesis failed on line {utteranceIndex + 1}", line: utteranceIndex + 1);
+                                        ReportSynthesisError(ex, $"Synthesis failed on JSONL line {physicalLine}", line: physicalLine, jsonl: true);
                                         Environment.ExitCode = 1;
                                         return Environment.ExitCode;
                                     }
@@ -1838,27 +1885,20 @@ internal static partial class Program
                             }
                             else
                             {
-                                // Standard phoneme_ids mode
-                                if (utterance?.PhonemeIds is null || utterance.PhonemeIds.Length == 0)
-                                {
-                                    LogError($"Missing or empty phoneme_ids (and no text) on line {utteranceIndex + 1}.");
-                                    Environment.ExitCode = 1;
-                                    return Environment.ExitCode;
-                                }
-
-                                // Convert int[] -> long[] for ONNX tensor (int64)
-                                phonemeIdsLong = Array.ConvertAll(
-                                    utterance.PhonemeIds, id => (long)id);
-
-                                // Decode and validate prosody_features before any padding
+                                // Standard phoneme_ids mode: JSON integers in
+                                // [0, the model's symbol count), else one
+                                // "piper-plus: phoneme_ids: <code>" line
+                                // (inference-input-contract.toml [phoneme_ids.jsonl]);
+                                // then prosody_features, before any padding.
                                 try
                                 {
+                                    phonemeIdsLong = JsonlInput.PhonemeIds(utterance.PhonemeIds, phonemeIdBound);
                                     prosodyFlat = JsonlProsodyParser.FromUtterance(utterance);
                                 }
                                 catch (FormatException ex)
                                 {
                                     // No "[ERR] " so the line matches the contract's "^piper-plus: ".
-                                    Console.Error.WriteLine($"{ex.Message} on line {utteranceIndex + 1}");
+                                    Console.Error.WriteLine(ex.Message + JsonlInput.LineSuffix(physicalLine));
                                     Environment.ExitCode = 1;
                                     return Environment.ExitCode;
                                 }
@@ -1899,7 +1939,7 @@ internal static partial class Program
                             }
                             catch (Exception ex)
                             {
-                                ReportSynthesisError(ex, $"Synthesis failed on line {utteranceIndex + 1}", line: utteranceIndex + 1);
+                                ReportSynthesisError(ex, $"Synthesis failed on JSONL line {physicalLine}", line: physicalLine, jsonl: true);
                                 Environment.ExitCode = 1;
                                 return Environment.ExitCode;
                             }
@@ -1911,7 +1951,7 @@ internal static partial class Program
                             }
 
                             // Determine output target for this utterance
-                            string? uttOutputFile = utterance?.OutputFile;
+                            string? uttOutputFile = utterance.OutputFile;
 
                             WriteUtteranceOutput(
                                 outputMode, stdoutStream, streaming,

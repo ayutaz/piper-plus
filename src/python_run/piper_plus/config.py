@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
+from .input_checks import config_num_symbols
 from .timing import DEFAULT_HOP_LENGTH
 
 
@@ -218,7 +219,9 @@ class PiperConfig:
         noise_scale, length_scale, noise_w = resolve_scales(config.get("inference"))
 
         return PiperConfig(
-            num_symbols=config["num_symbols"],
+            # num_symbols, else the largest phoneme_id_map id + 1 (as the
+            # JSONL phoneme_ids check reads it), else 0.
+            num_symbols=config_num_symbols(config) or 0,
             # Informational: the graph decides whether sid is fed
             # (onnx-io-signature.toml [runtime_feed] config_gates_load =
             # false), so a config without num_speakers still loads.
@@ -228,7 +231,9 @@ class PiperConfig:
             length_scale=length_scale,
             noise_w=noise_w,
             hop_size=resolve_hop_size(config),
-            phoneme_id_map=config["phoneme_id_map"],
+            # Text input needs it (the CLI says so with one line); a
+            # phoneme_ids input does not.
+            phoneme_id_map=config.get("phoneme_id_map") or {},
             phoneme_type=parse_phoneme_type(config),
             num_languages=config.get("num_languages", 1),
             language_id_map=config.get("language_id_map"),

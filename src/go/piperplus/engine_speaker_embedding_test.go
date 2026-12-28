@@ -249,14 +249,22 @@ func TestCheckSpeakerEmbeddingDim(t *testing.T) {
 		{"declared 256, 192 given", 256, true, 192, true},
 		{"resolved 256 (config), 256 given", 256, true, 256, false},
 		{"resolved 256 (config), 192 given", 256, true, 192, true},
-		{"no embedding given", 192, true, 0, false},
+		// nil is "no embedding"; an empty, non-nil embedding is wrong-dim
+		// (docs/spec/inference-input-contract.toml [speaker_embedding.api]).
+		{"no embedding given (nil)", 192, true, -1, false},
+		{"empty embedding given", 192, true, 0, true},
 		{"graph without speaker_embedding", 0, false, 7, false},
+		{"graph without speaker_embedding, empty given", 0, false, 0, false},
 	} {
 		e := &OnnxEngine{
 			capabilities:        ModelCapabilities{HasSpeakerEmbedding: tc.hasInput},
 			speakerEmbeddingDim: tc.declared,
 		}
-		err := e.checkSpeakerEmbeddingDim(make([]float32, tc.got))
+		var emb []float32
+		if tc.got >= 0 {
+			emb = make([]float32, tc.got)
+		}
+		err := e.checkSpeakerEmbeddingDim(emb)
 		if (err != nil) != tc.wantErr {
 			t.Errorf("%s: err = %v, want error %v", tc.name, err, tc.wantErr)
 			continue

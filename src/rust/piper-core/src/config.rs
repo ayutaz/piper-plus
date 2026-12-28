@@ -30,6 +30,43 @@ pub const CONFIG_ERROR_PREFIX: &str = "piper-plus: config: ";
 /// Prefix of the `speaker_embedding` width errors.
 pub const SPEAKER_EMBEDDING_ERROR_PREFIX: &str = "piper-plus: speaker_embedding: ";
 
+/// Prefix of the error for a language code the model's `language_id_map`
+/// lacks (`docs/spec/inference-input-contract.toml`
+/// `[language_id.error_codes]` `unknown_code_error`).
+pub const UNKNOWN_LANGUAGE_CODE_PREFIX: &str = "piper-plus: language_id: unknown-language-code ";
+
+/// Prefix of the speaker id range error
+/// (`docs/spec/inference-input-contract.toml` `[speaker_id]`).
+pub const SPEAKER_ID_OUT_OF_RANGE_PREFIX: &str = "piper-plus: speaker_id: out-of-range ";
+
+/// A caller's speaker id against the model's speakers
+/// (`docs/spec/inference-input-contract.toml` `[speaker_id]`), before the
+/// session runs:
+///
+/// - a negative id is `piper-plus: speaker_id: out-of-range` (onnxruntime's
+///   Gather would read it from the end of the speaker table: the last
+///   speaker's voice with no error);
+/// - so is an id `>= num_speakers` when `num_speakers > 1`, whether or not
+///   the graph declares `sid`; `num_speakers` 1 (or absent, read as 1) sets
+///   no upper bound.
+pub fn check_speaker_id(id: i64, num_speakers: usize) -> Result<(), PiperError> {
+    if id < 0 {
+        return Err(PiperError::InvalidArgument {
+            reason: format!("{SPEAKER_ID_OUT_OF_RANGE_PREFIX}(got {id}; must be >= 0)"),
+        });
+    }
+    if num_speakers > 1 && usize::try_from(id).map_or(true, |i| i >= num_speakers) {
+        return Err(PiperError::InvalidArgument {
+            reason: format!(
+                "{SPEAKER_ID_OUT_OF_RANGE_PREFIX}(got {id}; the model has {num_speakers} speakers, \
+                 ids 0..{})",
+                num_speakers - 1
+            ),
+        });
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct VoiceConfig {
     #[serde(default)]
@@ -510,8 +547,10 @@ impl VoiceConfig {
     /// - `pt` / `pt-BR` / `pt-br` / `pt-PT` / `pt-pt` は map の `"pt"` の ID
     ///   (`docs/spec/pt-dialect-contract.toml` `[language_codes]`)。方言は
     ///   phonemizer の選択にだけ効く。
-    /// - map に無いコード: [`PiperError::UnsupportedLanguage`]。メッセージに
-    ///   指定されたコードと map のコード一覧を入れる。
+    /// - map に無いコード: [`PiperError::UnsupportedLanguage`]。`code` は
+    ///   1 行の `piper-plus: language_id: unknown-language-code (...)` で、
+    ///   指定されたコードと map のコード一覧を入れる
+    ///   (`docs/spec/inference-input-contract.toml` `[language_id.error_codes]`)。
     pub fn resolve_language_id(&self, code: &str) -> Result<Option<i64>, PiperError> {
         if self.language_id_map.is_empty() {
             return Ok(None);
@@ -521,7 +560,8 @@ impl VoiceConfig {
             Some(&id) => Ok(Some(id)),
             None => Err(PiperError::UnsupportedLanguage {
                 code: format!(
-                    "'{code}' is not in this model's language_id_map (available: {})",
+                    "{UNKNOWN_LANGUAGE_CODE_PREFIX}('{code}' is not in this model's \
+                     language_id_map; available: {})",
                     self.available_languages().join(", ")
                 ),
             }),
@@ -596,6 +636,59 @@ impl VoiceConfig {
                  for this model; available: {available})"
             ),
         })
+    }
+
+    /// A speaker id given by the caller (CLI flag, JSONL line, public API),
+    /// checked against this config before the session runs
+    /// ([`check_speaker_id`]).
+    pub fn check_speaker_id(&self, id: i64) -> Result<(), PiperError> {
+        check_speaker_id(id, self.num_speakers)
+    }
+
+    /// The bound a phoneme id must be below
+    /// (`docs/spec/inference-input-contract.toml` `[phoneme_ids.jsonl]`
+    /// `upper_bound`): `num_symbols` when it is > 0, else the largest id in
+    /// `phoneme_id_map` + 1, else none.
+    pub fn phoneme_id_upper_bound(&self) -> Option<i64> {
+        if self.num_symbols > 0 {
+            return i64::try_from(self.num_symbols).ok();
+        }
+        self.phoneme_id_map
+            .values()
+            .flatten()
+            .max()
+            .map(|max| max.saturating_add(1))
+    }
+
+    /// The phoneme ids of a JSONL line against this model: a negative id, or
+    /// one at or above [`Self::phoneme_id_upper_bound`], is
+    /// `piper-plus: phoneme_ids: out-of-range (...)` (onnxruntime's Gather
+    /// would read a negative id from the end of the embedding table and fail
+    /// on one past it).
+    pub fn check_phoneme_ids(&self, ids: &[i64]) -> Result<(), PiperError> {
+        let bound = self.phoneme_id_upper_bound();
+        for (index, &id) in ids.iter().enumerate() {
+            if id < 0 {
+                return Err(PiperError::InvalidArgument {
+                    reason: format!(
+                        "piper-plus: phoneme_ids: out-of-range (element {index} is {id}; must be \
+                         >= 0)"
+                    ),
+                });
+            }
+            if let Some(bound) = bound
+                && id >= bound
+            {
+                return Err(PiperError::InvalidArgument {
+                    reason: format!(
+                        "piper-plus: phoneme_ids: out-of-range (element {index} is {id}; the \
+                         model has {bound} symbols, ids 0..{})",
+                        bound - 1
+                    ),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// prosody_features テンソルが必要か (config からの推定)

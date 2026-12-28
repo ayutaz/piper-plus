@@ -77,16 +77,23 @@ public sealed class RawPhonemesCliTests
     }
 
     /// <summary>
-    /// <c>--test-mode</c> with JSONL: a line that is not JSON exits 1, as the
-    /// JSONL inference path does. It used to log the error and exit 0.
+    /// <c>--test-mode</c> with JSONL: a line that is not JSON exits 1 with
+    /// the line the JSONL inference path prints,
+    /// <c>piper-plus: jsonl: invalid-json (...) [JSONL line N]</c>, N the
+    /// physical stdin line (the blank line counts). It used to log the error
+    /// and exit 0.
     /// </summary>
     [Fact]
     public void Cli_TestMode_InvalidJson_ExitsOne()
     {
         (int exit, string stderr) = CliRunner.Run(
-            ["{\"phoneme_ids\": [1, 2]}", "not json"], "--test-mode");
+            ["{\"phoneme_ids\": [1, 2]}", string.Empty, "not json"], "--test-mode");
 
         Assert.True(exit == 1, $"CLI exited {exit}: {stderr}");
-        Assert.Contains("Invalid JSON on line 2", stderr, StringComparison.Ordinal);
+        string error = Assert.Single(
+            stderr.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
+            l => l.StartsWith("piper-plus: ", StringComparison.Ordinal));
+        Assert.StartsWith("piper-plus: jsonl: invalid-json (", error, StringComparison.Ordinal);
+        Assert.EndsWith("[JSONL line 3]", error, StringComparison.Ordinal);
     }
 }

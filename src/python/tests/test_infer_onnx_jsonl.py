@@ -4,7 +4,10 @@ These tests pin the contract of the JSONL loop:
 - valid JSONL lines parse into utterance dicts
 - empty lines are skipped
 - whitespace is stripped before parsing
-- malformed JSON raises (downstream caller surfaces the error)
+- a line that is not JSON raises ``piper-plus: jsonl: invalid-json``, a
+  line that is not an object ``piper-plus: jsonl: wrong-dtype``, each with
+  ``[JSONL line N]`` (N is the physical line, blank lines counted), and the
+  CLI prints that one line
 - the per-utterance field shape matches what the inference loop expects
   (`phoneme_ids` required; speaker/language/prosody optional)
 
@@ -16,7 +19,6 @@ because the test exercises the canonical implementation, not a fixture-side copy
 from __future__ import annotations
 
 import io
-import json  # noqa: F401  -- referenced by test_invalid_json_raises_decode_error
 
 import pytest
 
@@ -108,10 +110,42 @@ class TestJsonlSkipBehavior:
 
 
 class TestJsonlMalformed:
-    def test_invalid_json_raises_decode_error(self):
-        text = "not a json object\n"
-        with pytest.raises(json.JSONDecodeError):
+    def test_invalid_json_raises_one_line(self):
+        text = '{"phoneme_ids": [1, 2]}\n\nnot a json object\n'
+        with pytest.raises(ValueError) as excinfo:
             _parse_jsonl_stream(io.StringIO(text))
+        message = str(excinfo.value)
+        assert message.startswith("piper-plus: jsonl: invalid-json ("), message
+        # The physical line: the blank line counts.
+        assert message.endswith("[JSONL line 3]"), message
+        assert "\n" not in message
+
+    def test_line_that_is_not_utf8_raises_one_line(self):
+        stream = io.BytesIO(b'{"phoneme_ids": [1, 2]}\n\n{"x": "\xff"}\n')
+        with pytest.raises(ValueError) as excinfo:
+            _parse_jsonl_stream(stream)
+        message = str(excinfo.value)
+        assert message.startswith("piper-plus: jsonl: invalid-utf8 ("), message
+        assert message.endswith("[JSONL line 3]"), message
+
+    @pytest.mark.parametrize(
+        ("line", "kind"),
+        [
+            ("[1, 2]", "list"),
+            ("5", "int"),
+            ('"s"', "str"),
+            ("null", "null"),
+            ("true", "bool"),
+            ("1.5", "float"),
+        ],
+    )
+    def test_line_that_is_not_an_object_raises_one_line(self, line, kind):
+        with pytest.raises(ValueError) as excinfo:
+            _parse_jsonl_stream(io.StringIO(line + "\n"))
+        assert str(excinfo.value) == (
+            f"piper-plus: jsonl: wrong-dtype (the line is {kind}, expected an "
+            "object) [JSONL line 1]"
+        )
 
     def test_missing_phoneme_ids_does_not_raise_at_parse_time(self):
         # Parser doesn't validate fields — it just parses JSON. The inference

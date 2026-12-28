@@ -93,24 +93,23 @@ func TestParseJSONLLine_WithProsody(t *testing.T) {
 	}
 }
 
-// TestParseJSONLLine_NegativePhonemeID pins the validation contract: the
-// phoneme_id slot is unsigned-by-convention even though it's stored as int64.
-// A negative ID indicates a corrupt JSONL line and must be rejected with an
-// error that names the offending index — tests the explicit check at
-// jsonl.go:38-42.
+// TestParseJSONLLine_NegativePhonemeID pins the validation contract: a
+// negative phoneme id is "piper-plus: phoneme_ids: out-of-range" and the
+// error names the offending element (docs/spec/inference-input-contract.toml
+// [phoneme_ids.jsonl] negative_error).
 func TestParseJSONLLine_NegativePhonemeID(t *testing.T) {
 	line := []byte(`{"phoneme_ids": [1, 2, -3, 4]}`)
 	_, err := ParseJSONLLine(line)
 	if err == nil {
 		t.Fatal("expected error for negative phoneme_id, got nil")
 	}
-	if !strings.Contains(err.Error(), "negative") {
-		t.Errorf("error %q should mention 'negative'", err.Error())
+	if !strings.HasPrefix(err.Error(), "piper-plus: phoneme_ids: out-of-range") {
+		t.Errorf("error %q should start with the out-of-range line", err.Error())
 	}
 	// The error message must identify the offending index so callers can
 	// locate the bad entry in a multi-line JSONL stream.
-	if !strings.Contains(err.Error(), "2") {
-		t.Errorf("error %q should reference index 2", err.Error())
+	if !strings.Contains(err.Error(), "element 2") {
+		t.Errorf("error %q should reference element 2", err.Error())
 	}
 }
 
@@ -122,8 +121,8 @@ func TestParseJSONLLine_NegativeAtIndexZero(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for negative phoneme_id at index 0, got nil")
 	}
-	if !strings.Contains(err.Error(), "index 0") {
-		t.Errorf("error %q should reference 'index 0'", err.Error())
+	if !strings.Contains(err.Error(), "element 0") {
+		t.Errorf("error %q should reference 'element 0'", err.Error())
 	}
 }
 

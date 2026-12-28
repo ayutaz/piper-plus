@@ -102,6 +102,10 @@ pub const OUTPUT_DTYPE_ERROR_PREFIX: &str = "piper-plus: output: wrong-dtype";
 /// audio.
 pub const OUTPUT_MISSING_ERROR_PREFIX: &str = "piper-plus: output: missing";
 
+/// Prefix of the load error for a `--model` file onnxruntime cannot load as
+/// an ONNX model (`docs/spec/inference-input-contract.toml` `[model_file]`).
+pub const MODEL_INVALID_ONNX_PREFIX: &str = "piper-plus: model: invalid-onnx ";
+
 /// Prefix of the warning logged when the `durations` output is not float32
 /// (`[runtime_feed]` `durations_dtype_warning`). The audio is returned and
 /// the durations are treated as absent.
@@ -894,6 +898,9 @@ pub struct OnnxEngine {
     hop_size: u32,
     /// config.json の `inference` 節 ([`OnnxEngine::resolve_scales`] が使う)。
     inference: Option<InferenceConfig>,
+    /// config.json の `num_speakers` (呼び出し側の speaker_id の上限、
+    /// [`crate::config::check_speaker_id`])。
+    num_speakers: usize,
     /// Number of ONNX session runs since load (warmup included). Shared so a
     /// caller can read it while a `SentenceStream` holds `&mut PiperVoice`.
     session_runs: std::sync::Arc<std::sync::atomic::AtomicU64>,
@@ -949,6 +956,17 @@ impl OnnxEngine {
     /// `device` は `"cpu"`, `"auto"`, `"cuda"`, `"cuda:0"`, `"coreml"`, `"directml"`, `"tensorrt"` のいずれか。
     /// `"auto"` 指定時は CUDA を試行し、失敗すれば CPU にフォールバックする。
     pub fn load(model_path: &Path, config: &VoiceConfig, device: &str) -> Result<Self, PiperError> {
+        // `docs/spec/inference-input-contract.toml` [model_file]: no file is
+        // `piper-plus: model: missing`, a file onnxruntime cannot load
+        // `piper-plus: model: invalid-onnx` ([`MODEL_INVALID_ONNX_PREFIX`]).
+        if let Err(e) = std::fs::metadata(model_path)
+            && e.kind() == std::io::ErrorKind::NotFound
+        {
+            return Err(PiperError::ModelLoad(format!(
+                "piper-plus: model: missing ({}: {e})",
+                model_path.display()
+            )));
+        }
         // デバイス文字列をパースして GPU プロバイダを設定
         // "auto" は parse_device_string 内でフォールバックするが、
         // 明示的なデバイス指定 (e.g. "cuda:0") が不正な場合はエラーを返す。
@@ -1194,9 +1212,14 @@ impl OnnxEngine {
             crate::gpu::configure_session_builder(builder, device_type)
                 .map_err(|e| PiperError::ModelLoad(format!("device config: {e}")))?;
 
-        let session = builder
-            .commit_from_file(model_path)
-            .map_err(|e| PiperError::ModelLoad(e.to_string()))?;
+        // `docs/spec/inference-input-contract.toml` [model_file]: a file
+        // onnxruntime cannot load is `piper-plus: model: invalid-onnx`.
+        let session = builder.commit_from_file(model_path).map_err(|e| {
+            PiperError::ModelLoad(format!(
+                "{MODEL_INVALID_ONNX_PREFIX}({}: {e})",
+                model_path.display()
+            ))
+        })?;
 
         Ok((session, actual_device, cache_save_enabled))
     }
@@ -1262,6 +1285,7 @@ impl OnnxEngine {
             sample_rate: config.audio.sample_rate,
             hop_size,
             inference: config.inference.clone(),
+            num_speakers: config.num_speakers,
             session_runs: std::sync::Arc::default(),
             last_feed: None,
             last_durations_warning: None,
@@ -1374,6 +1398,13 @@ impl OnnxEngine {
         self.last_durations_warning = None;
         // 入力組み合わせ検証 (speaker_id と speaker_embedding は両方可)。
         request.validate()?;
+
+        // `docs/spec/inference-input-contract.toml` [speaker_id]: a negative
+        // id, or one >= num_speakers when the config has more than one, is
+        // refused before the session runs (also on a graph without sid).
+        if let Some(id) = request.speaker_id {
+            crate::config::check_speaker_id(id, self.num_speakers)?;
+        }
 
         let original_len = request.phoneme_ids.len();
         if original_len == 0 {

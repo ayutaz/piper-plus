@@ -80,6 +80,49 @@ public sealed class PiperConfig
     internal JsonElement SpeakerEmbeddingDimJson { get; set; }
 
     /// <summary>
+    /// The bound a JSONL line's phoneme ids must stay below
+    /// (<c>docs/spec/inference-input-contract.toml</c> <c>[phoneme_ids.jsonl]</c>
+    /// <c>upper_bound</c>, first that applies): config.json's
+    /// <c>num_symbols</c> when it is a JSON integer &gt; 0, else the largest id
+    /// in <see cref="PhonemeIdMap"/> + 1, else <c>null</c> (no bound).
+    /// </summary>
+    [JsonIgnore]
+    public long? PhonemeIdUpperBound
+    {
+        get
+        {
+            if (NumSymbolsJson.ValueKind == JsonValueKind.Number
+                && NumSymbolsJson.TryGetInt64(out long numSymbols)
+                && numSymbols > 0
+                && NumSymbolsJson.GetRawText().IndexOfAny(['.', 'e', 'E']) < 0)
+            {
+                return numSymbols;
+            }
+
+            long max = -1;
+            foreach (int[] ids in PhonemeIdMap?.Values ?? Enumerable.Empty<int[]>())
+            {
+                foreach (int id in ids)
+                {
+                    max = Math.Max(max, id);
+                }
+            }
+
+            return max >= 0 ? max + 1 : null;
+        }
+    }
+
+    /// <summary>
+    /// config.json's <c>num_symbols</c> as written (the default when absent);
+    /// kept raw so a value of another type only falls back
+    /// (<see cref="PhonemeIdUpperBound"/>) instead of failing the load.
+    /// </summary>
+    [JsonInclude]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    [JsonPropertyName("num_symbols")]
+    internal JsonElement NumSymbolsJson { get; set; }
+
+    /// <summary>
     /// Legacy espeak-ng phonemizer config. piper-plus does NOT depend on
     /// espeak-ng (GPL-free design — see CONTRIBUTING.md "espeak-ng Policy");
     /// this property exists only for backward-compatible deserialization of
@@ -214,8 +257,10 @@ public sealed class PiperConfig
     {
         if (config.PhonemeIdMap is null || config.PhonemeIdMap.Count == 0)
         {
+            // One "piper-plus: config: missing-field" line in the CLIs
+            // (inference-input-contract.toml [config_file.missing_field]).
             throw new InvalidOperationException(
-                $"phoneme_id_map is missing or empty in: {path}");
+                $"{ErrorPrefix}missing-field (phoneme_id_map is missing or empty in {path})");
         }
 
         if (config.Audio is null)

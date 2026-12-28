@@ -266,6 +266,15 @@ int warmupModel(ModelSession& session, int runs = DEFAULT_WARMUP_RUNS);
 /// up front (docs/spec/onnx-io-signature.toml [runtime_feed]).
 void checkSpeakerEmbeddingWidth(const std::vector<float>& embedding, const ModelSession& session);
 
+/// Throws std::invalid_argument "piper-plus: speaker_id: out-of-range (...)"
+/// when `speakerId` is negative, or when config.json gives num_speakers > 1
+/// and `speakerId` is not below it, whether or not the graph declares `sid`
+/// (docs/spec/inference-input-contract.toml [speaker_id]). A config with
+/// num_speakers 1 or none sets no upper bound (case
+/// sid-single-speaker-config). The CLI checks --speaker and a JSONL
+/// speaker_id, the C API opts.speaker_id, before any ORT run.
+void checkSpeakerId(int64_t speakerId, const ModelConfig& modelConfig);
+
 /// Receives the "piper-plus: durations: wrong-dtype (...)" warning a
 /// synthesis gives when the durations output is not float32
 /// ([runtime_feed].durations_dtype_warning). By default it is logged with

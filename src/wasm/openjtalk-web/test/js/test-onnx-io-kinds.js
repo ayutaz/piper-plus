@@ -726,7 +726,7 @@ describe("bin/piper-cli.js JSONL language_id against the config's languages ([la
         for (const target of [out, existing]) {
           const result = runCli(mapCase, [{ phoneme_ids: ids, language_id: languageId }], target);
           assertCliErrorLine(result, "piper-plus: language_id: out-of-range");
-          assert.equal(result.status, 2, "an input error exits 2");
+          assert.equal(result.status, 1, "an input error exits 1");
           assert.equal(result.feeds.length, 0, "no session.run");
         }
         assert.equal(existsSync(out), false, "no output file");
@@ -862,7 +862,7 @@ describe("bin/piper-cli.js JSONL language_id against the config's languages ([la
             raw: `{"phoneme_ids": ${JSON.stringify(ids)}, "language_id": ${raw}}\n`,
           });
           assertCliErrorLine(result, prefix);
-          assert.equal(result.status, 2, "an input error exits 2");
+          assert.equal(result.status, 1, "an input error exits 1");
           assert.equal(result.feeds.length, 0, "no session.run");
           assert.equal(existsSync(out), false, "no output file");
         } finally {
@@ -924,7 +924,7 @@ describe("bin/piper-cli.js JSONL language_id: jsonl_language_id_cases.json ([lan
           const result = runCli(null, [lidCase.jsonl], target, configPath, { modelPath });
           if (want === "error") {
             assertCliErrorLine(result, "piper-plus: language_id: out-of-range");
-            assert.equal(result.status, 2, "an input error exits 2");
+            assert.equal(result.status, 1, "an input error exits 1");
             assert.equal(result.feeds.length, 0, "no session.run");
             continue;
           }

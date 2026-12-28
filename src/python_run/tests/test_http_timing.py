@@ -524,7 +524,9 @@ class TestInternalErrorResponses:
         assert response.status_code == 500
         assert response.json() == {"error": "Internal server error"}
         assert "secret timing detail" not in response.text
-        assert any("Timing synthesis failed" in record.message for record in caplog.records)
+        assert any(
+            "Timing synthesis failed" in record.message for record in caplog.records
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -630,12 +632,11 @@ class TestTimingEndpointSpeakerEmbedding:
 
         assert response.status_code == 400
         assert response.json()["error"] == (
-            "speaker_embedding must be valid base64-encoded float32 data"
+            "piper-plus: speaker_embedding: wrong-dtype (speaker_embedding must be a "
+            "flat list of finite numbers or base64-encoded float32 data)"
         )
 
-    def test_speaker_embedding_non_numeric_values_return_400(
-        self, mock_timing_result
-    ):
+    def test_speaker_embedding_non_numeric_values_return_400(self, mock_timing_result):
         client, _captured = self._build(mock_timing_result)
         response = client.post(
             "/api/phoneme-timing",
@@ -644,7 +645,8 @@ class TestTimingEndpointSpeakerEmbedding:
 
         assert response.status_code == 400
         assert response.json()["error"] == (
-            "speaker_embedding must be a list of numbers or base64-encoded string"
+            "piper-plus: speaker_embedding: wrong-dtype (speaker_embedding must be a "
+            "flat list of finite numbers or base64-encoded float32 data)"
         )
 
     def test_speaker_embedding_omitted_falls_back_to_speaker_id(

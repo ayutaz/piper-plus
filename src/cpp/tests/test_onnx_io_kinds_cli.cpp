@@ -825,9 +825,10 @@ TEST_F(OnnxIoKindsCli, LanguageIdFollowsTheLanguageResolutionRules) {
         const auto r = jsonl(sixLangCase, stem, args, extra);
         EXPECT_EQ(r.status, 1) << r.err;
         EXPECT_FALSE(fs::exists(wav)) << r.err;
-        const std::string head = viaFlag
-                                     ? "piper-plus: --language: Language id 4 out of range [0, 2)"
-                                     : "piper-plus: JSON input: Language id 4 out of range [0, 2)";
+        // The same line from the flag and from the JSONL line (which adds
+        // " [JSONL line N]"): language-code.hpp's LanguageCodeError.
+        const std::string head =
+            "piper-plus: language_id: out-of-range (language id 4 is out of range [0, 2))";
         EXPECT_EQ(linesStartingWith(r.err, head), 1u) << r.err;
         EXPECT_TRUE(loggedFeeds(r.err, "synthesis").empty()) << r.err;
     }
@@ -888,7 +889,7 @@ TEST_F(OnnxIoKindsCli, LanguageOnAModelWithoutAMapWarnsAndFeedsLidZero) {
 //     range" line, exit 1, no output file (an existing one untouched), no
 //     synthesis run;
 //   - a code the map lacks (--language pt, JSONL "language": "pt"): one
-//     "Unknown language" line, exit 1, no output file, no synthesis run.
+//     "unknown-language-code" line, exit 1, no output file, no synthesis run.
 TEST_F(OnnxIoKindsCli, LanguageOnAModelWithAMapStaysInsideIt) {
     const json* c = findCase(fixture_, "multilingual-prosody");
     ASSERT_NE(c, nullptr);
@@ -912,19 +913,20 @@ TEST_F(OnnxIoKindsCli, LanguageOnAModelWithAMapStaysInsideIt) {
         {"id-4-jsonl",
          {},
          json{{"language_id", 4}},
-         "piper-plus: JSON input: Language id 4 out of range [0, 2)"},
+         "piper-plus: language_id: out-of-range (language id 4 is out of range [0, 2)) [JSONL line "
+         "1]"},
         {"id-4-flag",
          {"--language", "4"},
          json{{"language_id", nullptr}},
-         "piper-plus: --language: Language id 4 out of range [0, 2)"},
+         "piper-plus: language_id: out-of-range (language id 4 is out of range [0, 2))"},
         {"code-pt-flag",
          {"--language", "pt"},
          json{{"language_id", nullptr}},
-         "piper-plus: --language: Unknown language 'pt' (available: en, ja)"},
+         "piper-plus: language_id: unknown-language-code ('pt'; available: en, ja)"},
         {"code-pt-jsonl",
          {},
          json{{"language_id", nullptr}, {"language", "pt"}},
-         "piper-plus: JSON input: Unknown language 'pt' (available: en, ja)"},
+         "piper-plus: language_id: unknown-language-code ('pt'; available: en, ja) [JSONL line 1]"},
     };
     for (const auto& v : refused) {
         for (const bool existing : {false, true}) {
@@ -1113,7 +1115,8 @@ size_t linesContaining(const std::string& text, const std::string& needle) {
 //   - warn: one "no language_id_map" warning line (none with --quiet), exit 0,
 //     audio, lid expect.lid (0) fed;
 //   - pass: no such warning, exit 0, audio, lid expect.lid fed;
-//   - error: one "piper-plus: JSON input: Language id N out of range [0, M)"
+//   - error: one "piper-plus: language_id: out-of-range (language id N is out
+//     of range [0, M)) [JSONL line 1]"
 //     line, a non-zero exit, no audio (an existing --output_file untouched,
 //     nothing on stdout under --streaming) and no synthesis run.
 TEST_F(OnnxIoKindsCli, JsonlLanguageIdCasesOfTheSharedFixture) {
@@ -1179,9 +1182,9 @@ TEST_F(OnnxIoKindsCli, JsonlLanguageIdCasesOfTheSharedFixture) {
             if (result == "error") {
                 const int64_t lid = c.at("jsonl").at("language_id").get<int64_t>();
                 const int numLanguages = config.value("num_languages", 1);
-                const std::string line = "piper-plus: JSON input: Language id " +
-                                         std::to_string(lid) + " out of range [0, " +
-                                         std::to_string(numLanguages) + ")";
+                const std::string line = "piper-plus: language_id: out-of-range (language id " +
+                                         std::to_string(lid) + " is out of range [0, " +
+                                         std::to_string(numLanguages) + ")) [JSONL line 1]";
                 EXPECT_NE(r.status, 0) << r.err;
                 EXPECT_EQ(linesStartingWith(r.err, "piper-plus: "), 1u) << r.err;
                 EXPECT_EQ(linesStartingWith(r.err, line), 1u) << r.err;

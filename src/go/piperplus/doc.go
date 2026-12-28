@@ -135,6 +135,9 @@
 // which accept both phoneme_ids and text fields. A phoneme_ids line may carry
 // prosody_features as {"a1","a2","a3"} objects, [a1, a2, a3] arrays or nulls
 // (see [JSONLInput]); malformed values are reported as [ProsodyFeaturesError].
+// A line that is not a UTF-8 JSON object is a [JSONLLineError], malformed
+// phoneme_ids a [PhonemeIDsError], a speaker_embedding that is not a flat
+// array of finite numbers a [SpeakerEmbeddingError] (wrong-dtype).
 //
 // # Model Management
 //
@@ -268,6 +271,8 @@
 //   - [ModelLoadError], [ConfigError], [InferenceError], [PhonemeError],
 //     [PhonemeIDNotFoundError]: structured error types.
 //   - [SpeakerEmbeddingError], [OutputDtypeError], [OutputMissingError],
-//     [JSONLIDError], [ProsodyFeaturesError]: contract errors whose message
-//     starts with "piper-plus: <field>: <code>".
+//     [JSONLIDError], [ProsodyFeaturesError], [PhonemeIDsError],
+//     [JSONLLineError], [LanguageCodeError], [InputFileError]: contract
+//     errors whose message starts with "piper-plus: <field>: <code>"
+//     ([ModelLoadError] and [ConfigError] too when their Code is set).
 package piperplus

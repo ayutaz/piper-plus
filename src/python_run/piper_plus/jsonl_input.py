@@ -10,6 +10,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from .input_checks import INT64_MAX, INT64_MIN, short_repr
+
 
 _PREFIX = "piper-plus: prosody_features: "
 _KEYS = ("a1", "a2", "a3")
@@ -48,6 +50,12 @@ def _decode_element(index: int, element: Any) -> list[int]:
                 f"{_PREFIX}invalid-element (element {index} has non-integer "
                 f"value {value!r})"
             )
+        if not INT64_MIN <= value <= INT64_MAX:
+            # The prosody_features tensor is int64.
+            raise ValueError(
+                f"{_PREFIX}out-of-range (element {index} has value {value}; "
+                "must be within int64)"
+            )
     return values
 
 
@@ -65,7 +73,8 @@ def parse_prosody_features(entry: Mapping[str, Any]) -> list[list[int]] | None:
     ValueError
         Message starts with ``piper-plus: prosody_features: `` and holds the
         contract code: ``not-a-list``, ``wrong-shape-time-dim``,
-        ``wrong-shape-feature-dim`` or ``invalid-element``.
+        ``wrong-shape-feature-dim``, ``invalid-element`` or
+        ``out-of-range`` (a value outside int64).
     """
     if "phoneme_ids" not in entry:
         return None
@@ -98,7 +107,8 @@ def parse_jsonl_id(entry: Mapping[str, Any], key: str) -> int | None:
     ValueError
         ``piper-plus: <key>: wrong-dtype`` for a string (``"1"``), a float,
         a boolean or any other non-integer; ``piper-plus: <key>:
-        out-of-range`` for a negative integer.
+        out-of-range`` for a negative integer or one past int64 (the sid /
+        lid tensors are int64).
     """
     value = entry.get(key)
     if value is None:
@@ -106,10 +116,15 @@ def parse_jsonl_id(entry: Mapping[str, Any], key: str) -> int | None:
     if not _is_int(value):
         raise ValueError(
             f"piper-plus: {key}: wrong-dtype ({key} must be a JSON integer "
-            f">= 0, got {type(value).__name__} {value!r})"
+            f">= 0, got {type(value).__name__} {short_repr(value)})"
         )
     if value < 0:
         raise ValueError(
             f"piper-plus: {key}: out-of-range ({key} must be >= 0, got {value})"
+        )
+    if value > INT64_MAX:
+        raise ValueError(
+            f"piper-plus: {key}: out-of-range ({key} must be <= {INT64_MAX}, "
+            f"got {value})"
         )
     return value

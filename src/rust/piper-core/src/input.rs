@@ -55,6 +55,225 @@ pub fn jsonl_id(field: &str, value: Option<&Value>) -> Result<Option<i64>, Piper
     }
 }
 
+/// The JSON type of `value`, as the error lines name it.
+pub fn json_type_name(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(n) if n.is_f64() => "float",
+        Value::Number(_) => "integer",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+/// `value` as JSON, cut to 40 characters (an error line stays short).
+fn short_json(value: &Value) -> String {
+    let text = value.to_string();
+    if text.chars().count() <= 40 {
+        text
+    } else {
+        format!("{}...", text.chars().take(37).collect::<String>())
+    }
+}
+
+fn invalid(reason: String) -> PiperError {
+    PiperError::InvalidArgument { reason }
+}
+
+/// The top-level key of a JSON object line whose value holds byte `offset`
+/// (an offset inside the line). Used to name the field of a number that
+/// serde_json refuses (beyond float64, such as `1e400`).
+fn key_at(line: &str, offset: usize) -> Option<String> {
+    let bytes = line.as_bytes();
+    let mut depth = 0_i32;
+    let mut key: Option<String> = None;
+    let mut last_string: Option<(usize, usize)> = None;
+    let mut i = 0;
+    while i < bytes.len().min(offset) {
+        match bytes[i] {
+            b'"' => {
+                let start = i + 1;
+                i += 1;
+                while i < bytes.len() && bytes[i] != b'"' {
+                    if bytes[i] == b'\\' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                last_string = Some((start, i.min(bytes.len())));
+            }
+            b':' if depth == 1 => {
+                key = last_string.and_then(|(a, b)| {
+                    serde_json::from_str::<String>(&format!("\"{}\"", &line[a..b])).ok()
+                });
+            }
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => depth -= 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    key
+}
+
+/// One JSONL line as a JSON object (`docs/spec/inference-input-contract.toml`
+/// `[jsonl]`): a line that is not JSON is `piper-plus: jsonl: invalid-json`,
+/// one whose top level is not an object `piper-plus: jsonl: wrong-dtype`.
+///
+/// serde_json refuses a number beyond float64 (`1e400`) as a syntax error;
+/// the training side reads it as infinity, which is a wrong type for every
+/// field. Such a number under `phoneme_ids` / `speaker_id` / `language_id` /
+/// `speaker_embedding` is that field's `wrong-dtype`, under
+/// `prosody_features` its `invalid-element`.
+pub fn parse_jsonl_object(line: &str) -> Result<serde_json::Map<String, Value>, PiperError> {
+    let value: Value = match serde_json::from_str(line) {
+        Ok(value) => value,
+        Err(e) => {
+            let reason = e.to_string();
+            if reason.starts_with("number out of range") {
+                let offset = line
+                    .lines()
+                    .take(e.line().saturating_sub(1))
+                    .map(|l| l.len() + 1)
+                    .sum::<usize>()
+                    + e.column();
+                let detail = "a number beyond float64 (not finite)";
+                match key_at(line, offset).as_deref() {
+                    Some(
+                        field
+                        @ ("phoneme_ids" | "speaker_id" | "language_id" | "speaker_embedding"),
+                    ) => {
+                        return Err(invalid(format!(
+                            "piper-plus: {field}: wrong-dtype ({detail})"
+                        )));
+                    }
+                    Some("prosody_features") => {
+                        return Err(invalid(prosody_error("invalid-element", detail.into())));
+                    }
+                    _ => {}
+                }
+            }
+            return Err(invalid(format!(
+                "piper-plus: jsonl: invalid-json ({reason})"
+            )));
+        }
+    };
+    match value {
+        Value::Object(object) => Ok(object),
+        other => Err(invalid(format!(
+            "piper-plus: jsonl: wrong-dtype (the line is {}, expected an object)",
+            json_type_name(&other)
+        ))),
+    }
+}
+
+/// A JSONL `phoneme_ids` value (`docs/spec/inference-input-contract.toml`
+/// `[phoneme_ids.jsonl]`): an array of JSON integers within int64.
+///
+/// A missing key or `null` is `piper-plus: phoneme_ids: missing`, a value
+/// that is not an array or an element that is not a JSON integer (`"a"`,
+/// `4.5`, `4.0`, `true`, `null`) `wrong-dtype`, `[]` `empty`, an integer
+/// beyond int64 `out-of-range`. serde_json holds an integer >= 2^64 (or
+/// below -2^63) as a float, so such an element is `wrong-dtype` here
+/// (`[runtime_feed.jsonl_ids]` known difference
+/// `integer-beyond-2p64-as-float`). Negative ids and ids past the model's
+/// symbols are the model's check
+/// ([`crate::config::VoiceConfig::check_phoneme_ids`]).
+pub fn jsonl_phoneme_ids(value: Option<&Value>) -> Result<Vec<i64>, PiperError> {
+    let items = match value {
+        None | Some(Value::Null) => {
+            return Err(invalid(
+                "piper-plus: phoneme_ids: missing (the line has no phoneme_ids; expected an \
+                 array of JSON integers)"
+                    .to_string(),
+            ));
+        }
+        Some(Value::Array(items)) => items,
+        Some(other) => {
+            return Err(invalid(format!(
+                "piper-plus: phoneme_ids: wrong-dtype (got {} {}; expected an array of JSON \
+                 integers)",
+                json_type_name(other),
+                short_json(other)
+            )));
+        }
+    };
+    if items.is_empty() {
+        return Err(invalid(
+            "piper-plus: phoneme_ids: empty (the line has no phoneme ids; expected at least one)"
+                .to_string(),
+        ));
+    }
+    items
+        .iter()
+        .enumerate()
+        .map(|(index, element)| match element {
+            Value::Number(n) if n.is_i64() => Ok(n.as_i64().unwrap_or_default()),
+            Value::Number(n) if n.is_u64() => Err(invalid(format!(
+                "piper-plus: phoneme_ids: out-of-range (element {index} is {n}; must be within \
+                 int64)"
+            ))),
+            other => Err(invalid(format!(
+                "piper-plus: phoneme_ids: wrong-dtype (element {index} is {} {}; expected a JSON \
+                 integer)",
+                json_type_name(other),
+                short_json(other)
+            ))),
+        })
+        .collect()
+}
+
+/// A JSONL `speaker_embedding` value
+/// (`docs/spec/onnx-io-signature.toml` `[runtime_feed.jsonl_speaker_embedding]`).
+///
+/// `null` or a missing key is "not given" (`None`). Anything else must be a
+/// flat array of JSON numbers (not booleans) that are finite as float32,
+/// else `piper-plus: speaker_embedding: wrong-dtype`: a value that is not an
+/// array (`"abc"`, `123`, `{}`), an element that is not a number (`"0.5"`,
+/// `true`, `null`, a nested array) and a number beyond float32. The type is
+/// checked when the line is read, whatever the model; `[]` has the right
+/// type and is the engine's `wrong-dim`.
+pub fn jsonl_speaker_embedding(value: Option<&Value>) -> Result<Option<Vec<f32>>, PiperError> {
+    let wrong = |what: String| {
+        invalid(format!(
+            "piper-plus: speaker_embedding: wrong-dtype ({what}; expected an array of finite \
+             numbers)"
+        ))
+    };
+    let items = match value {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::Array(items)) => items,
+        Some(other) => {
+            return Err(wrong(format!(
+                "got {} {}",
+                json_type_name(other),
+                short_json(other)
+            )));
+        }
+    };
+    items
+        .iter()
+        .enumerate()
+        .map(|(index, element)| {
+            let as_f32 = element.as_f64().map(|v| v as f32);
+            match (element, as_f32) {
+                (Value::Number(_), Some(v)) if v.is_finite() => Ok(v),
+                (Value::Number(n), _) => {
+                    Err(wrong(format!("element {index} is {n}, beyond float32")))
+                }
+                (other, _) => Err(wrong(format!(
+                    "element {index} is {} {}",
+                    json_type_name(other),
+                    short_json(other)
+                ))),
+            }
+        })
+        .collect::<Result<Vec<f32>, PiperError>>()
+        .map(Some)
+}
+
 /// JSONL の1行を表す構造体
 #[derive(Debug, Deserialize)]
 pub struct JsonlUtterance {
@@ -113,6 +332,12 @@ fn prosody_element_from_value(
     value: &Value,
 ) -> Result<Option<ProsodyFeatureJson>, String> {
     let int_at = |v: &Value, what: &str| -> Result<i32, String> {
+        if v.is_u64() && !v.is_i64() {
+            return Err(prosody_error(
+                "out-of-range",
+                format!("{label}: {what} is {v}, beyond int64"),
+            ));
+        }
         v.as_i64()
             .and_then(|n| i32::try_from(n).ok())
             .ok_or_else(|| {
@@ -190,34 +415,46 @@ fn deserialize_prosody_field<'de, D: Deserializer<'de>>(
 }
 
 impl JsonlUtterance {
-    /// JSONL 行をパースし、`prosody_features` と `speaker_id` /
-    /// `language_id` を検証する。
+    /// JSONL 行をパースし、各フィールドを検証する
+    /// (`docs/spec/inference-input-contract.toml` `[jsonl]` /
+    /// `[phoneme_ids.jsonl]`、`docs/spec/onnx-io-signature.toml`
+    /// `[runtime_feed.jsonl_ids]` / `[runtime_feed.jsonl_speaker_embedding]`)。
     ///
-    /// `speaker_id` / `language_id` は JSON の整数 >= 0 だけ ([`jsonl_id`])。
-    /// 誤りは `PiperError::InvalidArgument` (`piper-plus: speaker_id:
-    /// wrong-dtype (...)` / `out-of-range`、language_id も同様)。
+    /// 誤りはすべて `PiperError::InvalidArgument` で、理由は 1 行の
+    /// `piper-plus: <field>: <code> (...)`:
     ///
-    /// `prosody_features` の誤りは `PiperError::InvalidArgument` で返し、
-    /// その理由は `piper-plus: prosody_features: <code> (...)` の形になる
-    /// (code は `not-a-list` / `wrong-shape-time-dim` /
-    /// `wrong-shape-feature-dim` / `invalid-element`)。
+    /// - 行が JSON でない: `jsonl: invalid-json`、オブジェクトでない:
+    ///   `jsonl: wrong-dtype` ([`parse_jsonl_object`])
+    /// - `phoneme_ids` ([`jsonl_phoneme_ids`]): キーが無い / `null` は
+    ///   `missing`、配列でない・整数でない要素は `wrong-dtype`、`[]` は
+    ///   `empty`、int64 を超える要素は `out-of-range`。負の ID とモデルの
+    ///   記号数以上の ID はモデルに照らす側
+    ///   ([`crate::config::VoiceConfig::check_phoneme_ids`]) が見る。
+    /// - `speaker_id` / `language_id` は JSON の整数 >= 0 だけ ([`jsonl_id`])
+    /// - `speaker_embedding` は有限の数の平らな配列だけ
+    ///   ([`jsonl_speaker_embedding`]、幅はエンジンが見る)
+    /// - `prosody_features` の code は `not-a-list` / `wrong-shape-time-dim` /
+    ///   `wrong-shape-feature-dim` / `invalid-element` / `out-of-range`
     pub fn parse(line: &str) -> Result<Self, PiperError> {
-        let mut value: Value = serde_json::from_str(line)?;
-        // prosody_features は serde のエラーに code を載せられないので、
-        // 先に取り出して自前で検証する。
-        let raw_prosody = value
-            .as_object_mut()
-            .and_then(|m| m.remove("prosody_features"));
-        // speaker_id / language_id も同じ: JSON の整数 >= 0 だけを受け付け、
-        // 文字列・小数・負の数は code 付きのエラーにする (serde の i64 は
-        // 負の数を通し、型の誤りに code を載せられない)。
-        let raw_speaker_id = value.as_object_mut().and_then(|m| m.remove("speaker_id"));
-        let raw_language_id = value.as_object_mut().and_then(|m| m.remove("language_id"));
+        let mut object = parse_jsonl_object(line)?;
+        // 型の誤りに code を載せるため、検証するキーは serde に渡す前に
+        // 取り出して自前で読む (serde の i64 / Vec<f32> は負の数を通し、
+        // 型の誤りを code の無い parse error にする)。
+        let raw_phoneme_ids = object.remove("phoneme_ids");
+        let raw_prosody = object.remove("prosody_features");
+        let raw_speaker_id = object.remove("speaker_id");
+        let raw_language_id = object.remove("language_id");
+        let raw_embedding = object.remove("speaker_embedding");
+        let phoneme_ids = jsonl_phoneme_ids(raw_phoneme_ids.as_ref())?;
         let speaker_id = jsonl_id("speaker_id", raw_speaker_id.as_ref())?;
         let language_id = jsonl_id("language_id", raw_language_id.as_ref())?;
-        let mut utt: JsonlUtterance = serde_json::from_value(value)?;
+        let speaker_embedding = jsonl_speaker_embedding(raw_embedding.as_ref())?;
+        object.insert("phoneme_ids".to_string(), Value::Array(Vec::new()));
+        let mut utt: JsonlUtterance = serde_json::from_value(Value::Object(object))?;
+        utt.phoneme_ids = phoneme_ids;
         utt.speaker_id = speaker_id;
         utt.language_id = language_id;
+        utt.speaker_embedding = speaker_embedding;
         if let Some(raw) = raw_prosody {
             utt.prosody_features = prosody_field_from_value(&raw)
                 .map_err(|reason| PiperError::InvalidArgument { reason })?;
@@ -269,18 +506,78 @@ impl JsonlUtterance {
     }
 }
 
-/// stdin から JSONL 行を読み込むイテレータ
-pub struct JsonlReader<R: std::io::BufRead> {
+/// The physical lines of a JSONL stream, numbered from 1 with blank lines
+/// counted (`docs/spec/inference-input-contract.toml` `[jsonl]`
+/// `line_number`). Each item is `(line number, line)`; the line has no line
+/// ending. A line that is not UTF-8 is `piper-plus: jsonl: invalid-utf8`.
+pub struct JsonlLines<R: std::io::BufRead> {
     reader: R,
-    line_buf: String,
+    line_number: usize,
+    buf: Vec<u8>,
+}
+
+impl<R: std::io::BufRead> JsonlLines<R> {
+    pub fn new(reader: R) -> Self {
+        Self {
+            reader,
+            line_number: 0,
+            buf: Vec::new(),
+        }
+    }
+}
+
+impl<R: std::io::BufRead> Iterator for JsonlLines<R> {
+    type Item = (usize, Result<String, PiperError>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.buf.clear();
+        match self.reader.read_until(b'\n', &mut self.buf) {
+            Ok(0) => None,
+            Ok(_) => {
+                self.line_number += 1;
+                if self.buf.last() == Some(&b'\n') {
+                    self.buf.pop();
+                    if self.buf.last() == Some(&b'\r') {
+                        self.buf.pop();
+                    }
+                }
+                let line = String::from_utf8(std::mem::take(&mut self.buf)).map_err(|e| {
+                    invalid(format!(
+                        "piper-plus: jsonl: invalid-utf8 ({})",
+                        e.utf8_error()
+                    ))
+                });
+                Some((self.line_number, line))
+            }
+            Err(e) => {
+                self.line_number += 1;
+                Some((self.line_number, Err(PiperError::AudioOutput(e))))
+            }
+        }
+    }
+}
+
+/// stdin から JSONL 行を読み込むイテレータ。空の行は飛ばす。
+///
+/// [`JsonlReader::line_number`] は最後に読んだ行の物理行番号 (空の行も
+/// 数える、1 から)。
+pub struct JsonlReader<R: std::io::BufRead> {
+    lines: JsonlLines<R>,
+    line_number: usize,
 }
 
 impl<R: std::io::BufRead> JsonlReader<R> {
     pub fn new(reader: R) -> Self {
         Self {
-            reader,
-            line_buf: String::new(),
+            lines: JsonlLines::new(reader),
+            line_number: 0,
         }
+    }
+
+    /// The physical line number (from 1, blank lines counted) of the line
+    /// the last item came from; 0 before the first item.
+    pub fn line_number(&self) -> usize {
+        self.line_number
     }
 }
 
@@ -289,17 +586,17 @@ impl<R: std::io::BufRead> Iterator for JsonlReader<R> {
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
-            self.line_buf.clear();
-            match self.reader.read_line(&mut self.line_buf) {
-                Ok(0) => return None, // EOF
-                Ok(_) => {
-                    let trimmed = self.line_buf.trim();
+            let (number, line) = self.lines.next()?;
+            self.line_number = number;
+            match line {
+                Ok(line) => {
+                    let trimmed = line.trim();
                     if trimmed.is_empty() {
                         continue; // skip empty lines without recursion
                     }
                     return Some(JsonlUtterance::parse(trimmed));
                 }
-                Err(e) => return Some(Err(PiperError::AudioOutput(e))),
+                Err(e) => return Some(Err(e)),
             }
         }
     }

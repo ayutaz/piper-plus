@@ -475,7 +475,11 @@ public sealed class LanguageCodeTests
         }
     }
 
-    /// <summary><c>--quiet</c> still prints the error of a code the model does not have.</summary>
+    /// <summary>
+    /// <c>--quiet</c> still prints the error of a code the model does not
+    /// have: one <c>piper-plus: language_id: unknown-language-code</c> line,
+    /// exit 1.
+    /// </summary>
     [Theory]
     [InlineData("ko")]
     [InlineData("ja-pt-PT-ko")]
@@ -486,9 +490,12 @@ public sealed class LanguageCodeTests
         (int exit, string stderr) = CliRunner.Run(
             [], "--test-mode", "--config", configPath, "--text", "Olá", "--language", code, "--quiet");
 
-        Assert.True(exit != 0, $"CLI exited 0: {stderr}");
-        Assert.Contains("[ERR]", stderr, StringComparison.Ordinal);
-        Assert.Contains($"'{code}'", stderr, StringComparison.Ordinal);
+        Assert.True(exit == 1, $"CLI exited {exit}: {stderr}");
+
+        // The whole stderr is the one contract line (B-2 D9).
+        string error = Assert.Single(stderr.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        Assert.StartsWith("piper-plus: language_id: unknown-language-code (", error, StringComparison.Ordinal);
+        Assert.Contains($"'{code}'", error, StringComparison.Ordinal);
     }
 
     /// <summary>

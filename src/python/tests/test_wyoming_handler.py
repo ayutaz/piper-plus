@@ -838,3 +838,133 @@ def test_main_empty_language_is_no_language(monkeypatch, caplog, language_id_map
     without = _run_wyoming_main(monkeypatch, ["--model", "m.onnx"], language_id_map)
     assert with_empty["default_language"] == without["default_language"]
     assert not [r for r in caplog.records if "language_id_map" in r.getMessage()]
+
+
+# ---------------------------------------------------------------------------
+# main(): the startup --speaker-id and --language are checked (B-2)
+# ---------------------------------------------------------------------------
+# The shared cases tests/fixtures/onnx_io_kinds/invalid_input_cases.json
+# (generated from the training-side canonical infer_onnx): a negative speaker
+# id, or one >= the config's num_speakers when that is > 1, and a language
+# the model's language_id_map lacks stop the server before it serves, with
+# one "piper-plus: <field>: <code> (...)" line and exit 1 (a str SystemExit
+# code). The Wyoming protocol has no error reply for a synthesize event, so
+# a bad startup id would otherwise give empty audio on every request.
+_INVALID_CASES = {
+    c["id"]: c
+    for c in json.loads(
+        (
+            Path(__file__).resolve().parents[3]
+            / "tests/fixtures/onnx_io_kinds/invalid_input_cases.json"
+        ).read_text(encoding="utf-8")
+    )["cases"]
+}
+
+
+def _main_until_server(monkeypatch, argv, *, config=None, language_id_map=None):
+    """Run main(); return (PiperPlus class mock, server class mock)."""
+    for name in _WYOMING_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+    tts = MagicMock()
+    tts.model_notice = None
+    tts.languages = sorted(language_id_map or {"ja": 0})
+    tts.language_id_map = dict(language_id_map or {})
+    tts.config = {} if config is None else config
+    piper_plus_cls = MagicMock(return_value=tts)
+    monkeypatch.setattr(_WYOMING_MAIN, "PiperPlus", piper_plus_cls)
+    server_cls = MagicMock()
+    monkeypatch.setattr(_WYOMING_MAIN, "AsyncServer", server_cls)
+    monkeypatch.setattr(
+        _WYOMING_MAIN, "asyncio", SimpleNamespace(run=lambda _coro: None)
+    )
+    download = SimpleNamespace(show_model_notice=lambda *_a, **_k: None)
+    monkeypatch.setitem(sys.modules, "piper_plus.download", download)
+    monkeypatch.setattr(sys, "argv", ["piper_wyoming", *argv])
+    _WYOMING_MAIN.main()
+    return piper_plus_cls, server_cls
+
+
+def _assert_one_line(excinfo, case: dict) -> None:
+    line = excinfo.value.code
+    assert isinstance(line, str), line  # exit status 1
+    assert line.startswith(case["expect"]["line_prefix"]), line
+    assert "\n" not in line
+
+
+class TestWyomingStartupInput:
+    @pytest.mark.unit
+    @pytest.mark.parametrize("source", ["flag", "env"])
+    def test_negative_speaker_id_stops_before_the_model_loads(
+        self, monkeypatch, source
+    ):
+        case = _INVALID_CASES["sid-flag-negative-text"]
+        value = case["flags"]["speaker"]
+        if source == "flag":
+            argv = ["--model", "m.onnx", f"--speaker-id={value}"]
+        else:
+            argv = ["--model", "m.onnx"]
+        piper_plus_cls = MagicMock()
+        monkeypatch.setattr(_WYOMING_MAIN, "PiperPlus", piper_plus_cls)
+        for name in _WYOMING_ENV_VARS:
+            monkeypatch.delenv(name, raising=False)
+        if source == "env":
+            monkeypatch.setenv("PIPER_SPEAKER_ID", str(value))
+        monkeypatch.setattr(sys, "argv", ["piper_wyoming", *argv])
+        with pytest.raises(SystemExit) as excinfo:
+            _WYOMING_MAIN.main()
+        _assert_one_line(excinfo, case)
+        piper_plus_cls.assert_not_called()
+
+    @pytest.mark.unit
+    def test_speaker_id_past_int64_is_out_of_range(self):
+        """case sid-line-2p63: one past int64 is out-of-range, not an
+        overflow when the id is fed."""
+        case = _INVALID_CASES["sid-line-2p63"]
+        line = _WYOMING_HANDLER.check_speaker_id(2**63)
+        assert line is not None
+        assert line.startswith(case["expect"]["line_prefix"])
+        assert _WYOMING_HANDLER.check_speaker_id(2**63 - 1) is None
+
+    @pytest.mark.unit
+    def test_speaker_id_at_num_speakers_stops_before_serving(self, monkeypatch):
+        case = _INVALID_CASES["sid-flag-at-num-speakers-text"]
+        value = case["flags"]["speaker"]
+        server_cls = MagicMock()
+        monkeypatch.setattr(_WYOMING_MAIN, "AsyncServer", server_cls)
+        with pytest.raises(SystemExit) as excinfo:
+            _main_until_server(
+                monkeypatch,
+                ["--model", "m.onnx", f"--speaker-id={value}"],
+                config={"num_speakers": 2},
+            )
+        _assert_one_line(excinfo, case)
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize(
+        ("speaker_id", "config"),
+        [(1, {"num_speakers": 2}), (1, {"num_speakers": 1}), (5, {})],
+        ids=["below-num-speakers", "single-speaker-config", "no-num-speakers"],
+    )
+    def test_speaker_id_in_range_serves(self, monkeypatch, speaker_id, config):
+        """The neighbours: below num_speakers, and no bound for a config
+        with num_speakers 1 or none (case sid-line-single-speaker)."""
+        _, server_cls = _main_until_server(
+            monkeypatch,
+            ["--model", "m.onnx", "--speaker-id", str(speaker_id)],
+            config=config,
+        )
+        server_cls.from_uri.assert_called_once()
+
+    @pytest.mark.unit
+    def test_language_not_in_the_map_is_one_line(self, monkeypatch, capsys):
+        case = _INVALID_CASES["lang-flag-unknown"]
+        with pytest.raises(SystemExit) as excinfo:
+            _main_until_server(
+                monkeypatch,
+                ["--model", "m.onnx", "--language", "fr"],
+                language_id_map={"ja": 0, "en": 1},
+            )
+        _assert_one_line(excinfo, case)
+        assert "'fr'" in excinfo.value.code
+        assert "available: ja, en" in excinfo.value.code
+        assert "usage:" not in capsys.readouterr().err

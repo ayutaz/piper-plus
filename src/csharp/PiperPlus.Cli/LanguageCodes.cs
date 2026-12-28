@@ -191,8 +191,8 @@ internal static partial class Program
                         null,
                         string.Create(
                             CultureInfo.InvariantCulture,
-                            $"Unknown language_id {id}: the model has no language_id_map and " +
-                            $"num_languages is {languages}, so the ID must be in [0, {languages})."));
+                            $"piper-plus: language_id: out-of-range (language_id {id}: the model has no language_id_map and " +
+                            $"num_languages is {languages}, so the ID must be in [0, {languages}))"));
             }
 
             return new JsonlLanguage(
@@ -214,8 +214,8 @@ internal static partial class Program
             null,
             string.Create(
                 CultureInfo.InvariantCulture,
-                $"Unknown language_id {id}: the model's language_id_map has " +
-                $"{string.Join(", ", map.OrderBy(kv => kv.Value).Select(kv => $"{kv.Key}={kv.Value}"))}."));
+                $"piper-plus: language_id: out-of-range (language_id {id}: the model's language_id_map has " +
+                $"{string.Join(", ", map.OrderBy(kv => kv.Value).Select(kv => $"{kv.Key}={kv.Value}"))})"));
     }
 
     private static string UnknownLanguageMessage(string language, Dictionary<string, int> map)
@@ -224,6 +224,7 @@ internal static partial class Program
             .ThenBy(kv => kv.Key, StringComparer.Ordinal)
             .Select(kv => kv.Key);
         string dialects = map.ContainsKey("pt") ? " (pt also as pt-BR, pt-br, pt-PT, pt-pt)" : string.Empty;
-        return $"Unknown language '{language}' for this model. Available: {string.Join(", ", available)}{dialects}.";
+        return $"piper-plus: language_id: unknown-language-code ('{language}' is not in the model's language_id_map; "
+            + $"available: {string.Join(", ", available)}{dialects})";
     }
 }

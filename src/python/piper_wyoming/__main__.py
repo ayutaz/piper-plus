@@ -35,6 +35,7 @@ from piper_wyoming.handler import (
     SUPPORTED_LANGUAGES,
     build_info,
     check_default_language,
+    check_speaker_id,
     resolve_language,
 )
 
@@ -281,6 +282,13 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     uri = args.uri
 
+    # The startup speaker id and language are checked before the server
+    # serves: one "piper-plus: <field>: <code> (...)" line and exit 1
+    # (docs/spec/inference-input-contract.toml [speaker_id],
+    # [language_id.error_codes]). The sign is known before the model loads.
+    if (problem := check_speaker_id(args.speaker_id)) is not None:
+        raise SystemExit(problem)
+
     logger.info("Loading model: %s (device=%s)", args.model, args.device)
     # Unset scales stay None: PiperPlus takes them from the model config.
     tts = PiperPlus(
@@ -292,6 +300,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         noise_scale_w=args.noise_w,
     )
     logger.info("Model loaded. Languages: %s", tts.languages)
+    if (problem := check_speaker_id(args.speaker_id, tts.config)) is not None:
+        raise SystemExit(problem)
     # An explicit --language follows the piper-plus CLI rules (Issue #1019 /
     # #1399): not in the model's language_id_map is an error, a model
     # without a map warns. Without one the default is ja, or detection from
@@ -302,7 +312,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         if check_default_language("ja", language_id_map) is None:
             language = "ja"
     elif (problem := check_default_language(language, language_id_map)) is not None:
-        build_parser({}).error(problem)
+        raise SystemExit(problem)
     elif not language_id_map:
         logger.warning(
             "--language %r: the model config has no language_id_map; "
