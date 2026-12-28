@@ -252,8 +252,14 @@ jobs:
           # protobuf 7.36.2: BSD-3-Clause + original Google protobuf notice.
           # regex 2026.9.29: Apache-2.0 AND CNRI-Python; both retained upstream.
           # These package-scoped entries do not permit GPL dependencies.
+          #
+          # pkg:pypi/distlib: PSF-2.0 (the scanner reports Python-2.0.1). It comes
+          # through virtualenv for pre-commit, a dev tool only, and is permissive
+          # with no copyleft terms. Detected when virtualenv was raised to 21.19.0
+          # for its security fixes; scoped to the package, as audioop-lts above.
           allow-dependencies-licenses: >-
             pkg:pypi/audioop-lts,
+            pkg:pypi/distlib,
             pkg:pypi/protobuf,
             pkg:pypi/regex,
             pkg:pypi/astroid,

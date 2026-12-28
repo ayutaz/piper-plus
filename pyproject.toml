@@ -125,11 +125,6 @@ dev = [
     "coverage[toml]>=7.15.2",
     "types-requests==2.33.0.20261030",
     "types-PyYAML==6.0.12",
-    # docutils の security fix (>= 0.23.1) を入れられる sphinx は 9.2.0 以上で、
-    # 9.2.0 は Python 3.13 以上を求める。sphinx はリポジトリのどこからも呼ばれて
-    # いないため、3.11 / 3.12 の dev 環境には入れない (lock に脆弱な docutils を残さない)。
-    "sphinx>=9.2.0; python_version >= '3.13'",
-    "sphinx-rtd-theme>=3.1.1; python_version >= '3.13'",
     "pre-commit>=4.6.1",
     # Mutation testing (weekly / manual CI)。対象・テスト・break score は
     # docs/spec/mutation-testing.toml、手順は docs/reference/mutation-testing.md。
