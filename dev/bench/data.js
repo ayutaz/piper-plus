@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798499504665,
+  "lastUpdate": 1798502273550,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -5664,6 +5664,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 228.4,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "434b2f63073e04f2be508c90152d4972229646f0",
+          "message": "fix(runtime): synthesize non-streaming text one sentence at a time (#1513)\n\n* fix(runtime): synthesize non-streaming text one sentence at a time\n\nPlain text with several sentences is now split, phonemized and inferred\none sentence at a time in every runtime, as Python's PiperVoice.synthesize\ndoes, with trunc(sentence_silence x sample_rate) zero samples (default\n0.2 s) after every sentence, the last one included. Each sentence is\nconverted to int16 by its own peak. SSML stays one unit and JSONL\nphoneme_ids stay one utterance per line.\n\n- Rust: synthesize_with_params / text_to_wav_file / the CLI's --text and\n  --batch go sentence by sentence; PiperVoice::synthesize_with_timing\n  shifts each sentence's timing by the samples before it.\n- Go: Voice.Synthesize splits the text; SynthesisResult.Sentences.\n- C#: PiperSession.SynthesizeText and the CLI's text path.\n- WASM: synthesize / synthesizeWithVoiceCloning, per-sentence int16.\n- C API / C++: phonemizeText splits for every phoneme_type.\n- Python: PiperPlus.synthesize / tts_to_file (also Wyoming) per sentence;\n  synthesize_with_timing pads short plain text with Strategy C as\n  synthesize does.\n- Docker python-inference (speech, stream, /api/phoneme-timing) and the\n  WebUI go sentence by sentence.\n- Contract: streaming-api-contract.toml [non_streaming] with a test per\n  runtime entry point, checked by check_streaming_api_contract.py.\n\nCloses #1503\n\n* test(csharp): map the dotnet host candidates with Select\n\nCliIntegrationTests built each candidate path inside the foreach body;\nthe loop now iterates the joined paths, which clears CodeQL\ncs/linq/missed-select. The search order and result are the same.\n\n* docs(spec): record per-sentence non-streaming synthesis in the ledgers\n\n- onnx-compat-matrix: the two-sentence text cases are checked on every\n  runtime; the #1503 gaps are gone and max_gaps drops from 11 to 7.\n- feature-matrix: text_splitter and sentence_silence cells follow the\n  per-sentence synthesis; Go CLI g2p_parallelism is implemented. The two\n  Docker images keep a sentence_silence gap: they add 0.2 s after every\n  sentence but have no way to change it.\n- The WASM ONNX parity runner hands the fixture's sentenceSilence to\n  synthesize(), which now adds silence after every sentence.\n- rust-tests runs when the streaming API contract changes, which its\n  non-streaming sentence test reads.\n\nRefs #1503\n\n* test(go): phonemize one sentence at a time in the Synthesize sanitize test\n\nSynthesize now phonemizes the sentences of plain text in parallel, so\nunder -race the two sentences of a case could reach the recording\nphonemizer in either order. The test pins PIPER_PLUS_G2P_PARALLELISM=1,\nas the SynthesizeStream test next to it does.\n\nRefs #1503\n\n* refactor(cs): clear the CodeQL findings in the non-streaming sentence code\n\n- The timing test computes the sentence offset in double, not as an\n  int product cast to double.\n- The raw-length offset divides in double; the byte count is even, so\n  the value is the same.\n- SentenceSilenceSamples spells out that NaN gives no silence\n  (float.IsNaN(seconds) || seconds <= 0) instead of !(seconds > 0).\n\nRefs #1503\n\n* test(cpp): split cli_language_code into four ctest shards\n\nThe script starts the CLI about 60 times and took 591 s of its 600 s\ntimeout on the Windows Debug job; with plain text synthesized sentence\nby sentence it ran over. Like test_c_api_integration and\ntest_cli_input_rejection, it is now registered as\nPIPER_PLUS_CLI_LANGUAGE_CODE_SHARDS (4) ctest entries with a 300 s\ntimeout each, every shard in its own work directory.\n\nThe script takes -DTOTAL_SHARDS / -DSHARD_INDEX and runs the cases whose\nnumber modulo the total is the index; runs whose results are compared\nwith each other (the absent / empty language pair, the JSONL timing\nsection) form one unit. A shard that runs no case fails. Without the\nvariables the script runs every case, as before.\n\nRefs #1503",
+          "timestamp": "2026-12-29T08:53:01+09:00",
+          "tree_id": "f8e1fdc858b52383e3cfc3b7b1ccfabf4067aa91",
+          "url": "https://github.com/ayutaz/piper-plus/commit/434b2f63073e04f2be508c90152d4972229646f0"
+        },
+        "date": 1798502272279,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.066,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 15.4,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 26.7,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 492.5,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 227.9,
             "unit": "MB"
           },
           {
