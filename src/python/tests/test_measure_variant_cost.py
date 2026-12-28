@@ -266,3 +266,32 @@ def test_pinned_durations_in_torch():
         )
     assert torch.all(torch.ceil(durations) == 6)
     assert audio.shape[-1] == 10 * 6 * 256
+
+
+def test_memory_growth_counts_a_model_below_the_import_high_water_mark():
+    # Linux CI: importing onnxruntime raised the high-water mark above
+    # anything the small model reached, so the mark did not move and the
+    # model's memory read as 0. The current resident size still grew.
+    sample = {
+        "before_high": 300_000_000,
+        "before": 120_000_000,
+        "loaded_high": 300_000_000,
+        "loaded": 150_000_000,
+        "peak": 300_000_000,
+        "after": 160_000_000,
+    }
+    assert mvc._growth(sample, "peak", "after") == 40_000_000
+    assert mvc._growth(sample, "loaded_high", "loaded") == 30_000_000
+
+
+def test_memory_growth_keeps_a_transient_peak():
+    # A peak during inference that is freed again is still counted.
+    sample = {
+        "before_high": 100_000_000,
+        "before": 90_000_000,
+        "loaded_high": 130_000_000,
+        "loaded": 120_000_000,
+        "peak": 200_000_000,
+        "after": 125_000_000,
+    }
+    assert mvc._growth(sample, "peak", "after") == 100_000_000

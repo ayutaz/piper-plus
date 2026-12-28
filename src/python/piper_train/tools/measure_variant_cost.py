@@ -488,6 +488,7 @@ _MEMORY_PROBE = r"""
 import ctypes, importlib, json, sys, types
 
 def peak():
+    # (high-water mark, current) resident bytes of this process.
     if sys.platform == "win32":
         class C(ctypes.Structure):
             _fields_ = [("cb", ctypes.c_ulong), ("faults", ctypes.c_ulong)] + [
@@ -498,10 +499,18 @@ def peak():
         k32.GetCurrentProcess.restype = ctypes.c_void_p
         ctypes.WinDLL("psapi").GetProcessMemoryInfo(
             ctypes.c_void_p(k32.GetCurrentProcess()), ctypes.byref(c), c.cb)
-        return c.peak_wset
+        return c.peak_wset, c.wset
     import resource
     rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    return rss if sys.platform == "darwin" else rss * 1024
+    high = rss if sys.platform == "darwin" else rss * 1024
+    if sys.platform == "darwin":
+        import os, subprocess
+        out = subprocess.run(["ps", "-o", "rss=", "-p", str(os.getpid())],
+                             capture_output=True, text=True, check=True).stdout
+        return high, int(out.split()[0]) * 1024
+    import os
+    with open("/proc/self/statm") as f:
+        return high, int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
 
 pkg_dir, onnx_path, npz_path, threads, warmup, runs = sys.argv[1:7]
 pkg = types.ModuleType("_piper_ort"); pkg.__path__ = [pkg_dir]
@@ -513,19 +522,32 @@ feeds = {}
 for key in data.files:
     i, name = key.split(":", 1)
     feeds.setdefault(i, {})[name] = data[key]
-before = peak()
+before_high, before = peak()
 sess = ort_utils.onnxruntime.InferenceSession(
     onnx_path, ort_utils.create_session_options(intra_op_threads=int(threads)),
     providers=["CPUExecutionProvider"])
-loaded = peak()
+loaded_high, loaded = peak()
 names = [i.name for i in sess.get_inputs()]
 for feed in feeds.values():
     feed = {n: feed[n] for n in names}
     for _ in range(int(warmup) + int(runs)):
         sess.run(None, feed)
-print(json.dumps({"before": before, "loaded": loaded, "peak": peak(),
+high, now = peak()
+print(json.dumps({"before_high": before_high, "before": before,
+                  "loaded_high": loaded_high, "loaded": loaded,
+                  "peak": high, "after": now,
                   "torch_loaded": "torch" in sys.modules}))
 """
+
+
+def _growth(sample: dict, high_key: str, now_key: str) -> int:
+    """Growth since ``before``: the larger of the high-water mark's growth and
+    the current resident size's growth (see ``measure_memory``)."""
+    return max(
+        sample[high_key] - sample["before_high"],
+        sample[now_key] - sample["before"],
+        0,
+    )
 
 
 def measure_memory(
@@ -541,6 +563,12 @@ def measure_memory(
 
     ``model_delta_bytes`` is the growth from just before the session is
     created to the end of inference: what the model adds to a host process.
+
+    The high-water mark alone undercounts it: importing onnxruntime and
+    numpy can raise the mark above anything a small model reaches, and
+    then the mark does not move at all (0 on Linux CI). The growth of the
+    mark and the growth of the current resident size are both no larger
+    than the true growth, so the larger of the two is used.
     """
     from .. import ort_utils  # noqa: PLC0415
 
@@ -570,13 +598,13 @@ def measure_memory(
                 check=True,
             )
             samples.append(json.loads(proc.stdout.strip().splitlines()[-1]))
-    deltas = [s["peak"] - s["before"] for s in samples]
+    deltas = [_growth(s, "peak", "after") for s in samples]
     return {
         "repeats": repeats,
         "peak_bytes": int(statistics.median(s["peak"] for s in samples)),
         "model_delta_bytes": int(statistics.median(deltas)),
         "load_delta_bytes": int(
-            statistics.median(s["loaded"] - s["before"] for s in samples)
+            statistics.median(_growth(s, "loaded_high", "loaded") for s in samples)
         ),
         "model_delta_range_bytes": int(max(deltas) - min(deltas)),
         "torch_loaded": any(s["torch_loaded"] for s in samples),
