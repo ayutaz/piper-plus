@@ -3,8 +3,6 @@
 [English](README_EN.md) | 日本語 | [中文](README_ZH.md) | [Français](README_FR.md) | [한국어](README_KO.md) | [Español](README_ES.md) | [Português](README_PT.md) | [Deutsch](README_DE.md)
 
 [![CI](https://github.com/ayutaz/piper-plus/actions/workflows/ci.yml/badge.svg?branch=dev)](https://github.com/ayutaz/piper-plus/actions/workflows/ci.yml)
-[![Builds Powered by GetMac](https://getmac.io/badge.svg)](https://getmac.io)
-[![CI sponsored by Groundbox](https://groundbox.dev/brand/ci-sponsor.svg)](https://groundbox.dev)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Python](https://img.shields.io/pypi/pyversions/piper-plus)](https://pypi.org/project/piper-plus/)
 [![Hugging Face Demo](https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-Demo-blue)](https://huggingface.co/spaces/ayousanz/piper-plus-demo)
@@ -458,3 +456,8 @@ piper-plus 専用モデル: [zs-v1 Zero-Shot/FT ベース](https://huggingface.c
 ## 謝辞
 
 piper-plus の GPU を使う実験は、[CloudRift](https://www.cloudrift.ai/) の AI Builder Grant（GPU クレジット）の支援を受けています。
+
+macOS の CI は GetMac と Groundbox の支援を受けています。
+
+[![Builds Powered by GetMac](https://getmac.io/badge.svg)](https://getmac.io)
+[![CI sponsored by Groundbox](https://groundbox.dev/brand/ci-sponsor.svg)](https://groundbox.dev)
