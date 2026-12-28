@@ -18,7 +18,8 @@
  * the model and its config (served from the checkout by a fetch of a
  * placeholder https origin), then
  *
- *   - text (E2E): `synthesize(text, { language })`, the WAV of
+ *   - text (E2E): `synthesize(text, { language })`, which goes one
+ *     sentence at a time as the native CLIs do (#1503), the WAV of
  *     `AudioResult.toWav()` and the JSON of `timingToJson(result.timing)`;
  *   - fixed phoneme IDs: `synthesize()` with the case's ids, prosody rows
  *     and language handed over where the G2P would return them (the
@@ -30,9 +31,10 @@
  *
  * with the conditions of the other runtimes' dumps (onnx_parity_driver.py
  * run_case): each case's `scales` (noise_scale = noise_w = 0, its own
- * length_scale), the fixture's sentence silence (0: `synthesize()` adds
- * none, `synthesizeStreaming()` gets `sentenceSilence: 0`; another value
- * is refused, as `synthesize()` has no sentence silence), and the fixture's PIPER_PLUS_* env
+ * length_scale), the fixture's sentence silence (`sentenceSilence` of
+ * `synthesize()` and `synthesizeStreaming()`: trunc(seconds * sample_rate)
+ * zeros after every sentence, as the native CLIs' --sentence-silence; both
+ * default to 0.2 s, so it is always passed), and the fixture's PIPER_PLUS_* env
  * for each case. A case the API cannot run is `skipped` with the reason (a
  * speaker id other than 0: the synthesis API has no speaker id, see
  * docs/spec/feature-matrix.toml speaker_select; Japanese or Chinese text
@@ -443,9 +445,7 @@ export function describeCall(c, model, { language }, sentenceSilence = 0) {
   }
   const s = c.scales;
   call.push(`noiseScale=${s.noise_scale}`, `noiseW=${s.noise_w}`, `lengthScale=${s.length_scale}`);
-  if (c.mode === "streaming") {
-    call.push(`sentenceSilence=${sentenceSilence}`);
-  }
+  call.push(`sentenceSilence=${sentenceSilence}`);
   return call;
 }
 
@@ -467,7 +467,10 @@ async function synthesizeOnce(c, model, ctx, plan) {
     const e2e = c.layer === "e2e";
     const language = plan.language;
     let text = c.input?.text;
-    const options = { ...scales };
+    // The fixture's sentence silence: synthesize() puts it after every
+    // sentence (default 0.2 s, #1503) and synthesizeStreaming() after every
+    // chunk, as the native CLIs' --sentence-silence.
+    const options = { ...scales, sentenceSilence: ctx.sentenceSilence };
     if (!e2e) {
       text = PLACEHOLDER_TEXT;
       const ids = c.input.phoneme_ids;
@@ -490,8 +493,6 @@ async function synthesizeOnce(c, model, ctx, plan) {
       const chunks = [];
       await piper.synthesizeStreaming(text, {
         ...options,
-        // The fixture's sentence silence (0): no silence after the chunk.
-        sentenceSilence: ctx.sentenceSilence,
         onChunk: (chunk) => chunks.push(floatToPcm16(chunk)),
       });
       if (!chunks.length) {
@@ -633,10 +634,8 @@ export async function run(opts, hooks = {}) {
     throw new UsageError(`${opts.out} is not empty`);
   }
   const sentenceSilence = Number(fixture.defaults?.sentence_silence ?? 0);
-  if (sentenceSilence !== 0) {
-    // synthesize() puts no silence after a sentence, so a batch case could
-    // not get what the native CLIs' --sentence-silence gives it.
-    throw new UsageError(`sentence_silence ${sentenceSilence}: only 0 is supported`);
+  if (!Number.isFinite(sentenceSilence) || sentenceSilence < 0) {
+    throw new UsageError(`sentence_silence ${fixture.defaults?.sentence_silence}: not a number of seconds >= 0`);
   }
   mkdirSync(opts.out, { recursive: true });
 

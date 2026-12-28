@@ -440,8 +440,7 @@ reason = "--stream calls piper_plus::streaming::split_sentences unchanged (piper
 [[consumers]]
 runtime = "Go CLI"
 status = "n/a"
-reason = "The Go CLI does not split sentences: --streaming writes raw PCM of voice.Synthesize over the whole text (main.go). What --streaming means is Issue #1089."
-issue = 1089
+reason = "The Go CLI has no splitter of its own: --streaming calls Voice.SynthesizeStream (streaming.go, #1089) and the non-streaming text calls Voice.Synthesize (main.go, #1503), both of which split with SplitSentences; the Go runtime row covers it."
 
 [[consumers]]
 runtime = "iOS SPM"
@@ -450,8 +449,13 @@ reason = "Sources/PiperPlus only re-exports the C API xcframework (PiperPlusBina
 
 [[consumers]]
 runtime = "Docker webui"
-status = "n/a"
-reason = "The WebUI synthesizes the whole text with piper_train.infer_onnx and has no streaming or sentence splitting (docker/webui/app.py)."
+status = "covered"
+test = "docker/webui/test_app.py"
+# synthesize() splits plain text with the copied
+# piper_plus.text_splitter.split_sentences and runs each sentence through
+# piper_train.infer_onnx (#1503); test_app.py feeds split_cases through
+# synthesize() with a fake session.
+entry_points = ["synthesize"]
 
 [[consumers]]
 runtime = [

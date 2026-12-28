@@ -42,6 +42,8 @@ on:
       # Output-file contract cases and the run-error model (docs/spec/output-file-contract.toml).
       - 'tests/fixtures/output_file/**'
       - 'docs/spec/onnx-io-signature.toml'
+      # [non_streaming] default_sentence_silence, read by test_nonstreaming_sentences.rs (#1503).
+      - 'docs/spec/streaming-api-contract.toml'
       - 'tests/fixtures/cli_consumer/**'
       - 'test/fixtures/speaker_encoder_golden.json'
       - 'test/fixtures/kaldi_fbank_golden.json'
@@ -116,6 +118,8 @@ on:
       # Output-file contract cases and the run-error model (docs/spec/output-file-contract.toml).
       - 'tests/fixtures/output_file/**'
       - 'docs/spec/onnx-io-signature.toml'
+      # [non_streaming] default_sentence_silence, read by test_nonstreaming_sentences.rs (#1503).
+      - 'docs/spec/streaming-api-contract.toml'
       - 'tests/fixtures/cli_consumer/**'
       - 'test/fixtures/speaker_encoder_golden.json'
       - 'test/fixtures/kaldi_fbank_golden.json'

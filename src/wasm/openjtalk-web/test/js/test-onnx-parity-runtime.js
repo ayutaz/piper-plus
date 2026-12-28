@@ -249,6 +249,11 @@ describe("onnx-parity-runtime.mjs", () => {
     const entries = Object.fromEntries(report.cases.map((e) => [e.key, e]));
     assert.equal(entries["streaming-en"].sha256, entries["lang-en"].sha256);
     assert.ok(entries["streaming-en"].command.includes("sentenceSilence=0"));
+    // synthesize() puts its default 0.2 s after every sentence (#1503), so
+    // the batch and text cases get the fixture's 0 too.
+    for (const key of ["lang-en", "e2e-es"]) {
+      assert.ok(entries[key].command.includes("sentenceSilence=0"), key);
+    }
   });
 
   it("refuses a dump directory that is not empty (exit 2)", () => {

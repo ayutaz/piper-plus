@@ -1208,35 +1208,32 @@ def test_repo_matrix_kinds_speaker_id_cells_are_wasm_gaps(rep):
     assert {key[1] for key in speaker_gaps} == {"wasm"}
 
 
-# The Python runtime CLI synthesizes non-streaming text sentence by sentence;
-# the other runtimes read it as one utterance (text-splitter-contract.toml has
-# no rule for non-streaming text), so its two-sentence e2e cases differ.
-# Python and C++ synthesize non-streaming text sentence by sentence; Rust,
-# Go, C# and WASM read it as one utterance (#1503, Runtime Parity Deep run
-# 52267632228: Python and C++ agree with each other).
-PYTHON_E2E_GAPS = {
+# Until #1503 Python and C++ synthesized non-streaming text sentence by
+# sentence while Rust, Go, C# and WASM read it as one utterance, so the
+# two-sentence e2e cases differed (Runtime Parity Deep run 52267632228) and
+# the python / cpp e2e and timing cells were gaps. Since #1503 every runtime
+# goes by sentence (streaming-api-contract.toml [non_streaming]): the cells
+# are checked on all six runtimes and the only gaps left are speaker_select.
+TEXT_E2E_CELLS = {
     ("multilingual-test-medium", runtime, c)
-    for runtime in ("python", "cpp")
+    for runtime in RUNTIMES_6
     for c in ("e2e", "timing")
 }
 
 
-def test_repo_matrix_python_e2e_sentence_split_is_a_gap(rep):
+def test_repo_matrix_checks_text_e2e_on_every_runtime(rep):
     import tomllib
 
     data = tomllib.loads(MATRIX.read_text(encoding="utf-8"))
     cells, errors = rep.expand_matrix(data, RUNTIMES_6)
     assert errors == []
-    for key in PYTHON_E2E_GAPS:
+    for key in TEXT_E2E_CELLS:
         row = cells[key]
-        assert row["expect"] == "gap" and row["gap_ref"] == "text_splitter", key
-        assert "one sentence at a time" in row["reason"]
-        for runtime in ("rust", "go", "csharp", "wasm"):
-            assert cells[(key[0], runtime, key[2])]["expect"] == "checked"
+        assert row["expect"] == "checked", key
+        assert row["producer"] == "runtime-parity-deep:compare", key
     gaps = {key for key, row in cells.items() if row["expect"] == "gap"}
-    assert len(gaps) == data["max_gaps"] == 11
-    assert {cells[key]["gap_ref"] for key in gaps} == {"speaker_select", "text_splitter"}
-    assert {k for k in gaps if cells[k]["gap_ref"] == "text_splitter"} == PYTHON_E2E_GAPS
+    assert len(gaps) == data["max_gaps"] == 7
+    assert {cells[key]["gap_ref"] for key in gaps} == {"speaker_select"}
 
 
 def test_repo_matrix_lists_streaming_abis_as_na(rep):
