@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798485586488,
+  "lastUpdate": 1798488004841,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -5448,6 +5448,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 226.9,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "c28e7764957c31a7a6ddf594f020db147c5198a7",
+          "message": "feat(train): switch a loaded PQMF bank and retrain only the decoder (#1509)\n\n- --pqmf-bank canonical replaces the legacy PQMF bank of a loaded\n  checkpoint with the fixed one after every load path; the default\n  (checkpoint) keeps the loaded bank as before.\n- Checkpoints and exported ONNX models record their bank\n  (checkpoint[\"pqmf_bank\"], ONNX metadata piper_plus.pqmf_bank) and\n  detect_pqmf_variant reports it as recorded.\n- piper_train.tools.train_decoder_only retrains only the MB-iSTFT\n  decoder (and MPD) against the chosen bank, resumably, and writes a\n  Lightning checkpoint for export_onnx.\n\nRefs #1444",
+          "timestamp": "2026-12-29T04:47:02+09:00",
+          "tree_id": "5709591ed1cb9511f2175c643f08795d0da32472",
+          "url": "https://github.com/ayutaz/piper-plus/commit/c28e7764957c31a7a6ddf594f020db147c5198a7"
+        },
+        "date": 1798488002791,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0474,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 12,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 13.3,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 397.5,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 229,
             "unit": "MB"
           },
           {
