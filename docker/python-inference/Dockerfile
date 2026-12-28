@@ -9,7 +9,7 @@
 #   依存を解消
 # - Ubuntu 24.04 (Noble) は EOL 2029-04 で OS 寿命延長
 # - host driver R570+ が前提 (新 GPU 環境では問題なし、 OQ-01 で確定)
-FROM nvidia/cuda:12.8.1-cudnn-runtime-ubuntu24.04
+FROM nvidia/cuda:12.8.1-cudnn-runtime-ubuntu24.04@sha256:ac55d124da4882b497f732d8dfd9a702d5447a5f29d08d56da6f64f0a1eb34bc
 
 ENV PYTHONUNBUFFERED=1
 ENV DEBIAN_FRONTEND=noninteractive

@@ -355,6 +355,13 @@ updates:
         update-types:
           - "version-update:semver-major"
 
+  # ── Docker の base image は digest で固定する ──
+  # Dockerfile の `FROM image:tag@sha256:...` (Scorecard PinnedDependencies)。
+  # digest の更新は下の docker の各項が持つ。 Dockerfile を置くディレクトリを
+  # 足したときは、 ここにも足す (足さないと digest が古いまま止まる)。
+  # 対象: /docker/python-inference、 /docker/webui、 /docker/wyoming、
+  #       /、 /docker/cpp-dev、 /docker/cpp-inference、 /docker/python-train。
+
   # Docker: python-inference (FastAPI OpenAI 互換 API)
   - package-ecosystem: "docker"
     directory: "/docker/python-inference"
@@ -370,9 +377,11 @@ updates:
     groups:
       docker-python-inference:
         applies-to: version-updates
-        update-types:
-          - "minor"
-          - "patch"
+        # patterns: "*" (update-types ではなく): base image は digest で固定
+        # しており、 tag を変えない digest だけの更新も同じ 1 PR に入れる。
+        # major は下の ignore で外している。
+        patterns:
+          - "*"
     ignore:
       - dependency-name: "*"
         update-types:
@@ -408,9 +417,11 @@ updates:
     groups:
       docker-webui:
         applies-to: version-updates
-        update-types:
-          - "minor"
-          - "patch"
+        # patterns: "*" (update-types ではなく): base image は digest で固定
+        # しており、 tag を変えない digest だけの更新も同じ 1 PR に入れる。
+        # major は下の ignore で外している。
+        patterns:
+          - "*"
     ignore:
       - dependency-name: "*"
         update-types:
@@ -436,9 +447,11 @@ updates:
     groups:
       docker-wyoming:
         applies-to: version-updates
-        update-types:
-          - "minor"
-          - "patch"
+        # patterns: "*" (update-types ではなく): base image は digest で固定
+        # しており、 tag を変えない digest だけの更新も同じ 1 PR に入れる。
+        # major は下の ignore で外している。
+        patterns:
+          - "*"
     ignore:
       - dependency-name: "*"
         update-types:
@@ -446,5 +459,43 @@ updates:
       # Python base image の minor bump は手動で計画的に更新する
       # (PR #416 の経緯。docker-python-inference と同方針)。
       - dependency-name: "python"
+        update-types:
+          - "version-update:semver-minor"
+
+  # Docker: root の release build 用 Dockerfile (debian trixie / bullseye)、
+  # cpp-dev (ubuntu + uv の build 用 stage)、 cpp-inference (ubuntu、 distroless
+  # trial の debian 13 / distroless cc)、 python-train (nvidia/cuda)。
+  # digest の更新が主なので、 ディレクトリをまとめて月 1 本の PR にする。
+  - package-ecosystem: "docker"
+    directories:
+      - "/"
+      - "/docker/cpp-dev"
+      - "/docker/cpp-inference"
+      - "/docker/python-train"
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore"
+      include: "scope"
+    labels:
+      - "dependencies"
+      - "automated"
+    groups:
+      docker-base-images:
+        applies-to: version-updates
+        patterns:
+          - "*"
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
+      # Ubuntu は LTS (24.04) に留める。 24.10 のような interim release への
+      # 移行は minor に見えるため外し、 LTS 間の移行は手動で行う。
+      - dependency-name: "ubuntu"
+        update-types:
+          - "version-update:semver-minor"
+      # CUDA image の minor bump は docker-python-inference と同じく手動運用。
+      - dependency-name: "nvidia/cuda"
         update-types:
           - "version-update:semver-minor"
