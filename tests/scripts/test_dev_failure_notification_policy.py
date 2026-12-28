@@ -1172,6 +1172,9 @@ def test_a_first_attempt_row_with_no_runner_does_not_claim_a_rerun():
     attempt = cell.split("|")[3]
     assert "no runner was assigned to this attempt" in attempt
     assert "re-run" not in attempt
+    # An offline external macOS runner (docs/ci/macos-runner-distribution.md)
+    # looks the same; the cell does not blame GitHub alone.
+    assert "external macOS runner" in attempt
 
 
 def _main_with_event(tmp_path, monkeypatch, run, *, owned=False, check=None):

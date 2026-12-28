@@ -92,7 +92,11 @@ def test_pilot_runs_the_existing_linux_scripts_tests_entrypoint():
     assert "macos-latest" not in matrix_os
     mac = actions["jobs"]["scripts-tests-macos"]
     assert mac["name"] == "tests/scripts (macos-latest)"
-    assert mac["runs-on"] == "macos-latest"
+    # macos-latest unless the repository variable MACOS_GROUNDBOX_ENABLED
+    # moves it to Groundbox (docs/ci/macos-runner-distribution.md); the
+    # name above does not change with the runner.
+    assert mac["runs-on"] == "${{ needs.changes.outputs.macos-runner || 'macos-latest' }}"
+    assert "MACOS_GROUNDBOX_ENABLED" in actions["jobs"]["changes"]["outputs"]["macos-runner"]
     assert mac["if"] == "needs.changes.outputs.macos == 'true'"
     assert actions["jobs"]["changes"]["outputs"]["macos"].startswith(
         "${{ github.event_name != 'pull_request' || "

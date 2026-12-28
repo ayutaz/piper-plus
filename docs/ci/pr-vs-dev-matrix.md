@@ -220,6 +220,7 @@ runner 分の多い順に `CI` / `cpp-tests` の macOS Release (847 分)、`pyth
 (758 分)、`rust-tests` の `tests (macos-latest)` (314 分)、`C# CI` の `macos-15` (255 分)、
 `piper-plus-python build (macos-latest, 3.13)` (216 分)、`Swift G2P CI` (214 分)、
 `Release Shared Library` の G2P Apple (計 213 分)、`Test Japanese TTS` の macOS (107 分) でした。
+一部の macOS の job は、リポジトリ変数で外部の macOS runner (GetMac / Groundbox) にも振れます ([macos-runner-distribution.md](macos-runner-distribution.md))。
 
 そのため、PR では macOS に固有の入力が変わったときだけ macOS の job を回します。一般の C++ /
 Rust / Python / C# の変更は、PR で Ubuntu と Windows を回し、macOS は dev の push で回します
