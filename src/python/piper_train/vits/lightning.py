@@ -28,7 +28,15 @@ from .losses import (
     mel_speaker_consistency_loss,
     speaker_consistency_loss,
 )
-from .mb_istft import PQMF
+from .mb_istft import (
+    PQMF,
+    PQMF_BANK_OPTIONS,
+    PQMF_BANK_RECORD_KEY,
+    PQMF_BANK_RECORD_SCHEMA,
+    canonical_pqmf_state,
+    identify_pqmf_bank,
+    load_canonical_pqmf_,
+)
 from .mel_processing import mel_spectrogram_torch, spec_to_mel_torch
 from .models import (
     MultiPeriodDiscriminator,
@@ -267,9 +275,16 @@ class VitsModel(pl.LightningModule):
         # Exclude utterances whose spectrogram has more frames than this
         # (passed to PiperDataset by _load_datasets). None keeps every utterance.
         max_spec_length: int | None = None,
+        # PQMF bank after a checkpoint load (issue #1444): "checkpoint" keeps
+        # the loaded bank, "canonical" replaces it (``--pqmf-bank``).
+        pqmf_bank: str = "checkpoint",
         **kwargs,
     ):
         super().__init__()
+        if pqmf_bank not in PQMF_BANK_OPTIONS:
+            raise ValueError(
+                f"pqmf_bank must be one of {PQMF_BANK_OPTIONS}, got {pqmf_bank!r}"
+            )
         self.automatic_optimization = (
             False  # Multiple optimizers require manual optimization
         )
@@ -353,6 +368,12 @@ class VitsModel(pl.LightningModule):
         self.pqmf = PQMF(subbands=4)
         # Share PQMF instance with the decoder to avoid duplicate buffers
         self.model_g.dec.pqmf = self.pqmf
+        # Where the bank came from: set when ``apply_pqmf_bank_option`` replaces
+        # a loaded bank, or restored from a checkpoint that recorded an earlier
+        # switch. Saved by ``on_save_checkpoint`` (issue #1444).
+        self.pqmf_lineage: dict = {"switched_from": None, "source_global_step": None}
+        # ``global_step`` of the checkpoint ``on_load_checkpoint`` last read.
+        self.pqmf_loaded_global_step: int | None = None
         self.sub_stft_loss = MultiResolutionSTFTLoss(
             fft_sizes=self.hparams.sub_stft_fft_sizes,
             hop_sizes=self.hparams.sub_stft_hop_sizes,
@@ -607,6 +628,118 @@ class VitsModel(pl.LightningModule):
                     "but freshly initialised optimizer moments.",
                     checkpoint.get("epoch", "?"),
                 )
+
+        # PQMF bank (issue #1444). Keep the lineage the checkpoint recorded;
+        # with pqmf_bank="canonical", replace the bank in the state dict that
+        # Lightning loads right after this hook (load_from_checkpoint and
+        # trainer.fit(ckpt_path=...) alike).
+        self.restore_pqmf_record(checkpoint)
+        global_step = checkpoint.get("global_step")
+        self.pqmf_loaded_global_step = None if global_step is None else int(global_step)
+        state_dict = checkpoint.get("state_dict")
+        if state_dict and self._pqmf_bank_option() == "canonical":
+            self._switch_state_dict_pqmf(state_dict, checkpoint.get("global_step"))
+
+    def on_save_checkpoint(self, checkpoint: dict) -> None:
+        """Record which PQMF bank the checkpoint carries (issue #1444)."""
+        checkpoint[PQMF_BANK_RECORD_KEY] = self.pqmf_bank_record()
+
+    # --- PQMF bank (issue #1444) ---------------------------------------------
+
+    def _pqmf_bank_option(self) -> str:
+        # Checkpoints saved before the option existed have no such hparam.
+        return getattr(self.hparams, "pqmf_bank", "checkpoint")
+
+    def pqmf_bank_record(self) -> dict:
+        """``{"schema", "bank", "switched_from", "source_global_step"}``.
+
+        ``bank`` is read from the live buffers (``legacy`` / ``canonical`` /
+        ``unknown``). ``switched_from`` is the bank a ``--pqmf-bank canonical``
+        load replaced (``None`` if none was), kept through later loads of the
+        saved checkpoint; ``source_global_step`` is the ``global_step`` of the
+        checkpoint whose bank was replaced.
+        """
+        return {
+            "schema": PQMF_BANK_RECORD_SCHEMA,
+            "bank": identify_pqmf_bank(self.pqmf),
+            "switched_from": self.pqmf_lineage.get("switched_from"),
+            "source_global_step": self.pqmf_lineage.get("source_global_step"),
+        }
+
+    def restore_pqmf_record(self, checkpoint: dict) -> None:
+        """Take over the switch lineage a loaded checkpoint recorded."""
+        record = checkpoint.get(PQMF_BANK_RECORD_KEY)
+        if not isinstance(record, dict):
+            record = {}
+        self.pqmf_lineage = {
+            "switched_from": record.get("switched_from"),
+            "source_global_step": record.get("source_global_step"),
+        }
+
+    def apply_pqmf_bank_option(self, *, source_global_step: int | None = None) -> bool:
+        """Replace the loaded PQMF bank if ``pqmf_bank == "canonical"``.
+
+        Call after a weight transfer that restored the checkpoint's bank
+        (``--resume-from-multispeaker-checkpoint``, single-speaker transfer,
+        the weights-only resume fallback). Returns ``True`` if the bank was
+        replaced. The decoder and the sub-band loss target share the module,
+        so both change together. Idempotent: a canonical bank is left alone
+        and keeps the lineage of the first switch.
+
+        Only the bank changes: the decoder was trained against the old one, so
+        it must be retrained before the model is used (issue #1444).
+        """
+        if self._pqmf_bank_option() != "canonical":
+            return False
+        current = identify_pqmf_bank(self.pqmf)
+        modules = [self.pqmf]
+        dec_pqmf = getattr(self.model_g.dec, "pqmf", None)
+        if dec_pqmf is not None and dec_pqmf is not self.pqmf:
+            modules.append(dec_pqmf)
+            if current == "canonical":
+                current = identify_pqmf_bank(dec_pqmf)
+        if current == "canonical":
+            return False
+        for module in modules:
+            load_canonical_pqmf_(module)
+        self.pqmf_lineage = {
+            "switched_from": current,
+            "source_global_step": source_global_step,
+        }
+        _LOGGER.warning(
+            "PQMF bank replaced: %s -> canonical (--pqmf-bank canonical). The "
+            "decoder was trained against the %s bank; retrain it before use.",
+            current,
+            current,
+        )
+        return True
+
+    def _switch_state_dict_pqmf(self, state_dict: dict, global_step) -> None:
+        groups: dict[str, dict] = {}
+        for key, value in state_dict.items():
+            for name in ("analysis_filter", "synthesis_filter", "updown_filter"):
+                if key == f"pqmf.{name}" or key.endswith(f".pqmf.{name}"):
+                    groups.setdefault(key[: -len(name)], {})[name] = value
+        if not groups:
+            return
+        # A load keeps the ``pqmf.*`` values (loaded after ``model_g``).
+        kept = groups.get("pqmf.") or next(iter(groups.values()))
+        current = identify_pqmf_bank(kept)
+        canonical = canonical_pqmf_state(self.pqmf.subbands)
+        for prefix, group in groups.items():
+            for name, value in group.items():
+                state_dict[prefix + name] = canonical[name].to(value.dtype)
+        if current == "canonical":
+            return  # nothing replaced; keep the recorded lineage
+        self.pqmf_lineage = {
+            "switched_from": current,
+            "source_global_step": None if global_step is None else int(global_step),
+        }
+        _LOGGER.warning(
+            "PQMF bank replaced while loading: %s -> canonical (--pqmf-bank "
+            "canonical). Retrain the decoder before using the model.",
+            current,
+        )
 
     def _generator_named_params(self) -> list:
         """``(name, tensor)`` in the order the generator optimizer receives them.

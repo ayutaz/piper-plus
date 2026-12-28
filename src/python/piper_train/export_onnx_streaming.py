@@ -16,6 +16,7 @@ from .export_onnx import (
     should_unify_emb_lang,
     simplify_onnx_model,
     unify_emb_lang_weights,
+    write_pqmf_bank_metadata,
 )
 from .onnx_validation import validate_export
 from .vits import commons
@@ -162,6 +163,7 @@ def main() -> None:
     # fixup, stopping when a generator weight is missing from the checkpoint.
     model, ckpt = load_model_for_export(args.checkpoint)
     model_g = model.model_g
+    pqmf_record = model.pqmf_bank_record()
 
     # Same switch as export_onnx: the decoder returns the fullband audio only,
     # not the training-time (fullband, subbands) tuple. Noise in the encoder
@@ -232,6 +234,8 @@ def main() -> None:
 
     validate_export(encoder_path, encoder_feeds, signature="streaming-encoder")
     validate_export(decoder_path, decoder_feeds, signature="streaming-decoder")
+    # The decoder holds the PQMF synthesis filter (issue #1444).
+    write_pqmf_bank_metadata(decoder_path, pqmf_record)
 
 
 def _simplify_or_exit(onnx_path, feeds) -> None:
