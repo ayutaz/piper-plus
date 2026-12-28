@@ -2165,6 +2165,7 @@ reason = "UI に参照音声のアップロード欄が無く、speaker encoder 
 key = "onnx_runtime_feed"
 label = "ONNX 入力をグラフの宣言どおりに渡し、出力を名前で読む"
 contract = "docs/spec/onnx-io-signature.toml"
+gates = ["check_inference_input_contract.py"]
 test_pattern = "onnx_?io_?kinds|OnnxIoKinds|onnx-io-kinds|runtime_feed"
 env = []
 cli_flags = []
@@ -2475,7 +2476,7 @@ reason = "G2P (音素化) だけの Go module で、音声合成と CLI の入�
 
 [feature.cells."WASM npm (TTS)"]
 status = "gap"
-reason = "公開 API では speaker id を指定できない。宣言があれば 0 を渡す (index.js の _buildFeeds)。CLI (bin/piper-cli.js) にも --speaker / --speaker-id が無く、JSONL 各行の speaker_id でしか選べない"
+reason = "公開 API では speaker id を指定できない。宣言があれば 0 を渡す (index.js の _buildFeeds)。CLI (bin/piper-cli.js) にも --speaker / --speaker-id が無く、JSONL 各行の speaker_id でしか選べない。onnx-compat-matrix.toml の public/semaine × wasm の speaker と sensitivity:sid も同じ理由で gap (public-base-runtime の sid-1 は skipped)"
 
 [feature.cells."WASM npm (G2P)"]
 status = "n/a"

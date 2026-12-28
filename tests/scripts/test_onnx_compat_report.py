@@ -173,7 +173,7 @@ def _case(key, cells, *, layer="fixed_ids", mode="batch", same=None, timing=Fals
     }
 
 
-def _fixture(tmp: Path, *, controls=None) -> Path:
+def _fixture(tmp: Path, *, controls=None, cases=None) -> Path:
     model = tmp / "m.onnx"
     model.write_bytes(b"model")
     config = tmp / "m.onnx.json"
@@ -200,7 +200,9 @@ def _fixture(tmp: Path, *, controls=None) -> Path:
                 "hop_length": 256,
             }
         },
-        "cases": [
+        "cases": cases
+        if cases is not None
+        else [
             _case("c1", ["fixed_ids"]),
             _case("lid1", []),
             _case("s1", ["streaming"], mode="streaming", same="c1"),
@@ -253,6 +255,7 @@ def _matrix(tmp: Path, rows: list[dict], max_gaps: int | None = None) -> Path:
                 "e2e",
                 "timing",
                 "streaming",
+                "speaker",
                 "sensitivity:lid",
                 "released",
             ]
@@ -296,6 +299,7 @@ def _dump(
     timing: dict | None = None,
     drop: tuple[str, ...] = (),
     failed: tuple[str, ...] = (),
+    skipped: tuple[str, ...] = (),
 ) -> Path:
     base = _sine(440)
     wavs = {
@@ -328,6 +332,8 @@ def _dump(
         }
         if key in failed:
             entry.update(status="failed", reason="exit 1", returncode=1)
+        elif key in skipped:
+            entry.update(status="skipped", reason="no speaker id", returncode=None)
         else:
             wav = directory / key / "audio.wav"
             _write_wav(wav, samples)
@@ -361,9 +367,11 @@ def _dump(
     return directory
 
 
-def _run(rep, tmp: Path, dumps: list[Path], *extra: str, rows=None, controls=None):
+def _run(
+    rep, tmp: Path, dumps: list[Path], *extra: str, rows=None, controls=None, cases=None
+):
     contract = _contract(tmp)
-    fixture = _fixture(tmp, controls=controls)
+    fixture = _fixture(tmp, controls=controls, cases=cases)
     matrix = _matrix(tmp, rows if rows is not None else DEFAULT_ROWS)
     for dump in dumps:  # the dumps were made from this fixture
         path = dump / "report.json"
@@ -597,6 +605,100 @@ def test_gap_that_fails_is_an_existing_gap(rep, tmp_path):
     cell = _cell(data, "rust", "fixed_ids")
     assert cell["status"] == "existing-gap"
     assert cell["gap_ref"] == "feature-matrix:x"
+
+
+# load counts the cases a runtime should run: a case whose every other cell
+# is a gap for the runtime (the WASM API has no speaker id, so its
+# speaker_id 1 case is skipped) does not fail its load (#1442).
+LOAD_CASES = [
+    _case("c1", ["load", "fixed_ids"]),
+    _case("lid1", []),
+    _case("s1", ["streaming"], mode="streaming", same="c1"),
+    _case("e1", ["e2e", "timing"], layer="e2e", timing=True),
+    _case("k1", ["speaker"]),
+]
+LOAD_ROWS = [
+    *DEFAULT_ROWS,
+    {"model": "m", "check": "load", "expect": "checked"},
+]
+SPEAKER_GAP_ROWS = [
+    *LOAD_ROWS,
+    {
+        "model": "m",
+        "check": "speaker",
+        "runtimes": ["python", "go"],
+        "expect": "checked",
+    },
+    {
+        "model": "m",
+        "check": "speaker",
+        "runtimes": ["rust"],
+        "expect": "gap",
+        "reason": "no speaker id",
+        "gap_ref": "speaker_select",
+    },
+]
+
+
+def _load_dumps(tmp_path, **rust):
+    k1 = {"k1": _sine(550)}
+    return [
+        _dump(tmp_path, "python", wavs=k1),
+        _dump(tmp_path, "rust", wavs=k1, **rust),
+        _dump(tmp_path, "go", wavs=k1),
+    ]
+
+
+def test_load_does_not_count_a_case_whose_cells_are_all_gaps(rep, tmp_path):
+    dumps = _load_dumps(tmp_path, skipped=("k1",))
+    code, data, _ = _run(rep, tmp_path, dumps, rows=SPEAKER_GAP_ROWS, cases=LOAD_CASES)
+    assert code == 0, [c for c in data["cells"] if c["status"] == "fail"]
+    cell = _cell(data, "rust", "load")
+    assert cell["status"] == "pass"
+    assert cell["evidence"][0] == "4 case(s) synthesized"
+    assert any("not counted" in e and "k1" in e for e in cell["evidence"]), cell
+    assert _cell(data, "rust", "speaker")["status"] == "existing-gap"
+    # The other runtimes count every case.
+    python = _cell(data, "python", "load")
+    assert python["status"] == "pass"
+    assert python["evidence"] == ["5 case(s) synthesized"]
+
+
+def test_load_counts_a_gap_only_case_that_did_synthesize(rep, tmp_path):
+    """Only a case the runtime could not run is left out of load."""
+    dumps = _load_dumps(tmp_path)
+    code, data, _ = _run(rep, tmp_path, dumps, rows=SPEAKER_GAP_ROWS, cases=LOAD_CASES)
+    cell = _cell(data, "rust", "load")
+    assert cell["status"] == "pass"
+    assert cell["evidence"] == ["5 case(s) synthesized"]
+    # The gap that now passes still fails (remove the row, lower max_gaps).
+    assert _cell(data, "rust", "speaker")["status"] == "fail"
+    assert code == 1
+
+
+@pytest.mark.parametrize(
+    ("rows", "rust", "bad"),
+    (
+        # No gap: the skipped case counts and fails the load.
+        (
+            [*LOAD_ROWS, {"model": "m", "check": "speaker", "expect": "checked"}],
+            {"skipped": ("k1",)},
+            "k1",
+        ),
+        # A gap on k1 does not excuse another case that was skipped.
+        (SPEAKER_GAP_ROWS, {"skipped": ("k1", "c1")}, "c1"),
+    ),
+    ids=("no-gap", "gap-but-another-case"),
+)
+def test_load_still_fails_a_skipped_case_that_is_not_all_gaps(
+    rep, tmp_path, rows, rust, bad
+):
+    dumps = _load_dumps(tmp_path, **rust)
+    code, data, _ = _run(rep, tmp_path, dumps, rows=rows, cases=LOAD_CASES)
+    assert code == 1
+    cell = _cell(data, "rust", "load")
+    assert cell["status"] == "fail"
+    assert f"not synthesized: {bad}" in cell["evidence"][0], cell
 
 
 def test_na_with_a_result_is_a_definition_error(rep, tmp_path):
@@ -942,7 +1044,35 @@ def test_repo_matrix_semaine_speaker_is_a_wasm_gap(rep):
         assert wasm["expect"] == "gap" and wasm["gap_ref"] == "speaker_select"
         for runtime in ("python", "rust", "go", "csharp", "cpp"):
             assert cells[("public/semaine", runtime, check)]["expect"] == "checked"
-    assert data["max_gaps"] == 2
+
+
+# The kinds graphs whose speaker_id 1 case the WASM runner skips (no speaker
+# id in the synthesis API, feature-matrix.toml speaker_select).
+WASM_SPEAKER_GAPS = {
+    "kinds/fixture-426-sid-mask": ("speaker", "sensitivity:sid"),
+    "kinds/legacy-upstream-multispeaker": ("speaker", "sensitivity:sid"),
+    "kinds/sid-single-speaker-config": ("speaker",),
+}
+
+
+def test_repo_matrix_kinds_speaker_id_cells_are_wasm_gaps(rep):
+    import tomllib
+
+    data = tomllib.loads(MATRIX.read_text(encoding="utf-8"))
+    cells, errors = rep.expand_matrix(data, RUNTIMES_6)
+    assert errors == []
+    for model, checks in WASM_SPEAKER_GAPS.items():
+        for check in checks:
+            wasm = cells[(model, "wasm", check)]
+            assert wasm["expect"] == "gap" and wasm["gap_ref"] == "speaker_select"
+            for runtime in ("python", "rust", "go", "csharp", "cpp"):
+                assert cells[(model, runtime, check)]["expect"] == "checked"
+        # The model loads in WASM: load stays checked (the skipped case is
+        # not counted, Judge._load_result).
+        assert cells[(model, "wasm", "load")]["expect"] == "checked"
+    gaps = [key for key, row in cells.items() if row["expect"] == "gap"]
+    assert len(gaps) == data["max_gaps"] == 7
+    assert {row["gap_ref"] for key, row in cells.items() if key in gaps} == {"speaker_select"}
 
 
 def test_repo_matrix_lists_streaming_abis_as_na(rep):

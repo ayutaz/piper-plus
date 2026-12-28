@@ -21,6 +21,7 @@ workflow, so the CircleCI job only needs the tools those steps expect.
 
 from __future__ import annotations
 
+import os
 import re
 from functools import cache
 from pathlib import Path
@@ -151,6 +152,53 @@ def test_wasm_dump_runs_the_npm_package_runner_not_the_bin():
     assert "bin/piper-cli.js" not in script
 
 
+def _step_index(name: str, predicate) -> int:
+    (index,) = [i for i, step in enumerate(_steps(name)) if predicate(step)]
+    return index
+
+
+def test_wasm_dump_builds_the_rust_wasm_g2p_and_hands_it_to_the_runner():
+    """Without --wasm-g2p the runner looks for dist/rust-wasm, which no step
+    builds, and skips the Japanese and Chinese end-to-end cases (#1442). The
+    job builds piper-wasm with the multilingual feature, as the multilingual
+    variant of build-wasm-reusable.yml, and passes the output directory."""
+    steps = _steps("dump-wasm")
+    toolchain = [s for s in steps if str(s.get("uses", "")).startswith("dtolnay/rust-toolchain@")]
+    assert len(toolchain) == 1
+    assert "wasm32-unknown-unknown" in str(toolchain[0]["with"]["targets"])
+    install = [s for s in steps if str(s.get("uses", "")).startswith("taiki-e/install-action@")]
+    assert len(install) == 1
+    assert install[0]["with"]["tool"] == "wasm-pack@0.15.0"
+    (cache_step,) = [s for s in steps if str(s.get("uses", "")).startswith("Swatinem/rust-cache@")]
+    assert cache_step["with"]["shared-key"] == "wasm-release"
+    assert cache_step["with"]["save-if"] is False
+    build = [s for s in steps if "wasm-pack build" in str(s.get("run", ""))]
+    assert len(build) == 1
+    assert build[0]["working-directory"] == "src/rust/piper-wasm"
+    command = build[0]["run"]
+    assert "--target web" in command and "--release" in command
+    assert re.search(r"--\s+--features multilingual\b", command), command
+    out = re.search(r"--out-dir (\S+)", command)
+    assert out, command
+    (line,) = _commands("dump-wasm", WASM_RUNNER)
+    assert f"--wasm-g2p {out.group(1)}" in line
+    built = _step_index("dump-wasm", lambda s: "wasm-pack build" in str(s.get("run", "")))
+    synth = _step_index("dump-wasm", lambda s: WASM_RUNNER in str(s.get("run", "")))
+    assert built < synth
+
+
+def test_wasm_dump_runs_the_runner_tests_before_the_dump():
+    """The runner's node:test file is run by this job (the orphan-test-files
+    gate), before the runner writes the dump."""
+    tested = _step_index(
+        "dump-wasm",
+        lambda s: "node --test test/js/test-onnx-parity-runtime.js" in str(s.get("run", "")),
+    )
+    synth = _step_index("dump-wasm", lambda s: WASM_RUNNER in str(s.get("run", "")))
+    installed = _step_index("dump-wasm", lambda s: "npm ci" in str(s.get("run", "")))
+    assert installed < tested < synth
+
+
 @pytest.mark.parametrize("runtime", RUNTIMES)
 def test_scales_come_from_the_fixture(runtime):
     """noise 0, length 1 and no sentence silence are the fixture's defaults
@@ -160,6 +208,74 @@ def test_scales_come_from_the_fixture(runtime):
                  "length-scale", "length_scale", "sentence-silence",
                  "sentence_silence"):
         assert f"--{flag}" not in script, f"dump-{runtime} passes --{flag}"
+
+
+def _load_driver():
+    import importlib.util
+    import sys
+
+    spec = importlib.util.spec_from_file_location(
+        "onnx_parity_driver_for_workflow", ROOT / DRIVER
+    )
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("runtime", DRIVER_RUNTIMES)
+def test_the_dump_command_runs_every_case_with_zero_noise(
+    runtime, tmp_path, capsys
+):
+    """Default noise_scale / noise_w draw random numbers per runtime, so the
+    outputs can never match. The dump command of the workflow passes noise 0,
+    no sentence silence and the case's length scale to the CLI for every case
+    of the fixture. The driver runs as written in the workflow, with an
+    absent executable: each case fails to start, and report.json still
+    records the command it would have run."""
+    import json
+    import shlex
+
+    (line,) = [
+        line
+        for line in _commands(f"dump-{runtime}", DRIVER)
+        if re.search(rf"{re.escape(DRIVER)}\s+run\b", line)
+    ]
+    line = (
+        line.replace('"$CASES"', shlex.quote((ROOT / CASES).as_posix()))
+        .replace('"$GITHUB_SHA"', "0" * 40)
+        .replace("$GITHUB_WORKSPACE", ROOT.as_posix())
+    )
+    assert "$" not in line, line
+    argv = shlex.split(line)
+    argv = argv[argv.index(DRIVER) + 1 :]
+    out = tmp_path / runtime
+    argv[argv.index("--out") + 1] = str(out)
+    argv[argv.index("--executable") + 1] = str(tmp_path / "absent-cli")
+
+    assert _load_driver().main(argv) == 1
+    capsys.readouterr()
+    plan = json.loads((out / "report.json").read_text(encoding="utf-8"))["cases"]
+    assert all(str(e["reason"]).startswith("could not start") for e in plan), plan
+    cases = json.loads((ROOT / CASES).read_text(encoding="utf-8"))["cases"]
+    assert [entry["key"] for entry in plan] == [case["key"] for case in cases]
+
+    def flag(name: str) -> str:
+        return "--" + (name if runtime == "cpp" else name.replace("_", "-"))
+
+    for entry, case in zip(plan, cases):
+        cmd = entry["command"]
+        values = {
+            name: float(cmd[cmd.index(flag(name)) + 1])
+            for name in ("noise_scale", "noise_w", "length_scale", "sentence_silence")
+        }
+        assert values == {
+            "noise_scale": 0.0,
+            "noise_w": 0.0,
+            "length_scale": case["scales"]["length_scale"],
+            "sentence_silence": 0.0,
+        }, (runtime, case["key"], cmd)
 
 
 @pytest.mark.parametrize("runtime", RUNTIMES)
@@ -259,6 +375,90 @@ def test_compare_judges_every_runtime_with_the_report_script():
     assert "audio_parity.py compare" not in _script("compare")
 
 
+_STUB_REPORT = """\
+printf '%s\\n' "$@" > "$STUB_ARGS"
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--markdown" ]; then printf 'stub report\\n' > "$2"; fi
+  shift
+done
+exit "$STUB_RC"
+"""
+
+
+def _run_the_judge_step(tmp_path: Path, rc: int, dumps: tuple[str, ...]):
+    """Run the `run:` of the step that calls the report, as Actions does
+    (bash -e), with the report replaced by a stub exiting ``rc`` and /tmp
+    moved under ``tmp_path``."""
+    import subprocess
+
+    (step,) = [
+        step for step in _steps("compare")
+        if REPORT in str(step.get("run", ""))
+        and "check-matrix" not in str(step["run"])
+    ]
+    script = str(step["run"])
+    call = f"python {REPORT}"
+    assert script.count(call) == 1, script
+    script = script.replace(call, 'bash "$STUB_REPORT"')
+    script = script.replace("/tmp/parity", f"{tmp_path.as_posix()}/parity")
+    assert "/tmp/" not in script.replace(tmp_path.as_posix(), ""), script
+
+    for runtime in dumps:
+        dump = tmp_path / "parity-artifacts" / f"onnx-compat-dump-{runtime}"
+        dump.mkdir(parents=True)
+        (dump / "report.json").write_text("{}", encoding="utf-8")
+    stub = tmp_path / "stub-report.sh"
+    stub.write_text(_STUB_REPORT, encoding="utf-8")
+    args = tmp_path / "stub-args.txt"
+    step_file = tmp_path / "judge.sh"
+    step_file.write_text(script, encoding="utf-8")
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        **{k: str(v) for k, v in step.get("env", {}).items()},
+        "CASES": CASES,
+        "GITHUB_SHA": "0" * 40,
+        "GITHUB_EVENT_NAME": "push",
+        "STUB_REPORT": str(stub),
+        "STUB_RC": str(rc),
+        "STUB_ARGS": str(args),
+    }
+    done = subprocess.run(
+        ["bash", "-e", str(step_file)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    passed = args.read_text(encoding="utf-8").splitlines() if args.exists() else None
+    return done, passed
+
+
+@pytest.mark.skipif(os.name == "nt", reason="runs the step's bash script")
+@pytest.mark.parametrize("rc", (0, 1, 2))
+def test_the_judge_step_fails_the_job_when_the_report_fails(tmp_path, rc):
+    """The report exits 1 on a failed or unverified cell (a mismatch, or a
+    runtime without a dump under --require-all) and 2 on a broken input.
+    The step prints the markdown before it exits, and must exit with the
+    report's code, not 0."""
+    done, passed = _run_the_judge_step(tmp_path, rc, ("python", "rust"))
+    assert done.returncode == rc, done.stdout + done.stderr
+    assert "stub report" in done.stdout
+    assert passed is not None
+    dumps = passed[passed.index("--dumps") + 1 : passed.index("--producer")]
+    assert [Path(d).name for d in dumps] == [
+        "onnx-compat-dump-python",
+        "onnx-compat-dump-rust",
+    ]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="runs the step's bash script")
+def test_the_judge_step_fails_when_no_runtime_dumped(tmp_path):
+    done, passed = _run_the_judge_step(tmp_path, 0, ())
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert passed is None
+
+
 def test_compare_downloads_the_dumps_and_keeps_the_report():
     downloads = [
         step for step in _steps("compare")
@@ -304,6 +504,10 @@ READ_BY_THE_JOBS = (
     "src/rust/piper-plus-g2p/data/pinyin_single.json",
     # The E2E cases run the local @piper-plus/g2p in the WASM dump.
     "src/wasm/g2p/src/index.js",
+    # dump-wasm builds the Rust WASM G2P and runs the runner's tests.
+    "src/rust/piper-wasm/src/lib.rs",
+    "src/rust/piper-wasm/Cargo.toml",
+    "src/wasm/openjtalk-web/test/js/test-onnx-parity-runtime.js",
 )
 
 

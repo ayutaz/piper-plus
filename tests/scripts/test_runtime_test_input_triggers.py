@@ -95,6 +95,23 @@ NOT_INPUTS: dict[str, dict[str, str]] = {
     },
 }
 
+# Files under a runtime's sources that its triggers do not run: another
+# workflow runs them, so their inputs are held to that workflow's paths
+# instead (test_dedicated_sources_trigger_their_workflow). Keyed by runtime.
+SOURCE_TRIGGERS: dict[str, dict[str, list[str]]] = {
+    "wasm": {
+        # The ONNX compatibility runner and its node:test file run only in
+        # dump-wasm of runtime-parity-deep.yml (#1442), not in
+        # test-webassembly.yml.
+        "src/wasm/openjtalk-web/scripts/onnx-parity-runtime.mjs": [
+            "runtime-parity-deep.yml"
+        ],
+        "src/wasm/openjtalk-web/test/js/test-onnx-parity-runtime.js": [
+            "runtime-parity-deep.yml"
+        ],
+    },
+}
+
 # A repo file under a directory that holds shared test inputs.
 INPUT_RE = re.compile(
     r"(?:^|/)("
@@ -179,13 +196,19 @@ def _source_files(roots: list[str]) -> list[Path]:
     return files
 
 
-def _referenced_inputs(runtime: str, trigger: str | None = None) -> dict[str, str]:
+def _referenced_inputs(
+    runtime: str, trigger: str | None = None, roots: list[str] | None = None
+) -> dict[str, str]:
     """Map each tracked repo file the runtime's tests name to one source naming it.
 
-    With ``trigger``, only the sources that trigger runs are scanned.
+    With ``trigger``, only the sources that trigger runs are scanned (not the
+    SOURCE_TRIGGERS files, which another workflow runs). With ``roots``, only
+    those.
     """
     spec = RUNTIMES[runtime]
-    roots = spec["sources"]
+    dedicated = set() if roots is not None else set(SOURCE_TRIGGERS.get(runtime, {}))
+    if roots is None:
+        roots = spec["sources"]
     if trigger is not None and spec.get("trigger_sources", {}).get(trigger) == "npm-scripts":
         roots = _npm_job_sources(trigger.split(":", 1)[1])
     tracked = _tracked_files()
@@ -198,6 +221,8 @@ def _referenced_inputs(runtime: str, trigger: str | None = None) -> dict[str, st
         if "node_modules" in path.parts:
             continue
         rel = path.relative_to(REPO_ROOT).as_posix()
+        if trigger is not None and rel in dedicated:
+            continue
         text = path.read_text(encoding="utf-8", errors="replace")
         for literal in _joined_literals(text):
             for match in INPUT_RE.finditer(literal):
@@ -289,6 +314,28 @@ def test_every_runtime_test_input_triggers_the_runtime_tests(runtime: str) -> No
         f"{runtime} tests open files their triggers do not list; a PR changing "
         "only one of these would skip the tests:\n  " + "\n  ".join(missing)
     )
+
+
+@pytest.mark.parametrize(
+    ("runtime", "source"),
+    [(r, s) for r, files in sorted(SOURCE_TRIGGERS.items()) for s in sorted(files)],
+)
+def test_dedicated_sources_trigger_their_workflow(runtime: str, source: str) -> None:
+    """A SOURCE_TRIGGERS file is run by its workflow, and every file it opens
+    (and the file itself) starts that workflow."""
+    assert (REPO_ROOT / source).is_file(), source
+    inputs = _referenced_inputs(runtime, roots=[source])
+    assert inputs, f"{source}: the scan finds no input (drop it from SOURCE_TRIGGERS)"
+    missing = []
+    for trigger in SOURCE_TRIGGERS[runtime][source]:
+        assert Path(source).name in (WORKFLOW_DIR / trigger).read_text(
+            encoding="utf-8"
+        ), f"{trigger} does not run {source}"
+        for event, patterns in _trigger_patterns(trigger).items():
+            for path in sorted({*inputs, source}):
+                if not _matches(patterns, path):
+                    missing.append(f"{trigger} ({event}): {path}  <- {source}")
+    assert not missing, "\n  ".join(missing)
 
 
 @pytest.mark.parametrize(

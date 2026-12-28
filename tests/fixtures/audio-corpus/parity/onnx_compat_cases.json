@@ -5,7 +5,7 @@
   "contract": "docs/spec/audio-parity-contract.toml",
   "matrix": "docs/spec/onnx-compat-matrix.toml",
   "sources": {
-    "tests/fixtures/onnx_io_kinds/cases.json": "49673777dc5f6059a8ffec268d8e4c7cbbf6d6bb29da2f2d292918c006d27449",
+    "tests/fixtures/onnx_io_kinds/cases.json": "d204980422dfaceecf2954472a4f9ac48c4af20a345e19faab00aff11fd5ef20",
     "tests/fixtures/audio-corpus/manifest.json": "a6d98ac2efa93f6d9f29738839c110a926dbc89242478cf566c29926367eb676",
     "tests/fixtures/audio-corpus/parity/zero_shot_phoneme_ids.jsonl": "3f58ec8ed228427c01a1ae4f19e03b488221bc6531cb65b0512d57a6f60d04ba",
     "test/models/test_speaker.npy": "afb05d56b0e91c2891b580fa34ba20d5306fbae62cccdb80e3d029052e23d098",

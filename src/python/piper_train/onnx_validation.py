@@ -83,8 +83,9 @@ def validate_export(
 
     ``signature``: a kind name of docs/spec/onnx-io-signature.toml the TTS
     export must be, or True for any kind found from its input / output names.
-    False (default) for graphs that are not one of those kinds (the streaming
-    encoder / decoder, the speaker encoder).
+    export_onnx_streaming.py names "streaming-encoder" / "streaming-decoder".
+    False (default) for graphs that are not one of those kinds (the speaker
+    encoder).
     """
     onnx.checker.check_model(onnx.load(str(path)), full_check=True)
     if signature:

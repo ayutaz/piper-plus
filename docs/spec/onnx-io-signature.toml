@@ -10,6 +10,11 @@
 # `scripts/check_onnx_inputs.py --signature` (auto-detects the kind from the
 # input and output names) or `--variant <name>` compares a model with this
 # file. Names alone are still checked by the script's default mode.
+# export_onnx.py (the kind its flags write, before and after FP16) and
+# export_onnx_streaming.py (streaming-encoder / streaming-decoder) run the
+# same check on every artifact they write
+# (piper_train.onnx_validation.validate_export(signature=...)), so an export
+# that is not its kind fails instead of shipping.
 #
 # Shape notation: an integer is a fixed axis that must have exactly that
 # size; a string is a dynamic axis, which the model must leave dynamic (a
@@ -67,6 +72,9 @@ tests = [
     "src/python/tests/test_onnx_io_signature.py",
     "src/python/tests/test_check_onnx_inputs.py",
     "src/python/tests/test_export_onnx.py",
+    "src/python/tests/test_pytorch_onnx_parity.py",
+    "tests/scripts/test_check_inference_input_contract.py",
+    "tests/scripts/test_onnx_artifact_validation.py",
 ]
 
 [graph]
@@ -457,9 +465,10 @@ reason = "no quantised model exists: neither export_onnx.py nor any tool writes 
 # - v1.11 multi-speaker exports (sid + lid + prosody): no model was compared.
 # - The speaker encoder ONNX (CAM++ / ECAPA-TDNN): a separate model.
 # - Output length (len(output) == max(1, sum(ceil(durations))) * hop_length)
-#   is a property of a run, not of the graph: checked by
-#   piper_train.onnx_validation.check_output_length
-#   (src/python/tests/test_pytorch_onnx_parity.py).
+#   is a property of a run, not of the graph:
+#   src/python/tests/test_pytorch_onnx_parity.py applies
+#   piper_train.onnx_validation.check_output_length to the tiny exports; the
+#   export path (validate_export) does not check it.
 # - The values of fixed weights, and numerical parity between runtimes
 #   (audio-parity-contract.toml).
 

@@ -45,12 +45,20 @@
 # number of gap cells equals max_gaps: a new gap fails, and a closed gap
 # fails until max_gaps is lowered).
 #
+# max_gaps = 7, all speaker_select (docs/spec/feature-matrix.toml: the WASM
+# synthesis API cannot select a speaker_id): public/semaine speaker and
+# sensitivity:sid (2), and the speaker_id 1 cases of kinds/fixture-426-sid-mask
+# (speaker, sensitivity:sid), kinds/legacy-upstream-multispeaker (speaker,
+# sensitivity:sid) and kinds/sid-single-speaker-config (speaker) (5). The
+# WASM load of those three models stays checked: scripts/onnx_compat_report.py
+# does not count a case whose every cell is a gap.
+#
 # OS is not an axis: the acoustic comparison runs on Linux; each runtime's
 # own tests on its macOS / Windows representative check loading and the feed
 # there (#1471).
 
 schema_version = 1
-max_gaps = 2
+max_gaps = 7
 
 [meta]
 spec_version = "1.0"
@@ -270,16 +278,34 @@ producer = "runtime-parity-deep:compare"
 [[cells]]
 model = "kinds/fixture-426-sid-mask"
 check = "speaker"
-runtimes = ["*"]
+runtimes = ["python", "rust", "go", "csharp", "cpp"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+
+[[cells]]
+model = "kinds/fixture-426-sid-mask"
+check = "speaker"
+runtimes = ["wasm"]
+expect = "gap"
+producer = "runtime-parity-deep:compare"
+gap_ref = "speaker_select"
+reason = "the WASM synthesis API cannot select a speaker_id: the runner skips kinds-fixture-426-sid-mask-with_speaker_id_1 (with_embedding still runs, but one skipped case fails the cell)"
+
+[[cells]]
+model = "kinds/fixture-426-sid-mask"
+check = "sensitivity:sid"
+runtimes = ["python", "rust", "go", "csharp", "cpp"]
 expect = "checked"
 producer = "runtime-parity-deep:compare"
 
 [[cells]]
 model = "kinds/fixture-426-sid-mask"
 check = "sensitivity:sid"
-runtimes = ["*"]
-expect = "checked"
+runtimes = ["wasm"]
+expect = "gap"
 producer = "runtime-parity-deep:compare"
+gap_ref = "speaker_select"
+reason = "the WASM synthesis API cannot select a speaker_id: the sid 1 side of the control (kinds-fixture-426-sid-mask-with_speaker_id_1) is skipped"
 
 [[cells]]
 model = "kinds/legacy-upstream-multispeaker"
@@ -298,16 +324,34 @@ producer = "runtime-parity-deep:compare"
 [[cells]]
 model = "kinds/legacy-upstream-multispeaker"
 check = "speaker"
-runtimes = ["*"]
+runtimes = ["python", "rust", "go", "csharp", "cpp"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+
+[[cells]]
+model = "kinds/legacy-upstream-multispeaker"
+check = "speaker"
+runtimes = ["wasm"]
+expect = "gap"
+producer = "runtime-parity-deep:compare"
+gap_ref = "speaker_select"
+reason = "the WASM synthesis API cannot select a speaker_id: the runner skips kinds-legacy-upstream-multispeaker-with_speaker_id_1, the only speaker case of the model"
+
+[[cells]]
+model = "kinds/legacy-upstream-multispeaker"
+check = "sensitivity:sid"
+runtimes = ["python", "rust", "go", "csharp", "cpp"]
 expect = "checked"
 producer = "runtime-parity-deep:compare"
 
 [[cells]]
 model = "kinds/legacy-upstream-multispeaker"
 check = "sensitivity:sid"
-runtimes = ["*"]
-expect = "checked"
+runtimes = ["wasm"]
+expect = "gap"
 producer = "runtime-parity-deep:compare"
+gap_ref = "speaker_select"
+reason = "the WASM synthesis API cannot select a speaker_id: the sid 1 side of the control (kinds-legacy-upstream-multispeaker-with_speaker_id_1) is skipped"
 
 [[cells]]
 model = "kinds/reversed-output-order"
@@ -347,9 +391,18 @@ producer = "runtime-parity-deep:compare"
 [[cells]]
 model = "kinds/sid-single-speaker-config"
 check = "speaker"
-runtimes = ["*"]
+runtimes = ["python", "rust", "go", "csharp", "cpp"]
 expect = "checked"
 producer = "runtime-parity-deep:compare"
+
+[[cells]]
+model = "kinds/sid-single-speaker-config"
+check = "speaker"
+runtimes = ["wasm"]
+expect = "gap"
+producer = "runtime-parity-deep:compare"
+gap_ref = "speaker_select"
+reason = "the WASM synthesis API cannot select a speaker_id: the runner skips kinds-sid-single-speaker-config-with_speaker_id_1 (with_embedding still runs, but one skipped case fails the cell)"
 
 [[cells]]
 model = "kinds/lid-without-language-map"

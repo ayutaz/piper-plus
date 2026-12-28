@@ -29,7 +29,10 @@ How a result is made (pairs are judged by ``scripts/audio_parity.py``
   end within one frame (hop_length / sample_rate).
 * streaming / cache: the case against the same runtime's batch case
   (``same_runtime_as``) and against the reference runtime.
-* load: every case of the model synthesized.
+* load: every case of the model synthesized. A case that did not, and whose
+  every other cell (its ``cells`` and the controls it is a side of) is a
+  ``gap`` for that runtime, is not counted: the runtime loaded the model, and
+  the gap cells already show the case it cannot run (the evidence names it).
 * sensitivity:<input>: the control's two cases fail as a pair (sensitive).
 
     python scripts/onnx_compat_report.py --dumps d/python d/rust ... \\
@@ -321,11 +324,17 @@ class Judge:
     """Compares the dumps once and answers per (model, runtime, check)."""
 
     def __init__(
-        self, fixture: dict, contract: dict, dumps: dict[str, tuple[Path, dict]]
+        self,
+        fixture: dict,
+        contract: dict,
+        dumps: dict[str, tuple[Path, dict]],
+        definitions: dict[tuple[str, str, str], dict] | None = None,
     ):
         self.fixture = fixture
         self.contract = contract
         self.dumps = dumps  # runtime -> (directory, report)
+        # (model, runtime, check) -> matrix row (expand_matrix)
+        self.definitions = definitions or {}
         self.cases = {case["key"]: case for case in fixture["cases"]}
         self.entries = {
             runtime: {entry["key"]: entry for entry in report["cases"]}
@@ -502,11 +511,7 @@ class Judge:
         if runtime not in self.dumps:
             return "missing", [f"no dump from {runtime}"]
         if check == "load":
-            keys = [c["key"] for c in self.fixture["cases"] if c["model"] == model]
-            bad = [k for k in keys if not self.ok(runtime, k)]
-            if bad:
-                return "fail", [f"not synthesized: {', '.join(bad)}"]
-            return "pass", [f"{len(keys)} case(s) synthesized"]
+            return self._load_result(model, runtime)
         if check.startswith("sensitivity:"):
             return self._control_result(model, runtime, check)
         keys = [
@@ -527,6 +532,42 @@ class Judge:
         if "missing" in results or not results:
             return "missing", evidence
         return "pass", evidence
+
+    def _gap_only(self, key: str, runtime: str) -> bool:
+        """Is every cell of case ``key`` but load a gap for ``runtime``?"""
+        case = self.cases[key]
+        checks = set(case["cells"]) | {
+            control["check"]
+            for control in self.fixture.get("controls", [])
+            if key in (control["a"], control["b"])
+        }
+        checks.discard("load")
+        return bool(checks) and all(
+            (self.definitions.get((case["model"], runtime, check)) or {}).get("expect")
+            == "gap"
+            for check in checks
+        )
+
+    def _load_result(self, model: str, runtime: str) -> tuple[str, list[str]]:
+        keys = [c["key"] for c in self.fixture["cases"] if c["model"] == model]
+        # A gap-only case that did synthesize still counts; only the ones the
+        # runtime could not run are left out.
+        excluded = [
+            k for k in keys if not self.ok(runtime, k) and self._gap_only(k, runtime)
+        ]
+        counted = [k for k in keys if k not in excluded]
+        evidence = []
+        if excluded:
+            evidence.append(
+                f"not counted ({runtime}: every cell of the case is a gap): "
+                + ", ".join(excluded)
+            )
+        if not counted:
+            return "missing", [*evidence, "no case of the model to count"]
+        bad = [k for k in counted if not self.ok(runtime, k)]
+        if bad:
+            return "fail", [f"not synthesized: {', '.join(bad)}", *evidence]
+        return "pass", [f"{len(counted)} case(s) synthesized", *evidence]
 
     def _twin_result(self, key: str, runtime: str) -> tuple[str, str]:
         twin = self.cases[key]["compare"]["same_runtime_as"]
@@ -654,7 +695,7 @@ def build_report(args: argparse.Namespace) -> dict:
         dumps[report["runtime"]] = (directory, report)
 
     extras = [_load_extra(path, args.producer) for path in args.extra_results]
-    judge = Judge(fixture, contract, dumps)
+    judge = Judge(fixture, contract, dumps, cells)
     results: dict[tuple[str, str, str], tuple[str, list[str]]] = {}
     for key in sorted(fixture_cells(fixture, runtimes)):
         model, runtime, check = key

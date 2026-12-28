@@ -50,6 +50,8 @@ on:
       - '!src/wasm/openjtalk-web/test/**'
       - '!src/wasm/g2p/test/**'
       - '!src/**/*.md'
+      # dump-wasm runs the runner's node:test file before the dump.
+      - 'src/wasm/openjtalk-web/test/js/test-onnx-parity-runtime.js'
       # The cases (CASES, onnx_compat_cases.json and its README) and the
       # models they name: multilingual-test-medium, zero-shot-test and the
       # small graphs of tests/fixtures/onnx_io_kinds.
@@ -102,6 +104,8 @@ on:
       - '!src/wasm/openjtalk-web/test/**'
       - '!src/wasm/g2p/test/**'
       - '!src/**/*.md'
+      # dump-wasm runs the runner's node:test file before the dump.
+      - 'src/wasm/openjtalk-web/test/js/test-onnx-parity-runtime.js'
       # The cases (CASES, onnx_compat_cases.json and its README) and the
       # models they name: multilingual-test-medium, zero-shot-test and the
       # small graphs of tests/fixtures/onnx_io_kinds.
@@ -473,7 +477,9 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # 30: the release build of the Rust WASM G2P below (a few minutes
+    # without the cache entry) comes before the cases.
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: src/wasm/openjtalk-web
@@ -519,6 +525,39 @@ jobs:
           mode: save
           dependency-path: src/wasm/openjtalk-web/package-lock.json
 
+      - name: Test the runner
+        # The runner's own node:test file (dump schema, skipped / failed
+        # cases, exit codes) on a few cases, before it writes the dump the
+        # compare job judges.
+        run: node --test test/js/test-onnx-parity-runtime.js
+
+      # The end-to-end ja / zh cases need the Rust WASM G2P (piper-wasm with
+      # the dictionaries built in); without it the runner skips them. The
+      # same build as the multilingual variant of build-wasm-reusable.yml.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      # Restore the entry of build-wasm-reusable.yml (shared-key
+      # wasm-release, written by its multilingual variant on dev) and leave
+      # the write to it (docs/ci/actions-cache.md).
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src/rust -> target
+          shared-key: wasm-release
+          save-if: false
+
+      - name: Install wasm-pack
+        # The prebuilt binary at the pin of build-wasm-reusable.yml and
+        # rust-tests.yml (taiki-e/install-action, #991).
+        uses: taiki-e/install-action@v2.91.8
+        with:
+          tool: wasm-pack@0.15.0
+
+      - name: Build the Rust WASM G2P (multilingual)
+        working-directory: src/rust/piper-wasm
+        run: wasm-pack build --target web --release --out-dir /tmp/wasm-g2p -- --features multilingual
+
       - uses: actions/setup-python@v6.3.0
         with:
           python-version: "3.13"
@@ -529,8 +568,10 @@ jobs:
           # The public API (PiperPlus, synthesizeStreaming, AudioResult.timing
           # and the text path), as public-base-runtime.mjs; the Node parity
           # bin reads JSONL only. Writes the same report.json as the driver.
+          # --wasm-g2p: the Rust WASM G2P built above.
           node src/wasm/openjtalk-web/scripts/onnx-parity-runtime.mjs \
-            --cases "$CASES" --out /tmp/parity/wasm --commit "$GITHUB_SHA"
+            --cases "$CASES" --out /tmp/parity/wasm --commit "$GITHUB_SHA" \
+            --wasm-g2p /tmp/wasm-g2p
 
       - name: Check the dump
         working-directory: ${{ github.workspace }}

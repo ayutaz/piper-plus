@@ -201,7 +201,7 @@ def test_signature_passes_for_its_own_kind(tmp_path):
 
 
 def test_signature_is_not_checked_by_default(tmp_path):
-    # Streaming encoder / decoder and the speaker encoder are not TTS kinds.
+    # The speaker encoder is not a kind of onnx-io-signature.toml.
     path = tmp_path / "extra.onnx"
     make_tts_graph(path, extra_input="foo")
     validate_export(path, _feeds(extra_input="foo"))
@@ -324,3 +324,35 @@ def test_main_export_checks_the_signature_of_both_artifacts():
         assert (
             isinstance(value, ast.Call) and ast.unparse(value.func) == "export_kind"
         ) or (isinstance(value, ast.Name) and value.id in kind_names), ast.unparse(call)
+
+
+def test_streaming_export_checks_the_signature_of_both_graphs():
+    """export_onnx_streaming.py checks encoder.onnx as the streaming-encoder
+    kind and decoder.onnx as the streaming-decoder kind on every
+    validate_export call (before and after --simplify)."""
+    import ast
+
+    tree = ast.parse(
+        (ROOT / "src/python/piper_train/export_onnx_streaming.py").read_text(
+            encoding="utf-8"
+        )
+    )
+    calls = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "validate_export"
+    ]
+    expected = {"encoder_path": "streaming-encoder", "decoder_path": "streaming-decoder"}
+    seen = set()
+    assert len(calls) >= 3
+    for call in calls:
+        path = ast.unparse(call.args[0])
+        keywords = {k.arg: k.value for k in call.keywords}
+        assert "signature" in keywords, ast.unparse(call)
+        value = keywords["signature"]
+        assert isinstance(value, ast.Constant), ast.unparse(call)
+        assert value.value == expected[path], ast.unparse(call)
+        seen.add(path)
+    assert seen == set(expected)
