@@ -341,6 +341,12 @@ impl PiperVoice {
     /// via :meth:`SynthesisResult.audio_int16` or
     /// :meth:`SynthesisResult.audio_float32`.
     ///
+    /// Plain text is split into sentences and synthesized one sentence at a
+    /// time (one inference per sentence); every sentence, the last one
+    /// included, is followed by 0.2 s of silence. A ``<speak>`` document is
+    /// one unit. :meth:`synthesize_batch` and :meth:`synthesize_to_file`
+    /// synthesize each text the same way.
+    ///
     /// The GIL is released during ONNX inference so other Python threads
     /// can run concurrently.
     ///

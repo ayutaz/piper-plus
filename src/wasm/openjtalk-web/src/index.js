@@ -85,10 +85,10 @@ import { validateScales } from "./scales.js";
 // linking for the whole package. RustWasmAdapter checks it is a function.
 import * as piperPlusG2p from "@piper-plus/g2p";
 import { WebGPUSessionManager } from "./webgpu-session-manager.js";
-import { StreamingTTSPipeline } from "./streaming-pipeline.js";
+import { StreamingTTSPipeline, TextChunker } from "./streaming-pipeline.js";
 import { throwIfAborted, validateAbortSignal } from "./abort.js";
 import { ModelManager, emitModelNotice, getModelNotice } from "./model-manager.js";
-import { AudioResult } from "./audio-result.js";
+import { AudioResult, withSentenceSegments } from "./audio-result.js";
 import { buildPhonemeIdToTokenMap, durationsToTiming, dropSpecialIdEntries } from "./timing.js";
 import { RustWasmAdapter } from "./phonemizer/rust-wasm-adapter.js";
 import { JsG2pAdapter } from "./phonemizer/js-g2p-adapter.js";
@@ -350,7 +350,18 @@ export class PiperPlus {
    *   `piper-plus: speaker_embedding: wrong-dtype`. This is the
    *   unified entry point — backward compatible with the older
    *   `synthesizeWithVoiceCloning()` method.
-   * @returns {Promise<AudioResult>}
+   * @param {number} [options.sentenceSilence=0.2] - Seconds of silence after
+   *   every sentence (the last one included), as the Python runtime's
+   *   `sentence_silence`; 0 adds none. For an SSML text, at the end of the
+   *   document's audio.
+   * @returns {Promise<AudioResult>} Plain text is split into sentences
+   *   (`TextChunker.split`), and each sentence is phonemized and synthesized
+   *   on its own, as `synthesizeStreaming()` does: the samples are the
+   *   `synthesizeStreaming()` chunks joined (each sentence's audio, then
+   *   trunc(sentenceSilence * sample_rate) zeros), and the timing shifts each
+   *   sentence by the samples before it (Issue #1503,
+   *   docs/spec/streaming-api-contract.toml [non_streaming]). An SSML text is
+   *   one unit (`synthesizeSsml()`).
    */
   async synthesize(text, options = {}) {
     text = stripControlChars(text); // docs/spec/input-sanitize-contract.toml
@@ -363,6 +374,7 @@ export class PiperPlus {
       throw new Error("text is required");
     }
     checkSpeakerEmbeddingType(options.speakerEmbedding);
+    resolveSentenceSilence(options);
     // Before any phonemizing or inference (docs/spec/inference-input-contract.toml [scales]).
     const scales = this._resolveScales(options);
 
@@ -374,23 +386,109 @@ export class PiperPlus {
       return this.synthesizeSsml(text, options);
     }
 
-    const language = this._requestLanguage(options.language, text);
+    return this._synthesizeSentences(text, options, scales, options.speakerEmbedding);
+  }
 
-    // 1. Phonemize (the pre-padding ids are kept for the timing)
-    const { phonemeIds, prosodyFeatures } = await this._textToPhonemeIds(text, language);
-
-    // 2. Short-text handling, ONNX inference and the post-trims
-    const { audio, durations, peak } = await this._synthesizeIds(phonemeIds, prosodyFeatures, {
-      ...scales,
-      language,
-      speakerEmbedding: options.speakerEmbedding,
-      warnings: {},
-    });
-
-    // 3. Wrap result — include phoneme timing when the model supports it
+  /**
+   * The AudioResult of a plain text, sentence by sentence, as the Python
+   * runtime's `PiperVoice.synthesize` (`synthesize_stream_raw` joined) and
+   * `synthesize_with_timing` build it (Issue #1503,
+   * docs/spec/streaming-api-contract.toml [non_streaming]):
+   *
+   * - `TextChunker.split` (text-splitter-contract.toml) gives the sentences;
+   *   each is phonemized and run through `_synthesizeIds` once, in order (its
+   *   own Strategy A / B and post-trim). Without `options.language` each
+   *   sentence's language is detected from that sentence alone, as
+   *   `synthesizeStreaming()` does ([sentence_language]).
+   * - After every sentence, the last included, come
+   *   trunc(sentenceSilence * sample_rate) zeros (Python's
+   *   `int(sentence_silence * sample_rate)`), so the samples equal the
+   *   `synthesizeStreaming()` chunks joined. WASM has no Strategy C.
+   * - The timing follows phoneme-timing-contract.toml [concatenation]: each
+   *   sentence's 0-based entries are shifted by the samples handed over
+   *   before it (sentence silence included), and `total_duration_ms` is the
+   *   length of the returned audio. Null when no sentence gave durations.
+   * - `toWav()` converts each sentence to int16 by the peak of its own model
+   *   output before the post-trim (`floatToPcm16`, Python's
+   *   `audio_float_to_int16` per sentence in `synthesize_ids_to_raw`), and
+   *   the sentence silences are 0 (withSentenceSegments). One sentence gets
+   *   the int16 it had before (#1084).
+   *
+   * A text with no sentence (only whitespace) runs no inference and gives
+   * empty audio (streaming-api-contract.toml [empty_input]).
+   *
+   * @returns {Promise<AudioResult>}
+   * @private
+   */
+  async _synthesizeSentences(text, options, scales, speakerEmbedding) {
+    const sentenceSilence = resolveSentenceSilence(options);
+    // An explicit options.language is checked against the model once,
+    // before the first inference, and used for every sentence (an unknown
+    // code throws even when there is no sentence).
+    const forcedLanguage = options.language ? this._requestLanguage(options.language) : null;
     const sampleRate = configSampleRate(this._config);
-    const timing = this._createTiming(durations, phonemeIds);
-    return new AudioResult(audio, sampleRate, timing, peak);
+    const silenceSamples = Math.trunc(sentenceSilence * sampleRate);
+    // One durations warning per call, however many sentences it has.
+    const warnings = {};
+
+    /** @type {Float32Array[]} */
+    const parts = [];
+    const entries = [];
+    let hasTiming = false;
+    let emitted = 0;
+    let peak = null;
+    /** @type {Array<{start: number, end: number, peak: number}>} */
+    const segments = [];
+    for (const sentence of TextChunker.split(text)) {
+      const language = forcedLanguage ?? this._detectLanguage(sentence);
+      // The pre-padding ids are kept for the timing.
+      const { phonemeIds, prosodyFeatures } = await this._textToPhonemeIds(sentence, language);
+      const result = await this._synthesizeIds(phonemeIds, prosodyFeatures, {
+        ...scales,
+        language,
+        speakerEmbedding,
+        warnings,
+      });
+      const timing = this._createTiming(result.durations, phonemeIds);
+      if (timing) {
+        hasTiming = true;
+        // Captured before this sentence's audio, so it is the position the
+        // sentence occupies in the returned audio (Python: offset_ms).
+        const offsetMs = (emitted / sampleRate) * 1000;
+        for (const p of timing.phonemes) {
+          entries.push({
+            ...p,
+            start_ms: p.start_ms + offsetMs,
+            end_ms: p.end_ms + offsetMs,
+          });
+        }
+      }
+      parts.push(result.audio);
+      segments.push({ start: emitted, end: emitted + result.audio.length, peak: result.peak });
+      emitted += result.audio.length;
+      if (silenceSamples > 0) {
+        parts.push(new Float32Array(silenceSamples));
+        emitted += silenceSamples;
+      }
+      peak = peak === null ? result.peak : Math.max(peak, result.peak);
+    }
+
+    const audio = new Float32Array(emitted);
+    let offset = 0;
+    for (const part of parts) {
+      audio.set(part, offset);
+      offset += part.length;
+    }
+    const timing = hasTiming
+      ? {
+          phonemes: entries,
+          total_duration_ms: (emitted / sampleRate) * 1000,
+          sample_rate: sampleRate,
+        }
+      : null;
+    // `peak` (the largest) is only the fallback of a result without
+    // segments; toWav() reads the segments.
+    return withSentenceSegments(new AudioResult(audio, sampleRate, timing, peak), segments);
   }
 
   /**
@@ -414,9 +512,9 @@ export class PiperPlus {
    * docs/spec/short-text-contract.toml, as the Python runtime does for each
    * sentence (`PiperVoice.synthesize_ids_to_raw`): Strategy B scales,
    * Strategy A padding, ONNX inference, then the padding post-trim or the
-   * Issue #499 EOS-region trim. `synthesize()`, each sentence of
-   * `synthesizeStreaming()`, each segment of `synthesizeSsml()` and
-   * `synthesizeWithVoiceCloning()` share it.
+   * Issue #499 EOS-region trim. Each sentence of `synthesize()`,
+   * `synthesizeWithVoiceCloning()` and `synthesizeStreaming()`, and each
+   * segment of `synthesizeSsml()`, share it.
    *
    * @returns {Promise<{ audio: Float32Array, durations: Float32Array|null, peak: number }>}
    *   `durations` are those of the padded ids, as `_infer` returns them.
@@ -616,28 +714,12 @@ export class PiperPlus {
     // (`piper-plus: speaker_embedding: wrong-dim`), so no value is hard-coded
     // here. See docs/spec/inference-input-contract.toml and
     // docs/spec/onnx-io-signature.toml [runtime_feed].
+    resolveSentenceSilence(options);
     const scales = this._resolveScales(options);
 
-    const language = this._requestLanguage(options.language, text);
-
-    // 1. Phonemize
-    const { phonemeIds, prosodyFeatures } = await this._textToPhonemeIds(text, language);
-
-    // 2. Short-text handling, ONNX inference with the speaker embedding and
-    //    the post-trims of synthesize()
-    const { audio, durations, peak } = await this._synthesizeIds(phonemeIds, prosodyFeatures, {
-      ...scales,
-      language,
-      speakerEmbedding,
-      warnings: {},
-    });
-
-    // 3. Wrap result — include phoneme timing when the model supports it.
-    //    From the ids before padding, as synthesize() and
-    //    PiperVoice.synthesize_with_timing (`original_ids`) build it.
-    const sampleRate = configSampleRate(this._config);
-    const timing = this._createTiming(durations, phonemeIds);
-    return new AudioResult(audio, sampleRate, timing, peak);
+    // Sentence by sentence with the speaker embedding, as synthesize() reads
+    // plain text (Issue #1503): the same samples, silences and timing.
+    return this._synthesizeSentences(text, options, scales, speakerEmbedding);
   }
 
   /**

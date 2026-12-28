@@ -134,7 +134,10 @@ describe("synthesizeStreaming applies the short-text strategies per sentence", (
     const single = makePiper({ inputNames, encode });
     let i = 0;
     for (const sentence of sentences.keys()) {
-      const result = await single.piper.synthesize(sentence, { language: "ja" });
+      const result = await single.piper.synthesize(sentence, {
+        language: "ja",
+        sentenceSilence: 0,
+      });
       assert.deepEqual(
         feedSummary(streamed.runs[i]),
         feedSummary(single.runs[i]),
@@ -319,7 +322,9 @@ describe("synthesizeSsml applies the short-text strategies per segment", () => {
     const parts = [];
     let i = 0;
     for (const segment of segments.keys()) {
-      parts.push((await single.piper.synthesize(segment, { language: "ja" })).samples);
+      parts.push(
+        (await single.piper.synthesize(segment, { language: "ja", sentenceSilence: 0 })).samples
+      );
       assert.deepEqual(
         feedSummary(ssmlPiper.runs[i]),
         feedSummary(single.runs[i]),
@@ -373,7 +378,7 @@ describe("SSML silence and SSML streaming follow PiperVoice._synthesize_ssml_seg
     const { piper } = makePiper({ inputNames: PROSODY_INPUTS, encode });
     const parts = [];
     for (const segment of segments.keys()) {
-      parts.push((await piper.synthesize(segment, { language: "ja" })).samples);
+      parts.push((await piper.synthesize(segment, { language: "ja", sentenceSilence: 0 })).samples);
     }
     return parts;
   }

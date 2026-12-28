@@ -740,7 +740,9 @@ describe("synthesize() 正常系", { skip }, () => {
     });
 
     // Act
-    const result = await instance.synthesize("テスト");
+    // sentenceSilence 0: only the model output, without the 0.2 s of
+    // silence synthesize() puts after every sentence (#1503).
+    const result = await instance.synthesize("テスト", { sentenceSilence: 0 });
 
     // Assert
     assert.ok(result.samples instanceof Float32Array, "samples は Float32Array であること");

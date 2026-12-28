@@ -870,7 +870,9 @@ describe("synthesize() short-text mitigation integration", { skip }, () => {
       }),
     });
 
-    const result = await instance.synthesize("hi");
+    // sentenceSilence 0: only the trimmed model output, without the silence
+    // synthesize() puts after every sentence (#1503).
+    const result = await instance.synthesize("hi", { sentenceSilence: 0 });
 
     // Audio should be trimmed (shorter than original 10000)
     assert.ok(result.samples.length < 10000, `should be trimmed: got ${result.samples.length}`);
@@ -896,7 +898,9 @@ describe("synthesize() short-text mitigation integration", { skip }, () => {
       }),
     });
 
-    const result = await instance.synthesize("this is long enough text");
+    const result = await instance.synthesize("this is long enough text", {
+      sentenceSilence: 0,
+    });
 
     // No padding -> no trim -> full audio preserved
     assert.equal(result.samples.length, 10000, "should NOT trim when not padded");

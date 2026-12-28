@@ -423,10 +423,13 @@ mod with_model {
                 return;
             }
         };
+        // sentence_silence 0: the non-streaming synthesis of one sentence
+        // ends with the sentence silence (#1503); a stream chunk has none.
         let params = SynthesisParams {
             language_override: Some("ja".to_string()),
             noise_scale: 0.0,
             noise_w: 0.0,
+            sentence_silence: 0.0,
             ..Default::default()
         };
         let text = "今日は良い天気ですね。明日は雨が降るでしょう！";
@@ -534,10 +537,13 @@ mod with_model {
         let mut failures = Vec::new();
         for case in &cases {
             let language = if case.text.is_ascii() { "en" } else { "ja" };
+            // sentence_silence 0: `alone` (non-streaming, one sentence) would
+            // otherwise end with the sentence silence (#1503); chunks have none.
             let params = SynthesisParams {
                 language_override: Some(language.to_string()),
                 noise_scale: 0.0,
                 noise_w: 0.0,
+                sentence_silence: 0.0,
                 ..Default::default()
             };
             let alone: Vec<_> = case

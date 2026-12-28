@@ -184,10 +184,19 @@ pub struct SynthesisParams {
     /// else 0), the embedding and mask 1 (`docs/spec/onnx-io-signature.toml`
     /// `[runtime_feed]`).
     pub speaker_embedding: Option<Vec<f32>>,
-    /// 文末の無音 (秒)。SSML の合成経路で、出力があれば文書の最後に 1 回
-    /// round_half_even(sentence_silence * sample_rate) サンプルを足す
-    /// (`docs/spec/ssml-contract.toml` `[synthesis]`、#1080)。平文の合成には
-    /// 使わない (CLI の `--sentence-silence` が平文の文末に足す)。既定 0.2。
+    /// 文末の無音 (秒)。既定 0.2。
+    ///
+    /// - 平文: 非ストリーミングの合成 ([`PiperVoice::synthesize_with_params`] /
+    ///   [`PiperVoice::synthesize_with_timing`] / [`PiperVoice::text_to_wav_file`])
+    ///   が、文ごとに trunc(sentence_silence * sample_rate) サンプルを
+    ///   最後の文の後にも足す (`docs/spec/streaming-api-contract.toml`
+    ///   `[non_streaming]`、#1503)。0 なら何も足さない。
+    /// - SSML: 出力があれば文書の最後に 1 回
+    ///   round_half_even(sentence_silence * sample_rate) サンプルを足す
+    ///   (`docs/spec/ssml-contract.toml` `[synthesis]`、#1080)。
+    /// - ストリーミング ([`PiperVoice::synthesize_stream`] /
+    ///   [`PiperVoice::synthesize_sentences`] / [`PiperVoice::synthesize_sentence_of_input`])
+    ///   の平文の文には足さない (呼び出し側がチャンクの後に足す)。
     pub sentence_silence: f64,
 }
 
@@ -549,8 +558,20 @@ impl PiperVoice {
     /// `SynthesisParams` で合成パラメータをまとめて指定する新 API。
     /// `..Default::default()` パターンで、変更したいフィールドだけ指定できる。
     ///
+    /// 平文は [`crate::streaming::split_sentences`] で文に分け、文ごとに
+    /// 音素化・推論して、各文の音声の後に `params.sentence_silence` の無音
+    /// (trunc(sentence_silence * sample_rate) サンプル、最後の文の後にも) を
+    /// 置いてつなぐ (`docs/spec/streaming-api-contract.toml` `[non_streaming]`、
+    /// Issue #1503)。N 文なら推論は N 回。空白だけの入力は推論せず空の音声。
+    /// SSML (`<speak>`) は 1 単位で、無音は文書の最後に 1 回。
+    ///
     /// 短いテキスト (空白除く10文字以下) には自動的に Strategy C
-    /// (音声の前後に無音) を適用する。判定は `text` 全体で 1 回。
+    /// (音声の前後に無音) を適用する。判定は `text` 全体で 1 回で、当たれば
+    /// 各文の音声の前後に置く。
+    ///
+    /// 文が 2 つ以上なら、返す `durations` / `phoneme_ids` は `None`
+    /// (つないだ音声に対応する 1 本の durations は無い)。音素タイミングは
+    /// [`Self::synthesize_with_timing`] を使う。
     ///
     /// # Examples
     ///
@@ -606,7 +627,56 @@ impl PiperVoice {
                 },
             );
         }
-        self.synthesize_plain(text, params, crate::short_text::is_short_text(text))
+        Ok(self.synthesize_plain_sentences(text, params)?.result)
+    }
+
+    /// 制御文字を除いた SSML でない `text` を文ごとに合成してつなぐ
+    /// ([`crate::segments::synthesize_text_sentences`]、Issue #1503)。
+    fn synthesize_plain_sentences(
+        &mut self,
+        text: &str,
+        params: &SynthesisParams,
+    ) -> Result<crate::segments::JoinedSentences, PiperError> {
+        crate::segments::synthesize_text_sentences(
+            text,
+            self.config.audio.sample_rate,
+            params.sentence_silence,
+            |sentence, input_is_short| self.synthesize_plain(sentence, params, input_is_short),
+        )
+    }
+
+    /// [`Self::synthesize_with_params`] と同じ音声と、その音声に対する音素
+    /// タイミングを返す (Issue #1503)。
+    ///
+    /// タイミングは文ごとの durations から作り、各文のエントリを、その文より
+    /// 前に出したサンプル数 (前の文の音声と文末の無音) と、その文の
+    /// Strategy C の先頭の無音の分だけ後ろにずらす。`total_duration_ms` は
+    /// 返す音声の長さ (最後の文の無音を含む)
+    /// (`docs/spec/phoneme-timing-contract.toml` `[concatenation]`)。
+    /// PAD / BOS / EOS のエントリは出さない (`[calculation.special_ids]`)。
+    ///
+    /// タイミングが `None` になるのは、どの文の推論も durations を返さない
+    /// とき (モデルに durations 出力が無い、`params.phoneme_silence` で区切った
+    /// 合成など) と、SSML の入力 (segment と break を 1 本の音素列に対応
+    /// させられない) のとき。
+    ///
+    /// # Errors
+    ///
+    /// [`Self::synthesize_with_params`] と同じ。
+    pub fn synthesize_with_timing(
+        &mut self,
+        text: &str,
+        params: &SynthesisParams,
+    ) -> Result<(SynthesisResult, Option<crate::timing::TimingResult>), PiperError> {
+        crate::scales::validate_scales(params.noise_scale, params.length_scale, params.noise_w)?;
+        let text = crate::streaming::strip_control_chars(text);
+        let text = text.as_ref();
+        if crate::ssml::SsmlParser::is_ssml(text) {
+            return Ok((self.synthesize_checked(text, params)?, None));
+        }
+        let joined = self.synthesize_plain_sentences(text, params)?;
+        let timing = sentences_timing(&joined, &self.config)?;
+        Ok((joined.result, timing))
     }
 
     /// 1 つの入力 (発話) の中の 1 文を合成する (Issue #1421)
@@ -970,6 +1040,8 @@ impl PiperVoice {
     ///
     /// scales を受け取らないので、config.json の `inference` 節、無ければ
     /// 既定値 0.4 / 1.0 / 0.5 で合成する ([`Self::resolve_scales`]、Issue #1071)。
+    /// 合成は [`Self::synthesize_with_params`] と同じく文ごとで、各文の後に
+    /// 既定の 0.2 秒の無音が入る (Issue #1503)。
     pub fn text_to_wav_file(
         &mut self,
         text: &str,
@@ -1071,6 +1143,106 @@ impl PiperVoice {
 // ---------------------------------------------------------------------------
 // ヘルパー関数
 // ---------------------------------------------------------------------------
+
+/// 1 回の合成 (1 文) の結果から音素タイミングを作る。durations が無ければ
+/// `None`。
+///
+/// 音素名は config の `phoneme_id_map` から逆引きし (issue #656)、ID 列は
+/// 実際に推論へ渡した `result.phoneme_ids` を使う (Strategy A の padding が
+/// 前方に pad を足して index をずらすため、テキストから音素化し直すのは誤り)。
+/// 長さが合わなければ位置のプレースホルダにする。フレームは
+/// `audio.hop_size` サンプル (#1084)。PAD / BOS / EOS の entry は walk の後に
+/// 落とす (`docs/spec/phoneme-timing-contract.toml` `[calculation.special_ids]`)。
+/// Strategy C の先頭の無音 (`leading_silence_seconds`) の分だけ entry を後ろに
+/// ずらす (#694)。`total_duration_ms` は `result.audio` の長さ。
+pub fn synthesis_timing(
+    result: &SynthesisResult,
+    config: &VoiceConfig,
+) -> Result<Option<crate::timing::TimingResult>, PiperError> {
+    let Some(ref durations) = result.durations else {
+        return Ok(None);
+    };
+    let (tokens, resolved) = crate::timing::resolve_timing_tokens(
+        result.phoneme_ids.as_deref(),
+        durations.len(),
+        &config.phoneme_id_map,
+        None,
+    );
+    if !resolved {
+        // 長さが合わないなら対応が取れない。誤った音素名を出すより
+        // プレースホルダのほうが害が小さい。
+        tracing::warn!(
+            "phoneme id count ({:?}) differs from durations ({}); \
+             falling back to positional labels because the \
+             id-to-duration alignment cannot be trusted",
+            result.phoneme_ids.as_deref().map(<[i64]>::len),
+            durations.len()
+        );
+    }
+    let mut timing = crate::timing::durations_to_timing(
+        durations,
+        &tokens,
+        result.sample_rate,
+        config.audio.resolved_hop_size() as usize,
+    )?;
+    if let Some(ids) = result.phoneme_ids.as_deref() {
+        crate::timing::drop_special_id_entries(&mut timing, ids);
+    }
+    // total は「呼び出し元が受け取るストリームの長さ」(cursor の合計は trim
+    // された padding / EOS 区間も数えて実 WAV を超える。#660 / #662)。
+    timing.total_duration_ms = result.audio.len() as f64 / f64::from(result.sample_rate) * 1000.0;
+    // Strategy C の無音は音声の前に置かれるので、entry をその分ずらす。
+    // total は無音を含む audio から取っているので足さない。
+    let offset_ms = result.leading_silence_seconds * 1000.0;
+    if offset_ms > 0.0 {
+        for entry in &mut timing.phonemes {
+            entry.start_ms += offset_ms;
+            entry.end_ms += offset_ms;
+        }
+    }
+    Ok(Some(timing))
+}
+
+/// 文ごとに合成してつないだ音声 ([`crate::segments::synthesize_text_sentences`])
+/// の音素タイミング (`docs/spec/phoneme-timing-contract.toml`
+/// `[concatenation]`、Issue #1503)。
+///
+/// 各文の entry ([`synthesis_timing`]) を、その文より前に出したサンプル数
+/// (`SentenceUnit::offset_samples`) の分だけ後ろにずらしてつなぐ。
+/// `total_duration_ms` はつないだ音声の長さ (最後の文の無音を含む)。
+/// durations を返した文が 1 つも無ければ `None`。
+///
+/// Public only so that `tests/test_nonstreaming_sentences.rs` can check the
+/// offsets with a fake model; use [`PiperVoice::synthesize_with_timing`].
+#[doc(hidden)]
+pub fn sentences_timing(
+    joined: &crate::segments::JoinedSentences,
+    config: &VoiceConfig,
+) -> Result<Option<crate::timing::TimingResult>, PiperError> {
+    let sample_rate = joined.result.sample_rate;
+    let mut phonemes = Vec::new();
+    let mut any = false;
+    for unit in &joined.units {
+        let Some(timing) = synthesis_timing(&unit.result, config)? else {
+            continue;
+        };
+        any = true;
+        let offset_ms = unit.offset_samples as f64 / f64::from(sample_rate) * 1000.0;
+        phonemes.extend(timing.phonemes.into_iter().map(|mut entry| {
+            entry.start_ms += offset_ms;
+            entry.end_ms += offset_ms;
+            entry
+        }));
+    }
+    if !any {
+        return Ok(None);
+    }
+    Ok(Some(crate::timing::TimingResult {
+        phonemes,
+        total_duration_ms: joined.result.audio.len() as f64 / f64::from(sample_rate) * 1000.0,
+        sample_rate,
+    }))
+}
 
 /// テキストを、モデルに渡す phoneme IDs と `prosody_features` 行に変換する
 /// (ONNX 推論なし)。

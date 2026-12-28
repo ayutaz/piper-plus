@@ -41,6 +41,8 @@ on:
       # docker/webui/test_app.py reads the SSML and short-text fixtures (#1080).
       - 'tests/fixtures/ssml/contract.json'
       - 'tests/fixtures/short_text/contract.json'
+      # docker/webui/test_app.py reads the sentence split cases (#1503).
+      - 'tests/fixtures/text_splitter/contract.json'
       # ... and the language code functions of piper_train.infer_onnx, which
       # the WebUI environment does not install (#1399).
       - 'src/python/piper_train/infer_onnx.py'
@@ -90,6 +92,8 @@ on:
       # docker/webui/test_app.py reads the SSML and short-text fixtures (#1080).
       - 'tests/fixtures/ssml/contract.json'
       - 'tests/fixtures/short_text/contract.json'
+      # docker/webui/test_app.py reads the sentence split cases (#1503).
+      - 'tests/fixtures/text_splitter/contract.json'
       # ... and the language code functions of piper_train.infer_onnx, which
       # the WebUI environment does not install (#1399).
       - 'src/python/piper_train/infer_onnx.py'

@@ -10,8 +10,8 @@ namespace PiperPlus.Cli.Tests;
 /// <c>--text --streaming</c> end to end (issue #1089): the CLI synthesizes one
 /// sentence at a time and writes each sentence's raw PCM int16 (no WAV
 /// header) to stdout, each chunk followed by <c>--sentence-silence</c>.
-/// <c>--output-raw</c> writes the same format from the ordinary whole-input
-/// path; an explicit <c>--output-file</c>, <c>--output-dir</c>,
+/// <c>--output-raw</c> writes the same format from the non-streaming path, in
+/// one piece (Issue #1503: also one inference per sentence); an explicit <c>--output-file</c>, <c>--output-dir</c>,
 /// <c>--output-timing</c> or <c>--test-mode</c> is refused before the model
 /// is loaded.
 /// </summary>
@@ -68,7 +68,7 @@ public sealed partial class StreamingCliTests
     }
 
     [Fact]
-    public void OutputRaw_WithoutStreaming_SynthesizesTheWholeInputOnce()
+    public void OutputRaw_WithoutStreaming_WritesRawPcmInOnePiece()
     {
         (int exit, byte[] stdout, string stderr) = RunText("--output-raw");
 

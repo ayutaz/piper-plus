@@ -24,7 +24,7 @@ SCRIPT = REPO_ROOT / "scripts" / "check_reverse_map_parity.py"
 
 PY_TIMING = "src/python_run/piper_plus/timing.py"
 RS_TIMING = "src/rust/piper-core/src/timing.rs"
-RS_CLI = "src/rust/piper-cli/src/main.rs"
+RS_CLI = "src/rust/piper-core/src/voice.rs"
 GO_TIMING = "src/go/piperplus/timing.go"
 GO_TEST = "src/go/piperplus/timing_test.go"
 GO_CLI = "src/go/cmd/piper-plus/main.go"
@@ -241,8 +241,8 @@ def test_rust_cli_call_only_in_comment(
     _edit(
         tree,
         RS_CLI,
-        "piper_plus::timing::resolve_timing_tokens(",
-        "// piper_plus::timing::resolve_timing_tokens(\n                    inline_resolve(",
+        "crate::timing::resolve_timing_tokens(",
+        "// crate::timing::resolve_timing_tokens(\n                    inline_resolve(",
     )
     code, out = _run(tree, monkeypatch, capsys)
     assert code == 1, out

@@ -92,10 +92,10 @@ ENVELOPE_FIXTURE_READERS: dict[str, Path] = {
     / "src/wasm/openjtalk-web/test/js/test-piper-plus-ssml.js",
     "docker_inference": REPO_ROOT / "docker/python-inference/test_openai_api.py",
 }
-# The WebUI (docker/webui/app.py) does not split sentences, so it has no
-# envelope reader; it synthesizes an SSML document whole through the SSML
-# path (a synthesis reader below) and skips SSML in the short-text check
-# (tests/fixtures/short_text/contract.json in docker/webui/test_app.py).
+# The WebUI (docker/webui/app.py) has no envelope reader: it splits plain
+# text into sentences (#1503) but synthesizes an SSML document whole through
+# the SSML path (a synthesis reader below) and skips SSML in the short-text
+# check (tests/fixtures/short_text/contract.json in docker/webui/test_app.py).
 ENVELOPE_READER_KEYS: tuple[str, ...] = ("envelope_cases",)
 
 # The test of each runtime that runs the fixture's ``synthesis_cases`` through

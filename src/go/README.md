@@ -120,11 +120,17 @@ result, _ := voice.Synthesize(ctx, "Hej, hur mår du idag?",
 go install github.com/ayutaz/piper-plus/src/go/cmd/piper-plus@latest
 ```
 
-### Text mode (single utterance)
+### Text mode
 
 ```bash
 piper-plus -m model.onnx -t "Hello world" -f output.wav
 ```
+
+Plain text is synthesized one sentence at a time by `Voice.Synthesize`
+(the same splitter as `--streaming`), and every sentence, the last
+included, ends with `--sentence-silence`; the CLI writes that audio as it
+is. A `{"phoneme_ids": ...}` JSONL entry is one utterance followed by
+`--sentence-silence`.
 
 ### JSONL from stdin
 
@@ -148,8 +154,8 @@ piper-plus -m model.onnx -t "First sentence. Second sentence." --streaming | apl
 time with `Voice.SynthesizeStream`; each sentence is written to stdout as raw
 PCM int16 little-endian mono (no WAV header), followed by `--sentence-silence`,
 before the next sentence is synthesized. `--output-raw` writes the same format
-but synthesizes each input as one utterance; given together, `--streaming`
-wins. In `--batch` / JSONL input, a text line or `{"text": ...}` entry is
+after the whole input is synthesized (still sentence by sentence, as without
+it); given together, `--streaming` wins. In `--batch` / JSONL input, a text line or `{"text": ...}` entry is
 streamed by sentence and a `{"phoneme_ids": ...}` entry is written whole as
 one chunk followed by `--sentence-silence`. SSML input (`<speak>...`) is one
 chunk, synthesized by the same SSML path as without `--streaming`. Blank text
@@ -165,7 +171,7 @@ before loading the model with `--streaming cannot be combined with --<flag>`
 |------|---------|-------------|
 | `-m, --model` | `$PIPER_PLUS_DEFAULT_MODEL` | ONNX model file, catalog name (`tsukuyomi`, `css10`, `base`, a catalog key or a repo ID such as `ayousanz/piper-plus-tsukuyomi-chan`; downloaded into `--model-dir` when not cached), or the name of a model already in the cache |
 | `-c, --config` | auto-detected | Path to config.json |
-| `-t, --text` | | Text to synthesize (single utterance) |
+| `-t, --text` | | Text to synthesize (one sentence at a time) |
 | `--language` | | Language code (ja, en, zh, ko, es, fr, pt, pt-PT, sv) |
 | `-s, --speaker` | `0` | Speaker ID for multi-speaker models. May be given with `--reference-audio` / `--speaker-embedding`: a model with a `sid` input gets the id and the embedding goes beside it. A negative id, and one >= config.json's `num_speakers` when that is above 1, stops with `piper-plus: speaker_id: out-of-range` before inference. A JSONL line's `speaker_id` wins over the flag |
 | `-f, --output-file` | | Output WAV path (`-` for stdout) |
@@ -173,11 +179,11 @@ before loading the model with `--streaming cannot be combined with --<flag>`
 | `--noise-scale` | config `inference.noise_scale`, else `0.4` | Generation noise scale, in `[0, 5]` (0 = deterministic). A given flag always wins; an unset one takes the model config's `inference` value |
 | `--length-scale` | config `inference.length_scale`, else `1.0` | Speech rate (length scale), in `(0, 5]` |
 | `--noise-w` | config `inference.noise_w` (legacy key `noise_scale_w`), else `0.5` | Duration predictor noise scale, in `[0, 5]` (0 = deterministic) |
-| `--sentence-silence` | `0.2` | Silence appended after each utterance (seconds) |
+| `--sentence-silence` | `0.2` | Silence appended after each sentence of text, and after each phoneme_ids entry (seconds) |
 | `--phoneme-silence` | | Per-phoneme silence in `phoneme:seconds` form; repeat the flag for each phoneme (e.g. `--phoneme-silence p:0.1 --phoneme-silence t:0.05`). The phoneme IDs are split after each listed phoneme, every phrase is synthesized separately, and the given seconds of silence are inserted between them (same rule as the Rust CLI). The phoneme must be in the model's `phoneme_id_map`. The joined audio has no single duration tensor, so it cannot be combined with `--output-timing` |
 | `--device` | `cpu` | Inference device (cpu, cuda, coreml, directml) |
 | `--streaming` | `false` | Synthesize sentence by sentence and write each sentence to stdout as raw PCM int16 (no WAV header) as soon as it is synthesized. Not with `--output-file`, `--output-dir` or `--output-timing` |
-| `--output-raw` | `false` | Write raw PCM int16 to stdout (no WAV header); each input is synthesized as one utterance |
+| `--output-raw` | `false` | Write raw PCM int16 to stdout (no WAV header) once each input is synthesized |
 | `--batch` | | Batch file with one text line per utterance |
 | `--json-input` | `false` | Boolean: read JSONL (`{phoneme_ids, speaker_id?, ...}` or `{text, language?, ...}`) from stdin. Piped stdin is also read without this flag, but only when neither `--text` nor `--batch` is given: those win over a pipe, so callers that always attach one (`docker run -i`, `subprocess.run(stdin=PIPE)`) can still use them. `--text`, `--batch` and `--json-input` are mutually exclusive. A line may give `speaker_id` and `speaker_embedding` together: a model with a `sid` input gets the id, and the embedding goes beside it (`speaker_embedding_mask` 1 when the model has one). The line's values win over `--speaker` / `--speaker-embedding`; only a missing key or `null` takes the flag's |
 | `--output-timing` | | Write phoneme timing to file |
@@ -288,7 +294,7 @@ Invalid input stops before inference with one
 | Function / Method | Description |
 |-------------------|-------------|
 | `piperplus.LoadVoice(ctx, modelPath, opts...) (*Voice, error)` | Load a TTS model. Config is auto-discovered. |
-| `voice.Synthesize(ctx, text, opts...) (*SynthesisResult, error)` | High-level: phonemize text and run inference. |
+| `voice.Synthesize(ctx, text, opts...) (*SynthesisResult, error)` | High-level: phonemize text and run inference. Plain text is split with `SplitSentences` and inferred one sentence at a time; each sentence is followed by `SentenceSilence` (default 0.2 s, 0 = joined as they are), the last included. SSML is one unit. Blank text is `ErrEmptyText`. |
 | `voice.SynthesizeFromIDs(ctx, *SynthesisRequest) (*SynthesisResult, error)` | Low-level: synthesize from pre-computed phoneme IDs. `ProsodyFeatures`, when not nil, must have one row per phoneme ID; otherwise a `*ProsodyFeaturesError` (`wrong-shape-time-dim`) is returned before inference. |
 | `voice.SynthesizeStream(ctx, text, AudioSink, opts...) error` | Stream synthesis sentence by sentence to an AudioSink. |
 | `voice.Config() *VoiceConfig` | Return the loaded voice configuration (read-only). |
@@ -313,7 +319,9 @@ Invalid input stops before inference with one
 | `SampleRate` | `int` | Sample rate (e.g., 22050) |
 | `Duration` | `time.Duration` | Audio duration |
 | `InferTime` | `time.Duration` | Wall-clock inference time |
-| `Durations` | `[]float32` | Per-phoneme durations in frames (nil if unavailable) |
+| `Durations` | `[]float32` | Per-phoneme durations in frames of the one inference (nil if unavailable, and nil for plain text of several sentences) |
+| `PhonemeIDs` | `[]int64` | The phoneme IDs fed to the model, index-aligned with `Durations` |
+| `Sentences` | `[]SentenceSpan` | Plain text through `Voice.Synthesize`: per sentence, the sample `Offset` where its speech starts in `Audio` (sentence silence and Strategy C silence before it included), its `Length`, `Durations` and `PhonemeIDs`. `result.SentenceSpans()` returns them, or one span at 0 for a single-inference result. Shift each sentence's timing by `Offset` (docs/spec/phoneme-timing-contract.toml `[concatenation]`). |
 
 ### Voice Pool / セッションプール
 
@@ -395,7 +403,7 @@ A `phoneme_ids` line may carry `prosody_features`, one A1/A2/A3 entry per phonem
 | `WithNoiseScale(v float32)` | config `inference.noise_scale`, else `0.4` | Generation noise scale (higher = more variation). |
 | `WithLengthScale(v float32)` | config `inference.length_scale`, else `1.0` | Speech rate (< 1.0 = faster, > 1.0 = slower). |
 | `WithNoiseW(v float32)` | config `inference.noise_w`, else `0.5` | Duration predictor noise scale. |
-| `WithSentenceSilence(seconds float64)` | `0.2` | Silence between sentences in streaming mode. |
+| `WithSentenceSilence(seconds float64)` | `0.2` | Silence after each sentence: `Synthesize` after every sentence, the last included; `SynthesizeStream` between sentences. |
 
 A scale option that is given always wins, even when it equals the fallback;
 one that is not given takes config.json's `inference` section, then

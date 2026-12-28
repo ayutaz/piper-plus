@@ -1286,11 +1286,14 @@ internal static partial class Program
                     LogDebug(debug, quiet, $"CUDA enabled (device_id={gpuDeviceId})");
                 }
 
-                // Create PiperSession for inference
-                var piperSession = new PiperSession(model) { Logger = coreLogger };
+                // Create PiperSession for inference. It adds no sentence
+                // silence of its own: the CLI adds --sentence-silence once per
+                // sentence of plain text (TextStreaming, Issue #1503) and once
+                // per --raw-phonemes / JSONL phoneme_ids utterance, never after
+                // a --phoneme-silence phrase.
+                var piperSession = new PiperSession(model) { Logger = coreLogger, SentenceSilenceSeconds = 0f };
 
                 int sampleRate = model.SampleRate;
-                piperSession.SentenceSilenceSeconds = sentenceSilence;
 
                 // Determine output mode
                 // In --text mode, default to "output.wav" when no output option is specified
@@ -1424,10 +1427,9 @@ internal static partial class Program
                         // Sentence-level streaming: synthesize one sentence at a
                         // time and write each to stdout as raw PCM. The whole
                         // input is not synthesized first (issue #1017). Each
-                        // chunk ends with --sentence-silence (PiperSession.
-                        // Synthesize appends it); whitespace-only input is no
-                        // chunk. The custom dictionary was applied to the input
-                        // above, once.
+                        // chunk ends with --sentence-silence (TextStreaming adds
+                        // it); whitespace-only input is no chunk. The custom
+                        // dictionary was applied to the input above, once.
                         using Stream stdout = Console.OpenStandardOutput();
                         IEnumerable<SentenceAudio> chunks = TextStreaming.SynthesizeSentences(
                             textInput,
@@ -1442,7 +1444,8 @@ internal static partial class Program
                                 speaker, languageId, noiseScale, lengthScale, noiseW,
                                 phonemeSilenceMap, config.PhonemeIdMap, sampleRate,
                                 speakerEmbedding, timingSink: null, model.HopSize),
-                            sampleRate);
+                            sampleRate,
+                            sentenceSilence);
 
                         int streamedCount = 0;
                         using IEnumerator<SentenceAudio> chunk = chunks.GetEnumerator();
@@ -1520,69 +1523,45 @@ internal static partial class Program
                         return Environment.ExitCode;
                     }
 
-                    long[] phonemeIdsLong;
-                    long[]? prosodyFlat;
-
-                    // Check for [[ phoneme ]] inline notation
-                    List<TextOrPhonemes> inlineSegments = InlinePhonemeParser.Parse(textInput);
-                    if (inlineSegments.Any(s => s.IsPhonemes))
-                    {
-                        // Mixed mode: text and [[ ]] segments joined into one utterance
-                        (phonemeIdsLong, prosodyFlat) = InlinePhonemeAssembler.Encode(
-                            inlineSegments, phonemizer, phonemeIdMap);
-
-                        LogDebug(debug, quiet,
-                            $"Inline phoneme mode: {inlineSegments.Count} segments");
-                    }
-                    else
-                    {
-                        // Normal mode — no inline notation
-                        (phonemeIdsLong, prosodyFlat) = PhonemeEncoder.EncodeDirect(
-                            phonemizer, textInput, phonemeIdMap);
-                    }
-
-                    LogDebug(debug, quiet,
-                        $"Encoded: {phonemeIdsLong.Length} phoneme IDs" +
-                        (prosodyFlat is not null ? $", prosody={prosodyFlat.Length / 3} entries" : string.Empty));
-
-                    // If model doesn't support prosody, discard the prosody data
-                    if (!model.HasProsody)
-                    {
-                        prosodyFlat = null;
-                    }
-
-                    // Synthesize (with optional --phoneme_silence splitting)
+                    // Plain text: one inference per sentence, joined (Issue
+                    // #1503, docs/spec/streaming-api-contract.toml
+                    // [non_streaming]), as Python's PiperVoice.synthesize and
+                    // the --streaming chunks above: per sentence its audio
+                    // (with the Strategy C silences around it when the whole
+                    // input is short), then --sentence-silence. With
+                    // --phoneme-silence each sentence is then split into
+                    // phrases. A [[ ]] inline span stays in one sentence.
                     var timingEntries = new List<TimingWriter.PhonemeTimingEntry>();
                     bool timingUnavailable = false;
                     short[] audio;
                     try
                     {
-                        audio = SynthesizeWithPhonemeSilence(
-                            piperSession, phonemeIdsLong, prosodyFlat,
-                            speaker, languageId, noiseScale, lengthScale, noiseW,
-                            phonemeSilenceMap, config.PhonemeIdMap, sampleRate,
-                            speakerEmbedding, string.IsNullOrEmpty(outputTimingPath) ? null : timingEntries.AddRange, model.HopSize, () => timingUnavailable = true);
+                        audio = TextStreaming.SynthesizeJoined(
+                            textInput,
+                            sentence =>
+                            {
+                                (long[] ids, long[]? prosody) = InlinePhonemeAssembler.EncodeText(
+                                    sentence, phonemizer, phonemeIdMap);
+                                return (ids, model.HasProsody ? prosody : null);
+                            },
+                            (ids, prosody, sentenceTiming) =>
+                            {
+                                LogDebug(debug, quiet, $"Encoded: {ids.Length} phoneme IDs");
+                                return SynthesizeWithPhonemeSilence(
+                                    piperSession, ids, prosody,
+                                    speaker, languageId, noiseScale, lengthScale, noiseW,
+                                    phonemeSilenceMap, config.PhonemeIdMap, sampleRate,
+                                    speakerEmbedding, sentenceTiming, model.HopSize, () => timingUnavailable = true);
+                            },
+                            sampleRate,
+                            sentenceSilence,
+                            string.IsNullOrEmpty(outputTimingPath) ? null : timingEntries);
                     }
                     catch (Exception ex)
                     {
                         ReportSynthesisError(ex, "Synthesis failed", line: null);
                         Environment.ExitCode = 1;
                         return Environment.ExitCode;
-                    }
-
-                    // Strategy C: pad silence for short text
-                    if (isShortText)
-                    {
-                        audio = ShortTextProcessor.PadSilenceForShortText(audio, sampleRate);
-                        LogDebug(debug, quiet,
-                            $"Strategy C: padded {ShortTextProcessor.SilencePadMs}ms silence " +
-                            $"({audio.Length} total samples)");
-                    }
-
-                    if (isShortText)
-                    {
-                        float offsetMs = ShortTextProcessor.SilencePadMs;
-                        timingEntries = timingEntries.Select(e => e with { StartMs = e.StartMs + offsetMs, EndMs = e.EndMs + offsetMs }).ToList();
                     }
 
                     WriteTextModeOutput(
@@ -1650,11 +1629,16 @@ internal static partial class Program
                             short[] audio;
                             try
                             {
-                                audio = SynthesizeWithPhonemeSilence(
-                                    piperSession, phonemeIdsLong, null,
-                                    speaker, languageId, noiseScale, lengthScale, noiseW,
-                                    phonemeSilenceMap, config.PhonemeIdMap, sampleRate,
-                                    speakerEmbedding, string.IsNullOrEmpty(outputTimingPath) ? null : timingEntries.AddRange, model.HopSize, () => timingUnavailable = true);
+                                // One line is one utterance, followed by one
+                                // --sentence-silence (not one per phrase).
+                                audio = TextStreaming.AppendSentenceSilence(
+                                    SynthesizeWithPhonemeSilence(
+                                        piperSession, phonemeIdsLong, null,
+                                        speaker, languageId, noiseScale, lengthScale, noiseW,
+                                        phonemeSilenceMap, config.PhonemeIdMap, sampleRate,
+                                        speakerEmbedding, string.IsNullOrEmpty(outputTimingPath) ? null : timingEntries.AddRange, model.HopSize, () => timingUnavailable = true),
+                                    sentenceSilence,
+                                    sampleRate);
                             }
                             catch (Exception ex)
                             {
@@ -1855,7 +1839,10 @@ internal static partial class Program
                             // ---------------------------------------------------
                             long[] phonemeIdsLong;
                             long[]? prosodyFlat = null;
-                            bool uttIsShortText = false;
+
+                            // A plain text (not SSML), synthesized sentence by
+                            // sentence below (Issue #1503) instead of encoded here.
+                            string? uttPlainText = null;
 
                             // An SSML text (Issue #1080), synthesized segment by
                             // segment below instead of encoded here.
@@ -1943,7 +1930,8 @@ internal static partial class Program
                                             entrySpeaker, uttLanguageId, noiseScale, lengthScale, noiseW,
                                             phonemeSilenceMap, config.PhonemeIdMap, sampleRate,
                                             uttSpeakerEmbedding, timingSink: null, model.HopSize),
-                                        sampleRate);
+                                        sampleRate,
+                                        sentenceSilence);
                                     try
                                     {
                                         foreach (SentenceAudio sentenceAudio in entryChunks)
@@ -1964,29 +1952,18 @@ internal static partial class Program
                                     continue;
                                 }
 
-                                // Strategy C: detect short text for post-synthesis silence padding
-                                string uttWrapped = ShortTextProcessor.WrapShortTextWithBreaks(textToPhon);
-                                uttIsShortText = !ReferenceEquals(uttWrapped, textToPhon)
-                                    && !string.Equals(uttWrapped, textToPhon, StringComparison.Ordinal);
-
+                                phonemeIdsLong = [];
                                 if (SsmlParser.IsSsml(textToPhon))
                                 {
                                     uttSsml = textToPhon;
-                                    phonemeIdsLong = [];
                                     LogDebug(debug, quiet, $"JSONL text line {utteranceIndex}: SSML input");
                                 }
                                 else
                                 {
-                                    Dictionary<string, int[]> phonemeIdMap = jsonlPhonemizer.GetPhonemeIdMap()
-                                                      ?? config.PhonemeIdMap;
-                                    (long[] PhonemeIds, long[]? ProsodyFlat) encoded = PhonemeEncoder.EncodeDirect(
-                                        jsonlPhonemizer, textToPhon, phonemeIdMap);
-                                    phonemeIdsLong = encoded.PhonemeIds;
-                                    prosodyFlat = model.HasProsody ? encoded.ProsodyFlat : null;
-
-                                    LogDebug(debug, quiet,
-                                        $"JSONL text line {utteranceIndex}: \"{textToPhon}\" -> " +
-                                        $"{phonemeIdsLong.Length} IDs");
+                                    // Strategy C (short text) is decided on the
+                                    // whole line by TextStreaming.SynthesizeJoined.
+                                    uttPlainText = textToPhon;
+                                    LogDebug(debug, quiet, $"JSONL text line {utteranceIndex}: \"{textToPhon}\"");
                                 }
                             }
                             else
@@ -2034,13 +2011,45 @@ internal static partial class Program
                                     // Segmented: no aligned durations for this line's timing file.
                                     timingUnavailable = true;
                                 }
+                                else if (uttPlainText is not null)
+                                {
+                                    // One inference per sentence, joined, each
+                                    // sentence followed by --sentence-silence, as
+                                    // --text (Issue #1503).
+                                    IPhonemizer textPhonemizer = uttPhonemizer!;
+                                    Dictionary<string, int[]> textIdMap = textPhonemizer.GetPhonemeIdMap()
+                                                      ?? config.PhonemeIdMap;
+                                    int textSpeaker = uttSpeaker;
+                                    float[]? textEmbedding = uttSpeakerEmbedding;
+                                    audio = TextStreaming.SynthesizeJoined(
+                                        uttPlainText,
+                                        sentence =>
+                                        {
+                                            (long[] ids, long[]? prosody) = PhonemeEncoder.EncodeDirect(
+                                                textPhonemizer, sentence, textIdMap);
+                                            return (ids, model.HasProsody ? prosody : null);
+                                        },
+                                        (ids, prosody, sentenceTiming) => SynthesizeWithPhonemeSilence(
+                                            piperSession, ids, prosody,
+                                            textSpeaker, uttLanguageId, noiseScale, lengthScale, noiseW,
+                                            phonemeSilenceMap, config.PhonemeIdMap, sampleRate,
+                                            textEmbedding, sentenceTiming, model.HopSize, () => timingUnavailable = true),
+                                        sampleRate,
+                                        sentenceSilence,
+                                        string.IsNullOrEmpty(outputTimingPath) ? null : timingEntries);
+                                }
                                 else
                                 {
-                                    audio = SynthesizeWithPhonemeSilence(
-                                        piperSession, phonemeIdsLong, prosodyFlat,
-                                        uttSpeaker, uttLanguageId, noiseScale, lengthScale, noiseW,
-                                        phonemeSilenceMap, config.PhonemeIdMap, sampleRate,
-                                        uttSpeakerEmbedding, string.IsNullOrEmpty(outputTimingPath) ? null : timingEntries.AddRange, model.HopSize, () => timingUnavailable = true);
+                                    // A phoneme_ids line is one utterance, followed
+                                    // by one --sentence-silence (not one per phrase).
+                                    audio = TextStreaming.AppendSentenceSilence(
+                                        SynthesizeWithPhonemeSilence(
+                                            piperSession, phonemeIdsLong, prosodyFlat,
+                                            uttSpeaker, uttLanguageId, noiseScale, lengthScale, noiseW,
+                                            phonemeSilenceMap, config.PhonemeIdMap, sampleRate,
+                                            uttSpeakerEmbedding, string.IsNullOrEmpty(outputTimingPath) ? null : timingEntries.AddRange, model.HopSize, () => timingUnavailable = true),
+                                        sentenceSilence,
+                                        sampleRate);
                                 }
                             }
                             catch (Exception ex)
@@ -2048,12 +2057,6 @@ internal static partial class Program
                                 ReportSynthesisError(ex, $"Synthesis failed on JSONL line {physicalLine}", line: physicalLine, jsonl: true);
                                 Environment.ExitCode = 1;
                                 return Environment.ExitCode;
-                            }
-
-                            // Strategy C: pad silence for short JSONL text
-                            if (uttIsShortText)
-                            {
-                                audio = ShortTextProcessor.PadSilenceForShortText(audio, sampleRate);
                             }
 
                             // Determine output target for this utterance
@@ -2067,12 +2070,6 @@ internal static partial class Program
                             {
                                 LogDebug(debug, quiet,
                                     $"Streamed utterance {utteranceIndex + 1} ({audio.Length} samples)");
-                            }
-
-                            if (uttIsShortText)
-                            {
-                                float offsetMs = ShortTextProcessor.SilencePadMs;
-                                timingEntries = timingEntries.Select(e => e with { StartMs = e.StartMs + offsetMs, EndMs = e.EndMs + offsetMs }).ToList();
                             }
 
                             string? uttUnavailable = null;
@@ -2180,12 +2177,21 @@ internal static partial class Program
     }
 
     /// <summary>
-    /// Synthesize audio, optionally splitting at phoneme silence boundaries.
+    /// Synthesize one unit (a sentence of plain text, a <c>--raw-phonemes</c>
+    /// or JSONL <c>phoneme_ids</c> line, an SSML segment), optionally
+    /// splitting at phoneme silence boundaries.
     /// When <paramref name="phonemeSilenceMap"/> is <c>null</c>, performs a
     /// single inference call (normal path). Otherwise, splits the phoneme
     /// sequence via <see cref="PhonemeSilenceProcessor"/> and concatenates
     /// per-phrase audio with inserted silence gaps.
     /// </summary>
+    /// <remarks>
+    /// <paramref name="piperSession"/> adds no sentence silence (the CLI's
+    /// sessions have <see cref="PiperSession.SentenceSilenceSeconds"/> 0):
+    /// the caller adds <c>--sentence-silence</c> once after the unit
+    /// (<see cref="TextStreaming"/>), so a phrase is followed by its phoneme
+    /// silence only (Issue #1503). The timing entries are 0-based in the unit.
+    /// </remarks>
     private static short[] SynthesizeWithPhonemeSilence(
         PiperSession piperSession,
         long[] phonemeIdsLong,

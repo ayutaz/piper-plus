@@ -133,6 +133,12 @@ _LOGGER = logging.getLogger(__name__)
 # carries it so tests can run the fixture's synthesis_cases.
 SSML_SENTENCE_SILENCE = 0.2
 
+# Silence after every sentence of plain text, the last included
+# (docs/spec/streaming-api-contract.toml [non_streaming]): PiperVoice's
+# default sentence_silence. ``PiperInferenceEngine.sentence_silence`` carries
+# it; trunc(sentence_silence * sample_rate) zero samples per sentence.
+SENTENCE_SILENCE = 0.2
+
 
 class SSMLInputError(ValueError):
     """SSML input the server rejects with HTTP 400 (over the size limit)."""
@@ -469,6 +475,7 @@ class PiperInferenceEngine:
         return inputs
 
     ssml_sentence_silence: float = SSML_SENTENCE_SILENCE
+    sentence_silence: float = SENTENCE_SILENCE
 
     def language_id(self, language: str | None) -> int:
         """The ``lid`` for a requested language code (Issues #1399, #1019).
@@ -516,10 +523,15 @@ class PiperInferenceEngine:
         """Synthesize text (plain or SSML) to an int16 audio array.
 
         Control characters are stripped first. SSML (``SSMLParser.is_ssml``)
-        is rendered by :meth:`_synthesize_ssml`; plain text by
-        :meth:`_synthesize_plain`. Raises :class:`SSMLInputError` for SSML
-        over the size limit. The speaker id, the scales and the language are
-        checked first (:meth:`check_request`, :meth:`language_id`).
+        is rendered by :meth:`_synthesize_ssml` as one unit. Plain text is
+        split into sentences (``_split_sentences``, text-splitter contract)
+        and each sentence is synthesized once by :meth:`_synthesize_plain`
+        (its own Strategy A / B and trims), followed by
+        ``trunc(sentence_silence * sample_rate)`` zero samples, the last
+        sentence included (``docs/spec/streaming-api-contract.toml``
+        ``[non_streaming]``, Issue #1503). Raises :class:`SSMLInputError` for
+        SSML over the size limit. The speaker id, the scales and the language
+        are checked first (:meth:`check_request`, :meth:`language_id`).
         """
         speaker_id = self.check_request(
             speaker_id, noise_scale, length_scale, noise_scale_w
@@ -538,7 +550,16 @@ class PiperInferenceEngine:
         }
         if SSMLParser.is_ssml(text):
             return self._synthesize_ssml(text, **kwargs)
-        return self._synthesize_plain(text, **kwargs)
+        silence = np.zeros(
+            int(self.sentence_silence * self.sample_rate), dtype=np.int16
+        )
+        parts: list[np.ndarray] = []
+        for sentence in _split_sentences(text):
+            parts.append(
+                np.asarray(self._synthesize_plain(sentence, **kwargs), dtype=np.int16)
+            )
+            parts.append(silence)
+        return np.concatenate(parts) if parts else np.zeros(0, dtype=np.int16)
 
     def _synthesize_ssml(
         self,
@@ -645,15 +666,50 @@ class PiperInferenceEngine:
                 length_scale,
                 noise_scale_w,
             )
-        plan = prepare_short_text_input(
+        start = time.perf_counter()
+        audio, _durations, _plan = self._run_short_text(
             phoneme_ids,
             prosody_features_data,
+            language_id,
+            speaker_id,
+            noise_scale,
+            length_scale,
+            noise_scale_w,
+        )
+        elapsed = time.perf_counter() - start
+
+        duration_sec = len(audio) / self.sample_rate
+        rtf = elapsed / duration_sec if duration_sec > 0 else 0.0
+        _LOGGER.info(
+            "Synthesized %.2fs audio in %.2fs (RTF=%.2f)", duration_sec, elapsed, rtf
+        )
+
+        return audio
+
+    def _run_short_text(
+        self,
+        phoneme_ids: list[int],
+        prosody_features,
+        language_id: int,
+        speaker_id: int,
+        noise_scale: float,
+        length_scale: float,
+        noise_scale_w: float,
+    ):
+        """One sentence's inference with Strategy A / B and the post-trims.
+
+        Returns ``(int16 audio, durations or None, ShortTextPlan)``: the audio
+        as :meth:`synthesize` emits it for the sentence, and the durations of
+        the IDs actually fed (``plan.phoneme_ids``).
+        """
+        plan = prepare_short_text_input(
+            phoneme_ids,
+            prosody_features,
             noise_scale=noise_scale,
             length_scale=length_scale,
             noise_scale_w=noise_scale_w,
             has_bos_eos=ids_have_bos_eos(phoneme_ids, self.phoneme_id_map),
         )
-
         inputs = self._build_inputs(
             plan.phoneme_ids,
             plan.prosody_features,
@@ -663,8 +719,6 @@ class PiperInferenceEngine:
             plan.length_scale,
             plan.noise_scale_w,
         )
-
-        start = time.perf_counter()
         # Outputs by name; a non-float32 audio output raises
         # "piper-plus: output: wrong-dtype".
         audio, durations = run_and_read_outputs(self.model, inputs)
@@ -676,15 +730,7 @@ class PiperInferenceEngine:
             hop_size=self.hop_size,
             sample_rate=self.sample_rate,
         )
-        elapsed = time.perf_counter() - start
-
-        duration_sec = len(audio) / self.sample_rate
-        rtf = elapsed / duration_sec if duration_sec > 0 else 0.0
-        _LOGGER.info(
-            "Synthesized %.2fs audio in %.2fs (RTF=%.2f)", duration_sec, elapsed, rtf
-        )
-
-        return audio
+        return audio, durations, plan
 
     def _run_model(
         self,
@@ -728,9 +774,19 @@ class PiperInferenceEngine:
         caller can map that to HTTP 400). The returned dict matches the
         cross-runtime ``TimingResult`` shape: ``{phonemes, total_duration_ms,
         sample_rate}`` with millisecond timestamps computed from
-        ``hop_length / sample_rate * 1000``. Byte-for-byte compatible with
-        the Rust/Go/C++/C#/Python piper_plus.timing implementations
-        (see ``docs/spec/phoneme-timing-contract.toml``).
+        ``hop_length / sample_rate * 1000``.
+
+        Plain text is read sentence by sentence as :meth:`synthesize` reads
+        it (the same split, Strategy A / B and trims, Issue #1503). Each
+        sentence's entries are shifted by the samples emitted before it: the
+        earlier sentences' audio plus ``trunc(sentence_silence *
+        sample_rate)`` after each (``docs/spec/phoneme-timing-contract.toml``
+        ``[concatenation]``), as ``PiperVoice.synthesize_with_timing`` does;
+        inside one sentence the walk is 0-based over the IDs fed (a padded
+        sentence's PAD / BOS / EOS advance the cursor and get no entry), with
+        no shift for the samples its own trims removed. SSML is one unit read
+        as before. ``total_duration_ms`` is the last sentence's offset plus
+        its walk (the cursor, ``[[known_differences]]``).
 
         The request is checked first, as in :meth:`synthesize`: an invalid
         speaker id, scale or language raises ``ValueError`` even for a model
@@ -745,67 +801,100 @@ class PiperInferenceEngine:
         noise_scale, length_scale, noise_scale_w = self.resolve_scales(
             noise_scale, length_scale, noise_scale_w
         )
-
-        encoded = _encode(
-            text,
-            self.phoneme_id_map,
-            language or "ja",
-            self.language_id_map,
-            self.phoneme_type,
-        )
-        phoneme_ids = encoded.phoneme_ids
-        prosody_features = encoded.prosody_features
-        token_for_id = encoded.id_tokens
-
-        inputs = self._build_inputs(
-            phoneme_ids,
-            prosody_features,
-            language_id,
-            speaker_id,
-            noise_scale,
-            length_scale,
-            noise_scale_w,
-        )
-        # Outputs by name, with the same checks as synthesize(): no "output"
-        # raises "piper-plus: output: missing", a non-float32 audio output
-        # "piper-plus: output: wrong-dtype". A non-float32 durations output
-        # comes back as None with a "piper-plus: durations: wrong-dtype"
-        # warning and is treated like a graph without durations (400).
-        _audio, durations = run_and_read_outputs(self.model, inputs)
-        if durations is None:
-            return None
-        durations = durations.reshape(-1)
-
-        # If durations length disagrees with phoneme_ids (unusual but possible
-        # with non-conventional exports), fall back to the shorter length.
-        n = min(len(durations), len(token_for_id))
-        # PAD / BOS / EOS get no entry; on a length mismatch every entry is
-        # kept ([calculation.special_ids] on_length_mismatch).
-        skip_special = len(durations) == len(phoneme_ids)
+        text = _strip_control_chars(text)
+        is_ssml = bool(SSMLParser.is_ssml(text))
+        units = [text] if is_ssml else _split_sentences(text)
         frame_time_ms = (self.hop_size / self.sample_rate) * 1000.0
+        silence_samples = int(self.sentence_silence * self.sample_rate)
 
         phonemes_out: list[dict] = []
-        cursor_ms = 0.0
-        for i in range(n):
-            dur_frames = max(float(durations[i]), 0.0)
-            duration_ms = dur_frames * frame_time_ms
-            start_ms = cursor_ms
-            end_ms = cursor_ms + duration_ms
-            cursor_ms = end_ms
-            if skip_special and phoneme_ids[i] in _TIMING_SPECIAL_IDS:
-                continue
-            phonemes_out.append(
-                {
-                    "phoneme": token_for_id[i],
-                    "start_ms": start_ms,
-                    "end_ms": end_ms,
-                    "duration_ms": duration_ms,
-                }
+        emitted_samples = 0
+        total_duration_ms = 0.0
+        for unit in units:
+            offset_ms = emitted_samples / self.sample_rate * 1000.0
+            encoded = _encode(
+                unit,
+                self.phoneme_id_map,
+                language or "ja",
+                self.language_id_map,
+                self.phoneme_type,
             )
+            phoneme_ids = list(encoded.phoneme_ids)
+            token_for_id = list(encoded.id_tokens)
+            if is_ssml:
+                # SSML: one unit, the IDs and scales as given (as before).
+                inputs = self._build_inputs(
+                    phoneme_ids,
+                    encoded.prosody_features,
+                    language_id,
+                    speaker_id,
+                    noise_scale,
+                    length_scale,
+                    noise_scale_w,
+                )
+                # Outputs by name, with the same checks as synthesize(): no
+                # "output" raises "piper-plus: output: missing", a non-float32
+                # audio output "piper-plus: output: wrong-dtype". A
+                # non-float32 durations output comes back as None with a
+                # "piper-plus: durations: wrong-dtype" warning and is treated
+                # like a graph without durations (400).
+                audio, durations = run_and_read_outputs(self.model, inputs)
+                unit_samples = len(np.asarray(audio).reshape(-1))
+            else:
+                audio, durations, plan = self._run_short_text(
+                    phoneme_ids,
+                    encoded.prosody_features,
+                    language_id,
+                    speaker_id,
+                    noise_scale,
+                    length_scale,
+                    noise_scale_w,
+                )
+                unit_samples = len(audio)
+                if plan.was_padded:
+                    # The IDs fed: [BOS, PAD x front, body, PAD x back, EOS].
+                    token_for_id = (
+                        token_for_id[:1]
+                        + ["_"] * plan.front_pad
+                        + token_for_id[1:-1]
+                        + ["_"] * plan.back_pad
+                        + token_for_id[-1:]
+                    )
+                phoneme_ids = list(plan.phoneme_ids)
+            if durations is None:
+                return None
+            durations = durations.reshape(-1)
+
+            # If durations length disagrees with phoneme_ids (unusual but
+            # possible with non-conventional exports), fall back to the
+            # shorter length.
+            n = min(len(durations), len(token_for_id))
+            # PAD / BOS / EOS get no entry; on a length mismatch every entry
+            # is kept ([calculation.special_ids] on_length_mismatch).
+            skip_special = len(durations) == len(phoneme_ids)
+            cursor_ms = 0.0
+            for i in range(n):
+                dur_frames = max(float(durations[i]), 0.0)
+                duration_ms = dur_frames * frame_time_ms
+                start_ms = cursor_ms
+                end_ms = cursor_ms + duration_ms
+                cursor_ms = end_ms
+                if skip_special and phoneme_ids[i] in _TIMING_SPECIAL_IDS:
+                    continue
+                phonemes_out.append(
+                    {
+                        "phoneme": token_for_id[i],
+                        "start_ms": start_ms + offset_ms,
+                        "end_ms": end_ms + offset_ms,
+                        "duration_ms": duration_ms,
+                    }
+                )
+            total_duration_ms = offset_ms + cursor_ms
+            emitted_samples += unit_samples + silence_samples
 
         return {
             "phonemes": phonemes_out,
-            "total_duration_ms": cursor_ms,
+            "total_duration_ms": total_duration_ms,
             "sample_rate": self.sample_rate,
         }
 
@@ -822,7 +911,10 @@ class PiperInferenceEngine:
 
         Splits *text* via ``_split_sentences`` and runs one ONNX inference per
         sentence, emitting PCM bytes immediately. The caller prepends a WAV
-        header so the wire format is ``header + concat(pcm_chunks)``.
+        header so the wire format is ``header + concat(pcm_chunks)``. Each
+        plain-text chunk is :meth:`synthesize` of its sentence, so it ends
+        with the sentence silence and the chunks joined are the
+        non-streaming audio (as ``PiperVoice.synthesize_stream_raw``).
 
         SSML is treated as a single chunk (the phonemizer parses it
         end-to-end), so callers that pass ``<speak>...</speak>`` still get a

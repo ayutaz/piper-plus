@@ -83,6 +83,116 @@ where
     Ok(out)
 }
 
+/// Samples of the silence after each sentence of plain text:
+/// trunc(sentence_silence * sample_rate), as the Python runtime's
+/// `synthesize_stream_raw` computes `int(sentence_silence * sample_rate)`
+/// (`docs/spec/streaming-api-contract.toml` `[non_streaming]`,
+/// `docs/spec/ssml-contract.toml` `[synthesis]` `plain_sentence_silence_samples`).
+/// 0, a negative value or NaN gives 0.
+pub fn plain_sentence_silence_samples(sample_rate: u32, sentence_silence: f64) -> usize {
+    if sentence_silence > 0.0 {
+        (sentence_silence * f64::from(sample_rate)) as usize
+    } else {
+        0
+    }
+}
+
+/// One sentence of [`synthesize_text_sentences`].
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct SentenceUnit {
+    /// The sentence as it was synthesized.
+    pub sentence: String,
+    /// Samples already in the joined audio when this sentence's audio starts
+    /// (the earlier sentences' audio and silence).
+    pub offset_samples: usize,
+    /// Samples of this sentence's audio (its Strategy C pads included, the
+    /// sentence silence after it not included).
+    pub audio_samples: usize,
+    /// The sentence's synthesis, its audio moved into the joined result
+    /// (`audio` is empty here; `durations` / `phoneme_ids` /
+    /// `leading_silence_seconds` are the sentence's own).
+    pub result: SynthesisResult,
+}
+
+/// The joined audio of [`synthesize_text_sentences`] and its sentences.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct JoinedSentences {
+    /// Every sentence's audio, each followed by the sentence silence.
+    pub result: SynthesisResult,
+    /// The sentences in order, with where each one sits in `result.audio`.
+    pub units: Vec<SentenceUnit>,
+}
+
+/// Synthesize plain text sentence by sentence and join the audio
+/// (`docs/spec/streaming-api-contract.toml` `[non_streaming]`, Issue #1503).
+/// The canonical is the Python runtime's `PiperVoice.synthesize`
+/// (`synthesize_stream_raw` / `_stream_phonemes_to_audio`):
+///
+/// - `text` is split with [`crate::streaming::split_sentences`]; each sentence
+///   goes to `synthesize(sentence, input_is_short)` once, in order, where
+///   `input_is_short` is [`crate::short_text::is_short_text`] of the whole
+///   `text` (Strategy C is decided once per input, #1421);
+/// - after every sentence, the last included, come
+///   [`plain_sentence_silence_samples`] zeros; 0 s adds nothing (no crossfade);
+/// - no sentence (empty or whitespace-only text): no inference, empty audio.
+///
+/// `text` must already be stripped of control characters and must not be
+/// SSML (the caller checks both, as `PiperVoice::synthesize_with_params` does).
+/// The first error stops the loop; later sentences are not synthesized.
+///
+/// The joined result keeps `durations` / `phoneme_ids` only when there is
+/// one sentence (the silence comes after them, so they still line up); with
+/// more there is no single duration tensor and none is made up. Use
+/// `PiperVoice::synthesize_with_timing` for the timing of the joined audio.
+///
+/// Public only so that `tests/test_nonstreaming_sentences.rs` can run it with
+/// a fake model; use `PiperVoice::synthesize_with_params`.
+#[doc(hidden)]
+pub fn synthesize_text_sentences<F>(
+    text: &str,
+    sample_rate: u32,
+    sentence_silence: f64,
+    mut synthesize: F,
+) -> Result<JoinedSentences, PiperError>
+where
+    F: FnMut(&str, bool) -> Result<SynthesisResult, PiperError>,
+{
+    let input_is_short = crate::short_text::is_short_text(text);
+    let gap = plain_sentence_silence_samples(sample_rate, sentence_silence);
+    let mut out = empty(sample_rate);
+    let mut units = Vec::new();
+    for sentence in crate::streaming::split_sentences(text) {
+        let mut part = synthesize(&sentence, input_is_short)?;
+        let audio = std::mem::take(&mut part.audio);
+        let offset_samples = out.audio.len();
+        let audio_samples = audio.len();
+        let speech = SynthesisResult {
+            audio,
+            infer_seconds: part.infer_seconds,
+            ..empty(sample_rate)
+        };
+        append_samples(&mut out, speech, gap);
+        units.push(SentenceUnit {
+            sentence,
+            offset_samples,
+            audio_samples,
+            result: part,
+        });
+    }
+    if let [only] = units.as_slice() {
+        out.durations = only.result.durations.clone();
+        out.phoneme_ids = only.result.phoneme_ids.clone();
+    }
+    // The silence at the head of the joined audio is the first sentence's
+    // Strategy C lead.
+    out.leading_silence_seconds = units
+        .first()
+        .map_or(0.0, |u| u.result.leading_silence_seconds);
+    Ok(JoinedSentences { result: out, units })
+}
+
 /// Split original IDs (and aligned prosody) at requested boundaries, then
 /// synthesize each phrase. This also works with models without durations.
 /// Segmented audio has no single model duration tensor; do not fabricate one.

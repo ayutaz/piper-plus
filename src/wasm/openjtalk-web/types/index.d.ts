@@ -184,10 +184,13 @@ export interface SynthesizeOptions {
   ssml?: boolean;
   /**
    * Seconds of silence (default 0.2), as the Python runtime's
-   * `sentence_silence`: at the end of an SSML document's audio
-   * (`synthesizeSsml`, or `synthesize` / `synthesizeStreaming` of an SSML
-   * text) and at the end of every `synthesizeStreaming` chunk. Plain-text
-   * `synthesize` does not use it. Must be a finite number >= 0.
+   * `sentence_silence`: after every sentence of a plain text (`synthesize`,
+   * `synthesizeWithVoiceCloning`, `synthesizeFromReferenceAudio`), the last
+   * one included, at the end of every `synthesizeStreaming` chunk, and at the
+   * end of an SSML document's audio (`synthesizeSsml`, or `synthesize` /
+   * `synthesizeStreaming` of an SSML text). It is
+   * trunc(sentenceSilence * sample_rate) samples after a sentence; 0 adds
+   * none. Must be a finite number >= 0.
    */
   sentenceSilence?: number;
 }
@@ -385,6 +388,16 @@ export class PiperPlus {
    * Synthesize speech from text. When the input starts with `<speak`
    * (and `options.ssml !== false`), automatically dispatches to
    * {@link PiperPlus.synthesizeSsml}.
+   *
+   * Plain text is split into sentences ({@link TextChunker.split}) and each
+   * sentence is phonemized and synthesized on its own, as
+   * {@link PiperPlus.synthesizeStreaming} does (Issue #1503): the samples
+   * are the `synthesizeStreaming` chunks joined, each sentence's audio
+   * followed by `sentenceSilence` seconds of silence (default 0.2). The
+   * `timing` shifts each sentence's entries by the samples before it
+   * (silences included), and its `total_duration_ms` is the length of the
+   * returned audio. A text with no sentence (only whitespace) gives empty
+   * audio.
    */
   synthesize(text: string, options?: SynthesizeOptions): Promise<AudioResult>;
 
@@ -659,6 +672,9 @@ export class AudioResult {
    * (docs/spec/audio-parity-contract.toml [int16_conversion]): scaled in
    * float32 by `float32(32767 / max(0.01, peak))`, clamped to ±32767 and
    * truncated toward zero. `samples` and `play()` keep the model output.
+   * The audio of several sentences from `PiperPlus.synthesize()` is scaled
+   * sentence by sentence, each by the peak of its own model output, and the
+   * sentence silences are 0, as the Python runtime writes it.
    */
   toWav(): ArrayBuffer;
 

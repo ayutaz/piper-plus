@@ -648,15 +648,27 @@ func buildSynthOpts() []piperplus.SynthesisOption {
 	return opts
 }
 
-// synthesizeText runs text-level synthesis using Voice.Synthesize with CLI options.
-func synthesizeText(ctx context.Context, voice *piperplus.Voice, text string) (*piperplus.SynthesisResult, error) {
+// cliVoice is the part of *piperplus.Voice that the --text, --batch and
+// JSONL modes use, so tests can run those modes on a fake model.
+type cliVoice interface {
+	jsonlStreamer
+	Synthesize(ctx context.Context, text string, opts ...piperplus.SynthesisOption) (*piperplus.SynthesisResult, error)
+	DurationsUnavailable() error
+}
+
+// synthesizeText runs text-level synthesis using Voice.Synthesize with CLI
+// options. The library reads plain text one sentence at a time and ends
+// every sentence with --sentence-silence (WithSentenceSilence), so the
+// result is written as it is (docs/spec/streaming-api-contract.toml
+// [non_streaming], #1503).
+func synthesizeText(ctx context.Context, voice cliVoice, text string) (*piperplus.SynthesisResult, error) {
 	opts := buildSynthOpts()
 	return voice.Synthesize(ctx, text, opts...)
 }
 
 // synthesizeJSONL dispatches a JSONL entry: if it has phoneme_ids, use
 // SynthesizeFromIDs; if it has text, use Synthesize; otherwise error.
-func synthesizeJSONL(ctx context.Context, voice *piperplus.Voice, input *jsonlInput) (*piperplus.SynthesisResult, error) {
+func synthesizeJSONL(ctx context.Context, voice cliVoice, input *jsonlInput) (*piperplus.SynthesisResult, error) {
 	if len(input.PhonemeIDs) > 0 {
 		req, err := buildJSONLRequest(voice, input)
 		if err != nil {
@@ -699,7 +711,7 @@ func buildSynthOptsFromJSONL(input *jsonlInput) []piperplus.SynthesisOption {
 }
 
 // runTextMode synthesizes a single --text utterance (fix #1).
-func runTextMode(ctx context.Context, voice *piperplus.Voice, logger *slog.Logger) error {
+func runTextMode(ctx context.Context, voice cliVoice, logger *slog.Logger) error {
 	if streaming {
 		if err := streamText(ctx, voice, stdout, textInput, buildSynthOpts()...); err != nil {
 			return fmt.Errorf("synthesis failed: %w", err)
@@ -720,7 +732,9 @@ func runTextMode(ctx context.Context, voice *piperplus.Voice, logger *slog.Logge
 		"rtf", fmt.Sprintf("%.3f", result.RTF()),
 	)
 
-	if err := writeResult(ctx, result, outputFile, outputDir, "output.wav", textTrailingSilence(textInput)); err != nil {
+	// Voice.Synthesize has already ended every sentence (plain text) or the
+	// document (SSML) with the sentence silence.
+	if err := writeResult(ctx, result, outputFile, outputDir, "output.wav", 0); err != nil {
 		return err
 	}
 
@@ -729,7 +743,7 @@ func runTextMode(ctx context.Context, voice *piperplus.Voice, logger *slog.Logge
 
 // runBatchMode reads a batch file line by line and synthesizes each (fix #2).
 // Each line is treated as either plain text or JSONL (if it starts with '{').
-func runBatchMode(ctx context.Context, voice *piperplus.Voice, logger *slog.Logger) error {
+func runBatchMode(ctx context.Context, voice cliVoice, logger *slog.Logger) error {
 	f, err := os.Open(batchFile)
 	if err != nil {
 		return fmt.Errorf("failed to open batch file: %w", err)
@@ -782,7 +796,7 @@ func runBatchMode(ctx context.Context, voice *piperplus.Voice, logger *slog.Logg
 }
 
 // runJSONLMode reads JSONL from stdin and synthesizes each entry.
-func runJSONLMode(ctx context.Context, voice *piperplus.Voice, logger *slog.Logger) error {
+func runJSONLMode(ctx context.Context, voice cliVoice, logger *slog.Logger) error {
 	scanner := bufio.NewScanner(os.Stdin)
 	// Allow up to 1 MB per line.
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
@@ -846,7 +860,7 @@ func runJSONLMode(ctx context.Context, voice *piperplus.Voice, logger *slog.Logg
 
 // synthesizeLine dispatches a single line from batch mode: if the line looks
 // like JSON (starts with '{'), parse as JSONL; otherwise treat as plain text.
-func synthesizeLine(ctx context.Context, voice *piperplus.Voice, line string) (*piperplus.SynthesisResult, error) {
+func synthesizeLine(ctx context.Context, voice cliVoice, line string) (*piperplus.SynthesisResult, error) {
 	if strings.HasPrefix(line, "{") {
 		input, err := parseJSONLInput(line)
 		if err != nil {
@@ -939,9 +953,10 @@ func buildRequest(config *piperplus.VoiceConfig, input *jsonlInput) *piperplus.S
 }
 
 // withSentenceSilence returns a copy of result that ends with seconds of
-// silence. The Rust, C# and C++ CLIs end every utterance with
-// --sentence-silence (default 0.2 s); Voice.Synthesize does not add it, as
-// the Rust library's synthesize_with_params does not. result is not changed.
+// silence: trunc(seconds * sample_rate) zero samples. The CLI adds it only
+// after a phoneme_ids entry (one utterance, synthesized as it is by
+// SynthesizeFromIDs); Voice.Synthesize already ends every plain-text
+// sentence and every SSML document with it. result is not changed.
 func withSentenceSilence(result *piperplus.SynthesisResult, seconds float64) *piperplus.SynthesisResult {
 	n := int(seconds * float64(result.SampleRate))
 	if n <= 0 {
@@ -954,11 +969,14 @@ func withSentenceSilence(result *piperplus.SynthesisResult, seconds float64) *pi
 	return &padded
 }
 
-// textTrailingSilence is the silence the CLI adds after synthesizing text:
-// --sentence-silence for plain text, none for SSML, whose sentence silence
-// Voice.Synthesize already adds (docs/spec/ssml-contract.toml [synthesis],
-// sentence_silence_added_by = "library"; #1080). The check is the one
-// Voice.Synthesize makes: control characters removed, then ssml.IsSSML.
+// textTrailingSilence is the silence --streaming (streamText) adds after the
+// last chunk of a text: --sentence-silence for plain text, whose last
+// sentence Voice.SynthesizeStream leaves without it, none for SSML, whose
+// sentence silence the library already adds (docs/spec/ssml-contract.toml
+// [synthesis], sentence_silence_added_by = "library"; #1080). The check is
+// the one the library makes: control characters removed, then ssml.IsSSML.
+// The non-streaming text path adds nothing: Voice.Synthesize ends every
+// sentence with the silence itself (#1503).
 func textTrailingSilence(text string) float64 {
 	if ssml.IsSSML(phonemize.StripControlChars(text)) {
 		return 0
@@ -966,17 +984,20 @@ func textTrailingSilence(text string) float64 {
 	return sentenceSilence
 }
 
-// jsonlTrailingSilence is textTrailingSilence for a JSONL entry; phoneme
-// IDs are synthesized as they are and get --sentence-silence.
+// jsonlTrailingSilence is the silence the CLI adds after a non-streaming
+// JSONL entry: --sentence-silence after phoneme IDs, which are synthesized
+// as they are (one utterance), none after text, which Voice.Synthesize ends
+// with the sentence silence itself (plain text per sentence, SSML once).
 func jsonlTrailingSilence(input *jsonlInput) float64 {
 	if len(input.PhonemeIDs) > 0 {
 		return sentenceSilence
 	}
-	return textTrailingSilence(input.Text)
+	return 0
 }
 
-// lineTrailingSilence is textTrailingSilence for a batch line, which is
-// JSONL when it starts with '{' (as in synthesizeLine).
+// lineTrailingSilence is jsonlTrailingSilence for a batch line, which is
+// JSONL when it starts with '{' (as in synthesizeLine); a text line gets
+// none.
 func lineTrailingSilence(line string) float64 {
 	if strings.HasPrefix(line, "{") {
 		if input, err := parseJSONLInput(line); err == nil {
@@ -984,7 +1005,7 @@ func lineTrailingSilence(line string) float64 {
 		}
 		return sentenceSilence
 	}
-	return textTrailingSilence(line)
+	return 0
 }
 
 // writeResult writes a SynthesisResult, followed by silenceSeconds of
@@ -1012,7 +1033,7 @@ func writeResult(_ context.Context, result *piperplus.SynthesisResult, outFile, 
 }
 
 // writeTiming writes phoneme timing data if --output-timing is set and durations are available.
-func writeTiming(result *piperplus.SynthesisResult, voice *piperplus.Voice, logger *slog.Logger) error {
+func writeTiming(result *piperplus.SynthesisResult, voice cliVoice, logger *slog.Logger) error {
 	return writeTimingFile(result, voice, logger, timingOutput)
 }
 
@@ -1024,55 +1045,95 @@ func timingPathForLine(path string, line int) string {
 	return strings.TrimSuffix(path, ext) + fmt.Sprintf("_%03d", line) + ext
 }
 
+// hasAlignedDurations reports whether every sentence of result has
+// durations (SynthesisResult.SentenceSpans). A sentence without them (a
+// model without a float32 durations output, a sentence split by phoneme
+// silence) leaves the whole result without timing: entries with a gap would
+// not tell the reader that a sentence is missing.
+func hasAlignedDurations(result *piperplus.SynthesisResult) bool {
+	for _, span := range result.SentenceSpans() {
+		if span.Durations == nil {
+			return false
+		}
+	}
+	return true
+}
+
 // buildTiming turns the durations of result into the phoneme timing the
 // CLI writes: names from cfg's phoneme_id_map, frames of cfg's hop size.
+// Each sentence of a plain-text result (SynthesisResult.SentenceSpans) is
+// walked on its own and shifted by the PCM samples before its speech, the
+// sentence silence and Strategy C's silence included
+// (docs/spec/phoneme-timing-contract.toml [concatenation]).
 func buildTiming(result *piperplus.SynthesisResult, cfg *piperplus.VoiceConfig, logger *slog.Logger) (*piperplus.TimingResult, error) {
+	// Frames are audio.hop_size samples long, as in the trims (#1084).
+	hopLength := cfg.Audio.ResolvedHopSize()
+	out := &piperplus.TimingResult{SampleRate: result.SampleRate}
+	for _, span := range result.SentenceSpans() {
+		timing, err := sentenceTiming(span, result.SampleRate, hopLength, cfg, logger)
+		if err != nil {
+			return nil, err
+		}
+		out.SampleRate = timing.SampleRate
+		offsetMs := 0.0
+		if result.SampleRate > 0 {
+			offsetMs = float64(span.Offset) / float64(result.SampleRate) * 1000.0
+		}
+		for _, p := range timing.Phonemes {
+			p.StartMs += offsetMs
+			p.EndMs += offsetMs
+			out.Phonemes = append(out.Phonemes, p)
+		}
+	}
+
+	// total is the length of the stream the caller receives, not the cursor
+	// sum -- the cursor also counts padding and EOS regions that were trimmed
+	// OUT of the audio, so it overshoots the real WAV (measured 105.3% in the
+	// Rust CLI, same arithmetic). C++ moved to this basis in #662 and Python
+	// in #660. It includes the silence after the last sentence.
+	if result.SampleRate > 0 {
+		out.TotalDurationMs = float64(len(result.Audio)) / float64(result.SampleRate) * 1000.0
+	}
+
+	return out, nil
+}
+
+// sentenceTiming is the 0-based phoneme timing of one inference.
+func sentenceTiming(span piperplus.SentenceSpan, sampleRate, hopLength int, cfg *piperplus.VoiceConfig, logger *slog.Logger) (*piperplus.TimingResult, error) {
 	// Resolve phoneme names from the model's phoneme_id_map (issue #656).
 	// Previously this emitted `p0`, `p1`, ... positional placeholders, so the
 	// timing output could not identify phonemes and was unusable for lip-sync.
 	//
-	// result.PhonemeIDs is the sequence actually fed to the model, so it lines
+	// span.PhonemeIDs is the sequence actually fed to the model, so it lines
 	// up with Durations index-for-index. Re-phonemizing the input text would
 	// not: Strategy A padding inserts pad tokens at the front.
 	tokens, resolved := piperplus.ResolveTimingTokens(
-		result.PhonemeIDs,
-		len(result.Durations),
+		span.PhonemeIDs,
+		len(span.Durations),
 		cfg.PhonemeIDMap,
 		nil,
 	)
 	if !resolved {
 		logger.Warn("phoneme id count differs from durations; using positional labels",
-			"ids", len(result.PhonemeIDs), "durations", len(result.Durations))
+			"ids", len(span.PhonemeIDs), "durations", len(span.Durations))
 	}
 
-	// Frames are audio.hop_size samples long, as in the trims (#1084).
-	hopLength := cfg.Audio.ResolvedHopSize()
-	timing, err := piperplus.DurationsToTiming(result.Durations, tokens, result.SampleRate, hopLength)
+	timing, err := piperplus.DurationsToTiming(span.Durations, tokens, sampleRate, hopLength)
 	if err != nil {
 		return nil, fmt.Errorf("failed to compute timing: %w", err)
 	}
 
 	// Drop PAD / BOS / EOS entries (contract [calculation.special_ids]).
 	// Applied after the walk, so the surviving entries keep their positions.
-	piperplus.DropSpecialIDEntries(timing, result.PhonemeIDs)
-
-	// total is the length of the stream the caller receives, not the cursor
-	// sum -- the cursor also counts padding and EOS regions that were trimmed
-	// OUT of the audio, so it overshoots the real WAV (measured 105.3% in the
-	// Rust CLI, same arithmetic). C++ moved to this basis in #662 and Python
-	// in #660.
-	if result.SampleRate > 0 {
-		timing.TotalDurationMs = float64(len(result.Audio)) / float64(result.SampleRate) * 1000.0
-	}
-
+	piperplus.DropSpecialIDEntries(timing, span.PhonemeIDs)
 	return timing, nil
 }
 
-func writeTimingFile(result *piperplus.SynthesisResult, voice *piperplus.Voice, logger *slog.Logger, path string) error {
+func writeTimingFile(result *piperplus.SynthesisResult, voice cliVoice, logger *slog.Logger, path string) error {
 	if path == "" {
 		return nil
 	}
-	if result.Durations == nil {
+	if !hasAlignedDurations(result) {
 		// The audio is written; the timing is not. One warning line, exit 0
 		// (wrong-dtype / missing durations output, or a segmented SSML
 		// synthesis without aligned durations).

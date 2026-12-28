@@ -536,6 +536,130 @@ path = "docker/python-inference/test_openai_api.py"
 entry = "PiperInferenceEngine.synthesize_stream_pcm"
 
 # ============================================================================
+# Non-streaming synthesis of plain text (Issue #1503)
+# ============================================================================
+# An entry point that returns the audio of the whole text at once (a file, a
+# buffer, one AudioResult) synthesizes plain text sentence by sentence too,
+# as the streaming entry points do.
+# Until #1503 Python and C++ went by sentence there while Rust, Go, C# and
+# WASM synthesized the whole text as one utterance: a two-sentence text had a
+# different phoneme count and length in the two groups (#1442, the Runtime
+# Parity Deep compare of multilingual-test-medium).
+#
+# The rule is Python's PiperVoice.synthesize (= synthesize_stream_raw joined):
+# - The text is split by text-splitter-contract.toml ([behavior]); each
+#   sentence is phonemized and inferred once, so a case of `split_cases`
+#   takes len(expected) inferences, in order.
+# - The audio is, for each sentence in order: the sentence's audio (with its
+#   own Strategy A / B, short-text-contract.toml), then
+#   trunc(sentence_silence * sample_rate) zero samples, after the last
+#   sentence too. Strategy C (short plain text) is decided once on the whole
+#   input and, when it applies, puts its silence before and after the audio
+#   of every sentence, before the sentence silence. The runtimes without
+#   Strategy C (short-text-contract.toml: the C API, WASM, C# Core, the
+#   docker server and the WebUI) put nothing there.
+# - Each sentence is converted to int16 by its own peak (Python's
+#   audio_float_to_int16 per inference); the sentence silence is 0.
+# - Default sentence_silence 0.2 s (cli-flag-contract.toml [[flags]]
+#   sentence-silence); 0 adds nothing and joins the sentences as they are
+#   (no crossfade).
+# - Phoneme timing over several sentences follows
+#   phoneme-timing-contract.toml [concatenation].
+# - Unchanged: SSML (ssml-contract.toml [synthesis]) is one unit, and
+#   phoneme_ids input (JSONL, raw phonemes) is one utterance per line.
+# Each test below goes through the runtime's non-streaming entry with a fake
+# session or an inference hook, takes the texts and sentences from
+# `split_cases` of `fixture`, and checks the inference count and the layout
+# of the returned samples. scripts/check_streaming_api_contract.py fails
+# unless every runtime of [meta].applies_to has such a test.
+
+[non_streaming]
+fixture = "tests/fixtures/text_splitter/contract.json"
+cases_key = "split_cases"
+inferences = "len(expected) per case"
+sentence_silence_samples = "trunc(sentence_silence * sample_rate) after every sentence, the last included"
+default_sentence_silence = 0.2
+
+[[non_streaming.tests]]
+runtime = "python"
+path = "src/python_run/tests/test_voice_nonstreaming_sentences.py"
+entry = "PiperVoice.synthesize"
+
+[[non_streaming.tests]]
+runtime = "python"
+path = "src/python_run/tests/test_voice_nonstreaming_sentences.py"
+entry = "PiperVoice.synthesize_with_timing"
+
+[[non_streaming.tests]]
+runtime = "python"
+path = "src/python_run/tests/test_voice_nonstreaming_sentences.py"
+entry = "PiperPlus.synthesize"
+
+[[non_streaming.tests]]
+runtime = "python"
+path = "src/python_run/tests/test_voice_nonstreaming_sentences.py"
+entry = "PiperPlus.tts_to_file"
+
+[[non_streaming.tests]]
+runtime = "docker-python-inference"
+path = "docker/python-inference/test_openai_api.py"
+entry = "PiperInferenceEngine.synthesize"
+
+[[non_streaming.tests]]
+runtime = "docker-python-inference"
+path = "docker/python-inference/test_openai_api.py"
+entry = "PiperInferenceEngine.synthesize_with_timing"
+
+[[non_streaming.tests]]
+runtime = "rust"
+path = "src/rust/piper-core/tests/test_nonstreaming_sentences.rs"
+entry = "PiperVoice::synthesize_with_params"
+
+[[non_streaming.tests]]
+runtime = "rust"
+path = "src/rust/piper-core/tests/test_nonstreaming_sentences.rs"
+entry = "PiperVoice::synthesize_with_timing"
+
+[[non_streaming.tests]]
+runtime = "rust"
+path = "src/rust/piper-cli/tests/test_cli_nonstreaming_sentences.rs"
+entry = "PiperVoice::synthesize_with_params"
+uses_fixture = false
+reason = "runs the built CLI (--text, --batch, --output-timing) on fixed two-sentence texts and compares the output with each sentence synthesized alone plus its silence; the split cases go through the core entry in test_nonstreaming_sentences.rs"
+
+[[non_streaming.tests]]
+runtime = "csharp"
+path = "src/csharp/PiperPlus.Core.Tests/Integration/NonStreamingSentenceTests.cs"
+entry = "PiperSession.SynthesizeText"
+
+[[non_streaming.tests]]
+runtime = "csharp"
+path = "src/csharp/PiperPlus.Cli.Tests/NonStreamingSentenceTests.cs"
+entry = "TextStreaming.SynthesizeJoined"
+
+[[non_streaming.tests]]
+runtime = "go"
+path = "src/go/piperplus/synthesize_sentences_test.go"
+entry = "Voice.Synthesize"
+
+[[non_streaming.tests]]
+runtime = "go"
+path = "src/go/cmd/piper-plus/nonstream_sentences_test.go"
+entry = "runTextMode"
+uses_fixture = false
+reason = "drives the CLI's text and batch modes with a fake voice on fixed texts to check that the CLI adds no second silence and shifts --output-timing per sentence; the split cases go through Voice.Synthesize in synthesize_sentences_test.go"
+
+[[non_streaming.tests]]
+runtime = "wasm-js"
+path = "src/wasm/openjtalk-web/test/js/test-piper-plus-nonstreaming-sentences.js"
+entry = "PiperPlus.synthesize"
+
+[[non_streaming.tests]]
+runtime = "c-api"
+path = "src/cpp/tests/test_c_api_nonstreaming_sentences.cpp"
+entry = "piper_plus_synthesize"
+
+# ============================================================================
 # CLI --streaming (Issue #1089)
 # ============================================================================
 # One name and one meaning in every runtime CLI. Before #1089 Go's

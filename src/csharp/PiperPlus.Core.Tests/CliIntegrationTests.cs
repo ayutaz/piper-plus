@@ -36,9 +36,10 @@ public sealed class CliIntegrationTests
         ];
         string[] searchPath = (Environment.GetEnvironmentVariable("PATH") ?? string.Empty)
             .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries);
-        foreach (string directory in roots.Concat(searchPath).Where(Path.IsPathFullyQualified))
+        foreach (string candidate in roots.Concat(searchPath)
+                     .Where(Path.IsPathFullyQualified)
+                     .Select(directory => Path.Join(directory, executable)))
         {
-            string candidate = Path.Join(directory, executable);
             if (File.Exists(candidate))
             {
                 return candidate;

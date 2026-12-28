@@ -551,6 +551,11 @@ jobs:
           no_output_timeout: 20m
           command: cargo test -p piper-plus --features onnx --test test_streaming_api --no-fail-fast 2>&1 | tee -a "$RUST_TEST_LOG"
       - run:
+          name: Run non-streaming sentence tests (onnx feature)
+          working_directory: src/rust
+          no_output_timeout: 20m
+          command: cargo test -p piper-plus --features onnx --test test_nonstreaming_sentences --no-fail-fast 2>&1 | tee -a "$RUST_TEST_LOG"
+      - run:
           name: Run CAM++ parity tests (onnx feature, zs-v1 campplus.onnx)
           working_directory: src/rust
           no_output_timeout: 20m

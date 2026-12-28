@@ -258,7 +258,7 @@ describe("PiperPlus prosody_features with the multilingual test model (ORT Web)"
       prosody = null;
       const withoutRows = await stream();
       prosody = rows;
-      const direct = await piper.synthesize("テスト。", scales);
+      const direct = await piper.synthesize("テスト。", { ...scales, sentenceSilence: 0 });
 
       assert.ok(withRows.length > 0);
       assert.deepEqual(

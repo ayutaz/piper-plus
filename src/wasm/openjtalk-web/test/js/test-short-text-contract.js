@@ -364,8 +364,10 @@ describe("short-text contract — stream_cases: a sentence reads the same at any
           `audio of sentence ${i} (${sentence}) depends on its position`
         );
 
+        // sentenceSilence 0: the sentence's audio alone, without the silence
+        // synthesize() puts after every sentence (#1503).
         const single = makePiper();
-        const result = await single.piper.synthesize(sentence);
+        const result = await single.piper.synthesize(sentence, { sentenceSilence: 0 });
         assert.deepStrictEqual(feedSummary(whole.runs[i]), feedSummary(single.runs[0]));
 
         // The chunk is synthesize()'s audio, then the sentence silence and
@@ -389,7 +391,8 @@ describe("short-text contract — stream_cases: a sentence reads the same at any
       const single = makePiper();
       const result = await single.piper.synthesize(c.text);
       const { chunks } = await stream(c.text);
-      assert.deepStrictEqual(result.samples, chunks[0].subarray(0, result.samples.length), c.name);
+      // The streamed chunk, its sentence silence included (#1503).
+      assert.deepStrictEqual(result.samples, chunks[0], c.name);
       assert.ok(result.samples[0] !== 0, `${c.name} starts with added silence`);
     }
   });

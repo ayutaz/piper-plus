@@ -96,7 +96,9 @@ RUNTIMES: dict[str, dict[str, object]] = {
             ],
         ),
         "call_site": (
-            "src/rust/piper-cli/src/main.rs",
+            # The CLI's --output-timing goes through PiperVoice::synthesize_with_timing
+            # since #1503, which drops the special ids per sentence.
+            "src/rust/piper-core/src/voice.rs",
             [r"\bdrop_special_id_entries\(\s*&mut\s+timing\s*,"],
         ),
         "test": (

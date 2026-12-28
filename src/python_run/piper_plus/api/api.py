@@ -94,6 +94,10 @@ class PiperPlus:
     # (docs/spec/ssml-contract.toml [synthesis]). Internal: tests set it to run
     # the fixture's synthesis_cases.
     _ssml_sentence_silence: float = DEFAULT_SENTENCE_SILENCE
+    # Silence after every sentence of plain text in synthesize(), as
+    # PiperVoice's default sentence_silence (docs/spec/streaming-api-contract
+    # .toml [non_streaming]).
+    _sentence_silence: float = DEFAULT_SENTENCE_SILENCE
 
     def __init__(
         self,
@@ -253,6 +257,14 @@ class PiperPlus:
     ) -> AudioResult:
         """Synthesize speech from text.
 
+        Plain text is split into sentences (the shared splitter) and each
+        sentence is inferred once; the audio is every sentence's audio
+        followed by ``DEFAULT_SENTENCE_SILENCE`` seconds of silence, the last
+        sentence included (``docs/spec/streaming-api-contract.toml``
+        ``[non_streaming]``), as :meth:`PiperVoice.synthesize
+        <piper_plus.voice.PiperVoice.synthesize>` renders it. SSML is one
+        unit.
+
         Args:
             text: Input text to synthesize.
             speaker_id: Speaker ID for multi-speaker models (default 0).
@@ -299,14 +311,27 @@ class PiperPlus:
                 sample_rate=self._sample_rate,
             )
 
-        audio_int16 = self._synthesize_raw(
+        # Plain text goes sentence by sentence, as PiperVoice.synthesize does
+        # (docs/spec/streaming-api-contract.toml [non_streaming], Issue
+        # #1503): each streamed sentence, then the sentence silence, after
+        # the last sentence too.
+        silence = np.zeros(
+            int(self._sentence_silence * self._sample_rate), dtype=np.int16
+        )
+        parts: list[np.ndarray] = []
+        for chunk in self._sentence_audio(
             text,
+            self._sentences(text),
             speaker_id=speaker_id,
             language=language,
             speaker_embedding=speaker_embedding,
-        )
-        if is_short_text(text):
-            audio_int16 = self._pad_short_text_silence(audio_int16)
+        ):
+            if len(chunk) == 0:
+                # No phoneme ids, no inference: nothing to follow with silence.
+                continue
+            parts.append(chunk)
+            parts.append(silence)
+        audio_int16 = np.concatenate(parts) if parts else np.array([], dtype=np.int16)
         return AudioResult(audio=audio_int16, sample_rate=self._sample_rate)
 
     def _validate_scales(self) -> None:
@@ -355,24 +380,50 @@ class PiperPlus:
         # Keep SSML markup intact as one synthesis unit (the SSML envelope
         # rule of #1080), matching the canonical PiperVoice streaming path.
         # Plain text uses the shared cross-runtime splitter below.
-        sentences = [text] if is_ssml_envelope(text) else split_sentences(text)
+        sentences = self._sentences(text)
         if not sentences:
             return
 
-        # Strategy C is decided on the whole text and wraps every chunk, as
-        # PiperVoice.synthesize_stream_raw does.
+        for audio_int16 in self._sentence_audio(
+            text,
+            sentences,
+            speaker_id=speaker_id,
+            language=language,
+            speaker_embedding=speaker_embedding,
+        ):
+            yield AudioResult(audio=audio_int16, sample_rate=self._sample_rate)
+
+    @staticmethod
+    def _sentences(text: str) -> list[str]:
+        """The synthesis units of *text*: the whole SSML envelope, else the
+        sentences of the shared splitter (text-splitter-contract.toml)."""
+        return [text] if is_ssml_envelope(text) else split_sentences(text)
+
+    def _sentence_audio(
+        self,
+        text: str,
+        sentences: list[str],
+        *,
+        speaker_id: int,
+        language: str | None,
+        speaker_embedding: np.ndarray | None,
+    ) -> Iterator[np.ndarray]:
+        """The audio of each of *sentences* (of *text*), one inference each.
+
+        Strategy C is decided on the whole *text* and wraps every sentence,
+        as PiperVoice.synthesize_stream_raw does. Shared by :meth:`synthesize`
+        and :meth:`synthesize_stream`, so the non-streaming audio is the
+        streamed sentences, each followed by the sentence silence.
+        """
         short = is_short_text(text)
         for sentence in sentences:
             if SSMLParser.is_ssml(sentence):
                 # Rendered as SSML (no Strategy C padding), as PiperVoice does.
-                yield AudioResult(
-                    audio=self._synthesize_ssml(
-                        sentence,
-                        speaker_id=speaker_id,
-                        language=language,
-                        speaker_embedding=speaker_embedding,
-                    ),
-                    sample_rate=self._sample_rate,
+                yield self._synthesize_ssml(
+                    sentence,
+                    speaker_id=speaker_id,
+                    language=language,
+                    speaker_embedding=speaker_embedding,
                 )
                 continue
             audio_int16 = self._synthesize_raw(
@@ -383,7 +434,7 @@ class PiperPlus:
             )
             if short:
                 audio_int16 = self._pad_short_text_silence(audio_int16)
-            yield AudioResult(audio=audio_int16, sample_rate=self._sample_rate)
+            yield audio_int16
 
     def tts_to_file(
         self,
@@ -701,7 +752,7 @@ class PiperPlus:
         multilingual one (a Japanese question ends with ``PAD, ?``), and the
         A1/A2/A3 rows of each ID, as ``piper_train.preprocess`` wrote the
         training data. The whole *text* is one utterance (``synthesize``
-        does not split it). *language* (a code, see :meth:`synthesize`)
+        and ``synthesize_stream`` pass one sentence at a time). *language* (a code, see :meth:`synthesize`)
         selects the language that reads Latin-script text, as ``language``
         does for ``PiperVoice``.
 

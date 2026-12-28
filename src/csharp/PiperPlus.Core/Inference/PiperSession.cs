@@ -158,9 +158,12 @@ public sealed class PiperSession
     }
 
     /// <summary>
-    /// Seconds of silence (zero samples) appended after the synthesized audio.
-    /// Mirrors <c>SynthesisConfig.sentenceSilenceSeconds</c> in the C++ implementation.
-    /// Set to <c>0</c> to disable.
+    /// Seconds of silence (zero samples) appended after each
+    /// <see cref="Synthesize"/> call: after every sentence of plain text in
+    /// <see cref="SynthesizeText"/> and <see cref="SynthesizeStream"/> (the
+    /// last included), once after an SSML document.
+    /// <c>trunc(seconds * sample_rate)</c> samples; the default is 0.2, as
+    /// Python's <c>sentence_silence</c>. Set to <c>0</c> to disable.
     /// </summary>
     public float SentenceSilenceSeconds { get; set; } = 0.2f;
 
@@ -290,15 +293,24 @@ public sealed class PiperSession
             raw.Audio, raw.TrimDurations, raw.WasPadded, raw.FrontPad, raw.BackPad, _model.HopSize);
 
     /// <summary>
-    /// Synthesize text as one utterance, or an SSML document segment by
-    /// segment (Issue #1080).
+    /// Synthesize plain text sentence by sentence (Issue #1503), or an SSML
+    /// document segment by segment (Issue #1080), and return the whole audio.
     /// </summary>
     /// <remarks>
     /// <para>
     /// Control characters are removed first
     /// (<see cref="Phonemize.TextSanitizer.StripControlChars"/>), then the
     /// text is checked with <see cref="Ssml.SsmlParser.IsSsml"/>. Plain text
-    /// is <see cref="Synthesize"/> of <c>encode(text)</c>, as before.
+    /// is split with <see cref="Phonemize.TextSplitter.SplitSentences"/> and
+    /// each sentence is <see cref="Synthesize"/> of <c>encode(sentence)</c>,
+    /// one inference per sentence, in order: the audio is, per sentence, that
+    /// sentence's audio followed by <see cref="SentenceSilenceSeconds"/> of
+    /// silence (after the last sentence too), the chunks of
+    /// <see cref="SynthesizeStream"/> joined, as Python's
+    /// <c>PiperVoice.synthesize</c> (<c>docs/spec/streaming-api-contract.toml</c>
+    /// <c>[non_streaming]</c>). Whitespace-only text is no sentence and no
+    /// audio. <paramref name="encode"/> is called once per sentence, one at a
+    /// time, on the caller's thread.
     /// </para>
     /// <para>
     /// SSML goes through <see cref="SsmlSynthesizer.Synthesize"/>: each
@@ -313,8 +325,9 @@ public sealed class PiperSession
     /// </remarks>
     /// <param name="text">Plain text or an SSML document.</param>
     /// <param name="encode">
-    /// Turns a text (the whole plain text, or one SSML segment) into a
-    /// <see cref="SynthesisInput"/>: G2P plus the speaker, language and scales.
+    /// Turns a text (one sentence of the plain text, or one SSML segment)
+    /// into a <see cref="SynthesisInput"/>: G2P plus the speaker, language
+    /// and scales.
     /// </param>
     /// <returns>Mono int16 PCM audio at the model's sample rate.</returns>
     /// <exception cref="ArgumentNullException">An argument is <c>null</c>.</exception>
@@ -330,7 +343,7 @@ public sealed class PiperSession
         text = Phonemize.TextSanitizer.StripControlChars(text);
         if (!Ssml.SsmlParser.IsSsml(text))
         {
-            return Synthesize(encode(text));
+            return SynthesizeSentences(text, encode);
         }
 
         return SsmlSynthesizer.Synthesize(
@@ -355,6 +368,33 @@ public sealed class PiperSession
                 // document once (SsmlSynthesizer), not each segment.
                 return SynthesizeUtterance(input);
             });
+    }
+
+    /// <summary>
+    /// The plain-text path of <see cref="SynthesizeText"/>: one
+    /// <see cref="Synthesize"/> per sentence (each followed by the sentence
+    /// silence), joined in input order.
+    /// </summary>
+    private short[] SynthesizeSentences(string text, Func<string, SynthesisInput> encode)
+    {
+        IReadOnlyList<string> sentences = Phonemize.TextSplitter.SplitSentences(text);
+        var chunks = new short[sentences.Count][];
+        int total = 0;
+        for (int i = 0; i < sentences.Count; i++)
+        {
+            chunks[i] = Synthesize(encode(sentences[i]));
+            total += chunks[i].Length;
+        }
+
+        var result = new short[total];
+        int offset = 0;
+        foreach (short[] chunk in chunks)
+        {
+            chunk.CopyTo(result.AsSpan(offset));
+            offset += chunk.Length;
+        }
+
+        return result;
     }
 
     /// <summary>

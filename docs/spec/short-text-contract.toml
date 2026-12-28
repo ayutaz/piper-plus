@@ -76,8 +76,10 @@
 #     reason as the docker server; a call without a config gets Strategy B
 #     only. PiperPlus encodes text with PiperVoice's G2P and ID layout
 #     (BOS ... EOS for every model), so the condition holds for its text
-#     input. PiperPlus applies Strategy C to the audio of the whole text
-#     (synthesize) or of every chunk (synthesize_stream), as PiperVoice does.
+#     input. PiperPlus applies Strategy C, decided once on the whole text,
+#     around the audio of every sentence (synthesize, which goes sentence by
+#     sentence since #1503) or of every chunk (synthesize_stream), as
+#     PiperVoice does.
 
 # ---------------------------------------------------------------------------
 # Strategy A — Silence Padding + Post-Trim
@@ -497,9 +499,14 @@ source = "src/csharp/PiperPlus.Core/Inference/PiperSession.cs"
 calls = { "ShortTextProcessor.PadPhonemeIds" = "Strategy A", "ShortTextProcessor.AdjustScales" = "Strategy B", "ShortTextProcessor.ApplyPostTrim" = "Strategy A trim / RMS trim / EOS trim (float)", "ShortTextProcessor.NormalizeAndTrim" = "Strategy A trim / RMS trim / EOS trim (int16)" }
 
 [[strategy_callers]]
+# Since #1503 the CLI's text goes sentence by sentence (TextStreaming
+# .SynthesizeSentences / SynthesizeJoined): Strategy C is decided once on the
+# whole text and its silence is put around every sentence, as Python's
+# synthesize_stream_raw does, in place of one ShortTextProcessor
+# .PadSilenceForShortText call over the whole audio.
 runtime = "C# CLI"
-source = "src/csharp/PiperPlus.Cli/Program.cs"
-calls = { "TextStreaming.IsShortText" = "Strategy C (detection)", "ShortTextProcessor.PadSilenceForShortText" = "Strategy C (pads the audio)" }
+source = "src/csharp/PiperPlus.Cli/TextStreaming.cs"
+calls = { "IsShortText" = "Strategy C (detection)", "StrategyCSamples" = "Strategy C (the silence around every sentence)" }
 
 [[strategy_callers]]
 # Since #1084 the post-trims (trimPaddingByDurations / trimSilence /

@@ -344,6 +344,33 @@ def _count_lines(runtimes: list[str], extra: list[str] | None = None) -> list[st
     return lines + (extra or [])
 
 
+def _nonstream_test_path(runtime: str) -> str:
+    return f"tests/nonstream/{runtime}_test.txt"
+
+
+def _nonstream_entry(runtime: str) -> str:
+    return f"synthesize_whole_{runtime.replace('-', '_')}"
+
+
+def _nonstream_test_text(runtime: str, *, fixture: bool = True) -> str:
+    body = f"call {_nonstream_entry(runtime)}(text)\n"
+    if fixture:
+        body += "load ../../tests/fixtures/text_splitter/contract.json\n"
+    return body
+
+
+def _nonstream_lines(runtimes: list[str], extra: list[str] | None = None) -> list[str]:
+    lines = ["[non_streaming]", f'fixture = "{SPLIT_FIXTURE}"']
+    for runtime in runtimes:
+        lines += [
+            "[[non_streaming.tests]]",
+            f'runtime = "{runtime}"',
+            f'path = "{_nonstream_test_path(runtime)}"',
+            f'entry = "{_nonstream_entry(runtime)}"',
+        ]
+    return lines + (extra or [])
+
+
 def _key(runtime: str) -> str:
     return KEY.get(runtime, runtime)
 
@@ -391,6 +418,7 @@ def _contract_text(
     cli_lines: list[str] | None = None,
     count_lines: list[str] | None = None,
     cancel_lines: list[str] | None = None,
+    nonstream_lines: list[str] | None = None,
 ) -> str:
     labels = {rt: LABEL[rt] for rt in applies_to} if labels is None else labels
     lines = [
@@ -440,6 +468,7 @@ def _contract_text(
     lines += _cli_lines(list(CLI_SOURCES)) if cli_lines is None else cli_lines
     lines += _count_lines(ALL_RUNTIMES) if count_lines is None else count_lines
     lines += _cancel_lines() if cancel_lines is None else cancel_lines
+    lines += _nonstream_lines(ALL_RUNTIMES) if nonstream_lines is None else nonstream_lines
     return "\n".join(lines) + "\n"
 
 
@@ -475,6 +504,7 @@ def fake_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     _write(tmp_path, SPLIT_FIXTURE, '{"split_cases": []}\n')
     for runtime in ALL_RUNTIMES:
         _write(tmp_path, _count_test_path(runtime), _count_test_text(runtime))
+        _write(tmp_path, _nonstream_test_path(runtime), _nonstream_test_text(runtime))
     for path, text in CANCEL_SOURCES.values():
         _write(tmp_path, path, text)
     for path, _entry, _case, text in RUNTIME_CANCEL.values():
@@ -493,6 +523,7 @@ def fake_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         cli_lines: list[str] | None = None,
         count_lines: list[str] | None = None,
         cancel_lines: list[str] | None = None,
+        nonstream_lines: list[str] | None = None,
     ) -> int:
         contract_path.write_text(
             _contract_text(
@@ -505,6 +536,7 @@ def fake_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                 cli_lines,
                 count_lines,
                 cancel_lines,
+                nonstream_lines,
             ),
             encoding="utf-8",
         )
@@ -1080,6 +1112,64 @@ def test_every_applies_to_runtime_needs_an_inference_count_test(fake_repo, capsy
     others = [rt for rt in ALL_RUNTIMES if rt != "c-api"]
     assert run(count_lines=_count_lines(others)) != 0
     assert "no valid test for 'c-api'" in capsys.readouterr().err
+
+
+# --- Issue #1503: [non_streaming] -------------------------------------------
+# The non-streaming entry points synthesize plain text sentence by sentence
+# too. Before #1503 Rust / Go / C# / WASM synthesized the whole text as one
+# utterance while Python and C++ went by sentence, and no test compared them.
+
+
+@pytest.mark.parametrize("runtime", ALL_RUNTIMES)
+def test_a_runtime_without_a_non_streaming_test_fails(fake_repo, capsys, runtime: str) -> None:
+    _root, run = fake_repo
+    others = [rt for rt in ALL_RUNTIMES if rt != runtime]
+    assert run(nonstream_lines=_nonstream_lines(others)) != 0
+    assert f"[non_streaming] has no valid test for {runtime!r}" in capsys.readouterr().err
+
+
+def test_a_missing_non_streaming_table_fails(fake_repo, capsys) -> None:
+    _root, run = fake_repo
+    assert run(nonstream_lines=[]) != 0
+    assert "[non_streaming].fixture missing" in capsys.readouterr().err
+
+
+def test_a_non_streaming_test_without_the_fixture_fails(fake_repo, capsys) -> None:
+    root, run = fake_repo
+    _write(root, _nonstream_test_path("rust"), _nonstream_test_text("rust", fixture=False))
+    assert run() != 0
+    err = capsys.readouterr().err
+    assert "[[non_streaming.tests]]" in err
+    assert "does not read tests/fixtures/text_splitter/contract.json" in err
+
+
+def test_a_non_streaming_test_that_never_calls_the_entry_fails(fake_repo, capsys) -> None:
+    root, run = fake_repo
+    _write(root, _nonstream_test_path("csharp"), "load text_splitter/contract.json\n")
+    assert run() != 0
+    assert f"never calls {_nonstream_entry('csharp')!r}" in capsys.readouterr().err
+
+
+def test_a_non_streaming_runtime_outside_applies_to_fails(fake_repo, capsys) -> None:
+    root, run = fake_repo
+    _write(root, "tests/nonstream/kotlin_test.txt", _nonstream_test_text("go"))
+    extra = [
+        "[[non_streaming.tests]]",
+        'runtime = "kotlin"',
+        'path = "tests/nonstream/kotlin_test.txt"',
+        f'entry = "{_nonstream_entry("go")}"',
+    ]
+    assert run(nonstream_lines=_nonstream_lines(ALL_RUNTIMES, extra)) != 0
+    assert "'kotlin' is not in [meta].applies_to" in capsys.readouterr().err
+
+
+def test_the_real_contract_has_a_non_streaming_test_per_runtime() -> None:
+    """Every runtime's non-streaming entry has a test over the split cases."""
+    contract = gate.tomllib.loads(gate.CONTRACT_PATH.read_text(encoding="utf-8"))
+    applies_to = contract["meta"]["applies_to"]
+    errors, checked = gate.non_streaming_errors(contract, applies_to, gate.REPO_ROOT)
+    assert errors == []
+    assert checked >= len(applies_to)
 
 
 # --- Issue #1416: [iterator_cancel] -----------------------------------------

@@ -328,7 +328,7 @@ returning near-silent audio.
 
 ### `tts.synthesize(text, options?)`
 
-Synthesize speech from text.
+Synthesize speech from text. Plain text is split into sentences (the rules of `TextChunker.split`) and each sentence is phonemized and synthesized on its own, as `synthesizeStreaming()` does and as the Python runtime's `PiperVoice.synthesize` does: the returned samples are the `synthesizeStreaming()` chunks joined, each sentence's audio followed by `sentenceSilence` seconds of silence (the last sentence too). The `timing` shifts each sentence's entries by the samples before it, silences included, and its `total_duration_ms` is the length of the returned audio. `toWav()` converts each sentence to int16 by the peak of its own model output, as the Python runtime does, and the silences are 0. An SSML text is one unit (`synthesizeSsml()`). `synthesizeWithVoiceCloning()` and `synthesizeFromReferenceAudio()` read plain text the same way.
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
@@ -336,6 +336,7 @@ Synthesize speech from text.
 | `noiseScale` | `number` | config, else `0.4` | Controls voice variation. In [0, 5]; 0 is deterministic. |
 | `lengthScale` | `number` | config, else `1.0` | Controls speech speed (lower = faster). In (0, 5]. |
 | `noiseW` | `number` | config, else `0.5` | Controls phoneme duration variation. In [0, 5]; 0 is deterministic. |
+| `sentenceSilence` | `number` | `0.2` | Seconds of silence after every sentence (trunc(sentenceSilence * sample rate) samples); `0` adds none. A negative or non-finite value is a `RangeError`. |
 | `speakerEmbedding` | `Float32Array` | -- | Pre-computed speaker embedding for voice cloning. Its length must equal the model's `speaker_embedding` width (zs-v1: 192); any other length fails with `piper-plus: speaker_embedding: wrong-dim`, and a value that is not a `Float32Array` with a `TypeError` starting with `piper-plus: speaker_embedding: wrong-dtype`. |
 
 Returns `Promise<AudioResult>`.

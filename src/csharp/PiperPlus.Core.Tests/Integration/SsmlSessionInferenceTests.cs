@@ -1,7 +1,8 @@
 // Issue #1080: PiperSession.SynthesizeText reads an SSML document segment by
 // segment with the real model, as Go Voice.Synthesize, Rust
 // PiperVoice::synthesize_with_params and Python
-// PiperVoice._synthesize_ssml_segments do. Plain text is one Synthesize call.
+// PiperVoice._synthesize_ssml_segments do. Plain text is one Synthesize call
+// per sentence (Issue #1503, NonStreamingSentenceTests).
 //
 // Fixture: test/models/multilingual-test-medium.onnx (in git) +
 //          tests/fixtures/audio-corpus/parity/deterministic_phoneme_ids.jsonl.

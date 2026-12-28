@@ -670,6 +670,14 @@ class TestSpeakerEmbeddingDefaults:
 # ---------------------------------------------------------------------------
 
 
+# Texts long enough not to be short text (Strategy C, #1503): these tests
+# pin the offset anchoring, and phonemize is stubbed, so only the number of
+# sentences matters.
+_ONE_SENTENCE = "The first sentence."
+_TWO_SENTENCES = "The first sentence. The second one."
+_THREE_SENTENCES = "The first sentence. The second one. The third one."
+
+
 class TestSynthesizeWithTimingOffsetAnchoring:
     """Multi-sentence offsets must be anchored to emitted samples.
 
@@ -729,7 +737,7 @@ class TestSynthesizeWithTimingOffsetAnchoring:
         """Sentence 2 starts at the sample count written for sentence 1."""
         voice = self._voice_with_fixed_units(2)
 
-        _, timing = voice.synthesize_with_timing("a. b.", sentence_silence=0.0)
+        _, timing = voice.synthesize_with_timing(_TWO_SENTENCES, sentence_silence=0.0)
 
         assert timing is not None
         entries_per_unit = len(self.ORIGINAL_IDS)
@@ -747,7 +755,7 @@ class TestSynthesizeWithTimingOffsetAnchoring:
         silence = 0.25
         voice = self._voice_with_fixed_units(2)
 
-        _, timing = voice.synthesize_with_timing("a. b.", sentence_silence=silence)
+        _, timing = voice.synthesize_with_timing(_TWO_SENTENCES, sentence_silence=silence)
 
         assert timing is not None
         silence_samples = int(silence * self.SAMPLE_RATE)
@@ -759,7 +767,7 @@ class TestSynthesizeWithTimingOffsetAnchoring:
         """Every boundary is one unit apart -- no compounding drift."""
         voice = self._voice_with_fixed_units(3)
 
-        _, timing = voice.synthesize_with_timing("a. b. c.", sentence_silence=0.0)
+        _, timing = voice.synthesize_with_timing(_THREE_SENTENCES, sentence_silence=0.0)
 
         assert timing is not None
         per_unit = len(self.ORIGINAL_IDS)
@@ -773,7 +781,7 @@ class TestSynthesizeWithTimingOffsetAnchoring:
         voice = self._voice_with_fixed_units(2)
 
         wav_bytes, timing = voice.synthesize_with_timing(
-            "a. b.", sentence_silence=silence
+            _TWO_SENTENCES, sentence_silence=silence
         )
 
         assert timing is not None
@@ -791,7 +799,7 @@ class TestSynthesizeWithTimingOffsetAnchoring:
         """A single unit has offset 0, so its entries are untouched."""
         voice = self._voice_with_fixed_units(1)
 
-        _, timing = voice.synthesize_with_timing("a.", sentence_silence=0.0)
+        _, timing = voice.synthesize_with_timing(_ONE_SENTENCE, sentence_silence=0.0)
 
         assert timing is not None
         expected = durations_to_timing(

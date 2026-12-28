@@ -160,10 +160,16 @@ describe("AudioResult(samples, sampleRate, null, peak).toWav() — fixture cases
   }
 });
 
+// sentenceSilence 0: the fixture is one utterance's trimmed PCM, without the
+// silence synthesize() puts after every sentence (#1503).
 describe("PiperPlus.synthesize() / synthesizeWithVoiceCloning() WAV — fixture cases", () => {
   for (const testCase of fixture.cases) {
     it(`synthesize: ${testCase.name}`, async () => {
-      const result = await makePiper(testCase).synthesize("text", { language: "en", ssml: false });
+      const result = await makePiper(testCase).synthesize("text", {
+        language: "en",
+        ssml: false,
+        sentenceSilence: 0,
+      });
       assert.deepStrictEqual(wavPcm(new Uint8Array(result.toWav())), expectedPcm(testCase));
     });
 
@@ -171,7 +177,7 @@ describe("PiperPlus.synthesize() / synthesizeWithVoiceCloning() WAV — fixture 
       const result = await makePiper(testCase).synthesizeWithVoiceCloning(
         "text",
         new Float32Array(192),
-        { language: "en" }
+        { language: "en", sentenceSilence: 0 }
       );
       assert.deepStrictEqual(wavPcm(new Uint8Array(result.toWav())), expectedPcm(testCase));
     });
