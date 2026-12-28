@@ -267,6 +267,23 @@ A worker that fails on an utterance (an exception, or longer than `--timeout-sec
 - To switch to the piper-plus G2P, preprocess again from `metadata.csv`. Because `dataset.jsonl` is opened in append mode, preprocessing stops with an error when the output directory already has a `config.json` whose `phoneme_type` is `espeak` / `text`, or whose `phoneme_type` / `phoneme_id_map` differs from the current run, so old eSpeak ids and new ids are never mixed. Use a new output directory.
 - `scripts/prepare_single_speaker_finetune.py` also stops when the input dataset's or the base's `config.json` has `phoneme_type` `espeak` / `text`, instead of silently remapping old eSpeak phonemes to new ids by matching token strings.
 
+### Auditing a Dataset (read-only)
+
+`piper_train.tools.audit_dataset` measures every utterance and writes a decision candidate per row (`keep` / `review` / `reject`) without touching the manifest or the audio (issue #1450). Dropping rows is a separate step that you do yourself.
+
+``` sh
+uv run python -m piper_train.tools.audit_dataset \
+  --dataset-dir /path/to/training_dir/ \
+  --manifest eval=/path/to/eval.jsonl \
+  --output /path/to/audit/audit.jsonl \
+  --jobs 8
+```
+
+- Input: `--dataset-dir` reads `dataset.jsonl` (or an LJSpeech `metadata.csv`) as split `train`; `--manifest SPLIT=PATH` adds more splits. `language` / `corpus` come from the row (`language_id` through `config.json`), else `--default-language` / `--default-corpus`.
+- Output: `audit.jsonl` has one JSON object per row with `decision`, `reasons`, `metrics`, `missing` (measurements that could not be taken, such as F0 without pyworld), `not_run` (ASR, phoneme recognition and forced alignment are not run yet), `duplicates` and `tool` (git commit and threshold version). `audit.summary.json` has the retention rate per split, language, corpus and speaker, and the audio / text / speaker overlap between splits.
+- `reject` reasons: missing or unreadable audio, too short, silent, the v9 band gate (`hi_ratio` < `--hi-ratio-min` 0.0005 or `fmax999` < `--fmax999-min` 6000 Hz), and the same audio twice in one split. `review` reasons (provisional thresholds): clipping, low SNR, F0 anomalies, and the same audio in two splits. The module docstring lists every measurement and where each default comes from.
+- Set thresholds on the training data. Do not tune them on an evaluation split.
+
 
 ## 3段階前処理パイプライン
 
