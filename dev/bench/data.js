@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798484835129,
+  "lastUpdate": 1798485586488,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -5394,6 +5394,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 228.4,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "82d63a732318076355a844df27acf41c672e4df9",
+          "message": "feat(train): add an opt-in band-split MRD discriminator (#1507)\n\n--band-split-mrd adds a DAC-style multi-resolution spectrogram\ndiscriminator (STFT 2048/1024/512, 5 bands) next to MPD, aimed at the\nhigh-band roughness of #1446. --c-band-split-mrd scales its adversarial\nand feature-matching losses.\n\n- Off by default; with it off the losses, the optimizer parameters and\n  the checkpoint keys are unchanged.\n- Training-only: exported ONNX models are unchanged.\n- --resume_from_checkpoint keeps it on for a run trained with it.\n\nRefs #1446",
+          "timestamp": "2026-12-29T04:00:36+09:00",
+          "tree_id": "94291191834d2681bb7e197acaf7d6eaa8ea6285",
+          "url": "https://github.com/ayutaz/piper-plus/commit/82d63a732318076355a844df27acf41c672e4df9"
+        },
+        "date": 1798485583688,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.05,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 12.6,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 13.6,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 496,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 226.9,
             "unit": "MB"
           },
           {
