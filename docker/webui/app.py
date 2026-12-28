@@ -463,11 +463,16 @@ def synthesize(
     except ValueError as e:
         raise gr.Error(str(e)) from None
 
-    audio_config = config.get("audio", {})
-    sample_rate = int(audio_config.get("sample_rate", 22050))
+    # load_config_json has checked the types ([config_file.wrong_dtype] of
+    # docs/spec/inference-input-contract.toml): ``audio`` is an object and
+    # ``sample_rate`` an integer of at least 1, or either is absent or null,
+    # which is the same as absent (22050). A null map is no map.
+    audio_config = config.get("audio") or {}
+    configured_rate = audio_config.get("sample_rate")
+    sample_rate = int(22050 if configured_rate is None else configured_rate)
     hop_size = resolve_hop_size(config)
 
-    language_id_map = config.get("language_id_map", {})
+    language_id_map = config.get("language_id_map") or {}
     # A language the model does not have stops here with the available codes
     # instead of being read with the Japanese language id (Issue #1019). A
     # model without a map ({} included) still needs a G2P for the code: one

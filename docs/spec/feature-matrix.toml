@@ -31,7 +31,7 @@
 # max_gaps. A new gap fails; closing a gap fails until max_gaps is lowered.
 
 schema_version = 1
-max_gaps = 182
+max_gaps = 169
 
 [meta]
 spec_version = "1.0"
@@ -2416,60 +2416,93 @@ status = "n/a"
 reason = "G2P (音素化) だけのパッケージで、モデルの config.json を読み込む入口が無い"
 
 [feature.cells."Python runtime"]
-status = "gap"
-reason = "B-7 のこの PR で直す (input_checks.load_config_json と PiperConfig.from_dict が値の型を見ない。CLI・PiperVoice.load・PiperPlus・http_server・webui)"
+status = "implemented"
+files = ["src/python_run/piper_plus/input_checks.py", "src/python_run/piper_plus/config.py", "src/python_run/piper_plus/voice.py", "src/python_run/piper_plus/api/engine.py", "src/python_run/piper_plus/http_server.py", "src/python_run/piper_plus/webui.py"]
+tests = ["src/python_run/tests/test_invalid_input_cases.py", "src/python_run/tests/test_invalid_input_http.py"]
+refs = ["invalid_input_cases.json", "config_text", "wrong-dtype", "D-B7", "check_config_dtypes"]
+note = "input_checks.check_config_dtypes (正本と同じ規則) を load_config_json (CLI)・PiperVoice.load・PiperPlus (engine.load_config)・PiperConfig.from_dict が通る。行の後ろに ` [<config path>]` (from_dict は path が無いので付かない)、API は ValueError。HTTP サーバーは起動で 1 行・exit 1、webui は gr.Error。テスト: test_invalid_input_cases.py (CLI・子プロセス・api_cases)、test_invalid_input_http.py::test_http_server_refuses_a_wrong_config、test_webui.py::TestConfigWrongDtype"
 
 [feature.cells."C# Core"]
-status = "gap"
-reason = "B-7 のこの PR で直す (PiperConfig.LoadFromFile の JsonException が契約の行にならず、null と espeak / prosody の型を見る)"
+status = "implemented"
+files = ["src/csharp/PiperPlus.Core/Config/ConfigDtypeCheck.cs", "src/csharp/PiperPlus.Core/Config/PiperConfig.cs"]
+tests = ["src/csharp/PiperPlus.Core.Tests/InvalidInputApiTests.cs"]
+refs = ["invalid_input_cases.json", "config_text", "wrong-dtype", "D-B7", "ConfigDtypeCheck", "check_config_dtypes", "checkConfigDtypes", "config_dtypes_edges"]
+note = "PiperConfig.LoadFromFile / FromJson が JsonDocument を ConfigDtypeCheck で検査してから値を読み、誤りは契約の行の InvalidOperationException (JSON でないものは JsonException のまま)。audio の無い config は既定値 (22050) で読む。テスト: InvalidInputApiTests (api_cases の config_text)、ConfigDtypeCheckTests、PiperConfigTests"
 
 [feature.cells."C# CLI"]
-status = "gap"
-reason = "B-7 のこの PR で直す (`[ERR] Failed to load config: ...` の行になる)"
+status = "implemented"
+files = ["src/csharp/PiperPlus.Cli/Program.cs", "src/csharp/PiperPlus.Cli/CliErrorLines.cs"]
+tests = ["src/csharp/PiperPlus.Cli.Tests/InvalidInputCliTests.cs"]
+refs = ["invalid_input_cases.json", "config_text", "wrong-dtype", "D-B7", "ConfigDtypeCheck", "check_config_dtypes", "checkConfigDtypes", "config_dtypes_edges"]
+note = "Program.cs が config の読み込みの例外を CliErrorLines で契約の 1 行にし、exit 1 で止める (`[ERR] Failed to load config: ...` の行ではなくなった)。テスト: InvalidInputCliTests (fixture の D-B7 の CLI の case)"
 
 [feature.cells."Rust core"]
-status = "gap"
-reason = "B-7 のこの PR で直す (VoiceConfig::from_json_str の serde が配列を struct として読み、型の誤りが serde の文言になる)"
+status = "implemented"
+files = ["src/rust/piper-core/src/config.rs", "src/rust/piper-core/src/error.rs"]
+tests = ["src/rust/piper-core/tests/test_onnx_io_kinds.rs"]
+refs = ["invalid_input_cases.json", "config_text", "wrong-dtype", "D-B7", "ConfigDtypeCheck", "check_config_dtypes", "checkConfigDtypes", "config_dtypes_edges"]
+note = "VoiceConfig::from_json_str_at が serde の前に serde_json::Value を検査する (check_config_dtypes)。from_json_str / VoiceConfig::load / PiperVoice::load / WasmVoice::load_from_bytes / piper-python の PiperVoice は PiperError::InvalidConfig (Display は契約の行、piper-python は ValueError) で止まる。テスト: piper-core/tests/test_onnx_io_kinds.rs config_text_api_cases、config.rs config_dtypes_edges、piper-python/tests/check_installed_wheel.py"
 
 [feature.cells."Rust CLI"]
-status = "gap"
-reason = "B-7 のこの PR で直す (契約の行の後ろに ` [Failed to load config.json]` が付く)"
+status = "implemented"
+files = ["src/rust/piper-cli/src/main.rs"]
+tests = ["src/rust/piper-cli/tests/test_invalid_input_cases.rs"]
+refs = ["invalid_input_cases.json", "config_text", "wrong-dtype", "D-B7", "ConfigDtypeCheck", "check_config_dtypes", "checkConfigDtypes", "config_dtypes_edges"]
+note = "load_cli_config が from_json_str_at に path を渡し、行は 1 行で後ろに [<config path>] だけが付く (--quiet・--streaming でも同じ。` [Failed to load config.json]` は付かなくなった)。テスト: piper-cli/tests/test_invalid_input_cases.rs (rule D-B7 の全 case)"
 
 [feature.cells."Rust G2P"]
 status = "n/a"
 reason = "G2P (音素化) だけの crate で、モデルの config.json を読み込む入口が無い"
 
 [feature.cells."Rust WASM"]
-status = "gap"
-reason = "B-7 のこの PR で直す (WasmPhonemizer::new が from_json_str を通らず serde を直接呼び、型の誤りが serde の文言になる)"
+status = "implemented"
+files = ["src/rust/piper-wasm/src/lib.rs"]
+tests = ["src/rust/piper-core/tests/test_onnx_io_kinds.rs"]
+refs = ["invalid_input_cases.json", "config_text", "wrong-dtype", "D-B7", "ConfigDtypeCheck", "check_config_dtypes", "checkConfigDtypes", "config_dtypes_edges"]
+note = "WasmPhonemizer::new が VoiceConfig::from_json_str を通り、CONFIG_PARSE_ERROR の message が契約の行になる。テスト: piper-wasm/src/lib.rs test_wasm_phonemizer_config_dtypes (wasm-pack test) と、WasmVoice::load_from_bytes を回す piper-core/tests/test_onnx_io_kinds.rs config_text_api_cases"
 
 [feature.cells."Go runtime"]
-status = "gap"
-reason = "B-7 のこの PR で直す (LoadConfig が encoding/json の文言になり、読まないキーの型で止まり、map の null を 0 にし、キーの大文字小文字を区別しない)"
+status = "implemented"
+files = ["src/go/piperplus/config_dtype.go", "src/go/piperplus/config.go", "src/go/piperplus/errors.go"]
+tests = ["src/go/piperplus/invalid_input_cases_integration_test.go", "src/go/piperplus/config_dtype_test.go"]
+refs = ["invalid_input_cases.json", "config_text", "wrong-dtype", "D-B7", "ConfigDtypeCheck", "check_config_dtypes", "checkConfigDtypes", "config_dtypes_edges"]
+note = "LoadConfig が encoding/json の前に値の型を検査し (config_dtype.go)、誤りは ConfigErrWrongDtype / ConfigErrOutOfRange の sentinel を持つ契約の行で止まる。キーは大文字小文字を区別し、読まないキーは見ない。テスト: invalid_input_cases_integration_test.go (api_cases)、config_dtype_test.go"
 
 [feature.cells."Go CLI"]
-status = "gap"
-reason = "B-7 のこの PR で直す (`piper-plus: failed to load voice: ...` の行になる)"
+status = "implemented"
+files = ["src/go/cmd/piper-plus/main.go", "src/go/cmd/piper-plus/serve.go"]
+tests = ["src/go/cmd/piper-plus/invalid_input_cases_integration_test.go"]
+refs = ["invalid_input_cases.json", "config_text", "wrong-dtype", "D-B7", "ConfigDtypeCheck", "check_config_dtypes", "checkConfigDtypes", "config_dtypes_edges"]
+note = "CLI と serve の起動は LoadConfig の契約の行をそのまま 1 行で出して exit 1 (`failed to load voice: ...` の前置きは付かない)。テスト: cmd/piper-plus/invalid_input_cases_integration_test.go (fixture の D-B7 の CLI の case)"
 
 [feature.cells."Go G2P"]
 status = "n/a"
 reason = "G2P (音素化) だけの Go module で、モデルの config.json を読み込む入口が無い"
 
 [feature.cells."WASM npm (TTS)"]
-status = "gap"
-reason = "B-7 のこの PR で直す (Node CLI・initialize()・ModelManager.loadModel が値の型を見ず、sample_rate true で 1 Hz の WAV を書く)"
+status = "implemented"
+files = ["src/wasm/openjtalk-web/src/config-contract.js", "src/wasm/openjtalk-web/src/index.js", "src/wasm/openjtalk-web/src/model-manager.js", "src/wasm/openjtalk-web/bin/piper-cli.js"]
+tests = ["src/wasm/openjtalk-web/test/js/test-invalid-input-cases.js"]
+refs = ["invalid_input_cases.json", "config_text", "wrong-dtype", "D-B7", "ConfigDtypeCheck", "check_config_dtypes", "checkConfigDtypes", "config_dtypes_edges"]
+note = "Node CLI (bin/piper-cli.js)・PiperPlus.initialize()・ModelManager.loadModel() (キャッシュに当たる場合を含む) が config-contract.js の loadConfigText / readConfigResponse → checkConfigDtypes を通り、モデルを読む前に 1 行で止める。2.0 は parseConfigJson の reviver の原文で区別する (json() だけの経路は npm-fraction-zero)。テスト: test/js/test-invalid-input-cases.js が fixture の D-B7 の case と api_cases を CLI と 2 つの API の入口で回す"
 
 [feature.cells."WASM npm (G2P)"]
 status = "n/a"
-reason = "G2P (音素化) だけの npm パッケージで、config.json を読み込む入口が無い (Encoder が受け取る phoneme_id_map の値の検査は npm の担当が同じ PR で足す)"
+reason = "G2P (音素化) だけの npm パッケージで、config.json を読み込む入口が無い。Encoder が受け取る phoneme_id_map の値は、同じ行で拒否する (src/wasm/g2p/src/encode.js、テスト: g2p/test/test-encode.js)"
 
 [feature.cells."C API"]
-status = "gap"
-reason = "B-7 のこの PR で直す (nlohmann の暗黙の変換で num_speakers 2.5 や true を通し、型の誤りが type_error の文言になる)"
+status = "implemented"
+files = ["src/cpp/config_interpretation.hpp", "src/cpp/piper.cpp", "src/cpp/main.cpp"]
+tests = ["src/cpp/tests/test_cli_input_rejection.cpp", "src/cpp/tests/test_onnx_io_kinds.cpp", "src/cpp/tests/test_config_interpretation.cpp"]
+refs = ["invalid_input_cases.json", "config_text", "wrong-dtype", "D-B7", "ConfigDtypeCheck", "check_config_dtypes", "checkConfigDtypes", "config_dtypes_edges"]
+note = "loadVoice (piper.cpp) が JSON の parse の直後に checkConfigDtypes (config_interpretation.hpp) を通し、誤りは契約の行に ` [<config path>]` を付けて投げる。C++ CLI はその 1 行で exit 1 (`--quiet` でも同じ行)、piper_plus_create は PIPER_PLUS_ERR_CONFIG を返し piper_plus_get_last_error() が同じ行。C++ だけが読む inference.phoneme_silence も検査する (known difference cpp-phoneme-silence)。テスト: test_cli_input_rejection.cpp (D-B7 の CLI の case、--quiet を含む)、test_onnx_io_kinds.cpp CApiInvalidInputCases (api_cases の config_text)、test_config_interpretation.cpp ConfigDtypes.*"
 
 [feature.cells."iOS SPM"]
-status = "gap"
-reason = "B-7 のこの PR で直す (C API の piper_plus_create が直れば、その戻り値と文言をそのまま返す)"
+status = "implemented"
+files = ["src/cpp/config_interpretation.hpp", "src/cpp/piper.cpp"]
+tests = ["src/cpp/tests/test_onnx_io_kinds.cpp"]
+refs = ["invalid_input_cases.json", "config_text", "wrong-dtype", "D-B7", "ConfigDtypeCheck", "check_config_dtypes", "checkConfigDtypes", "config_dtypes_edges"]
+note = "Swift に create のラッパーは無く、利用者は piper_plus_create を直接呼び、PiperPlusError は status と piper_plus_get_last_error() をそのまま持つ。検査は C API のセルと同じ (loadVoice の checkConfigDtypes)。Swift 側に独自のテストは無く、C API のテスト (test_onnx_io_kinds.cpp) で確かめる"
 
 [feature.cells."Swift G2P"]
 status = "n/a"
@@ -2480,12 +2513,18 @@ status = "n/a"
 reason = "G2P (音素化) だけの Android ライブラリで、モデルの config.json を読み込む入口が無い"
 
 [feature.cells."Docker python-inference"]
-status = "gap"
-reason = "B-7 のこの PR で直す (読み込みは正本の piper_train.ort_utils.load_config_json で直った。CLI と FastAPI の起動のテストがまだ)"
+status = "implemented"
+files = ["docker/python-inference/inference.py"]
+tests = ["docker/python-inference/test_invalid_input_cases.py"]
+refs = ["invalid_input_cases.json", "config_text", "wrong-dtype", "D-B7", "ConfigDtypeCheck", "check_config_dtypes", "checkConfigDtypes", "config_dtypes_edges"]
+note = "docker/python-inference (CLI・--server の起動) は piper_train.ort_utils.load_config_json を通り、D-B7 の case は 1 行で止まる。audio・audio.sample_rate・language_id_map が null なら無いのと同じ (22050)。テスト: test_invalid_input_cases.py の test_cli_case / test_cli_neighbour_case / test_server_startup_config_case"
 
 [feature.cells."Docker webui"]
-status = "gap"
-reason = "B-7 のこの PR で直す (読み込みは正本の piper_train.ort_utils.load_config_json で直った。test_app.py のテストがまだ)"
+status = "implemented"
+files = ["docker/webui/app.py"]
+tests = ["docker/webui/test_app.py"]
+refs = ["invalid_input_cases.json", "config_text", "wrong-dtype", "D-B7", "ConfigDtypeCheck", "check_config_dtypes", "checkConfigDtypes", "config_dtypes_edges"]
+note = "docker/webui は piper_train.ort_utils.load_config_json を通り、D-B7 の case は 1 行で止まる。audio・audio.sample_rate・language_id_map が null なら無いのと同じ (22050)。テスト: test_app.py の TestConfigDtypeCases"
 
 [[feature]]
 key = "speaker_select"

@@ -15,6 +15,11 @@ training-side canonical). Each case loads ``<model>.onnx`` with
 ``POST /api/phoneme-timing``. The G2P is replaced by symbols of the
 fixture's ``phoneme_id_map`` (the feed under test starts after it); the
 session runs for real and ``InferenceSession.run`` is watched.
+
+A config.json error is not a request's: the server does not start
+(``[config_file.wrong_dtype]``, one stderr line and exit 1, as
+``python -m piper_plus``). ``test_http_server_refuses_a_wrong_config`` runs
+the server's ``main`` with a ``config_text`` of the shared ``cases``.
 """
 
 from __future__ import annotations
@@ -42,14 +47,28 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def _load_cases() -> list[dict]:
+def _load_fixture() -> dict:
     if not CASES_FILE.exists():
-        return []
-    fixture = json.loads(CASES_FILE.read_text(encoding="utf-8"))
-    return [c for c in fixture["http_cases"] if RUNTIME in c["applies_to"]]
+        return {"cases": [], "http_cases": []}
+    return json.loads(CASES_FILE.read_text(encoding="utf-8"))
 
 
-CASES = _load_cases()
+FIXTURE = _load_fixture()
+CASES = [c for c in FIXTURE["http_cases"] if RUNTIME in c["applies_to"]]
+# Shared config.json cases the server's start is run with: not JSON,
+# wrong-dtype, out-of-range, and a neighbour that starts (a null audio is
+# 22050 Hz).
+STARTUP_CASE_IDS = (
+    "config-invalid-json",
+    "config-num-speakers-string",
+    "config-sample-rate-zero",
+    "config-audio-null",
+)
+STARTUP_CASES = [
+    c
+    for c in FIXTURE["cases"]
+    if c["id"] in STARTUP_CASE_IDS and "python_runtime" in c["applies_to"]
+]
 ROUTES = ["root", "root-streaming", "phoneme-timing"]
 TEXT = "abcd"
 
@@ -163,4 +182,57 @@ def test_speaker_embedding_wrong_dtype_values(embedding, feed_spy):
     resp = client.post("/", json={"text": TEXT, "speaker_embedding": embedding})
     assert resp.status_code == 400, resp.text
     assert resp.json()["error"].startswith(case["expect"]["line_prefix"])
+    assert feed_spy == []
+
+
+def test_startup_cases_are_in_the_fixture():
+    assert sorted(c["id"] for c in STARTUP_CASES) == sorted(STARTUP_CASE_IDS)
+
+
+@pytest.mark.parametrize(
+    "case", STARTUP_CASES, ids=[c["id"] for c in STARTUP_CASES]
+)
+def test_http_server_refuses_a_wrong_config(
+    case, feed_spy, monkeypatch, tmp_path, capsys
+):
+    """``python -m piper_plus.http_server --config <wrong>``: the contract
+    line ending with `` [<config path>]``, exit 1, and no server; the
+    neighbour that loads starts the server."""
+    import sys
+
+    import piper_plus.http_server as http_server
+
+    config = tmp_path / "config.json"
+    config.write_text(case["config_text"], encoding="utf-8")
+    model = FIXTURE_DIR / f"{case['model']}.onnx"
+    served: list = []
+    monkeypatch.setattr(
+        http_server.uvicorn, "run", lambda app, **kwargs: served.append(app)
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["piper_plus.http_server", "--model", str(model), "--config", str(config)],
+    )
+    expect = case["expect"]
+
+    if expect["exit"] == 0:
+        http_server.main()
+        assert len(served) == 1, "the server did not start"
+        assert feed_spy == []
+        return
+
+    with pytest.raises(SystemExit) as excinfo:
+        http_server.main()
+    assert excinfo.value.code == expect["exit"]
+    lines = [
+        x
+        for x in capsys.readouterr().err.splitlines()
+        if x.strip() and not x.startswith(("INFO:", "DEBUG:"))
+    ]
+    assert len(lines) == 1, lines
+    assert lines[0].startswith(expect["line_prefix"]), lines
+    if "keypath" in expect:
+        assert lines == [f"{expect['line_prefix']} [{config}]"], lines
+    assert served == [], "the server started"
     assert feed_spy == []

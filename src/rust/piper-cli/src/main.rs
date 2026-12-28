@@ -1299,8 +1299,9 @@ fn load_cli_config(model_path: &Path, config_arg: Option<&Path>) -> Result<(Path
         )
     })?;
     tracing::info!("Config: {}", config_path.display());
-    let voice_config =
-        VoiceConfig::from_json_str(&content).context("Failed to load config.json")?;
+    // The contract line as it is (`[config_file]`): invalid-json carries the
+    // path inside its `(...)`, wrong-dtype / out-of-range after it.
+    let voice_config = VoiceConfig::from_json_str_at(&content, Some(&config_path))?;
     Ok((config_path, voice_config))
 }
 

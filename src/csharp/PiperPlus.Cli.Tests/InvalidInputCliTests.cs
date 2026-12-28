@@ -46,6 +46,12 @@ public sealed class InvalidInputCliTests
     internal const string Fixture = "tests/fixtures/onnx_io_kinds/invalid_input_cases.json";
     private const string Runtime = "csharp";
 
+    /// <summary>
+    /// Config cases that also run with <c>--quiet</c>: the wrong-dtype and
+    /// out-of-range lines are printed whatever the log level.
+    /// </summary>
+    private static readonly string[] S_quietConfigCases = ["config-num-speakers-string", "config-sample-rate-zero"];
+
     /// <summary>The bytes the fixture's <c>model_file: not-onnx</c> names (the generator's NOT_ONNX).</summary>
     private const string NotOnnx = "this file is not an ONNX model\n";
 
@@ -82,6 +88,8 @@ public sealed class InvalidInputCliTests
             "sid-flag-negative-text", "lid-line-out-of-map", "lang-flag-unknown", "config-unreadable", "config-missing-text",
             "model-missing", "speaker-audio-missing", "pid-float-element", "pid-at-num-symbols",
             "jsonl-invalid-json-after-blank-lines", "jsonl-invalid-utf8", "prosody-2p63", "output-missing",
+            "config-invalid-json", "config-top-level-null", "config-num-speakers-string", "config-num-symbols-past-int32",
+            "config-pid-map-element-string-text", "config-audio-null", "config-ignored-espeak", "config-key-case-differs",
         })
         {
             Assert.Contains(id, ids);
@@ -138,11 +146,18 @@ public sealed class InvalidInputCliTests
             Assert.EndsWith($"[JSONL line {jsonlLine.GetInt32()}]", error, StringComparison.Ordinal);
         }
 
-        if (expect.TryGetProperty("quiet_stderr_lines", out JsonElement quietLines))
+        if (expect.TryGetProperty("keypath", out _))
+        {
+            // [config_file.wrong_dtype]: the line ends with the config path the CLI read.
+            Assert.Equal($"{expect.GetProperty("line_prefix").GetString()} [{run.ConfigPath}]", error);
+        }
+
+        if (expect.TryGetProperty("quiet_stderr_lines", out JsonElement quietLines) || run.QuietStderr is not null)
         {
             Assert.NotNull(run.QuietStderr);
             string[] quiet = Lines(run.QuietStderr!);
-            Assert.True(quiet.Length == quietLines.GetInt32(), $"{id} --quiet:\n{run.QuietStderr}");
+            int expectedQuiet = quietLines.ValueKind == JsonValueKind.Number ? quietLines.GetInt32() : 1;
+            Assert.True(quiet.Length == expectedQuiet, $"{id} --quiet:\n{run.QuietStderr}");
             Assert.True(
                 prefixes.Any(p => quiet[0].StartsWith(p, StringComparison.Ordinal)),
                 $"{id} --quiet: \"{quiet[0]}\"");
@@ -295,7 +310,8 @@ public sealed class InvalidInputCliTests
 
         (int exit, _, string stderr) = CliRunner.RunWithStdinBytes(stdin, [.. args, "--debug"]);
         string? quietStderr = null;
-        if (c.GetProperty("expect").TryGetProperty("quiet_stderr_lines", out _))
+        if (c.GetProperty("expect").TryGetProperty("quiet_stderr_lines", out _)
+            || S_quietConfigCases.Contains(c.GetProperty("id").GetString()))
         {
             string quietOut = Path.Join(root, "quiet-out");
             Directory.CreateDirectory(quietOut);
@@ -303,7 +319,7 @@ public sealed class InvalidInputCliTests
             (_, _, quietStderr) = CliRunner.RunWithStdinBytes(stdin, quietArgs);
         }
 
-        return new CaseRun(exit, stderr, outDir, quietStderr);
+        return new CaseRun(exit, stderr, outDir, quietStderr, config);
     }
 
     /// <summary>The <c>flag_names</c> key of a <c>flags</c> entry.</summary>
@@ -377,6 +393,9 @@ public sealed class InvalidInputCliTests
         File.WriteAllBytes(path, stream.ToArray());
     }
 
-    /// <summary>What one case's run left: exit code, stderr, its output directory, the <c>--quiet</c> stderr.</summary>
-    private sealed record CaseRun(int Exit, string Stderr, string OutDir, string? QuietStderr);
+    /// <summary>
+    /// What one case's run left: exit code, stderr, its output directory, the
+    /// <c>--quiet</c> stderr, the <c>--config</c> path it was given.
+    /// </summary>
+    private sealed record CaseRun(int Exit, string Stderr, string OutDir, string? QuietStderr, string? ConfigPath);
 }

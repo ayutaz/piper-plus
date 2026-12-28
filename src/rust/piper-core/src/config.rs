@@ -493,19 +493,262 @@ where
         .unwrap_or_else(default_hop_size))
 }
 
+/// The largest integer a checked config.json key may hold (2^31 - 1, C#
+/// reads Int32; `docs/spec/inference-input-contract.toml`
+/// `[config_file.wrong_dtype]` `integer_max`).
+pub const CONFIG_INT_MAX: i64 = 2_147_483_647;
+
+/// The scale keys of the `inference` section, in the order they are checked.
+const CONFIG_SCALE_KEYS: [&str; 4] = ["noise_scale", "length_scale", "noise_w", "noise_scale_w"];
+
+/// The JSON type name of a parsed value, as the wrong-dtype line says it:
+/// `null` / `boolean` / `integer` (a number written without a fraction or
+/// an exponent) / `number` (any other number) / `string` / `array` /
+/// `object`.
+pub fn config_json_type(value: &serde_json::Value) -> &'static str {
+    use serde_json::Value;
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(n) if n.is_f64() => "number",
+        Value::Number(_) => "integer",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+/// `parent["key"]`: the map key as a JSON string (`"` / `\` and the control
+/// characters escaped, everything else as is).
+fn config_map_key_path(parent: &str, key: &str) -> String {
+    let quoted = serde_json::to_string(key).unwrap_or_else(|_| format!("\"{key}\""));
+    format!("{parent}[{quoted}]")
+}
+
+fn config_wrong_dtype(keypath: &str, value: &serde_json::Value, expected: &str) -> String {
+    format!(
+        "{CONFIG_ERROR_PREFIX}wrong-dtype ({keypath} is {}, expected {expected})",
+        config_json_type(value)
+    )
+}
+
+/// An integer in `[minimum, CONFIG_INT_MAX]` (no lower bound for `None`); a
+/// bool or a number with a fraction / exponent is wrong-dtype.
+fn check_config_int(
+    keypath: &str,
+    value: &serde_json::Value,
+    minimum: Option<i64>,
+) -> Result<(), String> {
+    let serde_json::Value::Number(n) = value else {
+        return Err(config_wrong_dtype(keypath, value, "integer"));
+    };
+    if n.is_f64() {
+        return Err(config_wrong_dtype(keypath, value, "integer"));
+    }
+    let in_range = match n.as_i64() {
+        Some(v) => v <= CONFIG_INT_MAX && minimum.is_none_or(|min| v >= min),
+        // A u64 past i64::MAX.
+        None => false,
+    };
+    if in_range {
+        return Ok(());
+    }
+    let expected = match minimum {
+        None => format!("at most {CONFIG_INT_MAX}"),
+        Some(min) => format!("{min} to {CONFIG_INT_MAX}"),
+    };
+    Err(format!(
+        "{CONFIG_ERROR_PREFIX}out-of-range ({keypath} is {n}, expected {expected})"
+    ))
+}
+
+/// `Some(object)` for an object, `None` for an absent key or null, and
+/// wrong-dtype for anything else.
+fn check_config_object<'a>(
+    keypath: &str,
+    value: Option<&'a serde_json::Value>,
+) -> Result<Option<&'a serde_json::Map<String, serde_json::Value>>, String> {
+    match value {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::Object(map)) => Ok(Some(map)),
+        Some(other) => Err(config_wrong_dtype(keypath, other, "object")),
+    }
+}
+
+/// Refuse a config.json value of the wrong JSON type (B-7,
+/// `docs/spec/inference-input-contract.toml` `[config_file.wrong_dtype]`,
+/// as the canonical `piper_train.ort_utils.check_config_dtypes`).
+///
+/// The keys some runtime synthesizes with are checked in this order and the
+/// first wrong one is the error,
+/// `piper-plus: config: wrong-dtype (<keypath> is <type>, expected <type>)`
+/// (an integer outside its range: `piper-plus: config: out-of-range
+/// (<keypath> is <value>, expected <range>)`):
+///
+/// * `audio`: an object; `audio.sample_rate` an integer >= 1,
+///   `audio.hop_size` an integer (0 and below fall back to 256);
+/// * `inference`: an object; `noise_scale` / `length_scale` / `noise_w` /
+///   `noise_scale_w` numbers (an integer is a number);
+/// * `num_speakers` / `num_languages` / `num_symbols`: integers >= 0;
+/// * `speaker_id_map` / `language_id_map`: objects of integers >= 0;
+/// * `phoneme_id_map`: an object of arrays of integers >= 0;
+/// * `phoneme_map`: an object of arrays of strings.
+///
+/// Every integer is at most [`CONFIG_INT_MAX`]. A bool is never a number,
+/// and `2.0` is not an integer. A checked key whose value is null is the
+/// absent key; a null map value or array element is wrong-dtype. Other keys
+/// (`dataset`, `espeak`, `language`, `piper_version`, `prosody_*`,
+/// `audio.quality`, unknown keys) are not looked at; keys match exactly.
+/// `phoneme_type` and `speaker_embedding_dim` keep their own codes.
+pub fn check_config_dtypes(
+    config: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(), String> {
+    use serde_json::Value;
+    let present = |map: &serde_json::Map<String, Value>, key: &str| -> Option<Value> {
+        map.get(key).filter(|v| !v.is_null()).cloned()
+    };
+    if let Some(audio) = check_config_object("audio", config.get("audio"))? {
+        if let Some(rate) = present(audio, "sample_rate") {
+            check_config_int("audio.sample_rate", &rate, Some(1))?;
+        }
+        if let Some(hop) = present(audio, "hop_size") {
+            check_config_int("audio.hop_size", &hop, None)?;
+        }
+    }
+    if let Some(inference) = check_config_object("inference", config.get("inference"))? {
+        for key in CONFIG_SCALE_KEYS {
+            if let Some(value) = present(inference, key)
+                && !value.is_number()
+            {
+                return Err(config_wrong_dtype(
+                    &format!("inference.{key}"),
+                    &value,
+                    "number",
+                ));
+            }
+        }
+    }
+    for key in ["num_speakers", "num_languages", "num_symbols"] {
+        if let Some(value) = present(config, key) {
+            check_config_int(key, &value, Some(0))?;
+        }
+    }
+    for key in ["speaker_id_map", "language_id_map"] {
+        if let Some(map) = check_config_object(key, config.get(key))? {
+            for (name, value) in map {
+                check_config_int(&config_map_key_path(key, name), value, Some(0))?;
+            }
+        }
+    }
+    for (key, integers) in [("phoneme_id_map", true), ("phoneme_map", false)] {
+        let Some(table) = check_config_object(key, config.get(key))? else {
+            continue;
+        };
+        for (name, values) in table {
+            let path = config_map_key_path(key, name);
+            let Value::Array(items) = values else {
+                return Err(config_wrong_dtype(&path, values, "array"));
+            };
+            for (i, item) in items.iter().enumerate() {
+                let item_path = format!("{path}[{i}]");
+                if integers {
+                    check_config_int(&item_path, item, Some(0))?;
+                } else if !item.is_string() {
+                    return Err(config_wrong_dtype(&item_path, item, "string"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Drop the checked keys whose value is null (a null checked key is the
+/// absent key, D5), so serde gives them their default. `phoneme_type` and
+/// `speaker_embedding_dim` are not touched (their own rules read null).
+fn drop_null_checked_keys(config: &mut serde_json::Map<String, serde_json::Value>) {
+    const TOP: [&str; 9] = [
+        "audio",
+        "inference",
+        "num_speakers",
+        "num_languages",
+        "num_symbols",
+        "speaker_id_map",
+        "language_id_map",
+        "phoneme_id_map",
+        "phoneme_map",
+    ];
+    for key in TOP {
+        if config.get(key).is_some_and(serde_json::Value::is_null) {
+            config.remove(key);
+        }
+    }
+    for (section, keys) in [
+        ("audio", &["sample_rate", "hop_size"][..]),
+        ("inference", &CONFIG_SCALE_KEYS[..]),
+    ] {
+        if let Some(serde_json::Value::Object(map)) = config.get_mut(section) {
+            for key in keys {
+                if map.get(*key).is_some_and(serde_json::Value::is_null) {
+                    map.remove(*key);
+                }
+            }
+        }
+    }
+}
+
 impl VoiceConfig {
-    /// config.json を読み込む
+    /// config.json を読み込む。誤りは [`PiperError::InvalidConfig`] で、
+    /// 理由は契約の 1 行 ([`VoiceConfig::from_json_str_at`]、`path` 付き)。
     pub fn load(path: &Path) -> Result<Self, PiperError> {
         let content = std::fs::read_to_string(path).map_err(|_| PiperError::ConfigNotFound {
             path: path.display().to_string(),
         })?;
-        Self::from_json_str(&content)
+        Self::from_json_str_at(&content, Some(path))
     }
 
-    /// config.json の中身 (文字列) を読む。`phoneme_type` の検査はここで行い、
-    /// 受け付けない値は [`PiperError::InvalidConfig`] (`unsupported-phoneme-type`)。
+    /// config.json の中身 (文字列) を読む ([`VoiceConfig::from_json_str_at`]
+    /// の path なし版)。誤りの行は `)` で終わり、` [<path>]` を付けない。
     pub fn from_json_str(content: &str) -> Result<Self, PiperError> {
-        serde_json::from_str(content).map_err(|e| {
+        Self::from_json_str_at(content, None)
+    }
+
+    /// `path` から読んだ config.json の中身を読む
+    /// (`docs/spec/inference-input-contract.toml` `[config_file]`)。
+    /// 誤りはどれも [`PiperError::InvalidConfig`] で、`reason` は契約の 1 行:
+    ///
+    /// - JSON でない、または top level が object でない:
+    ///   `piper-plus: config: invalid-json (<path>: <reason>)` (`path` が
+    ///   無ければ `(<reason>)`);
+    /// - 検査するキーの型の誤り・範囲外 ([`check_config_dtypes`]):
+    ///   `piper-plus: config: wrong-dtype (...)` / `out-of-range (...)`、
+    ///   `path` があれば後ろに ` [<path>]`;
+    /// - `phoneme_type` の受け付けない値: `unsupported-phoneme-type`。
+    pub fn from_json_str_at(content: &str, path: Option<&Path>) -> Result<Self, PiperError> {
+        let invalid_json = |reason: String| PiperError::InvalidConfig {
+            reason: match path {
+                Some(p) => format!(
+                    "{CONFIG_ERROR_PREFIX}invalid-json ({}: {reason})",
+                    p.display()
+                ),
+                None => format!("{CONFIG_ERROR_PREFIX}invalid-json ({reason})"),
+            },
+        };
+        let value: serde_json::Value =
+            serde_json::from_str(content).map_err(|e| invalid_json(e.to_string()))?;
+        let serde_json::Value::Object(mut map) = value else {
+            return Err(invalid_json(format!(
+                "the top level is {}, expected an object",
+                config_json_type(&value)
+            )));
+        };
+        check_config_dtypes(&map).map_err(|line| PiperError::InvalidConfig {
+            reason: match path {
+                Some(p) => format!("{line} [{}]", p.display()),
+                None => line,
+            },
+        })?;
+        drop_null_checked_keys(&mut map);
+        serde_json::from_value(serde_json::Value::Object(map)).map_err(|e| {
             let message = e.to_string();
             if message.contains(CONFIG_ERROR_PREFIX) {
                 PiperError::InvalidConfig { reason: message }
@@ -1293,6 +1536,88 @@ mod tests {
                     "{json} {code}"
                 );
             }
+        }
+    }
+
+    /// B-7 (`[config_file.wrong_dtype]`) cases the shared fixture does not
+    /// hold: the map key escaping, an integer past i64, the hop_size bound,
+    /// null inside the sections, and `phoneme_type` keeping its own code.
+    #[test]
+    fn config_dtypes_edges() {
+        let reason = |json: &str| match VoiceConfig::from_json_str(json) {
+            Err(PiperError::InvalidConfig { reason }) => reason,
+            other => panic!("{json}: expected InvalidConfig, got {other:?}"),
+        };
+        assert_eq!(
+            reason(r#"{"language_id_map": {"a\"b\\c\nd\u0001é": "0"}}"#),
+            "piper-plus: config: wrong-dtype (language_id_map[\"a\\\"b\\\\c\\nd\\u0001é\"] is \
+             string, expected integer)"
+        );
+        assert_eq!(
+            reason(r#"{"num_symbols": 18446744073709551615}"#),
+            "piper-plus: config: out-of-range (num_symbols is 18446744073709551615, expected 0 \
+             to 2147483647)"
+        );
+        assert_eq!(
+            reason(r#"{"audio": {"hop_size": 2147483648}}"#),
+            "piper-plus: config: out-of-range (audio.hop_size is 2147483648, expected at most \
+             2147483647)"
+        );
+        assert_eq!(
+            reason(r#"{"phoneme_map": {"a": [1]}}"#),
+            "piper-plus: config: wrong-dtype (phoneme_map[\"a\"][0] is integer, expected string)"
+        );
+        assert!(
+            reason(r#"{"phoneme_type": null}"#)
+                .starts_with("piper-plus: config: unsupported-phoneme-type")
+        );
+        assert_eq!(
+            reason("null"),
+            "piper-plus: config: invalid-json (the top level is null, expected an object)"
+        );
+
+        let config = VoiceConfig::from_json_str(
+            r#"{"audio": {"sample_rate": null, "hop_size": -5, "quality": 1},
+                "inference": {"noise_scale": null, "length_scale": 2},
+                "num_speakers": null, "num_languages": null, "num_symbols": null,
+                "speaker_id_map": null, "language_id_map": null,
+                "phoneme_id_map": null, "phoneme_map": null,
+                "espeak": "x", "Num_Speakers": "x", "speaker_embedding_dim": null}"#,
+        )
+        .expect("nulls are absent keys");
+        assert_eq!(config.audio.sample_rate, 22050);
+        assert_eq!(config.audio.hop_size, 256);
+        assert_eq!(config.num_speakers, 1);
+        assert_eq!(config.num_languages, 1);
+        let inference = config.inference.expect("inference");
+        assert_eq!(inference.noise_scale, None);
+        assert_eq!(inference.length_scale, Some(2.0));
+
+        // A file names its path after the line; invalid-json inside it.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(&path, r#"{"num_speakers": true}"#).unwrap();
+        match VoiceConfig::load(&path) {
+            Err(err) => assert_eq!(
+                err.to_string(),
+                format!(
+                    "piper-plus: config: wrong-dtype (num_speakers is boolean, expected \
+                     integer) [{}]",
+                    path.display()
+                )
+            ),
+            Ok(_) => panic!("loaded"),
+        }
+        std::fs::write(&path, "{").unwrap();
+        match VoiceConfig::load(&path) {
+            Err(err) => assert!(
+                err.to_string().starts_with(&format!(
+                    "piper-plus: config: invalid-json ({}: ",
+                    path.display()
+                )),
+                "{err}"
+            ),
+            Ok(_) => panic!("loaded"),
         }
     }
 }

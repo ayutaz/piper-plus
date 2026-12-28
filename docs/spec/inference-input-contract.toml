@@ -933,6 +933,18 @@ runtime = ["C API"]
 what = "C++ also checks inference.phoneme_silence (an object of numbers) with the same line; the other runtimes do not look at the key."
 reason = "C++ alone reads inference.phoneme_silence to synthesize; the other runtimes take the phoneme silence from a flag only, so the key is an ignored key for them (D1 / D2)."
 
+[[config_file.wrong_dtype.known_differences]]
+id = "integer-past-64-bit"
+runtime = ["Rust core", "Rust CLI", "Rust WASM", "C API"]
+what = "An integer written past the 64-bit range (above 18446744073709551615, or below -9223372036854775808) is read as a number with a fraction: the line is wrong-dtype (<keypath> is number, expected integer) instead of out-of-range, and C++ refuses an audio.hop_size below -9223372036854775808 instead of falling back to 256. Integers from 2147483648 to 18446744073709551615 are out-of-range as in the canonical."
+reason = "serde_json (without arbitrary_precision) and nlohmann::json parse an integer literal outside int64 / uint64 as a float and keep no source text; telling it apart needs arbitrary_precision for the whole Rust workspace or a SAX parse in C++, and no config written by training has such a value. The fixture has no such case."
+
+[[config_file.wrong_dtype.known_differences]]
+id = "rust-number-past-f64"
+runtime = ["Rust core", "Rust CLI", "Rust WASM"]
+what = "A number past the float64 range (for example 1e400) fails to parse in Rust: the line is invalid-json, where the canonical reads it as infinity."
+reason = "serde_json rejects a number it cannot represent as f64 while parsing, before the checker sees the value; the fixture has no such case."
+
 [config_file.error_codes]
 prefix = "piper-plus: config: "
 codes = ["invalid-json", "unreadable", "missing", "missing-field", "wrong-dtype", "out-of-range"]

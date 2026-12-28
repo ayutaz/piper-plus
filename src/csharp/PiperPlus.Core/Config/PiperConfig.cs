@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 using PiperPlus.Core.Inference;
 
 namespace PiperPlus.Core.Config;
@@ -14,8 +15,21 @@ public sealed class PiperConfig
     // ----------------------------------------------------------------
     // Required fields
     // ----------------------------------------------------------------
+
+    /// <summary>
+    /// config.json's <c>num_speakers</c>; 0 when the key is absent or null.
+    /// </summary>
+    [JsonIgnore]
+    public int NumSpeakers
+    {
+        get => ConfiguredNumSpeakers ?? 0;
+        set => ConfiguredNumSpeakers = value;
+    }
+
+    /// <summary>The config's <c>num_speakers</c>, or <c>null</c> when absent or null.</summary>
+    [JsonInclude]
     [JsonPropertyName("num_speakers")]
-    public int NumSpeakers { get; set; }
+    internal int? ConfiguredNumSpeakers { get; set; }
 
     /// <summary>
     /// Maps each phoneme (single codepoint, including PUA U+E000-U+E01C) to an array of
@@ -24,8 +38,13 @@ public sealed class PiperConfig
     [JsonPropertyName("phoneme_id_map")]
     public Dictionary<string, int[]> PhonemeIdMap { get; set; } = null!;
 
+    /// <summary>
+    /// The <c>audio</c> section. Optional: a config without it, or with
+    /// <c>"audio": null</c>, reads as an empty section (sample rate 22050,
+    /// the default hop size).
+    /// </summary>
     [JsonPropertyName("audio")]
-    public AudioConfig Audio { get; set; } = null!;
+    public AudioConfig Audio { get; set; } = new();
 
     /// <summary>
     /// The <c>inference</c> section. Optional: a config without it reads as an
@@ -113,9 +132,10 @@ public sealed class PiperConfig
     }
 
     /// <summary>
-    /// config.json's <c>num_symbols</c> as written (the default when absent);
-    /// kept raw so a value of another type only falls back
-    /// (<see cref="PhonemeIdUpperBound"/>) instead of failing the load.
+    /// config.json's <c>num_symbols</c> as written (the default when absent).
+    /// <see cref="LoadFromFile"/> refuses a value that is not an integer
+    /// (<see cref="ConfigDtypeCheck"/>); a config built otherwise may hold
+    /// one, and it falls back (<see cref="PhonemeIdUpperBound"/>).
     /// </summary>
     [JsonInclude]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
@@ -127,8 +147,12 @@ public sealed class PiperConfig
     /// espeak-ng (GPL-free design — see CONTRIBUTING.md "espeak-ng Policy");
     /// this property exists only for backward-compatible deserialization of
     /// older config.json files. New models should leave this <c>null</c>.
+    /// No runtime reads it, so a value of another shape reads as <c>null</c>
+    /// instead of failing the load (inference-input-contract.toml
+    /// <c>[config_file.wrong_dtype]</c> ignored_keys).
     /// </summary>
     [JsonPropertyName("espeak")]
+    [JsonConverter(typeof(IgnoreWrongTypeJsonConverter<EspeakConfig>))]
     public EspeakConfig? Espeak { get; set; }
 
     /// <summary>
@@ -156,15 +180,19 @@ public sealed class PiperConfig
     public Dictionary<string, int>? LanguageIdMap { get; set; }
 
     /// <summary>
-    /// Number of prosody symbols (prosody models only).
+    /// Number of prosody symbols (prosody models only). Not read by
+    /// synthesis: a value of another type reads as <c>null</c>.
     /// </summary>
     [JsonPropertyName("prosody_num_symbols")]
+    [JsonConverter(typeof(IgnoreWrongTypeJsonConverter<int?>))]
     public int? ProsodyNumSymbols { get; set; }
 
     /// <summary>
-    /// Maps prosody symbol strings to ID arrays (prosody models only).
+    /// Maps prosody symbol strings to ID arrays (prosody models only). Not
+    /// read by synthesis: a value of another shape reads as <c>null</c>.
     /// </summary>
     [JsonPropertyName("prosody_id_map")]
+    [JsonConverter(typeof(IgnoreWrongTypeJsonConverter<Dictionary<string, int[]>>))]
     public Dictionary<string, int[]>? ProsodyIdMap { get; set; }
 
     // ----------------------------------------------------------------
@@ -224,10 +252,20 @@ public sealed class PiperConfig
 
     /// <summary>
     /// Deserialize a <see cref="PiperConfig"/> from a JSON file on disk.
-    /// Throws <see cref="FileNotFoundException"/> if the file does not exist,
-    /// <see cref="InvalidOperationException"/> if required fields are missing.
+    /// Throws <see cref="FileNotFoundException"/> if the file does not exist
+    /// (another <see cref="IOException"/> if it cannot be read). Every other
+    /// failure has one <c>piper-plus: config: &lt;code&gt; (...)</c> line as
+    /// its message (inference-input-contract.toml <c>[config_file]</c>): a
+    /// <see cref="JsonException"/> for a file that is not JSON
+    /// (<c>invalid-json</c>), and an <see cref="InvalidOperationException"/>
+    /// when the top level is not an object (<c>invalid-json</c>), a value some
+    /// runtime synthesizes with has the wrong JSON type or is out of range
+    /// (<c>wrong-dtype</c> / <c>out-of-range</c>, followed by
+    /// <c>" [&lt;configPath&gt;]"</c>; see <see cref="ConfigDtypeCheck"/>),
+    /// or <c>phoneme_id_map</c> is missing (<c>missing-field</c>).
     /// </summary>
-    /// <returns></returns>
+    /// <param name="configPath">The config.json path.</param>
+    /// <returns>The config.</returns>
     public static PiperConfig LoadFromFile(string configPath)
     {
         if (!File.Exists(configPath))
@@ -237,17 +275,46 @@ public sealed class PiperConfig
         }
 
         using FileStream stream = File.OpenRead(configPath);
-        PiperConfig? config = JsonSerializer.Deserialize(
-            stream, PiperConfigJsonContext.Default.PiperConfig);
-
-        if (config is null)
+        using JsonDocument document = ParseDocument(stream, configPath);
+        JsonElement root = document.RootElement;
+        if (root.ValueKind != JsonValueKind.Object)
         {
             throw new InvalidOperationException(
-                $"Failed to deserialize config from: {configPath}");
+                $"{ErrorPrefix}invalid-json ({configPath}: the top level is "
+                + $"{ConfigDtypeCheck.JsonTypeName(root)}, expected an object)");
         }
 
+        if (ConfigDtypeCheck.FirstError(root) is { } error)
+        {
+            throw new InvalidOperationException($"{ErrorPrefix}{error} [{configPath}]");
+        }
+
+        PiperConfig config = root.Deserialize(PiperConfigJsonContext.Default.PiperConfig)!;
         Validate(config, configPath);
         return config;
+    }
+
+    /// <summary>
+    /// config.json as a document (comments and trailing commas allowed, a
+    /// UTF-8 BOM skipped); a file that is not JSON is <c>invalid-json</c>.
+    /// </summary>
+    private static JsonDocument ParseDocument(Stream stream, string path)
+    {
+        try
+        {
+            return JsonDocument.Parse(stream, new JsonDocumentOptions
+            {
+                CommentHandling = JsonCommentHandling.Skip,
+                AllowTrailingCommas = true,
+            });
+        }
+        catch (Exception ex) when (ex is JsonException or ArgumentException)
+        {
+            // Still a JsonException, as before the contract line (ArgumentException:
+            // bytes that are not UTF-8).
+            throw new JsonException(
+                $"{ErrorPrefix}invalid-json ({path}: {ex.Message.ReplaceLineEndings(" ")})", ex);
+        }
     }
 
     // ----------------------------------------------------------------
@@ -263,14 +330,10 @@ public sealed class PiperConfig
                 $"{ErrorPrefix}missing-field (phoneme_id_map is missing or empty in {path})");
         }
 
-        if (config.Audio is null)
-        {
-            throw new InvalidOperationException(
-                $"audio section is missing in: {path}");
-        }
-
-        // The inference section is optional (#1071): "inference": null or no
-        // key reads as an empty section, so every scale falls back.
+        // The audio and inference sections are optional (#1071, B-7):
+        // "audio": null / "inference": null or no key reads as an empty
+        // section, so the sample rate, hop size and every scale fall back.
+        config.Audio ??= new AudioConfig();
         config.Inference ??= new InferenceConfig();
 
         ResolvePhonemeType(config.PhonemeType);
@@ -369,12 +432,54 @@ internal sealed class PhonemeTypeJsonConverter : JsonConverter<string>
 }
 
 /// <summary>
+/// Reads a config.json key no runtime synthesizes with (<c>espeak</c>,
+/// <c>prosody_*</c>): a value <typeparamref name="T"/> cannot hold reads as
+/// the default instead of failing the load, as every runtime ignores those
+/// keys whatever their type (inference-input-contract.toml
+/// <c>[config_file.wrong_dtype]</c> ignored_keys).
+/// </summary>
+/// <typeparam name="T">The property's type.</typeparam>
+internal sealed class IgnoreWrongTypeJsonConverter<T> : JsonConverter<T>
+{
+    private static JsonTypeInfo<T> TypeInfo =>
+        (JsonTypeInfo<T>)PiperConfigJsonContext.Default.GetTypeInfo(typeof(T))!;
+
+    /// <inheritdoc/>
+    public override T? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        using JsonDocument value = JsonDocument.ParseValue(ref reader);
+        try
+        {
+            return value.RootElement.Deserialize(TypeInfo);
+        }
+        catch (JsonException)
+        {
+            return default;
+        }
+    }
+
+    /// <inheritdoc/>
+    public override void Write(Utf8JsonWriter writer, T value, JsonSerializerOptions options) =>
+        JsonSerializer.Serialize(writer, value, TypeInfo);
+}
+
+/// <summary>
 /// "audio" section of config.json.
 /// </summary>
 public sealed class AudioConfig
 {
+    /// <summary>Output sample rate; 22050 when the key is absent or null.</summary>
+    [JsonIgnore]
+    public int SampleRate
+    {
+        get => ConfiguredSampleRate ?? 22050;
+        set => ConfiguredSampleRate = value;
+    }
+
+    /// <summary>The config's <c>sample_rate</c>, or <c>null</c> when absent or null.</summary>
+    [JsonInclude]
     [JsonPropertyName("sample_rate")]
-    public int SampleRate { get; set; } = 22050;
+    internal int? ConfiguredSampleRate { get; set; }
 
     /// <summary>
     /// Frame shift in samples; used for phoneme timing calculations.
@@ -452,6 +557,9 @@ public sealed class EspeakConfig
 /// Directory.Build.props, so this context is required.
 /// </summary>
 [JsonSerializable(typeof(PiperConfig))]
+[JsonSerializable(typeof(EspeakConfig))]
+[JsonSerializable(typeof(int?))]
+[JsonSerializable(typeof(Dictionary<string, int[]>))]
 [JsonSourceGenerationOptions(
     PropertyNameCaseInsensitive = false,
     ReadCommentHandling = JsonCommentHandling.Skip,

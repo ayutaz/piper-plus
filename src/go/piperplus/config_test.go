@@ -153,17 +153,18 @@ func TestLoadConfig_ZeroLanguagesLoads(t *testing.T) {
 	}
 }
 
-// A negative count loads too: nothing reads num_speakers / num_languages as
-// a size to allocate, and the graph decides the inputs.
+// A count that disagrees with the map loads too: nothing reads num_speakers
+// / num_languages as a size to allocate, and the graph decides the inputs.
+// A negative count is not a count: it is out-of-range (B-7,
+// inference-input-contract.toml [config_file.wrong_dtype] min = 0; case
+// config-num-speakers-negative of invalid_input_cases.json).
 func TestLoadConfig_CountsNeverReject(t *testing.T) {
 	dir := t.TempDir()
 	for name, body := range map[string]string{
-		"speakers-minus-one":  `"num_speakers": -1`,
-		"languages-minus-one": `"num_languages": -1`,
-		"map-two-nl-one":      `"num_languages": 1, "language_id_map": {"ja": 0, "en": 1}`,
-		"map-two-nl-absent":   `"language_id_map": {"ja": 0, "en": 1}`,
-		"map-two-nl-three":    `"num_languages": 3, "language_id_map": {"ja": 0, "en": 1}`,
-		"empty-map":           `"num_languages": 1, "language_id_map": {}`,
+		"map-two-nl-one":    `"num_languages": 1, "language_id_map": {"ja": 0, "en": 1}`,
+		"map-two-nl-absent": `"language_id_map": {"ja": 0, "en": 1}`,
+		"map-two-nl-three":  `"num_languages": 3, "language_id_map": {"ja": 0, "en": 1}`,
+		"empty-map":         `"num_languages": 1, "language_id_map": {}`,
 	} {
 		path := filepath.Join(dir, name+".json")
 		data := `{"audio": {"sample_rate": 22050}, "phoneme_id_map": {"_": [0], "^": [1], "$": [2]}, ` + body + `}`
@@ -172,6 +173,21 @@ func TestLoadConfig_CountsNeverReject(t *testing.T) {
 		}
 		if _, err := LoadConfig(path); err != nil {
 			t.Errorf("%s: LoadConfig: %v", name, err)
+		}
+	}
+	for key, body := range map[string]string{
+		"num_speakers":  `"num_speakers": -1`,
+		"num_languages": `"num_languages": -1`,
+	} {
+		path := filepath.Join(dir, key+"-minus-one.json")
+		data := `{"audio": {"sample_rate": 22050}, "phoneme_id_map": {"_": [0], "^": [1], "$": [2]}, ` + body + `}`
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := LoadConfig(path)
+		want := "piper-plus: config: out-of-range (" + key + " is -1, expected 0 to 2147483647) [" + path + "]"
+		if err == nil || err.Error() != want {
+			t.Errorf("%s -1: LoadConfig error %v, want %q", key, err, want)
 		}
 	}
 }

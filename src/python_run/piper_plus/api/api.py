@@ -16,6 +16,9 @@ from piper_plus.api._model_resolver import (
 from piper_plus.api.audio import AudioResult
 from piper_plus.api.engine import (
     create_ort_session,
+    get_language_id_map,
+    get_sample_rate,
+    get_speaker_id_map,
     load_config,
     synthesize as engine_synthesize,
     warmup_session,
@@ -37,6 +40,12 @@ from piper_plus.voice import (
 
 
 logger = logging.getLogger(__name__)
+
+
+def _config_or(config: dict, key: str, default):
+    """``config[key]``, else *default* when the key is absent or null."""
+    value = config.get(key)
+    return default if value is None else value
 
 
 class PiperPlus:
@@ -113,10 +122,16 @@ class PiperPlus:
         # PiperVoice below is built.
         parse_phoneme_type(self._config)
 
-        self._phoneme_id_map: dict[str, list[int]] = self._config["phoneme_id_map"]
-        self._language_id_map: dict[str, int] = self._config.get("language_id_map", {})
-        self._speaker_id_map: dict[str, int] = self._config.get("speaker_id_map", {})
-        self._sample_rate: int = self._config.get("audio", {}).get("sample_rate", 22050)
+        phoneme_id_map = self._config.get("phoneme_id_map")
+        if phoneme_id_map is None:
+            # Absent or null: the CLI names it (config: missing-field).
+            raise KeyError("phoneme_id_map")
+        self._phoneme_id_map: dict[str, list[int]] = phoneme_id_map
+        # A checked key whose value is null is the absent key
+        # ([config_file.wrong_dtype]; load_config refused the other types).
+        self._language_id_map: dict[str, int] = get_language_id_map(self._config)
+        self._speaker_id_map: dict[str, int] = get_speaker_id_map(self._config)
+        self._sample_rate: int = get_sample_rate(self._config)
 
         # Inference scales: the arguments given, else the config's
         # ``inference`` section, else 0.4 / 1.0 / 0.5 (Issue #1071).
@@ -164,12 +179,17 @@ class PiperPlus:
             session=self._session,
             config=PiperConfig.from_dict(
                 {
-                    "num_symbols": len(self._phoneme_id_map),
-                    "num_speakers": len(self._speaker_id_map) or 1,
                     **self._config,
+                    # A null count is the absent one.
+                    "num_symbols": _config_or(
+                        self._config, "num_symbols", len(self._phoneme_id_map)
+                    ),
+                    "num_speakers": _config_or(
+                        self._config, "num_speakers", len(self._speaker_id_map) or 1
+                    ),
                     "audio": {
+                        **(self._config.get("audio") or {}),
                         "sample_rate": self._sample_rate,
-                        **self._config.get("audio", {}),
                     },
                 }
             ),

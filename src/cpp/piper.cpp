@@ -269,11 +269,14 @@ void parseSynthesisConfig(json &configRoot, SynthesisConfig &synthesisConfig) {
   //     }
   // }
 
+  // checkConfigDtypes() (loadVoice) let through an object or null for
+  // audio and an integer >= 1 or null for sample_rate; null is the absent
+  // key (an audio of null contains nothing).
   if (configRoot.contains("audio")) {
     auto audioValue = configRoot["audio"];
-    if (audioValue.contains("sample_rate")) {
-      // Default sample rate is 22050 Hz
-      synthesisConfig.sampleRate = audioValue.value("sample_rate", 22050);
+    if (audioValue.contains("sample_rate") && !audioValue["sample_rate"].is_null()) {
+        // Default sample rate is 22050 Hz
+        synthesisConfig.sampleRate = audioValue.value("sample_rate", 22050);
     }
   }
 
@@ -687,6 +690,15 @@ void loadVoice(PiperConfig &config, std::string modelPath,
       throw std::runtime_error("piper-plus: config: invalid-json (" + modelConfigPath +
                                ": the top level is " + voice.configRoot.type_name() +
                                ", expected an object)");
+  }
+  // A value of the wrong JSON type or range is one contract line ending with
+  // the config path ([config_file.wrong_dtype]), checked before any value is
+  // read: nlohmann's get<>() would truncate 2.5, read true as 1, or throw its
+  // own type_error text.
+  try {
+      checkConfigDtypes(voice.configRoot);
+  } catch (const std::runtime_error& e) {
+      throw std::runtime_error(std::string(e.what()) + " [" + modelConfigPath + "]");
   }
 
   parsePhonemizeConfig(voice.configRoot, voice.phonemizeConfig);

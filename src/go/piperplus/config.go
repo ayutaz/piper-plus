@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"unicode/utf8"
 )
 
 // PhonemeType represents the phonemization method.
@@ -146,10 +147,22 @@ type LanguageConfig struct {
 //
 // A path with no file is a *ConfigError with code ConfigErrMissing, one that
 // exists but cannot be read (a directory, no permission) ConfigErrUnreadable,
-// a file that is not a JSON object ConfigErrInvalidJSON and a config without
-// phoneme_id_map ConfigErrMissingField; their message is
+// a file that is not UTF-8 JSON with an object at the top level
+// ConfigErrInvalidJSON and a config without phoneme_id_map
+// ConfigErrMissingField; their message is
 // "piper-plus: config: <code> (<path>: <reason>)"
 // (docs/spec/inference-input-contract.toml [config_file]).
+//
+// A value of a checked key with the wrong JSON type is ConfigErrWrongDtype
+// and an integer outside its range ConfigErrOutOfRange, with the message
+// "piper-plus: config: wrong-dtype (<keypath> is <type>, expected <type>) [<path>]"
+// / "piper-plus: config: out-of-range (<keypath> is <value>, expected <range>) [<path>]"
+// (errors.Is matches [ErrConfigWrongDtype] / [ErrConfigOutOfRange];
+// [config_file.wrong_dtype]). Keys match exactly ("Num_Speakers" is not
+// num_speakers), a checked key whose value is null is the absent key, and
+// the keys the contract does not check (dataset, espeak, language,
+// piper_version, prosody_*, audio.quality, unknown keys) never stop the
+// config, whatever their type.
 func LoadConfig(path string) (*VoiceConfig, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -172,22 +185,38 @@ func LoadConfig(path string) (*VoiceConfig, error) {
 		},
 	}
 
-	// phoneme_type is read raw first: a value that is not a JSON string
-	// (null, a number) is an unsupported phoneme type, not a JSON type
-	// error, and null is not read as an absent key (#1082).
-	var raw struct {
-		PhonemeType json.RawMessage `json:"phoneme_type"`
+	if !utf8.Valid(data) {
+		return nil, &ConfigError{Path: path, Err: errors.New("invalid JSON: the file is not UTF-8"), Code: ConfigErrInvalidJSON}
 	}
+	top, err := decodeConfigJSON(data)
+	if err != nil {
+		return nil, &ConfigError{Path: path, Err: fmt.Errorf("invalid JSON: %w", err), Code: ConfigErrInvalidJSON}
+	}
+	// The types first: before phoneme_type and before missing-field
+	// (#1082 keeps phoneme_type's own code).
+	if err := checkConfigDtypes(top); err != nil {
+		ce := &ConfigError{Path: path, Err: err}
+		var ve *configValueError
+		if errors.As(err, &ve) {
+			ce.Code = ve.code
+		}
+		return nil, ce
+	}
+
+	// phoneme_type is read raw: a value that is not a JSON string (null, a
+	// number) is an unsupported phoneme type, not a JSON type error, and
+	// null is not read as an absent key (#1082). The raw values are those
+	// of the exact keys.
+	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return nil, &ConfigError{Path: path, Err: fmt.Errorf("invalid JSON: %w", err), Code: ConfigErrInvalidJSON}
 	}
-	if err := checkPhonemeTypeJSON(raw.PhonemeType); err != nil {
+	if err := checkPhonemeTypeJSON(raw["phoneme_type"]); err != nil {
 		return nil, &ConfigError{Path: path, Err: err}
 	}
 
-	if err := json.Unmarshal(data, cfg); err != nil {
-		return nil, &ConfigError{Path: path, Err: fmt.Errorf("invalid JSON: %w", err)}
-	}
+	applyConfigJSON(cfg, top)
+	cfg.SpeakerEmbeddingDim = raw["speaker_embedding_dim"]
 
 	if err := cfg.Validate(); err != nil {
 		ce := &ConfigError{Path: path, Err: err}

@@ -266,8 +266,8 @@
 //   - [JSONLInput], [ParseJSONLLine], [ReadJSONL]: batch input parsing.
 //
 // Errors:
-//   - [ErrModelClosed], [ErrEmptyText], [ErrEmptyPhonemeIDs], [ErrUnsupportedLang]:
-//     sentinel errors.
+//   - [ErrModelClosed], [ErrEmptyText], [ErrEmptyPhonemeIDs], [ErrUnsupportedLang],
+//     [ErrConfigWrongDtype], [ErrConfigOutOfRange]: sentinel errors.
 //   - [ModelLoadError], [ConfigError], [InferenceError], [PhonemeError],
 //     [PhonemeIDNotFoundError]: structured error types.
 //   - [SpeakerEmbeddingError], [OutputDtypeError], [OutputMissingError],

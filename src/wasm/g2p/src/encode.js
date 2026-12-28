@@ -9,6 +9,89 @@
 
 import { PUA_MAP } from "./pua-map.js";
 
+// docs/spec/inference-input-contract.toml [config_file.wrong_dtype]: the
+// largest phoneme id (the C# runtime reads ids as Int32).
+const PHONEME_ID_MAX = 2147483647;
+
+/**
+ * The JSON type name of a value, as the wrong-dtype line says it (a whole
+ * number is an integer: the map is already parsed).
+ * @param {unknown} value
+ * @returns {string}
+ */
+function jsonTypeName(value) {
+  if (value === null || value === undefined) {
+    return "null";
+  }
+  if (typeof value === "number") {
+    return Number.isInteger(value) ? "integer" : "number";
+  }
+  if (Array.isArray(value)) {
+    return "array";
+  }
+  return typeof value;
+}
+
+/**
+ * `phoneme_id_map["key"]`: the key as a JSON string, with only `"`, `\` and
+ * U+0000..U+001F escaped (the keypath of the piper-plus runtimes).
+ * @param {string} key
+ * @returns {string}
+ */
+function mapKeyPath(key) {
+  const named = {
+    '"': '\\"',
+    "\\": "\\\\",
+    "\b": "\\b",
+    "\f": "\\f",
+    "\n": "\\n",
+    "\r": "\\r",
+    "\t": "\\t",
+  };
+  // eslint-disable-next-line no-control-regex
+  const escaped = key.replace(/["\\\u0000-\u001f]/g, (c) =>
+    c in named ? named[c] : `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`
+  );
+  return `phoneme_id_map["${escaped}"]`;
+}
+
+/**
+ * Refuse a phoneme_id_map value that is not an array of integers in
+ * [0, 2^31 - 1], with the line every piper-plus runtime gives for that
+ * config.json value: `piper-plus: config: wrong-dtype (<keypath> is <type>,
+ * expected <type>)` or `piper-plus: config: out-of-range (<keypath> is
+ * <value>, expected 0 to 2147483647)`. A string such as "12" would
+ * otherwise be read as the ids of its characters, and true as 1.
+ * @param {Record<string, unknown>} phonemeIdMap
+ */
+function checkPhonemeIdMap(phonemeIdMap) {
+  for (const [key, ids] of Object.entries(phonemeIdMap)) {
+    const path = mapKeyPath(key);
+    if (!Array.isArray(ids)) {
+      throw configError("wrong-dtype", `${path} is ${jsonTypeName(ids)}, expected array`);
+    }
+    ids.forEach((id, i) => {
+      const type = jsonTypeName(id);
+      if (type !== "integer") {
+        throw configError("wrong-dtype", `${path}[${i}] is ${type}, expected integer`);
+      }
+      if (id < 0 || id > PHONEME_ID_MAX) {
+        throw configError(
+          "out-of-range",
+          `${path}[${i}] is ${BigInt(id)}, expected 0 to ${PHONEME_ID_MAX}`
+        );
+      }
+    });
+  }
+}
+
+/** An Error `piper-plus: config: <code> (<detail>)` with `code` set. */
+function configError(code, detail) {
+  const error = new Error(`piper-plus: config: ${code} (${detail})`);
+  error.code = code;
+  return error;
+}
+
 /**
  * Encoder for converting phoneme tokens to integer ID sequences
  * compatible with Piper TTS ONNX models.
@@ -17,11 +100,15 @@ export class Encoder {
   /**
    * @param {Record<string, number[]>} phonemeIdMap
    * @param {{ strict?: boolean }} [options]
+   * @throws {Error} `piper-plus: config: wrong-dtype (...)` /
+   *   `out-of-range (...)` for a value that is not an array of ids in
+   *   [0, 2^31 - 1].
    */
   constructor(phonemeIdMap, options = {}) {
-    if (!phonemeIdMap || typeof phonemeIdMap !== "object") {
+    if (!phonemeIdMap || typeof phonemeIdMap !== "object" || Array.isArray(phonemeIdMap)) {
       throw new Error("phonemeIdMap is required and must be an object");
     }
+    checkPhonemeIdMap(phonemeIdMap);
     this._map = phonemeIdMap;
     this._strict = options.strict === true;
 

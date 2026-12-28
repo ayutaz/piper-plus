@@ -302,13 +302,18 @@ class PiperInferenceEngine:
 
         # The model's own audio settings (issue #1078). ``sample_rate`` is an
         # explicit override; otherwise the WAV header and the phoneme timing
-        # use the rate the model was trained at.
-        audio_config = config.get("audio", {})
-        self.sample_rate: int = int(
-            sample_rate
-            if sample_rate is not None
-            else audio_config.get("sample_rate", DEFAULT_SAMPLE_RATE)
-        )
+        # use the rate the model was trained at. load_config_json has
+        # checked the types ([config_file.wrong_dtype] of
+        # docs/spec/inference-input-contract.toml): ``audio`` is an object
+        # and ``sample_rate`` an integer of at least 1, or either is absent
+        # or null, which is the same as absent (DEFAULT_SAMPLE_RATE).
+        audio_config = config.get("audio") or {}
+        configured_rate = audio_config.get("sample_rate")
+        if sample_rate is None:
+            sample_rate = (
+                DEFAULT_SAMPLE_RATE if configured_rate is None else configured_rate
+            )
+        self.sample_rate: int = int(sample_rate)
         # Frame hop used to convert durations to milliseconds. config.json
         # names it ``hop_size`` like every other runtime
         # (``docs/spec/phoneme-timing-contract.toml``).
@@ -343,7 +348,8 @@ class PiperInferenceEngine:
         # Issue #426 exports declare both. Each is fed only when declared
         # (docs/spec/onnx-io-signature.toml [runtime_feed]).
         self.has_speaker_embedding = "speaker_embedding" in input_names
-        self.language_id_map = config.get("language_id_map", {})
+        # A null map is no map ([config_file.wrong_dtype]).
+        self.language_id_map = config.get("language_id_map") or {}
         # A model without a language_id_map warns once that a requested
         # language cannot select a language id (Issue #1019).
         self._warned_no_language_map = False

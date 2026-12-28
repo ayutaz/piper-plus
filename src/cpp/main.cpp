@@ -812,8 +812,11 @@ int main(int argc, char *argv[]) {
   }
 
   // Text input needs phoneme_id_map ([config_file.missing_field]); JSONL
-  // phoneme ids do not.
-  if (!runConfig.jsonInput && !runConfig.testMode && !voice.configRoot.contains("phoneme_id_map")) {
+  // phoneme ids do not. A null phoneme_id_map is the absent key
+  // ([config_file.wrong_dtype] null, case config-pid-map-null-text).
+  if (!runConfig.jsonInput && !runConfig.testMode &&
+      (!voice.configRoot.contains("phoneme_id_map") ||
+       voice.configRoot["phoneme_id_map"].is_null())) {
       cerr << "piper-plus: config: missing-field (" << runConfig.modelConfigPath.string()
            << ": phoneme_id_map, needed for text input)" << endl;
       return EXIT_FAILURE;

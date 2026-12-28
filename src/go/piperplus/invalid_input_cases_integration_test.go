@@ -15,6 +15,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -29,20 +30,23 @@ import (
 )
 
 type invalidInputAPIExpect struct {
+	Code       string                  `json:"code"`
 	LinePrefix string                  `json:"line_prefix"`
+	KeyPath    *string                 `json:"keypath"`
 	Exit       *int                    `json:"exit"`
 	Feed       map[string]onnxFeedSpec `json:"feed"`
 	Status     int                     `json:"status"`
 }
 
 type invalidInputAPICase struct {
-	ID        string                     `json:"id"`
-	Model     string                     `json:"model"`
-	Call      map[string]json.RawMessage `json:"call"`
-	Param     *string                    `json:"param"`
-	Value     json.RawMessage            `json:"value"`
-	AppliesTo []string                   `json:"applies_to"`
-	Expect    invalidInputAPIExpect      `json:"expect"`
+	ID         string                     `json:"id"`
+	Model      string                     `json:"model"`
+	ConfigText *string                    `json:"config_text"`
+	Call       map[string]json.RawMessage `json:"call"`
+	Param      *string                    `json:"param"`
+	Value      json.RawMessage            `json:"value"`
+	AppliesTo  []string                   `json:"applies_to"`
+	Expect     invalidInputAPIExpect      `json:"expect"`
 }
 
 type invalidInputAPIFixture struct {
@@ -71,14 +75,73 @@ func loadInvalidInputAPIFixture(t *testing.T) (string, invalidInputAPIFixture) {
 func loadInvalidInputVoice(t *testing.T, root, model string) *Voice {
 	t.Helper()
 	dir := filepath.Join(root, "tests", "fixtures", "onnx_io_kinds")
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	v, err := LoadVoice(context.Background(), filepath.Join(dir, model+".onnx"),
-		WithConfig(filepath.Join(dir, model+".onnx.json")), WithLogger(logger), WithNoWarmup())
+	v, err := loadInvalidInputVoiceConfig(root, model, filepath.Join(dir, model+".onnx.json"))
 	if err != nil {
 		t.Fatalf("LoadVoice(%s): %v", model, err)
 	}
 	t.Cleanup(func() { _ = v.Close() })
 	return v
+}
+
+// loadInvalidInputVoiceConfig loads the fixture model with the config.json
+// at configPath.
+func loadInvalidInputVoiceConfig(root, model, configPath string) (*Voice, error) {
+	dir := filepath.Join(root, "tests", "fixtures", "onnx_io_kinds")
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	return LoadVoice(context.Background(), filepath.Join(dir, model+".onnx"),
+		WithConfig(configPath), WithLogger(logger), WithNoWarmup())
+}
+
+// configErrorSentinels are the errors.Is targets of the config codes a
+// LoadVoice error reports (B-7).
+var configErrorSentinels = map[string]error{
+	ConfigErrWrongDtype: ErrConfigWrongDtype,
+	ConfigErrOutOfRange: ErrConfigOutOfRange,
+}
+
+// loadAPICaseVoice loads the voice of an api case. A case with config_text
+// writes it, byte for byte, as the config.json LoadVoice reads (B-7): an
+// error case must fail LoadVoice, before any synthesis, with the contract
+// line (for a wrong-dtype / out-of-range value: line_prefix, a space and
+// the config path in brackets, nothing else); it returns nil then.
+func loadAPICaseVoice(t *testing.T, root string, c invalidInputAPICase) *Voice {
+	t.Helper()
+	if c.ConfigText == nil {
+		return loadInvalidInputVoice(t, root, c.Model)
+	}
+	configPath := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(configPath, []byte(*c.ConfigText), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	v, err := loadInvalidInputVoiceConfig(root, c.Model, configPath)
+	if c.Expect.LinePrefix == "" {
+		if err != nil {
+			t.Fatalf("LoadVoice with the case's config_text: %v", err)
+		}
+		t.Cleanup(func() { _ = v.Close() })
+		return v
+	}
+	if err == nil {
+		_ = v.Close()
+		t.Fatalf("LoadVoice accepted the case's config_text, want an error starting with %q", c.Expect.LinePrefix)
+	}
+	want := c.Expect.LinePrefix
+	if c.Expect.KeyPath != nil {
+		want += " [" + configPath + "]"
+		if err.Error() != want {
+			t.Errorf("LoadVoice error %q, want %q", err, want)
+		}
+	} else if !strings.HasPrefix(err.Error(), want) {
+		t.Errorf("LoadVoice error %q, want one starting with %q", err, want)
+	}
+	var ce *ConfigError
+	if !errors.As(err, &ce) || ce.Code != c.Expect.Code || ce.Path != configPath {
+		t.Errorf("LoadVoice error %#v, want a *ConfigError with code %q and path %q", err, c.Expect.Code, configPath)
+	}
+	if sentinel := configErrorSentinels[c.Expect.Code]; sentinel != nil && !errors.Is(err, sentinel) {
+		t.Errorf("LoadVoice error %v is not %v", err, sentinel)
+	}
+	return nil
 }
 
 // apiCallOptions turns a case's call into synthesis options: speaker_id N,
@@ -116,7 +179,8 @@ func apiCallOptions(t *testing.T, call map[string]json.RawMessage) []SynthesisOp
 }
 
 // TestInvalidInputCases_API runs the go api_cases through Synthesize,
-// SynthesizeStream and SynthesizeFromIDs.
+// SynthesizeStream and SynthesizeFromIDs. A case with config_text loads the
+// voice with it (loadAPICaseVoice); an error case stops LoadVoice there.
 func TestInvalidInputCases_API(t *testing.T) {
 	root, fx := loadInvalidInputAPIFixture(t)
 	n := 0
@@ -127,7 +191,10 @@ func TestInvalidInputCases_API(t *testing.T) {
 		n++
 		t.Run(c.ID, func(t *testing.T) {
 			t.Parallel()
-			v := loadInvalidInputVoice(t, root, c.Model)
+			v := loadAPICaseVoice(t, root, c)
+			if v == nil {
+				return
+			}
 			feeds := captureFeeds(v)
 			opts := apiCallOptions(t, c.Call)
 			textOpts := append([]SynthesisOption{WithLanguage("en")}, opts...)

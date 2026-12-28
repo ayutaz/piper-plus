@@ -394,9 +394,14 @@ describe("ModelManager 境界/エラーケース", { skip }, () => {
     );
     const mgr = new ModelManager();
 
+    // inference-input-contract.toml [config_file]: one
+    // `piper-plus: config: invalid-json (<url>: <reason>)` error.
     await assert.rejects(
       () => mgr.loadModel("some-org/bad-json-repo"),
-      (err) => err instanceof SyntaxError
+      (err) =>
+        err instanceof Error &&
+        err.message.startsWith("piper-plus: config: invalid-json (https://") &&
+        err.message.includes("resolve/main/config.json: Unexpected token < in JSON")
     );
   });
 

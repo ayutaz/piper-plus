@@ -1317,7 +1317,9 @@ fn invalid_input_api_cases() {
             .as_array()
             .is_some_and(|a| a.iter().any(|r| r == "rust"))
             && case["not_applies"].get("rust").is_none();
-        if !applies {
+        // The B-7 config cases (`config_text`) are run by
+        // `config_text_api_cases`.
+        if !applies || case.get("config_text").is_some() {
             continue;
         }
         let id = case["id"].as_str().unwrap();
@@ -1450,6 +1452,163 @@ fn invalid_input_api_cases() {
         ran += 1;
     }
     assert!(ran >= 6, "expected the rust api_cases, ran {ran}");
+}
+
+/// The B-7 `api_cases` (`config_text`, `docs/spec/inference-input-contract.toml`
+/// `[config_file.wrong_dtype]`) through every public entry that reads a
+/// config: `VoiceConfig::from_json_str` / `VoiceConfig::load`,
+/// `PiperVoice::load` (with `--config`'s path and with the config beside the
+/// model) and `WasmVoice::load_from_bytes`. The case's `config_text` is
+/// written as it is (not parsed and written again, which would turn `2.0`
+/// into `2`). An error case fails at load with
+/// `PiperError::InvalidConfig` whose message is the contract line: the
+/// `line_prefix` alone from a string, and ` [<path>]` after it from a file.
+/// A success case loads everywhere and synthesizes the fixture's phoneme ids
+/// with no speaker given (`call: {}`), feeding the case's `feed`.
+#[test]
+fn config_text_api_cases() {
+    let root = repo_root();
+    let path = root.join("tests/fixtures/onnx_io_kinds/invalid_input_cases.json");
+    let doc: Value = serde_json::from_str(
+        &std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display())),
+    )
+    .expect("invalid_input_cases.json parses");
+    let ids: Vec<i64> = doc["phoneme_ids"]
+        .as_array()
+        .expect("phoneme_ids")
+        .iter()
+        .map(|v| v.as_i64().expect("id"))
+        .collect();
+    let mut ran = 0;
+    for case in doc["api_cases"].as_array().expect("api_cases") {
+        let applies = case["applies_to"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|r| r == "rust"))
+            && case["not_applies"].get("rust").is_none();
+        let Some(text) = case["config_text"].as_str() else {
+            continue;
+        };
+        if !applies {
+            continue;
+        }
+        let id = case["id"].as_str().unwrap();
+        let name = case["model"].as_str().unwrap();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let model = dir.path().join(format!("{name}.onnx"));
+        std::fs::copy(
+            root.join(format!("tests/fixtures/onnx_io_kinds/{name}.onnx")),
+            &model,
+        )
+        .expect("copy the model");
+        let beside = dir.path().join(format!("{name}.onnx.json"));
+        std::fs::write(&beside, text).expect("write the config beside the model");
+        let explicit = dir.path().join("config.json");
+        std::fs::write(&explicit, text).expect("write the config");
+        let model_bytes = std::fs::read(&model).expect("model bytes");
+        let expect = &case["expect"];
+
+        if let Some(prefix) = expect["line_prefix"].as_str() {
+            let check = |entry: &str, err: Option<PiperError>, want: String| {
+                let err =
+                    err.unwrap_or_else(|| panic!("{entry} [{id}]: loaded, expected {want:?}"));
+                match &err {
+                    PiperError::InvalidConfig { reason } => {
+                        assert_eq!(reason, &want, "{entry} [{id}]: the reason")
+                    }
+                    other => {
+                        panic!("{entry} [{id}]: expected InvalidConfig {want:?}, got {other:?}")
+                    }
+                }
+                assert_eq!(err.to_string(), want, "{entry} [{id}]: the message");
+            };
+            let at = |p: &Path| format!("{prefix} [{}]", p.display());
+            check(
+                "VoiceConfig::from_json_str",
+                VoiceConfig::from_json_str(text).err(),
+                prefix.to_string(),
+            );
+            check(
+                "VoiceConfig::load",
+                VoiceConfig::load(&explicit).err(),
+                at(&explicit),
+            );
+            check(
+                "PiperVoice::load(config path)",
+                PiperVoice::load(&model, Some(&explicit), "cpu").err(),
+                at(&explicit),
+            );
+            check(
+                "PiperVoice::load(config beside the model)",
+                PiperVoice::load(&model, None, "cpu").err(),
+                at(&beside),
+            );
+            check(
+                "WasmVoice::load_from_bytes",
+                WasmVoice::load_from_bytes(&model_bytes, text).err(),
+                prefix.to_string(),
+            );
+            ran += 1;
+            continue;
+        }
+
+        assert_eq!(expect["exit"], 0, "{id}: neither line_prefix nor exit 0");
+        let config = VoiceConfig::from_json_str(text)
+            .unwrap_or_else(|e| panic!("VoiceConfig::from_json_str [{id}]: {e}"));
+        VoiceConfig::load(&explicit).unwrap_or_else(|e| panic!("VoiceConfig::load [{id}]: {e}"));
+
+        let mut engine = OnnxEngine::load(&model, &config, "cpu").expect("load");
+        engine
+            .synthesize(&SynthesisRequest {
+                phoneme_ids: ids.clone(),
+                ..SynthesisRequest::default()
+            })
+            .unwrap_or_else(|e| panic!("OnnxEngine::synthesize [{id}]: {e}"));
+        let feed = serde_json::to_value(engine.last_conditioning_feed().expect("a feed"))
+            .expect("feed json");
+        assert_feed_json_matches("OnnxEngine::synthesize", id, &feed, &expect["feed"]);
+
+        // The text path feeds the language of the text; the case's feed is
+        // the phoneme-id one.
+        let mut voice_feed = expect["feed"].clone();
+        if let Some(f) = voice_feed.as_object_mut() {
+            f.remove("lid");
+        }
+        for (entry, config_path) in [
+            ("PiperVoice::load(config path)", Some(explicit.as_path())),
+            ("PiperVoice::load(config beside the model)", None),
+        ] {
+            let mut voice = PiperVoice::load(&model, config_path, "cpu")
+                .unwrap_or_else(|e| panic!("{entry} [{id}]: {e}"));
+            let params = SynthesisParams {
+                language_override: config
+                    .language_id_map
+                    .contains_key("en")
+                    .then(|| "en".to_string()),
+                ..SynthesisParams::default()
+            };
+            voice
+                .synthesize_with_params("a bad cab", &params)
+                .unwrap_or_else(|e| panic!("{entry} [{id}]: {e}"));
+            let mut feed = voice
+                .engine()
+                .last_conditioning_feed()
+                .cloned()
+                .expect("a feed");
+            feed.lid = None;
+            let feed = serde_json::to_value(feed).expect("feed json");
+            assert_feed_json_matches(entry, id, &feed, &voice_feed);
+        }
+
+        let mut wasm = WasmVoice::load_from_bytes(&model_bytes, text)
+            .unwrap_or_else(|e| panic!("WasmVoice::load_from_bytes [{id}]: {e}"));
+        wasm.synthesize_ids(&ids, None, None, 0.667, 1.0, 0.8)
+            .unwrap_or_else(|e| panic!("WasmVoice::synthesize_ids [{id}]: {e}"));
+        let feed = serde_json::to_value(wasm.last_conditioning_feed().expect("a feed"))
+            .expect("feed json");
+        assert_feed_json_matches("WasmVoice::synthesize_ids", id, &feed, &expect["feed"]);
+        ran += 1;
+    }
+    assert!(ran >= 8, "expected the 8 rust config api_cases, ran {ran}");
 }
 
 /// A `tracing` writer that keeps what it is given (the warnings of

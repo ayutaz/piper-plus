@@ -25,6 +25,10 @@
 //     line is the whole of stderr.
 //   - a success: exit 0, one WAV, and one synthesis run fed exactly `feed`
 //     (the cases.json form: sid / lid / speaker_embedding / mask).
+//   - a config.json value of the wrong type or range (a case with `keypath`,
+//     inference-input-contract.toml [config_file.wrong_dtype]): the error
+//     line is line_prefix, one space and "[<the --config path>]", and under
+//     --quiet it is the whole of stderr.
 
 #include <gtest/gtest.h>
 
@@ -355,6 +359,8 @@ class CliInputRejection : public ::testing::TestWithParam<std::string> {
             passConfig = false;
         }
 
+        configPath_ = configPath;
+
         const json& names = fixture().at("flag_names");
         std::vector<std::string> args{"--model", modelPath.string()};
         if (passConfig) {
@@ -401,6 +407,8 @@ class CliInputRejection : public ::testing::TestWithParam<std::string> {
     fs::path outDir() const { return dir_ / "out"; }
 
     fs::path dir_;
+    // The config.json path buildArgs passed with --config.
+    fs::path configPath_;
 };
 
 TEST_P(CliInputRejection, RunsAsTheFixtureSays) {
@@ -454,6 +462,23 @@ TEST_P(CliInputRejection, RunsAsTheFixtureSays) {
         EXPECT_EQ(ortRuns(r.err), 0u) << "the session ran before the error\n" << r.err;
     }
     EXPECT_TRUE(wavs.empty()) << "a failed synthesis wrote " << wavs.front().string();
+
+    // [config_file.wrong_dtype]: the whole line, ending with the config path,
+    // and the same one line under --quiet (nlohmann's type_error used to go
+    // to the logger, leaving stderr empty with --quiet).
+    if (expect.contains("keypath")) {
+        const std::string want =
+            expect.at("line_prefix").get<std::string>() + " [" + configPath_.string() + "]";
+        EXPECT_EQ(line, want);
+        std::error_code ec;
+        fs::remove_all(outDir(), ec);
+        std::vector<std::string> quietArgs = buildArgs(c, stdinPath);
+        quietArgs.push_back("--quiet");
+        const CliResult q = runCli(quietArgs, stdinPath, dir_ / "stderr-quiet");
+        EXPECT_EQ(q.status, expect.at("exit").get<int>()) << q.err;
+        EXPECT_EQ(lines(q.err), std::vector<std::string>{want}) << q.err;
+        EXPECT_TRUE(wavsUnder(outDir()).empty());
+    }
 
     if (expect.contains("quiet_stderr_lines")) {
         std::error_code ec;
