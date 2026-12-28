@@ -27,11 +27,66 @@ foreach(var PIPER_CLI MODEL WORK_DIR SOURCE_DIR)
   endif()
 endforeach()
 
+# -DTOTAL_SHARDS=<n> -DSHARD_INDEX=<i>: run only the cases whose number modulo
+# n is i, so ctest can register the script as n entries whose TIMEOUT bounds a
+# shard (the whole script took 591 s of its 600 s on the Windows Debug job).
+# Each CLI start (run_case / run_case_without) is one case; runs whose results
+# are compared with each other form one unit (begin_unit / end_unit). Without them the
+# script runs every case.
+if(NOT DEFINED TOTAL_SHARDS)
+  set(TOTAL_SHARDS 1)
+endif()
+if(NOT DEFINED SHARD_INDEX)
+  set(SHARD_INDEX 0)
+endif()
+set_property(GLOBAL PROPERTY cli_language_case_number 0)
+set_property(GLOBAL PROPERTY cli_language_cases_run 0)
+
+# take_case(<out var>): TRUE when the next case belongs to this shard. Inside
+# a unit (begin_unit / end_unit: cases whose results are compared with each
+# other) every case runs and the unit counts as one case.
+function(take_case out_var)
+  get_property(in_unit GLOBAL PROPERTY cli_language_in_unit)
+  if(in_unit)
+    set(${out_var} TRUE PARENT_SCOPE)
+    return()
+  endif()
+  get_property(number GLOBAL PROPERTY cli_language_case_number)
+  math(EXPR next "${number} + 1")
+  set_property(GLOBAL PROPERTY cli_language_case_number ${next})
+  math(EXPR shard "${number} % ${TOTAL_SHARDS}")
+  if(shard EQUAL SHARD_INDEX)
+    get_property(ran GLOBAL PROPERTY cli_language_cases_run)
+    math(EXPR ran "${ran} + 1")
+    set_property(GLOBAL PROPERTY cli_language_cases_run ${ran})
+    set(${out_var} TRUE PARENT_SCOPE)
+  else()
+    set(${out_var} FALSE PARENT_SCOPE)
+  endif()
+endfunction()
+
+# begin_unit(<out var>): TRUE when the unit belongs to this shard; then the
+# cases up to end_unit() all run.
+function(begin_unit out_var)
+  take_case(mine)
+  set_property(GLOBAL PROPERTY cli_language_in_unit ${mine})
+  set(${out_var} ${mine} PARENT_SCOPE)
+endfunction()
+function(end_unit)
+  set_property(GLOBAL PROPERTY cli_language_in_unit FALSE)
+endfunction()
+
 file(MAKE_DIRECTORY "${WORK_DIR}")
 set(failures "")
 
 # run_case(<name> <expect: ok|fail> <stdin file or ""> <regex or ""> <args...>)
+# Sets case_ran in the caller: FALSE when the case belongs to another shard.
 function(run_case name expect stdin_file regex)
+  take_case(mine)
+  set(case_ran ${mine} PARENT_SCOPE)
+  if(NOT mine)
+    return()
+  endif()
   set(input_args "")
   if(stdin_file)
     set(input_args INPUT_FILE "${stdin_file}")
@@ -65,6 +120,10 @@ endfunction()
 # match the regex. With <empty_language> TRUE, --language "" is added (an
 # unquoted ${ARGN} drops an empty element, so it is written out here).
 function(run_case_without name stdin_file forbidden empty_language)
+  take_case(mine)
+  if(NOT mine)
+    return()
+  endif()
   set(input_args "")
   if(stdin_file)
     set(input_args INPUT_FILE "${stdin_file}")
@@ -147,6 +206,9 @@ foreach(code pt pt-BR pt-br pt-PT pt-pt)
     file(REMOVE "${timing}")
     run_case(pt_code_${code}_${word} ok "" "" ${common} --language ${code}
       --text "${word}" --output-timing "${timing}" --timing-format json)
+    if(NOT case_ran)
+      continue()
+    endif()
     if(NOT EXISTS "${timing}")
       list(APPEND failures "pt_code_${code}_${word}_no_timing")
       continue()
@@ -293,6 +355,8 @@ run_case_without(json_empty_language_no_map "${WORK_DIR}/empty_language.jsonl"
 set(first_pt_examples "")
 string(JSON first_pt_examples GET "${pt_fixture}" test_cases 0 examples)
 string(JSON first_pt_word GET "${first_pt_examples}" 0 word)
+begin_unit(empty_language_unit_mine)
+if(empty_language_unit_mine)
 foreach(variant absent empty)
   if(variant STREQUAL "absent")
     file(WRITE "${WORK_DIR}/pt_line_${variant}.jsonl" "{\"text\": \"${first_pt_word}\"}\n")
@@ -324,6 +388,8 @@ if(timing_absent STREQUAL "" OR NOT timing_empty STREQUAL timing_absent)
 else()
   message(STATUS "PASS json_line_empty_language_keeps_run_language")
 endif()
+endif()
+end_unit()
 
 # A JSONL text line's language (cli-flag-contract.toml [language_resolution]
 # jsonl_text_line): "language" acts as --language does (the G2P that reads
@@ -368,6 +434,8 @@ function(timing_phonemes name stdin_file want_lid out_var)
   set(${out_var} "${got}" PARENT_SCOPE)
 endfunction()
 
+begin_unit(timing_section_mine)
+if(timing_section_mine)
 set(line_word "noite")
 timing_phonemes(line_ref_pt "" 5 ref_pt ${common} --language pt --text "${line_word}")
 timing_phonemes(line_ref_en "" 1 ref_en ${common} --language en --text "${line_word}")
@@ -398,6 +466,15 @@ foreach(line_case IN LISTS line_cases)
     message(STATUS "PASS ${case_name}: lid ${case_lid}, ${case_g2p} G2P '${got}'")
   endif()
 endforeach()
+endif()
+end_unit()
+
+get_property(cases_run GLOBAL PROPERTY cli_language_cases_run)
+get_property(case_count GLOBAL PROPERTY cli_language_case_number)
+message(STATUS "shard ${SHARD_INDEX}/${TOTAL_SHARDS}: ${cases_run} of ${case_count} cases")
+if(cases_run EQUAL 0)
+  message(FATAL_ERROR "shard ${SHARD_INDEX} of ${TOTAL_SHARDS} ran no case")
+endif()
 
 if(failures)
   message(FATAL_ERROR "failed cases:${failures}")
