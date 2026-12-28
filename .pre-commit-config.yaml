@@ -435,7 +435,7 @@ repos:
         # trigger-coverage gate (#704 / #706) が検出した — 「gate は trigger が
         # 見せてくれる範囲しか守れない」 という、 その gate を書いた理由が
         # そのまま自分に当たった形。
-        files: ^(docs/spec/phoneme-timing-contract\.toml|src/python_run/piper_plus/timing\.py|src/csharp/PiperPlus\.Core/Inference/TimingWriter\.cs|src/rust/piper-core/src/timing\.rs|src/rust/piper-cli/src/main\.rs|src/go/piperplus/timing\.go|src/go/piperplus/timing_test\.go|src/go/cmd/piper-plus/main\.go|src/wasm/openjtalk-web/src/timing\.js|src/cpp/piper\.cpp|src/cpp/timing_helpers\.hpp|scripts/check_reverse_map_parity\.py|scripts/gate_source\.py)$
+        files: ^(docs/spec/phoneme-timing-contract\.toml|src/python_run/piper_plus/timing\.py|src/csharp/PiperPlus\.Core/Inference/TimingWriter\.cs|src/rust/piper-core/src/timing\.rs|src/rust/piper-cli/src/main\.rs|src/rust/piper-core/src/voice\.rs|src/go/piperplus/timing\.go|src/go/piperplus/timing_test\.go|src/go/cmd/piper-plus/main\.go|src/wasm/openjtalk-web/src/timing\.js|src/cpp/piper\.cpp|src/cpp/timing_helpers\.hpp|scripts/check_reverse_map_parity\.py|scripts/gate_source\.py)$
         pass_filenames: false
 
       # PAD / BOS / EOS (id 0/1/2) は cursor を進めるが timing entry を
@@ -456,7 +456,7 @@ repos:
         name: "PAD/BOS/EOS skip parity (6 runtimes vs contract toml)"
         entry: uv run --no-sync python scripts/check_special_ids_parity.py
         language: system
-        files: ^(docs/spec/phoneme-timing-contract\.toml|src/python_run/piper_plus/timing\.py|src/python_run/piper_plus/voice\.py|src/python_run/tests/test_phoneme_timing\.py|src/rust/piper-core/src/timing\.rs|src/rust/piper-cli/src/main\.rs|src/go/piperplus/timing\.go|src/go/piperplus/timing_test\.go|src/go/cmd/piper-plus/main\.go|src/wasm/openjtalk-web/src/timing\.js|src/wasm/openjtalk-web/src/index\.js|src/wasm/openjtalk-web/test/js/test-phoneme-timing\.js|src/csharp/PiperPlus\.Core/Inference/TimingWriter\.cs|src/csharp/PiperPlus\.Core\.Tests/TimingWriterTests\.cs|src/cpp/timing_helpers\.hpp|src/cpp/tests/test_timing_helpers\.cpp|scripts/check_special_ids_parity\.py|scripts/gate_source\.py)$
+        files: ^(docs/spec/phoneme-timing-contract\.toml|src/python_run/piper_plus/timing\.py|src/python_run/piper_plus/voice\.py|src/python_run/tests/test_phoneme_timing\.py|src/rust/piper-core/src/timing\.rs|src/rust/piper-cli/src/main\.rs|src/rust/piper-core/src/voice\.rs|src/go/piperplus/timing\.go|src/go/piperplus/timing_test\.go|src/go/cmd/piper-plus/main\.go|src/wasm/openjtalk-web/src/timing\.js|src/wasm/openjtalk-web/src/index\.js|src/wasm/openjtalk-web/test/js/test-phoneme-timing\.js|src/csharp/PiperPlus\.Core/Inference/TimingWriter\.cs|src/csharp/PiperPlus\.Core\.Tests/TimingWriterTests\.cs|src/cpp/timing_helpers\.hpp|src/cpp/tests/test_timing_helpers\.cpp|scripts/check_special_ids_parity\.py|scripts/gate_source\.py)$
         pass_filenames: false
 
       # ORT の最適化済みモデルキャッシュは temp へ書いて rename で公開する

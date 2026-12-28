@@ -703,6 +703,8 @@ class TestPiperPlusShortTextSilence:
     """Very short plain text gets SILENCE_PAD_MS of silence on both sides."""
 
     _PAD = 22050 * 300 // 1000  # SILENCE_PAD_MS at 22050 Hz
+    # The sentence silence after every sentence of plain text (#1503).
+    _SILENCE = int(0.2 * 22050)
 
     @staticmethod
     def _tts(tmp_path):
@@ -717,9 +719,10 @@ class TestPiperPlusShortTextSilence:
 
         audio = tts.synthesize("はい。").audio
 
-        assert len(audio) == 500 + 2 * self._PAD
+        # [C pad] audio [C pad] [sentence silence] (#1503).
+        assert len(audio) == 500 + 2 * self._PAD + self._SILENCE
         assert not audio[: self._PAD].any()
-        assert not audio[-self._PAD :].any()
+        assert not audio[self._PAD + 500 :].any()
         assert audio[self._PAD : self._PAD + 500].all()
 
     def test_long_text_is_not_wrapped(self, tmp_path):
@@ -727,7 +730,10 @@ class TestPiperPlusShortTextSilence:
 
         audio = tts.synthesize("This sentence is long enough.").audio
 
-        assert len(audio) == 500
+        # No Strategy C: the audio, then the sentence silence (#1503).
+        assert len(audio) == 500 + self._SILENCE
+        assert audio[:500].all()
+        assert not audio[500:].any()
 
     def test_ssml_is_not_wrapped(self, tmp_path):
         # SSML is rendered by the [synthesis] rules (#1080): no Strategy C
@@ -754,7 +760,8 @@ class TestPiperPlusShortTextSilence:
 
         audio = tts.synthesize("はい").audio
 
-        assert len(audio) == 500 + 2 * (16000 * 300 // 1000)
+        # Both the Strategy C pad and the sentence silence follow 16 kHz.
+        assert len(audio) == 500 + 2 * (16000 * 300 // 1000) + int(0.2 * 16000)
 
     def test_stream_wraps_every_chunk_of_short_text(self, tmp_path):
         tts = self._tts(tmp_path)
@@ -927,8 +934,10 @@ class TestPiperPlusAudioMatchesPiperVoice:
 
         audio = tts.synthesize(text).audio
 
+        # PiperVoice.synthesize's samples, its sentence silence included
+        # (docs/spec/streaming-api-contract.toml [non_streaming], #1503).
         expected = np.frombuffer(
-            b"".join(voice.synthesize_stream_raw(text, sentence_silence=0.0)),
+            b"".join(voice.synthesize_stream_raw(text)),
             dtype=np.int16,
         )
         assert len(audio) == len(expected)
@@ -949,9 +958,11 @@ class TestPiperPlusAudioMatchesPiperVoice:
         assert fed[0] == config["phoneme_id_map"]["^"][0]
         assert fed[-1] == config["phoneme_id_map"]["$"][0]
         # Only the 5 phonemes remain (2 frames x hop 256 each), between the
-        # Strategy C silence (300 ms at 22050 Hz on both sides).
+        # Strategy C silence (300 ms at 22050 Hz on both sides), then the
+        # sentence silence (0.2 s, #1503).
         pad = config["audio"]["sample_rate"] * 300 // 1000
-        assert len(audio) == 2 * pad + 5 * 2 * 256
+        silence = int(0.2 * config["audio"]["sample_rate"])
+        assert len(audio) == 2 * pad + 5 * 2 * 256 + silence
 
 
 # ===================================================================

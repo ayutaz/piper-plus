@@ -217,8 +217,8 @@ func (s *recordSink) Close() error { return nil }
 // plain_sentence_silence_samples), unlike the SSML path's round half to
 // even. In the library it is the silence SynthesizeStream appends to the
 // chunk of every sentence but the last, so each fixture text is given twice
-// (two sentences). The CLI's
-// --text path is checked in cmd/piper-plus/plain_sentence_silence_contract_test.go.
+// (two sentences). Voice.Synthesize ends every sentence with it,
+// the last included (TestPlainSentenceSilenceContract_Synthesize).
 func TestPlainSentenceSilenceContract_SynthesizeStream(t *testing.T) {
 	path := filepath.Join("..", "..", "..", "tests", "fixtures", "ssml", "contract.json")
 	data, err := os.ReadFile(path)
@@ -270,6 +270,62 @@ func TestPlainSentenceSilenceContract_SynthesizeStream(t *testing.T) {
 			}
 			if !reflect.DeepEqual(silences, want) {
 				t.Errorf("%v s at %d Hz: silence writes %v, want %v", tc.SentenceSilence, tc.SampleRate, silences, want)
+			}
+		})
+	}
+}
+
+// Voice.Synthesize ends every plain-text sentence with
+// trunc(sentence_silence * sample_rate) zero samples, the last included
+// (docs/spec/streaming-api-contract.toml [non_streaming], #1503), with the
+// counts of the fixture's plain_sentence_silence_cases.
+func TestPlainSentenceSilenceContract_Synthesize(t *testing.T) {
+	path := filepath.Join("..", "..", "..", "tests", "fixtures", "ssml", "contract.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read SSML contract fixture %s: %v", path, err)
+	}
+	var f struct {
+		Cases []struct {
+			ID              string  `json:"id"`
+			Text            string  `json:"text"`
+			SampleRate      int     `json:"sample_rate"`
+			SentenceSilence float64 `json:"sentence_silence"`
+			SilenceSamples  int     `json:"silence_samples"`
+		} `json:"plain_sentence_silence_cases"`
+	}
+	if err := json.Unmarshal(data, &f); err != nil {
+		t.Fatalf("decode %s: %v", path, err)
+	}
+	if len(f.Cases) == 0 {
+		t.Fatal(`fixture "plain_sentence_silence_cases" is empty`)
+	}
+	for _, tc := range f.Cases {
+		t.Run(tc.ID, func(t *testing.T) {
+			v, ph, _ := newFakeSSMLVoice(tc.SampleRate, 1.0)
+			text := tc.Text + " " + tc.Text
+			result, err := v.Synthesize(context.Background(), text, WithSentenceSilence(tc.SentenceSilence))
+			if err != nil {
+				t.Fatalf("Synthesize: %v", err)
+			}
+			if len(ph.texts) != 2 {
+				t.Fatalf("phonemized %d sentences %q, want 2", len(ph.texts), ph.texts)
+			}
+			pad := 0
+			if v.needsShortTextBreakPad(text) {
+				pad = tc.SampleRate * silencePadMs / 1000
+			}
+			var want []int16
+			for k := int16(1); k <= 2; k++ {
+				want = append(want, make([]int16, pad)...)
+				for i := 0; i < ssmlMarkerLen; i++ {
+					want = append(want, k)
+				}
+				want = append(want, make([]int16, pad+tc.SilenceSamples)...)
+			}
+			if !reflect.DeepEqual(result.Audio, want) {
+				t.Errorf("%v s at %d Hz: %d samples, want %d (%d silence samples after each sentence)",
+					tc.SentenceSilence, tc.SampleRate, len(result.Audio), len(want), tc.SilenceSamples)
 			}
 		})
 	}

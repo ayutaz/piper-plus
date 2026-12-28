@@ -38,6 +38,15 @@ from piper_train.ort_utils import (
 )
 
 
+# The image installs piper_train + piper_plus_g2p but not the piper_plus
+# runtime, so the Dockerfiles copy ``piper_plus/text_splitter.py`` (it has no
+# dependencies) next to this file. Outside the image the package is imported.
+try:
+    from piper_plus.text_splitter import split_sentences
+except ImportError:
+    from piper_plus_text_splitter import split_sentences
+
+
 # Languages exposed in the WebUI dropdown.
 #
 # Kept in sync with `docker/python-inference/inference.py:SUPPORTED_LANGUAGES`
@@ -186,10 +195,15 @@ def load_config(model_path: str) -> dict | None:
 
 _SHORT_TEXT_THRESHOLD = 10
 
-# Silence after an SSML document: PiperVoice's default sentence_silence
-# (DEFAULT_SENTENCE_SILENCE, docs/spec/ssml-contract.toml [synthesis]). The UI
-# has no sentence_silence setting; tests replace this value.
-_SSML_SENTENCE_SILENCE = 0.2
+# Silence after every plain-text sentence: PiperVoice's default
+# sentence_silence (DEFAULT_SENTENCE_SILENCE, docs/spec/streaming-api-contract.toml
+# [non_streaming] default_sentence_silence). The UI has no sentence_silence
+# setting.
+_SENTENCE_SILENCE = 0.2
+
+# Silence after an SSML document: the same default (docs/spec/ssml-contract.toml
+# [synthesis]); tests replace this value.
+_SSML_SENTENCE_SILENCE = _SENTENCE_SILENCE
 
 
 def _strip_control_chars(text: str) -> str:
@@ -406,8 +420,12 @@ def synthesize(
     Control characters are stripped first (input-sanitize-contract). SSML
     (``SSMLParser.is_ssml``) is rendered segment by segment by
     :func:`_synthesize_ssml`, so ``<break>`` and ``<prosody rate>`` take
-    effect; plain text is one utterance. SSML over the size limit is shown
-    as a Gradio error.
+    effect. Plain text is split into sentences (text-splitter-contract),
+    each sentence is phonemized and run once, in order, and every sentence,
+    the last one included, is followed by ``trunc(_SENTENCE_SILENCE *
+    sample_rate)`` zero samples (docs/spec/streaming-api-contract.toml
+    ``[non_streaming]``, Issue #1503). SSML over the size limit is shown as a
+    Gradio error.
     """
     if not text.strip() or not model_path:
         return None
@@ -541,7 +559,19 @@ def synthesize(
                 synthesize_utterance=synthesize_utterance,
             )
         else:
-            audio = synthesize_utterance(text, length_scale=length_scale)
+            silence = np.zeros(int(_SENTENCE_SILENCE * sample_rate), dtype=np.int16)
+            parts: list[np.ndarray] = []
+            for sentence in split_sentences(text):
+                parts.append(
+                    np.asarray(
+                        synthesize_utterance(sentence, length_scale=length_scale),
+                        dtype=np.int16,
+                    )
+                )
+                parts.append(silence)
+            if not parts:
+                return None
+            audio = np.concatenate(parts)
     except ValueError as e:
         if str(e).startswith("piper-plus: "):
             raise gr.Error(str(e)) from None

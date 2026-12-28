@@ -1585,6 +1585,9 @@ add_executable(test_c_api_integration
     # Issue #1089: inferences per streaming chunk, over the split_cases of
     # tests/fixtures/text_splitter/contract.json.
     test_c_api_streaming_inference_count.cpp
+    # Issue #1503: piper_plus_synthesize infers once per sentence of the
+    # split_cases and puts the sentence silence after each sentence.
+    test_c_api_nonstreaming_sentences.cpp
     # Issue #1416: piper_plus_synth_cancel stops the iterator part-way.
     test_c_api_synth_cancel.cpp
     # Issue #1421: a sentence's chunk length does not depend on its position,

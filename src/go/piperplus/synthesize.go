@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/ayutaz/piper-plus/src/go/phonemize"
+	"github.com/ayutaz/piper-plus/src/go/piperplus/internal/parallelism"
 	"github.com/ayutaz/piper-plus/src/go/piperplus/ssml"
 )
 
@@ -429,9 +430,9 @@ func paddedPhonemeIDs(result *phonemize.PhonemizeResult, phonemeIDMap map[string
 // mutable state).
 //
 // The second return value (`needsBreakPad`) is the Strategy C detection bit
-// for text, which the caller applies *after* engine.Synthesize when text is
-// the whole input. SynthesizeStream passes one sentence at a time and decides
-// Strategy C once on the whole input instead (Issue #1421).
+// for text alone. Synthesize and SynthesizeStream pass one sentence at a
+// time and decide Strategy C once on the whole input instead (Issue #1421,
+// #1503), so they ignore it.
 func (v *Voice) prepareSynthesisRequest(text string, so SynthesisOptions) (*SynthesisRequest, bool, error) {
 	if v.phonemizer == nil {
 		return nil, false, fmt.Errorf("piperplus: phonemizer not configured; use SynthesizeFromIDs for direct phoneme input")
@@ -559,10 +560,20 @@ func applyShortTextPadding(result *SynthesisResult, needsBreakPad bool) {
 // Synthesize converts text to speech using the configured phonemizer.
 // This is the high-level API that phonemizes text then runs inference.
 //
-// Plain text is read as one utterance: it is not split into sentences and
-// SentenceSilence is not added, as in the Rust PiperVoice::synthesize_with_params
-// and the C# / C++ non-streaming paths. SynthesizeStream splits the text with
-// SplitSentences and puts SentenceSilence between the sentences.
+// Plain text is read one sentence at a time, as the canonical Python
+// PiperVoice.synthesize does (docs/spec/streaming-api-contract.toml
+// [non_streaming], Issue #1503): the text is split with SplitSentences, each
+// sentence is phonemized and inferred once, in order, and the returned audio
+// is, for every sentence, the sentence's audio (its own Strategy A / B and
+// trims) followed by trunc(SentenceSilence * sample_rate) zero samples, the
+// last sentence included (default 0.2 s; 0 joins the sentences as they are,
+// with no crossfade). Strategy C of docs/spec/short-text-contract.toml is
+// decided once on the whole input and, when it applies, puts its silence
+// before and after the audio of every sentence, before the sentence
+// silence. A text with no sentence (empty or blank) is ErrEmptyText.
+// SynthesisResult.Sentences places each sentence's durations and phoneme IDs
+// in the audio for phoneme timing; with several sentences the top-level
+// Durations / PhonemeIDs are nil.
 //
 // SSML input (ssml.IsSSML) follows the Python runtime's
 // PiperVoice._synthesize_ssml_segments (docs/spec/ssml-contract.toml
@@ -636,19 +647,81 @@ func (v *Voice) synthesizeResolved(ctx context.Context, text string, so Synthesi
 		return v.synthesizeSSMLText(ctx, text, so, (*Voice).synthesizeRequest)
 	}
 
-	req, needsBreakPad, err := v.prepareSynthesisRequest(text, so)
+	return v.synthesizeSentences(ctx, text, so)
+}
+
+// synthesizeSentences is the plain-text path of Synthesize: one inference
+// per sentence of SplitSentences, joined by the [non_streaming] rule of
+// docs/spec/streaming-api-contract.toml (see Synthesize). text has its
+// control characters removed already.
+//
+// G2P for every sentence runs in parallel up front, as in SynthesizeStream
+// (Phase 1 of issue #383); inference runs serially in input order.
+func (v *Voice) synthesizeSentences(ctx context.Context, text string, so SynthesisOptions) (*SynthesisResult, error) {
+	if v.phonemizer == nil {
+		return nil, fmt.Errorf("piperplus: phonemizer not configured; use SynthesizeFromIDs for direct phoneme input")
+	}
+	sentences := SplitSentences(text)
+	if len(sentences) == 0 {
+		return nil, ErrEmptyText
+	}
+
+	// Strategy C: one decision for the whole input, applied to every
+	// sentence, as SynthesizeStream and Python synthesize_stream_raw do.
+	needsBreakPad := v.needsShortTextBreakPad(text)
+
+	reqs, err := parallelism.Map(ctx, sentences, parallelism.Resolve(len(sentences)),
+		func(sentence string) (*SynthesisRequest, error) {
+			req, _, err := v.prepareSynthesisRequest(sentence, so)
+			return req, err
+		})
 	if err != nil {
 		return nil, err
 	}
 
-	synthResult, synthErr := v.synthesizeRequest(ctx, req)
-	if synthErr != nil {
-		return nil, synthErr
+	out := &SynthesisResult{Sentences: make([]SentenceSpan, 0, len(reqs))}
+	for i, req := range reqs {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		part, err := v.synthesizeRequest(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		if i == 0 {
+			out.SampleRate = part.SampleRate
+		} else if part.SampleRate != out.SampleRate {
+			return nil, fmt.Errorf("piperplus: sentence %d sample rate %d differs from %d", i, part.SampleRate, out.SampleRate)
+		}
+		speech := len(part.Audio)
+		lead := 0
+		if needsBreakPad && speech > 0 {
+			lead = part.SampleRate * silencePadMs / 1000
+		}
+		applyShortTextPadding(part, needsBreakPad)
+
+		out.Sentences = append(out.Sentences, SentenceSpan{
+			Offset:     len(out.Audio) + lead,
+			Length:     speech,
+			Durations:  part.Durations,
+			PhonemeIDs: part.PhonemeIDs,
+		})
+		out.Audio = append(out.Audio, part.Audio...)
+		// trunc(sentence_silence * sample_rate), after every sentence.
+		if n := int(so.SentenceSilence * float64(part.SampleRate)); n > 0 {
+			out.Audio = append(out.Audio, make([]int16, n)...)
+		}
+		out.InferTime += part.InferTime
 	}
-
-	applyShortTextPadding(synthResult, needsBreakPad)
-
-	return synthResult, nil
+	if len(out.Sentences) == 1 {
+		// One inference: its alignment stays at the top level as before.
+		out.Durations = out.Sentences[0].Durations
+		out.PhonemeIDs = out.Sentences[0].PhonemeIDs
+	}
+	if out.SampleRate > 0 {
+		out.Duration = time.Duration(int64(len(out.Audio)) * int64(time.Second) / int64(out.SampleRate))
+	}
+	return out, nil
 }
 
 // synthesizeSSMLText is the SSML path of both Synthesize and

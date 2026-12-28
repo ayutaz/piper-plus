@@ -60,8 +60,10 @@ func TestWriteResult_AppendsSentenceSilence(t *testing.T) {
 
 // Voice.Synthesize already ends an SSML document with the sentence silence
 // (docs/spec/ssml-contract.toml [synthesis], sentence_silence_added_by =
-// "library"), so the CLI adds none after SSML input; plain text and phoneme
-// IDs still get --sentence-silence (#1080).
+// "library", #1080) and, since #1503, every plain-text sentence, so the
+// non-streaming CLI adds none after text; phoneme IDs still get
+// --sentence-silence. textTrailingSilence is the tail --streaming adds
+// after the last chunk: plain text only.
 func TestTrailingSilence_NotAddedTwiceForSSML(t *testing.T) {
 	saved := sentenceSilence
 	t.Cleanup(func() { sentenceSilence = saved })
@@ -86,8 +88,8 @@ func TestTrailingSilence_NotAddedTwiceForSSML(t *testing.T) {
 	if got := jsonlTrailingSilence(&jsonlInput{Text: "<speak>A</speak>"}); got != 0 {
 		t.Errorf("JSONL SSML text: %v, want 0", got)
 	}
-	if got := jsonlTrailingSilence(&jsonlInput{Text: "A"}); got != 0.2 {
-		t.Errorf("JSONL plain text: %v, want 0.2", got)
+	if got := jsonlTrailingSilence(&jsonlInput{Text: "A"}); got != 0 {
+		t.Errorf("JSONL plain text: %v, want 0 (Voice.Synthesize adds it per sentence)", got)
 	}
 	if got := jsonlTrailingSilence(&jsonlInput{PhonemeIDs: []int64{1, 5, 2}, Text: "<speak>A</speak>"}); got != 0.2 {
 		t.Errorf("JSONL phoneme_ids: %v, want 0.2 (the text is not synthesized)", got)
@@ -98,7 +100,10 @@ func TestTrailingSilence_NotAddedTwiceForSSML(t *testing.T) {
 	if got := lineTrailingSilence("<speak>A</speak>"); got != 0 {
 		t.Errorf("batch SSML line: %v, want 0", got)
 	}
-	if got := lineTrailingSilence("A"); got != 0.2 {
-		t.Errorf("batch plain line: %v, want 0.2", got)
+	if got := lineTrailingSilence("A"); got != 0 {
+		t.Errorf("batch plain line: %v, want 0 (Voice.Synthesize adds it per sentence)", got)
+	}
+	if got := lineTrailingSilence(`{"phoneme_ids": [1, 5, 2]}`); got != 0.2 {
+		t.Errorf("batch JSONL phoneme_ids line: %v, want 0.2", got)
 	}
 }

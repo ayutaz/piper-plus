@@ -42,7 +42,12 @@ exits 0. `--output-raw` may be given too. `--output-file`, `--output-dir`,
 `--streaming cannot be combined with --<flag>` before the model loads.
 `--speaker-embedding` / `--reference-audio` apply to the streamed synthesis.
 `--stream` is a deprecated alias of `--streaming` and prints a warning on
-stderr. `--list-devices` and
+stderr. Without `--streaming`, `--text` and every `--batch` line are also
+synthesized sentence by sentence (one inference per sentence) and joined into
+one WAV, each sentence followed by `--sentence-silence` (the last one too; `0`
+joins them as they are). `--output-timing` / `--timing` entries are shifted by
+the samples written before their sentence. A `<speak>` envelope stays one
+unit, and a JSONL `phoneme_ids` line is one utterance. `--list-devices` and
 `--list-models` do not require a model. `--download-model NAME` uses the
 built-in name registry; use `--list-models` to see names available in the
 binary.

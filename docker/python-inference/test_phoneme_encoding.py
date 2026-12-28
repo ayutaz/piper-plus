@@ -239,8 +239,11 @@ def test_short_text_padding_reaches_the_model():
     audio = engine.synthesize("はい。")
     fed = engine.model.run.call_args.args[1]["input"].tolist()[0]
     assert fed == [expected[0], 0, *expected[1:-1], 0, expected[-1]]
-    # The padding, BOS and EOS frames are trimmed off again: 11 frames left.
-    assert len(audio) == 11 * 256
+    # The padding, BOS and EOS frames are trimmed off again: 11 frames left,
+    # then the sentence silence (streaming-api-contract.toml [non_streaming]).
+    silence = int(engine.sentence_silence * engine.sample_rate)
+    assert len(audio) == 11 * 256 + silence
+    assert not audio[11 * 256 :].any()
 
 
 def test_timing_skips_pad_bos_and_eos():
@@ -254,18 +257,28 @@ def test_timing_skips_pad_bos_and_eos():
         language_id_map=config["language_id_map"],
         phoneme_type=config["phoneme_type"],
     )
-    durations = np.arange(1, len(ids) + 1, dtype=np.float32).reshape(1, -1)
-    engine = _engine_with_fake_model(
-        config,
-        ["output", "durations"],
-        [[np.zeros((1, 1, 256), dtype=np.float32), durations]],
-    )
+    assert len(ids) == 13
+
+    def run(_names, inputs):
+        n = inputs["input"].shape[1]
+        return [
+            np.zeros((1, 1, n * 256), dtype=np.float32),
+            np.arange(1, n + 1, dtype=np.float32).reshape(1, -1),
+        ]
+
+    engine = _engine_with_fake_model(config, ["output", "durations"], run)
     result = engine.synthesize_with_timing("はい。")
+    # Read as synthesize reads it (Issue #1503): Strategy A pads the 13 IDs
+    # to 15, one PAD after BOS and one before EOS.
+    fed = engine.model.run.call_args.args[1]["input"].tolist()[0]
+    assert fed == [ids[0], 0, *ids[1:-1], 0, ids[-1]]
     assert [p["phoneme"] for p in result["phonemes"]] == ["h", "a", "]", "[", "i"]
     frame_ms = 256 / 22050 * 1000
-    # "h" is the third ID (after BOS and its PAD): it starts after 1 + 2 frames.
-    assert result["phonemes"][0]["start_ms"] == pytest.approx(3 * frame_ms)
-    assert result["total_duration_ms"] == pytest.approx(sum(range(1, 14)) * frame_ms)
+    # The walk is over the IDs fed, from 0 (as PiperVoice): "h" comes after
+    # BOS (1 frame), the front pad (2) and the layout's PAD (3).
+    assert result["phonemes"][0]["start_ms"] == pytest.approx(6 * frame_ms)
+    # The cursor walk over all 15 IDs (known_differences).
+    assert result["total_duration_ms"] == pytest.approx(sum(range(1, 16)) * frame_ms)
 
 
 @pytest.mark.skipif(
@@ -310,7 +323,9 @@ def _cjk_punctuation_cases() -> list[tuple[str, str, str]]:
 
 
 @pytest.mark.parametrize(("language", "text", "ascii_text"), _cjk_punctuation_cases())
-def test_one_latin_language_reads_cjk_punctuation_as_ascii(language, text, ascii_text):
+def test_one_latin_language_reads_cjk_punctuation_as_ascii(
+    language, text, ascii_text, monkeypatch
+):
     """``language="en"`` (or es / fr) used the Latin G2P directly, without the
     rewrite ``MultilingualPhonemizer`` applies to a Latin segment, so
     "Hello，world" was read as "helloworld". The server must feed the IDs the
@@ -335,6 +350,21 @@ def test_one_latin_language_reads_cjk_punctuation_as_ascii(language, text, ascii
             engine.synthesize(text, language=language)
         engine.model.run.assert_not_called()
         return
+    encoded: list[list[int]] = []
+    real_encode = inference.text_to_phoneme_ids_and_prosody
+
+    def recording_encode(*args, **kwargs):
+        ids, prosody = real_encode(*args, **kwargs)
+        encoded.append(list(ids))
+        return ids, prosody
+
+    monkeypatch.setattr(inference, "text_to_phoneme_ids_and_prosody", recording_encode)
     engine.synthesize(text, language=language)
-    fed = engine.model.run.call_args.args[1]["input"].tolist()[0]
-    assert fed == _training_ids(ascii_text, language, config), text
+    # A terminator (。 ！) ends a sentence, so the text is read one sentence
+    # at a time (Issue #1503), as the ASCII text is split; each sentence's
+    # IDs (before its own Strategy A padding) are the training IDs.
+    sentences = inference._split_sentences(ascii_text)
+    assert encoded == [
+        _training_ids(sentence, language, config) for sentence in sentences
+    ], text
+    assert engine.model.run.call_count == len(sentences), text

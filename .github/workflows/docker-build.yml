@@ -292,6 +292,8 @@ jobs:
               - 'docker/webui/Dockerfile'
               - 'docker/webui/app.py'
               - 'docker/webui/entrypoint.sh'
+              # Copied into the image as piper_plus_text_splitter.py (#1503).
+              - 'src/python_run/piper_plus/text_splitter.py'
             # Build only: the Dockerfile, the files only it copies and the
             # dependency manifests.
             python_inference_cpu:
@@ -319,6 +321,7 @@ jobs:
               - 'docker/webui/Dockerfile.distroless'
               - 'docker/webui/app.py'
               - 'docker/webui/entrypoint_distroless.py'
+              - 'src/python_run/piper_plus/text_splitter.py'
             wyoming:
               - *python_common
               - *python_manifests

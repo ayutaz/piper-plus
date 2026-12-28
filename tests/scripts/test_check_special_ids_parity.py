@@ -26,7 +26,7 @@ FILES = [
     "src/python_run/piper_plus/voice.py",
     "src/python_run/tests/test_phoneme_timing.py",
     "src/rust/piper-core/src/timing.rs",
-    "src/rust/piper-cli/src/main.rs",
+    "src/rust/piper-core/src/voice.rs",
     "src/go/piperplus/timing.go",
     "src/go/piperplus/timing_test.go",
     "src/go/cmd/piper-plus/main.go",
@@ -89,9 +89,9 @@ MUTATIONS = {
         '"""def test_special_phoneme_ids_are_exactly_pad_bos_eos("""\ndef _disabled(',
     ),
     "rust_call_site_commented_out": (
-        "src/rust/piper-cli/src/main.rs",
-        "piper_plus::timing::drop_special_id_entries(&mut timing, ids);",
-        "// piper_plus::timing::drop_special_id_entries(&mut timing, ids);\n let _ = ids;",
+        "src/rust/piper-core/src/voice.rs",
+        "crate::timing::drop_special_id_entries(&mut timing, ids);",
+        "// crate::timing::drop_special_id_entries(&mut timing, ids);\n let _ = ids;",
     ),
     "rust_test_commented_out": (
         "src/rust/piper-core/src/timing.rs",
@@ -100,8 +100,8 @@ MUTATIONS = {
     ),
     "go_call_site_commented_out": (
         "src/go/cmd/piper-plus/main.go",
-        "\tpiperplus.DropSpecialIDEntries(timing, result.PhonemeIDs)\n",
-        "\t// piperplus.DropSpecialIDEntries(timing, result.PhonemeIDs)\n",
+        "\tpiperplus.DropSpecialIDEntries(timing, span.PhonemeIDs)\n",
+        "\t// piperplus.DropSpecialIDEntries(timing, span.PhonemeIDs)\n",
     ),
     "go_test_commented_out": (
         "src/go/piperplus/timing_test.go",

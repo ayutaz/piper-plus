@@ -445,6 +445,14 @@ jobs:
       # gated behind onnx, so the default-feature step above skips it.
       run: cargo test -p piper-plus --features onnx --test test_streaming_api --no-fail-fast 2>&1 | tee -a "$RUNNER_TEMP/rust-test.log"
 
+    - name: Run non-streaming sentence tests (onnx feature)
+      # test_nonstreaming_sentences.rs counts ONNX session runs through
+      # PiperVoice::synthesize_with_params / synthesize_with_timing over the
+      # split_cases of tests/fixtures/text_splitter/contract.json and checks
+      # the sentence silence after every sentence (Issue #1503,
+      # docs/spec/streaming-api-contract.toml [non_streaming]). Gated behind onnx.
+      run: cargo test -p piper-plus --features onnx --test test_nonstreaming_sentences --no-fail-fast 2>&1 | tee -a "$RUNNER_TEMP/rust-test.log"
+
     - name: Run CAM++ parity tests (onnx feature, zs-v1 campplus.onnx)
       # The test returns early without PIPER_PLUS_CAMPPLUS_ONNX, so check
       # that fetch-campplus exported it before trusting a green run.

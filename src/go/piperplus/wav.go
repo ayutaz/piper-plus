@@ -20,7 +20,51 @@ type SynthesisResult struct {
 	// can resolve phoneme names index-for-index (issue #656). Re-running
 	// phonemization on the input text is not equivalent: padding inserts pad
 	// tokens at the front, which shifts every later index.
+	//
+	// Durations and PhonemeIDs are those of the one inference of the
+	// result; a plain-text result of several sentences (Voice.Synthesize)
+	// has no single duration tensor and leaves both nil. Sentences places
+	// each sentence's alignment in Audio.
 	PhonemeIDs []int64
+	// Sentences lists, for plain text through Voice.Synthesize, one span
+	// per sentence in order: where the sentence's speech sits in Audio and
+	// the durations and phoneme IDs of its inference. Nil for a result of a
+	// single inference outside that path (SynthesizeFromIDs) and for SSML;
+	// SentenceSpans gives one span for those.
+	Sentences []SentenceSpan
+}
+
+// SentenceSpan is one sentence's inference inside a result that joins
+// several (docs/spec/phoneme-timing-contract.toml [concatenation]).
+type SentenceSpan struct {
+	// Offset is the index in Audio of the sentence's first speech sample:
+	// the audio and silence of the sentences before it, plus Strategy C's
+	// leading silence when the input is short. It is the offset the
+	// sentence's phoneme timing is shifted by.
+	Offset int
+	// Length is the number of the sentence's speech samples (the model
+	// audio after its trims, without Strategy C or sentence silence).
+	Length int
+	// Durations and PhonemeIDs are the sentence's inference's, as
+	// SynthesisResult.Durations / PhonemeIDs are for one inference (nil
+	// Durations when the model has none or phoneme silence split it).
+	Durations  []float32
+	PhonemeIDs []int64
+}
+
+// SentenceSpans returns r.Sentences, or, for a result without them (one
+// inference: SynthesizeFromIDs, a single utterance), one span at 0 over the
+// whole Audio with r.Durations and r.PhonemeIDs.
+func (r *SynthesisResult) SentenceSpans() []SentenceSpan {
+	if len(r.Sentences) > 0 {
+		return r.Sentences
+	}
+	return []SentenceSpan{{
+		Offset:     0,
+		Length:     len(r.Audio),
+		Durations:  r.Durations,
+		PhonemeIDs: r.PhonemeIDs,
+	}}
 }
 
 // WriteTo writes the synthesis result as a WAV file to w.

@@ -55,6 +55,10 @@ Checks:
     a [[inference_count.tests]] entry whose test calls a streaming ``entry``
     and reads the shared split cases of ``fixture`` (or says why not with
     ``uses_fixture = false`` and ``reason``).
+13. [non_streaming] (issue #1503): the same per-runtime test rule as
+    [inference_count], for the entry points that return the audio of the
+    whole text at once: each runtime's test calls a non-streaming ``entry``
+    and reads the shared split cases of ``fixture``.
 12. [iterator_cancel] (issue #1416): the C API function that ends the
     piper_plus_synth_start / _next iterator early (``api``) is declared in
     ``declared_in`` and defined in ``defined_in``; ``final_chunk`` is false;
@@ -561,27 +565,27 @@ def _cli_reject_errors(
 # --- [inference_count]: one inference per sentence (issue #1089) -----------
 
 
-def inference_count_errors(contract: dict, applies_to: list, repo_root: Path) -> tuple[list[str], int]:
-    """Check [inference_count]: each runtime has a test that counts inferences.
+def _per_runtime_test_errors(
+    contract: dict, applies_to: list, repo_root: Path, table: str, missing: str
+) -> tuple[list[str], int]:
+    """Each runtime of ``applies_to`` has a ``[[<table>.tests]]`` entry.
 
-    Every runtime of [meta].applies_to needs at least one [[inference_count.tests]]
-    entry whose test file exists, calls ``entry`` (a streaming entry point of
-    that runtime) and, unless ``uses_fixture = false`` with a ``reason``,
-    reads the shared split cases of ``fixture``. Before issue #1089 only the
-    WASM runtime counted inferences, so a #1017-style double synthesis in any
-    other runtime passed every test.
+    The entry's test file exists, calls ``entry`` and, unless
+    ``uses_fixture = false`` with a ``reason``, reads the shared split cases
+    of ``[<table>].fixture``. ``missing`` ends the message for a runtime
+    without a valid test.
     """
-    section = contract.get("inference_count", {})
+    section = contract.get(table, {})
     errors: list[str] = []
     checked = 0
     fixture = str(section.get("fixture", "")).strip()
     if not fixture or not (repo_root / fixture).is_file():
-        errors.append(f"[inference_count].fixture missing or not a file: {fixture!r}")
+        errors.append(f"[{table}].fixture missing or not a file: {fixture!r}")
     fixture_parts = Path(fixture).parts[-2:] if fixture else ()
     tests = section.get("tests", [])
     by_runtime: dict[str, int] = {}
     for idx, entry in enumerate(tests):
-        where = f"[[inference_count.tests]][{idx}]"
+        where = f"[[{table}.tests]][{idx}]"
         runtime = str(entry.get("runtime", "")).strip()
         path_rel = str(entry.get("path", "")).strip()
         symbol = str(entry.get("entry", "")).strip()
@@ -617,11 +621,47 @@ def inference_count_errors(contract: dict, applies_to: list, repo_root: Path) ->
         by_runtime[runtime] = by_runtime.get(runtime, 0) + 1
     for runtime in applies_to:
         if not by_runtime.get(runtime):
-            errors.append(
-                f"[inference_count] has no valid test for {runtime!r} -- every streaming "
-                "runtime must count its inferences per sentence"
-            )
+            errors.append(f"[{table}] has no valid test for {runtime!r} -- {missing}")
     return errors, checked
+
+
+def inference_count_errors(contract: dict, applies_to: list, repo_root: Path) -> tuple[list[str], int]:
+    """Check [inference_count]: each runtime has a test that counts inferences.
+
+    Every runtime of [meta].applies_to needs at least one [[inference_count.tests]]
+    entry whose test file exists, calls ``entry`` (a streaming entry point of
+    that runtime) and, unless ``uses_fixture = false`` with a ``reason``,
+    reads the shared split cases of ``fixture``. Before issue #1089 only the
+    WASM runtime counted inferences, so a #1017-style double synthesis in any
+    other runtime passed every test.
+    """
+    return _per_runtime_test_errors(
+        contract,
+        applies_to,
+        repo_root,
+        "inference_count",
+        "every streaming runtime must count its inferences per sentence",
+    )
+
+
+# --- [non_streaming]: the whole text, sentence by sentence (issue #1503) ----
+
+
+def non_streaming_errors(contract: dict, applies_to: list, repo_root: Path) -> tuple[list[str], int]:
+    """Check [non_streaming]: each runtime's non-streaming entry goes by sentence.
+
+    Same rules as [inference_count], for the entry points that return the
+    audio of the whole text at once. Before issue #1503 Rust / Go / C# / WASM
+    synthesized plain text as one utterance there while Python and C++
+    synthesized each sentence, and no test compared them.
+    """
+    return _per_runtime_test_errors(
+        contract,
+        applies_to,
+        repo_root,
+        "non_streaming",
+        "every runtime must synthesize non-streaming plain text one sentence at a time",
+    )
 
 
 # --- [iterator_cancel]: ending the C API iterator early (issue #1416) -------
@@ -882,6 +922,8 @@ def main() -> int:
     errors.extend(cli_errs)
     count_errs, count_tests = inference_count_errors(contract, applies_to, REPO_ROOT)
     errors.extend(count_errs)
+    nonstream_errs, nonstream_tests = non_streaming_errors(contract, applies_to, REPO_ROOT)
+    errors.extend(nonstream_errs)
     cancel_errs, cancel_checked = iterator_cancel_errors(contract, REPO_ROOT, applies_to)
     errors.extend(cancel_errs)
 
@@ -895,6 +937,7 @@ def main() -> int:
         f"{len(applies_to)} runtimes' streaming entry points and "
         f"{names_checked} chunk type / field names found in source, "
         f"{cli_checked} CLI --streaming checks, {count_tests} inference-count tests, "
+        f"{nonstream_tests} non-streaming tests, "
         f"{cancel_checked} iterator-cancel checks"
     )
     return 0

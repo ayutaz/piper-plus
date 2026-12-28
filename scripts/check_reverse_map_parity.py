@@ -159,7 +159,9 @@ CLI_WIRING: dict[str, dict[str, object]] = {
         # check vacuous (caught by mutation: replacing the call kept the gate
         # green). Pin the assignment at the call site.
         "pua_default": "builtin = builtin_pua_names();",
-        "cli_file": "src/rust/piper-cli/src/main.rs",
+        # The text timing moved from the CLI into PiperVoice::synthesize_with_timing
+        # (#1503); the CLI calls that, so the wiring is checked there.
+        "cli_file": "src/rust/piper-core/src/voice.rs",
         "cli_call": "timing::resolve_timing_tokens(",
         "forbidden_in_cli": ["build_phoneme_id_reverse_map("],
         "test_file": "src/rust/piper-core/src/timing.rs",

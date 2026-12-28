@@ -48,7 +48,8 @@
 //	    }
 //	    defer voice.Close()
 //
-//	    // Synthesize text to speech.
+//	    // Synthesize text to speech, one sentence at a time, each sentence
+//	    // followed by SentenceSilence (default 0.2 s).
 //	    result, err := voice.Synthesize(context.Background(), "Hello, world!",
 //	        piperplus.WithLanguage("en"),
 //	        piperplus.WithNoiseScale(0.4),
@@ -158,6 +159,11 @@
 //	    result.Durations, phonemeTokens, 22050, piperplus.DefaultHopLength,
 //	)
 //	tsv := timing.ToTSV()
+//
+// Plain text of several sentences is several inferences: walk
+// [SynthesisResult.SentenceSpans] and shift each sentence's timing by its
+// Offset (docs/spec/phoneme-timing-contract.toml [concatenation]), as the
+// CLI's --output-timing does.
 //
 // # Device Selection
 //

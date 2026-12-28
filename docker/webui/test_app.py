@@ -155,6 +155,22 @@ _G2P_SSML = _load_g2p_module("ssml")
 _G2P_BASE = _load_g2p_module("base")
 
 
+def _load_text_splitter():
+    """The runtime's text_splitter.py, which the WebUI image copies beside
+    app.py as ``piper_plus_text_splitter`` (stdlib only). Loaded from the
+    source tree under a private name, as the image runs that file."""
+    path = _REPO_ROOT / "src" / "python_run" / "piper_plus" / "text_splitter.py"
+    module_name = "_webui_test_piper_plus_text_splitter"
+    spec = importlib.util.spec_from_file_location(module_name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+_TEXT_SPLITTER = _load_text_splitter()
+
+
 # Execute only the function definitions in a minimal namespace
 _ns: dict = {
     "_SHORT_TEXT_THRESHOLD": _SHORT_TEXT_THRESHOLD,
@@ -669,6 +685,9 @@ def _load_synthesize(phoneme_ids, config, session, calls):
             list(phoneme_ids),
             [None] * len(phoneme_ids),
         ),
+        # Plain text is split and each sentence gets the silence (#1503).
+        "split_sentences": _TEXT_SPLITTER.split_sentences,
+        "_SENTENCE_SILENCE": 0.2,
         **_REQUEST_CHECKS,
     }
 
@@ -753,7 +772,10 @@ class TestSynthesizeShortText:
         assert durations is session.durations
         assert (hop_size, sample_rate) == (512, 44100)
         assert result[0] == 44100
-        assert len(result[1]) == 100
+        # The trimmed sentence, then the sentence silence
+        # (trunc(0.2 * 44100), [non_streaming] of streaming-api-contract).
+        assert len(result[1]) == 100 + int(0.2 * 44100)
+        assert not result[1][100:].any()
 
     @pytest.mark.parametrize("hop", ["512", True, 0, -256, 512.5, None])
     def test_trim_hop_falls_back_to_the_default_like_infer_onnx(self, hop):
@@ -985,6 +1007,8 @@ def _synthesize_for_kind(
         "SSMLParser": _G2P_SSML.SSMLParser,
         "Phonemizer": _G2P_BASE.Phonemizer,
         "_SSML_SENTENCE_SILENCE": 0.2,
+        "split_sentences": _TEXT_SPLITTER.split_sentences,
+        "_SENTENCE_SILENCE": 0.2,
     }
     for name in (
         "_get_session",
@@ -1745,6 +1769,9 @@ def _load_app_synthesize(
         "resolve_language_id": _ns["resolve_language_id"],
         "check_text_language_without_map": _ns["check_text_language_without_map"],
         "LanguageNotInModelError": _ns["LanguageNotInModelError"],
+        # app.py imports it from piper_plus.text_splitter, or the image's
+        # copy piper_plus_text_splitter (#1503).
+        "split_sentences": _TEXT_SPLITTER.split_sentences,
     }
     for node in _tree.body:
         if isinstance(node, ast.Assign):
@@ -2013,7 +2040,8 @@ class TestSynthesizeSsml:
         assert np.all(audio[_MARK_SAMPLES:] == 0)
 
     def test_plain_text_is_one_utterance(self):
-        """Plain text keeps the one-call path (no SSML parsing, no silence)."""
+        """Plain text is not parsed as SSML: one sentence is one run (no
+        break silence), followed by the sentence silence (#1503)."""
         calls: list = []
         synthesize = _load_app_synthesize(
             22050, _MarkerSession(), calls, sentence_silence=0.2
@@ -2021,4 +2049,75 @@ class TestSynthesizeSsml:
         text = 'Hello <break time="500ms"/> world, how are you?'
         _, audio = synthesize(text, "model.onnx", 0, "en", 0.4, 1.0, 0.5)
         assert _speech_steps(calls) == [(text, 1.0)]
-        assert len(audio) == _MARK_SAMPLES
+        assert len(audio) == _MARK_SAMPLES + int(0.2 * 22050)
+        assert np.all(audio[:_MARK_SAMPLES] != 0)
+        assert not audio[_MARK_SAMPLES:].any()
+
+
+# ---------------------------------------------------------------------------
+# Plain text sentence by sentence (#1503)
+# ---------------------------------------------------------------------------
+# docs/spec/streaming-api-contract.toml [non_streaming]: plain text is split by
+# the text-splitter contract, each sentence is phonemized and run once, in
+# order, and every sentence (the last one included) is followed by
+# trunc(sentence_silence * sample_rate) zero samples, sentence_silence being
+# the default 0.2 s (the UI has no setting). The cases are the shared
+# tests/fixtures/text_splitter/contract.json ``split_cases``.
+_SPLIT_CASES = json.loads(
+    _find_fixture("tests/fixtures/text_splitter/contract.json").read_text(
+        encoding="utf-8"
+    )
+)["split_cases"]
+_NON_STREAMING_SENTENCE_SILENCE = 0.2
+
+
+class _IdLengthMarkerSession(_MarkerSession):
+    """Each run returns one marker sample per input ID, so a sentence's audio
+    has its own length and the order of the sentences shows in the output."""
+
+    def run(self, _output_names, feed):
+        self.feeds.append(feed)
+        return [np.full((1, 1, feed["input"].shape[1]), 0.5, dtype=np.float32)]
+
+
+class TestSynthesizeSentenceBySentence:
+    @pytest.mark.parametrize("sample_rate", [22050, 44100])
+    @pytest.mark.parametrize(
+        "case", _SPLIT_CASES, ids=[repr(c["input"]) for c in _SPLIT_CASES]
+    )
+    def test_one_run_per_sentence_and_silence_after_each(self, case, sample_rate):
+        calls: list = []
+        session = _IdLengthMarkerSession()
+        synthesize = _load_app_synthesize(sample_rate, session, calls)
+        result = synthesize(case["input"], "model.onnx", 0, "en", 0.4, 1.0, 0.5)
+
+        expected = case["expected"]
+        # One G2P call and one run per sentence, in order.
+        assert [text for text, _scale in _speech_steps(calls)] == expected
+        assert len(session.feeds) == len(expected)
+        if not expected:
+            assert result is None
+            return
+        returned_rate, audio = result
+        assert returned_rate == sample_rate
+        silence = int(_NON_STREAMING_SENTENCE_SILENCE * sample_rate)
+        parts = []
+        for sentence in expected:
+            # The fake G2P gives BOS + one ID per character + EOS.
+            parts.append(
+                np.full(max(1, len(sentence)) + 2, _MARK_VALUE, dtype=np.int16)
+            )
+            parts.append(np.zeros(silence, dtype=np.int16))
+        np.testing.assert_array_equal(audio, np.concatenate(parts))
+
+    def test_sentence_silence_is_the_default(self):
+        """The plain-text silence is the contract's default_sentence_silence."""
+        ns: dict = {}
+        for node in _tree.body:
+            if (
+                isinstance(node, ast.Assign)
+                and isinstance(node.targets[0], ast.Name)
+                and node.targets[0].id == "_SENTENCE_SILENCE"
+            ):
+                exec(ast.unparse(node), ns)  # noqa: S102
+        assert ns.get("_SENTENCE_SILENCE") == _NON_STREAMING_SENTENCE_SILENCE

@@ -2349,6 +2349,9 @@ class PiperVoice:
 
         Multi-sentence input is handled by accumulating cumulative ``start_ms``
         offsets across sentences, including any ``sentence_silence`` gap.
+        The audio is the audio :meth:`synthesize` writes: a short plain text
+        (Strategy C) has its padding before and after every sentence, and
+        the timings are shifted past it.
 
         Examples
         --------
@@ -2430,8 +2433,22 @@ class PiperVoice:
             )
             num_silence_samples = int(sentence_silence * self.config.sample_rate)
             all_raw_frames: list[bytes] = []
+            # Strategy C, decided once on the whole text and put around every
+            # sentence's audio, as synthesize_stream_raw does (Issue #1503).
+            break_frame = (
+                bytes(
+                    int(self.config.sample_rate * SILENCE_PAD_MS / 1000)
+                    * _BYTES_PER_SAMPLE
+                )
+                if is_short_text(text)
+                else b""
+            )
 
             for phonemes in sentence_phonemes:
+                if break_frame:
+                    wf.writeframes(break_frame)
+                    all_raw_frames.append(break_frame)
+                    emitted_samples += len(break_frame) // _BYTES_PER_SAMPLE
                 # Captured before this sentence's audio is written, so it is
                 # the position this sentence occupies in the stream.
                 offset_ms = emitted_samples / self.config.sample_rate * 1000.0
@@ -2502,6 +2519,11 @@ class PiperVoice:
                                 duration_ms=p.duration_ms,
                             )
                         )
+
+                if break_frame:
+                    wf.writeframes(break_frame)
+                    all_raw_frames.append(break_frame)
+                    emitted_samples += len(break_frame) // _BYTES_PER_SAMPLE
 
                 if sentence_silence > 0:
                     silence_frame = bytes(num_silence_samples * _BYTES_PER_SAMPLE)

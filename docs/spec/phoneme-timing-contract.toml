@@ -112,7 +112,7 @@ on_length_mismatch = "leave_entries_untouched"
 # Rust CLI on a 66-id utterance. C++ moved to the emitted-sample basis in
 # #662 and Python in #660; rust / go followed in #697.
 basis = "emitted_interleaved_samples / (sample_rate * channels) * 1000"
-conformance = "python, cpp, rust, go: emitted samples. csharp, js: cursor sum (they do not own the output stream; the embedding application does)."
+conformance = "python, cpp, rust, go, js: emitted samples (js since #1503: PiperPlus.synthesize returns the joined sentences and their silences, and total_duration_ms is the length of that audio). csharp: the largest end_ms (TimingWriter is handed the timings, not the stream; the CLI does not pass the emitted sample count)."
 
 [calculation.frame_quantization]
 # The `durations` tensor is exported BEFORE `torch.ceil`, but the decoder
@@ -243,7 +243,7 @@ frame_fields_advisory_across_units = true
 # start_frame/end_frame truncate on division, so they may drift by <= 1 frame
 # per inter-unit silence gap. Compare milliseconds, not frames, across units.
 aggregate_total_duration_ms = "the emitted stream length (offset after the last unit, inter-unit silence included) -- NOT the sum of the per-unit cursor walks, which understates it by the pre-ceil gap of #653"
-aggregate_total_duration_ms_conformance = "python: conformant (voice.py tracks the emitted sample count). cpp: conformant since #662 -- outputTimingsAsJSON gained an overload that takes the emitted sample count, and the CLI records it in every sink that writes timing (--output_file, --output_dir, `-f -`, --output-raw), each verified against what that sink actually received; --streaming refuses --output-timing since #1089, as every runtime CLI does. The 5-argument overload is kept, with its max(end_ms) fallback, because the symbol is exported from libpiper_plus and changing the signature would break the ABI; callers that cannot supply the count still get the old, understated value."
+aggregate_total_duration_ms_conformance = "python: conformant (voice.py tracks the emitted sample count). cpp: conformant since #662 -- outputTimingsAsJSON gained an overload that takes the emitted sample count, and the CLI records it in every sink that writes timing (--output_file, --output_dir, `-f -`, --output-raw), each verified against what that sink actually received; --streaming refuses --output-timing since #1089, as every runtime CLI does. The 5-argument overload is kept, with its max(end_ms) fallback, because the symbol is exported from libpiper_plus and changing the signature would break the ABI; callers that cannot supply the count still get the old, understated value. rust (PiperVoice::synthesize_with_timing), go (the CLI's --output-timing) and js (PiperPlus.synthesize): conformant since #1503, where non-streaming plain text became one inference per sentence; the total includes the silence after the last sentence. csharp: not conformant (TimingWriter reports the largest end_ms, [calculation.total_duration_ms])."
 # History: Python advanced the offset by the SUM OF THE UNIT'S DURATIONS
 # (`cumulative_ms += timing.total_duration_ms`) until issue #660. Because the
 # durations tensor is exported pre-ceil (#653) that offset was 0.55-0.83x of
@@ -269,10 +269,10 @@ channels_in_divisor = true
 # Runtimes that run exactly one inference per text are trivially conformant:
 # the first unit's offset is 0, so their output is unchanged by this section.
 single_inference = []
-# csharp ships the formatter only: PiperPlus.Core/Inference/TimingWriter.cs has
-# no production caller, so there is no aggregation site to conform. Whoever
-# wires it into a synthesis path must implement this section.
-no_production_caller = ["csharp"]
+# Empty since #1503: the C# CLI's text path (TextStreaming.SynthesizeJoined)
+# shifts each sentence by the emitted samples, as this section says, and
+# PiperPlus.Cli.Tests/NonStreamingSentenceTests.cs checks the shift.
+no_production_caller = []
 intentionally_timing_less = [
   "rust phoneme-silence segmented synthesis (multiple inferences; timing rejected)",
   "go phoneme-silence segmented synthesis (multiple inferences; timing rejected)",
@@ -285,7 +285,7 @@ intentionally_timing_less = [
 single_unit_direct = ["cpp phonemesToAudio", "cpp phonemeIdsToWavFile"]
 # Why each list holds what it holds (check_contract_consumers.py: every
 # exemption carries a reason).
-reasons = { single_inference = "No runtime runs exactly one inference per text on every timing path today; the list stays as the place to name one, and the gate keeps the segmented runtimes (phoneme_silence_timing = 'reject') out of it.", no_production_caller = "When this list was written PiperPlus.Core's TimingWriter had no caller in a synthesis path. Since #800 the C# CLI calls it (TimingOutput.WriteTimingOutput, and CalculateTiming in SynthesizeWithPhonemeSilence, which shifts each unit by the emitted samples); the entry is kept until that path is checked against this section ([[known_differences]] C# CLI).", intentionally_timing_less = "These paths run several inferences but publish no timing by design (the Rust and Go CLIs reject --output-timing with --phoneme-silence; WASM streaming / SSML and the C++ SSML branch return audio only), so there is no offset to compute.", single_unit_direct = "These C++ entry points synthesize one unit and assign its timing straight into the caller's result, so the first-unit offset of 0 is the whole rule." }
+reasons = { single_inference = "No runtime runs exactly one inference per text on every timing path today; the list stays as the place to name one, and the gate keeps the segmented runtimes (phoneme_silence_timing = 'reject') out of it.", no_production_caller = "A runtime whose formatter has no caller in a synthesis path. csharp was listed until #1503: since #800 the C# CLI calls TimingWriter (TimingOutput.WriteTimingOutput, CalculateTiming in SynthesizeWithPhonemeSilence), and since #1503 its non-streaming text goes by sentence with each sentence shifted by the emitted samples, checked by PiperPlus.Cli.Tests/NonStreamingSentenceTests.cs.", intentionally_timing_less = "These paths run several inferences but publish no timing by design (the Rust and Go CLIs reject --output-timing with --phoneme-silence; WASM streaming / SSML and the C++ SSML branch return audio only), so there is no offset to compute.", single_unit_direct = "These C++ entry points synthesize one unit and assign its timing straight into the caller's result, so the first-unit offset of 0 is the whole rule." }
 
 # Source-backed evidence for runtimes whose phoneme-silence path performs
 # multiple inferences but deliberately rejects timing output. The gate checks

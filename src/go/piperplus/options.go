@@ -54,7 +54,7 @@ type SynthesisOptions struct {
 	NoiseScale       float32
 	LengthScale      float32
 	NoiseW           float32
-	SentenceSilence  float64            // seconds of silence between sentences (default 0.2)
+	SentenceSilence  float64            // seconds of silence after each sentence (default 0.2)
 	PhonemeSilence   map[string]float64 // phoneme -> seconds of silence to insert after it (nil = use the WithPhonemeSilenceLoad default; empty = disabled)
 	SpeakerEmbedding []float32          // pre-computed speaker embedding (nil = none; sid still gets SpeakerID)
 }
@@ -195,8 +195,10 @@ func validateScales(noiseScale, lengthScale, noiseW float32) error {
 	return checkScale("noise-w-out-of-range", "noise_w", noiseW, noiseWMin, noiseWMinInclusive)
 }
 
-// WithSentenceSilence sets the silence duration (in seconds) inserted between
-// sentences during streaming synthesis.
+// WithSentenceSilence sets the silence duration (in seconds) after each
+// sentence: Voice.Synthesize adds trunc(seconds * sample_rate) zero samples
+// after every plain-text sentence, the last included; SynthesizeStream puts
+// it between sentences; SSML ends the document with it once.
 func WithSentenceSilence(seconds float64) SynthesisOption {
 	return func(o *SynthesisOptions) { o.SentenceSilence = seconds }
 }

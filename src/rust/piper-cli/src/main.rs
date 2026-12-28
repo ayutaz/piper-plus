@@ -883,26 +883,11 @@ fn parse_phoneme_silence(values: &[String]) -> Result<HashMap<String, f32>> {
 /// `plain_sentence_silence_samples`、#1080)。f32 のまま掛けると
 /// 16000 Hz × 0.251 s が 4016 でなく 4015 になる。
 fn append_silence(audio: &mut Vec<i16>, sample_rate: u32, silence_seconds: f32) {
-    let seconds = f32_as_decimal_f64(silence_seconds);
-    if seconds > 0.0 {
-        let num_samples = (seconds * f64::from(sample_rate)) as usize;
-        audio.extend(std::iter::repeat_n(0i16, num_samples));
-    }
-}
-
-/// `--sentence-silence` を、合成したテキストの末尾に足す。SSML (パーサの
-/// 検出規則) はライブラリの合成経路が文書の最後に 1 回足すので
-/// (`SynthesisParams::sentence_silence`、`docs/spec/ssml-contract.toml`
-/// `[synthesis]`、#1080)、ここでは足さない (二重にしない)。
-fn append_sentence_silence(
-    audio: &mut Vec<i16>,
-    sample_rate: u32,
-    silence_seconds: f32,
-    synthesized_text: &str,
-) {
-    if !synthesized_ends_with_silence(synthesized_text) {
-        append_silence(audio, sample_rate, silence_seconds);
-    }
+    let num_samples = piper_plus::segments::plain_sentence_silence_samples(
+        sample_rate,
+        f32_as_decimal_f64(silence_seconds),
+    );
+    audio.extend(std::iter::repeat_n(0i16, num_samples));
 }
 
 /// ライブラリがこのテキストの合成結果に文末無音を付け済みか (SSML の文書)。
@@ -944,8 +929,6 @@ fn build_synthesis_params(
     .with_scales(resolve_cli_scales(cli, config)))
 }
 
-/// `--text` の合成結果から音素タイミングを組み立てる。モデルが durations を
-/// 返さないときは `None`。
 /// Why a synthesis has no durations (so no phoneme timing): the engine's
 /// `piper-plus: durations: wrong-dtype (...)` warning, `missing` for a graph
 /// without a durations output, else `unavailable` (an SSML synthesis joins
@@ -958,74 +941,6 @@ fn durations_unavailable(engine: &OnnxEngine) -> String {
     } else {
         "piper-plus: durations: unavailable (this synthesis has no aligned durations)".to_string()
     }
-}
-
-fn text_timing(
-    result: &piper_plus::SynthesisResult,
-    config: &piper_plus::config::VoiceConfig,
-) -> Result<Option<piper_plus::timing::TimingResult>> {
-    let phoneme_id_map = &config.phoneme_id_map;
-    let Some(ref durations) = result.durations else {
-        return Ok(None);
-    };
-    // 音素名は config の phoneme_id_map から逆引きする (issue #656)。以前は
-    // `ph_0`, `ph_1`, ... という連番プレースホルダを出していたため、timing
-    // 出力から音素を識別できず lip-sync 等の用途で使えなかった。
-    //
-    // ID 列は `result.phoneme_ids` (実際に推論へ渡したもの) を使う。
-    // `phonemize_to_ids(text)` を再実行して対応付けるのは誤りで、Strategy C が
-    // 10 文字以下のテキストを `<break time="300ms"/>` で SSML ラップするため
-    // 合成に使う音素列がテキスト由来のものと別物になる (実測: "Sol" で ID 11 個に
-    // 対し durations 111 個)。Strategy A の padding も前方に pad を挿入して
-    // index をずらす。
-    let (tokens, resolved) = piper_plus::timing::resolve_timing_tokens(
-        result.phoneme_ids.as_deref(),
-        durations.len(),
-        phoneme_id_map,
-        None,
-    );
-    if !resolved {
-        // 長さが合わないなら対応が取れない。誤った音素名を出すより
-        // プレースホルダのほうが害が小さい。
-        tracing::warn!(
-            "phoneme id count ({:?}) differs from durations ({}); \
-             falling back to positional labels because the \
-             id-to-duration alignment cannot be trusted",
-            result.phoneme_ids.as_deref().map(<[i64]>::len),
-            durations.len()
-        );
-    }
-    let mut timing = piper_plus::timing::durations_to_timing(
-        durations,
-        &tokens,
-        result.sample_rate,
-        // Frames are audio.hop_size samples long, as in the trims (#1084).
-        config.audio.resolved_hop_size() as usize,
-    )?;
-    // PAD / BOS / EOS の entry を落とす (contract [calculation.special_ids])。
-    // walk の後に掛けるので残った entry の位置は動かない。
-    if let Some(ids) = result.phoneme_ids.as_deref() {
-        piper_plus::timing::drop_special_id_entries(&mut timing, ids);
-    }
-    // total は「呼び出し元が受け取るストリームの長さ」。cursor の合計ではない —
-    // cursor は trim された padding / EOS 区間も数えるため、実 WAV を超過する
-    // (実測 105.3%)。C++ は #662 で、Python は #660 で同じ基準に移っている。
-    timing.total_duration_ms = result.audio.len() as f64 / f64::from(result.sample_rate) * 1000.0;
-    // Strategy C prepends silence to the AUDIO, so every entry sits that much
-    // later in the stream the caller receives. durations describe the
-    // synthesized speech only, so the shift has to be applied here or
-    // short-text timing reads 300 ms early (#694 introduced the padding; this
-    // keeps the timestamps pointing at the delivered WAV). total は上で
-    // result.audio から取っており、その audio には Strategy C の前後無音が
-    // 既に含まれるので、offset は足さない (足すと 300 ms の二重計上になる)。
-    let offset_ms = result.leading_silence_seconds * 1000.0;
-    if offset_ms > 0.0 {
-        for entry in &mut timing.phonemes {
-            entry.start_ms += offset_ms;
-            entry.end_ms += offset_ms;
-        }
-    }
-    Ok(Some(timing))
 }
 
 /// 音素タイミングを `format` (json, tsv, srt) の文字列にする。
@@ -1503,7 +1418,7 @@ fn run() -> Result<()> {
         anyhow::bail!("--text and --batch are mutually exclusive");
     }
 
-    // --output-timing は --text の一括合成でだけ書ける。ほかの入力では
+    // --output-timing は --text の非ストリーミング合成でだけ書ける。ほかの入力では
     // 黙って無視せず、モデルを読む前に止める (--streaming は上で拒否済み)。
     if cli.output_timing.is_some() && cli.text.is_none() {
         anyhow::bail!(
@@ -1728,22 +1643,17 @@ fn run() -> Result<()> {
             } else {
                 line.to_string()
             };
+            // 行を文ごとに合成し、各文の後に --sentence-silence の無音を
+            // ライブラリが足す (SSML は 1 単位で文書の最後に 1 回、#1503)。
             let result = voice
                 .synthesize_with_params(&text_to_synth, &params)
                 .with_context(|| format!("Synthesis failed for line {}", idx))?;
 
-            // --sentence-silence: 文末に無音を追加
             let sample_rate = result.sample_rate;
             let audio_seconds = result.audio_seconds;
             let infer_seconds = result.infer_seconds;
             let rtf = result.real_time_factor();
-            let mut audio_data = result.audio;
-            append_sentence_silence(
-                &mut audio_data,
-                sample_rate,
-                cli.sentence_silence,
-                &text_to_synth,
-            );
+            let audio_data = result.audio;
 
             let filename = format!("{:04}.wav", idx);
             let path = output_dir.join(&filename);
@@ -1781,7 +1691,7 @@ fn run() -> Result<()> {
 
         let custom_dict = load_custom_dict(&cli.custom_dicts);
 
-        // 通常の --text モード (一括合成)
+        // 通常の --text モード (非ストリーミング: 文ごとに合成してつなぐ)
         let text_to_synth = if let Some(ref dict) = custom_dict {
             let modified = dict.apply_to_text(text);
             if modified != *text {
@@ -1805,9 +1715,21 @@ fn run() -> Result<()> {
         let speaker_emb =
             cli_speaker_embedding_for_model(&cli, speaker_emb, voice.engine().capabilities());
         let params = build_synthesis_params(&cli, voice.config(), speaker_emb)?;
-        let result = voice
-            .synthesize_with_params(&text_to_synth, &params)
-            .context("Failed to synthesize text")?;
+        // 文ごとに合成し、各文の後に --sentence-silence の無音をライブラリが
+        // 足す (SSML は 1 単位で文書の最後に 1 回、#1503)。timing を出すときは
+        // つないだ音声に対する timing も同じ合成から取る
+        // (`docs/spec/phoneme-timing-contract.toml` `[concatenation]`)。
+        let wants_timing = cli.timing.is_some() || cli.output_timing.is_some();
+        let (result, timing) = if wants_timing {
+            voice
+                .synthesize_with_timing(&text_to_synth, &params)
+                .context("Failed to synthesize text")?
+        } else {
+            let result = voice
+                .synthesize_with_params(&text_to_synth, &params)
+                .context("Failed to synthesize text")?;
+            (result, None)
+        };
 
         tracing::info!(
             "Synthesized: {:.3}s audio, {:.3}s infer, RTF={:.3}",
@@ -1822,20 +1744,17 @@ fn run() -> Result<()> {
         // as it was.
         // The text is rendered here too, so a format error stops the run
         // before the WAV is written.
-        let legacy_timing = match cli.timing {
-            Some(ref format) => Some(match text_timing(&result, voice.config()) {
-                Ok(Some(timing)) => Ok(Some(format!("{}\n", format_timing(&timing, format)?))),
-                Ok(None) => Ok(None),
-                Err(e) => Err(e),
+        let legacy_timing: Option<Result<Option<String>>> = match cli.timing {
+            Some(ref format) => Some(match timing {
+                Some(ref timing) => Ok(Some(format!("{}\n", format_timing(timing, format)?))),
+                None => Ok(None),
             }),
             None => None,
         };
         let output_timing = match cli.output_timing {
             Some(ref path) => {
-                let timing =
-                    text_timing(&result, voice.config()).context("Timing extraction failed")?;
                 let text = match timing {
-                    Some(timing) => Some(timing_text(&timing, &cli.timing_format)?),
+                    Some(ref timing) => Some(timing_text(timing, &cli.timing_format)?),
                     None => None,
                 };
                 Some((path, text))
@@ -1844,15 +1763,8 @@ fn run() -> Result<()> {
         };
         let no_durations = durations_unavailable(voice.engine());
 
-        // --sentence-silence: 文末に無音を追加 (SSML はライブラリが足す)
         let sample_rate = result.sample_rate;
-        let mut audio_data = result.audio;
-        append_sentence_silence(
-            &mut audio_data,
-            sample_rate,
-            cli.sentence_silence,
-            &text_to_synth,
-        );
+        let audio_data = result.audio;
 
         // 出力
         if cli.output_raw {
@@ -2374,7 +2286,7 @@ mod tests {
             phoneme_ids: Some(vec![10, 11]),
             leading_silence_seconds: 0.0,
         };
-        text_timing(&result, &config)
+        piper_plus::voice::synthesis_timing(&result, &config)
             .unwrap()
             .expect("durations give timing")
     }
@@ -2465,14 +2377,15 @@ mod tests {
     #[test]
     fn sentence_silence_is_not_added_twice_for_ssml() -> Result<()> {
         // #1080: the library's SSML path ends the document with the sentence
-        // silence (SynthesisParams::sentence_silence); the CLI must not add
-        // it again. Plain text still gets it from the CLI.
+        // silence (SynthesisParams::sentence_silence); `--streaming` must not
+        // add it again after an SSML chunk. A plain chunk gets it from the
+        // CLI (the library's stream adds none). The non-streaming paths take
+        // the silence from the library only (#1503).
+        assert!(!synthesized_ends_with_silence("hello"));
+        assert!(synthesized_ends_with_silence("<speak>hello</speak>"));
         let mut plain = vec![1i16; 3];
-        append_sentence_silence(&mut plain, 22050, 0.2, "hello");
+        append_silence(&mut plain, 22050, 0.2);
         assert_eq!(plain.len(), 3 + 4410);
-        let mut ssml = vec![1i16; 3];
-        append_sentence_silence(&mut ssml, 22050, 0.2, "<speak>hello</speak>");
-        assert_eq!(ssml.len(), 3);
         let cli = Cli::try_parse_from(["piper-plus", "--sentence-silence", "0.03"])?;
         let params = build_synthesis_params(&cli, &VoiceConfig::from_json_str("{}")?, None)?;
         assert_eq!(params.sentence_silence, 0.03);
@@ -2485,6 +2398,10 @@ mod tests {
         // f32 flag) * sample_rate) samples, as Python's
         // `synthesize_stream_raw` does with int(sentence_silence * sr). Reads
         // `plain_sentence_silence_cases` from tests/fixtures/ssml/contract.json.
+        // Non-streaming: the flag reaches the library as
+        // `SynthesisParams::sentence_silence`, which adds
+        // `plain_sentence_silence_samples` after every sentence (#1503).
+        // `--streaming`: the CLI adds the same count after a plain chunk.
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../tests/fixtures/ssml/contract.json");
         let fixture: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
@@ -2511,8 +2428,18 @@ mod tests {
                 "--sentence-silence".to_string(),
                 seconds.to_string(),
             ])?;
+            assert!(!synthesized_ends_with_silence(text), "{id}");
+            let params = build_synthesis_params(&cli, &VoiceConfig::from_json_str("{}")?, None)?;
+            assert_eq!(
+                piper_plus::segments::plain_sentence_silence_samples(
+                    sample_rate,
+                    params.sentence_silence
+                ),
+                want,
+                "{id}"
+            );
             let mut audio = marker.to_vec();
-            append_sentence_silence(&mut audio, sample_rate, cli.sentence_silence, text);
+            append_silence(&mut audio, sample_rate, cli.sentence_silence);
             assert_eq!(&audio[..marker.len()], &marker, "{id}");
             assert_eq!(audio.len() - marker.len(), want, "{id}");
             assert!(audio[marker.len()..].iter().all(|s| *s == 0), "{id}");
@@ -2523,11 +2450,9 @@ mod tests {
     #[test]
     fn sentence_silence_follows_ssml_after_control_chars_are_stripped() {
         // The library strips Cc before SSML detection (input-sanitize
-        // contract), so U+001C<speak> is SSML there; the CLI must not add
-        // the sentence silence a second time.
-        let mut audio = vec![1i16; 3];
-        append_sentence_silence(&mut audio, 22050, 0.2, "\u{1c}<speak>hello</speak>");
-        assert_eq!(audio.len(), 3);
+        // contract), so U+001C<speak> is SSML there; `--streaming` must not
+        // add the sentence silence a second time.
+        assert!(synthesized_ends_with_silence("\u{1c}<speak>hello</speak>"));
     }
 
     #[test]

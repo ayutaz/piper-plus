@@ -43,6 +43,7 @@
 #include "language_detector.hpp"
 #include "library_path.h"
 #include "openjtalk_phonemize.hpp"
+#include "openjtalk_phonemize_utils.hpp"
 #include "ort_session_constants.hpp"
 #include "phoneme_ids.hpp"
 #include "phoneme_parser.hpp"
@@ -2692,6 +2693,21 @@ void phonemizeText(const Voice& voice, const std::string& rawText, PhonemizeResu
         Phoneme segmentEos = U'$';
         phonemizePlain(segmentText, segmentPhonemes, segmentProsody, segmentEos);
 
+        // openjtalk: a sentence OpenJTalk reads no phoneme of (Hangul, for
+        // one) is still a sentence, framed `^ EOS` as phonemize_japanese
+        // frames it, so it gets its inference and its sentence silence like
+        // in PiperVoice.synthesize (Issue #1503). Only for a whole sentence:
+        // the text around a [[ ]] block goes through phonemizePlain alone.
+        if (segmentPhonemes.empty() && voice.phonemizeConfig.phonemeType == OpenJTalkPhonemes &&
+            openjtalk_is_available()) {
+            const std::string eos = getQuestionType(segmentText);
+            const auto pua = phonemeToPua.find(eos);
+            const Phoneme eosPhoneme =
+                pua != phonemeToPua.end() ? pua->second : static_cast<Phoneme>(eos.at(0));
+            segmentPhonemes.push_back({U'^', eosPhoneme});
+            segmentProsody.push_back({{0, 0, 0}, {0, 0, 0}});
+        }
+
         // Add all sentences from this segment
         for (size_t i = 0; i < segmentPhonemes.size(); i++) {
             result.phonemes.push_back(std::move(segmentPhonemes[i]));
@@ -2716,20 +2732,17 @@ void phonemizeText(const Voice& voice, const std::string& rawText, PhonemizeResu
     };
 
     const bool multilingual = voice.phonemizeConfig.phonemeType == MultilingualPhonemes;
-    if (!multilingual && !hasBlock(textSegments)) {
-        // openjtalk text: the OpenJTalk phonemizer returns one sentence per
-        // sentence of the text.
-        for (const auto& segment : textSegments) {
-            addPlainText(segment.text);
-        }
-    } else {
+    {
         // Split at sentence ends as the Python runtime does
         // (PiperVoice.phonemize -> piper_plus.text_splitter; a [[ ]] block is
-        // never cut, Issue #1016): each sentence is one utterance, with the
-        // sentence silence after it. Multilingual text used to be one
-        // utterance however many sentences it had. A sentence with a
-        // [[ phonemes ]] block (Issue #1015) is joined into one utterance
-        // framed once in the model's layout (inline_phoneme_assembly.hpp).
+        // never cut, Issue #1016), for every phoneme_type: each sentence is
+        // one utterance, with the sentence silence after it. Multilingual
+        // text used to be one utterance however many sentences it had, and
+        // openjtalk text still was until #1503: the OpenJTalk wrapper drops
+        // every `sil`, so a whole text came back as one sentence. A sentence
+        // with a [[ phonemes ]] block (Issue #1015) is joined into one
+        // utterance framed once in the model's layout
+        // (inline_phoneme_assembly.hpp).
         const auto& idMap = voice.phonemizeConfig.phonemeIdMap;
         const auto phonemeType = static_cast<PhonemeTypeInt>(voice.phonemizeConfig.phonemeType);
         const auto sentences = splitTextToSentencesIn(text);

@@ -68,6 +68,9 @@ RUN python -m pip uninstall -y pip \
 
 # Copy WebUI application and entrypoint
 COPY docker/webui/app.py /app/app.py
+# app.py splits plain text into sentences with the runtime's splitter
+# (stdlib only; the image has no piper_plus runtime, #1503).
+COPY src/python_run/piper_plus/text_splitter.py /app/piper_plus_text_splitter.py
 COPY docker/webui/entrypoint.sh /app/entrypoint.sh
 RUN chmod +x /app/entrypoint.sh
 

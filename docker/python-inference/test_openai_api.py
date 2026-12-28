@@ -1563,6 +1563,14 @@ def short_text_engine(engine_factory, monkeypatch):
     return _build
 
 
+def _assert_speech_then_silence(audio, speech_samples: int, engine) -> None:
+    """One sentence: *speech_samples* of audio, then the sentence silence."""
+    silence = int(engine.sentence_silence * engine.sample_rate)
+    assert len(audio) == speech_samples + silence
+    assert np.all(np.asarray(audio)[:speech_samples] != 0)
+    assert np.all(np.asarray(audio)[speech_samples:] == 0)
+
+
 class TestShortTextMitigation:
     def test_short_input_lowers_noise_scales(self, short_text_engine):
         engine, session = short_text_engine([5, 6, 7, 5, 6])
@@ -1576,26 +1584,33 @@ class TestShortTextMitigation:
         fed = session.last_feed["input"][0].tolist()
         assert fed == [_BOS, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 0, 0, 0, _EOS]
         # 15 frames of audio; BOS + 5 front pads and 5 back pads + EOS go.
-        assert len(audio) == (15 - 6 - 6) * _HOP
+        # Then the sentence silence (Issue #1503).
+        _assert_speech_then_silence(audio, (15 - 6 - 6) * _HOP, engine)
 
     def test_long_bracketed_input_drops_the_eos_region(self, short_text_engine):
         ids = [_BOS] + [5] * 18 + [_EOS]
         engine, session = short_text_engine(ids)
         audio = engine.synthesize("x")
         assert session.last_feed["input"][0].tolist() == ids
-        assert len(audio) == (len(ids) - 1) * _HOP
+        _assert_speech_then_silence(audio, (len(ids) - 1) * _HOP, engine)
 
     def test_unbracketed_input_is_neither_padded_nor_trimmed(self, short_text_engine):
         engine, session = short_text_engine([5, 6, 7, 5, 6])
         audio = engine.synthesize("x")
         assert session.last_feed["input"][0].tolist() == [5, 6, 7, 5, 6]
-        assert len(audio) == 5 * _HOP
+        _assert_speech_then_silence(audio, 5 * _HOP, engine)
 
     def test_stream_applies_it_per_sentence(self, short_text_engine):
         engine, session = short_text_engine([_BOS, 5, 6, 7, _EOS])
-        pcm = b"".join(engine.synthesize_stream_pcm("One. Two."))
+        chunks = [
+            np.frombuffer(chunk, dtype="<i2")
+            for chunk in engine.synthesize_stream_pcm("One. Two.")
+        ]
         assert session.last_feed["input"].shape[1] == 15
-        assert len(pcm) == 2 * (15 - 6 - 6) * _HOP * 2
+        # Each sentence's chunk ends with the sentence silence (Issue #1503).
+        assert len(chunks) == 2
+        for chunk in chunks:
+            _assert_speech_then_silence(chunk, (15 - 6 - 6) * _HOP, engine)
 
 
 class TestStreamInferenceCount:
@@ -1654,6 +1669,329 @@ class TestStreamInferenceCount:
         with pytest.raises(StopIteration):
             next(stream)
         assert len(runs) == 1
+
+
+# ---- Non-streaming synthesis, sentence by sentence (Issue #1503) ----
+#
+# docs/spec/streaming-api-contract.toml [non_streaming]: an entry point that
+# returns the whole text's audio at once splits plain text by the
+# text-splitter contract, infers each sentence once, and lays out
+# [sentence audio (its own Strategy A / B and trims)] +
+# trunc(sentence_silence * sample_rate) zeros for every sentence, the last
+# included (default 0.2 s). Strategy C is not applied by this server
+# (short-text-contract.toml exceptions). The texts and sentences are the
+# shared ``split_cases`` of tests/fixtures/text_splitter/contract.json.
+
+_SPEECH_SAMPLE = 32767  # the fake model's constant 0.5, normalized to int16
+
+
+def _per_sentence_ids(sentence: str) -> list[int]:
+    # Long enough for no Strategy A padding; the length tells the sentences
+    # apart in the audio.
+    return [_BOS] + [5] * (20 + len(sentence)) + [_EOS]
+
+
+def _per_sentence_layout(sentences, silence_samples: int) -> np.ndarray:
+    parts: list[np.ndarray] = []
+    for sentence in sentences:
+        # A long bracketed input drops the EOS region (TestShortTextMitigation).
+        unit = (len(_per_sentence_ids(sentence)) - 1) * _HOP
+        parts.append(np.full(unit, _SPEECH_SAMPLE, dtype=np.int16))
+        parts.append(np.zeros(silence_samples, dtype=np.int16))
+    return np.concatenate(parts) if parts else np.zeros(0, dtype=np.int16)
+
+
+@pytest.fixture()
+def per_sentence_engine(engine_factory, monkeypatch):
+    """An engine whose phonemizer records each text and whose model counts runs."""
+    import inference as inference_mod
+
+    spoken: list[str] = []
+    runs: list[int] = []
+
+    def _phonemize(text, *_a, **_kw):
+        spoken.append(text)
+        ids = _per_sentence_ids(text)
+        return ids, [None] * len(ids)
+
+    monkeypatch.setattr(inference_mod, "text_to_phoneme_ids_and_prosody", _phonemize)
+    engine, session = engine_factory(
+        _PLAIN_INPUTS,
+        output_names=("output", "durations"),
+        run_outputs=_durations_outputs,
+    )
+    real_run = session.run
+
+    def _counting_run(*args, **kwargs):
+        runs.append(1)
+        return real_run(*args, **kwargs)
+
+    session.run = _counting_run
+    return engine, spoken, runs
+
+
+_NON_EMPTY_SPLIT_CASES = [c for c in _SPLIT_CASES if c["expected"]]
+
+
+class TestNonStreamingPerSentence:
+    """Every non-streaming entry point infers per sentence (Issue #1503)."""
+
+    def test_default_sentence_silence_is_0_2(self):
+        assert PiperInferenceEngine.sentence_silence == 0.2
+
+    @pytest.mark.parametrize(
+        "case", _SPLIT_CASES, ids=[c["input"] for c in _SPLIT_CASES]
+    )
+    def test_engine_synthesize_split_case(self, per_sentence_engine, case):
+        engine, spoken, runs = per_sentence_engine
+
+        audio = engine.synthesize(case["input"])
+
+        assert spoken == case["expected"], case["input"]
+        assert len(runs) == len(case["expected"]), case["input"]
+        np.testing.assert_array_equal(
+            audio,
+            _per_sentence_layout(case["expected"], int(0.2 * engine.sample_rate)),
+        )
+
+    @pytest.mark.parametrize(
+        "case", _NON_EMPTY_SPLIT_CASES, ids=[c["input"] for c in _NON_EMPTY_SPLIT_CASES]
+    )
+    def test_speech_endpoint_split_case(self, per_sentence_engine, monkeypatch, case):
+        engine, spoken, runs = per_sentence_engine
+        client = _ssml_client(engine, monkeypatch)
+
+        resp = client.post("/v1/audio/speech", json={"input": case["input"]})
+
+        assert resp.status_code == 200
+        assert spoken == case["expected"], case["input"]
+        assert len(runs) == len(case["expected"]), case["input"]
+        np.testing.assert_array_equal(
+            _wav_pcm(resp.content),
+            _per_sentence_layout(case["expected"], int(0.2 * engine.sample_rate)),
+        )
+
+    @pytest.mark.parametrize(
+        "case", _NON_EMPTY_SPLIT_CASES, ids=[c["input"] for c in _NON_EMPTY_SPLIT_CASES]
+    )
+    def test_get_synthesize_split_case(self, per_sentence_engine, monkeypatch, case):
+        engine, spoken, runs = per_sentence_engine
+        client = _ssml_client(engine, monkeypatch)
+
+        resp = client.get("/synthesize", params={"text": case["input"]})
+
+        assert resp.status_code == 200
+        assert spoken == case["expected"], case["input"]
+        assert len(runs) == len(case["expected"]), case["input"]
+        np.testing.assert_array_equal(
+            _wav_pcm(resp.content),
+            _per_sentence_layout(case["expected"], int(0.2 * engine.sample_rate)),
+        )
+
+    @pytest.mark.parametrize(
+        "case", _NON_EMPTY_SPLIT_CASES, ids=[c["input"] for c in _NON_EMPTY_SPLIT_CASES]
+    )
+    def test_streaming_speech_endpoint_matches_non_streaming(
+        self, per_sentence_engine, monkeypatch, case
+    ):
+        # stream=true sends the same samples, each sentence's chunk followed
+        # by its silence, as PiperVoice.synthesize_stream_raw does.
+        engine, spoken, runs = per_sentence_engine
+        client = _ssml_client(engine, monkeypatch)
+
+        with client.stream(
+            "POST", "/v1/audio/speech", json={"input": case["input"], "stream": True}
+        ) as resp:
+            body = b"".join(resp.iter_bytes())
+
+        assert resp.status_code == 200
+        assert spoken == case["expected"], case["input"]
+        assert len(runs) == len(case["expected"]), case["input"]
+        np.testing.assert_array_equal(
+            np.frombuffer(body[44:], dtype="<i2"),
+            _per_sentence_layout(case["expected"], int(0.2 * engine.sample_rate)),
+        )
+
+    def test_sentence_silence_is_truncated_not_rounded(self, per_sentence_engine):
+        engine, _spoken, _runs = per_sentence_engine
+        # 0.00007 s * 22050 Hz = 1.5435 samples: trunc 1, round 2.
+        engine.sentence_silence = 0.00007
+
+        audio = engine.synthesize("Hello. World!")
+
+        np.testing.assert_array_equal(
+            audio, _per_sentence_layout(["Hello.", "World!"], 1)
+        )
+
+    def test_zero_sentence_silence_joins_the_sentences(self, per_sentence_engine):
+        engine, _spoken, runs = per_sentence_engine
+        engine.sentence_silence = 0.0
+
+        audio = engine.synthesize("Hello. World!")
+
+        assert len(runs) == 2
+        np.testing.assert_array_equal(
+            audio, _per_sentence_layout(["Hello.", "World!"], 0)
+        )
+
+
+# ---- Phoneme timing, sentence by sentence (Issue #1503) ----
+#
+# synthesize_with_timing (POST /api/phoneme-timing) infers each sentence as
+# synthesize does (same split, Strategy A / B and trims) and shifts each
+# sentence's entries by the samples emitted before it: the earlier sentences'
+# audio plus trunc(sentence_silence * sample_rate) after each
+# (docs/spec/phoneme-timing-contract.toml [concatenation]).
+
+_FRAME_MS = _HOP / 22050 * 1000
+_MULTI_SENTENCE_SPLIT_CASES = [c for c in _SPLIT_CASES if len(c["expected"]) >= 2]
+
+
+@pytest.fixture()
+def timing_engine(engine_factory, monkeypatch):
+    """An engine whose encoder records each text and whose model counts runs."""
+    import inference as inference_mod
+
+    spoken: list[str] = []
+    runs: list[int] = []
+
+    def _encode(text, *_a, **_kw):
+        spoken.append(text)
+        ids = _per_sentence_ids(text)
+        return inference_mod.EncodedPhonemes(
+            phoneme_ids=ids,
+            prosody_features=[None] * len(ids),
+            id_tokens=[f"t{i}" for i in range(len(ids))],
+        )
+
+    monkeypatch.setattr(inference_mod, "_encode", _encode)
+    engine, session = engine_factory(
+        _PLAIN_INPUTS,
+        output_names=("output", "durations"),
+        run_outputs=_durations_outputs,
+    )
+    real_run = session.run
+
+    def _counting_run(*args, **kwargs):
+        runs.append(1)
+        return real_run(*args, **kwargs)
+
+    session.run = _counting_run
+    return engine, spoken, runs
+
+
+def _assert_per_sentence_timing(result, sentences, sample_rate: int) -> None:
+    """Each sentence's entries start at the samples emitted before it.
+
+    ``_per_sentence_ids`` has no PAD / BOS / EOS id of the timing walk
+    (0 / 1 / 2), so every id gets an entry, one frame each.
+    """
+    silence = int(0.2 * sample_rate)
+    entries = list(result["phonemes"])
+    emitted = 0
+    for sentence in sentences:
+        ids = _per_sentence_ids(sentence)
+        group, entries = entries[: len(ids)], entries[len(ids) :]
+        offset_ms = emitted / sample_rate * 1000.0
+        assert [e["phoneme"] for e in group] == [f"t{i}" for i in range(len(ids))]
+        for i, entry in enumerate(group):
+            assert entry["start_ms"] == pytest.approx(offset_ms + i * _FRAME_MS)
+            assert entry["end_ms"] == pytest.approx(offset_ms + (i + 1) * _FRAME_MS)
+        # The sentence's audio (EOS region trimmed) and its silence.
+        emitted += (len(ids) - 1) * _HOP + silence
+    assert entries == []
+
+
+class TestTimingPerSentence:
+    @pytest.mark.parametrize(
+        "case",
+        _MULTI_SENTENCE_SPLIT_CASES,
+        ids=[c["input"] for c in _MULTI_SENTENCE_SPLIT_CASES],
+    )
+    def test_engine_timing_split_case(self, timing_engine, case):
+        engine, spoken, runs = timing_engine
+
+        result = engine.synthesize_with_timing(case["input"])
+
+        assert spoken == case["expected"], case["input"]
+        assert len(runs) == len(case["expected"]), case["input"]
+        _assert_per_sentence_timing(result, case["expected"], engine.sample_rate)
+
+    @pytest.mark.parametrize(
+        "case",
+        _MULTI_SENTENCE_SPLIT_CASES,
+        ids=[c["input"] for c in _MULTI_SENTENCE_SPLIT_CASES],
+    )
+    def test_http_timing_split_case(self, timing_engine, monkeypatch, case):
+        engine, spoken, runs = timing_engine
+        client = _ssml_client(engine, monkeypatch)
+
+        resp = client.post("/api/phoneme-timing", json={"text": case["input"]})
+
+        assert resp.status_code == 200
+        assert spoken == case["expected"], case["input"]
+        assert len(runs) == len(case["expected"]), case["input"]
+        _assert_per_sentence_timing(resp.json(), case["expected"], engine.sample_rate)
+
+    def test_total_duration_is_last_offset_plus_its_walk(self, timing_engine):
+        # total_duration_ms stays the cursor walk (known_differences): the
+        # last sentence's offset plus its own walk.
+        engine, _spoken, _runs = timing_engine
+
+        result = engine.synthesize_with_timing("Hello. World!")
+
+        first = (len(_per_sentence_ids("Hello.")) - 1) * _HOP + int(0.2 * 22050)
+        last_walk = len(_per_sentence_ids("World!")) * _FRAME_MS
+        assert result["total_duration_ms"] == pytest.approx(
+            first / 22050 * 1000.0 + last_walk
+        )
+
+    def test_padded_sentence_walks_the_fed_ids_from_zero(
+        self, engine_factory, monkeypatch
+    ):
+        """A short sentence is padded (Strategy A) as in synthesize. As in
+        PiperVoice.synthesize_with_timing, its walk is 0-based over the IDs
+        fed (PAD / BOS / EOS advance the cursor, no entry) with no shift for
+        its own trims; the next sentence starts at the samples emitted
+        before it (the trimmed audio and the sentence silence)."""
+        import inference as inference_mod
+
+        id_map = {"_": [0], "^": [1], "$": [2], "a": [5], "k": [6], "o": [7]}
+        short_ids = [1, 5, 0, 6, 0, 7, 2]  # 7 IDs: padded to 15 (4 + 4)
+
+        monkeypatch.setattr(
+            inference_mod,
+            "_encode",
+            lambda *_a, **_kw: inference_mod.EncodedPhonemes(
+                phoneme_ids=list(short_ids),
+                prosody_features=[None] * len(short_ids),
+                id_tokens=["^", "a", "_", "k", "_", "o", "$"],
+            ),
+        )
+        engine, session = engine_factory(
+            _PLAIN_INPUTS,
+            output_names=("output", "durations"),
+            run_outputs=_durations_outputs,
+            config_update={"phoneme_id_map": id_map},
+        )
+
+        result = engine.synthesize_with_timing("Hi. Bye.")
+
+        assert session.last_feed["input"].shape[1] == 15
+        # Fed: [BOS, PAD x 4, a, PAD, k, PAD, o, PAD x 4, EOS], one frame each:
+        # a, k, o at frames 5, 7, 9 of the sentence's walk.
+        # 15 frames of audio; BOS + 4 front pads and 4 back pads + EOS are
+        # trimmed, so the first sentence emits 5 frames, then its silence.
+        unit_samples = (15 - 5 - 5) * _HOP
+        second_ms = (unit_samples + int(0.2 * 22050)) / 22050 * 1000.0
+        starts = [e["start_ms"] for e in result["phonemes"]]
+        assert [e["phoneme"] for e in result["phonemes"]] == ["a", "k", "o"] * 2
+        assert starts == pytest.approx(
+            [f * _FRAME_MS for f in (5, 7, 9)]
+            + [second_ms + f * _FRAME_MS for f in (5, 7, 9)]
+        )
+        # The last sentence's offset plus its whole walk (15 frames).
+        assert result["total_duration_ms"] == pytest.approx(second_ms + 15 * _FRAME_MS)
 
 
 # ---- Auth (Bearer token) ----

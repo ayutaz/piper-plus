@@ -53,8 +53,8 @@ piper-plus --model tsukuyomi \
 | `--output_raw` | Raw 16-bit PCM stdout (no WAV header) |
 | `--streaming` | Sentence-level streaming raw PCM to stdout (not with `-f` / `-d` / `--output-timing` / `--test-mode`) |
 | `--noise_scale` / `--length_scale` / `--noise_w` | Synthesis params. Unset: the config.json `inference` section (`noise_w` falls back to the legacy `noise_scale_w`), else `0.4 / 1.0 / 0.5`. Ranges: noise scale and noise w `[0, 5]`, length scale `(0, 5]`; out of range, NaN or infinity exits 1 with `piper-plus: scales: <code> (...)` |
-| `--sentence_silence` | Silence after each sentence (default: `0.2` s) |
-| `--phoneme_silence` | Insert silence around specific phonemes (`"<phoneme> <seconds>"`) |
+| `--sentence_silence` | Silence after each sentence of `--text` / a JSONL `text` line, the last included, with or without `--streaming`; once after a `--raw-phonemes` / `phoneme_ids` line and after an SSML document (default: `0.2` s) |
+| `--phoneme_silence` | Insert silence after specific phonemes (`"<phoneme> <seconds>"`): each sentence is split into phrases there; the sentence silence still follows the sentence once |
 | `--custom-dict` | Comma-separated custom dictionary files (JSON v1.0/v2.0 + TSV) |
 | `--raw-phonemes` | Treat each stdin line as space-separated phonemes; BOS/EOS (and PAD for multilingual models) are added as for text |
 | `--reference-audio` | Reference WAV for voice cloning |
@@ -126,6 +126,8 @@ piper-plus --model tsukuyomi --streaming \
 ```
 
 Multi-sentence text is split via `TextSplitter.SplitSentences` and synthesized one sentence at a time, each written as soon as its inference finishes; the whole input is not synthesized first, so time-to-first-audio is one sentence's inference. Streaming output is raw 16-bit PCM (little-endian, mono, no WAV header) on stdout, each sentence followed by `--sentence-silence` (default `0.2` s). Whitespace-only text is no chunk (no inference); an SSML input (`<speak>...`) is one chunk, as without `--streaming`. Stdin JSONL `text` lines are streamed sentence by sentence; `phoneme_ids` lines and `--raw-phonemes` lines are one chunk each. `--output-raw` is accepted (`--streaming` wins); an explicit `-f/--output-file`, `-d/--output-dir`, `--output-timing` or `--test-mode` is refused before the model is loaded (`--streaming cannot be combined with --<flag>`). Library callers get the same loop from `PiperSession.SynthesizeStreamAsync` (`IAsyncEnumerable<SentenceAudio>`) in PiperPlus.Core.
+
+Without `--streaming` (a WAV file, `--output-raw`, a JSONL `text` line) plain text is synthesized the same way, one inference per sentence, and the chunks are joined: the output is the `--streaming` output in one piece (Strategy C, the short-text silence, is decided once on the whole input and surrounds every sentence). `--output-timing` shifts each sentence's entries by the audio and silence written before it (`docs/spec/phoneme-timing-contract.toml` `[concatenation]`).
 
 ## Custom dictionaries / inline phonemes
 

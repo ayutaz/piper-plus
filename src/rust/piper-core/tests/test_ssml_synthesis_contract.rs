@@ -147,10 +147,13 @@ fn voice_ssml_path_has_no_per_segment_padding() {
             return;
         }
     };
+    // sentence_silence 0 for `plain`: plain text ends every sentence with
+    // the sentence silence (#1503), which is not part of the speech.
     let base = SynthesisParams {
         language_override: Some("ja".to_string()),
         noise_scale: 0.0,
         noise_w: 0.0,
+        sentence_silence: 0.0,
         ..Default::default()
     };
     let text = "こんにちは";

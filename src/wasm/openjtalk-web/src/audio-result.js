@@ -95,19 +95,36 @@ export function floatToPcm16(samples, peak = null) {
 }
 
 /**
- * Encode a Float32Array of mono audio samples into a PCM 16-bit WAV
- * ArrayBuffer, peak-normalized by {@link floatToPcm16}.
+ * The int16 audio of samples joined from several syntheses, as the Python
+ * runtime writes it (`PiperVoice.synthesize`): each segment
+ * `[start, end)` is converted by {@link floatToPcm16} with the peak of its
+ * own model output, so every sentence keeps its own scale, and the samples
+ * outside every segment (the sentence silences) are 0.
  *
- * @param {Float32Array} samples  - Model output samples
- * @param {number}       sampleRate
- * @param {number|null}  [peak=null] - Peak of the whole model output, see floatToPcm16
+ * @param {Float32Array} samples
+ * @param {ReadonlyArray<{start: number, end: number, peak: number}>} segments
+ * @returns {Int16Array}
+ */
+function segmentsToPcm16(samples, segments) {
+  const out = new Int16Array(samples.length);
+  for (const { start, end, peak } of segments) {
+    out.set(floatToPcm16(samples.subarray(start, end), peak), start);
+  }
+  return out;
+}
+
+/**
+ * Encode PCM 16-bit mono samples into a WAV ArrayBuffer.
+ *
+ * @param {Int16Array} pcm
+ * @param {number}     sampleRate
  * @returns {ArrayBuffer}
  */
-function encodeWav(samples, sampleRate, peak = null) {
+function encodeWav(pcm, sampleRate) {
   const numChannels = 1;
   const bitsPerSample = 16;
   const bytesPerSample = bitsPerSample / 8;
-  const dataByteLength = samples.length * bytesPerSample;
+  const dataByteLength = pcm.length * bytesPerSample;
   // 44 bytes: RIFF header (12) + fmt sub-chunk (24) + data sub-chunk header (8)
   const headerByteLength = 44;
   const buffer = new ArrayBuffer(headerByteLength + dataByteLength);
@@ -132,7 +149,6 @@ function encodeWav(samples, sampleRate, peak = null) {
   writeString(view, 36, "data");
   view.setUint32(40, dataByteLength, true);
 
-  const pcm = floatToPcm16(samples, peak);
   const offset = headerByteLength;
   for (let i = 0; i < pcm.length; i++) {
     view.setInt16(offset + i * bytesPerSample, pcm[i], true);
@@ -171,6 +187,27 @@ function deepFreezeTiming(timing) {
   return Object.freeze(timing);
 }
 
+/**
+ * Set by AudioResult's static block: attaches the per-sentence segments to a
+ * result. Not part of the package API (src/index.js does not re-export it).
+ * @type {(result: AudioResult, segments: Array<{start: number, end: number, peak: number}>) => AudioResult}
+ */
+let attachSegments;
+
+/**
+ * Give `result` the sentence segments its `toWav()` converts one by one
+ * (see segmentsToPcm16): `[start, end)` sample ranges in order, each with
+ * the peak of its sentence's model output before the post-trim. For
+ * `PiperPlus` only (Issue #1503); the public AudioResult API is unchanged.
+ *
+ * @param {AudioResult} result
+ * @param {Array<{start: number, end: number, peak: number}>} segments
+ * @returns {AudioResult} `result`
+ */
+export function withSentenceSegments(result, segments) {
+  return attachSegments(result, segments);
+}
+
 export class AudioResult {
   /** @type {Float32Array} */
   #samples;
@@ -180,6 +217,32 @@ export class AudioResult {
   #timing;
   /** @type {number | null} Peak of the model output the samples were cut from */
   #peak;
+  /**
+   * Sentences joined into the samples, each converted to int16 by its own
+   * peak (withSentenceSegments). Null: one conversion by #peak.
+   * @type {ReadonlyArray<{start: number, end: number, peak: number}> | null}
+   */
+  #segments = null;
+
+  static {
+    attachSegments = (result, segments) => {
+      const copy = segments.map(({ start, end, peak }) => {
+        if (
+          !Number.isInteger(start) ||
+          !Number.isInteger(end) ||
+          start < 0 ||
+          end < start ||
+          end > result.#samples.length ||
+          !(typeof peak === "number" && peak >= 0)
+        ) {
+          throw new RangeError("segment must be 0 <= start <= end <= samples.length, peak >= 0");
+        }
+        return Object.freeze({ start, end, peak });
+      });
+      result.#segments = Object.freeze(copy);
+      return result;
+    };
+  }
 
   /**
    * @param {Float32Array} samples    - Audio sample data (range: -1.0 to 1.0)
@@ -274,12 +337,19 @@ export class AudioResult {
   /**
    * Generate a WAV ArrayBuffer (PCM 16-bit, mono), peak-normalized by the
    * peak given to the constructor (the whole model output's) or else by the
-   * peak of the samples.
+   * peak of the samples. The audio of several sentences from
+   * `PiperPlus.synthesize()` is normalized sentence by sentence, each by the
+   * peak of its own model output, with the sentence silences 0, as the
+   * Python runtime writes it.
    * Pure ArrayBuffer operation -- no AudioContext required.
    * @returns {ArrayBuffer}
    */
   toWav() {
-    return encodeWav(this.#samples, this.#sampleRate, this.#peak);
+    const pcm =
+      this.#segments !== null
+        ? segmentsToPcm16(this.#samples, this.#segments)
+        : floatToPcm16(this.#samples, this.#peak);
+    return encodeWav(pcm, this.#sampleRate);
   }
 
   /**

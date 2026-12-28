@@ -5,10 +5,14 @@
 // trunc(sentence_silence * sample_rate) samples, the product taken in
 // binary64 (docs/spec/ssml-contract.toml [synthesis]
 // plain_sentence_silence_samples / sentence_silence_float); the SSML path
-// rounds half to even instead. In Go the plain-text sentence silence of a
-// --text utterance is added by the CLI: textTrailingSilence picks the
-// seconds and writeResult appends them. --sentence-silence is a float64 flag,
-// so no float32 value is involved.
+// rounds half to even instead. Since #1503 Voice.Synthesize adds the
+// silence after every plain-text sentence itself
+// (piperplus/ssml_synthesis_contract_test.go
+// TestPlainSentenceSilenceContract_Synthesize); the CLI adds the same
+// count where the library does not: after the last chunk of --streaming
+// (textTrailingSilence) and after a phoneme_ids entry, through
+// withSentenceSilence in writeResult, which this test runs.
+// --sentence-silence is a float64 flag, so no float32 value is involved.
 
 package main
 
