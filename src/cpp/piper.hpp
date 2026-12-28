@@ -118,10 +118,13 @@ struct SynthesisConfig {
     // "pt" (docs/spec/pt-dialect-contract.toml, language_code.hpp).
     bool europeanPortuguese = false;
 
-    // The language code "sv" was given. A multilingual model without a
-    // language_id_map then adds sv to its default languages and reads
-    // Latin-script text with the Swedish rules (multilingualLanguages, #1442).
-    bool swedish = false;
+    // The language code given with the text, as its language_id_map key
+    // ("pt" for pt / pt-BR / pt-PT; the dialect is europeanPortuguese), ""
+    // when none was. A multilingual model without a language_id_map reads
+    // Latin-script text with the rules of this code (es, fr, pt, sv; en), and
+    // the code "sv" adds sv to its default languages (multilingualLanguages,
+    // #1442).
+    std::string languageCode;
 
     // Extra silence
     float sentenceSilenceSeconds = 0.2f;
@@ -539,12 +542,15 @@ std::vector<int64_t> prosodyForIds(const std::vector<std::ptrdiff_t>& idSource,
 ///   * with a language_id_map: the map's codes; Latin text is read by the
 ///     Latin-script language of synthesisConfig.languageId, else the first of
 ///     en, es, fr, pt, sv the map has.
-///   * without one, "bilingual": ja and en, Latin text read as en.
+///   * without one, "bilingual": ja and en, Latin text read as en whatever
+///     the code.
 ///   * without one, "multilingual" (phoneme_type absent included): ja, en,
 ///     zh, es, fr, pt, and sv when the code "sv" was given
-///     (SynthesisConfig::swedish), which then reads Latin text. Without the
-///     code sv is not added: the per-word Swedish detection would re-read
-///     words such as "och" on the 6-language models. The config's `language`
+///     (SynthesisConfig::languageCode). Without the code sv is not added:
+///     the per-word Swedish detection would re-read words such as "och" on
+///     the 6-language models. Latin text is read by the code's language when
+///     it is one of en, es, fr, pt, sv (pt-PT: pt with
+///     SynthesisConfig::europeanPortuguese), else en. The config's `language`
 ///     block (language.code) is not read.
 /// Case fixture: tests/fixtures/config/config_interpretation_cases.json
 /// ("default_languages"). `languages` keeps the map's order (sorted codes).

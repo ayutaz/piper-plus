@@ -561,10 +561,13 @@ impl VoiceConfig {
     /// The languages the phonemizer segments text into when the caller gives
     /// the language code `code` with the text (`--language`, an API's
     /// language), sorted: [`Self::phonemizer_languages`] plus the one of
-    /// [`Self::code_only_languages`] that `code` names (#1442, the Python
-    /// runtime's `PiperVoice._multilingual_languages`). A config without
+    /// [`Self::code_only_languages`] that `code` names, with `pt` read as
+    /// `pt-PT` for `pt-PT` / `pt-pt` (#1442, the Python runtime's
+    /// `PiperVoice._multilingual_languages`). A config without
     /// language_id_map given `sv` reads over the six languages and `sv`, and
-    /// its Latin-script text with the Swedish rules.
+    /// its Latin-script text with the Swedish rules. A code outside the set
+    /// (`es` on a `bilingual` config) leaves it as it is: the Latin-script
+    /// text is read as English.
     pub fn phonemizer_languages_for(&self, code: Option<&str>) -> Vec<String> {
         let mut languages = self.phonemizer_languages();
         if let Some(code) = piper_plus_g2p::language_code::specified(code) {
@@ -573,8 +576,15 @@ impl VoiceConfig {
                 && !languages.iter().any(|l| l == language)
             {
                 languages.push(language.to_string());
-                languages.sort();
             }
+            // The EU rules read Portuguese in place of the BR ones
+            // (docs/spec/pt-dialect-contract.toml).
+            if language == piper_plus_g2p::language_code::EUROPEAN_PORTUGUESE
+                && let Some(pt) = languages.iter_mut().find(|l| *l == "pt")
+            {
+                *pt = language.to_string();
+            }
+            languages.sort();
         }
         languages
     }

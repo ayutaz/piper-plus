@@ -35,7 +35,9 @@ internal static partial class Program
     ///   <item>An openjtalk config without a <c>language_id_map</c>, or no
     ///         config (<c>--test-mode</c>): <c>ja</c>, the earlier default.</item>
     /// </list>
-    /// An explicit <c>--language</c> is used as given. For an openjtalk model
+    /// An explicit <c>--language</c> is used as given; without a map a single
+    /// code keeps the default languages and picks the rules of Latin-script
+    /// text (<see cref="NoMapLanguageSet"/>). For an openjtalk model
     /// the code only gives the language ID: its text is always read with
     /// <see cref="JapanesePhonemizer"/> (<see cref="ResolveTextModePhonemizer(string, PiperConfig)"/>).
     /// </summary>
@@ -91,6 +93,14 @@ internal static partial class Program
     }
 
     /// <summary>
+    /// The single codes a config without a <c>language_id_map</c> is read
+    /// over its default languages for (<see cref="NoMapLanguageSet"/>): the
+    /// default languages, the Portuguese dialect codes and <c>sv</c>.
+    /// </summary>
+    private static readonly HashSet<string> S_noMapSetCodes =
+        new(StringComparer.Ordinal) { "ja", "en", "zh", "es", "fr", "pt", "pt-BR", "pt-br", "pt-PT", "pt-pt", "sv" };
+
+    /// <summary>
     /// The languages --text mode reads a config without a
     /// <c>language_id_map</c> over for the code <paramref name="language"/>,
     /// or <c>null</c> when the code picks its phonemizer as for any other
@@ -99,13 +109,22 @@ internal static partial class Program
     ///   <item>The default code (<see cref="DefaultTextLanguage"/>, no
     ///         <c>--language</c>): the default languages, Latin text in
     ///         English.</item>
-    ///   <item><c>sv</c> on a <c>multilingual</c> config: the default
-    ///         languages and <c>sv</c>, Latin text in Swedish. Without the code
-    ///         <c>sv</c> is not added: the per-word Swedish detection would
-    ///         re-read Latin words such as "och" on the 6-language models.</item>
-    ///   <item><c>sv</c> on a <c>bilingual</c> config: <c>ja en</c>, Latin
-    ///         text in English; Swedish is never added.</item>
+    ///   <item>A code of a default language, a Portuguese code or <c>sv</c>
+    ///         on a <c>multilingual</c> config: the default languages, Latin
+    ///         text with that code's rules (<c>pt</c> / <c>pt-BR</c> /
+    ///         <c>pt-br</c> Brazilian Portuguese). <c>pt-PT</c> / <c>pt-pt</c>
+    ///         read Portuguese as European Portuguese (listed as
+    ///         <c>pt-PT</c>). <c>sv</c> adds <c>sv</c>: without the code it is
+    ///         not added, as the per-word Swedish detection would re-read Latin
+    ///         words such as "och" on the 6-language models.</item>
+    ///   <item>Those codes on a <c>bilingual</c> config: <c>ja en</c>, Latin
+    ///         text in English; no other language is added.</item>
     /// </list>
+    /// As the Python runtime's <c>PiperVoice._multilingual_languages</c> /
+    /// <c>_latin_language</c>: the Latin language is the code's when it is
+    /// one of the languages and reads Latin-script text
+    /// (<see cref="S_noMapLatinCodes"/>), else English. <c>ko</c> and
+    /// combined codes keep their own phonemizers (<c>null</c>).
     /// </summary>
     /// <param name="config">The model config, or <c>null</c>.</param>
     /// <param name="language">The code given or defaulted.</param>
@@ -117,15 +136,41 @@ internal static partial class Program
             return null;
         }
 
-        if (language == "sv")
+        if (language == string.Join('-', languages))
         {
-            return config!.PhonemeType == "bilingual"
-                ? new NoMapLanguages(languages, "en")
-                : new NoMapLanguages([.. languages, "sv"], "sv");
+            return new NoMapLanguages(languages, "en");
         }
 
-        return language == string.Join('-', languages) ? new NoMapLanguages(languages, "en") : null;
+        if (!S_noMapSetCodes.Contains(language))
+        {
+            return null;
+        }
+
+        string code = IsEuropeanPortuguese(language) ? "pt-PT" : LanguageKey(language);
+        string[] set = languages;
+        if (config!.PhonemeType != "bilingual")
+        {
+            set = code switch
+            {
+                "sv" => [.. languages, "sv"],
+                "pt-PT" => [.. languages.Select(l => l == "pt" ? "pt-PT" : l)],
+                _ => languages,
+            };
+        }
+
+        return new NoMapLanguages(set, set.Contains(code) && S_noMapLatinCodes.Contains(code) ? code : "en");
     }
+
+    /// <summary>
+    /// The codes whose rules read Latin-script text when given
+    /// (<see cref="NoMapLanguageSet"/>): the Latin-script languages of the
+    /// Python runtime (<c>_LATIN_LANGUAGES</c>) and <c>pt-PT</c>. Under
+    /// <c>ja</c> / <c>zh</c> Latin text stays English: the Japanese G2P drops
+    /// it and the Chinese one would lose the ZH-EN loanword reading (the
+    /// fixture does not pin <c>ja</c>).
+    /// </summary>
+    private static readonly HashSet<string> S_noMapLatinCodes =
+        new(StringComparer.Ordinal) { "en", "es", "fr", "pt", "pt-PT", "sv" };
 
     /// <summary>
     /// Whether the model was trained on the layout of <c>_post_process_ids</c>
@@ -161,7 +206,8 @@ internal static partial class Program
     /// <para>
     /// A <c>multilingual</c> / <c>bilingual</c> model without a
     /// <c>language_id_map</c> is read over its default languages for the
-    /// default code and for <c>sv</c> (<see cref="NoMapLanguageSet"/>, #1442).
+    /// default code and for an explicit code of one language, Latin text with
+    /// that code's rules (<see cref="NoMapLanguageSet"/>, #1442).
     /// </para>
     /// <para>
     /// For the other models <paramref name="language"/> picks the G2P only;
@@ -193,10 +239,12 @@ internal static partial class Program
             var phonemizers = new Dictionary<string, IPhonemizer>();
             foreach (string code in noMap.Languages)
             {
-                phonemizers[code] = ResolveSingleLanguagePhonemizer(code);
+                // pt-PT is registered under pt, the code the language
+                // detector gives Latin text (LanguageKey).
+                phonemizers[LanguageKey(code)] = ResolveSingleLanguagePhonemizer(code);
             }
 
-            return new MultilingualPhonemizer(phonemizers, noMap.LatinLanguage);
+            return new MultilingualPhonemizer(phonemizers, LanguageKey(noMap.LatinLanguage));
         }
 
         IPhonemizer phonemizer = ResolveTextModePhonemizer(language);

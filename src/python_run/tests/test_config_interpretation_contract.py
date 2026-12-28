@@ -776,3 +776,15 @@ def test_default_languages_ignore_the_language_block(case):
         assert phonemes == [swedish["phonemes"]]
     else:
         assert phonemes != [swedish["phonemes"]]
+    latin_texts = FIXTURE["default_languages"]["latin_texts"]
+    assert latin_texts["sv"] == swedish
+    latin = latin_texts.get(case.get("latin_language"))
+    if latin is not None:
+        assert voice.phonemize(latin["text"], language=case["language"]) == [
+            latin["phonemes"]
+        ]
+    own = latin_texts.get(case.get("language"))
+    if own is not None and case.get("latin_language") != case.get("language"):
+        assert voice.phonemize(own["text"], language=case["language"]) != [
+            own["phonemes"]
+        ]

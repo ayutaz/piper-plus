@@ -726,12 +726,23 @@ forbid = [
 # PiperVoice._multilingual_languages(phonemizer_language="sv") and
 # _latin_language). Without the code sv is not added (the per-word Swedish
 # detection would re-read words such as "och" on the 6-language models), and
-# "bilingual" never adds it (Latin text stays English). Cases:
+# "bilingual" never adds it (Latin text stays English). Any other single
+# code (en, es, fr, pt / pt-BR, pt-PT) keeps the default set (pt-PT replaces
+# pt) and reads Latin-script text with the rules of that code
+# (_latin_language); a code outside the set's Latin languages (ja, zh) reads
+# Latin text as the runtime chooses, not pinned: Python reads it with that
+# language's G2P, the Rust WASM phonemizer hands "ja" to the Japanese
+# phonemizer, the other runtimes read it as English, and the npm package
+# stops "ja" on a map-less model. "bilingual" stays ja / en with English
+# Latin for every code. Cases:
 # tests/fixtures/config/config_interpretation_cases.json default_languages
-# (language / latin_language / swedish_text). Before #1442 Rust and Go read
-# sv as English there, C++ read every map-less config over ja / en, the C#
-# CLI read it as Japanese only, and the npm package always included sv and
-# read "bilingual" over every language.
+# (language / latin_language / swedish_text / latin_texts). Before #1442
+# Rust and Go read sv as English there, C++ read every map-less config over
+# ja / en and an explicit es / fr / pt with the English rules, the C# CLI
+# read it as Japanese only (any single code other than sv as that one
+# language), Rust core kept pt for pt-PT, the Rust WASM phonemizer stopped
+# sv / es / pt-PT on "bilingual", and the npm package always included sv
+# and ko and read "bilingual" over every language.
 [phoneme_type]
 config_key = "phoneme_type"
 default = "multilingual"

@@ -41,7 +41,7 @@ LanguageSelection resolveLanguageCode(const std::string& code, const ModelConfig
     const auto normalized = normalizeLanguageCode(code);
     LanguageSelection selection;
     selection.europeanPortuguese = normalized.europeanPortuguese;
-    selection.swedish = normalized.key == "sv";
+    selection.languageCode = normalized.key;
 
     if (!modelConfig.languageIdMap) {
         selection.warning = "Model config has no language_id_map; language '" + code +
@@ -169,7 +169,7 @@ void applyLanguageSelection(SynthesisConfig& synthesisConfig, const LanguageSele
         synthesisConfig.languageId = selection.languageId;
     }
     synthesisConfig.europeanPortuguese = selection.europeanPortuguese;
-    synthesisConfig.swedish = selection.swedish;
+    synthesisConfig.languageCode = selection.languageCode;
 }
 
 LanguageSelection synthesisLanguage(const LanguageSelection& engineLanguage,
@@ -178,14 +178,14 @@ LanguageSelection synthesisLanguage(const LanguageSelection& engineLanguage,
     if (optionsLanguageId < 0) {
         selection.languageId = engineLanguage.languageId;
         selection.europeanPortuguese = engineLanguage.europeanPortuguese;
-        selection.swedish = engineLanguage.swedish;
+        selection.languageCode = engineLanguage.languageCode;
         return selection;
     }
     selection.languageId = static_cast<LanguageId>(optionsLanguageId);
     const bool sameLanguage =
         engineLanguage.languageId && *engineLanguage.languageId == optionsLanguageId;
     selection.europeanPortuguese = engineLanguage.europeanPortuguese && sameLanguage;
-    selection.swedish = engineLanguage.swedish && sameLanguage;
+    selection.languageCode = sameLanguage ? engineLanguage.languageCode : std::string();
     return selection;
 }
 

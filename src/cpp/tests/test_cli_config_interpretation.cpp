@@ -78,21 +78,35 @@ struct CliRun {
     std::string log;  // what the CLI wrote to stderr
 };
 
+// `stdinText`: the text is written to a file and read from stdin instead of
+// --text, as UTF-8 bytes (std::system hands a Windows command line over in
+// the ANSI code page, which would garble a non-ASCII --text).
 CliRun runCli(const json& config, const std::string& stem, const std::string& flags,
-              const fs::path& model = kModel, const std::string& text = "a no.") {
+              const fs::path& model = kModel, const std::string& text = "a no.",
+              bool stdinText = false) {
     const auto dir = workDir();
     const auto cfgPath = dir / (stem + ".onnx.json");
     const auto wavPath = dir / (stem + ".wav");
     const auto errPath = dir / (stem + ".stderr");
+    const auto textPath = dir / (stem + ".txt");
     {
         std::ofstream out(cfgPath);
         out << config.dump(2);
     }
+    if (stdinText) {
+        std::ofstream out(textPath, std::ios::binary);
+        out << text << "\n";
+    }
     fs::remove(wavPath);
     std::ostringstream cmd;
     cmd << quoted(kCli) << " --model " << quoted(model) << " --config " << quoted(cfgPath)
-        << " --no-warmup --text \"" << text << "\" --output_file " << quoted(wavPath) << " "
-        << flags << " 2> " << quoted(errPath);
+        << " --no-warmup";
+    if (stdinText) {
+        cmd << " < " << quoted(textPath);
+    } else {
+        cmd << " --text \"" << text << "\"";
+    }
+    cmd << " --output_file " << quoted(wavPath) << " " << flags << " 2> " << quoted(errPath);
 #ifdef _WIN32
     // cmd.exe strips one pair of outer quotes from the whole line.
     const std::string line = "\"" + cmd.str() + "\"";
@@ -258,45 +272,65 @@ std::string timingName(const std::string& phoneme) {
 
 }  // namespace
 
-// A config without a language_id_map given --language sv reads Latin-script
-// text with the Swedish rules when it is "multilingual" (phoneme_type absent
-// included): the phonemes of the timing output are the fixture's
-// swedish_text phonemes. Without --language, and for "bilingual", the word is
-// not read with the Swedish rules. The timing names the PUA token of
-// swedish_text by its pua.json token. The config's `language` block (en_GB /
-// en_US) is not read and does not stop the run. The zero-shot model's
-// phoneme_id_map gets ids for the Swedish tokens: a phoneme the map lacks is
-// not fed to the model and so not in the timing.
-TEST_F(CliConfigInterpretation, SwedishCodeReadsLatinTextWithTheSwedishRules) {
+// A config without a language_id_map given --language reads Latin-script text
+// with that code's rules (es, fr, pt / pt-BR, pt-PT European, sv) when it is
+// "multilingual" (phoneme_type absent included); "bilingual" reads it as
+// English. The text of default_languages.latin_texts a case reads:
+//   * latin_language has an entry: that entry, and the phonemes of the timing
+//     output are its phonemes;
+//   * else the code has one (bilingual: es / pt-PT / sv): that entry, and the
+//     phonemes are not its phonemes;
+//   * else, without --language: swedish_text, not read with the Swedish rules.
+// The en / ja codes pin nothing. The text goes in on stdin (garçon is not
+// ASCII). The timing names a PUA token by its pua.json
+// token. The config's `language` block (en_GB / en_US) is not read and does
+// not stop the run. The zero-shot model's phoneme_id_map gets ids for the
+// entry's tokens: a phoneme the map lacks is not fed to the model and so not
+// in the timing.
+TEST_F(CliConfigInterpretation, LatinTextIsReadWithTheRulesOfTheLanguageFlag) {
     const auto& section = fixture().at("default_languages");
-    const auto text = section.at("swedish_text").at("text").get<std::string>();
-    const auto swedish = section.at("swedish_text").at("phonemes").get<std::vector<std::string>>();
-    std::vector<std::string> swedishNames;
-    for (const auto& token : swedish) swedishNames.push_back(timingName(token));
+    const auto& texts = section.at("latin_texts");
     const std::string sj = "\xC9\xA7";  // U+0267, the Swedish sj-sound
-    int swedishCases = 0;
+    int pinnedCases = 0;
+    int unpinnedCases = 0;
     for (const auto& c : section.at("cases")) {
         const auto name = c.at("name").get<std::string>();
+        const auto language = c.value("language", std::string());
+        const auto latin = c.value("latin_language", std::string());
+        std::string key;
+        bool pinned = false;
+        if (!latin.empty() && texts.contains(latin)) {
+            key = latin;
+            pinned = true;
+        } else if (!language.empty() && texts.contains(language)) {
+            key = language;
+        } else if (!language.empty()) {
+            continue;  // en / ja: not pinned
+        }
+        const auto& entry = key.empty() ? section.at("swedish_text") : texts.at(key);
+        const auto text = entry.at("text").get<std::string>();
+        const auto phonemes = entry.at("phonemes").get<std::vector<std::string>>();
+        std::vector<std::string> names;
+        for (const auto& token : phonemes) names.push_back(timingName(token));
+        (pinned ? pinnedCases : unpinnedCases)++;
+
         auto cfg = baseConfig();
-        for (const char* key : {"phoneme_type", "language", "language_id_map", "num_languages"}) {
-            cfg.erase(key);
+        for (const char* k : {"phoneme_type", "language", "language_id_map", "num_languages"}) {
+            cfg.erase(k);
         }
         addCaseConfig(c, cfg);
         // An id of its own for each token (the timing names a phoneme by its
         // id), below the model's num_symbols 128.
         int nextId = 100;
-        for (const auto& token : swedish) {
+        for (const auto& token : phonemes) {
             if (!cfg["phoneme_id_map"].contains(token)) cfg["phoneme_id_map"][token] = {nextId++};
         }
-        const auto language = c.value("language", std::string());
-        const bool readsSwedish = c.value("latin_language", std::string("en")) == "sv";
-        if (readsSwedish) ++swedishCases;
 
         const auto timingPath = workDir() / ("default_languages_" + name + ".json");
         fs::remove(timingPath);
         std::string flags = "--output-timing " + quoted(timingPath) + " --timing-format json";
         if (!language.empty()) flags += " --language " + language;
-        const auto r = runCli(cfg, "default_languages_" + name, flags, kModel, text);
+        const auto r = runCli(cfg, "default_languages_" + name, flags, kModel, text, true);
         ASSERT_EQ(r.status, 0) << name << ": " << r.log;
         ASSERT_TRUE(fs::exists(timingPath)) << name << ": no timing written\n" << r.log;
 
@@ -307,13 +341,21 @@ TEST_F(CliConfigInterpretation, SwedishCodeReadsLatinTextWithTheSwedishRules) {
         }
         std::string gotText;
         for (const auto& t : got) gotText += (gotText.empty() ? "" : " ") + t;
-        if (readsSwedish) {
-            EXPECT_EQ(got, swedishNames)
-                << name << ": '" << text << "' read as '" << gotText << "'";
+        if (pinned) {
+            EXPECT_EQ(got, names) << name << ": '" << text << "' read as '" << gotText
+                                  << "', want the " << key;
         } else {
-            EXPECT_EQ(std::find(got.begin(), got.end(), sj), got.end())
-                << name << ": '" << text << "' read with the Swedish rules: '" << gotText << "'";
+            EXPECT_NE(got, names) << name << ": '" << text << "' read with the rules of '"
+                                  << language << "': '" << gotText << "'";
+            if (key.empty() || key == "sv") {
+                EXPECT_EQ(std::find(got.begin(), got.end(), sj), got.end())
+                    << name << ": '" << text << "' read with the Swedish rules: '" << gotText
+                    << "'";
+            }
         }
     }
-    EXPECT_EQ(swedishCases, 3);
+    // sv x3, es x2, fr x2, pt / pt-BR, pt-PT; bilingual es / pt-PT / sv and
+    // the 6 cases without a code.
+    EXPECT_EQ(pinnedCases, 10);
+    EXPECT_EQ(unpinnedCases, 9);
 }

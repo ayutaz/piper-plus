@@ -238,13 +238,9 @@ pub struct WasmPhonemizer {
     /// `getSupportedLanguages()` returns them.
     languages: Vec<String>,
     /// Whether the config has a (non-empty) `language_id_map`. Without one a
-    /// language code no G2P reads is an error
+    /// language code no G2P reads is an error, and every other code is read
     /// ([`WasmPhonemizer::check_language`]).
     has_language_map: bool,
-    /// Languages read only when the caller names them
-    /// (`VoiceConfig::code_only_languages`: `sv` on a multilingual config
-    /// without `language_id_map`, #1442). Not in `getSupportedLanguages()`.
-    named_languages: Vec<String>,
 }
 
 /// The phonemizer config.json's `phoneme_type` selects (#1082), as the
@@ -428,7 +424,6 @@ impl WasmPhonemizer {
                 encoder,
                 languages: vec!["ja".to_string()],
                 has_language_map: !config.language_id_map.is_empty(),
-                named_languages: Vec::new(),
             });
         }
 
@@ -476,8 +471,8 @@ impl WasmPhonemizer {
 
         // `sv` on a multilingual config without language_id_map is read only
         // for the code `sv`, as piper-core's PiperVoice and the Python
-        // runtime read it (#1442, `VoiceConfig::code_only_languages`).
-        let mut named_languages = Vec::new();
+        // runtime read it (#1442, `VoiceConfig::code_only_languages`). Not in
+        // `getSupportedLanguages()`.
         for lang in config.code_only_languages() {
             let phonemizer = create_phonemizer(lang).map_err(|e| {
                 create_wasm_error(
@@ -486,7 +481,6 @@ impl WasmPhonemizer {
                 )
             })?;
             multilingual.add_named_language(lang, phonemizer);
-            named_languages.push((*lang).to_string());
         }
 
         Ok(WasmPhonemizer {
@@ -495,7 +489,6 @@ impl WasmPhonemizer {
             encoder,
             languages: model_languages,
             has_language_map: !config.language_id_map.is_empty(),
-            named_languages,
         })
     }
 
@@ -521,7 +514,8 @@ impl WasmPhonemizer {
     /// Returns a JavaScript `Error` with a `.code` property:
     /// - `EMPTY_INPUT` — text is empty or whitespace-only
     /// - `UNSUPPORTED_LANGUAGE` — `language` is not in the model's
-    ///   `language_id_map` (Issue #1019)
+    ///   `language_id_map` (Issue #1019), or, for a config without one, is a
+    ///   code no G2P reads (`xx`)
     /// - `PHONEMIZE_ERROR` — the G2P pipeline failed
     pub fn phonemize(
         &self,
@@ -847,23 +841,22 @@ impl WasmPhonemizer {
     /// Without a `language_id_map`, a code no G2P of this runtime reads
     /// (`xx`) is `piper-plus: language_id: unknown-language-code (...)`
     /// (`docs/spec/cli-flag-contract.toml` `[language_resolution]`
-    /// no_map_unknown_text_code), for an openjtalk model too. An openjtalk
-    /// model reads every text as Japanese, so any code a G2P reads goes on
-    /// (`no_map_openjtalk`).
+    /// no_map_unknown_text_code), for an openjtalk model too, and any other
+    /// code goes on, as piper-core's `PiperVoice` and the Python runtime
+    /// take it (#1442, `tests/fixtures/config/config_interpretation_cases.json`
+    /// `default_languages`): a multilingual config reads its Latin-script
+    /// text with the code's rules (`sv` among them), a bilingual one keeps
+    /// ja / en and reads it as English (`sv`, `es`, `pt-PT` included); an
+    /// openjtalk model reads every text as Japanese (`no_map_openjtalk`).
     fn check_language(&self, code: &str) -> Result<(), String> {
         if !self.has_language_map {
-            piper_plus::config::check_g2p_language_code(code).map_err(|e| e.to_string())?;
+            return piper_plus::config::check_g2p_language_code(code).map_err(|e| e.to_string());
         }
         if matches!(self.backend, Backend::OpenJTalk(_)) {
             return Ok(());
         }
         let key = piper_plus_g2p::language_code::language_id_key(code);
-        if self
-            .languages
-            .iter()
-            .chain(&self.named_languages)
-            .any(|l| l == key)
-        {
+        if self.languages.iter().any(|l| l == key) {
             return Ok(());
         }
         let mut available = self.languages.clone();
@@ -2254,10 +2247,23 @@ mod tests {
             .ok_or(format!("{key} is not an object"))?)
     }
 
+    fn latin_phonemes(entry: &serde_json::Value) -> CaseResult<Vec<String>> {
+        entry["phonemes"]
+            .as_array()
+            .ok_or("phonemes is not an array")?
+            .iter()
+            .map(|v| Ok(v.as_str().ok_or("phoneme is not a string")?.to_string()))
+            .collect()
+    }
+
     /// The config of `make_multilingual_config()` without its language set,
     /// edited by a `default_languages` case of
-    /// `tests/fixtures/config/config_interpretation_cases.json` (#1442).
-    fn default_languages_case_config(case: &serde_json::Value) -> CaseResult<String> {
+    /// `tests/fixtures/config/config_interpretation_cases.json` (#1442). The
+    /// phonemes of `latin_texts` the map lacks get IDs from 300.
+    fn default_languages_case_config(
+        section: &serde_json::Value,
+        case: &serde_json::Value,
+    ) -> CaseResult<String> {
         let mut config: serde_json::Value = serde_json::from_str(&make_multilingual_config())?;
         let object = config.as_object_mut().ok_or("config is not an object")?;
         object.remove("language_id_map");
@@ -2266,9 +2272,14 @@ mod tests {
         let map = object["phoneme_id_map"]
             .as_object_mut()
             .ok_or("phoneme_id_map is not an object")?;
-        for (i, phoneme) in ["ˈ", "ɧ", "\u{e061}"].iter().enumerate() {
-            map.entry(*phoneme)
-                .or_insert_with(|| serde_json::json!([300 + i as i64]));
+        let mut next = 300;
+        for entry in field(section, "latin_texts")?.values() {
+            for phoneme in latin_phonemes(entry)? {
+                if !map.contains_key(&phoneme) {
+                    map.insert(phoneme, serde_json::json!([next]));
+                    next += 1;
+                }
+            }
         }
         for (key, value) in field(case, "config")? {
             config[key] = value.clone();
@@ -2287,83 +2298,186 @@ mod tests {
         Ok(section["cases"].as_array().ok_or("cases is not an array")?)
     }
 
-    /// A multilingual config without `language_id_map` (or without
-    /// `phoneme_type`) takes the code `sv` (#1442), as piper-core's
-    /// `PiperVoice` and the Python runtime take it.
+    /// A reading a `default_languages` case pins: `text` given `code` is
+    /// (`same`) or is not the `phonemes` of a `latin_texts` entry.
+    struct Reading {
+        text: String,
+        code: Option<String>,
+        phonemes: Vec<String>,
+        same: bool,
+    }
+
+    /// The fixture's rule: a case whose `latin_language` has a `latin_texts`
+    /// entry reads that text, given the case's code, as its phonemes; a case
+    /// whose code has an entry but whose `latin_language` differs does not.
+    /// A case without a code does not read the Swedish word as Swedish.
+    fn reading(
+        section: &serde_json::Value,
+        case: &serde_json::Value,
+    ) -> CaseResult<Option<Reading>> {
+        let texts = &section["latin_texts"];
+        let code = case["language"].as_str();
+        let latin = case["latin_language"].as_str();
+        let (entry, same) = if let Some(entry) = latin.and_then(|l| texts.get(l)) {
+            (entry, true)
+        } else if let Some(entry) = code
+            .filter(|c| Some(*c) != latin)
+            .and_then(|c| texts.get(c))
+        {
+            (entry, false)
+        } else if code.is_none() {
+            (&section["swedish_text"], false)
+        } else {
+            return Ok(None);
+        };
+        Ok(Some(Reading {
+            text: entry["text"].as_str().ok_or("text")?.to_string(),
+            code: code.map(String::from),
+            phonemes: latin_phonemes(entry)?,
+            same,
+        }))
+    }
+
+    /// The rule-based Latin G2Ps in place of the passthroughs of a build
+    /// without the `es` / `fr` / `pt` / `sv` features (CI runs
+    /// `--features ja-external`), so that the reading below runs there too:
+    /// the language check and the routing are those of every build, the
+    /// rules those of `--features multilingual(-external)`. piper-plus-g2p
+    /// compiles them in every build (piper-core takes `all-languages`).
+    /// `pt-PT` is registered only with the `pt` feature.
+    fn with_rule_based_latin(p: &mut WasmPhonemizer, named: &[&str]) {
+        let Backend::Multilingual(multilingual) = &mut p.backend else {
+            return;
+        };
+        let registered: Vec<String> = multilingual
+            .languages()
+            .iter()
+            .cloned()
+            .chain(named.iter().map(|l| (*l).to_string()))
+            .collect();
+        let rule_based: Vec<(&str, Box<dyn Phonemizer>)> = vec![
+            #[cfg(not(feature = "es"))]
+            (
+                "es",
+                Box::new(piper_plus_g2p::spanish::SpanishPhonemizer::new()),
+            ),
+            #[cfg(not(feature = "fr"))]
+            (
+                "fr",
+                Box::new(piper_plus_g2p::french::FrenchPhonemizer::new()),
+            ),
+            #[cfg(not(feature = "pt"))]
+            (
+                "pt",
+                Box::new(piper_plus_g2p::portuguese::PortuguesePhonemizer::new()),
+            ),
+            #[cfg(not(feature = "sv"))]
+            (
+                "sv",
+                Box::new(piper_plus_g2p::swedish::SwedishPhonemizer::new()),
+            ),
+        ];
+        for (lang, phonemizer) in rule_based {
+            if registered.iter().any(|l| l == lang) {
+                multilingual.replace_phonemizer(lang, phonemizer);
+            }
+        }
+    }
+
+    /// A config without `language_id_map` takes every code of the fixture's
+    /// cases (#1442), as piper-core's `PiperVoice` and the Python runtime
+    /// take it: `sv` on a multilingual config, and `sv` / `es` / `pt-PT` on a
+    /// bilingual one, which reads them over ja / en.
     #[test]
-    fn test_check_language_takes_sv_without_a_map() -> CaseResult<()> {
+    fn test_check_language_takes_every_code_without_a_map() -> CaseResult<()> {
         let section = default_languages_section()?;
         let mut checked = 0;
+        let mut stopped = Vec::new();
         for case in cases_of(&section)? {
             let name = case["name"].as_str().unwrap_or_default();
-            if case["latin_language"].as_str() != Some("sv") {
+            let Some(code) = case["language"].as_str() else {
                 continue;
-            }
-            let p = WasmPhonemizer::new(&default_languages_case_config(case)?)
+            };
+            let p = WasmPhonemizer::new(&default_languages_case_config(&section, case)?)
                 .map_err(|e| format!("{name}: {e:?}"))?;
-            assert_eq!(p.check_language("sv"), Ok(()), "{name}");
+            if let Err(message) = p.check_language(code) {
+                stopped.push(format!("{name}: {message}"));
+            }
             checked += 1;
         }
-        assert_eq!(checked, 3, "the fixture's latin sv cases");
+        assert!(stopped.is_empty(), "stopped:\n{}", stopped.join("\n"));
+        assert_eq!(checked, 16, "the fixture's cases with a code");
         Ok(())
     }
 
-    /// With the code `sv`, a multilingual config without `language_id_map`
-    /// reads the fixture's Swedish word with the Swedish rules; without the
-    /// code it does not (#1442). The `bilingual` case is left out: this
-    /// phonemizer stops a code outside a bilingual config's ja / en, where
-    /// the Python runtime reads it over ja / en.
-    #[cfg(feature = "sv")]
+    /// `phonemize(text, code)` on a config without `language_id_map` reads
+    /// each case by the fixture's `latin_texts` rule (#1442): a multilingual
+    /// config reads Latin-script text with the code's rules (`sv`, `es`,
+    /// `fr`, `pt` / `pt-BR`, `pt-PT`), a bilingual one reads it as English
+    /// whatever the code, without stopping.
     #[test]
-    fn test_phonemize_reads_sv_without_a_map_with_the_swedish_rules() -> CaseResult<()> {
+    fn test_phonemize_reads_latin_text_without_a_map_by_the_fixture() -> CaseResult<()> {
         let section = default_languages_section()?;
-        let text = section["swedish_text"]["text"]
-            .as_str()
-            .ok_or("swedish_text.text")?;
-        let swedish: Vec<&str> = section["swedish_text"]["phonemes"]
-            .as_array()
-            .ok_or("swedish_text.phonemes")?
-            .iter()
-            .filter_map(serde_json::Value::as_str)
-            .collect();
-        let mut swedish_cases = 0;
+        let (mut same, mut different) = (0, 0);
         for case in cases_of(&section)? {
             let name = case["name"].as_str().unwrap_or_default();
-            if case["config"]["phoneme_type"].as_str() == Some("bilingual")
-                && case.get("language").is_some()
-            {
+            let Some(reading) = reading(&section, case)? else {
+                continue;
+            };
+            let code = reading.code.clone();
+            let european = code
+                .as_deref()
+                .is_some_and(|c| c.eq_ignore_ascii_case("pt-pt"));
+            if reading.same && european && !cfg!(feature = "pt") {
                 continue;
             }
-            let config_json = default_languages_case_config(case)?;
+            let config_json = default_languages_case_config(&section, case)?;
             let config: serde_json::Value = serde_json::from_str(&config_json)?;
             let id_map = field(&config, "phoneme_id_map")?;
-            let swedish_ids: Vec<i32> = swedish
+            let want: Vec<i32> = reading
+                .phonemes
                 .iter()
-                .filter_map(|p| id_map[*p][0].as_i64())
+                .filter_map(|p| id_map[p][0].as_i64())
                 .map(|id| id as i32)
                 .collect();
-            assert_eq!(swedish_ids.len(), swedish.len(), "{name}: Swedish ids");
-            let p = WasmPhonemizer::new(&config_json).map_err(|e| format!("{name}: {e:?}"))?;
-            let code = case
-                .get("language")
-                .and_then(serde_json::Value::as_str)
-                .map(String::from);
+            assert_eq!(want.len(), reading.phonemes.len(), "{name}: ids");
+            let mut p = WasmPhonemizer::new(&config_json).map_err(|e| format!("{name}: {e:?}"))?;
+            let named = VoiceConfig::from_json_str(&config_json)?.code_only_languages();
+            with_rule_based_latin(&mut p, named);
+            // The error phonemize() builds is a JS object, which a native
+            // test cannot make: the check it runs first names the case.
+            if let Some(code) = code.as_deref() {
+                p.check_language(code).map_err(|e| format!("{name}: {e}"))?;
+            }
             let result = p
-                .phonemize(text, code.clone())
+                .phonemize(&reading.text, code.clone())
                 .map_err(|e| format!("{name}: phonemize: {e:?}"))?;
             let read: Vec<i32> = result
                 .phoneme_ids
                 .into_iter()
                 .filter(|id| *id > 2)
                 .collect();
-            if case["latin_language"].as_str() == Some("sv") {
-                swedish_cases += 1;
-                assert_eq!(read, swedish_ids, "{name}: {text:?} with {code:?}");
+            let text = &reading.text;
+            if reading.same {
+                same += 1;
+                assert_eq!(read, want, "{name}: {text:?} with {code:?}");
             } else {
-                assert_ne!(read, swedish_ids, "{name}: {text:?} with {code:?}");
+                if code.is_some() {
+                    different += 1;
+                }
+                assert_ne!(read, want, "{name}: {text:?} with {code:?}");
             }
         }
-        assert_eq!(swedish_cases, 3, "the fixture's latin sv cases");
+        let european = usize::from(cfg!(feature = "pt"));
+        assert_eq!(
+            same,
+            9 + european,
+            "the fixture's cases with a latin_texts language"
+        );
+        assert_eq!(
+            different, 3,
+            "the fixture's bilingual cases with a latin_texts code"
+        );
         Ok(())
     }
 }

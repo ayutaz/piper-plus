@@ -2386,15 +2386,16 @@ MultilingualLanguages multilingualLanguages(const PhonemizeConfig& phonemizeConf
         languages = {"ja", "en"};
     } else {
         languages = {"ja", "en", "zh", "es", "fr", "pt"};
-        if (synthesisConfig.swedish) {
+        if (synthesisConfig.languageCode == "sv") {
             languages.push_back("sv");
         }
     }
 
     // The language that reads Latin-script text: the given language when it
     // is a Latin-script one the voice reads (with a map, reverse-looked-up
-    // from the id; without one, the code sv), else the first of the
-    // priority list the voice has.
+    // from the id; without one, the code: es, fr, pt, sv, en), else the first
+    // of the priority list the voice has. "bilingual" has no Latin language
+    // but en, so its Latin text stays English whatever the code.
     static const std::set<std::string> latinLangs = {"en", "es", "fr", "pt", "sv"};
     const auto has = [&](const std::string& lang) {
         return std::find(languages.begin(), languages.end(), lang) != languages.end();
@@ -2407,8 +2408,9 @@ MultilingualLanguages multilingualLanguages(const PhonemizeConfig& phonemizeConf
             }
         }
     }
-    if (!modelConfig.languageIdMap && synthesisConfig.swedish && has("sv")) {
-        result.latin = "sv";
+    if (!modelConfig.languageIdMap && latinLangs.count(synthesisConfig.languageCode) &&
+        has(synthesisConfig.languageCode)) {
+        result.latin = synthesisConfig.languageCode;
         return result;
     }
     for (const auto* lang : {"en", "es", "fr", "pt", "sv"}) {
