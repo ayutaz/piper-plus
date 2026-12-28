@@ -294,6 +294,43 @@ different sample set, or a different text for a `text_id`. The command exits
 with 2 on an input mismatch unless `--allow-input-mismatch` is given, and with
 1 under `--fail-on-regression`.
 
+### Size and speed of untrained variants (#1451)
+
+`piper_train.tools.measure_variant_cost` compares lighter decoders and
+acoustic models before any of them is trained. Size, speed and memory do not
+depend on the trained values, so each variant is the dev `SynthesizerTrn`
+(6-language zero-shot, `--quality medium`) with random weights from `--seed`,
+exported through the same function as `piper_train.export_onnx` (stochastic,
+FP16) and timed with ONNX Runtime on the CPU with the runtimes' session
+options. The duration predictor is set so that every phoneme lasts
+`--frames-per-phoneme` frames (default 7), so the output length does not
+depend on the random weights.
+
+```bash
+uv run --no-sync python -m piper_train.tools.measure_variant_cost \
+    --out-dir variant-cost --threads 4 \
+    --variants baseline,flow-3,dec-nfft32+flow-3,fullband-256+flow-2
+```
+
+Variants are listed by `--help`; `a+b` composes them (decoder `dec-*`,
+cost-only full-band iSTFT prototype `fullband-*`, flow `flow-*`, text encoder
+`enc-*`). `--extra-onnx NAME=PATH` also times an existing ONNX in the same
+round. `report.json` and `report.md` record per variant the FP16 / FP32 size,
+parameters per part, operators outside the standard ONNX domain, p50 / p95 /
+mean latency and RTF per phoneme count (`--phoneme-lengths`, default
+25,100,200), and the peak memory a fresh process adds when it loads the model
+and runs it (`--memory-repeats`, median). The conditions (threads, warmup,
+runs, seed, scales, ONNX Runtime / torch / onnx versions, platform, commit) go
+in `conditions`. Compare only variants measured in the same run.
+
+The tool covers the CPU build of ONNX Runtime. For the WASM build, load the
+written `<variant>.onnx` files with `onnxruntime-web` (the devDependency of
+`src/wasm/openjtalk-web`) in Node, set `ort.env.wasm.numThreads` explicitly,
+and feed the same inputs (`speaker_embedding` 192 floats, `lid`,
+`prosody_features` zeros). In CI, the `wasm` cell of the `benchmark` job in
+`multi-runtime-rtf.yml` already installs that package on dev pushes and on the
+weekly schedule.
+
 ### Randomized A/B listening test
 
 The A/B preference test is collected and aggregated separately from the

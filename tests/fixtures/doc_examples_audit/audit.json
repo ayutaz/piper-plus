@@ -78,6 +78,17 @@
       "placeholders_detected": [],
       "directives_detected": [],
       "env_dependencies": [],
+      "hash_sha1": "6c3ee6fcda4bfc8bb7737c2ba50e755504c92c49"
+    },
+    {
+      "file": "docs/benchmark-mos.md",
+      "language_raw": "bash",
+      "language": "bash",
+      "category": "executable",
+      "suggested_action": "execution_gate_candidate",
+      "placeholders_detected": [],
+      "directives_detected": [],
+      "env_dependencies": [],
       "hash_sha1": "b22266805b06cbdcc39ee30c23b439d9f78ba1ad"
     },
     {

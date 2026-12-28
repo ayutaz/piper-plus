@@ -541,6 +541,187 @@ def set_export_mode(model: torch.nn.Module, mode: bool = True) -> None:
             m.onnx_export_mode = mode
 
 
+def export_generator_graph(
+    model_g,
+    output: Path,
+    *,
+    stochastic: bool,
+    use_zero_shot: bool,
+) -> tuple[tuple, list[str], torch.Tensor]:
+    """Trace ``model_g`` into the shipped TTS graph and write it to ``output``.
+
+    ``model_g`` must already be in export mode with the decoder weight norm
+    removed. The graph is FP32; ``main`` validates it and converts it to FP16.
+    The same function serves ``piper_train.tools.measure_variant_cost``, so the
+    variants it times have exactly the shipped inputs, outputs and operators.
+
+    Returns ``(dummy_input, input_names, scales)`` for the validation feeds.
+    """
+    num_languages = getattr(model_g, "n_languages", 1)
+    has_prosody = getattr(model_g, "prosody_dim", 0) > 0
+
+    def infer_forward(
+        text,
+        text_lengths,
+        scales,
+        speaker_embedding=None,
+        lid=None,
+        prosody_features=None,
+    ):
+        """
+        Efficient forward function that returns both audio and duration information.
+        The duration predictor is called once to compute both durations and audio output.
+
+        For multi-speaker models, speaker_embedding (float32 [batch, 192]) is used
+        with spk_proj MLP to compute global conditioning.
+        """
+        # noise_scale = scales[0]  # unused in ONNX export (deterministic mode)
+        length_scale = scales[1]
+        noise_scale_w = scales[2]
+
+        # 1. Global conditioning (must be computed before enc_p)
+        # spk_proj-only: pass speaker_embedding through _get_global_conditioning
+        # which uses spk_proj MLP instead of emb_g
+        g = model_g._get_global_conditioning(
+            sid=None, lid=lid, speaker_embeddings=speaker_embedding
+        )
+
+        # 2. Encoder (with global conditioning for cond_layer)
+        x, m_p, logs_p, x_mask = model_g.enc_p(text, text_lengths, g=g)
+
+        # 3. Duration Predictor (called only once)
+        x_dp = model_g._prepare_prosody_input(x, x_mask, prosody_features, lid=lid)
+        if model_g.use_sdp:
+            logw = model_g.dp(
+                x_dp, x_mask, g=g, reverse=True, noise_scale=noise_scale_w
+            )
+        else:
+            logw = model_g.dp(x_dp, x_mask, g=g)
+
+        w = torch.exp(logw) * x_mask * length_scale
+        durations = w.squeeze(1)  # [batch, phoneme_length]
+
+        # 4. Attention/Alignment
+        w_ceil = torch.ceil(w)
+        y_lengths = torch.clamp_min(torch.sum(w_ceil, [1, 2]), 1).long()
+        y_mask = torch.unsqueeze(
+            commons.sequence_mask(y_lengths, y_lengths.max()), 1
+        ).type_as(x_mask)
+        attn_mask = torch.unsqueeze(x_mask, 2) * torch.unsqueeze(y_mask, -1)
+        attn = commons.generate_path(w_ceil, attn_mask)
+
+        # 5. Expand prior
+        m_p = torch.matmul(attn.squeeze(1), m_p.transpose(1, 2)).transpose(1, 2)
+        logs_p = torch.matmul(attn.squeeze(1), logs_p.transpose(1, 2)).transpose(1, 2)
+
+        # 6. Sample z_p
+        if stochastic:
+            noise_scale = scales[0]
+            z_p = m_p + torch.randn_like(m_p) * torch.exp(logs_p) * noise_scale
+        else:
+            z_p = m_p
+
+        # 7. Flow + Decoder
+        z = model_g.flow(z_p, y_mask, g=g, reverse=True)
+        o = model_g.dec((z * y_mask), g=g)
+
+        return o, durations
+
+    model_g.forward = infer_forward
+
+    dummy_input_length = 50
+    sequences = torch.randint(
+        low=0, high=model_g.n_vocab, size=(1, dummy_input_length), dtype=torch.long
+    )
+    sequence_lengths = torch.LongTensor([sequences.size(1)])
+
+    # Determine which optional inputs to include.
+    # These flags control BOTH dummy_input and input_names so they stay in sync.
+    include_speaker_embedding = use_zero_shot
+    include_lid = num_languages > 1
+
+    speaker_embedding: torch.Tensor | None = None
+    if include_speaker_embedding:
+        # Zero-shot: 192-dim speaker embedding from CAM++ encoder
+        speaker_embedding = torch.zeros(1, 192, dtype=torch.float32)
+
+    lid: torch.LongTensor | None = None
+    if include_lid:
+        lid = torch.LongTensor([0])
+
+    # noise_scale, length_scale, noise_scale_w
+    scales = torch.FloatTensor([0.4, 1.0, 0.5])
+
+    # Prosody features [batch, phonemes, 3] - A1/A2/A3 values
+    # Use int64 (long) so that .float() in models.py creates explicit Cast node in ONNX graph
+    prosody_features: torch.Tensor | None = None
+    if has_prosody:
+        prosody_features = torch.zeros(1, dummy_input_length, 3, dtype=torch.long)
+
+    # Build dummy input tuple and input_names using the same flags
+    dummy_input_list: list = [sequences, sequence_lengths, scales]
+    input_names = ["input", "input_lengths", "scales"]
+    dynamic_axes = {
+        "input": {0: "batch_size", 1: "phonemes"},
+        "input_lengths": {0: "batch_size"},
+        "output": {0: "batch_size", 2: "time"},
+        "durations": {0: "batch_size", 1: "phonemes"},
+    }
+
+    if include_speaker_embedding:
+        dummy_input_list.append(speaker_embedding)
+        input_names.append("speaker_embedding")
+        dynamic_axes["speaker_embedding"] = {0: "batch_size"}
+    elif has_prosody or include_lid:
+        # Placeholder for skipped speaker_embedding so that lid/prosody_features
+        # are not bound to the wrong positional parameter in infer_forward.
+        # torch.onnx.export ignores None entries in the args tuple.
+        dummy_input_list.append(None)
+
+    if include_lid:
+        dummy_input_list.append(lid)
+        input_names.append("lid")
+        dynamic_axes["lid"] = {0: "batch_size"}
+    elif has_prosody:
+        # Placeholder for skipped lid so that prosody_features is not bound to
+        # the lid positional parameter in infer_forward.
+        dummy_input_list.append(None)
+
+    if has_prosody:
+        dummy_input_list.append(prosody_features)
+        input_names.append("prosody_features")
+        dynamic_axes["prosody_features"] = {0: "batch_size", 1: "phonemes"}
+        _LOGGER.info(
+            "Exporting model with prosody features support (prosody_dim=%d)",
+            model_g.prosody_dim,
+        )
+
+    dummy_input = tuple(dummy_input_list)
+
+    # Pre-run to trigger lazy module initialization (e.g. _ensure_spk_proj
+    # creates nn.Linear on first forward). Without this, torch.jit.trace
+    # detects state_dict changes and raises RuntimeError.
+    with torch.no_grad():
+        model_g(*dummy_input)
+
+    # Export - always include durations output
+    output_names = ["output", "durations"]
+
+    torch.onnx.export(
+        model=model_g,
+        args=dummy_input,
+        f=str(output),
+        verbose=False,
+        opset_version=OPSET_VERSION,
+        input_names=input_names,
+        output_names=output_names,
+        dynamic_axes=dynamic_axes,
+        dynamo=False,
+    )
+
+    return dummy_input, input_names, scales
+
+
 def main() -> None:
     """Main entry point"""
     torch.manual_seed(1234)
@@ -640,7 +821,6 @@ def main() -> None:
     model, ckpt = load_model_for_export(args.checkpoint)
     model_g = model.model_g
 
-    num_symbols = model_g.n_vocab
     num_speakers = model_g.n_speakers
     num_languages = getattr(model_g, "n_languages", 1)
 
@@ -714,165 +894,11 @@ def main() -> None:
             "Zero-shot mode: model will accept speaker_embedding [batch, 192] input"
         )
 
-    stochastic = args.stochastic
-
-    def infer_forward(
-        text,
-        text_lengths,
-        scales,
-        speaker_embedding=None,
-        lid=None,
-        prosody_features=None,
-    ):
-        """
-        Efficient forward function that returns both audio and duration information.
-        The duration predictor is called once to compute both durations and audio output.
-
-        For multi-speaker models, speaker_embedding (float32 [batch, 192]) is used
-        with spk_proj MLP to compute global conditioning.
-        """
-        # noise_scale = scales[0]  # unused in ONNX export (deterministic mode)
-        length_scale = scales[1]
-        noise_scale_w = scales[2]
-
-        # 1. Global conditioning (must be computed before enc_p)
-        # spk_proj-only: pass speaker_embedding through _get_global_conditioning
-        # which uses spk_proj MLP instead of emb_g
-        g = model_g._get_global_conditioning(
-            sid=None, lid=lid, speaker_embeddings=speaker_embedding
-        )
-
-        # 2. Encoder (with global conditioning for cond_layer)
-        x, m_p, logs_p, x_mask = model_g.enc_p(text, text_lengths, g=g)
-
-        # 3. Duration Predictor (called only once)
-        x_dp = model_g._prepare_prosody_input(x, x_mask, prosody_features, lid=lid)
-        if model_g.use_sdp:
-            logw = model_g.dp(
-                x_dp, x_mask, g=g, reverse=True, noise_scale=noise_scale_w
-            )
-        else:
-            logw = model_g.dp(x_dp, x_mask, g=g)
-
-        w = torch.exp(logw) * x_mask * length_scale
-        durations = w.squeeze(1)  # [batch, phoneme_length]
-
-        # 4. Attention/Alignment
-        w_ceil = torch.ceil(w)
-        y_lengths = torch.clamp_min(torch.sum(w_ceil, [1, 2]), 1).long()
-        y_mask = torch.unsqueeze(
-            commons.sequence_mask(y_lengths, y_lengths.max()), 1
-        ).type_as(x_mask)
-        attn_mask = torch.unsqueeze(x_mask, 2) * torch.unsqueeze(y_mask, -1)
-        attn = commons.generate_path(w_ceil, attn_mask)
-
-        # 5. Expand prior
-        m_p = torch.matmul(attn.squeeze(1), m_p.transpose(1, 2)).transpose(1, 2)
-        logs_p = torch.matmul(attn.squeeze(1), logs_p.transpose(1, 2)).transpose(1, 2)
-
-        # 6. Sample z_p
-        if stochastic:
-            noise_scale = scales[0]
-            z_p = m_p + torch.randn_like(m_p) * torch.exp(logs_p) * noise_scale
-        else:
-            z_p = m_p
-
-        # 7. Flow + Decoder
-        z = model_g.flow(z_p, y_mask, g=g, reverse=True)
-        o = model_g.dec((z * y_mask), g=g)
-
-        return o, durations
-
-    model_g.forward = infer_forward
-
-    dummy_input_length = 50
-    sequences = torch.randint(
-        low=0, high=num_symbols, size=(1, dummy_input_length), dtype=torch.long
-    )
-    sequence_lengths = torch.LongTensor([sequences.size(1)])
-
-    # Determine which optional inputs to include.
-    # These flags control BOTH dummy_input and input_names so they stay in sync.
-    include_speaker_embedding = use_zero_shot
-    include_lid = num_languages > 1
-
-    speaker_embedding: torch.Tensor | None = None
-    if include_speaker_embedding:
-        # Zero-shot: 192-dim speaker embedding from CAM++ encoder
-        speaker_embedding = torch.zeros(1, 192, dtype=torch.float32)
-
-    lid: torch.LongTensor | None = None
-    if include_lid:
-        lid = torch.LongTensor([0])
-
-    # noise_scale, length_scale, noise_scale_w
-    scales = torch.FloatTensor([0.4, 1.0, 0.5])
-
-    # Prosody features [batch, phonemes, 3] - A1/A2/A3 values
-    # Use int64 (long) so that .float() in models.py creates explicit Cast node in ONNX graph
-    prosody_features: torch.Tensor | None = None
-    if has_prosody:
-        prosody_features = torch.zeros(1, dummy_input_length, 3, dtype=torch.long)
-
-    # Build dummy input tuple and input_names using the same flags
-    dummy_input_list: list = [sequences, sequence_lengths, scales]
-    input_names = ["input", "input_lengths", "scales"]
-    dynamic_axes = {
-        "input": {0: "batch_size", 1: "phonemes"},
-        "input_lengths": {0: "batch_size"},
-        "output": {0: "batch_size", 2: "time"},
-        "durations": {0: "batch_size", 1: "phonemes"},
-    }
-
-    if include_speaker_embedding:
-        dummy_input_list.append(speaker_embedding)
-        input_names.append("speaker_embedding")
-        dynamic_axes["speaker_embedding"] = {0: "batch_size"}
-    elif has_prosody or include_lid:
-        # Placeholder for skipped speaker_embedding so that lid/prosody_features
-        # are not bound to the wrong positional parameter in infer_forward.
-        # torch.onnx.export ignores None entries in the args tuple.
-        dummy_input_list.append(None)
-
-    if include_lid:
-        dummy_input_list.append(lid)
-        input_names.append("lid")
-        dynamic_axes["lid"] = {0: "batch_size"}
-    elif has_prosody:
-        # Placeholder for skipped lid so that prosody_features is not bound to
-        # the lid positional parameter in infer_forward.
-        dummy_input_list.append(None)
-
-    if has_prosody:
-        dummy_input_list.append(prosody_features)
-        input_names.append("prosody_features")
-        dynamic_axes["prosody_features"] = {0: "batch_size", 1: "phonemes"}
-        _LOGGER.info(
-            "Exporting model with prosody features support (prosody_dim=%d)",
-            model_g.prosody_dim,
-        )
-
-    dummy_input = tuple(dummy_input_list)
-
-    # Pre-run to trigger lazy module initialization (e.g. _ensure_spk_proj
-    # creates nn.Linear on first forward). Without this, torch.jit.trace
-    # detects state_dict changes and raises RuntimeError.
-    with torch.no_grad():
-        model_g(*dummy_input)
-
-    # Export - always include durations output
-    output_names = ["output", "durations"]
-
-    torch.onnx.export(
-        model=model_g,
-        args=dummy_input,
-        f=str(args.output),
-        verbose=False,
-        opset_version=OPSET_VERSION,
-        input_names=input_names,
-        output_names=output_names,
-        dynamic_axes=dynamic_axes,
-        dynamo=False,
+    dummy_input, input_names, scales = export_generator_graph(
+        model_g,
+        args.output,
+        stochastic=args.stochastic,
+        use_zero_shot=use_zero_shot,
     )
 
     mode = "stochastic" if args.stochastic else "deterministic"
