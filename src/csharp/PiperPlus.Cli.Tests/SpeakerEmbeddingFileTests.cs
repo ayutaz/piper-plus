@@ -289,12 +289,10 @@ public sealed class SpeakerEmbeddingFileTests
     private static TheoryData<string> CaseFiles(bool error)
     {
         var data = new TheoryData<string>();
-        foreach (JsonElement c in S_cases.Value.RootElement.GetProperty("cases").EnumerateArray())
+        foreach (JsonElement c in S_cases.Value.RootElement.GetProperty("cases").EnumerateArray()
+                     .Where(e => e.TryGetProperty("error", out _) == error))
         {
-            if (c.TryGetProperty("error", out _) == error)
-            {
-                data.Add(c.GetProperty("file").GetString()!);
-            }
+            data.Add(c.GetProperty("file").GetString()!);
         }
 
         return data;

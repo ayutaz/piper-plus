@@ -298,7 +298,7 @@ public static class SessionFactory
                     File.WriteAllText(sentinelPath, "ok");
                     logger.LogInformation("Cache sentinel written: {Path}", sentinelPath);
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
                     // Losing the race is not an error: another writer holds
                     // the destination open (Windows denies the replace). The

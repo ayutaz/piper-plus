@@ -713,18 +713,7 @@ public static class ShortTextProcessor
     /// A lone surrogate is enumerated as U+FFFD and counts as one.
     /// </summary>
     private static int CountNonWhitespaceCodePoints(string text)
-    {
-        int count = 0;
-        foreach (var rune in text.EnumerateRunes())
-        {
-            if (!System.Text.Rune.IsWhiteSpace(rune))
-            {
-                count++;
-            }
-        }
-
-        return count;
-    }
+        => text.EnumerateRunes().Count(rune => !System.Text.Rune.IsWhiteSpace(rune));
 
     // ------------------------------------------------------------------
     // Strategy C: Audio-level silence padding for short text
