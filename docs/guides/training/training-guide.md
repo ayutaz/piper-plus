@@ -259,7 +259,7 @@ Verify the number of speakers in the generated `config.json` file before proceed
 
 A worker that fails on an utterance (an exception, or longer than `--timeout-seconds`) skips it, as preprocessing skips missing or empty audio files. At the end, preprocessing logs how many utterances produced no result; if none did, it exits with status 1 instead of finishing with nothing added to `dataset.jsonl`. If a worker process exits before every utterance is processed (killed by the OOM killer, a crash in a native extension, or an error while it starts), preprocessing stops the other workers and exits with status 1, naming the worker's exit code; rows written before the stop stay in `dataset.jsonl`, which is appended to, so remove it or use a new `--output-dir` before rerunning. Workers log the reason only with `--debug`.
 
-`--extract-f0` caches F0 for each utterance (`f0_path`) with pyworld, using the same VAD-trimmed waveform and exact frame count as the spectrogram cache (256 samples, the model's `hop_length`). The cache file is `<sha256 of the absolute audio path>.f0.pt` in `--cache-dir` (default `<output-dir>/cache/<sample-rate>`), the same key as the `.pt` / `.spec.pt` caches, so equal file names in different directories do not collide. An entry whose extraction parameters, waveform or frame count no longer match is extracted again. Files named `<stem>_f0.pt` from earlier versions are neither read nor deleted; remove them to free space. The current VITS training loader does not read `f0_path`; this option therefore prepares an aligned sidecar for downstream consumers and does not change training by itself. If pyworld cannot be imported, it stops with an error (exit status 2) before preprocessing. pyworld 0.3.5, the last release with a Linux / macOS distribution, imports `pkg_resources`, which setuptools 81 removed, so install it with `pip install pyworld "setuptools<81"`.
+`--extract-f0` caches F0 for each utterance (`f0_path`) with pyworld, using the same VAD-trimmed waveform and exact frame count as the spectrogram cache (256 samples, the model's `hop_length`). The cache file is `<sha256 of the absolute audio path>.f0.pt` in `--cache-dir` (default `<output-dir>/cache/<sample-rate>`), the same key as the `.pt` / `.spec.pt` caches, so equal file names in different directories do not collide. An entry whose extraction parameters, waveform or frame count no longer match is extracted again. Files named `<stem>_f0.pt` from earlier versions are neither read nor deleted; remove them to free space. Preprocessing alone does not change training: the training loader reads `f0_path` only when an F0 auxiliary head is switched on (`--aux-f0` / `--aux-vuv`, see [Auxiliary prosody heads](#auxiliary-prosody-heads---aux-f0----aux-vuv----aux-energy)). A `null` `f0_path` (extraction failed) marks the utterance as having no F0; it stays in training and is left out of the F0 / V-UV losses. If pyworld cannot be imported, it stops with an error (exit status 2) before preprocessing. pyworld 0.3.5, the last release with a Linux / macOS distribution, imports `pkg_resources`, which setuptools 81 removed, so install it with `pip install pyworld "setuptools<81"`.
 
 #### Migrating from eSpeak preprocessing
 
@@ -473,6 +473,34 @@ uv run python -m piper_train \
 > RTX 5090・batch 24 の学習では、1.22 秒/batch が約 0.6 秒/batch になり、
 > GPU 電力は約 120 W から約 400 W に上がりました。
 > 学習が遅いときは、まず GPU 電力と、このフラグを付けているかを確認してください。
+
+#### Auxiliary prosody heads (`--aux-f0` / `--aux-vuv` / `--aux-energy`)
+
+Optional training-only heads (Issue #1448) predict, for every spectrogram frame, the log F0, the voiced / unvoiced decision and the energy contour from the expanded prior mean (the text encoder output spread over the frames by the alignment). Their losses train the text encoder to carry pitch, voicing and loudness into the prior that inference samples from. The heads are not used at inference and are not in the exported ONNX graph: the model's inputs and outputs do not change, and no F0 file is needed to synthesize.
+
+All three are off by default; off, training is exactly as before (same losses, optimizer parameters and checkpoint keys). Each can be switched on alone:
+
+| Option | Target | Needs | Loss |
+|--------|--------|-------|------|
+| `--aux-f0` | log F0, standardised per speaker with the mean / std of the **training split** (logged at startup; recomputed each run, not stored in the checkpoint) | F0 caches (`preprocess --extract-f0`) | L1 over voiced frames that have F0 |
+| `--aux-vuv` | voiced (1) / unvoiced (0) | F0 caches | binary cross-entropy over frames that have F0 |
+| `--aux-energy` | log frame energy of the linear spectrogram, standardised within each utterance (recording gain is arbitrary) | nothing extra | L1 over valid frames |
+
+`--c-aux-f0`, `--c-aux-vuv` and `--c-aux-energy` (default `1.0` each) weight the losses, which are logged as `loss_aux_f0`, `loss_aux_vuv` and `loss_aux_energy`. An unvoiced frame (V/UV target 0) and a frame without F0 (no cache, or padding) are kept apart: unvoiced frames train the V/UV head, frames without F0 train neither F0 head. Training stops at startup if `--aux-f0` / `--aux-vuv` is set and no training utterance has an `f0_path`, and an F0 cache whose frame count differs from its spectrogram is an error (re-run `--extract-f0`).
+
+```sh
+# Preprocess with F0 caches (pyworld: pip install pyworld "setuptools<81")
+uv run python -m piper_train.preprocess \
+  --language ja --input-dir /path/to/dataset_dir/ \
+  --output-dir /path/to/training_dir/ --dataset-format ljspeech \
+  --single-speaker --sample-rate 22050 --extract-f0
+
+uv run python -m piper_train \
+  --dataset-dir /path/to/training_dir/ --batch-size 32 \
+  --aux-f0 --aux-vuv --aux-energy
+```
+
+Resuming with different `--aux-*` flags is allowed: heads new to the run start from their initial values without optimizer moments, heads no longer requested are dropped, and the generator keeps its optimizer state. Whether the heads improve intonation has not been measured yet; compare against a run without them before adopting them.
 
 
 ### Multi-Speaker Fine-Tuning
@@ -1281,6 +1309,8 @@ Summary of key CLI options for `piper_train`:
 | `--c-band-split-mrd` | 1.0 (or the resumed run's value) | Weight of the band-split MRD losses (G: adversarial + feature matching, D: discriminator loss). Finite and >= 0. No effect without `--band-split-mrd`. |
 | `--num-test-examples N` | 2 | Number of test audio examples to generate during validation. |
 | `--c-sub-stft` | `1.0` | Weight for sub-band STFT loss (MB-iSTFT decoder). |
+| `--aux-f0` / `--aux-vuv` / `--aux-energy` | off | Training-only F0 / voicing / energy heads on the expanded prior; F0 and V/UV need `preprocess --extract-f0`. Not exported. See [Auxiliary prosody heads](#auxiliary-prosody-heads---aux-f0----aux-vuv----aux-energy). |
+| `--c-aux-f0` / `--c-aux-vuv` / `--c-aux-energy` | `1.0` | Weights of the auxiliary head losses. |
 
 The sub-band STFT loss resolutions are not CLI options. They are `VitsModel`
 hyperparameters in `src/python/piper_train/vits/lightning.py`:

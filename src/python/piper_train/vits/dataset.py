@@ -121,6 +121,9 @@ class Utterance:
     text: str | None = None
     prosody_features: list[dict | None] | None = None  # A1/A2/A3 per phoneme
     speaker_embedding_path: Path | None = None
+    # F0 cache written by ``preprocess --extract-f0`` on the spectrogram's
+    # frame grid. None: extraction failed or was not run (F0 missing).
+    f0_path: Path | None = None
 
 
 @dataclass
@@ -133,6 +136,9 @@ class UtteranceTensors:
     text: str | None = None
     prosody_features: LongTensor | None = None  # Shape: (num_phonemes, 3) for A1/A2/A3
     speaker_embedding: FloatTensor | None = None
+    # (num_frames,), one value per spectrogram frame. None: no F0 data.
+    f0: FloatTensor | None = None  # Hz; unvoiced frames hold f0_min
+    voiced: FloatTensor | None = None  # 1 voiced / 0 unvoiced
 
     @property
     def spec_length(self) -> int:
@@ -151,6 +157,31 @@ class Batch:
     language_ids: LongTensor | None = None
     prosody_features: LongTensor | None = None  # Shape: (batch, max_phonemes, 3)
     speaker_embeddings: FloatTensor | None = None
+    # (batch, 1, max_spec_length), on the spectrogram's frame grid; only when
+    # the collate is built with ``with_f0`` (Issue #1448). ``f0_mask`` is 1
+    # where F0 data exists (not padding, not an utterance without an F0
+    # cache); ``vuv`` is 1 on voiced frames. Unvoiced is vuv=0 with
+    # f0_mask=1, missing is f0_mask=0.
+    f0: FloatTensor | None = None
+    vuv: FloatTensor | None = None
+    f0_mask: FloatTensor | None = None
+
+
+def load_f0_cache(path: Path) -> tuple[FloatTensor, FloatTensor]:
+    """Read an ``.f0.pt`` cache of ``preprocess --extract-f0``: ``(f0, voiced)``."""
+    cached = torch.load(path, map_location="cpu", weights_only=True)
+    if not isinstance(cached, dict):
+        raise ValueError(f"F0 cache {path} is not a dict with f0 / voiced")
+    f0 = cached.get("f0")
+    voiced = cached.get("voiced")
+    if not isinstance(f0, torch.Tensor) or not isinstance(voiced, torch.Tensor):
+        raise ValueError(f"F0 cache {path} has no f0 / voiced tensors")
+    if f0.ndim != 1 or voiced.shape != f0.shape:
+        raise ValueError(
+            f"F0 cache {path} must hold 1-D f0 and voiced of the same length, "
+            f"got {tuple(f0.shape)} and {tuple(voiced.shape)}"
+        )
+    return f0.float(), voiced.float()
 
 
 class PiperDataset(Dataset):
@@ -172,8 +203,12 @@ class PiperDataset(Dataset):
         max_spec_length: int | None = None,
         filter_length: int = 1024,
         validate_cache: bool = False,
+        load_f0: bool = False,
     ):
         self.utterances: list[Utterance] = []
+        # Read the ``f0_path`` caches in __getitem__ (auxiliary F0 / V-UV
+        # heads, Issue #1448). Off, F0 is never read.
+        self.load_f0 = load_f0
 
         for dataset_path in dataset_paths:
             dataset_path = Path(dataset_path)
@@ -241,6 +276,21 @@ class PiperDataset(Dataset):
                 )
             speaker_embedding_tensor = torch.from_numpy(spk_emb)
 
+        f0_tensor = None
+        voiced_tensor = None
+        if getattr(self, "load_f0", False) and utt.f0_path is not None:
+            f0_tensor, voiced_tensor = load_f0_cache(utt.f0_path)
+            # The cache is written on the spectrogram's exact frame grid.
+            # Another length means one of the two was regenerated: training
+            # on it would pair F0 with the wrong frames, which nothing else
+            # would notice.
+            if f0_tensor.numel() != spectrogram.size(-1):
+                raise ValueError(
+                    f"F0 cache {utt.f0_path} has {f0_tensor.numel()} frames but "
+                    f"the spectrogram {utt.audio_spec_path} has "
+                    f"{spectrogram.size(-1)}; re-run preprocess --extract-f0"
+                )
+
         return UtteranceTensors(
             phoneme_ids=LongTensor(utt.phoneme_ids),
             audio_norm=audio_norm,
@@ -254,6 +304,8 @@ class PiperDataset(Dataset):
             text=utt.text,
             prosody_features=prosody_tensor,
             speaker_embedding=speaker_embedding_tensor,
+            f0=f0_tensor,
+            voiced=voiced_tensor,
         )
 
     @staticmethod
@@ -372,6 +424,7 @@ class PiperDataset(Dataset):
             return path
 
         spk_emb_path = utt_dict.get("speaker_embedding_path")
+        f0_path = utt_dict.get("f0_path")
         return Utterance(
             phoneme_ids=utt_dict["phoneme_ids"],
             audio_norm_path=_resolve(utt_dict["audio_norm_path"]),
@@ -381,16 +434,25 @@ class PiperDataset(Dataset):
             text=utt_dict.get("text"),
             prosody_features=utt_dict.get("prosody_features"),
             speaker_embedding_path=_resolve(spk_emb_path) if spk_emb_path else None,
+            f0_path=_resolve(f0_path) if f0_path else None,
         )
 
 
 class UtteranceCollate:
     def __init__(
-        self, is_multispeaker: bool, segment_size: int, is_multilanguage: bool = False
+        self,
+        is_multispeaker: bool,
+        segment_size: int,
+        is_multilanguage: bool = False,
+        with_f0: bool = False,
     ):
         self.is_multispeaker = is_multispeaker
         self.is_multilanguage = is_multilanguage
         self.segment_size = segment_size
+        # Pad F0 / voicing onto the spectrogram grid (Issue #1448). Always
+        # builds the tensors, so a batch without any F0 still has a mask
+        # (all zero) and the loss graph stays the same on every rank.
+        self.with_f0 = with_f0
 
     def __call__(self, utterances: Sequence[UtteranceTensors]) -> Batch:
         num_utterances = len(utterances)
@@ -457,6 +519,14 @@ class UtteranceCollate:
             prosody_padded = LongTensor(num_utterances, max_phonemes_length, 3)
             prosody_padded.zero_()
 
+        f0_padded: FloatTensor | None = None
+        vuv_padded: FloatTensor | None = None
+        f0_mask: FloatTensor | None = None
+        if self.with_f0:
+            f0_padded = FloatTensor(num_utterances, 1, max_spec_length).zero_()
+            vuv_padded = FloatTensor(num_utterances, 1, max_spec_length).zero_()
+            f0_mask = FloatTensor(num_utterances, 1, max_spec_length).zero_()
+
         # Sort by decreasing spectrogram length
         sorted_utterances = sorted(
             utterances, key=lambda u: u.spectrogram.size(1), reverse=True
@@ -490,6 +560,15 @@ class UtteranceCollate:
                         :prosody_length
                     ]
 
+            if f0_mask is not None and utt.f0 is not None:
+                if utt.f0.numel() != spec_length or utt.voiced is None:
+                    raise ValueError(
+                        f"F0 has {utt.f0.numel()} frames, spectrogram {spec_length}"
+                    )
+                f0_padded[utt_idx, 0, :spec_length] = utt.f0
+                vuv_padded[utt_idx, 0, :spec_length] = utt.voiced
+                f0_mask[utt_idx, 0, :spec_length] = 1.0
+
         # Stack speaker embeddings (固定長のためパディング不要)
         speaker_embeddings: FloatTensor | None = None
         if has_speaker_embedding:
@@ -518,6 +597,9 @@ class UtteranceCollate:
             language_ids=language_ids,
             prosody_features=prosody_padded,
             speaker_embeddings=speaker_embeddings,
+            f0=f0_padded,
+            vuv=vuv_padded,
+            f0_mask=f0_mask,
         )
 
 

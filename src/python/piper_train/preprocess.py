@@ -468,7 +468,7 @@ def main() -> None:
         action="store_true",
         help=(
             "Extract F0 values into dataset.jsonl (requires pyworld; "
-            "the current VITS loader does not consume f0_path)"
+            "training reads f0_path only with --aux-f0 / --aux-vuv)"
         ),
     )
     parser.add_argument(
