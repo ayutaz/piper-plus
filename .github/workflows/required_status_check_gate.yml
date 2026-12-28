@@ -118,12 +118,8 @@ concurrency:
   group: required-gate-${{ github.event.workflow_run.head_sha || github.event.sha }}
   cancel-in-progress: false
 
-permissions:
-  contents: read
-  actions: read
-  checks: read
-  pull-requests: read
-  statuses: write
+# No default token permission; the one job asks for what it uses.
+permissions: {}
 
 jobs:
   gate:
@@ -146,6 +142,12 @@ jobs:
       && github.event.state != 'pending')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      pull-requests: read
+      statuses: write  # publishes the required-gate commit status
     steps:
       - uses: actions/checkout@v6.1.0
         with:
