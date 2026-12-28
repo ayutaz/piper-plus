@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `new Encoder(phonemeIdMap)` refuses a map value that is not an array of integer ids in [0, 2147483647], with the line the piper-plus runtimes give for that `config.json` value (`[config_file.wrong_dtype]` in `docs/spec/inference-input-contract.toml`): `piper-plus: config: wrong-dtype (phoneme_id_map["^"] is integer, expected array)`, `... (phoneme_id_map["a"][0] is string, expected integer)` or `piper-plus: config: out-of-range (...)`. A string value such as `"12"` was read as the ids of its characters (1 and 2), `true` as 1, and an array passed as the map was taken as one.
+
 ## [0.5.1] - Unreleased
 
 Publish this version (tag `wasm-g2p-v0.5.1`) before the next `piper-plus` (npm): `piper-plus` takes it through its `^0.5.0` range, and its EU Portuguese, language-code and phoneme ID fixes need it (0.5.0 from the registry has none of them).

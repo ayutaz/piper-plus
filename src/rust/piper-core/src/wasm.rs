@@ -495,8 +495,11 @@ mod tests {
         let result = parse_config(json);
         assert!(result.is_err());
         match result.unwrap_err() {
-            PiperError::JsonParse(_) => {} // expected
-            other => panic!("expected JsonParse, got: {other:?}"),
+            PiperError::InvalidConfig { reason } => assert!(
+                reason.starts_with("piper-plus: config: invalid-json (") && reason.ends_with(')'),
+                "{reason}"
+            ),
+            other => panic!("expected the invalid-json line, got: {other:?}"),
         }
     }
 
@@ -505,8 +508,11 @@ mod tests {
         let result = parse_config("");
         assert!(result.is_err());
         match result.unwrap_err() {
-            PiperError::JsonParse(_) => {} // expected
-            other => panic!("expected JsonParse, got: {other:?}"),
+            PiperError::InvalidConfig { reason } => assert!(
+                reason.starts_with("piper-plus: config: invalid-json (") && reason.ends_with(')'),
+                "{reason}"
+            ),
+            other => panic!("expected the invalid-json line, got: {other:?}"),
         }
     }
 
@@ -517,8 +523,11 @@ mod tests {
         let result = parse_config(json);
         assert!(result.is_err());
         match result.unwrap_err() {
-            PiperError::JsonParse(_) => {} // expected
-            other => panic!("expected JsonParse, got: {other:?}"),
+            PiperError::InvalidConfig { reason } => assert_eq!(
+                reason,
+                "piper-plus: config: wrong-dtype (num_speakers is string, expected integer)"
+            ),
+            other => panic!("expected the wrong-dtype line, got: {other:?}"),
         }
     }
 
@@ -814,8 +823,11 @@ mod tests {
         let result = WasmVoice::load_from_bytes(b"fake", "not json");
         assert!(result.is_err());
         match result.err().unwrap() {
-            PiperError::JsonParse(_) => {} // config parse fails before model load
-            other => panic!("expected JsonParse, got: {other:?}"),
+            PiperError::InvalidConfig { reason } => assert!(
+                reason.starts_with("piper-plus: config: invalid-json (") && reason.ends_with(')'),
+                "{reason}"
+            ),
+            other => panic!("expected the invalid-json line, got: {other:?}"),
         }
     }
 
@@ -825,8 +837,11 @@ mod tests {
         let result = WasmVoice::load_from_bytes(b"fake model data", "");
         assert!(result.is_err());
         match result.err().unwrap() {
-            PiperError::JsonParse(_) => {}
-            other => panic!("expected JsonParse, got: {other:?}"),
+            PiperError::InvalidConfig { reason } => assert!(
+                reason.starts_with("piper-plus: config: invalid-json (") && reason.ends_with(')'),
+                "{reason}"
+            ),
+            other => panic!("expected the invalid-json line, got: {other:?}"),
         }
     }
 

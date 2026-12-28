@@ -331,6 +331,164 @@ def missing_config_error(path: Any, reason: str) -> ValueError:
     return ValueError(f"{CONFIG_ERROR_PREFIX}missing ({path}: {reason})")
 
 
+# docs/spec/inference-input-contract.toml [config_file.wrong_dtype]: the
+# largest integer a checked key holds (the C# runtime reads them as Int32).
+CONFIG_INT_MAX = 2**31 - 1
+_CONFIG_SCALE_KEYS = ("noise_scale", "length_scale", "noise_w", "noise_scale_w")
+
+
+def config_json_type(value: Any) -> str:
+    """The JSON type name of a parsed value, as the wrong-dtype line says it:
+    ``null`` / ``boolean`` / ``integer`` (a number written without a fraction
+    or an exponent) / ``number`` (any other number) / ``string`` / ``array``
+    / ``object``."""
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, int):
+        return "integer"
+    if isinstance(value, float):
+        return "number"
+    if isinstance(value, str):
+        return "string"
+    if isinstance(value, list):
+        return "array"
+    return "object"
+
+
+def _config_map_key_path(parent: str, key: str) -> str:
+    """``parent["key"]``: the map key as a JSON string (``"`` / ``\\`` and the
+    control characters escaped, everything else as is)."""
+    return f"{parent}[{json.dumps(key, ensure_ascii=False)}]"
+
+
+def _config_wrong_dtype(keypath: str, value: Any, expected: str) -> ValueError:
+    return ValueError(
+        f"{CONFIG_ERROR_PREFIX}wrong-dtype ({keypath} is {config_json_type(value)}, "
+        f"expected {expected})"
+    )
+
+
+def _check_config_int(keypath: str, value: Any, minimum: int | None) -> None:
+    """An integer in ``[minimum, CONFIG_INT_MAX]`` (no lower bound for
+    ``None``); a bool or a number with a fraction / exponent is wrong-dtype."""
+    if not is_json_int(value):
+        raise _config_wrong_dtype(keypath, value, "integer")
+    if value > CONFIG_INT_MAX or (minimum is not None and value < minimum):
+        expected = (
+            f"at most {CONFIG_INT_MAX}"
+            if minimum is None
+            else f"{minimum} to {CONFIG_INT_MAX}"
+        )
+        raise ValueError(
+            f"{CONFIG_ERROR_PREFIX}out-of-range ({keypath} is {value}, expected "
+            f"{expected})"
+        )
+
+
+def _check_config_object(keypath: str, value: Any) -> bool:
+    """``True`` for an object, ``False`` for null (the key is absent),
+    wrong-dtype for anything else."""
+    if value is None:
+        return False
+    if not isinstance(value, dict):
+        raise _config_wrong_dtype(keypath, value, "object")
+    return True
+
+
+def check_config_dtypes(config: Mapping[str, Any]) -> None:
+    """Refuse a config.json value of the wrong JSON type (B-7).
+
+    docs/spec/inference-input-contract.toml ``[config_file.wrong_dtype]``,
+    the rules of the training-side ``piper_train.ort_utils.
+    check_config_dtypes``: the keys any runtime synthesizes with are checked
+    in this order, and the first wrong one raises ``ValueError``
+    ``piper-plus: config: wrong-dtype (<keypath> is <type>, expected <type>)``
+    (an integer outside its range: ``piper-plus: config: out-of-range
+    (<keypath> is <value>, expected <range>)``):
+
+    * ``audio``: an object; ``audio.sample_rate`` an integer >= 1,
+      ``audio.hop_size`` an integer (0 and below fall back to 256,
+      :func:`piper_plus.config.resolve_hop_size`);
+    * ``inference``: an object; ``noise_scale`` / ``length_scale`` /
+      ``noise_w`` / ``noise_scale_w`` numbers (an integer is a number);
+    * ``num_speakers`` / ``num_languages`` / ``num_symbols``: integers >= 0;
+    * ``speaker_id_map`` / ``language_id_map``: objects of integers >= 0;
+    * ``phoneme_id_map``: an object of arrays of integers >= 0;
+    * ``phoneme_map``: an object of arrays of strings.
+
+    Every integer is at most 2^31 - 1. A bool is never a number, and a
+    number written with a fraction or an exponent (``2.0``) is not an
+    integer. A checked key whose value is null is the absent key; a null map
+    value or array element is wrong-dtype. Keys not listed (``dataset``,
+    ``espeak``, ``language``, ``piper_version``, ``prosody_*``,
+    ``audio.quality``, unknown keys) are not looked at, whatever their type;
+    keys match exactly (``Num_Speakers`` is another key). ``phoneme_type``
+    and ``speaker_embedding_dim`` keep their own codes
+    (:func:`piper_plus.config.parse_phoneme_type`,
+    :func:`piper_plus.config.resolve_speaker_embedding_dim`).
+    """
+    audio = config.get("audio")
+    if _check_config_object("audio", audio):
+        rate = audio.get("sample_rate")
+        if rate is not None:
+            _check_config_int("audio.sample_rate", rate, 1)
+        hop = audio.get("hop_size")
+        if hop is not None:
+            _check_config_int("audio.hop_size", hop, None)
+    inference = config.get("inference")
+    if _check_config_object("inference", inference):
+        for key in _CONFIG_SCALE_KEYS:
+            value = inference.get(key)
+            if value is None:
+                continue
+            if not isinstance(value, int | float) or isinstance(value, bool):
+                raise _config_wrong_dtype(f"inference.{key}", value, "number")
+    for key in ("num_speakers", "num_languages", "num_symbols"):
+        value = config.get(key)
+        if value is not None:
+            _check_config_int(key, value, 0)
+    for key in ("speaker_id_map", "language_id_map"):
+        id_map = config.get(key)
+        if _check_config_object(key, id_map):
+            for name, value in id_map.items():
+                _check_config_int(_config_map_key_path(key, name), value, 0)
+    for key, element in (("phoneme_id_map", "integer"), ("phoneme_map", "string")):
+        table = config.get(key)
+        if not _check_config_object(key, table):
+            continue
+        for name, values in table.items():
+            path = _config_map_key_path(key, name)
+            if not isinstance(values, list):
+                raise _config_wrong_dtype(path, values, "array")
+            for i, value in enumerate(values):
+                if element == "integer":
+                    _check_config_int(f"{path}[{i}]", value, 0)
+                elif not isinstance(value, str):
+                    raise _config_wrong_dtype(f"{path}[{i}]", value, "string")
+
+
+def check_loaded_config(config: Any, path: str | Path) -> dict:
+    """*config*, the JSON read from *path*, when it is an object whose values
+    have the right types.
+
+    A top level that is not an object is ``piper-plus: config: invalid-json
+    (<path>: <reason>)``; a value :func:`check_config_dtypes` refuses is its
+    line followed by `` [<path>]``. Both are ``ValueError``.
+    """
+    if not isinstance(config, dict):
+        raise ValueError(
+            f"{CONFIG_ERROR_PREFIX}invalid-json ({path}: the top level is "
+            f"{json_type_name(config)}, expected an object)"
+        )
+    try:
+        check_config_dtypes(config)
+    except ValueError as e:
+        raise ValueError(f"{e} [{path}]") from None
+    return config
+
+
 def load_config_json(path: str | Path) -> dict:
     """config.json as a dict.
 
@@ -341,7 +499,12 @@ def load_config_json(path: str | Path) -> dict:
       ``OSError``): ``piper-plus: config: unreadable (<path>: <reason>)``;
     * a file that is not JSON (a syntax error, an empty file, bytes that are
       not UTF-8) or whose top level is not an object:
-      ``piper-plus: config: invalid-json (<path>: <reason>)``.
+      ``piper-plus: config: invalid-json (<path>: <reason>)``;
+    * a value of a key some runtime synthesizes with that has the wrong JSON
+      type, or an integer outside its range (:func:`check_config_dtypes`):
+      ``piper-plus: config: wrong-dtype (<keypath> is <type>, expected
+      <type>) [<path>]`` / ``piper-plus: config: out-of-range (<keypath> is
+      <value>, expected <range>) [<path>]``.
     """
     try:
         with open(path, "rb") as f:
@@ -356,12 +519,7 @@ def load_config_json(path: str | Path) -> dict:
         config = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as e:
         raise ValueError(f"{CONFIG_ERROR_PREFIX}invalid-json ({path}: {e})") from None
-    if not isinstance(config, dict):
-        raise ValueError(
-            f"{CONFIG_ERROR_PREFIX}invalid-json ({path}: the top level is "
-            f"{json_type_name(config)}, expected an object)"
-        )
-    return config
+    return check_loaded_config(config, path)
 
 
 def default_config_path(model_path: str | Path) -> Path:

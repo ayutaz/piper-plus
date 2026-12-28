@@ -1752,6 +1752,112 @@ class TestInvalidInputProcess:
         )
 
 
+# ---------------------------------------------------------------------------
+# B-7: config.json values of the wrong JSON type
+# (docs/spec/inference-input-contract.toml [config_file.wrong_dtype]). The
+# shared cases (rule D-B7 of invalid_input_cases.json) are run on the
+# canonical CLI as a process, with config_text as the config.json beside the
+# model (the generator passes it as --config), and on load_config_json /
+# infer_onnx_streaming.
+# ---------------------------------------------------------------------------
+_INVALID_INPUT = json.loads(
+    (_REPO_ROOT / "tests/fixtures/onnx_io_kinds/invalid_input_cases.json").read_text(
+        encoding="utf-8"
+    )
+)
+_CONFIG_DTYPE_CASES = [
+    c
+    for c in _INVALID_INPUT["cases"]
+    if c["rule"] == "D-B7" and "python_train" in c["applies_to"]
+]
+
+
+class TestConfigDtypeCases:
+    def test_the_fixture_has_the_b7_cases(self):
+        codes = {c["expect"].get("code") for c in _CONFIG_DTYPE_CASES}
+        assert {"wrong-dtype", "out-of-range", "invalid-json", None} <= codes
+
+    @pytest.mark.parametrize("case", _CONFIG_DTYPE_CASES, ids=lambda c: c["id"])
+    def test_canonical_cli(self, case, tmp_path):
+        model_case = _case(case["model"])
+        config = tmp_path / Path(model_case["config"]).name
+        if case["entry"] == "text":
+            stdin_text = ""
+            argv = ["--text", case["text"], "--language", case["language"]]
+        else:
+            stdin_text = case["jsonl_text"] + "\n"
+            argv = []
+        proc, out_dir = _run_cli_process(
+            model_case,
+            tmp_path,
+            stdin_text=stdin_text,
+            extra_argv=argv,
+            config_text=case["config_text"],
+        )
+        expect = case["expect"]
+        if expect["exit"] == 0:
+            assert proc.returncode == 0, proc.stderr
+            assert list(out_dir.glob("*.wav")), proc.stderr
+            assert "piper-plus: config:" not in proc.stderr, proc.stderr
+            return
+        TestInvalidInputProcess._refused(proc, out_dir, expect["line_prefix"])
+        if "keypath" in expect:
+            # The line goes on with the config path.
+            line = next(
+                x for x in proc.stderr.splitlines() if x.startswith(_CLI_PREFIX)
+            )
+            assert line.endswith(f" [{config}]"), line
+
+    @pytest.mark.parametrize(
+        "case",
+        [c for c in _CONFIG_DTYPE_CASES if "keypath" in c["expect"]],
+        ids=lambda c: c["id"],
+    )
+    def test_load_config_json(self, case, tmp_path):
+        config = tmp_path / "config.json"
+        config.write_text(case["config_text"], encoding="utf-8")
+        with pytest.raises(ValueError) as info:
+            ort_utils.load_config_json(config)
+        assert str(info.value) == f"{case['expect']['line_prefix']} [{config}]"
+
+    @pytest.mark.parametrize(
+        "case",
+        [c for c in _CONFIG_DTYPE_CASES if c["expect"]["exit"] == 0],
+        ids=lambda c: c["id"],
+    )
+    def test_load_config_json_neighbours_load(self, case, tmp_path):
+        config = tmp_path / "config.json"
+        config.write_text(case["config_text"], encoding="utf-8")
+        assert isinstance(ort_utils.load_config_json(config), dict)
+
+    @pytest.mark.parametrize(
+        "case_id", ["config-num-speakers-string", "config-sample-rate-zero"]
+    )
+    def test_infer_onnx_streaming(self, case_id, tmp_path):
+        from piper_train import infer_onnx_streaming
+
+        case = next(c for c in _CONFIG_DTYPE_CASES if c["id"] == case_id)
+        config = tmp_path / "config.json"
+        config.write_text(case["config_text"], encoding="utf-8")
+        argv = [
+            "piper_train.infer_onnx_streaming",
+            "--encoder",
+            str(tmp_path / "enc.onnx"),
+            "--decoder",
+            str(tmp_path / "dec.onnx"),
+            "--config",
+            str(config),
+        ]
+        with patch.object(sys, "argv", argv), pytest.raises(SystemExit) as info:
+            infer_onnx_streaming.main()
+        assert str(info.value.code) == f"{case['expect']['line_prefix']} [{config}]"
+
+    def test_hop_size_reads_integers_only(self):
+        """D3: resolve_hop_size no longer takes 256.0 (the load refuses it)."""
+        assert infer_onnx.resolve_hop_size({"audio": {"hop_size": 512}}) == 512
+        assert infer_onnx.resolve_hop_size({"audio": {"hop_size": 512.0}}) == 256
+
+
 class TestInvalidInputFeed:
     """What reaches the session when the input is valid (in process)."""
 

@@ -20,7 +20,14 @@ from the fixture, never from this runtime's output.
   ``python -m piper_plus`` as a child process, all of them at once, for the
   process's own exit status and stderr.
 
-The HTTP cases are in ``test_invalid_input_http.py``.
+A config.json case (``config_text``, the file's whole text, written as it
+is so that ``2.0`` stays ``2.0``) is read as ``--config``; a wrong-dtype /
+out-of-range line ends with `` [<that path>]``. The API cases with
+``config_text`` load the voice from it: an error one stops ``PiperVoice.load``
+and ``PiperPlus(...)`` before the session runs, the others synthesize.
+
+The HTTP cases are in ``test_invalid_input_http.py``; the server's start
+with a wrong config.json is ``test_http_server_refuses_a_wrong_config``.
 """
 
 from __future__ import annotations
@@ -171,6 +178,7 @@ class Prepared:
         else:
             self.stdin = (case["jsonl_text"] + "\n").encode("utf-8")
         self.argv = argv
+        self.config = config
         self.out = work / "out.wav"
 
     def entry_argv(self, entry: str) -> list[str]:
@@ -236,12 +244,17 @@ def _accepted_prefixes(expect: dict) -> list[str]:
     return prefixes
 
 
-def _assert_error_line(lines: list[str], expect: dict, where: str) -> None:
+def _assert_error_line(
+    lines: list[str], expect: dict, where: str, config: Path | None = None
+) -> None:
     assert len(lines) == expect["stderr_error_lines"], (where, lines)
     line = lines[0]
     assert line.startswith(tuple(_accepted_prefixes(expect))), (where, line)
     if "jsonl_line" in expect:
         assert line.endswith(f"[JSONL line {expect['jsonl_line']}]"), (where, line)
+    if "keypath" in expect:
+        # [config_file.wrong_dtype]: the config's line ends with the path read.
+        assert line == f"{expect['line_prefix']} [{config}]", (where, line)
 
 
 @pytest.mark.parametrize("entry", ENTRIES)
@@ -266,7 +279,7 @@ def test_cli_invalid_input_case(
 
     if is_error:
         assert status == expect["exit"], (where, status, lines)
-        _assert_error_line(lines, expect, where)
+        _assert_error_line(lines, expect, where, prepared.config)
         if expect["field"] not in MODEL_FIELDS:
             assert feed_spy == [], f"{where}: the input was synthesized"
         if entry == "plain":
@@ -329,7 +342,7 @@ def process_results(tmp_path_factory):
             env=env,
             cwd=work / "work",
         )
-        return proc, prepared.out.read_bytes()
+        return proc, prepared.out.read_bytes(), prepared.config
 
     workers = max(1, min(8, os.cpu_count() or 1))
     with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -341,13 +354,13 @@ def process_results(tmp_path_factory):
 def test_cli_process_invalid_input_case(case, process_results):
     """The child process: exit 1, exactly the error line on stderr (besides
     the log), no traceback, the existing output file untouched."""
-    proc, out_bytes = process_results[case["id"]]
+    proc, out_bytes, config = process_results[case["id"]]
     expect = case["expect"]
     stderr = proc.stderr.decode("utf-8", "replace")
     lines = [x for x in stderr.splitlines() if x.strip() and not _is_log(x)]
     assert "Traceback" not in stderr, stderr
     assert proc.returncode == expect["exit"], (proc.returncode, stderr)
-    _assert_error_line(lines, expect, case["id"])
+    _assert_error_line(lines, expect, case["id"], config)
     assert out_bytes == EXISTING_BYTES
     assert proc.stdout == b""
 
@@ -380,19 +393,40 @@ def _api_kwargs(case: dict) -> dict:
     return kwargs
 
 
-def _model_paths(case: dict) -> tuple[Path, Path]:
-    return (
-        FIXTURE_DIR / f"{case['model']}.onnx",
-        FIXTURE_DIR / f"{case['model']}.onnx.json",
-    )
+def _model_paths(case: dict, work: Path) -> tuple[Path, Path]:
+    """The case's model and config.json (its ``config_text`` written to
+    *work* as it is, else the model's own config)."""
+    model = FIXTURE_DIR / f"{case['model']}.onnx"
+    if "config_text" in case:
+        work.mkdir(parents=True, exist_ok=True)
+        config = work / "config.json"
+        config.write_text(case["config_text"], encoding="utf-8")
+        return model, config
+    return model, FIXTURE_DIR / f"{case['model']}.onnx.json"
 
 
-def _voice_calls(case: dict):
+def _loaders() -> dict:
+    """The public entry points that read a config.json, each called with
+    ``(model, config)``."""
+    from piper_plus.api import PiperPlus
+    from piper_plus.voice import PiperVoice
+
+    return {
+        "PiperVoice.load": lambda model, config: PiperVoice.load(
+            model, config_path=config
+        ),
+        "PiperPlus": lambda model, config: PiperPlus(
+            str(model), config=str(config), device="cpu", download=False
+        ),
+    }
+
+
+def _voice_calls(case: dict, work: Path):
     """The PiperVoice and PiperPlus entry points, each a zero-arg call."""
     from piper_plus.api import PiperPlus
     from piper_plus.voice import PiperVoice
 
-    model, config = _model_paths(case)
+    model, config = _model_paths(case, work)
     voice = PiperVoice.load(model, config_path=config)
     # The fixture's phoneme_id_map holds ASCII symbols; the check under test
     # starts after the G2P.
@@ -418,9 +452,26 @@ def _voice_calls(case: dict):
 
 
 @pytest.mark.parametrize("case", API_CASES, ids=[c["id"] for c in API_CASES])
-def test_api_invalid_input_case(case, feed_spy):
+def test_api_invalid_input_case(case, feed_spy, tmp_path):
     expect = case["expect"]
-    for name, call in _voice_calls(case).items():
+    if "config_text" in case and "line_prefix" in expect:
+        # A config.json error stops the load, before any synthesis.
+        model, config = _model_paths(case, tmp_path)
+        for name, load in _loaders().items():
+            where = f"{case['id']} ({name})"
+            with pytest.raises(ValueError) as excinfo:
+                load(model, config)
+            message = str(excinfo.value)
+            assert message.startswith(expect["line_prefix"]), (where, message)
+            if "keypath" in expect:
+                assert message == f"{expect['line_prefix']} [{config}]", (
+                    where,
+                    message,
+                )
+            assert "\n" not in message, (where, message)
+            assert feed_spy == [], f"{where}: the session ran"
+        return
+    for name, call in _voice_calls(case, tmp_path).items():
         feed_spy.clear()
         where = f"{case['id']} ({name})"
         if "line_prefix" in expect:

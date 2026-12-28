@@ -13,28 +13,27 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
-from .input_checks import config_num_symbols
+from .input_checks import check_config_dtypes, config_num_symbols
 from .timing import DEFAULT_HOP_LENGTH
 
 
 def resolve_hop_size(config: Mapping[str, Any] | None) -> int:
     """The hop length of *config*: ``audio.hop_size`` when it is a positive
-    whole number, else :data:`~piper_plus.timing.DEFAULT_HOP_LENGTH` (256).
+    JSON integer, else :data:`~piper_plus.timing.DEFAULT_HOP_LENGTH` (256).
 
     A missing, zero or negative value falls back to the default in every
     runtime (docs/spec/short-text-contract.toml ``[trim] default_hop_size``,
     shared cases ``trim.hop_size_cases`` of
-    tests/fixtures/short_text/contract.json).
+    tests/fixtures/short_text/contract.json). A value that is not an integer
+    (``"256"``, ``256.0``) stops the load of config.json with
+    ``piper-plus: config: wrong-dtype``
+    (:func:`piper_plus.input_checks.check_config_dtypes`), so it does not
+    reach here from a loaded config.
     """
     audio = (config or {}).get("audio")
     hop = audio.get("hop_size") if isinstance(audio, Mapping) else None
-    if (
-        isinstance(hop, (int, float))
-        and not isinstance(hop, bool)
-        and hop > 0
-        and float(hop).is_integer()
-    ):
-        return int(hop)
+    if isinstance(hop, int) and not isinstance(hop, bool) and hop > 0:
+        return hop
     return DEFAULT_HOP_LENGTH
 
 
@@ -51,6 +50,9 @@ DEFAULT_LENGTH_SCALE = 1.0
 DEFAULT_NOISE_W = 0.5
 
 DEFAULT_PHONEME_TYPE = PhonemeType.MULTILINGUAL
+# The sample rate of a config without ``audio.sample_rate`` (or with a null
+# ``audio``), as the training-side infer_onnx and PiperPlus read one.
+DEFAULT_SAMPLE_RATE = 22050
 CONFIG_ERROR_PREFIX = "piper-plus: config: "
 SPEAKER_EMBEDDING_ERROR_PREFIX = "piper-plus: speaker_embedding: "
 SPEAKER_EMBEDDING_DIM_KEY = "speaker_embedding_dim"
@@ -215,8 +217,21 @@ class PiperConfig:
 
     @staticmethod
     def from_dict(config: dict[str, Any]) -> "PiperConfig":
+        """The config of a parsed config.json.
+
+        A value of the wrong JSON type, or an integer outside its range, is a
+        ``ValueError`` ``piper-plus: config: wrong-dtype`` / ``out-of-range``
+        (:func:`piper_plus.input_checks.check_config_dtypes`; the loaders add
+        the file's path). A checked key whose value is null is the absent
+        key: no ``audio`` (or a null one) is 22050 Hz with a hop of 256.
+        """
+        check_config_dtypes(config)
         # The scales held here are the ones used when a caller passes None.
         noise_scale, length_scale, noise_w = resolve_scales(config.get("inference"))
+        audio = config.get("audio") or {}
+        sample_rate = audio.get("sample_rate")
+        num_speakers = config.get("num_speakers")
+        num_languages = config.get("num_languages")
 
         return PiperConfig(
             # num_symbols, else the largest phoneme_id_map id + 1 (as the
@@ -225,8 +240,8 @@ class PiperConfig:
             # Informational: the graph decides whether sid is fed
             # (onnx-io-signature.toml [runtime_feed] config_gates_load =
             # false), so a config without num_speakers still loads.
-            num_speakers=config.get("num_speakers", 1),
-            sample_rate=config["audio"]["sample_rate"],
+            num_speakers=1 if num_speakers is None else num_speakers,
+            sample_rate=DEFAULT_SAMPLE_RATE if sample_rate is None else sample_rate,
             noise_scale=noise_scale,
             length_scale=length_scale,
             noise_w=noise_w,
@@ -235,7 +250,7 @@ class PiperConfig:
             # phoneme_ids input does not.
             phoneme_id_map=config.get("phoneme_id_map") or {},
             phoneme_type=parse_phoneme_type(config),
-            num_languages=config.get("num_languages", 1),
+            num_languages=1 if num_languages is None else num_languages,
             language_id_map=config.get("language_id_map"),
             speaker_embedding_dim=config.get(SPEAKER_EMBEDDING_DIM_KEY),
         )

@@ -149,7 +149,10 @@ export function readJsonlId(entry, key, sourceOf) {
 }
 
 /**
- * config.json num_speakers when it is a JSON integer, else null.
+ * config.json num_speakers when it is a JSON integer, else null. A config
+ * read by loadConfigText() / readConfigResponse() (config-contract.js) has
+ * an integer or no value (checkConfigDtypes); the other branch is for an
+ * object built elsewhere.
  * @param {object|null} config
  */
 export function configNumSpeakers(config) {
@@ -180,7 +183,10 @@ export function checkSpeakerIdRange(id, config) {
 /**
  * How many phoneme ids the model has ([phoneme_ids.jsonl] upper_bound):
  * config num_symbols when it is a JSON integer > 0, else the largest id in
- * phoneme_id_map + 1, else null (no upper bound).
+ * phoneme_id_map + 1, else null (no upper bound). A config read by
+ * loadConfigText() / readConfigResponse() (config-contract.js) has an
+ * integer or no num_symbols and integer ids (checkConfigDtypes); the type
+ * filters are for an object built elsewhere.
  * @param {object|null} config
  * @returns {number|null}
  */

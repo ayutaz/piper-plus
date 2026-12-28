@@ -69,11 +69,24 @@ const (
 	ConfigErrUnreadable   = "unreadable"    // the path exists but cannot be read (a directory, no permission)
 	ConfigErrMissing      = "missing"       // no file at the path, or none beside the model
 	ConfigErrMissingField = "missing-field" // a required field (phoneme_id_map) is absent or empty
+	ConfigErrWrongDtype   = "wrong-dtype"   // a checked key's value has the wrong JSON type
+	ConfigErrOutOfRange   = "out-of-range"  // a checked key's integer is outside its range
+)
+
+// ErrConfigWrongDtype and ErrConfigOutOfRange match (errors.Is) a
+// *ConfigError of code ConfigErrWrongDtype / ConfigErrOutOfRange: a
+// config.json value of the wrong JSON type, or an integer outside its
+// range (docs/spec/inference-input-contract.toml [config_file.wrong_dtype]).
+var (
+	ErrConfigWrongDtype = errors.New("piper-plus: config: wrong-dtype")
+	ErrConfigOutOfRange = errors.New("piper-plus: config: out-of-range")
 )
 
 // ConfigError indicates a configuration file error. When Code is set (one
 // of the ConfigErr* constants) the message is the contract line
-// "piper-plus: config: <code> (<path>: <reason>)".
+// "piper-plus: config: <code> (<path>: <reason>)", or, for
+// ConfigErrWrongDtype and ConfigErrOutOfRange,
+// "piper-plus: config: <code> (<keypath> is <type or value>, expected ...) [<path>]".
 type ConfigError struct {
 	Path string
 	Err  error
@@ -81,14 +94,30 @@ type ConfigError struct {
 }
 
 func (e *ConfigError) Error() string {
-	if e.Code != "" {
-		return fmt.Sprintf("piper-plus: config: %s (%s: %v)", e.Code, e.Path, e.Err)
+	switch e.Code {
+	case "":
+		return fmt.Sprintf("piperplus: config error %q: %v", e.Path, e.Err)
+	case ConfigErrWrongDtype, ConfigErrOutOfRange:
+		return fmt.Sprintf("piper-plus: config: %s (%v) [%s]", e.Code, e.Err, e.Path)
 	}
-	return fmt.Sprintf("piperplus: config error %q: %v", e.Path, e.Err)
+	return fmt.Sprintf("piper-plus: config: %s (%s: %v)", e.Code, e.Path, e.Err)
 }
 
 func (e *ConfigError) Unwrap() error {
 	return e.Err
+}
+
+// Is matches ErrConfigWrongDtype / ErrConfigOutOfRange for the error of
+// that code. The sentinels are not in the Unwrap chain, so the CLI's
+// error line stays the *ConfigError's own line (path included).
+func (e *ConfigError) Is(target error) bool {
+	switch target {
+	case ErrConfigWrongDtype:
+		return e.Code == ConfigErrWrongDtype
+	case ErrConfigOutOfRange:
+		return e.Code == ConfigErrOutOfRange
+	}
+	return false
 }
 
 // InferenceError indicates an ONNX inference error.

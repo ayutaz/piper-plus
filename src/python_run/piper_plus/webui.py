@@ -27,6 +27,7 @@ except ImportError:
     PiperVoice = None
 
 from .config import resolve_scales
+from .input_checks import load_config_json
 from .training_manager import training_manager
 
 
@@ -216,18 +217,17 @@ def get_model_scales(model_path: str) -> tuple[float, float, float]:
     the caller, so they start at the values ``PiperVoice`` would use when
     none is given: the config's ``inference`` section, else 0.4 / 1.0 / 0.5
     (``piper_plus.config.resolve_scales``, Issue #1071). A value outside a
-    slider's range is clamped to it; no model or an unreadable config gives
-    the fallback values.
+    slider's range is clamped to it; no model, or a config the voice would
+    not load (unreadable, not JSON, a value of the wrong type:
+    ``piper_plus.input_checks.load_config_json``), gives the fallback values
+    and a warning with the config's one line.
     """
     inference = None
     config_path = _model_config_path(model_path)
     if config_path is not None:
         try:
-            with open(config_path, encoding="utf-8") as f:
-                config = json.load(f)
-            if isinstance(config, dict):
-                inference = config.get("inference")
-        except (OSError, ValueError) as e:
+            inference = load_config_json(config_path).get("inference")
+        except ValueError as e:
             logger.warning("Could not read %s: %s", config_path, e)
     if not isinstance(inference, dict):
         inference = None

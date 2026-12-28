@@ -1368,6 +1368,96 @@ class TestInvalidInputCases:
 
 
 # ---------------------------------------------------------------------------
+# config.json values of the wrong type (B-7)
+# ---------------------------------------------------------------------------
+# Every case of the shared fixture with a ``config_text`` whose applies_to
+# names docker (rule D-B7 and the invalid-json cases), with that text as the
+# model's config.json, read by app.py's own load_config / _get_config
+# (piper_train.ort_utils.load_config_json,
+# docs/spec/inference-input-contract.toml [config_file.wrong_dtype]): an
+# error is the case's one line as a Gradio error, with `` [<config path>]``
+# after a type error's ``)``, before a session is made, and the sliders keep
+# their fallback values; a neighbour synthesizes at the config's sample rate
+# (22050 when ``audio`` or ``audio.sample_rate`` is absent or null) with the
+# case's ``feed``.
+_CONFIG_TEXT_CASES = [
+    c
+    for c in _INVALID_FIXTURE["cases"]
+    if "docker" in c["applies_to"] and "config_text" in c
+]
+_TEXT_ENTRY_CASE = next(c for c in _INVALID_FIXTURE["cases"] if c["entry"] == "text")
+
+
+def _expected_sample_rate(config_text: str) -> int:
+    audio = json.loads(config_text).get("audio") or {}
+    rate = audio.get("sample_rate")
+    return 22050 if rate is None else rate
+
+
+@pytest.mark.usefixtures("_warmup_enabled")
+class TestConfigDtypeCases:
+    def test_fixture_has_the_b7_cases(self):
+        ids = {c["id"] for c in _CONFIG_TEXT_CASES}
+        b7 = {
+            c["id"]
+            for c in _INVALID_FIXTURE["cases"]
+            if c["rule"] == "D-B7" and "docker" in c["applies_to"]
+        }
+        assert b7
+        assert b7 <= ids
+        assert any(c["expect"]["exit"] == 0 for c in _CONFIG_TEXT_CASES)
+
+    @pytest.mark.parametrize(
+        "case", _CONFIG_TEXT_CASES, ids=[c["id"] for c in _CONFIG_TEXT_CASES]
+    )
+    def test_case(self, case, tmp_path):
+        kind = _KINDS_BY_NAME[case["model"]]
+        synthesize, sessions, _config, _trims = _synthesize_for_kind(kind, tmp_path)
+        model = tmp_path / Path(kind["model"]).name
+        config_path = model.with_suffix(".onnx.json")
+        config_path.write_text(case["config_text"], encoding="utf-8")
+        # app.py's config reading, in place of the stand-in.
+        ns = synthesize.__globals__
+        ns.update(
+            {
+                "json": json,
+                "Path": Path,
+                "_config_cache": {},
+                "load_config_json": _ort_utils.load_config_json,
+            }
+        )
+        for name in ("load_config", "_get_config", "model_scales"):
+            exec(_extract_function(name), ns)  # noqa: S102
+        if case["entry"] == "text":
+            text, language = case["text"], case["language"]
+        else:
+            text, language = _TEXT_ENTRY_CASE["text"], _TEXT_ENTRY_CASE["language"]
+        expect = case["expect"]
+        # No slider values: the scales come from the config's inference.
+        if expect["exit"] == 1:
+            with pytest.raises(_GrError) as excinfo:
+                synthesize(text, str(model), 0, language, None, None, None)
+            _assert_line(excinfo, case)
+            if "keypath" in expect:
+                assert str(excinfo.value) == (
+                    f"{expect['line_prefix']} [{config_path}]"
+                )
+            assert not sessions, "a session was made"
+            if expect["code"] != "missing-field":
+                # The file itself did not load: the sliders' fallback.
+                assert ns["model_scales"](str(model)) == ort_utils.resolve_scales(None)
+            return
+        sample_rate, audio = synthesize(text, str(model), 0, language, None, None, None)
+        assert sample_rate == _expected_sample_rate(case["config_text"])
+        assert len(audio) > 0
+        sid = expect["feed"]["sid"]
+        fed = np.asarray(sessions[0].feeds[-1]["sid"])
+        assert fed.dtype == np.dtype(sid["dtype"])
+        assert list(fed.shape) == sid["shape"]
+        assert fed.tolist() == [sid["fill"]] * int(np.prod(sid["shape"]))
+
+
+# ---------------------------------------------------------------------------
 # config.json interpretation (Issues #1071, #1082)
 # ---------------------------------------------------------------------------
 # Shared fixture tests/fixtures/config/config_interpretation_cases.json:

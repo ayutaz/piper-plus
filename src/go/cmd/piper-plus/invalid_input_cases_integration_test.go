@@ -28,7 +28,9 @@ import (
 
 type invalidInputExpect struct {
 	Exit             int                    `json:"exit"`
+	Code             string                 `json:"code"`
 	LinePrefix       string                 `json:"line_prefix"`
+	KeyPath          *string                `json:"keypath"`
 	StderrErrorLines *int                   `json:"stderr_error_lines"`
 	Inference        bool                   `json:"inference"`
 	OutputWritten    *bool                  `json:"output_written"`
@@ -43,6 +45,7 @@ type invalidInputExpect struct {
 
 type invalidInputCase struct {
 	ID         string             `json:"id"`
+	Rule       string             `json:"rule"`
 	Model      string             `json:"model"`
 	Entry      string             `json:"entry"`
 	JSONLText  *string            `json:"jsonl_text"`
@@ -340,6 +343,15 @@ func TestCLI_InvalidInputCases(t *testing.T) {
 			if !matched {
 				t.Errorf("error lines %q, want one line starting with %q (stderr:\n%s)", lines, prefixes, res.stderr)
 			}
+			// A config value of the wrong type or out of range
+			// (inference-input-contract.toml [config_file.wrong_dtype]):
+			// the line is line_prefix, one space and the config path read,
+			// in brackets, and nothing else.
+			if c.Expect.KeyPath != nil && len(lines) == 1 {
+				if want := c.Expect.LinePrefix + " [" + argValue(args, "--config") + "]"; lines[0] != want {
+					t.Errorf("error line %q, want %q", lines[0], want)
+				}
+			}
 			if c.Expect.JSONLLine != nil && len(lines) == 1 {
 				if want := fmt.Sprintf("[JSONL line %d]", *c.Expect.JSONLLine); !strings.HasSuffix(lines[0], want) {
 					t.Errorf("error line %q does not end with %q", lines[0], want)
@@ -370,7 +382,14 @@ func TestCLI_InvalidInputCases(t *testing.T) {
 			case err == nil:
 				t.Errorf("failed run left %s (%d bytes)", out, len(data))
 			}
-			if c.Expect.QuietStderrLines != nil {
+			// A config.json error (B-7) is the one stderr line under --quiet
+			// too.
+			quietLines := c.Expect.QuietStderrLines
+			if quietLines == nil && c.Rule == "D-B7" {
+				one := 1
+				quietLines = &one
+			}
+			if quietLines != nil {
 				qargs := make([]string, 0, len(args))
 				for _, a := range args {
 					if a != "--debug" {
@@ -385,14 +404,67 @@ func TestCLI_InvalidInputCases(t *testing.T) {
 				}
 				q := runCLI(t, stdin, append(qargs, "-q")...)
 				got := strings.Split(strings.TrimRight(q.stderr, "\n"), "\n")
-				if q.code != c.Expect.Exit || len(got) != *c.Expect.QuietStderrLines || !strings.HasPrefix(got[0], c.Expect.LinePrefix) {
+				if q.code != c.Expect.Exit || len(got) != *quietLines || !strings.HasPrefix(got[0], c.Expect.LinePrefix) {
 					t.Errorf("quiet: exit %d, stderr %q; want exit %d and %d line(s) starting with %q",
-						q.code, got, c.Expect.Exit, *c.Expect.QuietStderrLines, c.Expect.LinePrefix)
+						q.code, got, c.Expect.Exit, *quietLines, c.Expect.LinePrefix)
 				}
 			}
 		})
 	}
 	if n == 0 {
 		t.Fatal("no case applies to go")
+	}
+}
+
+// argValue is the value after flag in args ("" when flag is not there).
+func argValue(args []string, flag string) string {
+	for i, a := range args {
+		if a == flag && i+1 < len(args) {
+			return args[i+1]
+		}
+	}
+	return ""
+}
+
+// TestServe_ConfigErrorLine: "piper-plus serve" with a config.json value of
+// the wrong type stops at startup with the contract line alone, as the
+// synthesis CLI does (inference-input-contract.toml [config_file.wrong_dtype]
+// entry: an HTTP server stops at startup). The case and its line come from
+// the fixture.
+func TestServe_ConfigErrorLine(t *testing.T) {
+	t.Parallel()
+	fx := loadInvalidInputFixture(t)
+	var c *invalidInputCase
+	for i := range fx.Cases {
+		if fx.Cases[i].ID == "config-num-speakers-string" {
+			c = &fx.Cases[i]
+		}
+	}
+	if c == nil || c.ConfigText == nil || c.Expect.KeyPath == nil || !appliesToGo(c.AppliesTo) {
+		t.Fatal("fixture has no go case config-num-speakers-string with config_text and keypath")
+	}
+	dir := t.TempDir()
+	config := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(config, []byte(*c.ConfigText), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	model := repoFixturePath(t, "tests/fixtures/onnx_io_kinds/"+c.Model+".onnx")
+	for _, quiet := range []bool{false, true} {
+		args := []string{"serve", "--model", model, "--config", config, "--addr", "127.0.0.1:0", "--no-warmup"}
+		if quiet {
+			args = append(args, "-q")
+		}
+		res := runCLI(t, nil, args...)
+		want := c.Expect.LinePrefix + " [" + config + "]"
+		// Under --quiet the line is all of stderr; without it, the one
+		// "piper-plus: " line among the log records.
+		got := res.errorLines()
+		if quiet {
+			got = strings.Split(strings.TrimRight(res.stderr, "\n"), "\n")
+		}
+		if res.code != c.Expect.Exit || len(got) != 1 || got[0] != want {
+			t.Errorf("serve (quiet %v): exit %d, stderr %q; want exit %d and the one line %q",
+				quiet, res.code, got, c.Expect.Exit, want)
+		}
 	}
 }

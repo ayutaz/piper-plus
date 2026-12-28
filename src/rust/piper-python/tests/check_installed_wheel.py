@@ -59,6 +59,36 @@ def smoke(model: Path, output: Path) -> None:
     print("Native CPU fixture, NumPy arrays and WAV passed:", module_path)
 
 
+def config_text_api_case(piper_plus, fixtures: Path, case: dict) -> None:
+    """A B-7 ``api_cases`` entry (``config_text``,
+    docs/spec/inference-input-contract.toml ``[config_file.wrong_dtype]``).
+
+    ``config_text`` is written as it is (parsing and writing it again would
+    turn ``2.0`` into ``2``). An error case raises ``ValueError`` when the
+    voice is loaded, whose message is the case's ``line_prefix`` and then
+    `` [<config path>]``; a success case loads and synthesizes with no
+    speaker given (``call: {}``).
+    """
+    model = fixtures / f"{case['model']}.onnx"
+    config_path = fixtures / f"b7-{case['id']}.json"
+    config_path.write_text(case["config_text"], encoding="utf-8")
+    prefix = case["expect"].get("line_prefix")
+    try:
+        voice = piper_plus.PiperVoice(str(model), str(config_path))
+    except ValueError as e:
+        want = f"{prefix} [{config_path}]"
+        assert prefix is not None, f"{case['id']}: unexpected {e!r}"
+        assert str(e) == want, f"{case['id']}: {e!r}, expected {want!r}"
+        return
+    assert prefix is None, f"{case['id']}: loaded, expected {prefix!r}"
+    config = json.loads(case["config_text"])
+    kwargs = {}
+    if "en" in (config.get("language_id_map") or {}):
+        kwargs["language"] = "en"
+    result = voice.synthesize("a bad cab", **kwargs)
+    assert result.audio_seconds > 0, case["id"]
+
+
 def invalid_input_api_cases(fixtures: Path) -> None:
     """The ``api_cases`` of tests/fixtures/onnx_io_kinds/invalid_input_cases.json
     for ``piper_python`` (B-2): an error case raises ``ValueError`` whose
@@ -80,6 +110,10 @@ def invalid_input_api_cases(fixtures: Path) -> None:
         ) or "piper_python" in case.get("not_applies", {}):
             continue
         model = fixtures / f"{case['model']}.onnx"
+        if "config_text" in case:
+            config_text_api_case(piper_plus, fixtures, case)
+            ran += 1
+            continue
         config = json.loads(model.with_suffix(".onnx.json").read_text(encoding="utf-8"))
         kwargs = {}
         if "speaker_id" in case["call"]:
@@ -107,7 +141,7 @@ def invalid_input_api_cases(fixtures: Path) -> None:
             assert prefix is None, f"{case['id']}: synthesized, expected {prefix!r}"
             assert result.audio_seconds > 0, case["id"]
         ran += 1
-    assert ran >= 8, f"expected the piper_python api_cases, ran {ran}"
+    assert ran >= 16, f"expected the piper_python api_cases, ran {ran}"
     # The other shapes `[speaker_embedding.api]` refuses as wrong-dtype
     # before inference (B-2 D1): not a sequence, bool / None / nested
     # elements, a NaN.

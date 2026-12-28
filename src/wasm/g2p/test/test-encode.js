@@ -133,6 +133,70 @@ describe('Encoder constructor', () => {
 });
 
 // ---------------------------------------------------------------------------
+// phoneme_id_map value types (docs/spec/inference-input-contract.toml
+// [config_file.wrong_dtype]): the same line as the piper-plus runtimes give
+// for that config.json value. A string "12" was read as the ids 1 and 2,
+// true as 1.
+// ---------------------------------------------------------------------------
+
+describe('Encoder constructor: phoneme_id_map value types', () => {
+    const BASE = { '^': [1], '$': [2], '_': [0] };
+    const cases = [
+        ['an integer value', { '^': 1 },
+            'piper-plus: config: wrong-dtype (phoneme_id_map["^"] is integer, expected array)'],
+        ['a string value', { a: '12' },
+            'piper-plus: config: wrong-dtype (phoneme_id_map["a"] is string, expected array)'],
+        ['a null value', { a: null },
+            'piper-plus: config: wrong-dtype (phoneme_id_map["a"] is null, expected array)'],
+        ['an object value', { a: { 0: 4 } },
+            'piper-plus: config: wrong-dtype (phoneme_id_map["a"] is object, expected array)'],
+        ['a string element', { '^': ['1'] },
+            'piper-plus: config: wrong-dtype (phoneme_id_map["^"][0] is string, expected integer)'],
+        ['a fraction element', { a: [4, 1.5] },
+            'piper-plus: config: wrong-dtype (phoneme_id_map["a"][1] is number, expected integer)'],
+        ['a boolean element', { a: [true] },
+            'piper-plus: config: wrong-dtype (phoneme_id_map["a"][0] is boolean, expected integer)'],
+        ['a null element', { '$': [null] },
+            'piper-plus: config: wrong-dtype (phoneme_id_map["$"][0] is null, expected integer)'],
+        ['a negative element', { a: [-1] },
+            'piper-plus: config: out-of-range (phoneme_id_map["a"][0] is -1, expected 0 to 2147483647)'],
+        ['an element past int32', { a: [2147483648] },
+            'piper-plus: config: out-of-range (phoneme_id_map["a"][0] is 2147483648, expected 0 to 2147483647)'],
+        ['a key with a quote', { '"': ['x'] },
+            'piper-plus: config: wrong-dtype (phoneme_id_map["\\""][0] is string, expected integer)'],
+        ['a key with a backslash', { '\\': [null] },
+            'piper-plus: config: wrong-dtype (phoneme_id_map["\\\\"][0] is null, expected integer)'],
+        ['a key with a line feed', { '\n': [null] },
+            'piper-plus: config: wrong-dtype (phoneme_id_map["\\n"][0] is null, expected integer)'],
+        ['a key with U+001F', { '\u001f': [null] },
+            'piper-plus: config: wrong-dtype (phoneme_id_map["\\u001f"][0] is null, expected integer)'],
+        ['a non-ASCII key', { 'ɕ': ['1'] },
+            'piper-plus: config: wrong-dtype (phoneme_id_map["ɕ"][0] is string, expected integer)'],
+    ];
+    for (const [label, entries, line] of cases) {
+        it(`refuses ${label}`, () => {
+            assert.throws(
+                () => new Encoder({ ...BASE, ...entries }),
+                (err) => {
+                    assert.ok(err instanceof Error);
+                    assert.equal(err.message, line);
+                    return true;
+                }
+            );
+        });
+    }
+
+    it('accepts ids 0 to 2147483647 and an empty array', () => {
+        const enc = new Encoder({ ...BASE, a: [0, 2147483647], b: [] });
+        assert.deepEqual(enc.encode(['a']).phonemeIds, [1, 0, 0, 2147483647, 0, 2]);
+    });
+
+    it('refuses an array as the map', () => {
+        assert.throws(() => new Encoder([[1]]), /phonemeIdMap is required/);
+    });
+});
+
+// ---------------------------------------------------------------------------
 // encode()
 // ---------------------------------------------------------------------------
 

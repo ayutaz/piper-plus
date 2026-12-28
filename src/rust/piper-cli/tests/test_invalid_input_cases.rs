@@ -453,6 +453,32 @@ fn check_case(case: &Value, streaming: bool) -> Vec<String> {
         if !coded[0].contains(&suffix) {
             fail(format!("the line must carry {suffix:?}"));
         }
+    } else if expect["keypath"].is_string() && case["config_text"].is_string() {
+        // B-7 (`[config_file.wrong_dtype]`): the line up to ")" and then the
+        // path of the config.json read, nothing else after it.
+        let want = format!(
+            "{} [{}]",
+            expect["line_prefix"].as_str().unwrap(),
+            tmp.path().join("config.json").display()
+        );
+        if coded[0] != want {
+            fail(format!("the line must be {want:?}"));
+        }
+    } else if case["config_text"].is_string()
+        && expect["line_prefix"]
+            .as_str()
+            .is_some_and(|p| p.starts_with("piper-plus: config: invalid-json"))
+    {
+        // invalid-json names the path inside its "(...)".
+        let want = format!(
+            "piper-plus: config: invalid-json ({}: ",
+            tmp.path().join("config.json").display()
+        );
+        if !coded[0].starts_with(&want) || !coded[0].ends_with(')') {
+            fail(format!(
+                "the line must start with {want:?} and end with ')'"
+            ));
+        }
     }
     if stderr
         .lines()
@@ -488,6 +514,27 @@ fn check_case(case: &Value, streaming: bool) -> Vec<String> {
         if lines as u64 != n {
             failures.push(format!(
                 "{label} --quiet: expected {n} stderr line(s), got {lines}\n{quiet}"
+            ));
+        }
+    }
+
+    // B-7: the config line is printed with --quiet too, and is the only one.
+    if case["rule"] == "D-B7" && !streaming {
+        let mut cmd = cli();
+        cmd.env_remove("RUST_LOG").args(&args).arg("--quiet");
+        if let Some(stdin) = &stdin {
+            cmd.write_stdin(stdin.clone());
+        }
+        let output = cmd.output().expect("run piper-plus-cli");
+        let quiet = String::from_utf8_lossy(&output.stderr).to_string();
+        let lines: Vec<&str> = quiet.lines().filter(|l| !l.is_empty()).collect();
+        if output.status.code() != Some(1)
+            || lines.len() != 1
+            || !prefixes.iter().any(|p| lines[0].starts_with(p.as_str()))
+        {
+            failures.push(format!(
+                "{label} --quiet: expected exit 1 and the one config line, got {:?}\n{quiet}",
+                output.status.code()
             ));
         }
     }

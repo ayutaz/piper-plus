@@ -12,7 +12,12 @@ docs/spec/onnx-io-signature.toml ``[runtime_feed.cli]`` /
   docker CLI reads ``--text`` only, so a ``jsonl`` case runs as ``--text``):
   exit 1, one ``piper-plus: <field>: <code>`` stderr line and nothing after
   it, no traceback, no ONNX Runtime run (the warmup included) and no output
-  file;
+  file; a case of exit 0 (a config.json value the type check lets through,
+  docs/spec/inference-input-contract.toml ``[config_file.wrong_dtype]``)
+  writes the WAV at the config's sample rate with the case's ``feed``;
+* ``python inference.py --server`` with the config.json of a wrong-dtype /
+  out-of-range case stops at startup with the one line and exit 1 (no
+  server, no 500 later);
 * every HTTP case whose ``applies_to`` names ``docker_http`` is sent to
   ``POST /v1/audio/speech`` (buffered and ``stream=true``), ``GET
   /synthesize`` and ``POST /api/phoneme-timing`` of ``create_app`` on the
@@ -35,6 +40,7 @@ import os
 import shutil
 import subprocess
 import sys
+import wave
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -69,6 +75,19 @@ _LANGUAGE_FLAG = FIXTURE["flag_names"]["language"]["docker"]
 _HTTP_STATUS = FIXTURE["http_status"]
 
 CLI_CASES = [c for c in FIXTURE["cases"] if "docker" in c["applies_to"]]
+CLI_ERROR_CASES = [c for c in CLI_CASES if c["expect"]["exit"] == 1]
+# The neighbours of the config.json type check (rule D-B7): exit 0.
+CLI_OK_CASES = [c for c in CLI_CASES if c["expect"]["exit"] == 0]
+# The server reads config.json at startup like the CLI: one wrong-dtype and
+# one out-of-range case stand for the rest there.
+SERVER_CASES = [
+    next(
+        c
+        for c in CLI_ERROR_CASES
+        if c["expect"].get("code") == code and "config_text" in c
+    )
+    for code in ("wrong-dtype", "out-of-range")
+]
 # The docker CLI has the canonical's --sample-rate and scale flags too; the
 # fixture lists those cases for python_train only, so they are picked by
 # their flags (each flag below is the docker CLI's spelling).
@@ -103,6 +122,7 @@ def test_fixture_names_docker_cases():
     """The fixture still has cases for both entries (a renamed runtime key
     would leave these tests with nothing to run)."""
     assert CLI_CASES
+    assert CLI_OK_CASES
     assert HTTP_CASES
     assert _CANONICAL_FLAG_CASES
 
@@ -112,18 +132,28 @@ def test_fixture_names_docker_cases():
 # ---------------------------------------------------------------------------
 # Runs inference.py as the image does (``python /app/inference.py``) and
 # records every ONNX Runtime session run, the warmup's included, in
-# PIPER_PLUS_RUN_LOG. onnxruntime is imported the quiet way first, as
-# inference.py does through piper_train.ort_utils.
+# PIPER_PLUS_RUN_LOG (one JSON line a run with the ``sid`` it was fed).
+# onnxruntime is imported the quiet way first, as inference.py does through
+# piper_train.ort_utils.
 _WRAPPER = r"""
-import os, runpy, sys
+import json, os, runpy, sys
 from piper_train.ort_import import import_onnxruntime
 onnxruntime = import_onnxruntime()
 
 _real_run = onnxruntime.InferenceSession.run
 
 def _logged_run(self, *args, **kwargs):
+    feed = args[1] if len(args) > 1 else kwargs.get("input_feed", {})
+    sid = feed.get("sid") if isinstance(feed, dict) else None
+    record = None
+    if sid is not None:
+        record = {
+            "dtype": str(sid.dtype),
+            "shape": list(sid.shape),
+            "values": sid.reshape(-1).tolist(),
+        }
     with open(os.environ["PIPER_PLUS_RUN_LOG"], "a", encoding="utf-8") as f:
-        f.write("run\n")
+        f.write(json.dumps({"sid": record}) + "\n")
     return _real_run(self, *args, **kwargs)
 
 onnxruntime.InferenceSession.run = _logged_run
@@ -203,7 +233,9 @@ def _cli_paths(case: dict, tmp_path: Path) -> tuple[Path, Path | None]:
     return model, config
 
 
-def _run_cli(case: dict, tmp_path: Path) -> SimpleNamespace:
+def _run_cli(case: dict, tmp_path: Path, *, server: bool = False) -> SimpleNamespace:
+    """``inference.py`` on ``case``: ``--text`` in CLI mode, or ``--server``
+    (which must stop at startup: the run times out otherwise)."""
     model, config = _cli_paths(case, tmp_path)
     out_file = tmp_path / "out.wav"
     run_log = tmp_path / "runs.log"
@@ -218,46 +250,50 @@ def _run_cli(case: dict, tmp_path: Path) -> SimpleNamespace:
         text, language = case["text"], case["language"]
     else:
         text, language = _TEXT, _TEXT_LANGUAGE
-    argv += [
-        "--text",
-        text,
-        _LANGUAGE_FLAG,
-        language,
-        "--output",
-        str(out_file),
-        "--device",
-        "cpu",
-    ]
+    if server:
+        argv += ["--server", "--port", "0", "--device", "cpu"]
+    else:
+        argv += [
+            "--text",
+            text,
+            _LANGUAGE_FLAG,
+            language,
+            "--output",
+            str(out_file),
+            "--device",
+            "cpu",
+        ]
     proc = subprocess.run(  # noqa: S603
         [sys.executable, "-c", _WRAPPER, *argv],
         capture_output=True,
         env=_child_env(tmp_path, run_log),
         cwd=tmp_path,
-        timeout=300,
+        timeout=120 if server else 300,
         check=False,
     )
-    runs = (
-        len(run_log.read_text(encoding="utf-8").splitlines())
+    feeds = (
+        [
+            json.loads(line)["sid"]
+            for line in run_log.read_text(encoding="utf-8").splitlines()
+        ]
         if run_log.is_file()
-        else 0
+        else []
     )
     return SimpleNamespace(
         returncode=proc.returncode,
         stderr=proc.stderr.decode("utf-8", "replace"),
-        runs=runs,
+        runs=len(feeds),
+        sid_feeds=feeds,
         output_written=out_file.exists(),
+        out_file=out_file,
+        config=config,
     )
 
 
-@pytest.mark.parametrize(
-    "case",
-    CLI_CASES + _CANONICAL_FLAG_CASES,
-    ids=_ids(CLI_CASES + _CANONICAL_FLAG_CASES),
-)
-def test_cli_case(case: dict, tmp_path: Path) -> None:
+def _assert_one_error_line(case: dict, result: SimpleNamespace) -> None:
+    """exit 1 and the case's one ``piper-plus:`` line as the last word, with
+    `` [<config path>]`` after a config.json type error's ``)``."""
     expect = case["expect"]
-    assert expect["exit"] == 1, f"{case['id']}: only error cases name docker"
-    result = _run_cli(case, tmp_path)
     where = f"{case['id']}: stderr:\n{result.stderr}"
     assert result.returncode == expect["exit"], where
     assert "Traceback" not in result.stderr, where
@@ -265,6 +301,10 @@ def test_cli_case(case: dict, tmp_path: Path) -> None:
     errors = [line for line in lines if line.startswith(_CLI_PREFIX)]
     assert len(errors) == expect["stderr_error_lines"], where
     assert errors[0].startswith(expect["line_prefix"]), where
+    if "keypath" in expect:
+        # docs/spec/inference-input-contract.toml [config_file.wrong_dtype]:
+        # the path of the config.json read, after the ")".
+        assert errors[0] == f"{expect['line_prefix']} [{result.config}]", where
     # The error is the last thing the process says, and nothing else on
     # stderr is an error or a warning (argparse usage, "Error:", WARNING:).
     assert lines[-1] == errors[0], where
@@ -272,7 +312,64 @@ def test_cli_case(case: dict, tmp_path: Path) -> None:
     assert all(line.startswith("INFO:") for line in others), where
     if not expect["inference"]:
         assert result.runs == 0, f"{case['id']}: the session ran {result.runs}x"
+
+
+@pytest.mark.parametrize(
+    "case",
+    CLI_ERROR_CASES + _CANONICAL_FLAG_CASES,
+    ids=_ids(CLI_ERROR_CASES + _CANONICAL_FLAG_CASES),
+)
+def test_cli_case(case: dict, tmp_path: Path) -> None:
+    result = _run_cli(case, tmp_path)
+    _assert_one_error_line(case, result)
+    where = f"{case['id']}: stderr:\n{result.stderr}"
+    assert result.output_written == case["expect"]["output_written"], where
+
+
+def _expected_sample_rate(config_text: str) -> int:
+    """``audio.sample_rate`` of the case's config.json; 22050 when ``audio``
+    or the key is absent or null (null is the same as absent,
+    [config_file.wrong_dtype])."""
+    audio = json.loads(config_text).get("audio") or {}
+    rate = audio.get("sample_rate")
+    return 22050 if rate is None else rate
+
+
+@pytest.mark.parametrize("case", CLI_OK_CASES, ids=_ids(CLI_OK_CASES))
+def test_cli_neighbour_case(case: dict, tmp_path: Path) -> None:
+    """A config.json value the type check lets through (null as absent, an
+    integer for a number, an ignored key, a key of another case): the WAV
+    is written at the config's sample rate, and the model is fed the case's
+    ``sid``."""
+    expect = case["expect"]
+    result = _run_cli(case, tmp_path)
+    where = f"{case['id']}: stderr:\n{result.stderr}"
+    assert result.returncode == expect["exit"] == 0, where
+    assert "Traceback" not in result.stderr, where
+    assert not [
+        line for line in result.stderr.splitlines() if line.startswith(_CLI_PREFIX)
+    ], where
     assert result.output_written == expect["output_written"], where
+    with wave.open(str(result.out_file), "rb") as wav:
+        assert wav.getframerate() == _expected_sample_rate(case["config_text"])
+        assert wav.getnframes() > 0
+    assert expect["inference"] and result.runs > 0, where
+    sid = expect["feed"]["sid"]
+    fed = result.sid_feeds[-1]
+    assert fed is not None, where
+    assert fed["dtype"] == sid["dtype"], fed
+    assert fed["shape"] == sid["shape"], fed
+    assert fed["values"] == [sid["fill"]] * int(np.prod(sid["shape"])), fed
+
+
+@pytest.mark.parametrize("case", SERVER_CASES, ids=_ids(SERVER_CASES))
+def test_server_startup_config_case(case: dict, tmp_path: Path) -> None:
+    """``--server`` reads config.json before the app is made: a value of
+    the wrong type or out of range stops the startup with the case's one
+    line (no server that answers 500 later), and the model never runs."""
+    result = _run_cli(case, tmp_path, server=True)
+    _assert_one_error_line(case, result)
+    assert result.runs == 0, f"{case['id']}: the session ran {result.runs}x"
 
 
 # ---------------------------------------------------------------------------

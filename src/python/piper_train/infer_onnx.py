@@ -334,22 +334,20 @@ DEFAULT_HOP_SIZE = 256
 
 def resolve_hop_size(config: dict | None) -> int:
     """The hop length of *config*: ``audio.hop_size`` when it is a positive
-    whole number, else :data:`DEFAULT_HOP_SIZE`.
+    JSON integer, else :data:`DEFAULT_HOP_SIZE`.
 
     A missing, zero or negative value falls back to the default in every
     runtime (docs/spec/short-text-contract.toml ``[trim] default_hop_size``,
     shared cases ``trim.hop_size_cases`` of
-    tests/fixtures/short_text/contract.json).
+    tests/fixtures/short_text/contract.json). A value that is not an integer
+    (``"256"``, ``256.0``) stops the load of config.json with
+    ``piper-plus: config: wrong-dtype`` (ort_utils.check_config_dtypes), so
+    it does not reach here from a loaded config.
     """
     audio = (config or {}).get("audio")
     hop = audio.get("hop_size") if isinstance(audio, dict) else None
-    if (
-        isinstance(hop, (int, float))
-        and not isinstance(hop, bool)
-        and hop > 0
-        and float(hop).is_integer()
-    ):
-        return int(hop)
+    if isinstance(hop, int) and not isinstance(hop, bool) and hop > 0:
+        return hop
     return DEFAULT_HOP_SIZE
 
 

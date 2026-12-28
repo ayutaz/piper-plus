@@ -1164,6 +1164,41 @@ mod tests {
         );
     }
 
+    /// B-7 (`docs/spec/inference-input-contract.toml`
+    /// `[config_file.wrong_dtype]`): a config.json value of the wrong type is
+    /// a `ValueError` whose message is the contract line, with the path of
+    /// the config read after it (as `PiperVoice(model, config)` gives it).
+    #[test]
+    fn test_config_dtype_error_is_a_value_error_with_the_line() -> std::io::Result<()> {
+        let path = std::env::temp_dir().join(format!(
+            "piper-python-b7-config-{}.json",
+            std::process::id()
+        ));
+        std::fs::write(&path, r#"{"num_speakers": "2"}"#)?;
+        let result = piper_core::VoiceConfig::load(&path);
+        let _ = std::fs::remove_file(&path);
+        let want = format!(
+            "piper-plus: config: wrong-dtype (num_speakers is string, expected integer) [{}]",
+            path.display()
+        );
+        assert_eq!(
+            result.err().map(|e| py_error_parts(&e)),
+            Some((PyErrKind::Value, want))
+        );
+
+        assert_eq!(
+            piper_core::VoiceConfig::from_json_str("[]")
+                .err()
+                .map(|e| py_error_parts(&e)),
+            Some((
+                PyErrKind::Value,
+                "piper-plus: config: invalid-json (the top level is array, expected an object)"
+                    .to_string()
+            ))
+        );
+        Ok(())
+    }
+
     /// The Python-side error message must preserve the original
     /// `Display` rendering of the `PiperError` -- regression guard against
     /// silently losing context (e.g. via `format!("{:?}", err)` -> Debug).

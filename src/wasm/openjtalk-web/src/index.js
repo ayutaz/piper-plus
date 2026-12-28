@@ -30,7 +30,8 @@ import {
   DEFAULT_LENGTH_SCALE,
   DEFAULT_NOISE_SCALE,
   DEFAULT_NOISE_W,
-  parseConfigJson,
+  configSampleRate,
+  readConfigResponse,
   resolvePhonemeType,
   resolveScales,
 } from "./config-contract.js";
@@ -105,7 +106,6 @@ import {
 // Constants
 // ---------------------------------------------------------------------------
 
-const DEFAULT_SAMPLE_RATE = 22050;
 // Seconds of silence after each streamed sentence: Python's
 // DEFAULT_SENTENCE_SILENCE (docs/spec/cli-flag-contract.toml, #1074), which
 // `PiperVoice.synthesize_stream_raw` appends to every chunk.
@@ -292,6 +292,12 @@ export class PiperPlus {
    *   the model is loaded; the first synthesis waits for them. `false` skips
    *   them, and so does `PIPER_PLUS_DISABLE_WARMUP=1` (or `true` / `yes`) in Node.
    * @returns {Promise<PiperPlus>}
+   * @throws {Error} Before the model is loaded, for a config.json that is not
+   *   a JSON object (`piper-plus: config: invalid-json (<url>: ...)`) or that
+   *   holds a value of the wrong type (`piper-plus: config: wrong-dtype
+   *   (<keypath> is <type>, expected <type>) [<url>]`, or `out-of-range`;
+   *   docs/spec/inference-input-contract.toml [config_file.wrong_dtype]).
+   *   A config read without text() (json() only) cannot tell `2.0` from `2`.
    */
   static async initialize(options = {}) {
     const instance = new PiperPlus();
@@ -366,7 +372,7 @@ export class PiperPlus {
     });
 
     // 3. Wrap result — include phoneme timing when the model supports it
-    const sampleRate = this._config.audio?.sample_rate ?? DEFAULT_SAMPLE_RATE;
+    const sampleRate = configSampleRate(this._config);
     const timing = this._createTiming(durations, phonemeIds);
     return new AudioResult(audio, sampleRate, timing, peak);
   }
@@ -477,7 +483,7 @@ export class PiperPlus {
     this._resolveScales(options);
 
     const { audio } = await this._renderSsml(ssmlText, options, {});
-    const sampleRate = this._config.audio?.sample_rate ?? DEFAULT_SAMPLE_RATE;
+    const sampleRate = configSampleRate(this._config);
     return new AudioResult(audio, sampleRate, null);
   }
 
@@ -497,7 +503,7 @@ export class PiperPlus {
     // the document has no text.
     const forcedLanguage = options.language ? this._requestLanguage(options.language) : null;
     const segments = parseSsml(ssmlText);
-    const sampleRate = this._config.audio?.sample_rate ?? DEFAULT_SAMPLE_RATE;
+    const sampleRate = configSampleRate(this._config);
     const base = this._resolveScales(options);
 
     /** @type {Float32Array[]} */
@@ -613,7 +619,7 @@ export class PiperPlus {
     // 3. Wrap result — include phoneme timing when the model supports it.
     //    From the ids before padding, as synthesize() and
     //    PiperVoice.synthesize_with_timing (`original_ids`) build it.
-    const sampleRate = this._config.audio?.sample_rate ?? DEFAULT_SAMPLE_RATE;
+    const sampleRate = configSampleRate(this._config);
     const timing = this._createTiming(durations, phonemeIds);
     return new AudioResult(audio, sampleRate, timing, peak);
   }
@@ -758,7 +764,7 @@ export class PiperPlus {
     // code throws even when no sentence is synthesized).
     const forcedLanguage = options.language ? this._requestLanguage(options.language) : null;
     // Python: int(sentence_silence * sample_rate) samples after every chunk.
-    const sampleRate = this._config.audio?.sample_rate ?? DEFAULT_SAMPLE_RATE;
+    const sampleRate = configSampleRate(this._config);
     const silenceSamples = Math.trunc(sentenceSilence * sampleRate);
 
     const pipeline = new StreamingTTSPipeline({
@@ -879,8 +885,10 @@ export class PiperPlus {
       });
 
       progress({ stage: "model", progress: 0.1, message: "Downloading config..." });
+      let fetchedConfigUrl = configUrl;
       let configResponse = await fetch(configUrl);
       if (!configResponse.ok && configResponse.status === 404 && configFallbackUrl) {
+        fetchedConfigUrl = configFallbackUrl;
         configResponse = await fetch(configFallbackUrl);
       }
       if (!configResponse.ok) {
@@ -888,11 +896,10 @@ export class PiperPlus {
           `Failed to fetch config: ${configResponse.status} ${configResponse.statusText}`
         );
       }
-      // Read as text so that speaker_embedding_dim 192.0 is told apart from 192.
-      this._config =
-        typeof configResponse.text === "function"
-          ? parseConfigJson(await configResponse.text())
-          : await configResponse.json();
+      // Read as text so that 2.0 is told apart from 2, then checked before
+      // the model loads: invalid-json, wrong-dtype, out-of-range
+      // (inference-input-contract.toml [config_file.wrong_dtype]).
+      this._config = await readConfigResponse(configResponse, fetchedConfigUrl);
       // An unsupported phoneme_type (espeak, text, ...) fails the load
       // instead of being read as multilingual (Issue #1082).
       this._phonemeType = resolvePhonemeType(this._config);
@@ -1235,7 +1242,7 @@ export class PiperPlus {
       return null;
     }
 
-    const sampleRate = this._config?.audio?.sample_rate ?? DEFAULT_SAMPLE_RATE;
+    const sampleRate = configSampleRate(this._config);
     const idToToken = this._getPhonemeIdToTokenMap();
 
     // Build phoneme tokens from the original (pre-padding) IDs.
