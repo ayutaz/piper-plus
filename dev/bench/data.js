@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798490164033,
+  "lastUpdate": 1798497531117,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -5556,6 +5556,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 227.7,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "c66bb8c4729eeb3e57cfa7747da9e373bef80f16",
+          "message": "feat(train): wire F0 into training and add opt-in prosody aux heads (#1510)\n\npreprocess --extract-f0 wrote F0 caches that no loader read. The\ndataset, collate and training step now carry F0, voicing and a mask,\nand opt-in auxiliary heads predict speaker-normalized log F0, voicing\nand frame log energy from the expanded prior mean, so their gradients\nreach the text encoder only.\n\n- Unvoiced frames (vuv=0) and missing F0 (f0_mask=0) are kept apart.\n- Off by default; with every head off the losses, parameter groups,\n  checkpoint keys and ONNX are unchanged.\n- Resuming may add or drop heads; the generator's optimizer moments are\n  kept.\n\nRefs #1448",
+          "timestamp": "2026-12-29T07:36:09+09:00",
+          "tree_id": "f85e4b14c8c673f260a3fdc29b6b1636460a767c",
+          "url": "https://github.com/ayutaz/piper-plus/commit/c66bb8c4729eeb3e57cfa7747da9e373bef80f16"
+        },
+        "date": 1798497529832,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0843,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 21.5,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 22.4,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 525.1,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 228.4,
             "unit": "MB"
           },
           {
