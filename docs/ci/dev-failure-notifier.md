@@ -92,6 +92,11 @@ cancel だったときは、attempt の欄に「no runner was assigned to this a
 書き、state に `"no_runner": true` を持ちます (#1397)。判定は `classify_runner_cancels.latest_attempt_runner_only` で、
 `workflow_run` の経路 (再実行の attempt の event を含む) と `workflow_dispatch` の
 引き渡しの両方で行います。再実行に委ねた run (表に載せない) は判定しません。
+ほかの workflow を報告するついでに、既存の行をより新しい失敗の run で書き換える
+ときも、その run を同じ判定にかけます (`report_failure` の `runner_check` で
+注入、`merge_state` の `no_runner`)。以前はここで判定せず、誰も報告しなかった
+ランナー不足の run (Python license and wheel consumers の run 52286694202) が、
+印なしの本物の失敗のように表に載りました。
 API のエラーや、ジョブが 1 ページ (100 件) に収まらないときは印を付けません
 (印は失敗の説明であって、失敗を隠さない)。
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -284,6 +285,7 @@ def merge_state(
     *,
     inventory_names: frozenset[str] | set[str],
     latest: dict[str, dict[str, Any]] | None,
+    no_runner: Callable[[dict[str, Any]], bool] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Previous rows plus this failure, refreshed from the newest dev runs.
 
@@ -292,6 +294,12 @@ def merge_state(
     as it is. A row whose newest dev run succeeded after the stored failure
     is dropped; a newer failure replaces the stored one. The reported run's
     row always stays.
+
+    ``no_runner`` says whether such a newer failure never got a runner, the
+    same mark ``run_entry`` stores for the reported run (#1397): without it,
+    a runner-only run that nobody reported (run 52286694202) entered the
+    table as a real failure through another workflow's report. ``None``
+    leaves refreshed rows unmarked.
     """
     name = _safe_name(workflow_name)
     rows = {key: dict(row) for key, row in previous.items() if key in inventory_names}
@@ -312,7 +320,7 @@ def merge_state(
                 continue
             if run.get("conclusion") == "failure":
                 row = {
-                    **run_entry(run),
+                    **run_entry(run, no_runner=bool(no_runner and no_runner(run))),
                     "failures": row.get("failures", 1)
                     + (int(run["id"]) != row["run_id"]),
                 }
