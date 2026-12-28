@@ -399,13 +399,21 @@ impl PiperVoice {
                     &mut languages,
                     &mut g2p_phonemizers,
                 );
-                Ok(Box::new(G2pAdapter::new(Box::new(
-                    piper_plus_g2p::multilingual::MultilingualPhonemizer::new(
-                        languages,
-                        default_latin,
-                        g2p_phonemizers,
-                    ),
-                ))))
+                let mut multilingual = piper_plus_g2p::multilingual::MultilingualPhonemizer::new(
+                    languages,
+                    default_latin,
+                    g2p_phonemizers,
+                );
+                // `sv` on a multilingual config without language_id_map is
+                // read only for the code `sv` (#1442,
+                // `VoiceConfig::code_only_languages`).
+                for lang in config.code_only_languages() {
+                    multilingual.add_named_language(
+                        lang,
+                        Self::create_language_g2p_phonemizer(lang, model_dir)?,
+                    );
+                }
+                Ok(Box::new(G2pAdapter::new(Box::new(multilingual))))
             }
             // The deprecated `Espeak` / `Text` (never read from a config: the
             // load fails with `unsupported-phoneme-type`), when a caller builds
@@ -2303,5 +2311,149 @@ mod language_code_tests {
         if let Err(e) = voice.synthesize_with_params("こんにちは", &params) {
             panic!("an empty language_override must auto-detect: {e}");
         }
+    }
+}
+
+/// The languages of a config without a `language_id_map` and the language
+/// code given with the text (#1442,
+/// `tests/fixtures/config/config_interpretation_cases.json` `default_languages`).
+///
+/// A `multilingual` config (or one without `phoneme_type`) given a code reads
+/// Latin-script text with that code's rules (`sv` adds Swedish, `pt-PT` reads
+/// European Portuguese); a `bilingual` one keeps ja / en and reads it as
+/// English whatever the code, without stopping. Each case is read by the
+/// fixture's `latin_texts` rule. The tests go through
+/// [`VoiceConfig::resolve_text_language_id`], [`PiperVoice::create_phonemizer`]
+/// and [`text_to_ids_and_prosody`], the functions [`PiperVoice::load`] and
+/// [`PiperVoice::phonemize_to_ids_with_language`] /
+/// [`PiperVoice::synthesize_with_params`] use. They return errors with `?`
+/// (docs/spec/unwrap-density-budget.toml counts src/ tests too).
+#[cfg(test)]
+mod default_language_tests {
+    use super::*;
+
+    use serde_json::{Value, json};
+
+    type CaseResult<T> = Result<T, Box<dyn std::error::Error>>;
+
+    fn section() -> CaseResult<Value> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../tests/fixtures/config/config_interpretation_cases.json");
+        let fixture: Value = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+        Ok(fixture["default_languages"].clone())
+    }
+
+    fn phonemes(entry: &Value) -> CaseResult<Vec<String>> {
+        entry["phonemes"]
+            .as_array()
+            .ok_or("phonemes is not an array")?
+            .iter()
+            .map(|v| Ok(v.as_str().ok_or("phoneme is not a string")?.to_string()))
+            .collect()
+    }
+
+    /// A reading a case pins: `text` given `code` is (`same`) or is not the
+    /// `phonemes` of a `latin_texts` entry.
+    struct Reading {
+        text: String,
+        code: Option<String>,
+        phonemes: Vec<String>,
+        same: bool,
+    }
+
+    /// The fixture's rule: a case whose `latin_language` has a `latin_texts`
+    /// entry reads that text, given the case's code, as its phonemes; a case
+    /// whose code has an entry but whose `latin_language` differs does not.
+    /// A case without a code does not read the Swedish word as Swedish.
+    fn reading(section: &Value, case: &Value) -> CaseResult<Option<Reading>> {
+        let texts = &section["latin_texts"];
+        let code = case["language"].as_str();
+        let latin = case["latin_language"].as_str();
+        let (entry, same) = if let Some(entry) = latin.and_then(|l| texts.get(l)) {
+            (entry, true)
+        } else if let Some(entry) = code
+            .filter(|c| Some(*c) != latin)
+            .and_then(|c| texts.get(c))
+        {
+            (entry, false)
+        } else if code.is_none() {
+            (&section["swedish_text"], false)
+        } else {
+            return Ok(None);
+        };
+        Ok(Some(Reading {
+            text: entry["text"].as_str().ok_or("text")?.to_string(),
+            code: code.map(String::from),
+            phonemes: phonemes(entry)?,
+            same,
+        }))
+    }
+
+    #[test]
+    fn a_code_reads_latin_text_by_the_fixture() -> CaseResult<()> {
+        let section = section()?;
+        // BOS / PAD / EOS, then one ID per phoneme of `latin_texts`: the IDs
+        // of a reading are its phonemes the map knows.
+        let mut id_map = json!({"_": [0], "^": [1], "$": [2]});
+        let mut next = 3;
+        for entry in section["latin_texts"]
+            .as_object()
+            .ok_or("latin_texts is not an object")?
+            .values()
+        {
+            for phoneme in phonemes(entry)? {
+                if id_map.get(&phoneme).is_none() {
+                    id_map[phoneme] = json!([next]);
+                    next += 1;
+                }
+            }
+        }
+
+        let (mut same, mut different) = (0, 0);
+        for case in section["cases"].as_array().ok_or("cases is not an array")? {
+            let name = case["name"].as_str().ok_or("name")?;
+            let Some(reading) = reading(&section, case)? else {
+                continue;
+            };
+            let mut config = json!({"phoneme_id_map": id_map.clone()});
+            for (key, value) in case["config"].as_object().ok_or("config")? {
+                config[key] = value.clone();
+            }
+            let config = VoiceConfig::from_json_str(&config.to_string())?;
+            let code = reading.code.as_deref();
+            if let Some(code) = code {
+                // The check PiperVoice runs before reading: a code a G2P
+                // reads does not stop a map-less config (bilingual included).
+                config
+                    .resolve_text_language_id(code)
+                    .map_err(|e| format!("{name}: {e}"))?;
+            }
+            let phonemizer = PiperVoice::create_phonemizer(&config, None)?;
+            let (ids, _) =
+                text_to_ids_and_prosody(phonemizer.as_ref(), &config, &reading.text, code)
+                    .map_err(|e| format!("{name}: {e}"))?;
+            let read: Vec<i64> = ids.into_iter().filter(|id| *id > 2).collect();
+            let want: Vec<i64> = reading
+                .phonemes
+                .iter()
+                .filter_map(|p| id_map[p][0].as_i64())
+                .collect();
+            let text = &reading.text;
+            if reading.same {
+                same += 1;
+                assert_eq!(read, want, "{name}: {text:?} with {code:?}");
+            } else {
+                if code.is_some() {
+                    different += 1;
+                }
+                assert_ne!(read, want, "{name}: {text:?} with {code:?}");
+            }
+        }
+        assert_eq!(same, 10, "the fixture's cases with a latin_texts language");
+        assert_eq!(
+            different, 3,
+            "the fixture's bilingual cases with a latin_texts code"
+        );
+        Ok(())
     }
 }

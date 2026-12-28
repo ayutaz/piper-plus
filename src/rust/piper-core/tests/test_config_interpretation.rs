@@ -667,3 +667,50 @@ mod entry_points {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// default_languages (#1442): the languages of a config without a map
+// ---------------------------------------------------------------------------
+
+/// A config without a language_id_map is phonemized over the fixture's
+/// languages whatever its `language` block says (an upstream voice's
+/// `en_GB`); the case's `language` (the code given with the text) adds `sv`
+/// to a multilingual config only for the code `sv`, and `pt-PT` reads `pt`
+/// as European Portuguese. No code a G2P reads stops a map-less config, a
+/// `bilingual` one given `sv` / `es` / `pt-PT` included. Python and Go read
+/// the same cases. The Latin-script reading (`latin_language`, `latin_texts`)
+/// is checked through the phonemizer in `voice::default_language_tests` and
+/// the CLI.
+#[test]
+fn default_languages_ignore_the_language_block() {
+    let fx = fixture();
+    let cases = cases(&fx, "default_languages");
+    assert!(!cases.is_empty());
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let mut json = json!({"phoneme_id_map": {"^": [1], "_": [0], "$": [2]}});
+        for (key, value) in case["config"].as_object().unwrap() {
+            json[key] = value.clone();
+        }
+        let config =
+            VoiceConfig::from_json_str(&json.to_string()).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let expected: Vec<String> = case["expected_languages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect();
+        let code = case.get("language").and_then(Value::as_str);
+        assert_eq!(config.phonemizer_languages_for(code), expected, "{name}");
+        if let Some(code) = code {
+            assert_eq!(
+                config.resolve_text_language_id(code).ok(),
+                Some(None),
+                "{name}: {code} reads without an ID"
+            );
+        }
+        if code.is_none() {
+            assert_eq!(config.phonemizer_languages(), expected, "{name}");
+        }
+    }
+}

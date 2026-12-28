@@ -248,11 +248,13 @@ describe("PiperPlus G2P.create() integration", { skip: skip ? "Import failed" : 
     );
   });
 
-  it("config without language_id_map passes every language but ja", async () => {
+  it("config without language_id_map passes the default languages but ja", async () => {
     // Before, languages was undefined, so G2P.create() set up Japanese too,
     // which needs an OpenJTalk module piper-plus does not pass: the model
     // could not be initialized (docs/spec/onnx-io-signature.toml
-    // [runtime_feed] config_gates_load).
+    // [runtime_feed] config_gates_load). sv is not set up without the code
+    // sv (#1442; tests/fixtures/config/config_interpretation_cases.json
+    // default_languages, checked in test-config-interpretation.js).
     setMockConfig({ ...BASE_CONFIG });
 
     const piper = await PiperPlus.initialize({ model: "test", ort: globalThis.ort });
@@ -260,8 +262,8 @@ describe("PiperPlus G2P.create() integration", { skip: skip ? "Import failed" : 
       assert.equal(g2pSpy.calls.length, 1);
       assert.deepEqual(
         g2pSpy.calls[0].languages,
-        ["en", "zh", "ko", "es", "fr", "pt", "pt-PT", "sv"],
-        "every language the JS G2P reads without OpenJTalk"
+        ["en", "zh", "es", "fr", "pt", "pt-PT"],
+        "the default languages but ja, with the pt-PT dialect"
       );
       await assert.rejects(
         piper.synthesize("こんにちは"),

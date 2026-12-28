@@ -16,6 +16,7 @@ the CLIs run, so they must not start the workflow on their own.
 
 from __future__ import annotations
 
+import fnmatch
 import importlib.util
 import subprocess
 import sys
@@ -236,3 +237,104 @@ def test_tests_and_unbuilt_code_do_not_start_the_workflow(path: str):
     assert (ROOT / path).exists(), path
     for event in ("pull_request", "push"):
         assert _infer_runtimes(event, [path]) is None, (event, path)
+
+
+# ---------------------------------------------------------------------------
+# Issue #1442: summarize compares the WAVs with scripts/audio_parity.py and
+# hands its cells to scripts/onnx_compat_report.py; a push to dev and a
+# dispatch also synthesize the pinned public models (a pull request only the
+# base, as before).
+# ---------------------------------------------------------------------------
+
+SUMMARIZE_INPUTS = [
+    "scripts/audio_parity.py",
+    "docs/spec/audio-parity-contract.toml",
+    "scripts/onnx_compat_report.py",
+    "docs/spec/onnx-compat-matrix.toml",
+]
+
+
+def _steps(job: str) -> list[dict]:
+    return _doc()["jobs"][job]["steps"]
+
+
+def _step(job: str, needle: str) -> dict:
+    found = [s for s in _steps(job) if needle in s.get("run", "")]
+    assert len(found) == 1, (job, needle, found)
+    return found[0]
+
+
+@pytest.mark.parametrize("path", SUMMARIZE_INPUTS)
+@pytest.mark.parametrize("event", ["pull_request", "push"])
+def test_summarize_inputs_start_every_runtime(event: str, path: str):
+    """summarize needs every runtime's WAVs, so its helpers are shared inputs."""
+    assert _infer_runtimes(event, [path]) == set(INPUTS)
+
+
+PUBLIC_ONLY_OUTSIDE_PR = "${{ github.event_name != 'pull_request' }}"
+
+
+def test_prepare_fetches_the_public_models_outside_pull_requests():
+    step = _step("prepare", "public_base_runtime.py prepare")
+    assert step["env"]["PUBLIC_MODELS"] == PUBLIC_ONLY_OUTSIDE_PR
+    assert 'if [ "$PUBLIC_MODELS" = true ]' in step["run"]
+    assert "--public-models" in step["run"]
+
+
+def test_every_public_model_signature_is_checked():
+    step = _step("prepare", "check_onnx_inputs.py")
+    assert "public_base_runtime.py variants" in step["run"]
+    assert '--variant "$variant" "$model"' in step["run"]
+    # Not piped: without pipefail a failing `variants` would check nothing.
+    assert "variants.tsv" in step["run"] and "| while" not in step["run"]
+
+
+def test_summarize_does_not_download_the_models():
+    download = next(
+        s
+        for s in _steps("summarize")
+        if s.get("uses", "").startswith("actions/download-artifact")
+    )
+    pattern = download["with"]["pattern"]
+    assert not fnmatch.fnmatchcase("public-base-inputs", pattern)
+    for runtime in INPUTS:
+        assert fnmatch.fnmatchcase(f"public-base-{runtime}", pattern), runtime
+
+
+def test_the_inputs_artifact_carries_the_public_models_once():
+    upload = next(
+        s
+        for s in _steps("prepare")
+        if s.get("uses", "").startswith("actions/upload-artifact")
+    )
+    assert "/tmp/public-base-inputs/public/" in upload["with"]["path"]
+    # The runtimes download the models from this artifact, not from HF.
+    infer_runs = " ".join(s.get("run", "") for s in _steps("infer"))
+    assert "huggingface" not in infer_runs
+
+
+def test_summarize_requires_the_public_models_outside_pull_requests():
+    step = _step("summarize", "public_base_runtime.py summarize")
+    assert step["env"]["PUBLIC_MODELS"] == PUBLIC_ONLY_OUTSIDE_PR
+    assert "--public-models" in step["run"]
+    assert "--results /tmp/onnx-compat-results.json" in step["run"]
+
+
+def test_summarize_hands_its_cells_to_the_cell_report():
+    step = _step("summarize", "scripts/onnx_compat_report.py")
+    run = step["run"]
+    assert "--producer public-base-runtime:summarize" in run
+    assert "--extra-results /tmp/onnx-compat-results.json" in run
+    assert '>> "$GITHUB_STEP_SUMMARY"' in run
+    # The table is written even when summarize found a failure, and never
+    # claims a cell on a pull request (the base only, often one runtime).
+    assert step["if"] == ("${{ !cancelled() && github.event_name != 'pull_request' }}")
+    assert "-f /tmp/onnx-compat-results.json" in run
+    assert "--require-all" in run
+    upload = [
+        s
+        for s in _steps("summarize")
+        if s.get("uses", "").startswith("actions/upload-artifact")
+    ]
+    assert upload and "/tmp/onnx-compat-report.json" in upload[-1]["with"]["path"]
+    assert upload[-1].get("if") == "always()"

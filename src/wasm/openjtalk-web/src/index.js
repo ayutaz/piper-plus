@@ -97,6 +97,7 @@ import {
   PT_EU,
   checkG2pLanguageCode,
   configLanguageIdMap,
+  defaultPhonemizerLanguages,
   languageId,
   phonemizerLanguage,
   resolveLanguageCode,
@@ -222,12 +223,24 @@ export {
 const KANA_RE = /[\u3040-\u30FF]/;
 const CJK_RE = /[\u3400-\u9FFF]/;
 
-// The JS G2P languages of a model without language_id_map (a single-language
-// model that does not name its language): every language the JS G2P reads on
-// its own. Japanese needs an OpenJTalk module that piper-plus does not hand
-// to the JS G2P (it reads Japanese through the Rust WASM G2P), so asking for
-// every language made such a model fail to initialize.
-const NO_ID_MAP_JS_LANGUAGES = ["en", "zh", "ko", "es", "fr", "pt", PT_EU, "sv"];
+// The JS G2P languages of a model without language_id_map (#1442): the
+// config's default languages (defaultPhonemizerLanguages: ja/en for
+// "bilingual", ja/en/zh/es/fr/pt otherwise, whatever its "language" block
+// says) but Japanese, which needs an OpenJTalk module that piper-plus does not
+// hand to the JS G2P (it reads Japanese through the Rust WASM G2P); asking for
+// it made such a model fail to initialize. A "multilingual" config also gets
+// pt-PT, the dialect of pt the code pt-PT picks (Python swaps pt for pt-PT the
+// same way); ko, which its JS G2P read before #1442, is not in Python's set
+// and is left out. sv is left out too, so that the per-word
+// Swedish detection does not re-read words such as "och": the code sv reads
+// with a Swedish G2P made on the first request (see _textToPhonemeIds).
+function noIdMapJsLanguages(config) {
+  const languages = defaultPhonemizerLanguages(config).filter((l) => l !== "ja");
+  if (config?.phoneme_type !== "bilingual") {
+    languages.push(PT_EU);
+  }
+  return languages;
+}
 const NO_ID_MAP_JAPANESE =
   "the model has no language_id_map, and Japanese is read by the Rust WASM G2P, " +
   "which is loaded only for a model whose language_id_map holds ja or zh";
@@ -250,9 +263,12 @@ export class PiperPlus {
     // Hands the CMU dictionary to the Rust WASM on the first Chinese request
     // (Issue #847); null when the model does not need it or it was done.
     this._loadWasmEnglishDictionary = null;
-    // The JS G2P of European Portuguese for a model with language_id_map,
-    // made on the first pt-PT request (see _textToPhonemeIds).
-    this._ptEuAdapterPromise = null;
+    // JS G2P adapters made on the first request of their language (see
+    // _textToPhonemeIds): European Portuguese for a model with
+    // language_id_map, Swedish for a "multilingual" one without it.
+    this._lazyJsAdapters = new Map();
+    // The JS G2P languages of a model without language_id_map, else null.
+    this._noIdMapLanguages = null;
     // A language given to a model without language_id_map is warned once.
     this._warnedLanguageWithoutIdMap = false;
     // A speaker embedding given to a model without the input is warned once.
@@ -817,13 +833,13 @@ export class PiperPlus {
       this._phonemizer.dispose();
       this._phonemizer = null;
     }
-    if (this._ptEuAdapterPromise) {
-      this._ptEuAdapterPromise.then(
+    for (const promise of this._lazyJsAdapters.values()) {
+      promise.then(
         (adapter) => adapter.dispose(),
         () => {}
       );
-      this._ptEuAdapterPromise = null;
     }
+    this._lazyJsAdapters.clear();
     this._sessionManager = null;
     this._speakerInputSession = null;
     this._speakerInputContract = null;
@@ -1002,12 +1018,13 @@ export class PiperPlus {
       }
 
       // Languages not covered by WASM use JS G2P as fallback.
-      // Without language_id_map the JS G2P reads every language it can on
-      // its own (NO_ID_MAP_JS_LANGUAGES) as the fallback, and Japanese fails
+      // Without language_id_map the JS G2P reads the config's default
+      // languages (noIdMapJsLanguages) as the fallback, and Japanese fails
       // with the reason.
       const jsLanguages = languages
         ? languages.filter((l) => !phonemizerMap.has(l))
-        : [...NO_ID_MAP_JS_LANGUAGES];
+        : noIdMapJsLanguages(this._config);
+      this._noIdMapLanguages = languages ? null : jsLanguages;
       if (!languages) {
         this._unavailableLanguages.set("ja", NO_ID_MAP_JAPANESE);
       }
@@ -1167,6 +1184,21 @@ export class PiperPlus {
     if (this._isOpenJTalk()) {
       return this._phonemizer.encode(text, "ja");
     }
+    // Without language_id_map (#1442, Python's _multilingual_languages /
+    // _latin_language): the code sv adds Swedish to a "multilingual"
+    // config's languages, and its text is read with the Swedish rules. A
+    // code outside the languages (sv, zh, es, ... on "bilingual") picks no
+    // rules: the text is read as if no code was given, Latin script in
+    // English.
+    const noMapLanguages = this._noIdMapLanguages;
+    if (language && noMapLanguages && !this._unavailableLanguages.has(language)) {
+      if (language === "sv" && defaultPhonemizerLanguages(this._config, "sv").includes("sv")) {
+        return (await this._lazyJsAdapter("sv")).encode(text, "sv");
+      }
+      if (!noMapLanguages.includes(language)) {
+        language = this._detectLanguage(text);
+      }
+    }
     const reason = this._unavailableLanguages.get(language);
     if (reason !== undefined) {
       throw new Error(`[piper-plus] Cannot synthesize "${language}": ${reason}`);
@@ -1181,24 +1213,27 @@ export class PiperPlus {
       // language_id_map has no pt-PT key, so no phonemizer was set up for it
       // and the Rust WASM reads `pt` as Brazilian. The JS G2P has the
       // European one; it is rule based and made on the first request.
-      return (await this._ptEuAdapter()).encode(text, PT_EU);
+      return (await this._lazyJsAdapter(PT_EU)).encode(text, PT_EU);
     }
     return this._phonemizer.encode(text, language);
   }
 
   /**
-   * The JS G2P adapter of European Portuguese, made once.
+   * The JS G2P adapter of one language (pt-PT, sv), made once.
+   * @param {string} language
    * @returns {Promise<JsG2pAdapter>}
    * @private
    */
-  _ptEuAdapter() {
-    this._ptEuAdapterPromise ??= JsG2pAdapter.create([PT_EU], this._config.phoneme_id_map).catch(
-      (err) => {
-        this._ptEuAdapterPromise = null;
+  _lazyJsAdapter(language) {
+    let promise = this._lazyJsAdapters.get(language);
+    if (!promise) {
+      promise = JsG2pAdapter.create([language], this._config.phoneme_id_map).catch((err) => {
+        this._lazyJsAdapters.delete(language);
         throw err;
-      }
-    );
-    return this._ptEuAdapterPromise;
+      });
+      this._lazyJsAdapters.set(language, promise);
+    }
+    return promise;
   }
 
   /**
