@@ -1,0 +1,1 @@
+- npm `build:wasm*` scripts pass cargo features after `--` as the release CI does, so they build with wasm-pack 0.15; `build:wasm` now builds the multilingual variant that `dist/rust-wasm` ships.
