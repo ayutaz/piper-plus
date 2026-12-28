@@ -122,8 +122,14 @@ def test_jsonl_line_omits_nulls(drv):
     assert line.endswith("\n") and line.count("\n") == 1
 
 
+# Absolute on every OS (a bare "/m/m.onnx" has no drive on Windows and is
+# joined to the repository root).
+MODEL = str(Path("/m/m.onnx").resolve())
+CONFIG = str(Path("/m/m.onnx.json").resolve())
+
+
 def _cmd(drv, runtime, case, executable=("piper",), tmp=Path("/w")):
-    model = {"model": "/m/m.onnx", "config": "/m/m.onnx.json"}
+    model = {"model": MODEL, "config": CONFIG}
     return drv.build_command(
         runtime, list(executable), case, model, tmp / case["key"], sentence_silence=0.0
     )
@@ -139,7 +145,7 @@ def test_fixed_id_commands_pass_zero_noise(drv, runtime):
     else:
         assert "--noise-scale 0.0" in joined and "--noise-w 0.0" in joined
         assert "--length-scale 1.0" in joined and "--sentence-silence 0.0" in joined
-    assert "--model /m/m.onnx" in joined and "--config /m/m.onnx.json" in joined
+    assert f"--model {MODEL}" in joined and f"--config {CONFIG}" in joined
 
 
 def test_runtime_specific_entry_points(drv):
