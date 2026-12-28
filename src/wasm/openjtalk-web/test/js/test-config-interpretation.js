@@ -27,6 +27,8 @@ import {
 } from "../../src/config-contract.js";
 import { PiperPlus } from "../../src/index.js";
 import { RustWasmAdapter } from "../../src/phonemizer/rust-wasm-adapter.js";
+import { JsG2pAdapter } from "../../src/phonemizer/js-g2p-adapter.js";
+import { defaultPhonemizerLanguages, phonemizerLanguage } from "../../src/language-code.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PACKAGE_ROOT = resolve(__dirname, "../..");
@@ -40,6 +42,7 @@ const ONNX_FIXTURES = join(PACKAGE_ROOT, "test/fixtures/onnx-inputs");
 const SCALES = FIXTURE.scales;
 const PHONEME_TYPE = FIXTURE.phoneme_type;
 const SPEAKER_DIM = FIXTURE.speaker_embedding_dim;
+const DEFAULT_LANGUAGES = FIXTURE.default_languages;
 
 // 20 phoneme ids: above MIN_PHONEME_IDS (15), so the Strategy B scale
 // attenuation of short inputs does not touch the scales under test.
@@ -580,6 +583,234 @@ describe("phoneme_type openjtalk: every text goes to the Japanese phonemizer", (
       piper.dispose();
     }
   });
+});
+
+// ---------------------------------------------------------------------------
+// default_languages: a config without language_id_map (#1442)
+// ---------------------------------------------------------------------------
+
+const SWEDISH = DEFAULT_LANGUAGES.swedish_text;
+const LATIN_TEXTS = DEFAULT_LANGUAGES.latin_texts;
+// Japanese is read by the Rust WASM G2P (multilingual build, ~30 MB with the
+// dictionary), which the package loads only for a model whose
+// language_id_map holds ja or zh: a map-less model reads every default
+// language but ja (known difference in docs/spec/cli-flag-contract.toml).
+const NOT_READ_WITHOUT_MAP = new Set(["ja"]);
+// The JS G2P of a map-less "multilingual" model holds both dialects of pt
+// (noIdMapJsLanguages); the code picks the one a request is read with, as
+// Python swaps pt for pt-PT in its set for the code pt-PT. ko is not read
+// (Python's set has no ko).
+const PORTUGUESE = new Set(["pt", "pt-PT"]);
+const NO_MAP_JAPANESE = /Cannot synthesize "ja": the model has no language_id_map/;
+
+/** config.json of a default_languages case: the case's keys over a minimal config. */
+function defaultLanguagesConfig(c) {
+  const phonemeIdMap = { _: [0], "^": [1], $: [2] };
+  for (const { phonemes } of Object.values(LATIN_TEXTS)) {
+    for (const token of phonemes) {
+      phonemeIdMap[token] ??= [Object.keys(phonemeIdMap).length];
+    }
+  }
+  return {
+    audio: { sample_rate: 22050 },
+    num_speakers: 1,
+    phoneme_id_map: phonemeIdMap,
+    ...cloneJson(c.config),
+  };
+}
+
+/**
+ * The texts a default_languages case reads and what they read as, by the
+ * fixture's latin_texts rules:
+ *
+ * - latin_language has an entry: its text, given the case's code, is read as
+ *   its phonemes (`same`);
+ * - the code has an entry and latin_language differs (bilingual): its text
+ *   is not read as its phonemes;
+ * - no code: the Swedish text is not read with the Swedish rules (sv is not
+ *   added without the code);
+ * - otherwise (en, ja: not pinned) the Swedish text, with no phonemes.
+ */
+function latinChecks(c) {
+  const checks = [];
+  const pinned = LATIN_TEXTS[c.latin_language];
+  if (pinned) {
+    checks.push({ ...pinned, same: true });
+  }
+  const own = c.language !== undefined ? LATIN_TEXTS[c.language] : undefined;
+  if (own && c.latin_language !== c.language) {
+    checks.push({ ...own, same: false });
+  }
+  if (c.language === undefined) {
+    checks.push({ ...SWEDISH, same: false });
+  }
+  if (checks.length === 0) {
+    checks.push({ text: SWEDISH.text });
+  }
+  return checks;
+}
+
+/**
+ * Record the JS G2P instances PiperPlus creates (their languages) and the
+ * language of every text they encode.
+ */
+function spyJsG2p() {
+  const created = [];
+  const encoded = [];
+  const originalCreate = JsG2pAdapter.create;
+  JsG2pAdapter.create = async function (languages, ...rest) {
+    const adapter = await originalCreate.call(this, languages, ...rest);
+    created.push([...languages]);
+    const encode = adapter.encode.bind(adapter);
+    adapter.encode = (text, language) => {
+      encoded.push({ text, language, languages: [...languages] });
+      return encode(text, language);
+    };
+    return adapter;
+  };
+  return {
+    created,
+    encoded,
+    restore: () => {
+      JsG2pAdapter.create = originalCreate;
+    },
+  };
+}
+
+/** The phoneme tokens of a run's `input`, without PAD / BOS / EOS. */
+function fedTokens(feeds, config) {
+  const idToToken = new Map(
+    Object.entries(config.phoneme_id_map).map(([token, [id]]) => [id, token])
+  );
+  return Array.from(feeds.input.data, (id) => idToToken.get(Number(id))).filter(
+    (token) => token !== undefined && !["_", "^", "$"].includes(token)
+  );
+}
+
+/** The languages the JS G2P instances read are the case's expected_languages. */
+function assertLanguagesRead(c, created) {
+  const read = new Set(created.flat());
+  const label = `languages read: ${[...read].join(", ")}`;
+  const expected = c.expected_languages.filter((l) => !NOT_READ_WITHOUT_MAP.has(l));
+  for (const language of expected) {
+    assert.ok(read.has(language), `${language} missing; ${label}`);
+  }
+  // Beyond the set only the other dialect of pt, when the set reads pt.
+  const dialects = expected.some((l) => PORTUGUESE.has(l)) ? PORTUGUESE : new Set();
+  const extra = [...read].filter((l) => !expected.includes(l) && !dialects.has(l));
+  assert.deepEqual(extra, [], label);
+  assert.equal(read.has("sv"), c.expected_languages.includes("sv"), label);
+}
+
+// The entries that take options.language and read text.
+const ENTRIES = {
+  synthesize: (p, text, options) => p.synthesize(text, options),
+  synthesizeStreaming: (p, text, options) =>
+    p.synthesizeStreaming(`${text}.`, { ...options, onChunk: () => {} }),
+  synthesizeSsml: (p, text, options) => p.synthesizeSsml(`<speak>${text}</speak>`, options),
+};
+
+describe("default_languages: a config without language_id_map (#1442)", () => {
+  it("the fixture has the Swedish and Latin cases", () => {
+    const sv = DEFAULT_LANGUAGES.cases.filter((c) => c.language === "sv");
+    assert.ok(sv.some((c) => c.latin_language === "sv"));
+    assert.ok(sv.some((c) => c.latin_language === "en"));
+    assert.ok(SWEDISH.text && SWEDISH.phonemes.length > 0);
+    assert.deepEqual(LATIN_TEXTS.sv, SWEDISH);
+    for (const code of Object.keys(LATIN_TEXTS)) {
+      assert.ok(
+        DEFAULT_LANGUAGES.cases.some((c) => c.latin_language === code),
+        `a case reads ${code}`
+      );
+    }
+    for (const code of ["es", "pt-PT", "sv"]) {
+      assert.ok(
+        DEFAULT_LANGUAGES.cases.some((c) => c.language === code && c.latin_language === "en"),
+        `a bilingual case is given ${code} and reads English`
+      );
+    }
+  });
+
+  for (const c of DEFAULT_LANGUAGES.cases) {
+    const options = c.language === undefined ? {} : { language: c.language };
+    // The package does not read Japanese without a map (NOT_READ_WITHOUT_MAP),
+    // so the code ja fails with the reason rather than reading the text.
+    const readsJapanese = c.language === "ja";
+
+    it(`${c.name}: defaultPhonemizerLanguages() is expected_languages`, () => {
+      const code = c.language === undefined ? undefined : phonemizerLanguage(c.language);
+      const languages = defaultPhonemizerLanguages(defaultLanguagesConfig(c), code);
+      assert.deepEqual([...languages].sort(), c.expected_languages);
+    });
+
+    for (const [entry, call] of Object.entries(ENTRIES)) {
+      for (const check of latinChecks(c)) {
+        const what = check.phonemes === undefined ? "" : check.same ? " as" : " not as";
+        const title =
+          `${c.name}: ${entry}("${check.text}", language ${c.language ?? "(none)"})` +
+          `${what} ${check.phonemes?.join(" ") ?? ""}`.trimEnd();
+        it(title, async () => {
+          const spy = spyJsG2p();
+          try {
+            const config = defaultLanguagesConfig(c);
+            // The config's "language" block (language.code) does not stop the load.
+            const { piper, runs } = await initializeWithG2p(config);
+            try {
+              if (readsJapanese) {
+                await assert.rejects(
+                  captureWarnings(() => call(piper, check.text, options)),
+                  NO_MAP_JAPANESE
+                );
+                assert.equal(runs.length, 0);
+                assertLanguagesRead(c, spy.created);
+                return;
+              }
+              await captureWarnings(() => call(piper, check.text, options));
+              assert.equal(runs.length, 1);
+              // The G2P instances made at load and for the request (sv).
+              assertLanguagesRead(c, spy.created);
+
+              const last = spy.encoded.at(-1);
+              if (c.latin_language !== undefined) {
+                assert.equal(last.language, c.latin_language, JSON.stringify(last));
+              } else {
+                assert.notEqual(last.language, "sv", JSON.stringify(last));
+              }
+              const tokens = fedTokens(runs[0], config);
+              if (check.same === true) {
+                assert.deepEqual(tokens, check.phonemes);
+              } else if (check.same === false) {
+                assert.notDeepEqual(tokens, check.phonemes);
+              }
+            } finally {
+              piper.dispose();
+            }
+          } finally {
+            spy.restore();
+          }
+        });
+      }
+    }
+
+    if (c.language === undefined) {
+      // Without the code, sv is not among the languages, so the per-word
+      // Swedish detection does not re-read a word such as "och".
+      it(`${c.name}: "och" is not detected as Swedish without the code`, async () => {
+        const spy = spyJsG2p();
+        try {
+          const { piper } = await initializeWithG2p(defaultLanguagesConfig(c));
+          try {
+            await piper.synthesize("och");
+            assert.notEqual(spy.encoded.at(-1).language, "sv");
+          } finally {
+            piper.dispose();
+          }
+        } finally {
+          spy.restore();
+        }
+      });
+    }
+  }
 });
 
 // ---------------------------------------------------------------------------

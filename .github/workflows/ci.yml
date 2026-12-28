@@ -220,6 +220,8 @@ jobs:
               # Read by the input-sanitize contract tests of both npm packages.
               - 'tests/fixtures/g2p/input_sanitize_cases.json'
               - 'src/rust/piper-wasm/**'
+              # Read by test/js/test-onnx-parity-runtime.js (#1442).
+              - 'tests/fixtures/audio-corpus/parity/onnx_compat_cases.json'
               # Golden data read by the npm-package-tests zero-shot checks.
               - 'test/fixtures/zs_campplus_golden.json'
               - 'test/fixtures/kaldi_fbank_golden.json'

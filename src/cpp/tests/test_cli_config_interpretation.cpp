@@ -15,11 +15,13 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -76,21 +78,35 @@ struct CliRun {
     std::string log;  // what the CLI wrote to stderr
 };
 
+// `stdinText`: the text is written to a file and read from stdin instead of
+// --text, as UTF-8 bytes (std::system hands a Windows command line over in
+// the ANSI code page, which would garble a non-ASCII --text).
 CliRun runCli(const json& config, const std::string& stem, const std::string& flags,
-              const fs::path& model = kModel) {
+              const fs::path& model = kModel, const std::string& text = "a no.",
+              bool stdinText = false) {
     const auto dir = workDir();
     const auto cfgPath = dir / (stem + ".onnx.json");
     const auto wavPath = dir / (stem + ".wav");
     const auto errPath = dir / (stem + ".stderr");
+    const auto textPath = dir / (stem + ".txt");
     {
         std::ofstream out(cfgPath);
         out << config.dump(2);
     }
+    if (stdinText) {
+        std::ofstream out(textPath, std::ios::binary);
+        out << text << "\n";
+    }
     fs::remove(wavPath);
     std::ostringstream cmd;
     cmd << quoted(kCli) << " --model " << quoted(model) << " --config " << quoted(cfgPath)
-        << " --no-warmup --text \"a no.\" --output_file " << quoted(wavPath) << " " << flags
-        << " 2> " << quoted(errPath);
+        << " --no-warmup";
+    if (stdinText) {
+        cmd << " < " << quoted(textPath);
+    } else {
+        cmd << " --text \"" << text << "\"";
+    }
+    cmd << " --output_file " << quoted(wavPath) << " " << flags << " 2> " << quoted(errPath);
 #ifdef _WIN32
     // cmd.exe strips one pair of outer quotes from the whole line.
     const std::string line = "\"" + cmd.str() + "\"";
@@ -209,4 +225,137 @@ TEST_F(CliConfigInterpretation, SpeakerEmbeddingWidthFollowsEveryFixtureCaseWith
     }
     // 7 cases have a static 192 axis; 2 more have no input when that model exists.
     EXPECT_GE(checked, haveNoInputModel ? 9 : 7);
+}
+
+// ===========================================================================
+// default_languages (#1442)
+// ===========================================================================
+
+namespace {
+
+std::string utf8(uint32_t cp) {
+    std::string out;
+    if (cp < 0x80) {
+        out += static_cast<char>(cp);
+    } else if (cp < 0x800) {
+        out += static_cast<char>(0xC0 | (cp >> 6));
+        out += static_cast<char>(0x80 | (cp & 0x3F));
+    } else if (cp < 0x10000) {
+        out += static_cast<char>(0xE0 | (cp >> 12));
+        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        out += static_cast<char>(0x80 | (cp & 0x3F));
+    } else {
+        out += static_cast<char>(0xF0 | (cp >> 18));
+        out += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        out += static_cast<char>(0x80 | (cp & 0x3F));
+    }
+    return out;
+}
+
+// The name the timing output gives a phoneme: a PUA codepoint is named by its
+// pua.json token (docs/spec/phoneme-timing-contract.toml
+// [reverse_map.pua_handling]), any other phoneme by itself.
+std::string timingName(const std::string& phoneme) {
+    static const std::map<std::string, std::string> names = [] {
+        std::map<std::string, std::string> m;
+        const auto pua = readJson(kSourceDir / "src/python/g2p/piper_plus_g2p/data/pua.json");
+        for (const auto& e : pua.at("entries")) {
+            const auto cp = std::stoul(e.at("codepoint").get<std::string>(), nullptr, 16);
+            m[utf8(static_cast<uint32_t>(cp))] = e.at("token").get<std::string>();
+        }
+        return m;
+    }();
+    const auto it = names.find(phoneme);
+    return it == names.end() ? phoneme : it->second;
+}
+
+}  // namespace
+
+// A config without a language_id_map given --language reads Latin-script text
+// with that code's rules (es, fr, pt / pt-BR, pt-PT European, sv) when it is
+// "multilingual" (phoneme_type absent included); "bilingual" reads it as
+// English. The text of default_languages.latin_texts a case reads:
+//   * latin_language has an entry: that entry, and the phonemes of the timing
+//     output are its phonemes;
+//   * else the code has one (bilingual: es / pt-PT / sv): that entry, and the
+//     phonemes are not its phonemes;
+//   * else, without --language: swedish_text, not read with the Swedish rules.
+// The en / ja codes pin nothing. The text goes in on stdin (garçon is not
+// ASCII). The timing names a PUA token by its pua.json
+// token. The config's `language` block (en_GB / en_US) is not read and does
+// not stop the run. The zero-shot model's phoneme_id_map gets ids for the
+// entry's tokens: a phoneme the map lacks is not fed to the model and so not
+// in the timing.
+TEST_F(CliConfigInterpretation, LatinTextIsReadWithTheRulesOfTheLanguageFlag) {
+    const auto& section = fixture().at("default_languages");
+    const auto& texts = section.at("latin_texts");
+    const std::string sj = "\xC9\xA7";  // U+0267, the Swedish sj-sound
+    int pinnedCases = 0;
+    int unpinnedCases = 0;
+    for (const auto& c : section.at("cases")) {
+        const auto name = c.at("name").get<std::string>();
+        const auto language = c.value("language", std::string());
+        const auto latin = c.value("latin_language", std::string());
+        std::string key;
+        bool pinned = false;
+        if (!latin.empty() && texts.contains(latin)) {
+            key = latin;
+            pinned = true;
+        } else if (!language.empty() && texts.contains(language)) {
+            key = language;
+        } else if (!language.empty()) {
+            continue;  // en / ja: not pinned
+        }
+        const auto& entry = key.empty() ? section.at("swedish_text") : texts.at(key);
+        const auto text = entry.at("text").get<std::string>();
+        const auto phonemes = entry.at("phonemes").get<std::vector<std::string>>();
+        std::vector<std::string> names;
+        for (const auto& token : phonemes) names.push_back(timingName(token));
+        (pinned ? pinnedCases : unpinnedCases)++;
+
+        auto cfg = baseConfig();
+        for (const char* k : {"phoneme_type", "language", "language_id_map", "num_languages"}) {
+            cfg.erase(k);
+        }
+        addCaseConfig(c, cfg);
+        // An id of its own for each token (the timing names a phoneme by its
+        // id), below the model's num_symbols 128.
+        int nextId = 100;
+        for (const auto& token : phonemes) {
+            if (!cfg["phoneme_id_map"].contains(token)) cfg["phoneme_id_map"][token] = {nextId++};
+        }
+
+        const auto timingPath = workDir() / ("default_languages_" + name + ".json");
+        fs::remove(timingPath);
+        std::string flags = "--output-timing " + quoted(timingPath) + " --timing-format json";
+        if (!language.empty()) flags += " --language " + language;
+        const auto r = runCli(cfg, "default_languages_" + name, flags, kModel, text, true);
+        ASSERT_EQ(r.status, 0) << name << ": " << r.log;
+        ASSERT_TRUE(fs::exists(timingPath)) << name << ": no timing written\n" << r.log;
+
+        const auto timing = readJson(timingPath);
+        std::vector<std::string> got;
+        for (const auto& p : timing.at("phonemes")) {
+            got.push_back(p.at("phoneme").get<std::string>());
+        }
+        std::string gotText;
+        for (const auto& t : got) gotText += (gotText.empty() ? "" : " ") + t;
+        if (pinned) {
+            EXPECT_EQ(got, names) << name << ": '" << text << "' read as '" << gotText
+                                  << "', want the " << key;
+        } else {
+            EXPECT_NE(got, names) << name << ": '" << text << "' read with the rules of '"
+                                  << language << "': '" << gotText << "'";
+            if (key.empty() || key == "sv") {
+                EXPECT_EQ(std::find(got.begin(), got.end(), sj), got.end())
+                    << name << ": '" << text << "' read with the Swedish rules: '" << gotText
+                    << "'";
+            }
+        }
+    }
+    // sv x3, es x2, fr x2, pt / pt-BR, pt-PT; bilingual es / pt-PT / sv and
+    // the 6 cases without a code.
+    EXPECT_EQ(pinnedCases, 10);
+    EXPECT_EQ(unpinnedCases, 9);
 }

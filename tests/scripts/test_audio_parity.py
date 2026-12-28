@@ -1002,39 +1002,9 @@ def test_workflow_has_no_continue_on_error():
     assert "continue-on-error" not in _workflow_text()
 
 
-def test_workflow_compare_fails_on_mismatch_and_missing_runtime():
-    text = _workflow_text()
-    compare = text[text.index("python scripts/audio_parity.py compare \\") :]
-    compare = compare[: compare.index("cat /tmp/parity/parity-diff.md")]
-    assert "--fail-on-mismatch" in compare
-    assert "--require-all-runtimes" in compare
-
-
-def test_workflow_uses_deterministic_fixture_and_zero_noise():
-    """Default noise_scale / noise_w sample random noise per runtime, so the
-    outputs can never match; every runtime is pinned to noise 0 and the
-    same length scale."""
-    import yaml
-
-    data = yaml.safe_load(_workflow_text())
-    assert data["env"]["FIXTURE"] == (
-        "tests/fixtures/audio-corpus/parity/deterministic_phoneme_ids.jsonl"
-    )
-    for name, job in data["jobs"].items():
-        if not name.startswith("dump-"):
-            continue
-        script = "\n".join(step.get("run", "") for step in job["steps"])
-        if name == "dump-cpp":
-            flags = ("--noise_scale 0", "--noise_w 0", "--length_scale 1")
-        else:
-            flags = ("--noise-scale 0", "--noise-w 0", "--length-scale 1")
-        for flag in flags:
-            assert flag in script, f"{name} is missing {flag}"
-        if name != "dump-wasm":  # the Node bin has no sentence silence
-            silence = (
-                "--sentence_silence 0" if name == "dump-cpp" else "--sentence-silence 0"
-            )
-            assert silence in script, f"{name} is missing {silence}"
+# The dump and compare steps of runtime-parity-deep.yml (zero noise from the
+# fixture, the compare through scripts/onnx_compat_report.py) are checked by
+# tests/scripts/test_runtime_parity_deep_workflow.py (#1442).
 
 
 def test_deterministic_fixture_is_long_enough_to_skip_short_text_padding():
@@ -1240,3 +1210,208 @@ def test_header_does_not_say_only_python_normalises():
     header = CONTRACT.read_text(encoding="utf-8").split("[meta]", 1)[0]
     assert "Python は出力を peak 正規化し、 ほかの runtime はしない" not in header
     assert "[-1, 1] に clamp する" not in header
+
+
+# --------------------------------------------------------------------------
+# #1442: per-model thresholds, several cases, sensitivity controls
+# --------------------------------------------------------------------------
+
+
+def _write_noisy(path: Path, snr_db: float, seed: int = 7) -> None:
+    """A 440 Hz sine plus white noise at ``snr_db`` below the sine."""
+    import random
+
+    rng = random.Random(seed)
+    rate, n, amp = 22050, 11025, 0.3
+    noise_amp = amp / math.sqrt(2) / (10 ** (snr_db / 20)) * math.sqrt(3)
+    samples = [
+        int(
+            32767
+            * (
+                amp * math.sin(2 * math.pi * 440 * i / rate)
+                + noise_amp * rng.uniform(-1, 1)
+            )
+        )
+        for i in range(n)
+    ]
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(struct.pack(f"<{n}h", *samples))
+
+
+def _contract_with_model(tmp_path: Path, model_lines: list[str]) -> Path:
+    text = CONTRACT.read_text(encoding="utf-8")
+    path = tmp_path / "contract.toml"
+    path.write_text(text + "\n" + "\n".join(model_lines) + "\n", encoding="utf-8")
+    return path
+
+
+def test_snr_threshold_defaults_to_the_contract(ap):
+    contract = ap.load_contract(CONTRACT)
+    assert ap.snr_threshold(contract) == 60.0
+    assert ap.snr_threshold(contract, "multilingual_test_medium") == 60.0
+    assert ap.snr_threshold(contract, "no-such-model") == 60.0
+
+
+def test_per_model_threshold_is_used_by_compare_pair(ap, tmp_path):
+    path = _contract_with_model(
+        tmp_path,
+        [
+            '[models."kinds/tiny"]',
+            "snr_min_db = 45.0",
+            'snr_min_db_evidence = ["https://github.com/ayutaz/piper-plus/actions/runs/1"]',
+        ],
+    )
+    contract = ap.load_contract(path)
+    a, b = tmp_path / "a.wav", tmp_path / "b.wav"
+    _write_sine(a, amp=0.3, dur_sec=0.5)
+    _write_noisy(b, snr_db=50.0)
+    default = ap.compare_files(a, b, contract)
+    per_model = ap.compare_files(a, b, contract, model="kinds/tiny")
+    assert not default.passed
+    assert per_model.passed
+    assert per_model.metrics["snr_min_db"] == 45.0
+    assert default.metrics["snr_min_db"] == 60.0
+    assert 45.0 < per_model.metrics["snr_db"] < 60.0
+
+
+def test_per_model_threshold_below_40_db_is_rejected(ap, tmp_path):
+    path = _contract_with_model(
+        tmp_path,
+        [
+            '[models."kinds/tiny"]',
+            "snr_min_db = 35.0",
+            'snr_min_db_evidence = ["https://github.com/ayutaz/piper-plus/actions/runs/1"]',
+        ],
+    )
+    with pytest.raises(ValueError, match="40"):
+        ap.load_contract(path)
+
+
+def test_per_model_threshold_needs_the_runs_it_was_measured_on(ap, tmp_path):
+    path = _contract_with_model(
+        tmp_path, ['[models."kinds/tiny"]', "snr_min_db = 45.0"]
+    )
+    with pytest.raises(ValueError, match="snr_min_db_evidence"):
+        ap.load_contract(path)
+    path = _contract_with_model(
+        tmp_path,
+        ['[models."kinds/tiny"]', "snr_min_db = 45.0", "snr_min_db_evidence = []"],
+    )
+    with pytest.raises(ValueError, match="snr_min_db_evidence"):
+        ap.load_contract(path)
+
+
+def test_compare_pair_records_metrics(ap, tmp_path):
+    a, b = tmp_path / "a.wav", tmp_path / "b.wav"
+    _write_sine(a, amp=0.1)
+    _write_sine(b, amp=0.1001)
+    contract = ap.load_contract(CONTRACT)
+    res = ap.compare_pair(ap.snapshot("python", a), ap.snapshot("rust", b), contract)
+    assert res.metrics["frames"] == [11025, 11025]
+    assert res.metrics["sha256_equal"] is False
+    assert res.metrics["snr_db"] is not None and res.metrics["snr_db"] > 60
+    assert res.metrics["peak_rms_diff"] is not None
+    same = ap.compare_files(a, a, contract)
+    assert same.metrics["sha256_equal"] is True
+    assert same.metrics["identical"] is True
+    short = tmp_path / "short.wav"
+    _write_sine(short, dur_sec=0.25)
+    differ = ap.compare_files(a, short, contract)
+    assert differ.metrics["frames"] == [11025, 5512]
+    assert differ.metrics["snr_db"] is None
+
+
+def test_metrics_are_json_serialisable(ap, tmp_path):
+    import json
+
+    a = tmp_path / "a.wav"
+    _write_sine(a)
+    contract = ap.load_contract(CONTRACT)
+    # identical samples: SNR is infinite, written as null + identical
+    b = tmp_path / "b.wav"
+    _write_sine(b)
+    res = ap.compare_files(a, b, contract)
+    json.dumps(res.metrics, allow_nan=False)
+
+
+@pytest.mark.parametrize(
+    ("snr_db", "outcome"), [(12.8, "sensitive"), (90.0, "insensitive")]
+)
+def test_evaluate_control(ap, tmp_path, snr_db, outcome):
+    a, b = tmp_path / "a.wav", tmp_path / "b.wav"
+    _write_sine(a, amp=0.3, dur_sec=0.5)
+    _write_noisy(b, snr_db=snr_db)
+    contract = ap.load_contract(CONTRACT)
+    assert ap.evaluate_control(ap.compare_files(a, b, contract)) == outcome
+
+
+def test_control_with_different_lengths_is_sensitive(ap, tmp_path):
+    """Prosody changes the durations: the frames differ, so the input counts."""
+    a, b = tmp_path / "a.wav", tmp_path / "b.wav"
+    _write_sine(a, dur_sec=0.5)
+    _write_sine(b, dur_sec=0.6)
+    contract = ap.load_contract(CONTRACT)
+    assert ap.evaluate_control(ap.compare_files(a, b, contract)) == "sensitive"
+
+
+def test_compare_cases_fails_when_one_runtime_misses_one_case(ap, tmp_path):
+    paths = {}
+    for case in ("c1", "c2"):
+        for runtime in ("python", "rust", "go"):
+            path = tmp_path / f"{case}-{runtime}.wav"
+            _write_sine(path, freq=440 if case == "c1" else 660)
+            paths.setdefault(case, {})[runtime] = path
+    paths["c2"]["go"] = None
+    contract = ap.load_contract(CONTRACT)
+    results = {r.case: r for r in ap.compare_cases(paths, contract)}
+    assert results["c1"].passed
+    assert not results["c2"].passed
+    assert results["c2"].missing == ["go"]
+    assert all(p.passed for p in results["c2"].pairs)
+    assert len(results["c1"].pairs) == 3
+
+
+def test_compare_cases_uses_the_model_threshold(ap, tmp_path):
+    path = _contract_with_model(
+        tmp_path,
+        [
+            '[models."kinds/tiny"]',
+            "snr_min_db = 45.0",
+            'snr_min_db_evidence = ["https://github.com/ayutaz/piper-plus/actions/runs/1"]',
+        ],
+    )
+    contract = ap.load_contract(path)
+    a, b = tmp_path / "a.wav", tmp_path / "b.wav"
+    _write_sine(a, amp=0.3, dur_sec=0.5)
+    _write_noisy(b, snr_db=50.0)
+    paths = {"c1": {"python": a, "rust": b}}
+    (plain,) = ap.compare_cases(paths, contract)
+    (tiny,) = ap.compare_cases(paths, contract, models={"c1": "kinds/tiny"})
+    assert not plain.passed
+    assert tiny.passed
+
+
+def test_existing_compare_cli_is_unchanged(ap, tmp_path):
+    """runtime-parity-deep.yml's call keeps working (6 runtimes, one WAV each)."""
+    inputs = []
+    for runtime in ("python", "rust", "go", "csharp", "cpp", "wasm"):
+        path = tmp_path / f"{runtime}.wav"
+        _write_sine(path)
+        inputs.append(f"{runtime}={path}")
+    out = tmp_path / "diff.md"
+    code = ap.main(
+        [
+            "compare",
+            "--inputs",
+            *inputs,
+            "--output",
+            str(out),
+            "--fail-on-mismatch",
+            "--require-all-runtimes",
+        ]
+    )
+    assert code == 0
+    assert "Pairs compared: **15**" in out.read_text(encoding="utf-8")

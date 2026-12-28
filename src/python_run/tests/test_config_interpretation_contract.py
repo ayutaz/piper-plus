@@ -742,3 +742,49 @@ def test_inference_config_keeps_unset_scales_none():
     assert (
         InferenceConfig.from_args(explicit).to_synthesize_args()["noise_scale"] == 0.4
     )
+
+
+# ---------------------------------------------------------------------------
+# default_languages (#1442): the languages of a config without a map
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "case", FIXTURE["default_languages"]["cases"], ids=lambda c: c["name"]
+)
+def test_default_languages_ignore_the_language_block(case):
+    """A config without a language_id_map is phonemized over the fixture's
+    languages whatever its ``language`` block says (an upstream voice's
+    ``en_GB``); the code ``sv`` adds Swedish on a "multilingual" config.
+    Go, Rust, C#, C++ and the npm package read the same cases."""
+    config = PiperConfig.from_dict(_base_config(**case["config"]))
+    # Phonemization never touches the ONNX session.
+    voice = PiperVoice(session=None, config=config)  # type: ignore[arg-type]
+    language_id, phonemizer_language = voice._select_language(
+        None, case.get("language")
+    )
+    languages = voice._multilingual_languages(phonemizer_language)
+    assert sorted(languages) == case["expected_languages"]
+    if "latin_language" in case:
+        assert (
+            voice._latin_language(language_id, languages, phonemizer_language)
+            == case["latin_language"]
+        )
+    swedish = FIXTURE["default_languages"]["swedish_text"]
+    phonemes = voice.phonemize(swedish["text"], language=case.get("language"))
+    if case.get("latin_language") == "sv":
+        assert phonemes == [swedish["phonemes"]]
+    else:
+        assert phonemes != [swedish["phonemes"]]
+    latin_texts = FIXTURE["default_languages"]["latin_texts"]
+    assert latin_texts["sv"] == swedish
+    latin = latin_texts.get(case.get("latin_language"))
+    if latin is not None:
+        assert voice.phonemize(latin["text"], language=case["language"]) == [
+            latin["phonemes"]
+        ]
+    own = latin_texts.get(case.get("language"))
+    if own is not None and case.get("latin_language") != case.get("language"):
+        assert voice.phonemize(own["text"], language=case["language"]) != [
+            own["phonemes"]
+        ]

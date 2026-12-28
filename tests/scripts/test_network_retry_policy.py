@@ -112,7 +112,8 @@ def test_native_npm_paths_retry_with_existing_lock_where_available():
         assert "dependency-path: src/wasm/openjtalk-web/package-lock.json" in text
         assert "for attempt in 1 2 3" in text
         assert 'if [ "$attempt" -lt 3 ]; then sleep 15; fi' in text
-    assert 'npm install --no-save --no-package-lock "onnxruntime-node@${version}"' in parity
+    assert "npm ci --ignore-scripts --no-audit --no-fund &&" in parity
+    assert 'npm install --ignore-scripts --no-save --no-audit --no-fund "@piper-plus/g2p@file:../g2p"' in parity
     assert 'npm install --no-save "@piper-plus/g2p@file:../g2p"' in ci
     assert "if npm ci; then" in rtf
 

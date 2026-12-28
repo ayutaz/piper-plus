@@ -801,6 +801,52 @@ impl VoiceConfig {
         languages
     }
 
+    /// The languages the phonemizer segments text into when the caller gives
+    /// the language code `code` with the text (`--language`, an API's
+    /// language), sorted: [`Self::phonemizer_languages`] plus the one of
+    /// [`Self::code_only_languages`] that `code` names, with `pt` read as
+    /// `pt-PT` for `pt-PT` / `pt-pt` (#1442, the Python runtime's
+    /// `PiperVoice._multilingual_languages`). A config without
+    /// language_id_map given `sv` reads over the six languages and `sv`, and
+    /// its Latin-script text with the Swedish rules. A code outside the set
+    /// (`es` on a `bilingual` config) leaves it as it is: the Latin-script
+    /// text is read as English.
+    pub fn phonemizer_languages_for(&self, code: Option<&str>) -> Vec<String> {
+        let mut languages = self.phonemizer_languages();
+        if let Some(code) = piper_plus_g2p::language_code::specified(code) {
+            let language = piper_plus_g2p::language_code::phonemizer_language(code);
+            if self.code_only_languages().contains(&language)
+                && !languages.iter().any(|l| l == language)
+            {
+                languages.push(language.to_string());
+            }
+            // The EU rules read Portuguese in place of the BR ones
+            // (docs/spec/pt-dialect-contract.toml).
+            if language == piper_plus_g2p::language_code::EUROPEAN_PORTUGUESE
+                && let Some(pt) = languages.iter_mut().find(|l| *l == "pt")
+            {
+                *pt = language.to_string();
+            }
+            languages.sort();
+        }
+        languages
+    }
+
+    /// Languages a config reads only when the caller names them: `sv` for a
+    /// `multilingual` config (or one without `phoneme_type`) without
+    /// language_id_map (#1442). Without the code they stay out of
+    /// [`Self::phonemizer_languages`], so the per-word Swedish detection does
+    /// not re-read words such as "och" on the six-language models. A
+    /// `bilingual` or `openjtalk` config, or one with a map (its codes are
+    /// its languages), has none.
+    pub fn code_only_languages(&self) -> &'static [&'static str] {
+        if self.language_id_map.is_empty() && self.phoneme_type == PhonemeType::Multilingual {
+            &["sv"]
+        } else {
+            &[]
+        }
+    }
+
     /// sid テンソルが必要か
     pub fn needs_sid(&self) -> bool {
         self.is_multi_speaker() || self.is_multilingual()

@@ -183,6 +183,7 @@ B (FT) は A から `--devices 1`、`--base_lr 2e-5` (1/10 で catastrophic forg
 - **FP16 デフォルト** (`export_onnx.py`) — モデルサイズ ~50% 削減。CLI: `--no-fp16` で無効化。
 - **emb_lang 自動統一** (`export_onnx.py:should_unify_emb_lang`) — シングルスピーカー多言語モデルで自動有効化、声質統一。CLI: `--unify-emb-lang` / `--no-unify-emb-lang` (auto), `--unify-emb-lang-source N`。テスト: `src/python/tests/test_export_onnx.py`。
 - **Speaker Embedding 入力パス** (`vits/models.py:infer`, `export_onnx.py`) — `speaker_embedding` テンソルで声質指定、speaker_id と排他。export CLI: `--export-mode auto|zero-shot|sid` (`sid` は非推奨で zero-shot に fallback)。推論 CLI (`infer_onnx.py`): `--speaker-embedding`, `--reference-audio`, `--speaker-encoder-model`。テスト: `src/python/tests/test_speaker_embedding.py`。
+- **ONNX シグネチャ検査** (`onnx_validation.py:validate_export(signature=...)`, `scripts/check_onnx_inputs.py --signature`) — export のたびに、書いたモデル (FP16 の前後と streaming の encoder / decoder) を `docs/spec/onnx-io-signature.toml` の種別と比べ、入出力 (名前・dtype・rank・軸) と種別によらない規則 (opset・IR version 8 以下・演算子の許可リスト・重みと I/O の precision) が違えば export を失敗させる。tiny の構成で出ない演算子を本番の構成が書くと export が落ちるので、その演算子を全ランタイムで回してから spec に足す (#1442)。テスト: `src/python/tests/test_onnx_io_signature.py`、`tests/scripts/test_onnx_artifact_validation.py`。
 
 ### Voice Cloning
 

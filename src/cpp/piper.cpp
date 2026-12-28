@@ -201,6 +201,11 @@ void parsePhonemizeConfig(json &configRoot, PhonemizeConfig &phonemizeConfig) {
   // "piper-plus: config: unsupported-phoneme-type" (#1082) instead of being
   // phonemized as something the model was not trained on.
   phonemizeConfig.phonemeType = parsePhonemeType(configRoot);
+  {
+      const auto it = configRoot.find("phoneme_type");
+      phonemizeConfig.bilingual =
+          it != configRoot.end() && it->is_string() && it->get<std::string>() == "bilingual";
+  }
   // OpenJTalk models don't use padding between phonemes; multilingual ones do.
   phonemizeConfig.interspersePad = phonemizeConfig.phonemeType != OpenJTalkPhonemes;
 
@@ -725,7 +730,7 @@ void loadVoice(PiperConfig &config, std::string modelPath,
   }
 
   // A multilingual phoneme_type without a language_id_map segments text into
-  // ja and en (phonemizeText). Not a warning: the run that gives a language
+  // its default languages (multilingualLanguages). Not a warning: the run that gives a language
   // warns once that it is not passed as an id
   // ([language_resolution] no_map / library_no_map_warning), and a run
   // without a language gets no warning (no_map).
@@ -733,7 +738,8 @@ void loadVoice(PiperConfig &config, std::string modelPath,
       !voice.modelConfig.languageIdMap) {
       spdlog::debug(
           "Multilingual phoneme_type without a language map: text is segmented "
-          "into ja and en");
+          "into {}",
+          voice.phonemizeConfig.bilingual ? "ja and en" : "ja, en, zh, es, fr and pt");
   }
 
   spdlog::debug("Voice contains {} speaker(s)", voice.modelConfig.numSpeakers);
@@ -2379,6 +2385,55 @@ std::vector<std::string> splitTextToSentences(const std::string& text, PhonemeTy
 // Phonemize text into per-sentence phoneme sequences (public API).
 // Pure: does not modify voice.  Auto-detected language is returned
 // in result.detectedLanguageId.
+MultilingualLanguages multilingualLanguages(const PhonemizeConfig& phonemizeConfig,
+                                            const ModelConfig& modelConfig,
+                                            const SynthesisConfig& synthesisConfig) {
+    MultilingualLanguages result;
+    auto& languages = result.languages;
+    if (modelConfig.languageIdMap) {
+        for (const auto& [code, id] : *modelConfig.languageIdMap) {
+            languages.push_back(code);
+        }
+    } else if (phonemizeConfig.bilingual) {
+        languages = {"ja", "en"};
+    } else {
+        languages = {"ja", "en", "zh", "es", "fr", "pt"};
+        if (synthesisConfig.languageCode == "sv") {
+            languages.push_back("sv");
+        }
+    }
+
+    // The language that reads Latin-script text: the given language when it
+    // is a Latin-script one the voice reads (with a map, reverse-looked-up
+    // from the id; without one, the code: es, fr, pt, sv, en), else the first
+    // of the priority list the voice has. "bilingual" has no Latin language
+    // but en, so its Latin text stays English whatever the code.
+    static const std::set<std::string> latinLangs = {"en", "es", "fr", "pt", "sv"};
+    const auto has = [&](const std::string& lang) {
+        return std::find(languages.begin(), languages.end(), lang) != languages.end();
+    };
+    if (synthesisConfig.languageId && modelConfig.languageIdMap) {
+        for (const auto& [code, id] : *modelConfig.languageIdMap) {
+            if (id == *synthesisConfig.languageId && latinLangs.count(code)) {
+                result.latin = code;
+                return result;
+            }
+        }
+    }
+    if (!modelConfig.languageIdMap && latinLangs.count(synthesisConfig.languageCode) &&
+        has(synthesisConfig.languageCode)) {
+        result.latin = synthesisConfig.languageCode;
+        return result;
+    }
+    for (const auto* lang : {"en", "es", "fr", "pt", "sv"}) {
+        if (has(lang)) {
+            result.latin = lang;
+            break;
+        }
+    }
+    return result;
+}
+
 void phonemizeText(const Voice& voice, const std::string& rawText, PhonemizeResult& result,
                    const std::vector<ProsodyFeature>* externalProsody) {
     // Before the [[ ]] notation, the language split and every phonemizer.
@@ -2404,37 +2459,10 @@ void phonemizeText(const Voice& voice, const std::string& rawText, PhonemizeResu
     std::vector<std::string> multiLangs;
     std::string defaultLatin = "en";
     if (voice.phonemizeConfig.phonemeType == MultilingualPhonemes) {
-        if (voice.modelConfig.languageIdMap) {
-            for (const auto& [code, id] : *voice.modelConfig.languageIdMap) {
-                multiLangs.push_back(code);
-            }
-        } else {
-            multiLangs = {"ja", "en"};  // Default bilingual
-        }
-
-        // Determine default Latin language.
-        // If the user set --language, reverse-lookup the code and prefer it
-        // when it is a Latin-script language.
-        static const std::set<std::string> latinLangs = {"en", "es", "fr", "pt", "sv"};
-        bool defaultLatinSet = false;
-        if (voice.synthesisConfig.languageId && voice.modelConfig.languageIdMap) {
-            for (const auto& [code, id] : *voice.modelConfig.languageIdMap) {
-                if (id == *voice.synthesisConfig.languageId && latinLangs.count(code)) {
-                    defaultLatin = code;
-                    defaultLatinSet = true;
-                    break;
-                }
-            }
-        }
-        // Fallback: pick the first available Latin language by priority
-        if (!defaultLatinSet) {
-            for (const auto& lang : {"en", "es", "fr", "pt", "sv"}) {
-                if (std::find(multiLangs.begin(), multiLangs.end(), lang) != multiLangs.end()) {
-                    defaultLatin = lang;
-                    break;
-                }
-            }
-        }
+        auto languages =
+            multilingualLanguages(voice.phonemizeConfig, voice.modelConfig, voice.synthesisConfig);
+        multiLangs = std::move(languages.languages);
+        defaultLatin = std::move(languages.latin);
     }
 
     // One run of plain text: its sentences, their prosody (useProsody) and the

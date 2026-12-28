@@ -286,7 +286,7 @@ build-linux-armv7 と pre-commit は、ccache を Actions キャッシュに保�
 | `test` (debug の test build、OS ごと) | `rust-tests.yml` の `test` | `g2p-rust-ci.yml` の `test` (stable) と `test-features`、`consumer-contracts.yml` の `cli` (rust)、`integration-tests-issue-426.yml` の `rust-integration` |
 | `workspace-all-features-check` (`--workspace --all-features` の check / clippy) | `rust-tests.yml` の `clippy` | `rust-tests.yml` の `check` |
 | `piper-plus-cli-release` (`cargo build --release -p piper-plus-cli`) | `./.github/actions/build-cli` | `runtime-parity-deep.yml` の `dump-rust` |
-| `wasm-release` (wasm-pack の release build) | `build-wasm-reusable.yml` の `build` (variant `multilingual`) | 同じ job のほかの 3 variant |
+| `wasm-release` (wasm-pack の release build) | `build-wasm-reusable.yml` の `build` (variant `multilingual`) | 同じ job のほかの 3 variant、`runtime-parity-deep.yml` の `dump-wasm` (multilingual の Rust WASM G2P) |
 
 - key には OS、CPU、rustc の版、`CARGO*` などの環境変数が入ります。このため、
   共有する workflow どうしで `CARGO_TERM_COLOR` などをそろえます。workflow の `env:` に

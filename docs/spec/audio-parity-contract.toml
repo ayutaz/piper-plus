@@ -15,6 +15,18 @@
 # 共通 fixture で照合する ([int16_conversion])。 音量だけの差は不一致に数えない。
 # runtime-parity-deep.yml はこの判定で失敗にする (blocker)。 `chromaprint_max_hamming` と `mel_spec_max_mse` は現在の
 # 判定では使っていない。
+#
+# モデル種別 × ランタイム × 検査 (#1442): tests/fixtures/audio-corpus/parity/onnx_compat_cases.json
+# の全ケースを各 runtime で合成し (scripts/onnx_parity_driver.py、 WASM は
+# src/wasm/openjtalk-web/scripts/onnx-parity-runtime.mjs)、 scripts/onnx_compat_report.py が
+# 上の判定で docs/spec/onnx-compat-matrix.toml のセルを決める。 ランタイム間の基準は python
+# (ほかの 1 つと一致する最初の runtime)。 バイト一致を求めるのは同じ runtime の同じ入力だけで、
+# ランタイム間は frames + (sha256 または peak RMS + SNR)。
+#
+# モデル別の SNR の閾値: [models.<fixture のモデル key>] に snr_min_db と
+# snr_min_db_evidence (dev の push 3 回の run の URL) を書く。 値は「実測の最小値 − 15 dB」
+# 以下で、 40 dB 未満は不可 (条件の入力の欠落は 12〜21 dB、 noise の混入は 0 dB 台なので、
+# 40 dB でも区別できる)。 scripts/audio_parity.py:load_contract が検証する。
 
 [meta]
 schema_version = 1
@@ -22,10 +34,16 @@ forward_compat_policy = "strict"
 canonical_source = "docs/spec/audio-parity-contract.toml"
 referencing_workflows = [
     ".github/workflows/runtime-parity-deep.yml",
+    ".github/workflows/public-base-runtime.yml",
 ]
 referencing_scripts = [
     "scripts/audio_parity.py",
+    "scripts/onnx_compat_report.py",
+    "scripts/onnx_parity_driver.py",
+    "scripts/build_onnx_compat_cases.py",
 ]
+fixture = "tests/fixtures/audio-corpus/parity/onnx_compat_cases.json"
+matrix = "docs/spec/onnx-compat-matrix.toml"
 
 [thresholds]
 # All-zero thresholds would silently pass any input, so the script enforces
@@ -177,3 +195,245 @@ model_sha256 = "e9860701a941db02149c7cfbe19cfb578c235c5e25020f1f592131d9b3b30f84
 encoder_sha256 = "a6ac6a63997761ae2997373e2ee1c47040854b4b759ea41ec48e4e42df0f4d73"
 has_speaker_embedding = true
 expected_embedding_dim = 192
+
+# [[released_known_gaps]] (#1442): リリース済みの版の runtime が、 HEAD の
+# exporter の作ったモデル (onnx_compat_cases.json の kinds/*・zero-shot-test・
+# multilingual-test-medium) を今の runtime と同じ音で合成できない、 既知の理由。
+# scripts/onnx_released_runtime.py (onnx-released-runtime.yml) が読み、 当たる
+# 失敗を known_gap 付きの結果として scripts/onnx_compat_report.py に渡す
+# (status は existing-gap。 当たる版が通るようになったら fail になるので消す)。
+# 書いていない失敗は fail。 1 件の形:
+#   [[released_known_gaps]]
+#   id = "go-0.4-sid-embedding"          # [a-z0-9._-]、 一意
+#   runtime = "go"                        # [runtimes] の id
+#   versions = ["0.4.0"]                  # 当たる版 (レジストリの版の文字列)
+#   model = "kinds/fixture-426-sid-mask"  # fixture のモデル key
+#   reason = "sid と埋め込みを排他にしていた (#1471 より前)"
+#   ref = "#1471"
+#   scenarios = ["with_speaker_id_1"]     # 任意: kinds の feed の scenario
+#   cases = ["kinds-..."]                 # 任意: case key
+# 下の 26 件は 2026-12-28 に macOS arm64 で測った。PR の dispatch で Linux と照らす。
+
+# Known differences of the released runtimes on the models the current exporter
+# writes (Issue #1442, .github/workflows/onnx-released-runtime.yml). Every
+# version listed predates #1471 (feed exactly the inputs a graph declares, read
+# the outputs by name). scripts/onnx_released_runtime.py judges a failure as an
+# existing gap only when an entry names the runtime, the resolved version and
+# the model (and, with `scenarios`, the case's scenario). An entry that now
+# passes fails the job: remove it. A new release resolves to a version no entry
+# lists, so its failures fail. Measured on 2026-12-28 (macOS arm64, the
+# onnx_compat_cases.json kinds / zero-shot / lang-ja cases); the first
+# dispatch of the workflow confirms them on Linux.
+
+[[released_known_gaps]]
+id = "python-2.1.0-sid-rank-sid-mask"
+runtime = "python"
+versions = ["2.1.0"]
+model = "kinds/fixture-426-sid-mask"
+reason = "feeds sid as [1, 1]; the graph declares sid of rank 1 (ORT: Invalid rank for input: sid)"
+ref = "#1471"
+
+[[released_known_gaps]]
+id = "python-2.1.0-sid-rank-upstream"
+runtime = "python"
+versions = ["2.1.0"]
+model = "kinds/legacy-upstream-multispeaker"
+reason = "feeds sid as [1, 1]; the graph declares sid of rank 1 (ORT: Invalid rank for input: sid)"
+ref = "#1471"
+
+[[released_known_gaps]]
+id = "python-2.1.0-sid-single-speaker-config"
+runtime = "python"
+versions = ["2.1.0"]
+model = "kinds/sid-single-speaker-config"
+reason = "does not feed sid when config.json has num_speakers 1, although the graph declares it (Required inputs ['sid'] are missing)"
+ref = "#1471"
+
+[[released_known_gaps]]
+id = "python-2.1.0-int64-durations"
+runtime = "python"
+versions = ["2.1.0"]
+model = "kinds/int64-durations"
+reason = "reads an int64 durations output and trims the audio by it; the current runtimes treat a non-float32 durations output as absent with a warning (frames differ)"
+ref = "#1471"
+
+[[released_known_gaps]]
+id = "rust-0.5.4-symbolic-width-zero-embedding"
+runtime = "rust"
+versions = ["0.5.4"]
+model = "kinds/symbolic-embedding-width"
+scenarios = ["default"]
+reason = "with a symbolic speaker_embedding width and no caller embedding, feeds a 256-wide zero vector instead of config.json speaker_embedding_dim (192): Gemm dimension mismatch"
+ref = "#1471"
+
+[[released_known_gaps]]
+id = "go-v0.3.2-v112-width-and-mask"
+runtime = "go"
+versions = ["v0.3.2"]
+model = "kinds/v1.12-voice-cloning-multilingual-prosody"
+reason = "feeds a 192-wide speaker_embedding to the 256-wide input (no embedding) and never feeds speaker_embedding_mask (with an embedding)"
+ref = "#1471"
+
+[[released_known_gaps]]
+id = "go-v0.3.2-mask-sid-mask"
+runtime = "go"
+versions = ["v0.3.2"]
+model = "kinds/fixture-426-sid-mask"
+reason = "never feeds speaker_embedding_mask (ORT: Missing Input: speaker_embedding_mask)"
+ref = "#1471"
+
+[[released_known_gaps]]
+id = "go-v0.3.2-mask-sid-single-speaker-config"
+runtime = "go"
+versions = ["v0.3.2"]
+model = "kinds/sid-single-speaker-config"
+reason = "never feeds speaker_embedding_mask (ORT: Missing Input: speaker_embedding_mask)"
+ref = "#1471"
+
+[[released_known_gaps]]
+id = "go-v0.3.2-lid-without-language-map"
+runtime = "go"
+versions = ["v0.3.2"]
+model = "kinds/lid-without-language-map"
+reason = "a multilingual config.json without language_id_map fails to load, even for phoneme_ids input (phonemizer required for phoneme_type multilingual: unsupported language \"\")"
+ref = "#1471"
+
+[[released_known_gaps]]
+id = "go-v0.3.2-zero-shot-test-config"
+runtime = "go"
+versions = ["v0.3.2"]
+model = "zero-shot-test"
+reason = "test/models/zero-shot-test.onnx.json (phoneme_type multilingual, espeak voice en_US) fails to load, even for phoneme_ids input (unsupported language \"en_US\")"
+ref = "#1471"
+
+[[released_known_gaps]]
+id = "csharp-0.6.1-sid-with-embedding-sid-mask"
+runtime = "csharp"
+versions = ["0.6.1"]
+model = "kinds/fixture-426-sid-mask"
+scenarios = ["with_embedding"]
+reason = "does not feed sid when a speaker embedding is given (sid and embedding treated as exclusive; ORT: Missing Input in Gather)"
+ref = "#1471"
+
+[[released_known_gaps]]
+id = "csharp-0.6.1-sid-with-embedding-single-speaker-config"
+runtime = "csharp"
+versions = ["0.6.1"]
+model = "kinds/sid-single-speaker-config"
+scenarios = ["with_embedding"]
+reason = "does not feed sid when a speaker embedding is given (sid and embedding treated as exclusive; ORT: Missing Input in Gather)"
+ref = "#1471"
+
+[[released_known_gaps]]
+id = "csharp-0.6.1-int64-durations"
+runtime = "csharp"
+versions = ["0.6.1"]
+model = "kinds/int64-durations"
+reason = "reads the durations output as float32 and fails on int64 (Requested type: System.Single does not match the actual type: System.Int64) instead of ignoring it with a warning"
+ref = "#1471"
+
+[[released_known_gaps]]
+id = "cpp-2.1.0-v112-embedding-ignored"
+runtime = "cpp"
+versions = ["2.1.0"]
+model = "kinds/v1.12-voice-cloning-multilingual-prosody"
+scenarios = ["with_embedding"]
+reason = "the caller speaker_embedding does not reach the 256-wide v1.12 model (SNR 22.6 dB against the current runtime, the level of a missing embedding)"
+ref = "#1471"
+
+[[released_known_gaps]]
+id = "cpp-2.1.0-reversed-output-order"
+runtime = "cpp"
+versions = ["2.1.0"]
+model = "kinds/reversed-output-order"
+reason = "reads the outputs by index, not by name: with the outputs declared durations, output the duration trim is not applied (frames differ)"
+ref = "#1471"
+
+[[released_known_gaps]]
+id = "cpp-2.1.0-int64-durations"
+runtime = "cpp"
+versions = ["2.1.0"]
+model = "kinds/int64-durations"
+reason = "reads an int64 durations output and trims the audio by it; the current runtimes treat a non-float32 durations output as absent with a warning (frames differ)"
+ref = "#1471"
+
+[[released_known_gaps]]
+id = "wasm-0.9.1-embedding-256-zero-shot-multilingual-prosody"
+runtime = "wasm"
+versions = ["0.9.1"]
+model = "kinds/zero-shot-multilingual-prosody"
+reason = "bin/piper-cli.js feeds a 256-wide zero speaker_embedding whatever the graph declares (192) and ignores the JSONL speaker_embedding (ORT: Got invalid dimensions for input: speaker_embedding)"
+ref = "#1471"
+
+[[released_known_gaps]]
+id = "wasm-0.9.1-embedding-256-reversed-output-order"
+runtime = "wasm"
+versions = ["0.9.1"]
+model = "kinds/reversed-output-order"
+reason = "bin/piper-cli.js feeds a 256-wide zero speaker_embedding whatever the graph declares (192) (ORT: Got invalid dimensions for input: speaker_embedding)"
+ref = "#1471"
+
+[[released_known_gaps]]
+id = "wasm-0.9.1-embedding-256-symbolic-width"
+runtime = "wasm"
+versions = ["0.9.1"]
+model = "kinds/symbolic-embedding-width"
+reason = "bin/piper-cli.js feeds a 256-wide zero speaker_embedding instead of config.json speaker_embedding_dim (192): Gemm dimension mismatch"
+ref = "#1471"
+
+[[released_known_gaps]]
+id = "wasm-0.9.1-embedding-256-int64-durations"
+runtime = "wasm"
+versions = ["0.9.1"]
+model = "kinds/int64-durations"
+reason = "bin/piper-cli.js feeds a 256-wide zero speaker_embedding whatever the graph declares (192) (ORT: Got invalid dimensions for input: speaker_embedding)"
+ref = "#1471"
+
+[[released_known_gaps]]
+id = "wasm-0.9.1-embedding-256-zero-shot-test"
+runtime = "wasm"
+versions = ["0.9.1"]
+model = "zero-shot-test"
+reason = "bin/piper-cli.js feeds a 256-wide zero speaker_embedding whatever the graph declares (192) and ignores the JSONL speaker_embedding (ORT: Got invalid dimensions for input: speaker_embedding)"
+ref = "#1471"
+
+[[released_known_gaps]]
+id = "wasm-0.9.1-v112-embedding-ignored"
+runtime = "wasm"
+versions = ["0.9.1"]
+model = "kinds/v1.12-voice-cloning-multilingual-prosody"
+scenarios = ["with_embedding"]
+reason = "bin/piper-cli.js ignores the JSONL speaker_embedding (zeros, mask 0): SNR 22.6 dB against the current runtime"
+ref = "#1471"
+
+[[released_known_gaps]]
+id = "wasm-0.9.1-sid-rank-sid-mask"
+runtime = "wasm"
+versions = ["0.9.1"]
+model = "kinds/fixture-426-sid-mask"
+reason = "bin/piper-cli.js feeds sid as [1, 1]; the graph declares sid of rank 1 (ORT: Invalid rank for input: sid)"
+ref = "#1471"
+
+[[released_known_gaps]]
+id = "wasm-0.9.1-sid-rank-upstream"
+runtime = "wasm"
+versions = ["0.9.1"]
+model = "kinds/legacy-upstream-multispeaker"
+reason = "bin/piper-cli.js feeds sid as [1, 1]; the graph declares sid of rank 1 (ORT: Invalid rank for input: sid)"
+ref = "#1471"
+
+[[released_known_gaps]]
+id = "wasm-0.9.1-sid-single-speaker-config"
+runtime = "wasm"
+versions = ["0.9.1"]
+model = "kinds/sid-single-speaker-config"
+reason = "bin/piper-cli.js does not feed sid when config.json has num_speakers 1, although the graph declares it (input 'sid' is missing in 'feeds')"
+ref = "#1471"
+
+[[released_known_gaps]]
+id = "wasm-0.9.1-lid-without-language-map"
+runtime = "wasm"
+versions = ["0.9.1"]
+model = "kinds/lid-without-language-map"
+reason = "bin/piper-cli.js does not feed lid when config.json has no num_languages, although the graph declares it (input 'lid' is missing in 'feeds')"
+ref = "#1471"
