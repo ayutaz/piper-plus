@@ -131,7 +131,7 @@ def _sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _contract(tmp: Path) -> Path:
+def _contract(tmp: Path, runtimes: list[str] = RUNTIMES) -> Path:
     lines = [
         "[thresholds]",
         "peak_rms_max_diff = 0.005",
@@ -141,7 +141,7 @@ def _contract(tmp: Path) -> Path:
         "",
         "[runtimes]",
     ]
-    lines += [f'{r} = {{ id = "{r}", supports_dump_wav = true }}' for r in RUNTIMES]
+    lines += [f'{r} = {{ id = "{r}", supports_dump_wav = true }}' for r in runtimes]
     path = tmp / "contract.toml"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path
@@ -368,9 +368,16 @@ def _dump(
 
 
 def _run(
-    rep, tmp: Path, dumps: list[Path], *extra: str, rows=None, controls=None, cases=None
+    rep,
+    tmp: Path,
+    dumps: list[Path],
+    *extra: str,
+    rows=None,
+    controls=None,
+    cases=None,
+    runtimes=RUNTIMES,
 ):
-    contract = _contract(tmp)
+    contract = _contract(tmp, runtimes)
     fixture = _fixture(tmp, controls=controls, cases=cases)
     matrix = _matrix(tmp, rows if rows is not None else DEFAULT_ROWS)
     for dump in dumps:  # the dumps were made from this fixture
@@ -770,6 +777,128 @@ def test_e2e_phoneme_mismatch_fails_before_the_audio(rep, tmp_path):
     assert _cell(data, "rust", "timing")["status"] == "fail"
 
 
+# Runtime Parity Deep run 52267632228 (#1442): Python and C++ synthesize two
+# sentences one at a time, Rust / Go / C# / WASM as one utterance. With the
+# Python e2e / timing cells a gap, Python still became the reference (it
+# agreed with C++), so the four runtimes failed against it and Python's own
+# gap read as closed. A gap runtime is never the reference, and its output
+# does not decide another runtime's cell.
+SPLIT_RUNTIMES = ["python", "rust", "go", "cpp"]
+SPLIT_TIMING = _timing(["^", "a", "$"])
+JOINED_TIMING = _timing(["^", "a", " ", "$"])
+
+
+def _split_rows(gap_runtimes: list[str]) -> list[dict]:
+    checked = [r for r in SPLIT_RUNTIMES if r not in gap_runtimes]
+    rows = [
+        {"model": "m", "check": c, "runtimes": ["*"], "expect": "checked"}
+        for c in ("fixed_ids", "streaming", "sensitivity:lid")
+    ]
+    for check in ("e2e", "timing"):
+        rows.append(
+            {"model": "m", "check": check, "runtimes": checked, "expect": "checked"}
+        )
+        rows.append(
+            {
+                "model": "m",
+                "check": check,
+                "runtimes": gap_runtimes,
+                "expect": "gap",
+                "reason": "sentence by sentence",
+                "gap_ref": "text_splitter",
+            }
+        )
+    return rows
+
+
+def _split_dumps(tmp_path) -> list[Path]:
+    split = {"e1": _sine(330, n=4000)}
+    return [
+        _dump(tmp_path, "python", wavs=split, timing=SPLIT_TIMING),
+        _dump(tmp_path, "rust", timing=JOINED_TIMING),
+        _dump(tmp_path, "go", timing=JOINED_TIMING),
+        _dump(tmp_path, "cpp", wavs=split, timing=SPLIT_TIMING),
+    ]
+
+
+def test_a_gap_runtime_is_not_the_reference(rep, tmp_path):
+    code, data, _ = _run(
+        rep,
+        tmp_path,
+        _split_dumps(tmp_path),
+        rows=_split_rows(["python"]),
+        runtimes=SPLIT_RUNTIMES,
+    )
+    for check in ("e2e", "timing"):
+        for runtime in ("rust", "go"):
+            cell = _cell(data, runtime, check)
+            assert cell["status"] == "pass", cell
+            assert "python" not in " ".join(cell["evidence"]), cell
+        assert _cell(data, "python", check)["status"] == "existing-gap"
+        # C++ is checked and differs from the reference (rust): it fails
+        # even though it matches the gap runtime.
+        cell = _cell(data, "cpp", check)
+        assert cell["status"] == "fail", cell
+        assert "cpp vs rust" in cell["reason"] or "cpp differs from rust" in cell["reason"]
+    assert code == 1
+
+
+def test_gap_runtimes_that_agree_stay_gaps(rep, tmp_path):
+    code, data, _ = _run(
+        rep,
+        tmp_path,
+        _split_dumps(tmp_path),
+        rows=_split_rows(["python", "cpp"]),
+        runtimes=SPLIT_RUNTIMES,
+    )
+    assert code == 0, [c for c in data["cells"] if c["status"] == "fail"]
+    for check in ("e2e", "timing"):
+        assert _cell(data, "rust", check)["status"] == "pass"
+        assert _cell(data, "go", check)["status"] == "pass"
+        for runtime in ("python", "cpp"):
+            cell = _cell(data, runtime, check)
+            assert cell["status"] == "existing-gap", cell
+            assert f"of {runtime} differs from rust" in " ".join(cell["evidence"]), cell
+
+
+def test_frames_are_named_in_the_order_of_the_runtimes(rep, tmp_path):
+    # pair() keeps one record per pair of runtimes (sorted), but the reason
+    # names "<runtime> vs <reference>": the frames follow that order.
+    longer = {"c1": _sine(440, n=5000), "s1": _sine(440, n=5000)}
+    dumps = [
+        _dump(tmp_path, "python"),
+        _dump(tmp_path, "rust", wavs=longer),
+        _dump(tmp_path, "go"),
+    ]
+    rows = [
+        *(
+            row
+            for check in ("fixed_ids", "streaming")
+            for row in (
+                {
+                    "model": "m",
+                    "check": check,
+                    "runtimes": ["python", "go"],
+                    "expect": "checked",
+                },
+                {
+                    "model": "m",
+                    "check": check,
+                    "runtimes": ["rust"],
+                    "expect": "gap",
+                    "reason": "known",
+                    "gap_ref": "feature-matrix:x",
+                },
+            )
+        ),
+        *DEFAULT_ROWS[2:],
+    ]
+    _, data, _ = _run(rep, tmp_path, dumps, rows=rows)
+    cell = _cell(data, "rust", "fixed_ids")
+    assert cell["status"] == "existing-gap", cell
+    assert "c1: rust vs python frames [5000, 4410]" in " ".join(cell["evidence"]), cell
+
+
 def test_timing_within_one_frame_passes(rep, tmp_path):
     frame_ms = 256 / RATE * 1000
     dumps = [
@@ -1082,7 +1211,14 @@ def test_repo_matrix_kinds_speaker_id_cells_are_wasm_gaps(rep):
 # The Python runtime CLI synthesizes non-streaming text sentence by sentence;
 # the other runtimes read it as one utterance (text-splitter-contract.toml has
 # no rule for non-streaming text), so its two-sentence e2e cases differ.
-PYTHON_E2E_GAPS = {("multilingual-test-medium", "python", c) for c in ("e2e", "timing")}
+# Python and C++ synthesize non-streaming text sentence by sentence; Rust,
+# Go, C# and WASM read it as one utterance (#1503, Runtime Parity Deep run
+# 52267632228: Python and C++ agree with each other).
+PYTHON_E2E_GAPS = {
+    ("multilingual-test-medium", runtime, c)
+    for runtime in ("python", "cpp")
+    for c in ("e2e", "timing")
+}
 
 
 def test_repo_matrix_python_e2e_sentence_split_is_a_gap(rep):
@@ -1095,10 +1231,10 @@ def test_repo_matrix_python_e2e_sentence_split_is_a_gap(rep):
         row = cells[key]
         assert row["expect"] == "gap" and row["gap_ref"] == "text_splitter", key
         assert "one sentence at a time" in row["reason"]
-        for runtime in ("rust", "go", "csharp", "cpp", "wasm"):
+        for runtime in ("rust", "go", "csharp", "wasm"):
             assert cells[(key[0], runtime, key[2])]["expect"] == "checked"
     gaps = {key for key, row in cells.items() if row["expect"] == "gap"}
-    assert len(gaps) == data["max_gaps"] == 9
+    assert len(gaps) == data["max_gaps"] == 11
     assert {cells[key]["gap_ref"] for key in gaps} == {"speaker_select", "text_splitter"}
     assert {k for k in gaps if cells[k]["gap_ref"] == "text_splitter"} == PYTHON_E2E_GAPS
 

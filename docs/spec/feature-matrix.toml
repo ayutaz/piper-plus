@@ -249,7 +249,7 @@ tests = [
   "src/python_run/tests/test_piper_plus_api.py",
 ]
 refs = ["split_sentences", "contract.json", "synthesize_stream_raw"]
-note = "PiperVoice._split_sentences (voice.py) と PiperPlus (api.py) が text_splitter.split_sentences を呼ぶ。test_voice_streaming.py は共通 fixture の split_cases を synthesize_stream_raw に通す"
+note = "PiperVoice._split_sentences (voice.py) と PiperPlus (api.py) が text_splitter.split_sentences を呼ぶ。test_voice_streaming.py は共通 fixture の split_cases を synthesize_stream_raw に通す。非ストリーミングの synthesize / synthesize_with_timing も split_sentences で文ごとに音素化・推論してつなぐ (Rust / Go / C# / WASM は全文 1 発話、#1503)"
 
 [feature.cells."Rust core"]
 status = "implemented"
@@ -292,7 +292,7 @@ files = [
 ]
 tests = ["src/csharp/PiperPlus.Cli.Tests/TextStreamingTests.cs"]
 refs = ["SynthesizeSentences"]
-note = "--streaming で TextStreaming.SynthesizeSentences が TextSplitter.SplitSentences を通して文ごとに合成"
+note = "--streaming で TextStreaming.SynthesizeSentences が TextSplitter.SplitSentences を通して文ごとに合成。非ストリーミングは全文 1 発話 (#1503)"
 
 [feature.cells."Go runtime"]
 status = "implemented"
@@ -315,7 +315,7 @@ files = [
 ]
 tests = ["src/wasm/openjtalk-web/test/js/test-streaming-pipeline.js"]
 refs = ["TextChunker", "contract.json"]
-note = "Rust ではなく JS 自前の TextChunker.split。synthesizeStreaming が StreamingTTSPipeline 経由で使う。テストは TextChunker を直接呼ぶ (部品テスト)"
+note = "Rust ではなく JS 自前の TextChunker.split。synthesizeStreaming が StreamingTTSPipeline 経由で使う。テストは TextChunker を直接呼ぶ (部品テスト)。非ストリーミングの synthesize は全文 1 発話 (#1503)"
 
 [feature.cells."C API"]
 status = "implemented"
@@ -330,7 +330,7 @@ tests = [
   "src/cpp/tests/test_split_sentences.cpp",
 ]
 refs = ["splitTextToSentencesIn", "contract.json"]
-note = "テストは sentence_split.hpp の splitTextToSentencesIn を直接呼ぶ部品テストで、契約 fixture は Multilingual モードだけを照合する。C API piper_plus_synth_start / C++ CLI --streaming (textToAudioStreaming) は splitTextToSentences(phonemeType) を使い、OpenJTalk モードでは ASCII . ! ? で切らない・Multilingual モードは U+2026 も境界に含む (契約の Known divergence)。非ストリーミングの phonemizeText も Multilingual モードで文ごとに分ける"
+note = "テストは sentence_split.hpp の splitTextToSentencesIn を直接呼ぶ部品テストで、契約 fixture は Multilingual モードだけを照合する。C API piper_plus_synth_start / C++ CLI --streaming (textToAudioStreaming) は splitTextToSentences(phonemeType) を使い、OpenJTalk モードでは ASCII . ! ? で切らない・Multilingual モードは U+2026 も境界に含む (契約の Known divergence)。非ストリーミングの phonemizeText も Multilingual モードで文ごとに分ける (C++ CLI の --text と piper_plus_synthesize も文ごと、#1335 で Python に合わせた。Rust / Go / C# / WASM は全文 1 発話にする差がある: #1503、onnx-compat-matrix の text_splitter の gap)"
 
 [feature.cells."iOS SPM"]
 status = "implemented"

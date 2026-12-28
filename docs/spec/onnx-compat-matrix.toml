@@ -45,7 +45,7 @@
 # number of gap cells equals max_gaps: a new gap fails, and a closed gap
 # fails until max_gaps is lowered).
 #
-# max_gaps = 9:
+# max_gaps = 11:
 # * 7 speaker_select (docs/spec/feature-matrix.toml: the WASM synthesis API
 #   cannot select a speaker_id): public/semaine speaker and sensitivity:sid
 #   (2), and the speaker_id 1 cases of kinds/fixture-426-sid-mask (speaker,
@@ -53,16 +53,19 @@
 #   sensitivity:sid) and kinds/sid-single-speaker-config (speaker) (5). The
 #   WASM load of those three models stays checked: scripts/onnx_compat_report.py
 #   does not count a case whose every cell is a gap.
-# * 2 text_splitter: the python e2e and timing of multilingual-test-medium
-#   (the Python runtime CLI synthesizes non-streaming text sentence by
-#   sentence; the other runtimes read it as one utterance).
+# * 4 text_splitter: the python and cpp e2e and timing of
+#   multilingual-test-medium (the Python runtime CLI and the C++ CLI
+#   synthesize non-streaming text sentence by sentence; Rust, Go, C# and
+#   WASM read it as one utterance; #1503). A gap runtime is never the
+#   reference of a cross-runtime check (scripts/onnx_compat_report.py), so
+#   the two sides do not decide each other's cells.
 #
 # OS is not an axis: the acoustic comparison runs on Linux; each runtime's
 # own tests on its macOS / Windows representative check loading and the feed
 # there (#1471).
 
 schema_version = 1
-max_gaps = 9
+max_gaps = 11
 
 [meta]
 spec_version = "1.0"
@@ -139,7 +142,7 @@ note = "go, cpp and wasm write no .opt.onnx cache (ort-session-contract.toml [ca
 [[cells]]
 model = "multilingual-test-medium"
 check = "e2e"
-runtimes = ["rust", "go", "csharp", "cpp", "wasm"]
+runtimes = ["rust", "go", "csharp", "wasm"]
 expect = "checked"
 producer = "runtime-parity-deep:compare"
 note = "each runtime's own G2P from text; the phoneme sequence (timing output) must equal the reference's before the audio is compared"
@@ -147,28 +150,28 @@ note = "each runtime's own G2P from text; the phoneme sequence (timing output) m
 [[cells]]
 model = "multilingual-test-medium"
 check = "e2e"
-runtimes = ["python"]
+runtimes = ["python", "cpp"]
 expect = "gap"
 producer = "runtime-parity-deep:compare"
 gap_ref = "text_splitter"
-reason = "the Python runtime CLI phonemizes and synthesizes non-streaming text one sentence at a time (PiperVoice.synthesize / synthesize_with_timing through split_sentences), while the other runtimes and piper_train.infer_onnx read the whole text as one utterance; two-sentence cases differ (e2e-ja 92416 vs 104960 frames, e2e-en loses the space phoneme between the sentences). docs/spec/text-splitter-contract.toml sets no rule for non-streaming text"
+reason = "the Python runtime CLI and the C++ CLI phonemize and synthesize non-streaming text one sentence at a time (Python: PiperVoice.synthesize / synthesize_with_timing through split_sentences; C++: phonemizeText through splitTextToSentencesIn since #1335, also the C API), while Rust, Go, C#, WASM and piper_train.infer_onnx read the whole text as one utterance; two-sentence cases differ (e2e-ja 92416 vs 104960 frames, e2e-en loses the space phoneme between the sentences: 98 vs 99 phonemes; Python and C++ agree with each other). docs/spec/text-splitter-contract.toml sets no rule for non-streaming text (#1503)"
 note = "each runtime's own G2P from text; the phoneme sequence (timing output) must equal the reference's before the audio is compared"
 
 [[cells]]
 model = "multilingual-test-medium"
 check = "timing"
-runtimes = ["rust", "go", "csharp", "cpp", "wasm"]
+runtimes = ["rust", "go", "csharp", "wasm"]
 expect = "checked"
 producer = "runtime-parity-deep:compare"
 
 [[cells]]
 model = "multilingual-test-medium"
 check = "timing"
-runtimes = ["python"]
+runtimes = ["python", "cpp"]
 expect = "gap"
 producer = "runtime-parity-deep:compare"
 gap_ref = "text_splitter"
-reason = "the Python runtime CLI phonemizes and synthesizes non-streaming text one sentence at a time (PiperVoice.synthesize / synthesize_with_timing through split_sentences), while the other runtimes and piper_train.infer_onnx read the whole text as one utterance; two-sentence cases differ (e2e-ja 92416 vs 104960 frames, e2e-en loses the space phoneme between the sentences). docs/spec/text-splitter-contract.toml sets no rule for non-streaming text"
+reason = "the Python runtime CLI and the C++ CLI phonemize and synthesize non-streaming text one sentence at a time (Python: PiperVoice.synthesize / synthesize_with_timing through split_sentences; C++: phonemizeText through splitTextToSentencesIn since #1335, also the C API), while Rust, Go, C#, WASM and piper_train.infer_onnx read the whole text as one utterance; two-sentence cases differ (e2e-ja 92416 vs 104960 frames, e2e-en loses the space phoneme between the sentences: 98 vs 99 phonemes; Python and C++ agree with each other). docs/spec/text-splitter-contract.toml sets no rule for non-streaming text (#1503)"
 
 [[cells]]
 model = "multilingual-test-medium"

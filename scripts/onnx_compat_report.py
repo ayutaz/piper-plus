@@ -23,7 +23,10 @@ How a result is made (pairs are judged by ``scripts/audio_parity.py``
 * fixed_ids / short / prosody / length / speaker: every case of the model and
   check, the runtime's WAV against the reference runtime's. The reference is
   the first of python, rust, csharp, go, cpp, wasm that matches another
-  runtime; it passes when it matches one.
+  runtime; it passes when it matches one. A runtime whose cell of the check
+  is a ``gap`` is neither the reference nor the runtime it matches: it is
+  judged against the reference of the others, and its output decides no
+  other runtime's cell.
 * e2e: the phoneme sequence of the timing output must equal the reference's
   before the audio is judged. timing: the same sequence, and every start and
   end within one frame (hop_length / sample_rate).
@@ -457,19 +460,26 @@ class Judge:
                 return False, why
         result = self.pair(key, a, key, b, "cross_runtime")
         snr = result.metrics["snr_db"]
+        frames = list(result.metrics["frames"])
+        if b < a:  # pair() keeps the pair sorted; name the frames as "a vs b"
+            frames.reverse()
         text = (
             "identical"
             if result.metrics["identical"]
-            else (
-                f"SNR {snr:.2f} dB"
-                if snr is not None
-                else f"frames {result.metrics['frames']}"
-            )
+            else (f"SNR {snr:.2f} dB" if snr is not None else f"frames {frames}")
         )
         return result.passed, f"{key}: {a} vs {b} {text}"
 
+    def is_gap(self, check: str, key: str, runtime: str) -> bool:
+        """Is the cell of ``check`` for ``runtime`` on the case's model a gap?"""
+        row = self.definitions.get((self.cases[key]["model"], runtime, check))
+        return (row or {}).get("expect") == "gap"
+
     def reference(self, check: str, key: str, present: list[str]) -> str:
-        """The first runtime (python first) that agrees with another one."""
+        """The first runtime (python first) that agrees with another one.
+
+        ``present`` holds the runtimes that may be the reference: the caller
+        leaves out the ones whose cell is a gap."""
         ordered = [r for r in REFERENCE_ORDER if r in present] + [
             r for r in present if r not in REFERENCE_ORDER
         ]
@@ -491,9 +501,21 @@ class Judge:
                 else f"{entry['status']}: {entry.get('reason')}"
             )
             return "fail", f"{key}: {why}"
+        # A gap runtime is not a peer: it neither becomes the reference nor
+        # lets the reference pass (Runtime Parity Deep run 52267632228: the
+        # Python e2e cell, a gap, agreed with C++ and became the reference).
+        # When every other runtime is a gap, they are the only peers.
         present = sorted(r for r in self.dumps if self.ok(r, key))
+        checked = [r for r in present if r == runtime or not self.is_gap(check, key, r)]
+        if len(checked) > 1:
+            present = checked
         if len(present) < 2:
             return "missing", f"{key}: no other runtime to compare with"
+        if self.is_gap(check, key, runtime):
+            peers = [r for r in present if r != runtime]
+            ref = self.reference(check, key, peers) if len(peers) > 1 else peers[0]
+            agreed, why = self.agree(check, key, runtime, ref)
+            return ("pass" if agreed else "fail"), why
         ref = self.reference(check, key, present)
         if runtime == ref:
             for other in present:
