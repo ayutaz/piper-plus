@@ -493,7 +493,12 @@ def load_model_for_export(checkpoint_path: Path) -> tuple[VitsModel, dict]:
     initial value and be exported silently, so that stops the export with
     the missing keys listed. The raw dict is returned for the EMA weights.
     """
-    model = VitsModel.load_from_checkpoint(checkpoint_path, dataset=None, strict=False)
+    # map_location="cpu": a checkpoint saved during GPU training would come
+    # back on cuda:0 where a GPU is visible, while the export builds its dummy
+    # inputs on the CPU (#987).
+    model = VitsModel.load_from_checkpoint(
+        checkpoint_path, dataset=None, strict=False, map_location="cpu"
+    )
 
     # Load raw checkpoint for _orig_mod stripping, weight_norm remapping, and EMA.
     # Must happen early: fixes restore weights that load_from_checkpoint silently

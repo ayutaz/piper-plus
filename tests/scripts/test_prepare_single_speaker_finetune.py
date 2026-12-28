@@ -127,3 +127,80 @@ def test_rejects_legacy_phoneme_sets_without_creating_output(tmp_path, side, leg
     with pytest.raises(ValueError, match=legacy):
         module.prepare(source, base, output)
     assert not output.exists()
+
+
+def _as_japanese_preprocess_output(source, *, language_id_value):
+    """Make *source* look like ``piper_train.preprocess --language ja``.
+
+    The ``ja`` plan writes no ``language_id_map`` (only ``language.code``) and
+    every row carries ``"language_id": null`` (#987). ``language_id_value`` is
+    ``None`` for that null, or ``"missing"`` to drop the key from the row.
+    """
+    config = json.loads((source / "config.json").read_text(encoding="utf-8"))
+    config.pop("language_id_map")
+    config["language"] = {"code": "ja"}
+    (source / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    entry = json.loads((source / "dataset.jsonl").read_text(encoding="utf-8"))
+    if language_id_value == "missing":
+        entry.pop("language_id")
+    else:
+        entry["language_id"] = language_id_value
+    (source / "dataset.jsonl").write_text(json.dumps(entry) + "\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("language_id_value", [None, "missing"])
+def test_japanese_preprocess_output_without_language_map_maps_to_base_ja(
+    tmp_path, monkeypatch, capsys, language_id_value
+):
+    """A null or absent ``language_id`` is language 0, as the training loader
+    reads it, and a dataset with no ``language_id_map`` is the single language
+    of its ``language.code`` (#987). Runs the CLI as the guide does."""
+    source, base, output = inputs(tmp_path)
+    _as_japanese_preprocess_output(source, language_id_value=language_id_value)
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "prepare_single_speaker_finetune.py",
+            "--input-dir",
+            str(source),
+            "--base-config",
+            str(base),
+            "--output-dir",
+            str(output),
+        ],
+    )
+    module.main()
+    assert json.loads(capsys.readouterr().out) == {"utterances": 1}
+    result = json.loads((output / "dataset.jsonl").read_text(encoding="utf-8"))
+    # base language_id_map is {"en": 0, "ja": 1}
+    assert result["language_id"] == 1
+    assert result["phoneme_ids"] == [1, 4, 0, 2]
+
+
+def test_null_language_id_with_language_map_is_language_zero(tmp_path):
+    source, base, output = inputs(tmp_path, language_id=None)
+    module.prepare(source, base, output)
+    result = json.loads((output / "dataset.jsonl").read_text(encoding="utf-8"))
+    # source {"ja": 0, "en": 1}: null -> 0 -> "ja" -> base id 1
+    assert result["language_id"] == 1
+
+
+def test_dataset_without_language_map_uses_its_language_code(tmp_path):
+    """The single language is ``language.code`` (the preprocess ``--language``,
+    as the notebook's ``PRIMARY_LANGUAGE``), not always ``ja``."""
+    source, base, output = inputs(tmp_path, language_id=None)
+    config = json.loads((source / "config.json").read_text(encoding="utf-8"))
+    config["language_id_map"] = None
+    config["language"] = {"code": "en"}
+    (source / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    module.prepare(source, base, output)
+    result = json.loads((output / "dataset.jsonl").read_text(encoding="utf-8"))
+    assert result["language_id"] == 0  # base "en"
+
+
+def test_rejects_unknown_language_id_without_creating_output(tmp_path):
+    source, base, output = inputs(tmp_path)
+    _as_japanese_preprocess_output(source, language_id_value=3)
+    with pytest.raises(ValueError, match=r"Line 1: language ID 3 .*language_id_map"):
+        module.prepare(source, base, output)
+    assert not output.exists()

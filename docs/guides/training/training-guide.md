@@ -4,6 +4,7 @@
 音素数が同じでもIDの対応が異なる場合があります。前処理済みdatasetは
 `scripts/prepare_single_speaker_finetune.py --input-dir PREPARED --base-config BASE_CONFIG --output-dir ALIGNED`
 でbaseの音素・言語IDへ合わせてから使用します。このスクリプトは既存出力を上書きせず、学習に必要なaudio cacheの所在も確認します。
+`piper_train.preprocess --language ja --single-speaker` の出力 (`language_id_map` が無く、各行の `language_id` が `null`) もそのまま渡せます。`null` は学習時と同じく言語 0 として読み、`language_id_map` の無いデータセットは `config.json` の `language.code` (前処理の `--language`) の 1 言語としてbaseのIDへ合わせます (#987)。
 
 Check out a [video training guide by Thorsten Müller](https://www.youtube.com/watch?v=b_we_jma220)
 
