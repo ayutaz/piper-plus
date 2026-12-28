@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798465522566,
+  "lastUpdate": 1798477628291,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -5286,6 +5286,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 221.2,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "bf608c1cb0eb28b1588b46f5e33886ddb7f2e42b",
+          "message": "test(onnx): compare every runtime on one ONNX compatibility matrix (#1499)\n\n* test(onnx): compare every runtime on one ONNX compatibility matrix\n\nIssue #1442 asks whether each runtime runs the models we publish and the\ngraphs the exporter writes. This adds:\n\n- docs/spec/onnx-compat-matrix.toml (model x runtime x check cells) and\n  tests/fixtures/audio-corpus/parity/onnx_compat_cases.json, built by\n  scripts/build_onnx_compat_cases.py;\n- scripts/onnx_parity_driver.py and scripts/onnx_compat_report.py, which\n  runtime-parity-deep.yml uses to dump each runtime and compare them;\n- scripts/onnx_released_runtime.py and onnx-released-runtime.yml, which\n  run the released packages against the public models;\n- export-time checks of the graph against docs/spec/onnx-io-signature.toml\n  (operators, IR version, precision) in export_onnx.py and\n  onnx_validation.py.\n\n* test(onnx): dump the WASM runtime and finish the compatibility matrix\n\n- src/wasm/openjtalk-web/scripts/onnx-parity-runtime.mjs writes the WASM\n  dump (onnx-compat-dump/1) through the public PiperPlus API with the\n  same synthesis conditions as the other runtimes (noise 0, the case's\n  length_scale, no sentence silence); runtime-parity-deep.yml builds the\n  Rust WASM G2P for it and runs its node tests first.\n- onnx-compat-matrix.toml: the speaker and sensitivity:sid cells of the\n  three sid fixtures are gaps for WASM (speaker_select), and\n  onnx_compat_report.py leaves out of `load` a case the runtime could not\n  synthesize when every cell of that case is a gap.\n- export_onnx_streaming checks both streaming graphs against the\n  signature, as the single-graph export does.\n- workflow tests: the judge step fails the job on a failed report or no\n  dump, and every dump runs with zero noise.\n- docs: CLAUDE.md, docs/spec/README.md, docs/ci, the export and inference\n  contracts, and two changelog.d fragments.\n\n* test(onnx): trigger the WASM runner tests on their fixture, pass on Windows\n\n- test-webassembly.yml (push and pull_request paths) and the ci.yml wasm\n  filter of npm-package-tests now include\n  tests/fixtures/audio-corpus/parity/onnx_compat_cases.json, which\n  test-onnx-parity-runtime.js opens (check_helper_fixture_triggers.py).\n- test_onnx_parity_driver.py builds the model paths absolute on every OS:\n  a bare \"/m/m.onnx\" has no drive on Windows, so the driver joined it to\n  the repository root and the command read D:\\m\\m.onnx.\n\n* fix(ci): find the released C++ ONNX Runtime and count six Go ORT sites\n\n- onnx_released_runtime.py: the released C++ tar ships ONNX Runtime in\n  piper-plus/lib (libonnxruntime.so.1), which the loader did not search,\n  so every C++ cell failed with \"cannot open shared object file\". The\n  install now fails without that library and otherwise returns\n  LD_LIBRARY_PATH=<dest>/piper-plus/lib, which run_all passes to the\n  C++ driver (in front of the job's own value).\n- test_check_ort_versions.py: onnx-released-runtime.yml is the sixth Go\n  site of GO_SHARED_LIB_TARGETS, so the test lists carry it too; the\n  docstrings and docs/reference/ort-versions.md say six.\n\n* fix(go): read a config without a language_id_map over the default languages\n\nRuntime Parity Deep and Public Base Runtime on this branch showed Go\nfailing to load test/models/zero-shot-test.onnx.json and the upstream\nvoices: since #1418 Go took the config's language.code (\"en_US\",\n\"en_GB\") as the model's only language and found no phonemizer for it.\n\n- Go: a \"multilingual\" / \"bilingual\" config without a language_id_map\n  is read over the default languages (six, ja / en for \"bilingual\"),\n  plus sv for the code \"sv\" on \"multilingual\", as Python\n  PiperVoice._multilingual_languages and Rust\n  VoiceConfig::phonemizer_languages. The language block picks neither\n  the phonemizer, the language set nor the dictionaries.\n- Tests: LoadVoice and the CLI's --json-input load zero-shot-test.onnx;\n  --language sv reads Swedish on a map-less config.\n- Contract and ledger: inference-input-contract.toml [phoneme_type] and\n  the Go cells of config_phoneme_type / onnx_runtime_feed say so.\n- runtime-parity-deep.yml: build openjtalk_dic_download with piper so the\n  post9 dictionary is extracted, and fail the WASM dump only on a failed\n  case (skipped cases are the matrix's WASM gaps, judged by compare).\n- onnx-compat-matrix.toml: Python's e2e / timing on\n  multilingual-test-medium are gaps; the Python runtime synthesizes each\n  sentence apart even without streaming (#1503).\n- config_interpretation_cases.json: a default_languages section (upstream\n  en_GB / en_US configs, multilingual en_US / pt-PT, an empty map,\n  bilingual) that Go, Python and Rust read and compare their language\n  sets with.\n- test_onnx_released_runtime.py: expect os.pathsep in LD_LIBRARY_PATH,\n  so the test passes on Windows.\n\n* fix(runtime): read a map-less config's languages and sv the same way\n\nA \"multilingual\" / \"bilingual\" config without a language_id_map is read\nover the default languages in every runtime, and the code \"sv\" on a\n\"multilingual\" one adds Swedish and reads Latin text with the Swedish\nrules, as Python PiperVoice._multilingual_languages and _latin_language.\n\n- Rust: MultilingualPhonemizer::add_named_language,\n  VoiceConfig::code_only_languages / phonemizer_languages_for;\n  create_phonemizer and WasmPhonemizer register sv for the code (it read\n  sv with the English rules).\n- C# CLI: NoMapLanguageSet; a map-less config read as Japanese only and\n  dropped Latin text. The --language help (and its cli-help snapshot)\n  gives the defaults.\n- C++ CLI and C API: piper::multilingualLanguages; every map-less config\n  was read over ja / en only and the code sv was dropped.\n- npm: defaultPhonemizerLanguages; Swedish was always among the JS G2P\n  languages (detecting \"och\") and \"bilingual\" read every language.\n- Go: the tests read the shared cases.\n- Fixture: default_languages gets the code sv cases and swedish_text,\n  checked against the Python runtime; every runtime's tests read it\n  through its CLI or public API.\n- Contract, ledger and changelog say so; unwrap-density-budget.toml\n  takes piper-wasm's new line count.\n\n* fix(runtime): read Latin text by an explicit code on a map-less config\n\nOn a \"multilingual\" config without a language_id_map, a single code\n(en, es, fr, pt / pt-BR, pt-PT, sv) keeps the default languages and\nreads Latin-script text with that code's rules, and \"bilingual\" reads it\nas English for every code, as Python's _latin_language does.\n\n- C++: SynthesisConfig keeps the language code; multilingualLanguages\n  makes en / es / fr / pt / sv the Latin language (pt-PT reads\n  European). An explicit es / fr / pt read Latin with the English rules.\n- C# CLI: NoMapLanguageSet keeps the default set for any single code; a\n  code other than sv read that one language only.\n- Rust core: phonemizer_languages_for puts pt-PT in place of pt.\n- Rust WASM: a map-less config stops only a code no G2P reads; sv / es /\n  pt-PT on \"bilingual\" stopped. The reading test no longer needs the sv\n  feature, so CI runs it.\n- Fixture: default_languages gets the explicit-code cases and\n  latin_texts (from the Python runtime); Go, Python, Rust, C#, C++ and\n  npm tests read them through their CLI or public API.\n- Contract, ledger and changelog drop the remaining differences and say\n  that the Latin reading of ja / zh is not pinned.\n\n* fix(ci): keep gap runtimes out of the compare reference\n\nRuntime Parity Deep (run 52267632228) failed ten cells: the compare\npicked Python as the e2e reference although its cell was a gap, because\nPython agreed with C++. C++ also synthesizes each sentence apart without\nstreaming (phonemizeText, since #1335), so Python and C++ agree with\neach other and Rust / Go / C# / WASM read the whole text as one\nutterance.\n\n- onnx_compat_report.py: a runtime whose cell is a gap is neither the\n  reference nor its partner; it is judged against the reference of the\n  checked runtimes. Frames are printed in \"a vs b\" order.\n- onnx-compat-matrix.toml: C++'s e2e / timing on multilingual-test-medium\n  join Python's as text_splitter gaps (#1503); max_gaps 11.\n- feature-matrix.toml text_splitter: which runtimes split sentences\n  without streaming.\n\n* chore(ci): record the npm package size after the map-less language fix\n\nThe bundle-size gate measured npm piper-plus at +3.08% (tolerance 3%)\nafter this branch's map-less config changes to src/index.js and\nsrc/language-code.js. Put the observed bytes into the baseline\n(run 52278902802); the other packages stay within their tolerance.\n\n* test(csharp): fetch the OpenJTalk dictionary before reading map-less stderr\n\nCli_Jsonl_NoLanguageIdMap_TextLineCode failed on CircleCI (cli (csharp)):\na map-less config now reads its default languages, ja among them, so the\nfirst run on a machine without the OpenJTalk dictionary downloaded it and\nprinted the progress to stderr next to the one warning the test expects.\nRun the CLI once in --test-mode first so the dictionary is in place.\n\nReproduced with an empty XDG_DATA_HOME (Assert.Single saw 8 lines); with\nthe change LanguageCodeTests passes there (252 tests).\n\n* test(cpp): split the C API default_languages cases across ctest shards\n\ntest_c_api_config_interpretation timed out (300 s) on the Windows Debug\njob (run 52284136987): the two default_languages tests looped over the\n22 fixture cases inside one test, each case creating engines that load\nthe CMU and pinyin dictionaries (about 4 s each there), so the Latin test\ntook 96 s and the language-set test was still running at the limit.\n\n- Make both tests value-parameterized over the case names\n  (Cases/CApiDefaultLanguages.*/<case>), and count the pinned Latin\n  cases in a test that creates no engine.\n- Register the binary as 4 ctest entries, one GoogleTest shard each, the\n  way test_c_api_integration is.",
+          "timestamp": "2026-12-29T01:55:50+09:00",
+          "tree_id": "48a921affc9ec4d31b3518ef6639bb1f48342447",
+          "url": "https://github.com/ayutaz/piper-plus/commit/bf608c1cb0eb28b1588b46f5e33886ddb7f2e42b"
+        },
+        "date": 1798477626556,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0508,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 12.9,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 14.3,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 507.2,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 222.4,
             "unit": "MB"
           },
           {
