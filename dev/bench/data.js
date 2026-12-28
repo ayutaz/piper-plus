@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798488004841,
+  "lastUpdate": 1798490164033,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -5502,6 +5502,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 229,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "861a5af652a7a02620200f5d244435e46aea1aec",
+          "message": "fix(train): load checkpoints onto the CPU for export and inference (#1511)\n\nOn a machine with a visible GPU, a checkpoint saved on cuda:0 came back\non cuda:0 while the export's dummy input was built on the CPU, so\nexport_onnx failed with \"Expected all tensors to be on the same device\"\n(found by the GPU smoke check of #987; CI hides the GPU).\n\n- export_onnx (and export_onnx_streaming through load_model_for_export),\n  export_torchscript, export_generator, infer and voice_conversion load\n  with map_location=\"cpu\".\n- prepare_single_speaker_finetune.py reads a null or missing\n  language_id as 0 and an input config without language_id_map as\n  {language.code: 0}, so the output of preprocess --language ja\n  --single-speaker goes straight through the helper.\n\nRefs #987",
+          "timestamp": "2026-12-29T05:17:58+09:00",
+          "tree_id": "f65be5b29d5cff43273b01ffa21f8d5d6a4bc6c2",
+          "url": "https://github.com/ayutaz/piper-plus/commit/861a5af652a7a02620200f5d244435e46aea1aec"
+        },
+        "date": 1798490162323,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0503,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 12.7,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 13.7,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 462.7,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 227.7,
             "unit": "MB"
           },
           {
