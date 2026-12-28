@@ -42,6 +42,16 @@ class TinyVits(nn.Module):
         super().__init__()
         self.model_g = nn.Sequential(nn.Linear(4, 4), nn.Linear(4, 2))
         self.model_d = nn.Sequential(nn.Linear(2, 1))
+        self.pqmf_lineage = {"switched_from": None, "source_global_step": None}
+        self.pqmf_loaded_global_step = None
+
+    # The loads also hand the checkpoint's PQMF bank record over (issue
+    # #1444); this model has no PQMF, so there is nothing to switch.
+    def restore_pqmf_record(self, checkpoint):
+        pass
+
+    def apply_pqmf_bank_option(self, *, source_global_step=None):
+        return False
 
 
 class FakeTrainer:

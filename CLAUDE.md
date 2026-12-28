@@ -172,6 +172,7 @@ B (FT) は A から `--devices 1`、`--base_lr 2e-5` (1/10 で catastrophic forg
 
 - **Duration Predictor 凍結** (`vits/lightning.py:configure_optimizers`) — CLI `--freeze-dp` で DP 凍結 (`prosody_proj` も勾配を止めて固定。optimizer の引数は変えない)。`--resume-from-multispeaker-checkpoint` 使用時は自動有効。テスト: `src/python/tests/test_freeze_dp.py`。
 - **転移学習** (`__main__.py:load_multispeaker_checkpoint`) — CLI `--resume-from-multispeaker-checkpoint` で emb_g 除去 + emb_lang 補正 + freeze-dp を一括実行。HiFi-GAN ckpt は明示エラー。
+- **PQMF の bank の切り替え** (`vits/lightning.py:apply_pqmf_bank_option`、Issue #1444) — 公開済みの MB-iSTFT は全部 legacy の bank。既定 (`--pqmf-bank checkpoint`) は読み込んだ bank のまま、`--pqmf-bank canonical` はどの読み込み経路でも読み込み後に修正版へ替え、ckpt (`checkpoint["pqmf_bank"]`) と ONNX の metadata (`piper_plus.pqmf_bank`) に記録する。`detect_pqmf_variant` が `recorded` として出す。decoder だけを学び直す道具: `python -m piper_train.tools.train_decoder_only {train,export-checkpoint}`。テスト: `src/python/tests/test_pqmf_bank_switch.py`、`test_train_decoder_only.py`。手順: `docs/guides/training/training-guide.md`。
 - **言語グループ均等サンプリング** (`vits/dataset.py:SpeakerBalancedBatchSampler`) — 話者比 ≥ 3:1 で自動有効化。CLI: `--language-balanced-sampling`。
 - **学習高速化** — Validation 頻度削減、DataLoader 最適化 (num_workers=2, pin_memory)、DDP `find_unused_parameters=True`。CLI: `--val-every-n-epochs`, `--limit-val-batches`, `--num-workers`, `--no-pin-memory`。
 - **WandB Audio Logging** (`vits/lightning.py:on_validation_epoch_end`) — Validation 時に音声サンプルアップロード。CLI: `--audio-log-epochs`, `--num-test-examples`。

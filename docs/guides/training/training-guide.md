@@ -1057,8 +1057,9 @@ CUDA_VISIBLE_DEVICES="" uv run python -m piper_train.export_onnx \
 
 The MB-iSTFT PQMF filter bank was fixed in 2026-08, but a checkpoint trained
 before the fix restores its legacy coefficients, and fine-tuning from it and
-exporting it keep them. Nothing in the checkpoint or `config.json` says which
-bank a model has, so read the coefficients (CPU only, read-only):
+exporting it keep them. Every published MB-iSTFT checkpoint and ONNX model is
+legacy (issue #1444). Models saved before 2026-12-29 do not record the bank,
+so read the coefficients (CPU only, read-only):
 
 ```sh
 uv run python -m piper_train.tools.detect_pqmf_variant \
@@ -1077,6 +1078,61 @@ needs `--trust-checkpoint` (only for files you trust). The tool never replaces
 a legacy bank: the decoder was trained against it, and swapping only the
 synthesis filter makes the audio worse. The rules are in the `[pqmf_variant]`
 table of `docs/spec/checkpoint-compat-contract.toml` (issue #1444).
+
+Each result also has `recorded`: the bank record that checkpoints and ONNX
+models saved since 2026-12-29 carry (`checkpoint["pqmf_bank"]`, ONNX metadata
+`piper_plus.pqmf_bank`), or `null`. `"switched_from": "legacy"` marks a model
+moved to the canonical bank with `--pqmf-bank canonical` (below);
+`"switched_from": null` with `"bank": "canonical"` is one built on the
+canonical bank from the start. A record that disagrees with the coefficients
+makes the result `unknown`.
+
+### Moving a legacy model to the canonical PQMF bank
+
+By default every load keeps the checkpoint's bank (`--pqmf-bank checkpoint`).
+`--pqmf-bank canonical` replaces it with the canonical bank after the load
+(`--resume-from-multispeaker-checkpoint`, `--resume_from_single_speaker_checkpoint`
+and `--resume_from_checkpoint` alike), logs a warning, and records the switch
+in every checkpoint the run saves and in the ONNX that `export_onnx` writes from
+them. The decoder was trained against the old bank, so a switched model is
+only usable after its decoder is retrained against the new one.
+
+To retrain only the decoder (everything else frozen: the posterior encoder
+turns the dataset's audio into the decoder input, `spk_proj` / `emb_lang` give
+the condition), use `train_decoder_only`. It reads the normal training dataset
+(`dataset.jsonl` with cached audio, spectrograms and speaker embeddings),
+starts from the checkpoint's EMA decoder and MPD, and trains the decoder with
+the mel, MPD adversarial / feature-matching and sub-band STFT losses:
+
+```sh
+# canonical bank (the candidate) and the control (same training, legacy bank)
+for bank in canonical checkpoint; do
+  uv run python -m piper_train.tools.train_decoder_only train \
+      --base-checkpoint /path/to/zs-v1/base.ckpt \
+      --dataset-dir /path/to/dataset \
+      --out runs/decoder-$bank-s0 \
+      --pqmf-bank $bank --seed 0 \
+      --steps 20000 --batch-size 16 --bf16
+done
+
+# a Lightning checkpoint with the run's decoder, then the usual export
+uv run python -m piper_train.tools.train_decoder_only export-checkpoint \
+    --base-checkpoint /path/to/zs-v1/base.ckpt \
+    --run runs/decoder-canonical-s0/last.pt \
+    --out decoder-canonical-s0.ckpt
+CUDA_VISIBLE_DEVICES="" uv run python -m piper_train.export_onnx \
+    decoder-canonical-s0.ckpt decoder-canonical-s0.onnx
+uv run python -m piper_train.tools.detect_pqmf_variant decoder-canonical-s0.onnx
+```
+
+`train` resumes from `<out>/last.pt` when it exists (the same base checkpoint
+and settings are required) and writes `log.jsonl`, `run.json`, `last.pt` every
+`--save-every` steps and `stepNNNNNNN.pt` every `--keep-every` steps.
+`--pqmf-bank` has no default here: `checkpoint` is the control run that keeps
+the legacy bank. The exported checkpoint keeps everything outside the decoder
+and the MPD from the base checkpoint, stores the live decoder in the state
+dict and its EMA in `ema_generator_state`, and records where the decoder came
+from under `decoder_only`.
 
 ### ONNX Model Optimization (New Feature)
 

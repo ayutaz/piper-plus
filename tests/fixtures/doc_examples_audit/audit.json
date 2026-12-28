@@ -3895,6 +3895,19 @@
       "file": "docs/guides/training/training-guide.md",
       "language_raw": "sh",
       "language": "bash",
+      "category": "skip_warranted",
+      "suggested_action": "sandbox_cannot_satisfy_env_dep",
+      "placeholders_detected": [],
+      "directives_detected": [],
+      "env_dependencies": [
+        "CUDA_VISIBLE_DEVICES"
+      ],
+      "hash_sha1": "54c9c7a8a60c025b3506c48d43d2f1590bbda176"
+    },
+    {
+      "file": "docs/guides/training/training-guide.md",
+      "language_raw": "sh",
+      "language": "bash",
       "category": "executable",
       "suggested_action": "execution_gate_candidate",
       "placeholders_detected": [],

@@ -20,6 +20,7 @@ from .vits.commons import (
 )
 from .vits.ema import EMACallback
 from .vits.lightning import VitsModel
+from .vits.mb_istft import PQMF_BANK_OPTIONS
 
 
 # NOTE: the pathlib safe-globals registration and the Windows PosixPath
@@ -210,6 +211,18 @@ def create_parser():
         "and preserves original language embeddings. "
         "Optimizer state is reset (training starts from epoch 0). "
         "Automatically enables --freeze-dp.",
+    )
+    parser.add_argument(
+        "--pqmf-bank",
+        choices=PQMF_BANK_OPTIONS,
+        default="checkpoint",
+        help="PQMF filter bank after loading a checkpoint (issue #1444). "
+        "'checkpoint' (default) keeps the loaded bank, which is the legacy "
+        "(pre-2026-08) bank for every published MB-iSTFT checkpoint. "
+        "'canonical' replaces it with the fixed bank and records the switch in "
+        "the saved checkpoints and exported ONNX metadata. The decoder was "
+        "trained against the old bank: retrain it (e.g. "
+        "python -m piper_train.tools.train_decoder_only) before using the model.",
     )
     parser.add_argument(
         "--save-top-k",
@@ -499,6 +512,10 @@ def load_multispeaker_checkpoint(checkpoint_path: str, model: VitsModel) -> None
         missing,
         unexpected,
     )
+    # PQMF bank (issue #1444): the load restored the checkpoint's bank; keep
+    # its recorded lineage and replace it only with --pqmf-bank canonical.
+    model.restore_pqmf_record(checkpoint)
+    model.apply_pqmf_bank_option(source_global_step=checkpoint.get("global_step"))
 
     # 2. emb_g 平均を emb_lang に加算（conditioning 分布補正）
     #    emb_g は平均ノルム ~0.68 でほぼゼロ中心のため影響は軽微だが、
@@ -534,6 +551,30 @@ def load_multispeaker_checkpoint(checkpoint_path: str, model: VitsModel) -> None
         "Multispeaker → single-speaker transfer complete. "
         "Starting training from epoch 0 (optimizer state reset)."
     )
+
+
+def transfer_single_speaker_checkpoint(checkpoint_path: str, model: VitsModel) -> None:
+    """``--resume_from_single_speaker_checkpoint``: copy a single-speaker
+    checkpoint's generator and discriminator weights into a multi-speaker
+    model.
+
+    Keys the single-speaker model lacks (e.g. the multi-speaker ``emb_g``)
+    keep their initial values. The PQMF bank comes with the generator weights;
+    ``--pqmf-bank canonical`` replaces it afterwards (issue #1444).
+    """
+    _LOGGER.debug("Resuming from single-speaker checkpoint: %s", checkpoint_path)
+    model_single = VitsModel.load_from_checkpoint(checkpoint_path, dataset=None)
+    g_dict = model_single.model_g.state_dict()
+    # NOTE: cond 層 (dec.cond, dp.cond, enc.cond_layer 等) は
+    # single/multi-speaker どちらも gin_channels=512 で形状が同一のため
+    # 除外不要。全重みを転移してよい。
+    load_state_dict(model.model_g, g_dict)
+    load_state_dict(model.model_d, model_single.model_d.state_dict())
+    model.pqmf_lineage = dict(model_single.pqmf_lineage)
+    model.apply_pqmf_bank_option(
+        source_global_step=model_single.pqmf_loaded_global_step
+    )
+    _LOGGER.info("Successfully converted single-speaker checkpoint to multi-speaker")
 
 
 def compile_submodules(model) -> None:
@@ -790,27 +831,8 @@ def main():
             "--resume_from_single_speaker_checkpoint is only for multi-speaker models. Use --resume_from_checkpoint for single-speaker models."
         )  # noqa: E501
 
-        # Load single-speaker checkpoint
-        _LOGGER.debug(
-            "Resuming from single-speaker checkpoint: %s",
-            args.resume_from_single_speaker_checkpoint,
-        )
-        model_single = VitsModel.load_from_checkpoint(
-            args.resume_from_single_speaker_checkpoint,
-            dataset=None,
-        )
-        g_dict = model_single.model_g.state_dict()
-        # NOTE: cond 層 (dec.cond, dp.cond, enc.cond_layer 等) は
-        # single/multi-speaker どちらも gin_channels=512 で形状が同一のため
-        # 除外不要。全重みを転移してよい。
-
-        # Copy over the single-speaker weights; keys missing in g_dict
-        # (e.g. emb_g of the multi-speaker target) will keep their
-        # randomly-initialized values.
-        load_state_dict(model.model_g, g_dict)
-        load_state_dict(model.model_d, model_single.model_d.state_dict())
-        _LOGGER.info(
-            "Successfully converted single-speaker checkpoint to multi-speaker"
+        transfer_single_speaker_checkpoint(
+            args.resume_from_single_speaker_checkpoint, model
         )
 
     if args.resume_from_multispeaker_checkpoint:
@@ -863,6 +885,11 @@ def main():
                 normalized_sd,
                 strict=False,
                 source=args.resume_from_checkpoint,
+            )
+            # The hook did not run on this path (issue #1444).
+            model.restore_pqmf_record(checkpoint)
+            model.apply_pqmf_bank_option(
+                source_global_step=checkpoint.get("global_step")
             )
 
             _LOGGER.warning(

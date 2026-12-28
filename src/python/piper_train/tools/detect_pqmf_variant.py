@@ -21,6 +21,19 @@ The tool only reports. It never rewrites a model: swapping a trained
 decoder's synthesis filter for the canonical one makes it worse, because the
 decoder was trained against the legacy bank (issue #1444).
 
+Recorded bank
+-------------
+A model saved or exported since the explicit switch (``piper_train
+--pqmf-bank canonical``, ``piper_train.tools.train_decoder_only``) also
+records its bank: ``checkpoint["pqmf_bank"]`` and the ONNX metadata entry
+``piper_plus.pqmf_bank`` (JSON) hold ``{"schema", "bank", "switched_from",
+"source_global_step"}``. Each result carries it as ``recorded`` (``null`` when
+the model has none), so a model moved from the legacy bank
+(``switched_from: "legacy"``) is told apart from one trained on the canonical
+bank from the start (``switched_from: null``). The verdict still comes from
+the coefficients; a record that names another bank than the coefficients makes
+the result ``unknown``.
+
 What is compared
 ----------------
 Checkpoint
@@ -202,6 +215,7 @@ def _load_checkpoint(path: pathlib.Path, trust: bool) -> Any:
 # Top-level checkpoint entries that are not the model weights.
 _NON_MODEL_KEYS = frozenset(
     {
+        "pqmf_bank",
         "ema_generator_state",
         "ema_spk_proj_state",
         "optimizer_states",
@@ -338,6 +352,56 @@ def detect_state_dict(state: Mapping, *, atol: float = DEFAULT_ATOL) -> dict:
     return {"variant": "unknown", "reasons": reasons, "groups": groups}
 
 
+# ---------------------------------------------------------------------------
+# Recorded bank (``--pqmf-bank``, issue #1444)
+# ---------------------------------------------------------------------------
+
+_RECORD_FIELDS = ("schema", "bank", "switched_from", "source_global_step")
+
+
+def record_keys() -> tuple[str, str]:
+    """``(checkpoint key, ONNX metadata key)`` of the recorded bank."""
+    from piper_train.vits.mb_istft import (  # noqa: PLC0415
+        PQMF_BANK_ONNX_METADATA_KEY,
+        PQMF_BANK_RECORD_KEY,
+    )
+
+    return PQMF_BANK_RECORD_KEY, PQMF_BANK_ONNX_METADATA_KEY
+
+
+def _clean_record(record: Any) -> dict | None:
+    if not isinstance(record, Mapping):
+        return None
+    clean: dict[str, Any] = {}
+    for field in _RECORD_FIELDS:
+        value = record.get(field)
+        if value is None or isinstance(value, (str, int, float, bool)):
+            clean[field] = value
+        else:
+            clean[field] = str(value)
+    return clean
+
+
+def _apply_record(result: dict, recorded: dict | None) -> dict:
+    """Add ``recorded``; a record that contradicts the values is ``unknown``.
+
+    The verdict always comes from the coefficients. The record only says
+    whether the bank was switched by ``--pqmf-bank canonical`` and from which
+    bank; a model whose record names another bank than its coefficients was
+    edited after it was saved, so it is not trusted either way.
+    """
+    result["recorded"] = recorded
+    bank = recorded.get("bank") if recorded else None
+    if bank in VARIANTS and result["variant"] in (*VARIANTS, "absent"):
+        if result["variant"] != bank:
+            result["reasons"].append(
+                f"recorded bank is {bank!r} but the coefficients are "
+                f"{result['variant']!r}"
+            )
+            result["variant"] = "unknown"
+    return result
+
+
 def detect_checkpoint(
     path: str | pathlib.Path,
     *,
@@ -347,6 +411,11 @@ def detect_checkpoint(
     path = pathlib.Path(path)
     obj = _load_checkpoint(path, trust_checkpoint)
     result = detect_state_dict(_model_state_dict(obj), atol=atol)
+    checkpoint_key, _ = record_keys()
+    recorded = (
+        _clean_record(obj.get(checkpoint_key)) if isinstance(obj, Mapping) else None
+    )
+    _apply_record(result, recorded)
 
     ema = obj.get("ema_generator_state") if isinstance(obj, Mapping) else None
     shadow = ema.get("shadow_params") if isinstance(ema, Mapping) else None
@@ -460,13 +529,26 @@ def detect_onnx(path: str | pathlib.Path, *, atol: float = DEFAULT_ATOL) -> dict
                 f"{distance['canonical']:.3g}, tolerance {tol:.3g})"
             )
 
+    _, metadata_key = record_keys()
+    recorded = None
+    for prop in model.metadata_props:
+        if prop.key == metadata_key:
+            try:
+                recorded = _clean_record(json.loads(prop.value))
+            except ValueError:
+                recorded = {"schema": None, "bank": None, "raw": prop.value}
+                reasons.append(f"metadata {metadata_key} is not JSON")
+
     if not tensors:
-        return {
-            "format": "onnx",
-            "variant": "absent",
-            "reasons": ["no PQMF-shaped tensor"],
-            "tensors": [],
-        }
+        return _apply_record(
+            {
+                "format": "onnx",
+                "variant": "absent",
+                "reasons": ["no PQMF-shaped tensor"],
+                "tensors": [],
+            },
+            recorded,
+        )
 
     verdict = "unknown"
     seen = {v for t in tensors for v in t.get("matches", [])}
@@ -485,12 +567,15 @@ def detect_onnx(path: str | pathlib.Path, *, atol: float = DEFAULT_ATOL) -> dict
             )
         else:
             verdict = seen.pop()
-    return {
-        "format": "onnx",
-        "variant": verdict,
-        "reasons": reasons,
-        "tensors": tensors,
-    }
+    return _apply_record(
+        {
+            "format": "onnx",
+            "variant": verdict,
+            "reasons": reasons,
+            "tensors": tensors,
+        },
+        recorded,
+    )
 
 
 # ---------------------------------------------------------------------------

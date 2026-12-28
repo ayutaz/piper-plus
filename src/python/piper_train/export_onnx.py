@@ -531,7 +531,43 @@ def load_model_for_export(checkpoint_path: Path) -> tuple[VitsModel, dict]:
             len(unexpected),
             ", ".join(unexpected[:5]),
         )
+    # The reload above restores the checkpoint's PQMF bank; a checkpoint
+    # saved by a --pqmf-bank canonical run asks for the canonical one
+    # (issue #1444). A no-op otherwise.
+    model.apply_pqmf_bank_option(source_global_step=ckpt.get("global_step"))
     return model, ckpt
+
+
+def write_pqmf_bank_metadata(onnx_path: Path, record: dict) -> None:
+    """Store the PQMF bank record in the ONNX metadata (issue #1444).
+
+    ``record`` is ``VitsModel.pqmf_bank_record()`` of the exported model, as
+    JSON under ``PQMF_BANK_ONNX_METADATA_KEY``. The graph is not changed;
+    runtimes ignore the entry. ``detect_pqmf_variant`` reports it, so a model
+    moved to the canonical bank by ``--pqmf-bank canonical`` is told apart from
+    one trained on it from the start.
+    """
+    import json  # noqa: PLC0415
+
+    import onnx  # noqa: PLC0415
+
+    from .vits.mb_istft import PQMF_BANK_ONNX_METADATA_KEY  # noqa: PLC0415
+
+    onnx_path = Path(onnx_path)
+    model = onnx.load(str(onnx_path))
+    kept = [p for p in model.metadata_props if p.key != PQMF_BANK_ONNX_METADATA_KEY]
+    del model.metadata_props[:]
+    model.metadata_props.extend(kept)
+    entry = model.metadata_props.add()
+    entry.key = PQMF_BANK_ONNX_METADATA_KEY
+    entry.value = json.dumps(record, sort_keys=True)
+    tmp = onnx_path.with_suffix(onnx_path.suffix + ".meta_tmp")
+    try:
+        onnx.save(model, str(tmp))
+        tmp.replace(onnx_path)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def set_export_mode(model: torch.nn.Module, mode: bool = True) -> None:
@@ -639,6 +675,7 @@ def main() -> None:
 
     model, ckpt = load_model_for_export(args.checkpoint)
     model_g = model.model_g
+    pqmf_record = model.pqmf_bank_record()
 
     num_symbols = model_g.n_vocab
     num_speakers = model_g.n_speakers
@@ -939,6 +976,9 @@ def main() -> None:
             fp16_size / (1024 * 1024),
             reduction_pct,
         )
+
+    write_pqmf_bank_metadata(args.output, pqmf_record)
+    _LOGGER.info("PQMF bank: %s", pqmf_record)
 
 
 # -----------------------------------------------------------------------------
