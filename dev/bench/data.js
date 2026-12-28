@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798497531117,
+  "lastUpdate": 1798499504665,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -5605,6 +5605,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Cold Start (en)",
             "value": 525.1,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 228.4,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "fd9ade8572e32114e83d5bdb3adca00562d28a68",
+          "message": "feat(train): measure the size and speed of untrained model variants (#1508)\n\n* feat(train): measure the size and speed of untrained model variants\n\npiper_train.tools.measure_variant_cost builds variants of the current\narchitecture (decoder hparams, flow layers, text encoder layers, a\nfull-band iSTFT prototype) with random weights, exports each through\nthe same graph code as export_onnx and measures ONNX size, parameters,\nORT CPU p50 / p95, RTF and peak memory, written as JSON and Markdown.\n\n- export_onnx: the trace and torch.onnx.export move into\n  export_generator_graph(); main() behaves the same.\n- The duration predictor's last affine is pinned so every variant\n  renders the same number of frames per phoneme.\n\nRefs #1451\n\n* ci: run the macOS and Windows Python tests when the variant-cost tool changes\n\nmeasure_variant_cost.py reads peak memory per platform (ru_maxrss in\nbytes on macOS, GetProcessMemoryInfo on Windows), so it is a macOS and\na Windows input of python-tests.yml.\n\nRefs #1451\n\n* fix(train): read the export signature kind from main's own values\n\nexport_generator_graph() now holds include_speaker_embedding and\ninclude_lid, so the signature check that dev added to main() (#1442)\nuses use_zero_shot and num_languages > 1, the same values.\n\nRefs #1451\n\n* fix(train): count a small model's memory below the import high-water mark\n\nThe memory probe took the model's growth from the high-water mark alone.\nOn Linux CI importing onnxruntime and numpy raised the mark above\nanything the tiny test model reached, so the mark never moved and the\nmodel's memory read as 0 (test_end_to_end_report and\ntest_memory_probe_does_not_load_torch failed on ubuntu 3.13). The probe\nnow also reads the current resident size (/proc/self/statm, ps on\nmacOS, the working set on Windows) and takes the larger of the two\ngrowths; both are no larger than the true growth.\n\nRefs #1451\n\n* refactor(train): parenthesize the report's concatenated header strings\n\nCodeQL read the implicit concatenation inside the report's line list as a\npossibly missing comma. The two strings that are split over lines are\nnow wrapped in parentheses; the report text is unchanged.\n\nRefs #1451",
+          "timestamp": "2026-12-29T08:07:20+09:00",
+          "tree_id": "1a9e8b605c3150740cc19ab9d656abeda64bb4a9",
+          "url": "https://github.com/ayutaz/piper-plus/commit/fd9ade8572e32114e83d5bdb3adca00562d28a68"
+        },
+        "date": 1798499503577,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0866,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 21.8,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 23.8,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 584.3,
             "unit": "ms"
           },
           {
