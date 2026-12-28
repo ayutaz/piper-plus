@@ -8,7 +8,8 @@ that must still synthesize (docs/spec/onnx-io-signature.toml
 ``[runtime_feed.jsonl_ids]``, ``[runtime_feed.cli]``, ``[runtime_feed.http]``;
 docs/spec/inference-input-contract.toml ``[speaker_id]``,
 ``[speaker_embedding.error_codes]``, ``[phoneme_ids.error_codes]``,
-``[language_id.error_codes]``, ``[config_file]``;
+``[language_id.error_codes]``, ``[config_file]``,
+``[config_file.wrong_dtype]``;
 docs/spec/cli-flag-contract.toml ``[speaker_resolution]``).
 
 The expected outcome of every CLI case comes from the canonical
@@ -157,6 +158,445 @@ def _err(field: str, code: str, jsonl_line: int | None = None) -> dict:
 
 
 OK = {"exit": 0}
+
+# --- B-7: config.json values of the wrong JSON type
+# (docs/spec/inference-input-contract.toml [config_file.wrong_dtype]).
+# Every CLI that reads config.json (the docker CLI with entry text).
+CONFIG_CLIS = CLI_JSONL + ["docker"]
+CONFIG_INT_MAX = 2**31 - 1
+_DOCKER_TEXT = "the docker CLI reads --text only: run it with entry text"
+
+
+def _config_err(code: str, keypath: str, got: str, expected: str) -> dict:
+    """``piper-plus: config: <code> (<keypath> is <got>, expected <expected>)``,
+    then `` [<config path>]``."""
+    want = _err("config", code)
+    want["keypath"] = keypath
+    want["detail"] = f"({keypath} is {got}, expected {expected})"
+    return want
+
+
+def _wrong(keypath: str, got: str, expected: str) -> dict:
+    return _config_err("wrong-dtype", keypath, got, expected)
+
+
+def _range(keypath: str, value: int, minimum: int | None) -> dict:
+    expected = (
+        f"at most {CONFIG_INT_MAX}"
+        if minimum is None
+        else f"{minimum} to {CONFIG_INT_MAX}"
+    )
+    return _config_err("out-of-range", keypath, str(value), expected)
+
+
+# A keypath of config_set: fixed keys joined by "." and map keys as JSON
+# strings in [...] (the wrong-dtype line's syntax), array indexes as [N].
+_KEYPATH_PART = re.compile(
+    r'\.?([A-Za-z_][A-Za-z0-9_]*)|\[("(?:[^"\\]|\\.)*")\]|\[(\d+)\]'
+)
+
+
+def parse_keypath(keypath: str) -> list[str | int]:
+    parts: list[str | int] = []
+    pos = 0
+    while pos < len(keypath):
+        m = _KEYPATH_PART.match(keypath, pos)
+        if m is None or (pos == 0) != (m.group(0)[:1] not in ".["):
+            raise ValueError(f"not a keypath: {keypath!r}")
+        if m.group(1) is not None:
+            parts.append(m.group(1))
+        elif m.group(2) is not None:
+            parts.append(json.loads(m.group(2)))
+        else:
+            parts.append(int(m.group(3)))
+        pos = m.end()
+    return parts
+
+
+def apply_config_set(model: str, config_set: list[list[str]]) -> str:
+    """The model's config.json with each ``[keypath, raw JSON text]`` of
+    config_set put in place (a new key is added). The raw text is written as
+    it is (``2.0`` stays ``2.0``), never through json.dumps."""
+    data = json.loads((HERE / f"{model}.onnx.json").read_text(encoding="utf-8"))
+    raws: dict[str, str] = {}
+    for n, (keypath, raw) in enumerate(config_set):
+        json.loads(raw)  # the value itself is JSON
+        parts = parse_keypath(keypath)
+        target = data
+        for part in parts[:-1]:
+            target = target[part]
+        sentinel = f"\x00config_set_{n}\x00"
+        target[parts[-1]] = sentinel
+        raws[json.dumps(sentinel)] = raw
+    text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    for sentinel, raw in raws.items():
+        assert text.count(sentinel) == 1, sentinel
+        text = text.replace(sentinel, raw)
+    return text + "\n"
+
+
+def _dtype_case(
+    case_id: str,
+    keypath: str,
+    raw: str,
+    want: dict,
+    *,
+    entry: str = "jsonl",
+    note: str | None = None,
+) -> dict:
+    case = {
+        "id": f"config-{case_id}",
+        "rule": "D-B7",
+        "model": L,
+        "entry": entry,
+        "config_set": [[keypath, raw]],
+        "applies_to": CONFIG_CLIS if entry == "jsonl" else CLI_TEXT,
+        "want": want,
+    }
+    case["config_text"] = apply_config_set(L, case["config_set"])
+    if entry == "jsonl":
+        case["jsonl_text"] = _line()
+    notes = [n for n in (note, _DOCKER_TEXT if entry == "jsonl" else None) if n]
+    if notes:
+        case["note"] = "; ".join(notes)
+    return case
+
+
+_PID = 'phoneme_id_map["^"]'  # BOS: every --text input and the JSONL line use it
+_LID = 'language_id_map["ja"]'
+CONFIG_DTYPE_CASES: list[dict] = [
+    # Integer keys (D3: 2.0 is not an integer; D4: a bool is not a number).
+    _dtype_case(
+        "num-speakers-string",
+        "num_speakers",
+        '"2"',
+        _wrong("num_speakers", "string", "integer"),
+        note="the canonical skipped the speaker id bound before B-7",
+    ),
+    _dtype_case(
+        "num-speakers-fraction-zero",
+        "num_speakers",
+        "2.0",
+        _wrong("num_speakers", "number", "integer"),
+        note="a number written with a fraction is not an integer (D3)",
+    ),
+    _dtype_case(
+        "num-speakers-bool",
+        "num_speakers",
+        "true",
+        _wrong("num_speakers", "boolean", "integer"),
+    ),
+    _dtype_case(
+        "num-speakers-array",
+        "num_speakers",
+        "[]",
+        _wrong("num_speakers", "array", "integer"),
+    ),
+    _dtype_case(
+        "num-languages-string",
+        "num_languages",
+        '"2"',
+        _wrong("num_languages", "string", "integer"),
+    ),
+    _dtype_case(
+        "num-symbols-fraction-zero",
+        "num_symbols",
+        "40.0",
+        _wrong("num_symbols", "number", "integer"),
+        note="D14: only an absent or null num_symbols falls back to max(phoneme_id_map) + 1",
+    ),
+    # The id maps (D5: a null map value is wrong-dtype).
+    _dtype_case("lid-map-value-string", _LID, '"0"', _wrong(_LID, "string", "integer")),
+    _dtype_case(
+        "lid-map-value-bool",
+        _LID,
+        "true",
+        _wrong(_LID, "boolean", "integer"),
+        note="the canonical fed lid 1 for ja before B-7",
+    ),
+    _dtype_case(
+        "lid-map-value-fraction-zero",
+        'language_id_map["en"]',
+        "1.0",
+        _wrong('language_id_map["en"]', "number", "integer"),
+    ),
+    _dtype_case(
+        "lid-map-value-null",
+        _LID,
+        "null",
+        _wrong(_LID, "null", "integer"),
+        note="Go read a null map value as 0 before B-7",
+    ),
+    _dtype_case(
+        "lid-map-array",
+        "language_id_map",
+        '["ja","en"]',
+        _wrong("language_id_map", "array", "object"),
+    ),
+    _dtype_case(
+        "lid-map-string",
+        "language_id_map",
+        '"x"',
+        _wrong("language_id_map", "string", "object"),
+    ),
+    _dtype_case(
+        "sid-map-value-string",
+        'speaker_id_map["speaker_0"]',
+        '"0"',
+        _wrong('speaker_id_map["speaker_0"]', "string", "integer"),
+    ),
+    # phoneme_id_map: an object of arrays of integers (D17: config, not phoneme_ids).
+    _dtype_case("pid-map-value-integer", _PID, "1", _wrong(_PID, "integer", "array")),
+    _dtype_case(
+        "pid-map-element-string",
+        f"{_PID}[0]",
+        '"1"',
+        _wrong(f"{_PID}[0]", "string", "integer"),
+    ),
+    _dtype_case(
+        "pid-map-element-fraction-zero",
+        f"{_PID}[0]",
+        "1.0",
+        _wrong(f"{_PID}[0]", "number", "integer"),
+    ),
+    _dtype_case(
+        "pid-map-element-null",
+        'phoneme_id_map["$"][0]',
+        "null",
+        _wrong('phoneme_id_map["$"][0]', "null", "integer"),
+    ),
+    _dtype_case(
+        "pid-map-array",
+        "phoneme_id_map",
+        "[]",
+        _wrong("phoneme_id_map", "array", "object"),
+    ),
+    _dtype_case(
+        "pid-map-value-integer-text",
+        _PID,
+        "1",
+        _wrong(_PID, "integer", "array"),
+        entry="text",
+    ),
+    _dtype_case(
+        "pid-map-element-string-text",
+        f"{_PID}[0]",
+        '"1"',
+        _wrong(f"{_PID}[0]", "string", "integer"),
+        entry="text",
+        note="D17: the canonical said phoneme_ids: wrong-dtype here before B-7",
+    ),
+    _dtype_case(
+        "pid-map-null-text",
+        "phoneme_id_map",
+        "null",
+        _err("config", "missing-field"),
+        entry="text",
+        note="D5 / D10: a null phoneme_id_map is the absent key: --text needs it",
+    ),
+    # phoneme_map: an object of arrays of strings (C++ reads it).
+    _dtype_case(
+        "phoneme-map-value-string",
+        'phoneme_map["a"]',
+        '"b"',
+        _wrong('phoneme_map["a"]', "string", "array"),
+    ),
+    # inference: an object of numbers (an integer is a number).
+    _dtype_case(
+        "inference-string", "inference", '"x"', _wrong("inference", "string", "object")
+    ),
+    _dtype_case(
+        "inference-array",
+        "inference",
+        "[]",
+        _wrong("inference", "array", "object"),
+        note="serde read an empty array as the inference struct (Rust) before B-7",
+    ),
+    _dtype_case(
+        "noise-scale-string",
+        "inference.noise_scale",
+        '"0.667"',
+        _wrong("inference.noise_scale", "string", "number"),
+    ),
+    _dtype_case(
+        "noise-scale-bool",
+        "inference.noise_scale",
+        "true",
+        _wrong("inference.noise_scale", "boolean", "number"),
+    ),
+    _dtype_case(
+        "length-scale-string",
+        "inference.length_scale",
+        '"1"',
+        _wrong("inference.length_scale", "string", "number"),
+    ),
+    _dtype_case(
+        "noise-w-array",
+        "inference.noise_w",
+        "[]",
+        _wrong("inference.noise_w", "array", "number"),
+    ),
+    _dtype_case(
+        "noise-scale-w-string",
+        "inference.noise_scale_w",
+        '"0.8"',
+        _wrong("inference.noise_scale_w", "string", "number"),
+        note="noise_scale_w is the legacy name of noise_w",
+    ),
+    # audio: an object; sample_rate and hop_size integers.
+    _dtype_case("audio-string", "audio", '"x"', _wrong("audio", "string", "object")),
+    _dtype_case(
+        "audio-array",
+        "audio",
+        "[16000,256]",
+        _wrong("audio", "array", "object"),
+        note="serde read the array as the audio struct (sample rate 16000) in Rust before B-7",
+    ),
+    _dtype_case(
+        "sample-rate-string",
+        "audio.sample_rate",
+        '"22050"',
+        _wrong("audio.sample_rate", "string", "integer"),
+        note="the canonical does not read sample_rate (it writes --sample-rate) but checks it (D1)",
+    ),
+    _dtype_case(
+        "sample-rate-fraction",
+        "audio.sample_rate",
+        "22050.5",
+        _wrong("audio.sample_rate", "number", "integer"),
+    ),
+    _dtype_case(
+        "sample-rate-fraction-zero",
+        "audio.sample_rate",
+        "22050.0",
+        _wrong("audio.sample_rate", "number", "integer"),
+    ),
+    _dtype_case(
+        "sample-rate-bool",
+        "audio.sample_rate",
+        "true",
+        _wrong("audio.sample_rate", "boolean", "integer"),
+        note="npm wrote a 1 Hz WAV before B-7",
+    ),
+    _dtype_case(
+        "hop-size-string",
+        "audio.hop_size",
+        '"256"',
+        _wrong("audio.hop_size", "string", "integer"),
+    ),
+    _dtype_case(
+        "hop-size-fraction-zero",
+        "audio.hop_size",
+        "256.0",
+        _wrong("audio.hop_size", "number", "integer"),
+        note="the canonical's resolve_hop_size took 256.0 before B-7 (D3)",
+    ),
+    # D6: integers outside their range.
+    _dtype_case(
+        "sample-rate-zero",
+        "audio.sample_rate",
+        "0",
+        _range("audio.sample_rate", 0, 1),
+        note="Rust and npm wrote a 0 Hz WAV before B-7",
+    ),
+    _dtype_case(
+        "sample-rate-negative",
+        "audio.sample_rate",
+        "-1",
+        _range("audio.sample_rate", -1, 1),
+    ),
+    _dtype_case(
+        "lid-map-value-negative",
+        _LID,
+        "-1",
+        _range(_LID, -1, 0),
+        note="Gather counts a negative id from the end",
+    ),
+    _dtype_case(
+        "num-speakers-negative", "num_speakers", "-1", _range("num_speakers", -1, 0)
+    ),
+    _dtype_case(
+        "num-symbols-past-int32",
+        "num_symbols",
+        str(CONFIG_INT_MAX + 1),
+        _range("num_symbols", CONFIG_INT_MAX + 1, 0),
+        note="every checked integer is at most 2^31 - 1 (C# reads Int32)",
+    ),
+    # Neighbours that still synthesize.
+    _dtype_case(
+        "num-speakers-null",
+        "num_speakers",
+        "null",
+        OK,
+        note="D5: null is the absent key (no speaker id bound)",
+    ),
+    _dtype_case(
+        "num-symbols-null",
+        "num_symbols",
+        "null",
+        OK,
+        note="D14: null is the absent key: the bound is max(phoneme_id_map) + 1",
+    ),
+    _dtype_case(
+        "noise-scale-null",
+        "inference.noise_scale",
+        "null",
+        OK,
+        note="D5: null is the absent key (the default scale)",
+    ),
+    _dtype_case(
+        "audio-null",
+        "audio",
+        "null",
+        OK,
+        note="D5: null is the absent key (sample rate 22050, hop 256)",
+    ),
+    _dtype_case(
+        "length-scale-integer",
+        "inference.length_scale",
+        "1",
+        OK,
+        note='an integer is a number (training writes "length_scale": 1)',
+    ),
+    _dtype_case(
+        "hop-size-zero",
+        "audio.hop_size",
+        "0",
+        OK,
+        note="0 and below fall back to 256 (short-text-contract.toml [trim] default_hop_size)",
+    ),
+    _dtype_case(
+        "ignored-piper-version",
+        "piper_version",
+        "2",
+        OK,
+        note="D2: a key no runtime synthesizes with is not looked at (Go refused it before B-7)",
+    ),
+    _dtype_case(
+        "ignored-espeak",
+        "espeak",
+        '"x"',
+        OK,
+        note="D2 (Go and C# refused it before B-7)",
+    ),
+    _dtype_case(
+        "ignored-prosody-id-map",
+        "prosody_id_map",
+        '{"0":"0"}',
+        OK,
+        note="D2 (Go and C# refused it before B-7)",
+    ),
+    _dtype_case("ignored-dataset", "dataset", "1", OK, note="D2"),
+    _dtype_case("ignored-language-code", "language.code", "1", OK, note="D2"),
+    _dtype_case("ignored-audio-quality", "audio.quality", "1", OK, note="D2"),
+    _dtype_case(
+        "key-case-differs",
+        "Num_Speakers",
+        '"x"',
+        OK,
+        note="D16: keys match exactly; Go's encoding/json matched Num_Speakers to num_speakers before B-7",
+    ),
+]
 
 # Every CLI case. rule = the decision of the B-2 plan (D1..D12) it pins.
 # entry: "jsonl" (the line on stdin) or "text" (--text TEXT --language en).
@@ -565,14 +1005,36 @@ CASES: list[dict] = [
         "entry": "jsonl",
         "jsonl_text": _line(),
         "config_text": '{"audio": {"sample_rate": 22050',
-        "applies_to": ["python_train", "python_runtime", "docker", "cpp", "wasm_npm"],
-        "not_applies": dict.fromkeys(
-            ("rust", "go", "csharp"),
-            "already one line with its own config code; invalid-json is the code of the three Python CLIs, C++ and npm (B-2 item 10)",
-        ),
+        # Every CLI since B-7 (D12): Rust, Go and C# used their own words.
+        "applies_to": CONFIG_CLIS,
         "note": "the docker CLI reads --text only: run it with entry text",
         "want": _err("config", "invalid-json"),
     },
+    *(
+        {
+            "id": case_id,
+            "rule": "D-B7",
+            "model": L,
+            "entry": "jsonl",
+            "jsonl_text": _line(),
+            "config_text": text,
+            "applies_to": CONFIG_CLIS,
+            "note": note,
+            "want": _err("config", "invalid-json"),
+        }
+        for case_id, text, note in (
+            (
+                "config-top-level-array",
+                "[]\n",
+                "B-7 D11: serde read an empty array as the config struct (Rust); the docker CLI reads --text only",
+            ),
+            (
+                "config-top-level-null",
+                "null\n",
+                "B-7 D11: Go read null as an empty config (missing-field); the docker CLI reads --text only",
+            ),
+        )
+    ),
     {
         "id": "config-unreadable",
         "rule": "D11",
@@ -646,6 +1108,7 @@ CASES: list[dict] = [
         "note": "--text needs phoneme_id_map",
         "want": _err("config", "missing-field"),
     },
+    *CONFIG_DTYPE_CASES,
     # --- The model file and the voice cloning files.
     {
         "id": "model-invalid-onnx",
@@ -984,6 +1447,8 @@ CASES: list[dict] = [
     },
 ]
 
+_CASE_BY_ID = {case["id"]: case for case in CASES}
+
 # Public API cases: the value is passed to the runtime's synthesis call
 # (speaker_id / speaker_embedding argument). "caller" is the caller
 # embedding of the model's width; {"fill": "caller", "first": "+inf"} is that
@@ -1065,6 +1530,32 @@ API_CASES: list[dict] = [
         "applies_to": ["c_api"],
         "derived_from": "sid-line-negative",
     },
+    # B-7: the voice is loaded with config_text as its config.json (a file
+    # beside the model, or the text where the API takes one) and, when it
+    # loads, synthesizes the fixture's phoneme ids with no other argument.
+    # No x.0 case: the npm API may read the config with response.json(),
+    # which cannot tell 2.0 from 2 ([config_file.wrong_dtype]
+    # known_differences).
+    *(
+        {
+            "id": f"api-{derived}",
+            "model": L,
+            "config_text": _CASE_BY_ID[derived]["config_text"],
+            "call": {},
+            "applies_to": API,
+            "derived_from": derived,
+        }
+        for derived in (
+            "config-num-speakers-string",
+            "config-lid-map-value-bool",
+            "config-noise-scale-string",
+            "config-pid-map-element-null",
+            "config-audio-array",
+            "config-sample-rate-zero",
+            "config-ignored-piper-version",
+            "config-audio-null",
+        )
+    ),
 ]
 
 # HTTP cases: param is the request parameter (each server's own transport:
@@ -1356,6 +1847,10 @@ def _agrees(case: dict, observed: dict) -> bool:
         return False
     if (observed.get("field"), observed.get("code")) != (want["field"], want["code"]):
         return False
+    if "detail" in want and not observed["error_lines"][-1].startswith(
+        f"piper-plus: config: {want['code']} {want['detail']} ["
+    ):
+        return False
     if observed["output_written"]:
         return False
     if "jsonl_line" in want and observed.get("jsonl_line") != want["jsonl_line"]:
@@ -1384,6 +1879,11 @@ def _expect(case: dict, observed: dict | None) -> dict:
         "inference": field in MODEL_FIELDS,
         "output_written": False,
     }
+    if "detail" in want:
+        # B-7 [config_file.wrong_dtype]: the keypath, the JSON type and the
+        # expected type are part of the line; " [<config path>]" follows.
+        expect["keypath"] = want["keypath"]
+        expect["line_prefix"] += " " + want["detail"]
     if "expect_any" in case:
         expect["expect_any"] = {
             "runtimes": case["expect_any"]["runtimes"],
@@ -1415,6 +1915,8 @@ def _derived_expect(base: dict, kind: str) -> dict:
         "code": base["code"],
         "line_prefix": base["line_prefix"],
     }
+    if "keypath" in base:
+        out["keypath"] = base["keypath"]
     if kind == "http":
         out["status"] = HTTP_STATUS[
             "model" if base["field"] in MODEL_FIELDS else "input"
@@ -1444,7 +1946,14 @@ def build(observed: dict[str, dict], provisional: bool) -> tuple[dict, list[str]
             entry["language"] = case.get("language", TEXT["language"])
         if "stdin_hex" in case:
             entry["stdin_hex"] = case["stdin_hex"]
-        for key in ("flags", "config_text", "config", "config_drop", "model_file"):
+        for key in (
+            "flags",
+            "config_set",
+            "config_text",
+            "config",
+            "config_drop",
+            "model_file",
+        ):
             if key in case:
                 entry[key] = case[key]
         entry["applies_to"] = case["applies_to"]
@@ -1479,7 +1988,9 @@ def build(observed: dict[str, dict], provisional: bool) -> tuple[dict, list[str]
             "Invalid inputs that every runtime refuses before inference, and the "
             "neighbouring inputs that still synthesize. A CLI case runs "
             "<model>.onnx with <model>.onnx.json (or config_text written to a "
-            'file and passed as --config; config "directory": --config names '
+            "file and passed as --config; config_set: the [keypath, raw JSON "
+            "text] pairs config_text was made from, the model's config with "
+            'each value put in place; config "directory": --config names '
             'a directory; config "absent": the model alone in a directory, '
             'no config.json beside it and no --config; config "nonexistent": --config '
             "names a path with no file; config_drop: keys removed from the "
@@ -1490,7 +2001,10 @@ def build(observed: dict[str, dict], provisional: bool) -> tuple[dict, list[str]
             "with the abstract flags of `flags` spelled as flag_names gives "
             "them. expect for an error: exit 1, exactly stderr_error_lines line "
             "on stderr that starts with line_prefix (expect_any lists other "
-            "accepted prefixes for the runtimes it names), no inference "
+            "accepted prefixes for the runtimes it names; a config "
+            "wrong-dtype / out-of-range prefix holds the keypath, the JSON "
+            "type and the expected type, and the line goes on with "
+            "' [<config path>]'), no inference "
             "(inference false; true only for the model's output errors, which "
             "are found after the session runs), no audio written (an existing "
             "file is left as it was). quiet_stderr_lines: with --quiet the "

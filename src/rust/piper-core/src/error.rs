@@ -6,7 +6,10 @@ pub enum PiperError {
     #[error("config file not found: {path}")]
     ConfigNotFound { path: String },
 
-    #[error("invalid config: {reason}")]
+    /// `reason` is a contract line (`piper-plus: config: wrong-dtype (...)`,
+    /// from [`crate::config::VoiceConfig::from_json_str_at`]), which is then
+    /// the message as it is, or a description after `invalid config: `.
+    #[error("{}", invalid_config_message(reason))]
     InvalidConfig { reason: String },
 
     #[error("invalid argument: {reason}")]
@@ -76,6 +79,15 @@ pub enum PiperError {
 
     #[error("WASM error: {0}")]
     Wasm(String),
+}
+
+/// The message of [`PiperError::InvalidConfig`].
+fn invalid_config_message(reason: &str) -> String {
+    if reason.starts_with("piper-plus: ") {
+        reason.to_string()
+    } else {
+        format!("invalid config: {reason}")
+    }
 }
 
 /// The message of [`PiperError::UnsupportedLanguage`].

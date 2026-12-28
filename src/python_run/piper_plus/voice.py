@@ -46,6 +46,7 @@ from .inline_phonemes import (
 )
 from .input_checks import (
     check_language_id,
+    check_loaded_config,
     check_speaker_id,
     parse_speaker_embedding_values,
 )
@@ -1240,7 +1241,16 @@ class PiperVoice:
         config_path: str | Path | None = None,
         use_cuda: bool = False,
     ) -> "PiperVoice":
-        """Load an ONNX model and config."""
+        """Load an ONNX model and config.
+
+        A config.json value of the wrong JSON type, or an integer outside its
+        range, fails the load before the model is read: ``ValueError``
+        ``piper-plus: config: wrong-dtype (<keypath> is <type>, expected
+        <type>) [<config path>]`` / ``out-of-range (...) [<config path>]``
+        (docs/spec/inference-input-contract.toml
+        ``[config_file.wrong_dtype]``). A top level that is not an object is
+        ``piper-plus: config: invalid-json (...)``.
+        """
         if config_path is None:
             candidate = Path(f"{model_path}.json")
             if candidate.exists():
@@ -1250,6 +1260,7 @@ class PiperVoice:
 
         with open(config_path, encoding="utf-8") as config_file:
             config_dict = json.load(config_file)
+        check_loaded_config(config_dict, config_path)
 
         # Parsed before the session is built, so an unsupported phoneme_type
         # fails the load without loading the model (Issue #1082).

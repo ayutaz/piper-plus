@@ -171,11 +171,19 @@ public sealed class PiperConfigTests : IDisposable
         Assert.Equal([10], config.ProsodyIdMap["10"]);
     }
 
-    [Fact]
-    public void MissingAudio_ThrowsException()
+    /// <summary>
+    /// No audio section, or <c>"audio": null</c>, reads as an empty section:
+    /// sample rate 22050 and no hop size (256 at synthesis), as the canonical
+    /// (inference-input-contract.toml <c>[config_file.wrong_dtype]</c>: a
+    /// checked key whose value is null is the absent key; case
+    /// config-audio-null).
+    /// </summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData("\"audio\": null,")]
+    public void MissingOrNullAudio_ReadsTheDefaults(string audio)
     {
-        const string json = """
-        {
+        string json = "{" + audio + """
           "num_speakers": 1,
           "phoneme_id_map": { "_": [0] },
           "inference": { "noise_scale": 0.4, "length_scale": 1.0, "noise_w": 0.5 }
@@ -183,8 +191,9 @@ public sealed class PiperConfigTests : IDisposable
         """;
 
         var path = WriteTempConfig(json, "missing_audio.json");
-        InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => PiperConfig.LoadFromFile(path));
-        Assert.Contains("audio", ex.Message, StringComparison.OrdinalIgnoreCase);
+        PiperConfig config = PiperConfig.LoadFromFile(path);
+        Assert.Equal(22050, config.Audio.SampleRate);
+        Assert.Null(config.Audio.HopSize);
     }
 
     [Fact]

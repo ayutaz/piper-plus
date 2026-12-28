@@ -35,8 +35,10 @@ internal static partial class Program
     /// The line for a config.json that could not be loaded, or <c>null</c>
     /// for an error with no line of its own: a file that went away is
     /// <c>missing</c>, one that cannot be opened or read <c>unreadable</c>,
-    /// and an error the config already words as a contract line
-    /// (<c>piper-plus: config: missing-field</c>, ...) is that line.
+    /// a JSON error <c>invalid-json</c>, and an error the config already
+    /// words as a contract line (<c>piper-plus: config: invalid-json</c> /
+    /// <c>wrong-dtype</c> / <c>out-of-range</c> / <c>missing-field</c>, ...)
+    /// is that line.
     /// </summary>
     /// <param name="ex">What <see cref="Core.Config.PiperConfig.LoadFromFile"/> threw.</param>
     /// <param name="path">The config path.</param>
@@ -46,6 +48,7 @@ internal static partial class Program
         FileNotFoundException or DirectoryNotFoundException => $"piper-plus: config: missing ({path})",
         IOException or UnauthorizedAccessException => $"piper-plus: config: unreadable ({path}: {OneLine(ex.Message)})",
         _ when ex.Message.StartsWith(ContractErrorPrefix, StringComparison.Ordinal) => OneLine(ex.Message),
+        System.Text.Json.JsonException => $"piper-plus: config: invalid-json ({path}: {OneLine(ex.Message)})",
         _ => null,
     };
 

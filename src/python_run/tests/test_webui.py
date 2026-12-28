@@ -551,3 +551,59 @@ class TestSynthesizeLanguageWithoutMap:
                 assert rate > 0 and audio.size > 0
         warnings = [r for r in caplog.records if "language_id_map" in r.getMessage()]
         assert len(warnings) == 1, [r.getMessage() for r in warnings]
+
+
+_INVALID_INPUT_CASES = {
+    c["id"]: c
+    for c in json.loads(
+        (_FIXTURE_DIR / "invalid_input_cases.json").read_text(encoding="utf-8")
+    )["cases"]
+    if "python_runtime" in c.get("applies_to", [])
+}
+
+
+def _model_with_config_text(tmp_path: Path, case: dict) -> tuple[str, Path]:
+    """The case's model copied with its ``config_text`` as ``<model>.json``
+    (written as it is), so the voice cache and the ORT cache stay out of the
+    fixture directory."""
+    import shutil
+
+    model = tmp_path / f"{case['model']}.onnx"
+    shutil.copyfile(_FIXTURE_DIR / model.name, model)
+    config = tmp_path / f"{model.name}.json"
+    config.write_text(case["config_text"], encoding="utf-8")
+    return str(model), config
+
+
+@pytest.mark.skipif(not WEBUI_AVAILABLE, reason="WebUI dependencies not installed")
+class TestConfigWrongDtype:
+    """docs/spec/inference-input-contract.toml [config_file.wrong_dtype]: a
+    config.json value of the wrong type is the voice's one line (shared cases
+    of tests/fixtures/onnx_io_kinds/invalid_input_cases.json)."""
+
+    @pytest.fixture(autouse=True)
+    def _no_cache(self, monkeypatch):
+        monkeypatch.setenv("PIPER_PLUS_DISABLE_CACHE", "1")
+        monkeypatch.setenv("PIPER_PLUS_DISABLE_WARMUP", "1")
+
+    @pytest.mark.parametrize(
+        "case_id", ["config-num-speakers-string", "config-sample-rate-zero"]
+    )
+    def test_synthesis_is_the_config_line(self, case_id, tmp_path):
+        case = _INVALID_INPUT_CASES[case_id]
+        model, config = _model_with_config_text(tmp_path, case)
+        with pytest.raises(gr.Error) as excinfo:
+            synthesize_speech("a bad cab", model, 0, 1.0, 0.667, 0.8, "en")
+        message = getattr(excinfo.value, "message", str(excinfo.value))
+        assert message == f"{case['expect']['line_prefix']} [{config}]"
+
+    def test_sliders_fall_back_with_the_config_line(self, tmp_path, caplog):
+        import logging
+
+        case = _INVALID_INPUT_CASES["config-noise-scale-string"]
+        model, _ = _model_with_config_text(tmp_path, case)
+        with caplog.at_level(logging.WARNING):
+            assert get_model_scales(model) == pytest.approx((1.0, 0.4, 0.5))
+        assert any(
+            case["expect"]["line_prefix"] in r.getMessage() for r in caplog.records
+        ), [r.getMessage() for r in caplog.records]

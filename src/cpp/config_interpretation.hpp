@@ -13,6 +13,9 @@
 //     phonemized as multilingual); anything else fails the load.
 //   * resolveSpeakerEmbeddingDim(): the width of the speaker_embedding input,
 //     from the model graph and the config's optional `speaker_embedding_dim`.
+//   * checkConfigDtypes(): the JSON type and range of every config.json value
+//     the runtime synthesizes with, right after the parse (B-7,
+//     [config_file.wrong_dtype]).
 //
 // Contract: docs/spec/inference-input-contract.toml. Cases:
 // tests/fixtures/config/config_interpretation_cases.json (canonical reader:
@@ -30,6 +33,7 @@
 #ifndef PIPER_PLUS_CONFIG_INTERPRETATION_HPP
 #define PIPER_PLUS_CONFIG_INTERPRETATION_HPP
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <stdexcept>
@@ -65,14 +69,44 @@ struct ScaleOverrides {
 
 namespace config_detail {
 
+// The JSON type of a parsed value as the wrong-dtype line names it: null /
+// boolean / integer (a number written without a fraction or an exponent,
+// nlohmann's number_integer and number_unsigned) / number (number_float) /
+// string / array / object.
+inline const char* jsonTypeName(const nlohmann::json& value) {
+    switch (value.type()) {
+        case nlohmann::json::value_t::null:
+            return "null";
+        case nlohmann::json::value_t::boolean:
+            return "boolean";
+        case nlohmann::json::value_t::number_integer:
+        case nlohmann::json::value_t::number_unsigned:
+            return "integer";
+        case nlohmann::json::value_t::number_float:
+            return "number";
+        case nlohmann::json::value_t::string:
+            return "string";
+        case nlohmann::json::value_t::array:
+            return "array";
+        default:
+            return "object";
+    }
+}
+
+// "piper-plus: config: wrong-dtype (<keypath> is <type>, expected <type>)".
+inline std::runtime_error wrongDtype(const std::string& keypath, const nlohmann::json& value,
+                                     const char* expected) {
+    return std::runtime_error("piper-plus: config: wrong-dtype (" + keypath + " is " +
+                              jsonTypeName(value) + ", expected " + expected + ")");
+}
+
 // Reads `section[key]` into `out` when it is a number. A null value counts as
-// absent; any other type is a broken config.
+// absent; any other type is a broken config (a bool is not a number).
 inline bool readScale(const nlohmann::json& section, const char* key, float& out) {
     const auto it = section.find(key);
     if (it == section.end() || it->is_null()) return false;
     if (!it->is_number()) {
-        throw std::runtime_error(std::string("piper-plus: config: inference.") + key +
-                                 " must be a number, got " + it->dump());
+        throw wrongDtype(std::string("inference.") + key, *it, "number");
     }
     out = it->get<float>();
     return true;
@@ -97,6 +131,168 @@ inline InferenceScales resolveInferenceScales(const nlohmann::json& configRoot,
     if (explicitScales.lengthScale) scales.lengthScale = *explicitScales.lengthScale;
     if (explicitScales.noiseW) scales.noiseW = *explicitScales.noiseW;
     return scales;
+}
+
+// ---------------------------------------------------------------------------
+// value types (B-7)
+// ---------------------------------------------------------------------------
+
+// Every integer of a checked key is at most 2^31 - 1 (C# reads Int32).
+constexpr int64_t CONFIG_INT_MAX = 2147483647;
+
+namespace config_detail {
+
+// `parent["key"]`: the map key as a JSON string, with only '"', '\' and
+// U+0000..U+001F escaped (\" \\ \b \f \n \r \t, else \u00xx in
+// lower-case hex); every other byte as is.
+inline std::string mapKeyPath(const std::string& parent, const std::string& key) {
+    static const char* const kHex = "0123456789abcdef";
+    std::string out = parent + "[\"";
+    for (const char ch : key) {
+        const auto byte = static_cast<unsigned char>(ch);
+        switch (ch) {
+            case '"':
+                out += "\\\"";
+                break;
+            case '\\':
+                out += "\\\\";
+                break;
+            case '\b':
+                out += "\\b";
+                break;
+            case '\f':
+                out += "\\f";
+                break;
+            case '\n':
+                out += "\\n";
+                break;
+            case '\r':
+                out += "\\r";
+                break;
+            case '\t':
+                out += "\\t";
+                break;
+            default:
+                if (byte < 0x20) {
+                    out += "\\u00";
+                    out += kHex[byte >> 4];
+                    out += kHex[byte & 0x0f];
+                } else {
+                    out += ch;
+                }
+        }
+    }
+    return out + "\"]";
+}
+
+// An integer in [minimum, CONFIG_INT_MAX] (no lower bound without
+// `minimum`); a bool or a number with a fraction / exponent is wrong-dtype.
+inline void checkConfigInt(const std::string& keypath, const nlohmann::json& value,
+                           std::optional<int64_t> minimum) {
+    if (!value.is_number_integer()) throw wrongDtype(keypath, value, "integer");
+    // nlohmann parses a literal without a sign as number_unsigned (up to
+    // 2^64 - 1), one with a minus as number_integer.
+    const bool inRange =
+        value.is_number_unsigned()
+            ? value.get<uint64_t>() <= static_cast<uint64_t>(CONFIG_INT_MAX) &&
+                  (!minimum || static_cast<int64_t>(value.get<uint64_t>()) >= *minimum)
+            : value.get<int64_t>() <= CONFIG_INT_MAX &&
+                  (!minimum || value.get<int64_t>() >= *minimum);
+    if (inRange) return;
+    const std::string expected =
+        minimum ? std::to_string(*minimum) + " to " + std::to_string(CONFIG_INT_MAX)
+                : "at most " + std::to_string(CONFIG_INT_MAX);
+    throw std::runtime_error("piper-plus: config: out-of-range (" + keypath + " is " +
+                             value.dump() + ", expected " + expected + ")");
+}
+
+// The member `key` of `object`, or nullptr when it is absent or null (a
+// checked key whose value is null is the absent key).
+inline const nlohmann::json* presentMember(const nlohmann::json& object, const char* key) {
+    const auto it = object.find(key);
+    if (it == object.end() || it->is_null()) return nullptr;
+    return &*it;
+}
+
+// The object at `keypath`, or nullptr when it is absent or null; any other
+// type is wrong-dtype.
+inline const nlohmann::json* checkedObject(const nlohmann::json& object, const char* key,
+                                           const std::string& keypath) {
+    const nlohmann::json* value = presentMember(object, key);
+    if (value && !value->is_object()) throw wrongDtype(keypath, *value, "object");
+    return value;
+}
+
+}  // namespace config_detail
+
+// Refuses a config.json value of the wrong JSON type or range
+// (docs/spec/inference-input-contract.toml [config_file.wrong_dtype]; the
+// canonical is src/python/piper_train/ort_utils.py check_config_dtypes).
+// The keys are checked in the contract's order and the first wrong one
+// throws "piper-plus: config: wrong-dtype (<keypath> is <type>, expected
+// <type>)" or "piper-plus: config: out-of-range (<keypath> is <value>,
+// expected <range>)"; loadVoice() adds " [<config path>]". Keys not listed
+// (dataset, espeak, language, piper_version, prosody_*, audio.quality,
+// unknown keys) are not looked at; phoneme_type and speaker_embedding_dim keep
+// their own codes. C++ alone also checks inference.phoneme_silence (an object
+// of numbers), the one key it alone synthesizes with (known difference
+// cpp-phoneme-silence). `configRoot` is an object (invalid-json otherwise).
+inline void checkConfigDtypes(const nlohmann::json& configRoot) {
+    using namespace config_detail;
+    if (const auto* audio = checkedObject(configRoot, "audio", "audio")) {
+        if (const auto* rate = presentMember(*audio, "sample_rate")) {
+            checkConfigInt("audio.sample_rate", *rate, 1);
+        }
+        if (const auto* hop = presentMember(*audio, "hop_size")) {
+            // 0 and below fall back to 256 (configHopSize).
+            checkConfigInt("audio.hop_size", *hop, std::nullopt);
+        }
+    }
+    if (const auto* inference = checkedObject(configRoot, "inference", "inference")) {
+        for (const char* key : {"noise_scale", "length_scale", "noise_w", "noise_scale_w"}) {
+            const auto* value = presentMember(*inference, key);
+            if (value && (!value->is_number())) {
+                throw wrongDtype(std::string("inference.") + key, *value, "number");
+            }
+        }
+        if (const auto* silence =
+                checkedObject(*inference, "phoneme_silence", "inference.phoneme_silence")) {
+            for (const auto& item : silence->items()) {
+                if (!item.value().is_number()) {
+                    throw wrongDtype(mapKeyPath("inference.phoneme_silence", item.key()),
+                                     item.value(), "number");
+                }
+            }
+        }
+    }
+    for (const char* key : {"num_speakers", "num_languages", "num_symbols"}) {
+        if (const auto* value = presentMember(configRoot, key)) checkConfigInt(key, *value, 0);
+    }
+    for (const char* key : {"speaker_id_map", "language_id_map"}) {
+        if (const auto* idMap = checkedObject(configRoot, key, key)) {
+            for (const auto& item : idMap->items()) {
+                checkConfigInt(mapKeyPath(key, item.key()), item.value(), 0);
+            }
+        }
+    }
+    for (const char* key : {"phoneme_id_map", "phoneme_map"}) {
+        const auto* table = checkedObject(configRoot, key, key);
+        if (!table) continue;
+        const bool ids = std::string(key) == "phoneme_id_map";
+        for (const auto& item : table->items()) {
+            const std::string path = mapKeyPath(key, item.key());
+            if (!item.value().is_array()) throw wrongDtype(path, item.value(), "array");
+            std::size_t i = 0;
+            for (const auto& element : item.value()) {
+                const std::string at = path + "[" + std::to_string(i++) + "]";
+                if (ids) {
+                    checkConfigInt(at, element, 0);
+                } else if (!element.is_string()) {
+                    throw wrongDtype(at, element, "string");
+                }
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

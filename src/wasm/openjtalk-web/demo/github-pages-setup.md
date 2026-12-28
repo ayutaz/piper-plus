@@ -33,8 +33,9 @@ npm ci --ignore-scripts --no-audit --no-fund
 npm run build:wasm:multilingual
 ```
 
-The script writes `dist/rust-wasm/`. It requires `wasm-pack`; the CI workflow
-installs it with `cargo install wasm-pack --locked`.
+The script writes `dist/rust-wasm/`. It requires `wasm-pack`; the CI workflows
+install the prebuilt wasm-pack 0.15.0 with `taiki-e/install-action`, and the
+script passes the cargo features after `--` as they do.
 
 To inspect the local pages with the required response headers:
 

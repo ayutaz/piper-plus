@@ -34,8 +34,11 @@
  * is one `piper-plus: ...` line and exit 1. A --config path with no file is
  * `piper-plus: config: missing`, one that cannot be read (a directory)
  * `config: unreadable`, a file that is not a JSON object `config:
- * invalid-json`; a --model path with no file is `piper-plus: model:
- * missing`, a file onnxruntime cannot load `model: invalid-onnx`
+ * invalid-json`, a value of the wrong JSON type `config: wrong-dtype
+ * (<keypath> is <type>, expected <type>) [<path>]` (or `out-of-range`;
+ * [config_file.wrong_dtype], src/config-contract.js checkConfigDtypes); a
+ * --model path with no file is `piper-plus: model: missing`, a file
+ * onnxruntime cannot load `model: invalid-onnx`
  * (docs/spec/inference-input-contract.toml [config_file], [model_file]).
  *
  * A scale outside its range (NaN and infinities included) exits 1 with
@@ -171,7 +174,6 @@ import { resolveEntryLanguageCode, resolveEntryLanguageId } from '../src/languag
 import {
   checkSpeakerIdRange,
   configNumSymbols,
-  jsonTypeName,
   parseJsonlLine,
   readJsonlId,
   readJsonlPhonemeIds,
@@ -179,7 +181,12 @@ import {
   splitJsonlLines,
 } from '../src/jsonl-input.js';
 import { emitModelNotice, getModelNotice } from '../src/model-manager.js';
-import { parseConfigJson, resolvePhonemeType, resolveScales } from '../src/config-contract.js';
+import {
+  configSampleRate,
+  loadConfigText,
+  resolvePhonemeType,
+  resolveScales,
+} from '../src/config-contract.js';
 
 const HELP = `Usage: piper-plus --model <onnx> --config <json> --json-input [--output-file <wav>]
 
@@ -497,9 +504,12 @@ async function readStdinBytes(input) {
 }
 
 /**
- * config.json, or one `piper-plus: config: <code> (<path>: <reason>)` error:
- * missing (no file), unreadable (a directory, no permission), invalid-json
- * (not JSON, or not an object at the top level).
+ * config.json, or one `piper-plus: config: <code> ...` error: missing (no
+ * file), unreadable (a directory, no permission), invalid-json (not JSON,
+ * or not an object at the top level), wrong-dtype / out-of-range (a value
+ * of the wrong type, `(<keypath> is <type>, expected <type>) [<path>]`;
+ * inference-input-contract.toml [config_file.wrong_dtype]). The text is
+ * read as is, so `2.0` for an integer key is wrong-dtype.
  */
 function readConfigFile(path) {
   let text;
@@ -509,18 +519,11 @@ function readConfigFile(path) {
     const code = err?.code === 'ENOENT' ? 'missing' : 'unreadable';
     throw new CliError(`config: ${code} (${path}: ${err.message})`);
   }
-  let config;
   try {
-    config = parseConfigJson(text);
+    return loadConfigText(text, path);
   } catch (err) {
-    throw new CliError(`config: invalid-json (${path}: ${err.message})`);
+    throw new CliError(err.message);
   }
-  if (config === null || typeof config !== 'object' || Array.isArray(config)) {
-    throw new CliError(
-      `config: invalid-json (${path}: the top level is ${jsonTypeName(config)}, expected an object)`,
-    );
-  }
-  return config;
 }
 
 /** A failed InferenceSession.create(): `model: missing` or `model: invalid-onnx`. */
@@ -585,7 +588,8 @@ async function main() {
   } catch (err) {
     throw new CliError(err.message);
   }
-  const sampleRate = config?.audio?.sample_rate ?? 22050;
+  // Checked when config.json was read: an integer >= 1, else 22050.
+  const sampleRate = configSampleRate(config);
 
   const ort = await loadOrt();
   // Before the first session: onnxruntime-node creates its ORT environment

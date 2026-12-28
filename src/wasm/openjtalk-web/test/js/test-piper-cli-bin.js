@@ -28,6 +28,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
+import { configSampleRate } from "../../src/config-contract.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const BIN = resolve(__dirname, "../../bin/piper-cli.js");
@@ -228,10 +229,15 @@ describe("piper-plus bin: JSONL / config preflight", () => {
   });
 
   it("config missing audio.sample_rate falls back to default in bin source", () => {
-    // Smoke-check via reading the source. The bin uses `?? 22050` as the
-    // fallback so the runtime can still write a WAV even on minimal configs.
+    // Smoke-check via reading the source. The bin takes the sample rate
+    // checked when config.json was read (configSampleRate), whose fallback
+    // is 22050 so the runtime can still write a WAV even on minimal configs.
     const content = readFileSync(BIN, "utf8");
-    assert.match(content, /config\?\.audio\?\.sample_rate\s*\?\?\s*22050/);
+    assert.match(content, /const sampleRate = configSampleRate\(config\);/);
+    assert.equal(configSampleRate({}), 22050);
+    assert.equal(configSampleRate({ audio: null }), 22050);
+    assert.equal(configSampleRate({ audio: { sample_rate: null } }), 22050);
+    assert.equal(configSampleRate({ audio: { sample_rate: 16000 } }), 16000);
   });
 
   it("sid / lid are not gated on config num_speakers / num_languages", () => {

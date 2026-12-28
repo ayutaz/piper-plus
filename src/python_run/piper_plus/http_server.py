@@ -55,6 +55,8 @@ from .input_checks import (
     LANGUAGE_ID_OUT_OF_RANGE_ERROR,
     SPEAKER_EMBEDDING_WRONG_DTYPE_ERROR,
     check_speaker_id,
+    default_config_path,
+    load_config_json,
     parse_speaker_embedding_values,
 )
 from .phonemize.ssml import SSMLInputError, SSMLParser
@@ -773,7 +775,19 @@ def main() -> None:
     print_model_notice(model_arg, args.model)
 
     try:
-        voice = PiperVoice.load(args.model, config_path=args.config, use_cuda=args.cuda)
+        try:
+            voice = PiperVoice.load(
+                args.model, config_path=args.config, use_cuda=args.cuda
+            )
+        except (OSError, ValueError) as exc:
+            if isinstance(exc, ValueError) and str(exc).startswith("piper-plus: "):
+                raise
+            # As ``python -m piper_plus``: a config.json that is missing,
+            # unreadable or not JSON is named by its one line
+            # (inference-input-contract.toml [config_file]); anything else
+            # is raised as it is.
+            load_config_json(args.config or default_config_path(args.model))
+            raise
     except ValueError as exc:
         # A load error such as ``piper-plus: speaker_embedding: dim-unknown``
         # is one stderr line and exit 1, as in ``python -m piper_plus``.

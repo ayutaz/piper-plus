@@ -384,15 +384,12 @@ impl WasmPhonemizer {
     /// - `INTERNAL_ERROR` — unexpected failure
     #[wasm_bindgen(constructor)]
     pub fn new(config_json: &str) -> Result<WasmPhonemizer, JsValue> {
-        let config: VoiceConfig = serde_json::from_str(config_json).map_err(|e| {
-            create_wasm_error(
-                ERROR_CONFIG_PARSE,
-                &format!(
-                    "Failed to parse config.json: {e}. \
-                     Ensure the JSON is valid and contains 'phoneme_id_map'."
-                ),
-            )
-        })?;
+        // The same reading and type checks as every other config entry
+        // (`docs/spec/inference-input-contract.toml` `[config_file]`): the
+        // message is the contract line (`piper-plus: config: invalid-json` /
+        // `wrong-dtype` / `out-of-range` / `unsupported-phoneme-type`).
+        let config = VoiceConfig::from_json_str(config_json)
+            .map_err(|e| create_wasm_error(ERROR_CONFIG_PARSE, &e.to_string()))?;
 
         // Schema validation (MS3-2)
         config
@@ -2526,6 +2523,65 @@ mod wasm_tests {
         let code =
             js_sys::Reflect::get(&err, &"code".into()).expect("error should have a code property");
         assert_eq!(code.as_string().unwrap(), "CONFIG_PARSE_ERROR");
+        let message = js_sys::Reflect::get(&err, &"message".into()).unwrap();
+        assert!(
+            message
+                .as_string()
+                .unwrap()
+                .starts_with("piper-plus: config: invalid-json ("),
+            "{message:?}"
+        );
+    }
+
+    /// B-7 (`docs/spec/inference-input-contract.toml`
+    /// `[config_file.wrong_dtype]`): the constructor reads the config as
+    /// `VoiceConfig::from_json_str` does, and its message is the contract
+    /// line. A null checked key is the absent key.
+    #[wasm_bindgen_test]
+    fn test_wasm_phonemizer_config_dtypes() {
+        let base: serde_json::Value = serde_json::from_str(&make_test_config()).unwrap();
+        let cases = [
+            (
+                "language_id_map",
+                serde_json::json!({"ja": true}),
+                Some(
+                    "piper-plus: config: wrong-dtype (language_id_map[\"ja\"] is boolean, \
+                     expected integer)",
+                ),
+            ),
+            (
+                "phoneme_id_map",
+                serde_json::json!({"^": [1], "_": [0], "$": ["2"]}),
+                Some(
+                    "piper-plus: config: wrong-dtype (phoneme_id_map[\"$\"][0] is string, \
+                     expected integer)",
+                ),
+            ),
+            (
+                "audio",
+                serde_json::json!({"sample_rate": 0}),
+                Some(
+                    "piper-plus: config: out-of-range (audio.sample_rate is 0, expected 1 to \
+                     2147483647)",
+                ),
+            ),
+            ("num_speakers", serde_json::Value::Null, None),
+        ];
+        for (key, value, want) in cases {
+            let mut config = base.clone();
+            config[key] = value;
+            let result = WasmPhonemizer::new(&config.to_string());
+            match want {
+                Some(want) => {
+                    let err = result.err().unwrap_or_else(|| panic!("{key}: loaded"));
+                    let code = js_sys::Reflect::get(&err, &"code".into()).unwrap();
+                    assert_eq!(code.as_string().unwrap(), "CONFIG_PARSE_ERROR", "{key}");
+                    let message = js_sys::Reflect::get(&err, &"message".into()).unwrap();
+                    assert_eq!(message.as_string().unwrap(), want, "{key}");
+                }
+                None => assert!(result.is_ok(), "{key}: a null key must load"),
+            }
+        }
     }
 
     #[wasm_bindgen_test]
@@ -2806,9 +2862,12 @@ mod wasm_tests {
         // .message property (inherited from Error)
         let message = js_sys::Reflect::get(&err, &"message".into()).unwrap();
         let msg_str = message.as_string().unwrap();
+        // The config contract line (`docs/spec/inference-input-contract.toml`
+        // `[config_file]`, B-7): the constructor reads a string, so the
+        // reason has no path.
         assert!(
-            msg_str.contains("config.json"),
-            "message should mention config.json: {msg_str}",
+            msg_str.starts_with("piper-plus: config: invalid-json (") && msg_str.ends_with(')'),
+            "message should be the invalid-json line: {msg_str}",
         );
     }
 

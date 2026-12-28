@@ -700,7 +700,8 @@ internal static partial class Program
                     }
                     catch (Exception ex)
                     {
-                        LogError($"Failed to load config: {ex.Message}");
+                        // Any other failure to load is one contract line too.
+                        Console.Error.WriteLine($"piper-plus: config: unreadable ({configPath}: {OneLine(ex.Message)})");
                         Environment.ExitCode = 1;
                         return Environment.ExitCode;
                     }

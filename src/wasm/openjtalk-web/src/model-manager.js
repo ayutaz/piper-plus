@@ -5,6 +5,8 @@
  * shortcut aliases, progress tracking during download, and IndexedDB caching.
  */
 
+import { checkConfig, readConfigResponse } from "./config-contract.js";
+
 const DB_NAME = "piper-plus-models";
 const STORE_NAME = "models";
 const DICT_STORE = "dictionaries";
@@ -486,6 +488,10 @@ export class ModelManager {
    * @param {Object} [options]
    * @param {Function} [options.onProgress] - ({loaded, total, percentage}) => void
    * @returns {Promise<{modelData: ArrayBuffer, config: Object, notice: readonly string[]|null}>}
+   * @throws {Error} `piper-plus: config: invalid-json (<url>: ...)` and
+   *   `piper-plus: config: wrong-dtype / out-of-range (...) [<url>]` for a
+   *   config.json that is not a JSON object or holds a value of the wrong
+   *   type, before the model is downloaded.
    */
   async loadModel(modelNameOrUrl, options = {}) {
     const { onProgress } = options;
@@ -500,15 +506,19 @@ export class ModelManager {
 
     emitModelNotice(notice, { showModelNotice: this._showModelNotice });
 
-    // Try the cache first.
+    // Try the cache first. A cached config is checked again (an entry an
+    // older version stored was not), with the URL it came from.
     const cached = await this.getFromCache(cacheKey);
     if (cached) {
+      checkConfig(cached.config, configUrl);
       return { ...cached, notice };
     }
 
     // Download config with fallback (small, no progress tracking needed).
+    let fetchedConfigUrl = configUrl;
     let configResponse = await fetch(configUrl);
     if (configResponse.status === 404 && configFallbackUrl) {
+      fetchedConfigUrl = configFallbackUrl;
       configResponse = await fetch(configFallbackUrl);
     }
     if (!configResponse.ok) {
@@ -517,7 +527,9 @@ export class ModelManager {
         `Failed to fetch model config from ${tried}: ${configResponse.status} ${configResponse.statusText}`
       );
     }
-    const config = await configResponse.json();
+    // Checked before the model is downloaded: invalid-json, wrong-dtype,
+    // out-of-range (inference-input-contract.toml [config_file.wrong_dtype]).
+    const config = await readConfigResponse(configResponse, fetchedConfigUrl);
 
     // Download model with progress tracking.
     const modelData = await fetchWithProgress(modelUrl, onProgress);

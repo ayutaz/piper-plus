@@ -6,8 +6,12 @@
 // names csharp. An error case throws, on every synthesis method, an exception
 // whose message starts with the case's line_prefix, before the session runs
 // (no feed reaches PiperSession.FeedObserver); a success case feeds the
-// case's values. The expected outcomes are those of the CLI case each one is
-// derived_from, taken from the training-side reference by the generator.
+// case's values. A case with config_text loads that text as the model's
+// config.json: an error case of the config ([config_file.wrong_dtype]) fails
+// PiperConfig.LoadFromFile with the case's line and " [<config path>]", before
+// any session exists. The expected outcomes are those of the CLI case each
+// one is derived_from, taken from the training-side reference by the
+// generator.
 
 using System.Text.Json;
 using Microsoft.ML.OnnxRuntime;
@@ -44,6 +48,8 @@ public sealed class InvalidInputApiTests
         {
             "api-sid-negative", "api-sid-at-num-speakers", "api-sid-at-num-speakers-zero-shot",
             "api-sid-single-speaker", "api-sid-and-embedding", "api-emb-empty",
+            "api-config-num-speakers-string", "api-config-sample-rate-zero", "api-config-audio-null",
+            "api-config-ignored-piper-version",
         })
         {
             Assert.Contains(id, ids);
@@ -62,10 +68,28 @@ public sealed class InvalidInputApiTests
         {
             string modelPath = Path.Join(dir, "model.onnx");
             string model = c.GetProperty("model").GetString()!;
+            string configPath = modelPath + ".json";
             File.Copy(RepoFile($"tests/fixtures/onnx_io_kinds/{model}.onnx"), modelPath);
-            File.Copy(RepoFile($"tests/fixtures/onnx_io_kinds/{model}.onnx.json"), modelPath + ".json");
+            if (c.TryGetProperty("config_text", out JsonElement configText))
+            {
+                // Written as is: parsing and writing it again would turn 2.0 into 2.
+                File.WriteAllText(configPath, configText.GetString());
+            }
+            else
+            {
+                File.Copy(RepoFile($"tests/fixtures/onnx_io_kinds/{model}.onnx.json"), configPath);
+            }
+
+            if (expect.TryGetProperty("keypath", out _))
+            {
+                // A config value of the wrong type fails the load, before any session.
+                Exception loadError = Assert.ThrowsAny<Exception>(() => PiperConfig.LoadFromFile(configPath));
+                Assert.Equal($"{expect.GetProperty("line_prefix").GetString()} [{configPath}]", loadError.Message);
+                return;
+            }
+
             InferenceSession onnx = ChildProcessGate.Open(() => SessionFactory.Create(modelPath));
-            using var loaded = new PiperModel(onnx, PiperConfig.LoadFromFile(modelPath + ".json"));
+            using var loaded = new PiperModel(onnx, PiperConfig.LoadFromFile(configPath));
             var feeds = new List<Dictionary<string, double[]>>();
             var session = new PiperSession(loaded)
             {

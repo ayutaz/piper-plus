@@ -25,7 +25,7 @@ from ..config import (
     resolve_speaker_embedding_dim,
     session_speaker_embedding_dim,
 )
-from ..input_checks import config_num_speakers
+from ..input_checks import check_loaded_config, config_num_speakers
 from ..util import audio_float_to_int16 as _voice_audio_float_to_int16
 
 # PiperVoice's session, warmup and short-text steps, so this engine (and the
@@ -76,24 +76,34 @@ def audio_float_to_int16(
 
 
 def load_config(config_path: str | Path) -> dict:
-    """Load a model ``config.json`` file."""
+    """Load a model ``config.json`` file.
+
+    A value of the wrong JSON type, or an integer outside its range, is a
+    ``ValueError`` ``piper-plus: config: wrong-dtype`` / ``out-of-range``
+    followed by `` [<config_path>]``, and a top level that is not an object
+    ``piper-plus: config: invalid-json``
+    (:func:`piper_plus.input_checks.check_loaded_config`).
+    """
     with open(config_path, encoding="utf-8") as f:
-        return json.load(f)
+        config = json.load(f)
+    return check_loaded_config(config, config_path)
 
 
 def get_sample_rate(config: dict) -> int:
-    """Return the audio sample rate from a config dict (default 22050)."""
-    return config.get("audio", {}).get("sample_rate", 22050)
+    """Return the audio sample rate from a config dict (default 22050; a
+    null ``audio`` or ``sample_rate`` is the absent one)."""
+    rate = (config.get("audio") or {}).get("sample_rate")
+    return 22050 if rate is None else rate
 
 
 def get_language_id_map(config: dict) -> dict[str, int]:
     """Return the language-to-ID mapping from a config dict."""
-    return config.get("language_id_map", {})
+    return config.get("language_id_map") or {}
 
 
 def get_speaker_id_map(config: dict) -> dict[str, int]:
     """Return the speaker name-to-ID mapping from a config dict."""
-    return config.get("speaker_id_map", {})
+    return config.get("speaker_id_map") or {}
 
 
 # ---------------------------------------------------------------------------

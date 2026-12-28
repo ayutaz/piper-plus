@@ -1016,9 +1016,10 @@ bool appliesToCApi(const json& c) {
 }
 
 struct CApiModel {
-    explicit CApiModel(const std::string& name)
+    // `configPath`: the config.json to load with (empty: the model's own).
+    explicit CApiModel(const std::string& name, const std::string& configPath = {})
         : model(kRoot + "/tests/fixtures/onnx_io_kinds/" + name + ".onnx"),
-          config(model + ".json") {
+          config(configPath.empty() ? model + ".json" : configPath) {
         PiperPlusConfig cfg{};
         cfg.model_path = model.c_str();
         cfg.config_path = config.c_str();
@@ -1052,7 +1053,11 @@ PiperPlusSynthOptions apiCallOptions(const json& call, int64_t width,
 // docs/spec/onnx-io-signature.toml [runtime_feed.invalid_input]: every
 // api_cases entry of tests/fixtures/onnx_io_kinds/invalid_input_cases.json
 // that applies to c_api, through piper_plus_synthesize,
-// piper_plus_synthesize_streaming and piper_plus_synth_start. An error case
+// piper_plus_synthesize_streaming and piper_plus_synth_start. A case with
+// `config_text` loads that text as config.json; one of them with an error
+// ([config_file.wrong_dtype], api-config-*) fails piper_plus_create itself
+// with PIPER_PLUS_ERR_CONFIG, no engine, and piper_plus_get_last_error() the
+// case's line_prefix, one space and "[<config path>]". Any other error case
 // returns PIPER_PLUS_ERR_TEXT (the ABI's code for a speaker_id out of range)
 // with piper_plus_get_last_error() starting with the case's line_prefix and no
 // ORT run; a success case feeds `feed`. Each case first synthesizes with
@@ -1066,12 +1071,29 @@ TEST(OnnxIoKinds, CApiInvalidInputCases) {
         if (!appliesToCApi(c)) continue;
         const std::string id = c.at("id").get<std::string>();
         SCOPED_TRACE(id);
-        CApiModel m(c.at("model").get<std::string>());
+        const json& expect = c.at("expect");
+        std::string configPath;
+        if (c.contains("config_text")) {
+            const auto dir = std::filesystem::temp_directory_path() / ("piper_c_api_" + id);
+            std::filesystem::create_directories(dir);
+            configPath = (dir / "config.json").string();
+            // As written: parsing it again would turn 2.0 into 2.
+            std::ofstream(configPath, std::ios::binary | std::ios::trunc)
+                << c.at("config_text").get<std::string>();
+        }
+        CApiModel m(c.at("model").get<std::string>(), configPath);
+        if (!configPath.empty() && !expect.contains("feed")) {
+            EXPECT_EQ(m.status, PIPER_PLUS_ERR_CONFIG);
+            EXPECT_EQ(m.engine, nullptr);
+            EXPECT_EQ(std::string(piper_plus_get_last_error()),
+                      expect.at("line_prefix").get<std::string>() + " [" + configPath + "]");
+            ++checked;
+            continue;
+        }
         ASSERT_EQ(m.status, PIPER_PLUS_OK) << piper_plus_get_last_error();
         std::vector<float> embedding;
         const PiperPlusSynthOptions opts = apiCallOptions(
             c.at("call"), fixture.at("embedding_files").at("width").get<int64_t>(), embedding);
-        const json& expect = c.at("expect");
 
         // The previous call of the engine: speaker 1, which every model of
         // these cases accepts (num_speakers 2, or 1 with no upper bound).
@@ -1126,7 +1148,7 @@ TEST(OnnxIoKinds, CApiInvalidInputCases) {
         }
         ++checked;
     }
-    EXPECT_GE(checked, 6u);
+    EXPECT_GE(checked, 14u);
 }
 
 // piper_plus_set_language with a code the model's language_id_map lacks keeps

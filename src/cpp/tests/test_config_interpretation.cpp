@@ -23,6 +23,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../config_interpretation.hpp"
@@ -283,6 +284,99 @@ TEST(ConfigSpeakerEmbeddingDim, ResolverFollowsEveryFixtureCase) {
 }
 
 // ===========================================================================
+// value types (B-7, docs/spec/inference-input-contract.toml
+// [config_file.wrong_dtype])
+// ===========================================================================
+//
+// The cases of the cross-runtime fixture (rule D-B7 of
+// tests/fixtures/onnx_io_kinds/invalid_input_cases.json) run through the CLI
+// (test_cli_input_rejection.cpp) and piper_plus_create
+// (test_onnx_io_kinds.cpp). These are the parts the fixture has no case for:
+// inference.phoneme_silence, which C++ alone reads (known difference
+// cpp-phoneme-silence), the map-key escaping of the keypath, and the upper
+// bound of audio.hop_size.
+
+namespace {
+
+std::string dtypeError(const json& config) {
+    try {
+        piper::checkConfigDtypes(config);
+    } catch (const std::runtime_error& e) {
+        return e.what();
+    }
+    return {};
+}
+
+}  // namespace
+
+TEST(ConfigDtypes, PhonemeSilenceIsAnObjectOfNumbers) {
+    const std::string prefix = "piper-plus: config: wrong-dtype (";
+    const std::vector<std::pair<json, std::string>> errors = {
+        {json("x"), "inference.phoneme_silence is string, expected object)"},
+        {json::array(), "inference.phoneme_silence is array, expected object)"},
+        {json{{"a", "0.5"}}, "inference.phoneme_silence[\"a\"] is string, expected number)"},
+        {json{{"a", true}}, "inference.phoneme_silence[\"a\"] is boolean, expected number)"},
+        {json{{"a", nullptr}}, "inference.phoneme_silence[\"a\"] is null, expected number)"},
+        {json{{"a", json::array()}}, "inference.phoneme_silence[\"a\"] is array, expected number)"},
+    };
+    for (const auto& [silence, want] : errors) {
+        const json config = {{"inference", {{"phoneme_silence", silence}}}};
+        EXPECT_EQ(dtypeError(config), prefix + want) << silence.dump();
+    }
+    for (const json& silence : {json(nullptr), json::object(), json{{"a", 0.25}, {"b", 1}}}) {
+        const json config = {{"inference", {{"phoneme_silence", silence}}}};
+        EXPECT_EQ(dtypeError(config), "") << silence.dump();
+    }
+}
+
+// A map key is written as a JSON string: only '"', '\\' and U+0000..U+001F
+// escaped (lower-case \u00xx), every other character as is.
+TEST(ConfigDtypes, MapKeyIsAJsonStringInTheKeypath) {
+    const json config = {{"language_id_map", {{"a\"b\\c\n\t\x01\x1f\xc3\xa9/\x7f", "0"}}}};
+    EXPECT_EQ(dtypeError(config),
+              "piper-plus: config: wrong-dtype (language_id_map[\"a\\\"b\\\\c\\n\\t\\u0001\\u001f"
+              "\xc3\xa9/\x7f\"] is string, expected integer)");
+}
+
+// hop_size has no lower bound (0 and below fall back to 256) but the same
+// upper bound as every integer.
+TEST(ConfigDtypes, HopSizeIsAtMostInt32Max) {
+    EXPECT_EQ(dtypeError(json::parse(R"({"audio": {"hop_size": -5}})")), "");
+    EXPECT_EQ(dtypeError(json::parse(R"({"audio": {"hop_size": 2147483647}})")), "");
+    EXPECT_EQ(dtypeError(json::parse(R"({"audio": {"hop_size": 2147483648}})")),
+              "piper-plus: config: out-of-range (audio.hop_size is 2147483648, expected at "
+              "most 2147483647)");
+    EXPECT_EQ(dtypeError(json::parse(R"({"num_symbols": 18446744073709551615})")),
+              "piper-plus: config: out-of-range (num_symbols is 18446744073709551615, "
+              "expected 0 to 2147483647)");
+}
+
+// A sample_rate of null is the absent key: the 22050 default, not nlohmann's
+// type_error.
+TEST(ConfigDtypes, NullSampleRateIsTheDefault) {
+    for (const char* text : {R"({"audio": {"sample_rate": null}})", R"({"audio": null})"}) {
+        json config = json::parse(text);
+        EXPECT_EQ(dtypeError(config), "") << text;
+        piper::SynthesisConfig synthesisConfig;
+        ASSERT_NO_THROW(piper::parseSynthesisConfig(config, synthesisConfig)) << text;
+        EXPECT_EQ(synthesisConfig.sampleRate, 22050) << text;
+    }
+}
+
+// resolveInferenceScales() on a config that did not go through loadVoice
+// gives the same wrong-dtype line for a scale.
+TEST(ConfigDtypes, ScaleResolverGivesTheWrongDtypeLine) {
+    try {
+        piper::resolveInferenceScales(json::parse(R"({"inference": {"noise_w": true}})"));
+        ADD_FAILURE() << "no error";
+    } catch (const std::runtime_error& e) {
+        EXPECT_EQ(std::string(e.what()),
+                  "piper-plus: config: wrong-dtype (inference.noise_w is boolean, expected "
+                  "number)");
+    }
+}
+
+// ===========================================================================
 // Production entry: loadVoice against the in-tree models
 // ===========================================================================
 
@@ -376,6 +470,27 @@ TEST_F(ConfigLoadVoice, ScalesComeFromTheConfigInferenceSection) {
         expectScales(c.at("expected"), voice->synthesisConfig.noiseScale,
                      voice->synthesisConfig.lengthScale, voice->synthesisConfig.noiseW,
                      c.at("name").get<std::string>());
+    }
+}
+
+// loadVoice() refuses a wrong inference.phoneme_silence before the model
+// loads, with the config path after the line (known difference
+// cpp-phoneme-silence).
+TEST_F(ConfigLoadVoice, WrongPhonemeSilenceFailsTheLoad) {
+    auto cfg = zeroShotConfig();
+    cfg["inference"]["phoneme_silence"] = {{"a", "0.5"}};
+    const auto path = writeTempConfig(cfg, "phoneme_silence");
+    piper::PiperConfig pc;
+    piper::Voice voice;
+    std::optional<piper::SpeakerId> speakerId;
+    try {
+        piper::loadVoice(pc, kZeroShotModel.string(), path.string(), voice, speakerId, "cpu", 0, 1);
+        ADD_FAILURE() << "no error";
+    } catch (const std::exception& e) {
+        EXPECT_EQ(std::string(e.what()),
+                  "piper-plus: config: wrong-dtype (inference.phoneme_silence[\"a\"] is string, "
+                  "expected number) [" +
+                      path.string() + "]");
     }
 }
 

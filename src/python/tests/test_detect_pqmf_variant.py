@@ -247,8 +247,8 @@ def test_raw_generator_state_dict_without_lightning_wrapper(tmp_path):
     assert [g["prefix"] for g in report["groups"]] == ["dec.pqmf."]
 
 
-def _perturbed(delta):
-    bank = _bank("canonical")
+def _perturbed(delta, variant="canonical"):
+    bank = _bank(variant)
     syn = bank["synthesis_filter"].clone()
     syn[1, 0, 31] += delta
     bank["synthesis_filter"] = syn
@@ -266,6 +266,23 @@ def _cutoff_015_with_phase():
 def _beta8():
     """Kaiser beta 8 instead of 9: ~2.2e-3 from canonical."""
     return {k: v.clone() for k, v in PQMF(subbands=4, beta=8.0).state_dict().items()}
+
+
+def _legacy_formula(**kwargs):
+    """The legacy (phase-less) formula with one parameter changed.
+
+    Beta 8 is ~2.1e-3 from the legacy bank and the canonical cutoff 0.142 is
+    ~1.5e-2: close to a published legacy checkpoint, yet not its bank.
+    """
+    ana, syn, ud = legacy_pqmf_coefficients(**kwargs)
+    return {"analysis_filter": ana, "synthesis_filter": syn, "updown_filter": ud}
+
+
+def _legacy_filters_with_canonical_updown():
+    """One group mixing banks: legacy filters, canonical (identity) updown."""
+    bank = _bank("legacy")
+    bank["updown_filter"] = _bank("canonical")["updown_filter"]
+    return bank
 
 
 def _random_bank():
@@ -290,8 +307,22 @@ def _eight_band_bank():
         _beta8,
         _random_bank,
         _eight_band_bank,
+        lambda: _perturbed(2e-3, "legacy"),
+        lambda: _legacy_formula(beta=8.0),
+        lambda: _legacy_formula(cutoff_ratio=0.142),
+        _legacy_filters_with_canonical_updown,
     ],
-    ids=["perturbed-2e-3", "cutoff-0.15-phase", "beta-8", "random", "8-bands"],
+    ids=[
+        "perturbed-2e-3",
+        "cutoff-0.15-phase",
+        "beta-8",
+        "random",
+        "8-bands",
+        "legacy-perturbed-2e-3",
+        "legacy-beta-8",
+        "legacy-cutoff-0.142",
+        "legacy-filters-canonical-updown",
+    ],
 )
 def test_near_miss_or_foreign_coefficients_are_unknown(tmp_path, make_bank):
     bank = make_bank()
@@ -303,11 +334,12 @@ def test_near_miss_or_foreign_coefficients_are_unknown(tmp_path, make_bank):
 
 
 @pytest.mark.unit
-def test_perturbation_within_fp16_rounding_still_matches(tmp_path):
+@pytest.mark.parametrize("variant", ["legacy", "canonical"])
+def test_perturbation_within_fp16_rounding_still_matches(tmp_path, variant):
     """A shift the size of FP16 rounding (~1e-4) must not flip the verdict."""
-    bank = _perturbed(1e-4)
+    bank = _perturbed(1e-4, variant)
     sd = {f"pqmf.{k}": v for k, v in bank.items()}
-    assert det.detect(_save(tmp_path, {"state_dict": sd}))["variant"] == "canonical"
+    assert det.detect(_save(tmp_path, {"state_dict": sd}))["variant"] == variant
 
 
 @pytest.mark.unit
@@ -719,8 +751,10 @@ def _rewrite_initializer(path, out, shape, fn):
 
 
 @pytest.mark.integration
-def test_onnx_perturbed_synthesis_filter_is_unknown(tmp_path):
-    path = _export_generator(_tiny_generator("canonical"), tmp_path / "m.onnx")
+@pytest.mark.parametrize("variant", ["legacy", "canonical"])
+def test_onnx_perturbed_synthesis_filter_is_unknown(tmp_path, variant):
+    path = _export_generator(_tiny_generator(variant), tmp_path / "m.onnx")
+    assert det.detect(path)["variant"] == variant  # the shift, not the export
 
     def shift(a):
         a[0, 2, 31] += 2e-3

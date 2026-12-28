@@ -258,7 +258,18 @@ Invalid input stops before inference with one
   width: `wrong-dim`; `null` means not given;
 - a `--language` the `language_id_map` lacks: `language_id: unknown-language-code`;
 - `--config` missing / unreadable, no config beside the model:
-  `config: missing` / `unreadable`; no `phoneme_id_map`: `config: missing-field`;
+  `config: missing` / `unreadable`; not UTF-8 JSON with an object at the top
+  level: `config: invalid-json`; no `phoneme_id_map`: `config: missing-field`;
+- a config.json value of the wrong JSON type (`num_speakers: "2"`, `2.0` for
+  an integer, `true` for a number, a `null` map value):
+  `config: wrong-dtype (<keypath> is <type>, expected <type>) [<config path>]`;
+  an integer below its minimum or above 2147483647 (`audio.sample_rate: 0`,
+  a negative id): `config: out-of-range (...) [<config path>]`. Keys match
+  exactly (`Num_Speakers` is another key), `null` is an absent key, and the
+  keys no runtime synthesizes with (`dataset`, `espeak`, `language`,
+  `piper_version`, `prosody_*`, `audio.quality`) are not looked at
+  (`docs/spec/inference-input-contract.toml` `[config_file.wrong_dtype]`).
+  `serve` stops at startup with the same line;
 - `--model` missing / not ONNX: `model: missing` / `invalid-onnx`;
 - `--reference-audio` / `--speaker-encoder-model` missing (the audio is checked
   first): `speaker_audio: missing` / `speaker_encoder: missing`.
@@ -578,7 +589,7 @@ flags such as `--text`, `--language`, or `--noise-scale` are not available to `s
 | Type | Description |
 |------|-------------|
 | `ModelLoadError` | Model loading failure (wraps underlying error). `Code` `missing` / `invalid-onnx`: `piper-plus: model: <code> (<path>: <reason>)`. |
-| `ConfigError` | Configuration file error. `Code` `missing` / `unreadable` / `invalid-json` / `missing-field` (no `phoneme_id_map`): `piper-plus: config: <code> (<path>: <reason>)`; other validation errors keep the `piperplus: config error` form. |
+| `ConfigError` | Configuration file error. `Code` `missing` / `unreadable` / `invalid-json` / `missing-field` (no `phoneme_id_map`): `piper-plus: config: <code> (<path>: <reason>)`; `wrong-dtype` / `out-of-range` (a value of the wrong JSON type, an integer outside its range): `piper-plus: config: <code> (<keypath> is ..., expected ...) [<path>]`, matched by `errors.Is(err, ErrConfigWrongDtype)` / `ErrConfigOutOfRange`; other validation errors keep the `piperplus: config error` form. |
 | `PhonemeIDsError` | `piper-plus: phoneme_ids: <code>`: a JSONL `phoneme_ids` that is `missing`, `empty`, not integers (`wrong-dtype`), or an id outside int64 / negative / >= the model's symbol count (`out-of-range`; `SynthesizeFromIDs` checks the symbol count too). |
 | `JSONLLineError` | `piper-plus: jsonl: <code>`: a JSONL line that is not UTF-8 (`invalid-utf8`), not JSON (`invalid-json`) or not an object (`wrong-dtype`). |
 | `LanguageCodeError` | `piper-plus: language_id: unknown-language-code (...)`: a language code the `language_id_map` lacks. Wraps `ErrUnsupportedLang`. |
@@ -603,6 +614,7 @@ flags such as `--text`, `--language`, or `--noise-scale` are not available to `s
 | `ErrEmptyPhonemeIDs` | Empty phoneme_ids passed to inference. |
 | `ErrUnsupportedLang` | Unsupported language code. |
 | `ErrPoolClosed` | VoicePool has been closed. |
+| `ErrConfigWrongDtype` / `ErrConfigOutOfRange` | A `ConfigError` of code `wrong-dtype` / `out-of-range` (`errors.Is`). |
 | `ErrUnsupportedPhonemeType` | config.json's `phoneme_type` is not `openjtalk`, `bilingual` or `multilingual` (`piper-plus: config: unsupported-phoneme-type`, wrapped in a `ConfigError`). An absent `phoneme_type` means `multilingual`; `espeak`, `text`, other values, other casing and a value that is not a string (`null`, a number) fail when the voice is loaded. |
 
 ## Project Structure / プロジェクト構造

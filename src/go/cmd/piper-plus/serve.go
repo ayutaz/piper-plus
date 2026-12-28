@@ -79,7 +79,10 @@ func runServe(cmd *cobra.Command, args []string) error {
 
 	voice, err := piperplus.LoadVoice(ctx, resolvedModel, loadOpts...)
 	if err != nil {
-		return fmt.Errorf("failed to load voice: %w", err)
+		// A config.json or model error stops the server at startup with
+		// the contract line alone, as the synthesis command does
+		// ("piper-plus: config: wrong-dtype (...) [<path>]").
+		return withoutContextIfContract("failed to load voice", err)
 	}
 	defer voice.Close() //nolint:errcheck
 
