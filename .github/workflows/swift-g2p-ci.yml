@@ -145,7 +145,7 @@ jobs:
       # for it, so cargo-binstall fetches the QuickInstall build (signature
       # checked by --only-signed). The dev-saved build cache missed on the
       # last 5 runs, and each miss built it from source in 38-63 s.
-      - uses: taiki-e/install-action@v2.91.1
+      - uses: taiki-e/install-action@v2.91.8
         with:
           tool: cargo-binstall@1.29.0
 
