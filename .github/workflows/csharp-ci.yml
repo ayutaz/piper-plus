@@ -328,6 +328,24 @@ jobs:
       # gate fails the job if that happens.
       - uses: ./.github/actions/fetch-campplus
 
+      # The Japanese tests need the OpenJTalk dictionary (DictionaryManager
+      # downloads 23 MB on first use). Fetched inside `dotnet test`, a slow
+      # mirror held the Japanese tests long enough that no test started or
+      # ended for 30 s; the blame hang timeout then dumped the testhost and
+      # the CLI processes it had started (createdump writes "[createdump] ..."
+      # to the stdout of the process it dumps, so a --streaming test read
+      # those bytes after its PCM) and aborted the run (run 52223413562,
+      # windows-latest). Fetching it here keeps the download out of the hang
+      # timeout. The CLI downloads and verifies it as the tests would.
+      - name: Fetch the OpenJTalk dictionary
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          model=test/models/multilingual-test-medium.onnx
+          dotnet exec src/csharp/PiperPlus.Cli/bin/Release/net10.0/PiperPlus.Cli.dll \
+            --model "$model" --config "$model.json" --language ja --text "a" \
+            --no-warmup --quiet --output-file "$RUNNER_TEMP/openjtalk-dictionary.wav"
+
       - name: Run C# tests
         # Each test project writes src/csharp/<project>/TestResults/test-results.xml.
         # A shared --results-directory made every project write the same file,
@@ -511,6 +529,16 @@ jobs:
         run: dotnet build src/csharp/PiperPlus.sln -c Release --no-restore
 
       - uses: ./.github/actions/fetch-campplus
+
+      # Outside the hang timeout, as in build-and-test.
+      - name: Fetch the OpenJTalk dictionary
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          model=test/models/multilingual-test-medium.onnx
+          dotnet exec src/csharp/PiperPlus.Cli/bin/Release/net10.0/PiperPlus.Cli.dll \
+            --model "$model" --config "$model.json" --language ja --text "a" \
+            --no-warmup --quiet --output-file "$RUNNER_TEMP/openjtalk-dictionary.wav"
 
       - name: Run C# tests (de-DE)
         shell: bash
