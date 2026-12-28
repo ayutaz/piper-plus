@@ -124,7 +124,7 @@ RUN set -eux; \
 # ----------------------------------------------------------------------
 # Stage 2: distroless runtime.
 # ----------------------------------------------------------------------
-FROM gcr.io/distroless/cc-debian13@sha256:d3060f1f46d2e4b2e11b5dfc1244df4402ec9f3e3cc2ecca5eae6bd1ee76890a
+FROM gcr.io/distroless/cc-debian13:latest@sha256:d3060f1f46d2e4b2e11b5dfc1244df4402ec9f3e3cc2ecca5eae6bd1ee76890a
 
 # /install/* came from CMake's `ninja install` with prefix=/install.
 # Land it at /usr/local in the final image (matches the canonical

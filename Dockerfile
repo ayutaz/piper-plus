@@ -2,10 +2,12 @@
 ARG TARGETARCH
 # Keep existing platforms on trixie. Build ARM64 against Bullseye's glibc
 # 2.31, including the statically linked libstdc++/libgcc and OpenJTalk.
-FROM debian:trixie AS base-default
+# The Debian images are pinned by digest; .github/dependabot.yml (docker, "/")
+# opens the pull requests that move the digests.
+FROM debian:trixie@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c AS base-default
 FROM base-default AS base-amd64
 FROM base-default AS base-arm
-FROM debian:bullseye AS base-arm64
+FROM debian:bullseye@sha256:6f519a81440354a85eb592c5f32109ab80605f6b892455983a6f618bf87fabe9 AS base-arm64
 # Bullseye security payloads have moved to the Debian archive. Keep apt's
 # signature verification enabled while resolving the original suite packages.
 RUN sed -i 's|deb.debian.org/debian-security|archive.debian.org/debian-security|g' /etc/apt/sources.list

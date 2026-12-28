@@ -1,5 +1,15 @@
 # C++ Development Environment for piper-plus (CPU-only)
-FROM ubuntu:24.04
+#
+# Base images are pinned by digest. .github/dependabot.yml (docker,
+# /docker/cpp-dev) opens the pull requests that move the digests.
+
+# uv is only needed while building /opt/devtools. It is bind-mounted from
+# this stage into the RUN that uses it, so the uv / uvx binaries never land
+# in a layer of the image (Trivy reported CVE-2023-49092 in the rsa crate
+# that uv links; no uv release has moved to a fixed rsa yet).
+FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
+
+FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
 
 # Use bash with pipefail for safe pipe handling (hadolint DL4006)
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
@@ -7,8 +17,12 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 # Set environment variables
 ENV DEBIAN_FRONTEND=noninteractive
 
-# Install system dependencies and development tools
-RUN apt-get update && apt-get install -y \
+# Install system dependencies and development tools.
+# `apt-get upgrade` also takes the fixes published after the base image was
+# built (e.g. shadow-utils login / passwd for CVE-2026-150246). The Trivy
+# scans use `ignore-unfixed: true`, so they only report CVEs with a fix that
+# the image does not have.
+RUN apt-get update && apt-get upgrade -y --no-install-recommends && apt-get install -y \
     build-essential \
     cmake \
     ninja-build \
@@ -88,23 +102,20 @@ RUN wget https://downloads.sourceforge.net/open-jtalk/open_jtalk-1.11.tar.gz && 
 # Create working directory
 WORKDIR /workspace
 
-# Install uv via official installer
-ENV UV_INSTALL_DIR=/usr/local/bin
-ADD https://astral.sh/uv/install.sh /uv-installer.sh
-RUN sh /uv-installer.sh && rm /uv-installer.sh
-
-# Create a dedicated venv for development tools (avoids PEP 668 on Ubuntu 24.04 / python3.12)
+# Create a dedicated venv for development tools (avoids PEP 668 on Ubuntu
+# 24.04 / python3.12) and install the tools into it. uv comes from the `uv`
+# stage through a bind mount and is not part of the image (see the top of
+# this file); the venv uses the system python3.12.
 ENV VIRTUAL_ENV=/opt/devtools
-RUN uv venv "$VIRTUAL_ENV"
-ENV PATH="$VIRTUAL_ENV/bin:$PATH"
-
-# Install development tools into the venv
-RUN uv pip install \
+RUN --mount=type=bind,from=uv,source=/uv,target=/usr/local/bin/uv \
+    uv venv --python /usr/bin/python3.12 "$VIRTUAL_ENV" && \
+    uv pip install --no-cache \
     conan \
     cpplint \
     cppcheck \
     cmake-format \
     gcovr
+ENV PATH="$VIRTUAL_ENV/bin:$PATH"
 
 # Set up development environment
 RUN echo "export CC=clang" >> ~/.bashrc && \
