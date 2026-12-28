@@ -1320,6 +1320,7 @@ jobs:
             Zlib, OpenSSL, BSL-1.0, 0BSD, Apache-2.0 WITH LLVM-exception
           allow-dependencies-licenses: >-
             pkg:pypi/audioop-lts,
+            pkg:pypi/distlib,
             pkg:pypi/protobuf,
             pkg:pypi/regex,
             pkg:pypi/astroid,
