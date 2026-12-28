@@ -282,6 +282,48 @@ def create_parser():
         default=1.0,
         help="Sub-band STFT loss weight for MB-iSTFT training (default: 1.0)",
     )
+    # Training-only prosody heads (Issue #1448). Off by default; off, training
+    # is unchanged. Not used at inference and not exported.
+    parser.add_argument(
+        "--aux-f0",
+        action="store_true",
+        default=False,
+        help="Train an auxiliary head that predicts log F0 (standardised per "
+        "speaker on the training split) from the expanded prior. Needs F0 "
+        "caches from preprocess --extract-f0 (dataset.jsonl f0_path).",
+    )
+    parser.add_argument(
+        "--aux-vuv",
+        action="store_true",
+        default=False,
+        help="Train an auxiliary voiced/unvoiced head. Needs F0 caches from "
+        "preprocess --extract-f0.",
+    )
+    parser.add_argument(
+        "--aux-energy",
+        action="store_true",
+        default=False,
+        help="Train an auxiliary head that predicts the frame energy contour "
+        "of the spectrogram (no F0 cache needed).",
+    )
+    parser.add_argument(
+        "--c-aux-f0",
+        type=float,
+        default=1.0,
+        help="Weight of the --aux-f0 loss (default: 1.0)",
+    )
+    parser.add_argument(
+        "--c-aux-vuv",
+        type=float,
+        default=1.0,
+        help="Weight of the --aux-vuv loss (default: 1.0)",
+    )
+    parser.add_argument(
+        "--c-aux-energy",
+        type=float,
+        default=1.0,
+        help="Weight of the --aux-energy loss (default: 1.0)",
+    )
     # Trainer arguments
     parser.add_argument("--accelerator", default="gpu", help="Accelerator to use")
     parser.add_argument("--devices", type=int, default=1, help="Number of devices")

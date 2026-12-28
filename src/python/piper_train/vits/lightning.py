@@ -34,6 +34,12 @@ from .models import (
     SynthesizerTrn,
     WavLMDiscriminator,
 )
+from .prosody_aux import (
+    F0_TARGETS,
+    ProsodyAuxHead,
+    compute_f0_stats,
+    enabled_aux_targets,
+)
 from .stft_loss import MultiResolutionSTFTLoss
 
 
@@ -354,6 +360,20 @@ class VitsModel(pl.LightningModule):
             win_sizes=self.hparams.sub_stft_win_sizes,
         )
 
+        # Training-only F0 / V-UV / energy heads (--aux-f0 / --aux-vuv /
+        # --aux-energy, Issue #1448). Built after every other module so that
+        # switching them on does not change the random initialisation of the
+        # generator or the discriminators. Off (default), nothing is built.
+        self.aux_head: ProsodyAuxHead | None = None
+        aux_targets = enabled_aux_targets(self.hparams)
+        if aux_targets:
+            self.aux_head = ProsodyAuxHead(
+                self.hparams.inter_channels,
+                aux_targets,
+                n_speakers=self.hparams.num_speakers,
+            )
+            _LOGGER.info("Auxiliary prosody heads enabled: %s", ", ".join(aux_targets))
+
         # Dataset splits
         self._train_dataset: Dataset | None = None
         self._val_dataset: Dataset | None = None
@@ -363,6 +383,46 @@ class VitsModel(pl.LightningModule):
         # State kept between training optimizers
         self._y = None
         self._y_hat = None
+
+    def _aux_needs_f0(self) -> bool:
+        """Whether an enabled auxiliary head reads the F0 cache."""
+        aux_head = getattr(self, "aux_head", None)
+        return aux_head is not None and bool(F0_TARGETS & set(aux_head.targets))
+
+    def _prepare_aux_targets(self) -> None:
+        """Check the F0 caches of the training split and set the F0 statistics."""
+        if not VitsModel._aux_needs_f0(self):
+            return
+        dataset = self._train_dataset
+        utterances = (
+            [dataset.dataset.utterances[i] for i in dataset.indices]
+            if hasattr(dataset, "indices")
+            else dataset.utterances
+        )
+        with_f0 = sum(1 for utt in utterances if utt.f0_path is not None)
+        if with_f0 == 0:
+            raise ValueError(
+                "--aux-f0 / --aux-vuv need F0, but no utterance of the training "
+                "split has an f0_path. Run preprocess with --extract-f0."
+            )
+        if with_f0 < len(utterances):
+            _LOGGER.warning(
+                "%d of %d training utterances have no F0 cache; their frames are "
+                "left out of the F0 / V-UV losses",
+                len(utterances) - with_f0,
+                len(utterances),
+            )
+        if "f0" in self.aux_head.targets:
+            mean, std = compute_f0_stats(dataset, self.hparams.num_speakers)
+            self.aux_head.set_f0_stats(mean, std)
+
+    def _collate(self) -> UtteranceCollate:
+        return UtteranceCollate(
+            is_multispeaker=self.hparams.num_speakers > 1,
+            segment_size=self.hparams.segment_size,
+            is_multilanguage=self.hparams.num_languages > 1,
+            with_f0=VitsModel._aux_needs_f0(self),
+        )
 
     def _load_test_dataset(self, test_utterances_path: Path):
         """Load fixed test dataset for WandB audio logging.
@@ -478,6 +538,7 @@ class VitsModel(pl.LightningModule):
                 max_spec_length=max_spec_length,
                 filter_length=filter_length,
                 validate_cache=validate_cache,
+                load_f0=VitsModel._aux_needs_f0(self),
             )
             valid_set_size = int(len(full_dataset) * validation_split)
             train_set_size = len(full_dataset) - valid_set_size
@@ -498,6 +559,7 @@ class VitsModel(pl.LightningModule):
                 max_spec_length=max_spec_length,
                 filter_length=filter_length,
                 validate_cache=validate_cache,
+                load_f0=VitsModel._aux_needs_f0(self),
             )
             valid_set_size = int(len(full_dataset) * validation_split)
             train_set_size = len(full_dataset) - valid_set_size - num_test_examples
@@ -508,6 +570,8 @@ class VitsModel(pl.LightningModule):
                 [train_set_size, num_test_examples, valid_set_size],
                 generator=split_generator,
             )
+
+        VitsModel._prepare_aux_targets(self)
 
     def forward(
         self, text, text_lengths, scales, sid=None, lid=None, prosody_features=None
@@ -593,6 +657,66 @@ class VitsModel(pl.LightningModule):
                     checkpoint.get("epoch", "?"),
                 )
 
+        VitsModel._migrate_aux_checkpoint(self, checkpoint)
+
+    def _migrate_aux_checkpoint(self, checkpoint: dict) -> None:
+        """Let a resumed run switch the auxiliary heads on, off or change them.
+
+        When the checkpoint's ``aux_head.*`` weights differ from this model's
+        (``--aux-*`` flags changed between runs), heads only this model has
+        keep their initial values, heads only the checkpoint has are dropped,
+        and the generator optimizer state is re-laid: the generator's own
+        moments are kept, the heads restart without moments. Same heads on
+        both sides: nothing changes.
+        """
+        state_dict = checkpoint.get("state_dict")
+        if not state_dict:
+            return
+        saved = [k for k in state_dict if k.startswith("aux_head.")]
+        aux_head = getattr(self, "aux_head", None)
+        own = (
+            {f"aux_head.{k}": v for k, v in aux_head.state_dict().items()}
+            if aux_head is not None
+            else {}
+        )
+        if set(saved) == set(own):
+            return
+        for key in saved:
+            if key not in own:
+                del state_dict[key]
+        for key, value in own.items():
+            state_dict.setdefault(key, value.detach().clone())
+        _LOGGER.warning(
+            "Checkpoint auxiliary heads (%d tensor(s)) differ from this run's "
+            "(--aux-f0 / --aux-vuv / --aux-energy, %d tensor(s)); heads new to "
+            "this run start from their initial values and without optimizer "
+            "moments.",
+            len(saved),
+            len(own),
+        )
+
+        n_aux = len(VitsModel._aux_named_params(self))
+        n_generator = len(VitsModel._generator_named_params(self)) - n_aux
+        states = checkpoint.get("optimizer_states")
+        if not states:
+            return
+        opt_g_state = states[0]
+        groups = opt_g_state.get("param_groups") or []
+        ids = list(groups[0]["params"]) if len(groups) == 1 else []
+        if len(ids) != n_generator + len(saved):
+            # Not the layout configure_optimizers writes; Lightning reports
+            # the mismatch when it loads the optimizer.
+            _LOGGER.warning(
+                "Generator optimizer state does not have the expected %d "
+                "parameter(s); it is left unchanged",
+                n_generator + len(saved),
+            )
+            return
+        for dropped in ids[n_generator:]:
+            opt_g_state["state"].pop(dropped, None)
+        next_id = max(ids, default=-1) + 1
+        groups[0]["params"] = ids[:n_generator] + list(range(next_id, next_id + n_aux))
+
     def _generator_named_params(self) -> list:
         """``(name, tensor)`` in the order the generator optimizer receives them.
 
@@ -606,6 +730,19 @@ class VitsModel(pl.LightningModule):
             (f"model_g.{name}", param)
             for name, param in self.model_g.named_parameters()
             if param.requires_grad and not (freeze_dp and name.startswith("dp."))
+        ] + VitsModel._aux_named_params(self)
+
+    def _aux_named_params(self) -> list:
+        """``(name, tensor)`` of the auxiliary heads; empty when they are off.
+
+        They follow the generator's parameters in the same parameter group of
+        the generator optimizer.
+        """
+        aux_head = getattr(self, "aux_head", None)
+        if aux_head is None:
+            return []
+        return [
+            (f"aux_head.{name}", param) for name, param in aux_head.named_parameters()
         ]
 
     def on_train_epoch_end(self):
@@ -632,11 +769,7 @@ class VitsModel(pl.LightningModule):
         # Check if pin_memory should be disabled (for memory-constrained multi-GPU setups)
         pin_memory = not getattr(self.hparams, "no_pin_memory", False)
 
-        collate_fn = UtteranceCollate(
-            is_multispeaker=self.hparams.num_speakers > 1,
-            segment_size=self.hparams.segment_size,
-            is_multilanguage=self.hparams.num_languages > 1,
-        )
+        collate_fn = self._collate()
 
         # マルチスピーカーでsamples_per_speakerが設定されている場合は
         # SpeakerBalancedBatchSamplerを使用
@@ -693,11 +826,7 @@ class VitsModel(pl.LightningModule):
         num_workers = min(self.hparams.num_workers, 2)
         return DataLoader(
             self._val_dataset,
-            collate_fn=UtteranceCollate(
-                is_multispeaker=self.hparams.num_speakers > 1,
-                segment_size=self.hparams.segment_size,
-                is_multilanguage=self.hparams.num_languages > 1,
-            ),
+            collate_fn=self._collate(),
             num_workers=num_workers,
             batch_size=self.hparams.batch_size,
             pin_memory=pin_memory,
@@ -844,7 +973,9 @@ class VitsModel(pl.LightningModule):
         optimizer = getattr(optimizer, "optimizer", optimizer)
         opt_g, opt_d = self.optimizers(use_pl_optimizer=False)
         if optimizer is opt_g:
-            return list(self.model_g.parameters())
+            return list(self.model_g.parameters()) + [
+                p for _, p in VitsModel._aux_named_params(self)
+            ]
         if optimizer is opt_d:
             params = list(self.model_d.parameters())
             if self.model_d_wavlm is not None:
@@ -1078,6 +1209,23 @@ class VitsModel(pl.LightningModule):
             loss_gen, _losses_gen = generator_loss(y_d_hat_g)
 
             loss_gen_all = loss_gen + loss_fm + loss_mel + loss_dur + loss_kl
+
+            # Training-only prosody heads on the expanded prior (Issue #1448)
+            aux_head = getattr(self, "aux_head", None)
+            if aux_head is not None:
+                aux_losses = aux_head.compute_losses(
+                    m_p,
+                    z_mask,
+                    spec,
+                    getattr(batch, "f0", None),
+                    getattr(batch, "vuv", None),
+                    getattr(batch, "f0_mask", None),
+                    _speaker_ids,
+                )
+                for name, value in aux_losses.items():
+                    weighted = value * self.hparams.get(f"c_aux_{name}", 1.0)
+                    loss_gen_all = loss_gen_all + weighted
+                    self._log_with_batch_info(f"loss_aux_{name}", weighted, batch)
 
             # MB-iSTFT: sub-band STFT loss
             if o_mb is not None:
@@ -1465,6 +1613,8 @@ class VitsModel(pl.LightningModule):
 
         # Collect generator parameters (exclude frozen DP params when freeze_dp)
         g_params = [p for p in self.model_g.parameters() if p.requires_grad]
+        # Auxiliary heads (off by default) join the same parameter group.
+        g_params += [p for _, p in VitsModel._aux_named_params(self)]
 
         # Collect discriminator parameters (including WavLM if enabled)
         d_params = list(self.model_d.parameters())

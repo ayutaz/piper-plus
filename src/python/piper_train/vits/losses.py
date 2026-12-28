@@ -66,6 +66,27 @@ def kl_loss(z_p, logs_q, m_p, logs_p, z_mask):
     return l_kl
 
 
+def masked_l1_loss(pred, target, mask):
+    """Mean absolute error over the frames where ``mask`` is 1.
+
+    Computed in fp32 (like ``kl_loss``). A mask without any 1 gives 0, not
+    0/0: a batch with no voiced frame must not produce NaN and make the
+    non-finite check skip the whole batch.
+    """
+    mask = mask.float()
+    err = (pred.float() - target.float()).abs() * mask
+    return err.sum() / mask.sum().clamp(min=1.0)
+
+
+def masked_bce_with_logits_loss(logits, target, mask):
+    """Binary cross-entropy on logits over the frames where ``mask`` is 1."""
+    mask = mask.float()
+    bce = F.binary_cross_entropy_with_logits(
+        logits.float(), target.float(), reduction="none"
+    )
+    return (bce * mask).sum() / mask.sum().clamp(min=1.0)
+
+
 def speaker_consistency_loss(gen_embedding, ref_embedding):
     """Speaker Consistency Loss (SCL) — コサイン類似度ベースの話者一貫性損失
 
