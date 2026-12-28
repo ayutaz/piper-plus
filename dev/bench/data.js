@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798437885833,
+  "lastUpdate": 1798458531625,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -5178,6 +5178,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 229.1,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "33666b59f66657458ae4bc76791c10540b53c250",
+          "message": "fix(runtime): reject config.json values of the wrong type everywhere (#1502)\n\n* fix(train): reject config.json values of the wrong type with one line\n\nThe canonical loader (piper_train.ort_utils.load_config_json) now checks\nthe type of every key it reads before it uses one, and stops with\n`piper-plus: config: wrong-dtype (<keypath> is <type>, expected <type>)`\nor `config: out-of-range (...)`, followed by the config path.\n\n- inference-input-contract.toml: [config_file.wrong_dtype] (checked and\n  ignored keys, integer rules, null, keypath syntax, known differences)\n  and the invalid-json code for all eight runtimes.\n- build_invalid_input_cases.py rule D-B7 and the regenerated\n  invalid_input_cases.json, built from the canonical loader.\n- feature-matrix.toml: config_dtype_rejection, gaps until each runtime\n  is done in this branch.\n- resolve_hop_size takes integers only.\n\n* fix(runtime): reject config.json values of the wrong type in every runtime\n\nEvery runtime now checks the config.json keys it synthesizes with when\nit reads the file, before the model loads, and stops with the contract\nline `piper-plus: config: wrong-dtype (...)` or `out-of-range (...)`\nplus the config path, as the canonical loader does (rule D-B7 of the\nshared fixture).\n\n- Python runtime: input_checks.check_config_dtypes behind the CLI,\n  PiperVoice.load, PiperPlus and PiperConfig.from_dict; the HTTP server\n  stops at start-up, webui shows the line.\n- Docker: null audio / sample_rate / language_id_map read as absent.\n- Rust: VoiceConfig::from_json_str_at checks serde_json::Value first;\n  the CLI line drops \" [Failed to load config.json]\"; WasmPhonemizer\n  goes through the same loader.\n- Go: LoadConfig checks before encoding/json, keys match exactly,\n  ConfigErrWrongDtype / ConfigErrOutOfRange sentinels.\n- C#: ConfigDtypeCheck before PiperConfig reads a value; the CLI prints\n  the line.\n- C++ / C API: checkConfigDtypes in loadVoice; PIPER_PLUS_ERR_CONFIG\n  with the line as the last error.\n- npm: checkConfigDtypes in the Node CLI, initialize() and loadModel()\n  (cached entries too), before the model downloads; the g2p Encoder\n  refuses bad phoneme_id_map values.\n- Contract: known differences integer-past-64-bit and\n  rust-number-past-f64; feature-matrix cells implemented, max_gaps 169.\n\n* test(rust): expect the contract lines from the WASM config loaders\n\nThe onnx-feature unit tests of piper-core/src/wasm.rs expected\nPiperError::JsonParse for a config.json that is not JSON or has a value\nof the wrong type. parse_config and WasmVoice::load_from_bytes now go\nthrough VoiceConfig::from_json_str, so they return InvalidConfig with\nthe contract line: the tests check the invalid-json line, and the exact\nwrong-dtype line for num_speakers given as a string.\n\nThe changed changelog fragment drops the spaces inside two code spans\n(markdownlint MD038).\n\n* chore(ci): record the package sizes after the config type checks\n\nThe bundle-size gate measured the config.json type checks (B-7) above\nthe tolerance for npm piper-plus (+3.42%, tolerance 3%) and NuGet\nPiperPlus.Core (+6.11%, tolerance 5%). Put the observed bytes of the\nfive packages this branch changes into the baseline: npm piper-plus and\n@piper-plus/g2p, NuGet PiperPlus.Core and PiperPlus.Cli, crate\npiper-plus (run 52252527498).\n\n* fix(go): bound the config integers before converting them to int\n\nCodeQL (go/incorrect-integer-conversion) flagged three int64 to int\nconversions in applyConfigJSON: audio.sample_rate, audio.hop_size and\nnum_symbols / num_speakers / num_languages. checkConfigDtypes already\nrefuses these keys past 2^31 - 1, but the conversion did not show it.\nCompare with math.MinInt32 / math.MaxInt32 next to the conversion, as\nprosody_num_symbols already does; what a config reads does not change.",
+          "timestamp": "2026-12-28T20:35:54+09:00",
+          "tree_id": "4ab600d93d4410171a8fa0866725d9b332b88327",
+          "url": "https://github.com/ayutaz/piper-plus/commit/33666b59f66657458ae4bc76791c10540b53c250"
+        },
+        "date": 1798458530194,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0698,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 17.6,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 18.5,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 643,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 220.6,
             "unit": "MB"
           },
           {
