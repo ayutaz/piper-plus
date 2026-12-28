@@ -37,15 +37,13 @@ public sealed class CliInputSanitizeTests
         string path = RepoFile("tests", "fixtures", "g2p", "input_sanitize_cases.json");
         using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(path));
         var cases = new List<TextCase>();
-        foreach (JsonElement e in doc.RootElement.GetProperty("word_cases").EnumerateArray())
+        foreach (JsonElement e in doc.RootElement.GetProperty("word_cases").EnumerateArray()
+            .Where(e => e.GetProperty("language").GetString() == "es"))
         {
-            if (e.GetProperty("language").GetString() == "es")
-            {
-                cases.Add(new TextCase(
-                    "es " + e.GetProperty("control").GetString(),
-                    e.GetProperty("clean").GetString()!,
-                    e.GetProperty("dirty").GetString()!));
-            }
+            cases.Add(new TextCase(
+                "es " + e.GetProperty("control").GetString(),
+                e.GetProperty("clean").GetString()!,
+                e.GetProperty("dirty").GetString()!));
         }
 
         foreach (JsonElement e in doc.RootElement.GetProperty("pipeline_cases").EnumerateArray())
