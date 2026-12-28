@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798458531625,
+  "lastUpdate": 1798465522566,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -5232,6 +5232,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 220.6,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "b6c3fb81ada507cb1ed12a1ebc93b6994598ffbc",
+          "message": "refactor: clear four more CodeQL findings without changing behavior (#1497)\n\n- cs/missed-ternary-operator (Program.cs, --test-mode encode): one\n  conditional expression picks the inline or the direct encoder.\n- cs/constant-condition (OnnxIoKindsLanguageIdCliTests): past the early\n  return withLanguageEn is always true, so the test uses BaseArgs and\n  asserts that \"en\" is passed, as it did before.\n- py/empty-except (piper_plus __main__): removing the played temp file\n  catches OSError only, with the reason.\n- py/stack-trace-exposure (http_server): LanguageNotInModelError carries\n  public_message, and the two HTTP 400 handlers send it instead of\n  str(exc). The text is the same.",
+          "timestamp": "2026-12-28T22:42:31+09:00",
+          "tree_id": "b2c4b3b482c4590e42088823fb4e1bf237d4389b",
+          "url": "https://github.com/ayutaz/piper-plus/commit/b6c3fb81ada507cb1ed12a1ebc93b6994598ffbc"
+        },
+        "date": 1798465520797,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0484,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 12.4,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 12.8,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 452.6,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 221.2,
             "unit": "MB"
           },
           {
