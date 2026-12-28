@@ -86,7 +86,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.10.0",
-    "@playwright/test": "1.66.0",
+    "@playwright/test": "1.66.1",
     "@types/node": "^25.0.0",
     "c8": "^11.0.0",
     "eslint": "^9.10.0",
@@ -97,6 +97,12 @@
   },
   "peerDependencies": {
     "onnxruntime-web": ">=1.22.0"
+  },
+  "overrides": {
+    "test-exclude": {
+      "glob": "^14.0.6",
+      "minimatch": "^11.0.8"
+    }
   },
   "keywords": [
     "tts",
