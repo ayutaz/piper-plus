@@ -337,10 +337,8 @@ public sealed class TimingWriterParityTests
                 keys.Add(entry.Name);
                 foreach (JsonElement id in entry.Value.EnumerateArray())
                 {
-                    if (!seen.Add(id.GetInt32()))
-                    {
-                        collides = true;
-                    }
+                    // No short-circuit: every id must still reach seen.Add.
+                    collides |= !seen.Add(id.GetInt32());
                 }
             }
 
