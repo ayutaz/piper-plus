@@ -460,7 +460,7 @@ def create_app(voice: Any, synthesize_args: dict[str, Any]) -> FastAPI:
         try:
             resolved_language_id = _resolve_language_id(voice, language_id, language)
         except LanguageNotInModelError as exc:
-            return _error_response(400, str(exc))
+            return _error_response(400, exc.public_message)
         is_streaming = _parse_bool_flag(streaming)
 
         per_request_kwargs: dict[str, Any] = dict(synthesize_args)
@@ -627,7 +627,7 @@ def create_app(voice: Any, synthesize_args: dict[str, Any]) -> FastAPI:
         try:
             resolved_language_id = _resolve_language_id(voice, language_id, language)
         except LanguageNotInModelError as exc:
-            return _error_response(400, str(exc))
+            return _error_response(400, exc.public_message)
 
         per_request_kwargs: dict[str, Any] = dict(synthesize_args)
         if language:
