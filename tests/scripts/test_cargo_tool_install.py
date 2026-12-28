@@ -18,7 +18,11 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github" / "workflows"
-INSTALL_ACTION = "taiki-e/install-action@v2.91.1"
+# The install action pinned to a release tag. The tag itself is bumped by
+# Dependabot; that every workflow uses one tag is checked by the action pin
+# gate (scripts/check_action_pins.py), so this test does not repeat the number.
+INSTALL_ACTION = "taiki-e/install-action@v<release>"
+INSTALL_ACTION_RE = re.compile(r"taiki-e/install-action@v\d+\.\d+\.\d+")
 BINSTALL_TOOL = "cargo-binstall@1.29.0"
 
 # Workflows that install a tool through cargo-binstall: tool -> version.
@@ -70,7 +74,7 @@ def test_binstall_tools_are_prebuilt_signed_and_pinned(workflow):
     tool, version = BINSTALL_TOOLS[workflow]
     steps = list(_steps(_load(workflow)))
     assert any(
-        s.get("uses") == INSTALL_ACTION and (s.get("with") or {}).get("tool") == BINSTALL_TOOL
+        INSTALL_ACTION_RE.fullmatch(str(s.get("uses", ""))) and (s.get("with") or {}).get("tool") == BINSTALL_TOOL
         for s in steps
     ), f"{workflow}: install {BINSTALL_TOOL} with {INSTALL_ACTION}"
     runs = [str(s.get("run", "")) for s in steps if "cargo binstall" in str(s.get("run", ""))]
@@ -94,7 +98,7 @@ def test_manifest_tools_come_from_install_action(workflow):
     job_id, spec = MANIFEST_TOOLS[workflow]
     job = _load(workflow)["jobs"][job_id]
     assert any(
-        s.get("uses") == INSTALL_ACTION and (s.get("with") or {}).get("tool") == spec
+        INSTALL_ACTION_RE.fullmatch(str(s.get("uses", ""))) and (s.get("with") or {}).get("tool") == spec
         for s in job.get("steps") or []
     ), f"{workflow}::{job_id}: {spec} via {INSTALL_ACTION}"
     var = re.search(r"env\.(\w+)", spec).group(1)
