@@ -34,7 +34,6 @@ runner を長く待っていました ([pr-vs-dev-matrix.md](pr-vs-dev-matrix.md
 | `g2p-python-ci.yml` | `test (macos-latest, *)` | Groundbox | `astral-sh/setup-uv` が uv と Python を入れる |
 | `g2p-rust-ci.yml` | `test (macos-latest, *)` | Groundbox | `dtolnay/rust-toolchain` |
 | `go-ci.yml` | `unit-test (macos-latest)` | Groundbox | `actions/setup-go` (版は `src/go/.go-version`) |
-| `test-japanese-tts.yml` | `Build and test Japanese TTS (macos-latest)` | Groundbox | `build-piper.yml` の `runner` input。cmake / ninja / wget は Homebrew、ONNX Runtime は `sudo` で `/usr/local` に置く。e2e は `actions/setup-python` |
 | `scripts-tests.yml` | `tests/scripts (macos-latest)` | Groundbox | `actions/setup-python` (3.13)。bash 3.2 と BSD の道具の検査は macOS 26 でも成り立つ |
 
 GetMac には Go と Rust が入っていません。Rust は action で入るので Swift の job は振れますが、
@@ -46,11 +45,14 @@ Go が要る job は GetMac に振りません。
   `release-shared-lib.yml` の job。GetMac は Xcode 16.4 だけ、Groundbox は Xcode 27.2 だけです。
 - `ci.yml` の `cpp-tests` (C++ の macOS)。C++ Release の macOS は PR だけで月約 6,800 分あり、
   1 本で Groundbox の目安を超えるので振りません。
+- `test-japanese-tts.yml` の `Build and test Japanese TTS (macos-latest)`。PR だけで月約 1,170 分あり、
+  入れると Groundbox の見込みが月約 3,800 分になって、20% を残した目安 (約 3,300 分) を超えます。
+  使用額を見て余裕があれば戻します (戻すときは `build-piper.yml` に `runner` input を足す)。
 - 配布物を作る job (`release-*.yml`、`dev-build-all.yml`、`build-all-platforms.yml`、`csharp-ci.yml`
   の `macos-15` の CLI、`rust-tests.yml` / `go-ci.yml` の dev の `build`)。macOS のデスクトップ向けの
   build は deployment target を指定していないので、macOS 26 で作ると配布物の最低 OS が 26 に
-  上がりえます。`build-piper.yml` は、`runner` を渡さない呼び出し (release 系を含む) では今の
-  ラベルのままです。
+  上がりえます。reusable の build (`build-piper.yml`、`_build-test-cpp.yml`) は runner を
+  受け取らず、呼び出し側のラベルで走ります (テストが確かめる)。
 - 署名・公開・tag・release に関わる job。`pull_request_target` は使いません。
 
 ## fork と release を振らない理由
@@ -69,16 +71,16 @@ Go が要る job は GetMac に振りません。
 | runner | 枠 | 月の目安 |
 |---|---|---|
 | GetMac | OSS 向け: VM 2 台、月 2,000 分 | 1,600 分 (20% を残す) |
-| Groundbox | スポンサー: 月 $125 のクレジット (macOS 6 vCPU は $0.025/分で 5,000 分) | 4,000 分 (20% を残す) |
+| Groundbox | スポンサー: 月 $125 のクレジット (macOS 6 vCPU は $0.03/分で約 4,160 分。Billing の画面は $0.025/分、Runner labels の画面は $0.03/分と書いているので、高いほうで見積もる) | 約 3,300 分 (20% を残す) |
 
 振る job の今の消費 (GitHub-hosted での実測からの外挿。月あたり):
 
 | runner | 振る範囲 | 月の分数 |
 |---|---|---|
 | GetMac | `swift test (..., Xcode 16.4)` の PR と dev push | 約 1,470 分 (PR 約 790 + push 約 670) |
-| Groundbox | 上の表の Groundbox の job の PR だけ | 約 3,800 分 (tests/scripts 約 2,430、日本語 TTS の build 約 1,170、G2P Rust 約 200、G2P Python 約 20、Go はほぼ 0) |
+| Groundbox | 上の表の Groundbox の job の PR だけ | 約 2,650 分、約 $80 (tests/scripts 約 2,430、G2P Rust 約 200、G2P Python 約 20、Go はほぼ 0) |
 
-Groundbox の job を dev への push でも振ると月約 6,500 分、さらに C++ の macOS (PR の Release、dev の
+Groundbox の job (日本語 TTS の build を含めて) を dev への push でも振ると月約 6,500 分、さらに C++ の macOS (PR の Release、dev の
 Release と Debug) も振ると月約 1.9 万分になり、どちらも目安を超えます。
 
 ### 何を振るかの根拠 (2026-12-25〜28 の実測)
@@ -90,8 +92,8 @@ Release と Debug) も振ると月約 1.9 万分になり、どちらも目安�
 - required gate が緑になった PR のうち 81% は、最後に終わった job が macOS (か、それを待つ job)
   でした。macOS の待ちが 0 なら、gate は PR 1 件あたり平均 48 分早く緑になります。
 - macOS の消費は月およそ 6 万分 (PR 2.2 万分、dev push 3.5 万分) で、外部の枠には全部は
-  収まりません。そこで、実行が短く待ちが長い job (G2P Python・Rust、tests/scripts、日本語 TTS の
-  build) から、PR の待ちに効く分だけ振ります。python-tests の macOS (PR だけで月約 8,800 分) は
+  収まりません。そこで、実行が短く待ちが長い job (G2P Python・Rust、tests/scripts) から、
+  PR の待ちに効く分だけ振ります。python-tests の macOS (PR だけで月約 8,800 分) は
   1 本で Groundbox の目安を超えるので振りません。
 - C++ Release の macOS は PR だけで月約 6,800 分あり、1 本で目安を超えるので振りません。
 - dev への push の macOS を外に振っても、PR の待ちはほとんど縮みませんでした (dev push の job は
@@ -164,8 +166,8 @@ Ubuntu でだけ保存するので、外部 runner は読むだけです。
 
 ## 前提 (外部 runner の側で確かめること)
 
-- 使い捨てか、持続か。日本語 TTS の build は Homebrew と `sudo` で `/usr/local` に ONNX Runtime を
-  置いてホストを書き換え、Swift の job は `sudo xcode-select -s` で Xcode を選びます。持続型の runner
+- 使い捨てか、持続か。Swift の job は `sudo xcode-select -s` で Xcode を選びます (日本語 TTS の
+  build を戻すなら、Homebrew と `sudo` で `/usr/local` に ONNX Runtime を置く処理もホストを書き換えます)。持続型の runner
   では、前の job の状態が次の job に残ります。
 - パスワード無しの `sudo` と Homebrew があること (スモークが確かめる)。
 - 同時に動ける job の数。

@@ -7,14 +7,6 @@ on:
         description: 'Operating system to build on'
         required: true
         type: string
-      runner:
-        # An external macOS runner label (docs/ci/macos-runner-distribution.md)
-        # to run on instead of `os`; `os` still names the job and the
-        # artifacts. '' (the default, and every release caller) runs on `os`.
-        description: 'Runner label to use instead of os (default: os)'
-        required: false
-        type: string
-        default: ''
       build-type:
         description: 'Build type (Release or Debug)'
         required: false
@@ -66,7 +58,7 @@ permissions:
 jobs:
   build:
     name: Build on ${{ inputs.os }}
-    runs-on: ${{ inputs.runner || inputs.os }}
+    runs-on: ${{ inputs.os }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     env:
       # Read by scripts/check_ort_versions.py (ORT pin sync) and by

@@ -37,6 +37,7 @@ from typing import Any
 import pytest
 import yaml
 
+
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github" / "workflows"
 
@@ -63,7 +64,6 @@ ROUTES: dict[tuple[str, str], str] = {
     ("g2p-python-ci.yml", "test-macos"): GROUNDBOX,
     ("g2p-rust-ci.yml", "test-macos-windows"): GROUNDBOX,
     ("go-ci.yml", "unit-test-macos-windows"): GROUNDBOX,
-    ("test-japanese-tts.yml", "build-macos-windows / build"): GROUNDBOX,
     ("scripts-tests.yml", "scripts-tests-macos"): GROUNDBOX,
 }
 
@@ -234,7 +234,9 @@ def test_every_route_names_a_macos_job():
             for j in _expand(event, "unset")
             if (j.workflow, j.job) in ROUTES and j.os == "macos"
         }
-        assert found == set(ROUTES), f"{event}: routes without a job: {set(ROUTES) - found}"
+        assert found == set(ROUTES), (
+            f"{event}: routes without a job: {set(ROUTES) - found}"
+        )
 
 
 @pytest.mark.parametrize("setting", list(SETTINGS))
@@ -321,63 +323,32 @@ def test_the_hosted_labels_are_the_ones_before_the_routing():
 
 
 # -- Reusable workflows ------------------------------------------------------
-
-REUSABLE_INPUT = {
-    "build-piper.yml": ("runner", "${{ inputs.runner || inputs.os }}"),
-}
+#
+# No reusable build moves: the C++ build (_build-test-cpp.yml) and the
+# Japanese TTS build (build-piper.yml) are the longest macOS jobs, and with
+# them the Groundbox credit (6 vCPU at $0.03 a minute) would not keep a 20%
+# margin (docs/ci/macos-runner-distribution.md).
 
 
 def _load(name: str) -> dict:
     return yaml.safe_load((WORKFLOWS / name).read_text("utf-8"))
 
 
-@pytest.mark.parametrize("workflow", list(REUSABLE_INPUT))
-def test_reusable_workflows_take_an_optional_runner(workflow):
-    name, runs_on = REUSABLE_INPUT[workflow]
-    doc = _load(workflow)
-    spec = doc[True]["workflow_call"]["inputs"][name]
-    assert spec.get("required", False) is False
-    assert spec["type"] == "string"
-    assert spec["default"] == ""
-    (job,) = doc["jobs"].values()
-    assert job["runs-on"] == runs_on
-
-
-def test_only_the_routed_callers_pass_a_runner():
-    """Release callers (dev-build-all, build-all-platforms) and ci.yml do not."""
-    passing = set()
-    for path in sorted(WORKFLOWS.glob("*.yml")):
-        for job_id, job in (_load(path.name).get("jobs") or {}).items():
-            uses = str((job or {}).get("uses", ""))
-            callee = Path(uses).name
-            if callee in REUSABLE_INPUT and REUSABLE_INPUT[callee][0] in (
-                job.get("with") or {}
-            ):
-                passing.add((path.name, job_id))
-    assert passing == {("test-japanese-tts.yml", "build-macos-windows")}
-
-
 @pytest.mark.parametrize(
-    ("inputs", "matrix", "want"),
+    ("workflow", "job", "runs_on"),
     [
-        ({"os": "macos-latest", "runner": ""}, {}, "macos-latest"),
-        ({"os": "macos-latest", "runner": GROUNDBOX}, {}, GROUNDBOX),
-        ({"os": "windows-latest", "runner": ""}, {}, "windows-latest"),
+        ("_build-test-cpp.yml", "build-and-test", "${{ matrix.os }}"),
+        ("build-piper.yml", "build", "${{ inputs.os }}"),
     ],
 )
-def test_build_piper_runs_on_the_runner_input(inputs, matrix, want):
-    ctx = ci_job_matrix._context("pull_request", inputs, matrix)
-    runs_on = _load("build-piper.yml")["jobs"]["build"]["runs-on"]
-    assert ci_job_matrix.evaluate(runs_on, ctx) == want
-
-
-def test_the_cpp_build_takes_no_runner_input():
-    """_build-test-cpp.yml runs on ``matrix.os``, as before the routing."""
-    doc = _load("_build-test-cpp.yml")
-    assert "macos-runner" not in doc[True]["workflow_call"]["inputs"]
-    assert doc["jobs"]["build-and-test"]["runs-on"] == "${{ matrix.os }}"
-    text = (WORKFLOWS / "_build-test-cpp.yml").read_text("utf-8")
-    assert "MACOS_RUNNER" not in text
+def test_the_reusable_builds_take_no_runner_input(workflow, job, runs_on):
+    """They run on the label the caller names, as before the routing."""
+    doc = _load(workflow)
+    inputs = doc[True]["workflow_call"]["inputs"]
+    assert not {"runner", "macos-runner"} & set(inputs)
+    assert doc["jobs"][job]["runs-on"] == runs_on
+    text = (WORKFLOWS / workflow).read_text("utf-8")
+    assert "MACOS_RUNNER" not in text and "groundbox" not in text.lower()
 
 
 # -- Caches ------------------------------------------------------------------
@@ -425,7 +396,10 @@ def _cache_steps(job: dict) -> list[dict]:
             uses.startswith(("actions/cache@", CACHE_SAVE, CACHE_RESTORE))
             or uses.startswith("astral-sh/setup-uv@")
             or uses == "./.github/actions/go-cache"
-            or (uses.startswith(("actions/setup-python@", "actions/setup-go@")) and with_.get("cache"))
+            or (
+                uses.startswith(("actions/setup-python@", "actions/setup-go@"))
+                and with_.get("cache")
+            )
         ):
             out.append(step)
     return out
@@ -452,17 +426,25 @@ def _saves_on_dev_only(step: dict) -> bool:
         if with_.get("mode") == "restore":
             return True
         action = yaml.safe_load(
-            (ROOT / ".github" / "actions" / "go-cache" / "action.yml").read_text("utf-8")
+            (ROOT / ".github" / "actions" / "go-cache" / "action.yml").read_text(
+                "utf-8"
+            )
         )
         saves = [
-            s for s in action["runs"]["steps"] if str(s.get("uses", "")).startswith(CACHE_SAVE)
+            s
+            for s in action["runs"]["steps"]
+            if str(s.get("uses", "")).startswith(CACHE_SAVE)
         ]
         return bool(saves) and all(DEV_ONLY in str(s.get("if", "")) for s in saves)
     return False  # actions/cache@ and a setup-* `cache:` save on every ref
 
 
 def test_the_routed_jobs_that_write_a_cache():
-    writers = {k: label for k, (label, job) in _routed_job_bodies().items() if _writes_cache(job)}
+    writers = {
+        k: label
+        for k, (label, job) in _routed_job_bodies().items()
+        if _writes_cache(job)
+    }
     assert writers == {
         ("swift-g2p-ci.yml", "swift-test"): GETMAC,
         ("scripts-tests.yml", "scripts-tests-macos"): GROUNDBOX,
@@ -500,7 +482,9 @@ def test_groundbox_jobs_save_no_cache_and_keep_the_hosted_keys():
             checked += 1
             where = f"{key[0]}:{key[1]}: {step.get('name') or step.get('uses')}"
             assert _saves_on_dev_only(step), f"{where}: saves off dev"
-            assert "MACOS_RUNNER" not in str(step.get("with") or {}), f"{where}: key names a runner"
+            assert "MACOS_RUNNER" not in str(step.get("with") or {}), (
+                f"{where}: key names a runner"
+            )
     assert checked >= 4
 
 

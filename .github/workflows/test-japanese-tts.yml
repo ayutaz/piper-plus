@@ -99,19 +99,6 @@ jobs:
     timeout-minutes: 5
     outputs:
       macos: ${{ github.event_name != 'pull_request' || steps.filter.outputs.macos == 'true' }}
-      # The external macOS runner for the macOS build of `build-macos-windows`,
-      # or '' for the GitHub-hosted label
-      # (docs/ci/macos-runner-distribution.md): Groundbox while the repository
-      # variable MACOS_GROUNDBOX_ENABLED is `true`, on a same-repository pull
-      # request to dev only (a dev push stays hosted: the Groundbox credit
-      # covers the pull requests alone). Read here, not in a job `if:` (the
-      # fork-PR comment guard gate).
-      macos-runner: >-
-        ${{ vars.MACOS_GROUNDBOX_ENABLED == 'true'
-        && github.event_name == 'pull_request'
-        && github.event.pull_request.base.ref == 'dev'
-        && github.event.pull_request.head.repo.full_name == github.repository
-        && 'groundbox-macos-6vcpu' || '' }}
       windows: ${{ github.event_name != 'pull_request' || steps.filter.outputs.windows == 'true' }}
     steps:
       - uses: actions/checkout@v6.1.0
@@ -207,7 +194,7 @@ jobs:
       matrix:
         os: [ubuntu-latest]
     uses: ./.github/workflows/build-piper.yml
-    with:
+    with: &japanese-tts-build
       os: ${{ matrix.os }}
       build-type: Release
       include-tests: false
@@ -231,17 +218,7 @@ jobs:
           # Windows likewise, when a Windows input changes.
           - os: ${{ needs.changes.outputs.windows != 'true' && 'windows-latest' || '' }}
     uses: ./.github/workflows/build-piper.yml
-    # The `build` inputs above, plus the runner: macOS on Groundbox while
-    # MACOS_GROUNDBOX_ENABLED is `true` (`changes` above). `os`, and so the
-    # job name, the artifact names and the summary, stay macos-latest.
-    # (GitHub does not support YAML merge keys, so the inputs are repeated.)
-    with:
-      os: ${{ matrix.os }}
-      runner: ${{ matrix.os == 'macos-latest' && needs.changes.outputs.macos-runner || '' }}
-      build-type: Release
-      include-tests: false
-      artifact-name: piper-japanese-${{ matrix.os }}-${{ github.sha }}
-      e2e: japanese
+    with: *japanese-tts-build
 
   # Generate combined summary. The pull request check that this data
   # exists and the 30-day copy were a separate workflow_run workflow

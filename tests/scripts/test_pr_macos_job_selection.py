@@ -663,13 +663,6 @@ SPLIT_JOBS = [
 ]
 
 
-# What the macOS / Windows job adds to pick the external macOS runner
-# (tests/scripts/test_macos_external_runner_routing.py checks the routing).
-ROUTING_KEYS = {
-    ("test-japanese-tts.yml", "build-macos-windows"): {"with": ("runner",)},
-}
-
-
 @pytest.mark.parametrize(("workflow", "linux", "other", "moved"), SPLIT_JOBS)
 def test_linux_entries_do_not_wait_for_the_filter_job(
     workflow: str, linux: str, other: str, moved: tuple[str, ...]
@@ -680,15 +673,8 @@ def test_linux_entries_do_not_wait_for_the_filter_job(
     assert [os for os in moved if os in matrix] == []
     assert jobs[other]["needs"] == "changes"
     assert jobs[other]["name"] == jobs[linux]["name"], "the check names must not change"
-    # The macOS job may also pick the external macOS runner, and nothing else
-    # (docs/ci/macos-runner-distribution.md): the `runner` input of
-    # build-piper.yml.
-    routing = ROUTING_KEYS.get((workflow, other), {})
     if "uses" in jobs[linux]:
-        other_with = dict(jobs[other]["with"])
-        for key in routing.get("with", ()):
-            assert "needs.changes.outputs.macos-runner" in other_with.pop(key), key
-        assert (jobs[other]["uses"], other_with) == (jobs[linux]["uses"], jobs[linux]["with"])
+        assert (jobs[other]["uses"], jobs[other]["with"]) == (jobs[linux]["uses"], jobs[linux]["with"])
     else:
         assert jobs[other]["steps"] == jobs[linux]["steps"]
         for key in ("timeout-minutes", "permissions", "defaults", "env"):
