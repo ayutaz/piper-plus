@@ -128,9 +128,10 @@ on:
       - 'scripts/prepare_single_speaker_finetune.py'
       - 'tests/fixtures/audio-corpus/parity/deterministic_phoneme_ids.jsonl'
       - 'tests/fixtures/g2p/encode_training_layout.json'
-  # A push to dev runs every OS and Python version; a pull request runs
-  # Ubuntu on every version and macOS / Windows on 3.13 only (see the matrix
-  # and docs/ci/pr-vs-dev-matrix.md).
+  # A push to dev runs every Ubuntu / Windows version and macOS on 3.13; a
+  # pull request runs Ubuntu on 3.11 / 3.13 / 3.14 and macOS / Windows on
+  # 3.13 only; the nightly schedule below runs every OS and version (see the
+  # matrix and docs/ci/pr-vs-dev-matrix.md).
   push:
     branches: [ dev ]
     paths:
@@ -253,11 +254,23 @@ on:
       - 'scripts/prepare_single_speaker_finetune.py'
       - 'tests/fixtures/audio-corpus/parity/deterministic_phoneme_ids.jsonl'
       - 'tests/fixtures/g2p/encode_training_layout.json'
+  # Nightly: the macOS entries of every Python version but 3.13, which a push
+  # to dev no longer runs (the 5 hosted macOS runners were full and half of
+  # the dev macOS jobs were cancelled before a runner picked them up), plus
+  # the rest of the full matrix. Failures go to the dev-failure-notifier table
+  # as their own `(schedule)` row (docs/ci/pr-vs-dev-matrix.md). 17:23 UTC
+  # (02:23 JST): no other cron then; rust-tests and G2P Python CI follow an
+  # hour apart so their macOS jobs do not queue together.
+  schedule:
+    - cron: '23 17 * * *'
   # Runs the full matrix on any branch: gh workflow run <workflow> --ref <branch>
   # (docs/ci/pr-vs-dev-matrix.md).
   workflow_dispatch:
+# The schedule has its own group: in the dev push group a pending nightly run
+# would be replaced by the next push, and a running one would hold the next
+# dev push back until its macOS jobs got runners.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}${{ github.event_name == 'schedule' && '-schedule' || '' }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/dev' }}
 
 jobs:
@@ -292,6 +305,12 @@ jobs:
     outputs:
       macos: ${{ github.event_name != 'pull_request' || steps.filter.outputs.macos == 'true' }}
       windows: ${{ github.event_name != 'pull_request' || steps.filter.outputs.windows == 'true' }}
+      # Whether macOS runs every Python version: on the nightly schedule, a
+      # dispatch and off dev. A pull request and a push to dev run 3.13 only
+      # (docs/ci/pr-vs-dev-matrix.md).
+      macos-every-version: >-
+        ${{ github.event_name != 'pull_request' && github.ref != 'refs/heads/dev'
+        || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     steps:
       - uses: actions/checkout@v6.1.0
         if: github.event_name == 'pull_request'
@@ -555,9 +574,11 @@ jobs:
         fi
         echo "PIPER_WAVLM_TEST_MODEL_PATH=$MODEL_PATH" >> "$GITHUB_ENV"
 
+    # On dev only (a push, the nightly schedule or a dispatch on dev): the
+    # scheduled run saves like a push (tests/scripts/test_ci_cache_write_policy.py).
     - name: Save pinned WavLM model cache (macOS dev)
       if: >-
-        runner.os == 'macOS' && github.event_name == 'push' &&
+        runner.os == 'macOS' &&
         github.ref == 'refs/heads/dev' && steps.wavlm-cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@v5.1.0
       with:
@@ -873,13 +894,15 @@ jobs:
         os: [windows-latest, macos-latest]
         python-version: ["3.11", "3.12", "3.13", "3.14"]
         # A pull request runs macOS and Windows on 3.13 only (the version CI
-        # sets up elsewhere, e.g. ci.yml); a push to dev runs every entry.
+        # sets up elsewhere, e.g. ci.yml). A push to dev runs every Windows
+        # entry and macOS on 3.13; the nightly schedule and a dispatch run
+        # every entry (`macos-every-version` of `changes` above).
         exclude:
-          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
+          - os: ${{ needs.changes.outputs.macos-every-version != 'true' && 'macos-latest' || '' }}
             python-version: '3.11'
-          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
+          - os: ${{ needs.changes.outputs.macos-every-version != 'true' && 'macos-latest' || '' }}
             python-version: '3.12'
-          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
+          - os: ${{ needs.changes.outputs.macos-every-version != 'true' && 'macos-latest' || '' }}
             python-version: '3.14'
           - os: ${{ github.event_name == 'pull_request' && 'windows-latest' || '' }}
             python-version: '3.11'

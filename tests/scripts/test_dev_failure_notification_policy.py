@@ -609,11 +609,15 @@ class _FakeGitHub:
         parts = urlsplit(endpoint)
         workflow = unquote(parts.path.split("/actions/workflows/")[1].split("/")[0])
         name = self.files.get(workflow, workflow)
+        from urllib.parse import parse_qs
+
+        event = parse_qs(parts.query).get("event", [None])[0]
         listed = [
             run
             for run in sorted(self.runs or [], key=lambda run: run["id"], reverse=True)
             if run.get("path", f".github/workflows/{workflow}") == f".github/workflows/{workflow}"
             and (run.get("path") or run.get("name") == name)
+            and (event is None or run.get("event") == event)
         ]
         return self._page(endpoint, listed)
 
@@ -952,6 +956,120 @@ def test_schedule_success_drops_the_row(tmp_path):
     )
     _report(tmp_path, gh)
     assert set(_state_of(gh, 7)) == {"Dev Build"}
+
+
+# --- push and schedule rows (the nightly macOS Python versions) -------------
+
+
+def _write_push_and_schedule(tmp_path, index, name):
+    (tmp_path / f"w{index}.yml").write_text(
+        f"name: {name}\non:\n  push:\n    branches: [dev]\n"
+        "  schedule:\n    - cron: '23 17 * * *'\n",
+        encoding="utf-8",
+    )
+
+
+def _schedule_run(run_id, name="python-tests"):
+    return _push_run(
+        id=run_id, name=name, event="schedule", updated_at="2026-12-22T17:40:00Z"
+    )
+
+
+def test_schedule_failure_of_a_push_and_schedule_workflow_gets_its_own_row(tmp_path):
+    """python-tests runs the macOS Python versions but 3.13 nightly only: its
+    nightly failure is a row of its own, next to the push row."""
+    policy = _load()
+    _write_inventory(tmp_path, "Dev Build")
+    _write_push_and_schedule(tmp_path, 1, "python-tests")
+    gh = _FakeGitHub(issues=[_tracking_issue({"python-tests": _row(400)})], runs=[])
+    assert _report(tmp_path, gh, _schedule_run(500)) == "edit"
+    state = _state_of(gh, 7)
+    assert set(state) == {"python-tests", "python-tests" + policy.SCHEDULE_ROW_SUFFIX}
+    assert state["python-tests"] == _row(400)
+    assert state["python-tests (schedule)"]["run_id"] == 500
+    assert "| python-tests (schedule) | [500](" in gh._by_number(7)["body"]
+    # Each row is looked up in the runs of its own event.
+    lookups = [call for call in _api_calls(gh) if "/w1.yml/" in call]
+    assert sorted("event=schedule" in call for call in lookups) == [False, True]
+    assert sorted("event=push" in call for call in lookups) == [False, True]
+
+
+def test_a_dev_push_that_passed_does_not_drop_the_schedule_row(tmp_path):
+    _write_inventory(tmp_path, "Dev Build")
+    _write_push_and_schedule(tmp_path, 1, "python-tests")
+    gh = _FakeGitHub(
+        issues=[_tracking_issue({"python-tests": _row(400), "python-tests (schedule)": _row(410)})],
+        runs=[_dev_run(450, "python-tests", "success")],
+    )
+    _report(tmp_path, gh)
+    state = _state_of(gh, 7)
+    # The push row is fixed by the push; the nightly failure stays.
+    assert set(state) == {"Dev Build", "python-tests (schedule)"}
+    assert state["python-tests (schedule)"] == _row(410)
+
+
+def test_a_schedule_run_that_passed_drops_only_the_schedule_row(tmp_path):
+    _write_inventory(tmp_path, "Dev Build")
+    _write_push_and_schedule(tmp_path, 1, "python-tests")
+    gh = _FakeGitHub(
+        issues=[_tracking_issue({"python-tests": _row(400), "python-tests (schedule)": _row(410)})],
+        runs=[_dev_run(450, "python-tests", "success", event="schedule")],
+    )
+    _report(tmp_path, gh)
+    assert set(_state_of(gh, 7)) == {"Dev Build", "python-tests"}
+
+
+def test_a_newer_schedule_failure_replaces_the_schedule_row_only(tmp_path):
+    _write_inventory(tmp_path, "Dev Build")
+    _write_push_and_schedule(tmp_path, 1, "python-tests")
+    gh = _FakeGitHub(
+        issues=[_tracking_issue({"python-tests": _row(400), "python-tests (schedule)": _row(410)})],
+        runs=[_dev_run(460, "python-tests", "failure", event="schedule")],
+    )
+    _report(tmp_path, gh)
+    state = _state_of(gh, 7)
+    assert state["python-tests"] == _row(400)
+    assert (state["python-tests (schedule)"]["run_id"], state["python-tests (schedule)"]["failures"]) == (460, 2)
+
+
+def test_a_schedule_only_workflow_keeps_one_plain_row(tmp_path):
+    policy = _load()
+    (tmp_path / "w0.yml").write_text(
+        "name: Rekor Verify\non:\n  schedule:\n    - cron: '0 3 * * 1'\n", encoding="utf-8"
+    )
+    gh = _FakeGitHub(runs=[])
+    assert _report(tmp_path, gh, _schedule_run(500, "Rekor Verify")) == "create"
+    assert set(_state_of(gh)) == {"Rekor Verify"}
+    inventory = policy.inventory_by_name(tmp_path)
+    assert policy.row_keys(inventory) == {"Rekor Verify"}
+    assert policy.row_source("Rekor Verify", inventory)[1] is None
+    # No event filter: the lookup counts push and schedule runs as before.
+    assert all("event=" not in call for call in _api_calls(gh))
+
+
+def test_row_keys_and_sources_of_a_push_and_schedule_workflow(tmp_path):
+    policy = _load()
+    _write_inventory(tmp_path, "Dev Build")
+    _write_push_and_schedule(tmp_path, 1, "python-tests")
+    inventory = policy.inventory_by_name(tmp_path)
+    assert policy.row_keys(inventory) == {"Dev Build", "python-tests", "python-tests (schedule)"}
+    assert policy.row_key("python-tests", "schedule", inventory) == "python-tests (schedule)"
+    assert policy.row_key("python-tests", "push", inventory) == "python-tests"
+    assert policy.row_key("Dev Build", "schedule", inventory) == "Dev Build"
+    assert policy.row_source("python-tests", inventory) == (inventory["python-tests"], "push")
+    assert policy.row_source("python-tests (schedule)", inventory) == (inventory["python-tests"], "schedule")
+    assert policy.row_source("Dev Build (schedule)", inventory) is None
+
+
+def test_nightly_macos_python_workflows_have_push_and_schedule_rows():
+    """The three workflows whose macOS Python versions but 3.13 run nightly
+    only (docs/ci/pr-vs-dev-matrix.md) report their nightly runs in a row of
+    their own."""
+    policy = _load()
+    inventory = policy.inventory_by_name(WORKFLOWS)
+    keys = policy.row_keys(inventory)
+    for name in ("python-tests", "rust-tests", "G2P Python CI"):
+        assert {name, name + policy.SCHEDULE_ROW_SUFFIX} <= keys, name
 
 
 def test_a_failed_lookup_keeps_only_that_workflows_row(tmp_path):

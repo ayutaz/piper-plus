@@ -107,6 +107,8 @@ GO_MAC = "go-ci.yml::unit-test (macos-latest)"
 GO_WIN = "go-ci.yml::unit-test (windows-latest)"
 GO_LINUX = "go-ci.yml::unit-test (ubuntu-24.04)"
 G2P_PY_MAC = "g2p-python-ci.yml::test (macos-latest, 3.13)"
+# The Python version the macOS representative runs (docs/ci/pr-vs-dev-matrix.md).
+PR_BASELINE_PYTHON = "3.13"
 G2P_PY_LINUX = "g2p-python-ci.yml::test (ubuntu-latest, 3.13)"
 
 CASES = {
@@ -631,13 +633,51 @@ def test_g2p_python_macos_job_adds_no_stage_to_ubuntu_and_windows() -> None:
     assert jobs["test-macos"]["if"] == "needs.changes.outputs.macos == 'true'"
 
 
-def test_g2p_python_macos_runs_every_version_on_the_push_to_dev() -> None:
-    versions = [str(v) for v in _workflow("g2p-python-ci.yml")["jobs"]["test"]["strategy"]["matrix"]["python-version"]]
-    mac = "g2p-python-ci.yml::test (macos-latest, {})"
-    push = {k for k in _keys("push", None) if k.startswith("g2p-python-ci.yml::test (macos")}
-    assert push == {mac.format(v) for v in versions}
-    pr = {k for k in _keys("pull_request", ["src/python/g2p/uv.lock"]) if k.startswith("g2p-python-ci.yml::test (macos")}
-    assert pr == {G2P_PY_MAC}
+# (workflow, Linux job and its Python axis, check-name prefix, a macOS input).
+# The 5 hosted macOS runners were full and about half of the dev push macOS
+# jobs were cancelled before a runner picked them up, so a push to dev runs
+# macOS on the pull request's representative (3.13) only and the nightly
+# schedule (and a dispatch) runs every version (docs/ci/pr-vs-dev-matrix.md).
+# Ubuntu and Windows keep every version on the push to dev.
+MACOS_NIGHTLY_PYTHON = [
+    ("g2p-python-ci.yml", "test", "python-version", "test", "src/python/g2p/uv.lock"),
+    ("python-tests.yml", "test", "python-version", "python-tests", "uv.lock"),
+    ("rust-tests.yml", "python-bindings", "python", "piper-plus-python build", "src/rust/Cargo.lock"),
+]
+
+
+@functools.cache
+def _full_run_keys(event: str, workflow: str) -> frozenset[str]:
+    """The jobs of ``workflow`` a ``schedule`` or a dispatch (no change) starts.
+
+    Other workflows may leave a warning (mutation-testing's matrix reads a
+    schedule-only input); only this workflow's must expand."""
+    jobs, warnings = ci_job_matrix.expand(event, files=None if event == "schedule" else [])
+    assert not [w for w in warnings if w.startswith(f"{workflow}:")], warnings
+    return frozenset(j.key for j in jobs if j.workflow == workflow)
+
+
+@pytest.mark.parametrize(("workflow", "job", "axis", "check", "macos_input"), MACOS_NIGHTLY_PYTHON)
+def test_macos_python_versions_run_nightly_and_dev_push_runs_the_pr_representative(
+    workflow: str, job: str, axis: str, check: str, macos_input: str
+) -> None:
+    versions = {str(v) for v in _workflow(workflow)["jobs"][job]["strategy"]["matrix"][axis]}
+    assert PR_BASELINE_PYTHON in versions
+
+    def on(os_name: str, keys) -> set[str]:
+        prefix = f"{workflow}::{check} ({os_name}, "
+        return {k.removeprefix(prefix).removesuffix(")") for k in keys if k.startswith(prefix)}
+
+    pr = on("macos-latest", _keys("pull_request", [macos_input]))
+    push = on("macos-latest", _keys("push", None))
+    # The push to dev runs what the pull request runs, nothing more.
+    assert pr == push == {PR_BASELINE_PYTHON}
+    assert on("macos-latest", _full_run_keys("schedule", workflow)) == versions
+    assert on("macos-latest", _full_run_keys("workflow_dispatch", workflow)) == versions
+    # Only macOS moved to the schedule.
+    assert on("windows-latest", _keys("push", None)) == versions
+    triggers = ci_job_matrix._triggers(_workflow(workflow))
+    assert [entry["cron"] for entry in triggers["schedule"]], "no nightly cron"
 
 
 # (workflow, Linux job, macOS / Windows job). The Linux entries stay in a

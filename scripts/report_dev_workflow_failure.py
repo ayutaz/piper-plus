@@ -6,7 +6,11 @@ is a table of the workflows whose latest dev ``push`` / ``schedule`` run
 failed, rewritten in place on each report (never one Issue per workflow and
 never a comment per failure). Rows whose workflow has since passed on dev
 are dropped: each row's workflow (and the reported one) is looked up in its
-own runs, ``GET /actions/workflows/{file}/runs`` (#1397).
+own runs, ``GET /actions/workflows/{file}/runs`` (#1397). A workflow that runs
+on both a dev push and a schedule has a separate ``(schedule)`` row for its
+schedule runs; each of its two rows is looked up in the runs of its own event
+(``&event=push`` / ``&event=schedule``), so a push that passed does not drop a
+nightly failure the push does not run (docs/ci/pr-vs-dev-matrix.md).
 
 The workflow supplies a protected ``workflow_run`` event, or -- when
 ``rerun-runner-cancels.yml`` hands a run back with ``workflow_dispatch`` --
@@ -50,6 +54,9 @@ from dev_failure_notification_policy import (
     newest_dev_result,
     parse_state,
     rerun_inventory,
+    row_key,
+    row_keys,
+    row_source,
     run_entry,
     state_has_run,
 )
@@ -187,7 +194,8 @@ def report_failure(
         return "skip: dedicated link-check reporter owns this failure"
     title = issue_title()
     entry = run_entry(run, run_url, unfinished=unfinished, no_runner=no_runner)
-    inventory_names = frozenset(inventory)
+    key = row_key(workflow_name, run.get("event"), inventory)
+    inventory_names = row_keys(inventory)
     latest: dict[str, dict] = {}
     looked_up: set[str] = set()
     for _ in range(MAX_WRITE_ATTEMPTS):
@@ -199,13 +207,21 @@ def report_failure(
         for _ in range(MAX_LOOKUP_ROUNDS):
             number, body = _find_issue(repository, title, runner=runner)
             previous = parse_state(body) if number is not None else {}
-            wanted = sorted(({*previous, workflow_name} & inventory_names) - looked_up)
+            wanted = sorted(({*previous, key} & inventory_names) - looked_up)
             if not wanted:
                 break
+            sources = {name: row_source(name, inventory) for name in wanted}
             latest.update(
                 fetch_latest_dev_runs(
                     repository,
-                    {name: inventory[name].workflow for name in wanted},
+                    {
+                        name: source[0].workflow
+                        for name, source in sources.items()
+                        if source
+                    },
+                    events={
+                        name: source[1] for name, source in sources.items() if source
+                    },
                     runner=runner,
                 )
             )
@@ -216,7 +232,7 @@ def report_failure(
             previous = parse_state(body) if number is not None else {}
         state = merge_state(
             previous,
-            workflow_name,
+            key,
             entry,
             inventory_names=inventory_names,
             latest=latest,
@@ -229,7 +245,7 @@ def report_failure(
         sleep(SETTLE_SECONDS)
         if state_has_run(
             parse_state(_read_body(repository, number, runner=runner)),
-            workflow_name,
+            key,
             entry["run_id"],
         ):
             return action
@@ -240,35 +256,51 @@ def report_failure(
 
 
 def fetch_latest_dev_runs(
-    repository: str, workflows: Mapping[str, str], *, runner: GhRunner = _gh
+    repository: str,
+    workflows: Mapping[str, str],
+    *,
+    events: Mapping[str, str | None] | None = None,
+    runner: GhRunner = _gh,
 ) -> dict[str, dict]:
-    """Newest completed dev push/schedule run per workflow name.
+    """Newest completed dev push/schedule run per row.
 
-    ``workflows`` maps a workflow name to its file. A workflow whose runs
-    could not be read, or with no counted run in the pages read, is left
-    out: its row is then kept as it is.
+    ``workflows`` maps a row (a workflow name, or its ``(schedule)`` row) to
+    the workflow file and ``events`` to the event whose runs count for it
+    (``row_source``; missing or ``None``: push and schedule). A row whose runs
+    could not be read, or with no counted run in the pages read, is left out:
+    it is then kept as it is.
     """
     latest: dict[str, dict] = {}
     for name, workflow_file in workflows.items():
-        run = fetch_workflow_result(repository, workflow_file, runner=runner)
+        run = fetch_workflow_result(
+            repository,
+            workflow_file,
+            event=(events or {}).get(name),
+            runner=runner,
+        )
         if run is not None:
             latest[name] = run
     return latest
 
 
 def fetch_workflow_result(
-    repository: str, workflow_file: str, *, runner: GhRunner = _gh
+    repository: str,
+    workflow_file: str,
+    *,
+    event: str | None = None,
+    runner: GhRunner = _gh,
 ) -> dict | None:
     """Newest completed dev push/schedule run of one workflow, or None.
 
     Reads ``GET /actions/workflows/{file}/runs`` newest first, at most
     ``WORKFLOW_RUN_PAGES`` pages of ``WORKFLOW_RUNS_PER_PAGE``, stopping at the first page with a counted
-    run (``newest_dev_result``: not cancelled or skipped). Any API or JSON
-    error returns None.
+    run (``newest_dev_result``: not cancelled or skipped). ``event`` keeps
+    the runs of that event only. Any API or JSON error returns None.
     """
     endpoint = (
         f"repos/{repository}/actions/workflows/{quote(workflow_file, safe='')}/runs"
         f"?branch=dev&status=completed&exclude_pull_requests=true"
+        f"{f'&event={event}' if event else ''}"
         f"&per_page={WORKFLOW_RUNS_PER_PAGE}"
     )
     for page in range(1, WORKFLOW_RUN_PAGES + 1):

@@ -7,7 +7,10 @@ cancel され、PR の CI が赤くなっていました。
 
 そのため、PR (pull_request event) では macOS と Windows を代表の 1 構成だけにし、Linux も
 代表の版と、PR が変えたものに関係する job だけにします。全部の組み合わせは dev への push で
-回します。dev の push で回る組み合わせが失敗すると、
+回します (例外: `python-tests` / `g2p-python-ci` / `rust-tests` の `piper-plus-python build` の
+macOS の Python の版は、dev の push でも代表の 3.13 だけにし、ほかの版は毎晩の schedule で回す。
+下の「[macOS の Python の版は毎晩の schedule で回す](#macos-の-python-の版は毎晩の-schedule-で回す)」)。
+dev の push や schedule で回る組み合わせが失敗すると、
 [dev-failure-notifier](dev-failure-notifier.md) が 1 件の Issue (`[ci-failure] dev CI failures`)
 の表に載せます。PR で見えなかった組み合わせの失敗は、マージ後にこの Issue で気づく、
 という前提です。同じリポジトリから dev への PR では、Linux の job の一部を GitHub Actions ではなく CircleCI で回します (下の「[Linux の job の一部を CircleCI で回す](#linux-の-job-の一部を-circleci-で回す)」)。
@@ -45,7 +48,11 @@ cancel され、PR の CI が赤くなっていました。
 - リポジトリのファイルを読んで比べるだけの gate は、PR では Ubuntu と Windows で回す。Windows は
   CRLF の checkout、既定の文字コード (cp1252)、パス区切りが違う。macOS は Ubuntu と同じ POSIX / LF
   なので、dev の push だけにする。
-- PR で減らした組み合わせは、dev の push (同じ paths) で必ず回す。dev の push の paths の決め方は
+- macOS の Python の版の総当たりは、dev の push でも回さない。`python-tests.yml`・
+  `g2p-python-ci.yml`・`rust-tests.yml` (`piper-plus-python build`) の macOS は、PR と dev の push で
+  代表の 3.13 だけを回し、ほかの版は毎晩の schedule と dispatch で回す (下の「[macOS の Python の版は毎晩の schedule で回す](#macos-の-python-の版は毎晩の-schedule-で回す)」)。
+  Ubuntu と Windows の版、macOS の 3.13 以外の job は、これまでどおり dev の push で全部回す。
+- PR で減らした組み合わせは、dev の push (同じ paths) で必ず回す (上の macOS の Python の版は毎晩の schedule)。dev の push の paths の決め方は
   [dev-push-triggers.md](dev-push-triggers.md) を参照する。PR でしか動かない workflow の
   matrix を減らすときは、同じ paths の `push: branches: [dev]` を足す。足したら
   `dev-failure-notifier.yml` の一覧にも workflow 名を足す (`tests/scripts/test_dev_failure_notification_policy.py`
@@ -59,7 +66,7 @@ cancel され、PR の CI が赤くなっていました。
 dev 限定の構成は、PR では回らないまま merge されることがありました
 (#1345 の Android API 24、#1340 の Node 26)。そこで、PR か branch への push で起動する workflow には、すべて
 `workflow_dispatch` を付けます。dispatch で起動すると、dev の push と同じ「全部回る」側に
-なります (PR が変えたファイルにも依存しない)。
+なります (PR が変えたファイルにも依存しない。毎晩の schedule だけで回る macOS の Python の版も回す)。
 
 ```bash
 gh workflow run kotlin-g2p-ci.yml --ref <pr-branch>
@@ -97,10 +104,10 @@ gh run list --workflow kotlin-g2p-ci.yml --branch <pr-branch> --event workflow_d
 
 | workflow | job | PR | dev の push |
 |---|---|---|---|
-| `python-tests.yml` | `test` | Ubuntu 3.11 / 3.13 / 3.14。Windows 3.13 と macOS 3.13 は、それぞれ Windows / macOS の入力が変わったときだけ (下記) | 3 OS × 3.11〜3.14 (以前は Ubuntu 3.13 だけだった) |
-| `g2p-python-ci.yml` | `test` | Windows 3.13、macOS 3.13 は macOS の入力が変わったときだけ (下記) | 3 OS × 3.11〜3.15 |
+| `python-tests.yml` | `test` | Ubuntu 3.11 / 3.13 / 3.14。Windows 3.13 と macOS 3.13 は、それぞれ Windows / macOS の入力が変わったときだけ (下記) | Ubuntu / Windows × 3.11〜3.14、macOS 3.13 (以前は Ubuntu 3.13 だけだった)。macOS 3.11 / 3.12 / 3.14 は毎晩の schedule (下記) |
+| `g2p-python-ci.yml` | `test` | Windows 3.13、macOS 3.13 は macOS の入力が変わったときだけ (下記) | Ubuntu / Windows × 3.11〜3.15、macOS 3.13。macOS 3.11 / 3.12 / 3.14 / 3.15 は毎晩の schedule (下記) |
 | `rust-tests.yml` | `test` | Windows と macOS は、それぞれの入力が変わったときだけ (下記。Ubuntu は同じリポジトリの PR では CircleCI) | 3 OS |
-| `rust-tests.yml` | `python-bindings` | Ubuntu 3.11 / 3.13 / 3.15。Windows 3.13 と macOS 3.13 は、それぞれの入力が変わったときだけ (下記) | 3 OS × 3.11〜3.15 |
+| `rust-tests.yml` | `python-bindings` | Ubuntu 3.11 / 3.13 / 3.15。Windows 3.13 と macOS 3.13 は、それぞれの入力が変わったときだけ (下記) | Ubuntu / Windows × 3.11〜3.15、macOS 3.13。macOS 3.11 / 3.12 / 3.14 / 3.15 は毎晩の schedule (下記) |
 | `rust-tests.yml` | `build` (CLI) | Linux だけ (`test` が macOS / Windows を回す) | 3 target |
 | `g2p-rust-ci.yml` | `test` | Ubuntu stable / 1.88。macOS stable は crate の `Cargo.toml` と FFI の面、Windows stable は crate の `Cargo.toml` が変わったときだけ (下記) | 3 OS × 2 toolchain |
 | `python-license.yml` | `wheel-consumer` | Ubuntu 3.11 / 3.13 / 3.14。macOS / Windows 3.13 はパッケージのファイル (下記) が変わったときだけ | Ubuntu 3.11〜3.14、macOS / Windows 3.11 / 3.13 (release の workflow_call も全部) |
@@ -311,6 +318,48 @@ PR で回っていた。これも同じ書き方にすると、2026-12-25 に op
 この 3 つの PR の macOS の job は 20 本から 2 本 (`src/ffi.rs` と `fetch_nltk_data.py` を変えた
 PR)、PR の macOS の job 全体は 50 本から 32 本になる。G2P の crate の一般の変更は、PR では Ubuntu
 の `--all-features` (FFI を含む) で試し、macOS は dev の push で回す。
+
+## macOS の Python の版は毎晩の schedule で回す
+
+PR の macOS を絞った後も、dev の push の macOS の job は多く、2026-12 には dev の push の macOS の
+job の約半分が runner の付かないまま cancel されていました (macOS の同時実行は 5 本で、アカウントの
+ほかのリポジトリと共有)。dev の push 1 回あたりの macOS の job (全部のランタイムに触る push、
+`python scripts/ci_job_matrix.py --event push --summary`) のうち 11 本が、次の 3 つの workflow の
+Python の版の総当たりでした。そこで、この 3 つの macOS は dev の push でも PR と同じ代表の 3.13
+だけにし、ほかの版は毎晩の schedule で回します。dev の push の macOS の job は 43 本から 32 本に
+なります。Python の版で変わるのは wheel の解決と CPython の非互換で、macOS に固有の差は 3.13 と
+Ubuntu / Windows の全部の版で大半が見つかる、という前提です。
+
+| workflow | job | PR / dev の push の macOS | 毎晩 (cron、UTC) と dispatch の macOS |
+|---|---|---|---|
+| `python-tests.yml` | `python-tests (macos-latest, <版>)` | 3.13 | 3.11〜3.14 (`23 17 * * *`) |
+| `rust-tests.yml` | `piper-plus-python build (macos-latest, <版>)` | 3.13 | 3.11〜3.15 (`23 18 * * *`) |
+| `g2p-python-ci.yml` | `test (macos-latest, <版>)` | 3.13 | 3.11〜3.15 (`23 19 * * *`) |
+
+- 切り替えは各 workflow の `changes` job の出力 `macos-every-version` で書く。PR と dev の push は
+  `false`、schedule・dispatch・dev 以外 (tag の push、`g2p-python-ci.yml` の main への push) は `true`
+  で、matrix の macOS の `exclude` (`g2p-python-ci.yml` は `test-macos` の版の一覧) がこれを読む。
+  `github.event_name == 'push'` では書かない (dispatch が PR の側になる。`test_workflow_dispatch_coverage.py`)。
+- schedule は workflow 全体を回す (Ubuntu / Windows と、macOS の 3.13 以外の job も)。dev の push と
+  同じ job に、macOS の Python の版を足したものになる。`g2p-python-ci.yml` の公開の job
+  (`validate-release` / `publish`) は tag と dispatch だけで、schedule では動かない。
+- cron の時刻はほかの schedule (すべて UTC 0〜9 時) と重ならない UTC 17〜19 時 (日本時間 2〜4 時) にし、
+  3 つの macOS の job が同時に並ばないよう 1 時間ずつずらす。
+- schedule の run は dev の push と別の concurrency group (`...-schedule`) にする。同じ group だと、
+  待っている毎晩の run が次の dev の push に置き換えられて cancel され、動いている毎晩の run は
+  macOS の runner を待つあいだ次の dev の push を止める。
+- macOS の runner は GitHub-hosted のまま。Groundbox / GetMac への振り分け
+  ([macos-runner-distribution.md](macos-runner-distribution.md)) は PR と dev の push だけで、schedule は振らない。
+- 毎晩の run の失敗は [dev-failure-notifier](dev-failure-notifier.md) の Issue の表に、push の行とは
+  別の `<workflow> (schedule)` の行として載る。dev の push が通っても毎晩の失敗は消えず、次の毎晩の
+  run が通ったときに消える (push と schedule の両方で動く workflow は、どれも同じ扱い)。
+- PR ブランチで全部の版を確かめるときは、ほかの dev 限定の構成と同じく
+  `gh workflow run <workflow> --ref <pr-branch>` (dispatch は macOS も全部の版を回す)。
+  macOS の Python の版でしか動かない領域を触る PR は、この dispatch の緑を Test Plan に書く。
+- `tests/scripts/test_pr_macos_job_selection.py` (`MACOS_NIGHTLY_PYTHON`) が、PR と dev の push の
+  macOS が 3.13 だけ、schedule と dispatch が全部の版、dev の push の Windows が全部の版であることを、
+  `tests/scripts/test_pr_os_job_allowlist.py` (`NIGHTLY_ONLY`) が、外した 11 本が schedule と dispatch で
+  回り、schedule が dev の push の job を全部回すことを検査する。
 
 ## Windows は Windows の入力が変わった PR だけで回す
 
