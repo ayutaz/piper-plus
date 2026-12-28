@@ -272,9 +272,17 @@ func (e *JSONLLineError) Error() string {
 type LanguageCodeError struct {
 	Code      string   // the code given
 	Available []string // the codes the model takes
+	// NoMap is true for a model without a language_id_map given a code no
+	// phonemizer reads ([VoiceConfig.ResolveTextLanguageID]); Available is
+	// then the codes the phonemizers read.
+	NoMap bool
 }
 
 func (e *LanguageCodeError) Error() string {
+	if e.NoMap {
+		return fmt.Sprintf("piper-plus: language_id: unknown-language-code (%q; the model has no language_id_map and no phonemizer reads the code; codes read: %s)",
+			e.Code, strings.Join(e.Available, ", "))
+	}
 	return fmt.Sprintf("piper-plus: language_id: unknown-language-code (%q; available: %s)",
 		e.Code, strings.Join(e.Available, ", "))
 }

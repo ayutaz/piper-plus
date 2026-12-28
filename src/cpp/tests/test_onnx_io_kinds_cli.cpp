@@ -781,8 +781,9 @@ TEST_F(OnnxIoKindsCli, JsonlIdsMustBeNonNegativeIntegers) {
 //     lid (lid-without-language-map): a warning that the id is not passed,
 //     then synthesis with lid 0 -- the load is not refused
 //     ([runtime_feed].config_gates_load = false);
-//   - a config with a map and num_languages 2 on a 6-language graph: id 4 is
-//     outside [0, 2), one "out of range" error line, exit 1, no file.
+//   - a config with a map of six and a stale num_languages 2 on a 6-language
+//     graph: the map's values are the languages, so id 4 is fed and id 6 is
+//     one "out of range" error line, exit 1, no file.
 TEST_F(OnnxIoKindsCli, LanguageIdFollowsTheLanguageResolutionRules) {
     const json* c = findCase(fixture_, "lid-without-language-map");
     ASSERT_NE(c, nullptr);
@@ -805,6 +806,9 @@ TEST_F(OnnxIoKindsCli, LanguageIdFollowsTheLanguageResolutionRules) {
         EXPECT_EQ(feeds.front().at("lid").at("values"), json::array({0})) << r.err;
     }
 
+    // A map of six with a stale num_languages 2: the map's values are the
+    // languages ([language_resolution] language_set; before B-3 id 4 was
+    // refused as outside [0, 2)), so 4 is fed and 6 is out of range.
     json sixLang = json::parse(readBytes(kRoot / "test/models/multilingual-test-medium.onnx.json"));
     sixLang["num_languages"] = 2;
     const fs::path sixLangConfig = dir_ / "num-languages-2.onnx.json";
@@ -812,25 +816,36 @@ TEST_F(OnnxIoKindsCli, LanguageIdFollowsTheLanguageResolutionRules) {
     json sixLangCase = json::object();
     sixLangCase["model"] = (kRoot / "test/models/multilingual-test-medium.onnx").string();
     sixLangCase["config"] = sixLangConfig.string();
-    for (const bool viaFlag : {true, false}) {
-        const std::string stem = std::string("lid-4-of-2-") + (viaFlag ? "flag" : "jsonl");
-        SCOPED_TRACE(stem);
-        const fs::path wav = dir_ / (stem + ".wav");
-        std::vector<std::string> args = {"--output_file", wav.string()};
-        json extra = json{{"language_id", 4}};
-        if (viaFlag) {
-            args.insert(args.end(), {"--language", "4"});
-            extra = json::object();
+    for (const int64_t id : {4, 6}) {
+        for (const bool viaFlag : {true, false}) {
+            const std::string stem = "lid-" + std::to_string(id) + "-of-map-6-num-languages-2-" +
+                                     (viaFlag ? "flag" : "jsonl");
+            SCOPED_TRACE(stem);
+            const fs::path wav = dir_ / (stem + ".wav");
+            std::vector<std::string> args = {"--output_file", wav.string()};
+            json extra = json{{"language_id", id}};
+            if (viaFlag) {
+                args.insert(args.end(), {"--language", std::to_string(id)});
+                extra = json::object();
+            }
+            const auto r = jsonl(sixLangCase, stem, args, extra);
+            if (id == 4) {
+                EXPECT_EQ(r.status, 0) << r.err;
+                EXPECT_TRUE(fs::exists(wav)) << r.err;
+                const auto feeds = loggedFeeds(r.err, "synthesis");
+                ASSERT_EQ(feeds.size(), 1u) << r.err;
+                EXPECT_EQ(feeds.front().at("lid").at("values"), json::array({4})) << r.err;
+                continue;
+            }
+            EXPECT_EQ(r.status, 1) << r.err;
+            EXPECT_FALSE(fs::exists(wav)) << r.err;
+            // The same line from the flag and from the JSONL line (which adds
+            // " [JSONL line N]"): language-code.hpp's LanguageCodeError.
+            const std::string head =
+                "piper-plus: language_id: out-of-range (language id 6 is out of range [0, 6))";
+            EXPECT_EQ(linesStartingWith(r.err, head), 1u) << r.err;
+            EXPECT_TRUE(loggedFeeds(r.err, "synthesis").empty()) << r.err;
         }
-        const auto r = jsonl(sixLangCase, stem, args, extra);
-        EXPECT_EQ(r.status, 1) << r.err;
-        EXPECT_FALSE(fs::exists(wav)) << r.err;
-        // The same line from the flag and from the JSONL line (which adds
-        // " [JSONL line N]"): language-code.hpp's LanguageCodeError.
-        const std::string head =
-            "piper-plus: language_id: out-of-range (language id 4 is out of range [0, 2))";
-        EXPECT_EQ(linesStartingWith(r.err, head), 1u) << r.err;
-        EXPECT_TRUE(loggedFeeds(r.err, "synthesis").empty()) << r.err;
     }
 }
 
@@ -1106,7 +1121,9 @@ size_t linesContaining(const std::string& text, const std::string& needle) {
 
 }  // namespace
 
-// A JSONL language_id read against the model's config, every case of
+// A JSONL language_id or language code read against the model's config
+// (a sparse or empty language_id_map, num_languages / num_speakers 0, absent
+// or disagreeing with the map), every case of
 // tests/fixtures/onnx_io_kinds/jsonl_language_id_cases.json
 // (docs/spec/cli-flag-contract.toml [language_resolution.jsonl_language_id]),
 // through the JSONL entry with --output_file and with --streaming. Each case's
@@ -1115,9 +1132,9 @@ size_t linesContaining(const std::string& text, const std::string& needle) {
 //   - warn: one "no language_id_map" warning line (none with --quiet), exit 0,
 //     audio, lid expect.lid (0) fed;
 //   - pass: no such warning, exit 0, audio, lid expect.lid fed;
-//   - error: one "piper-plus: language_id: out-of-range (language id N is out
-//     of range [0, M)) [JSONL line 1]"
-//     line, a non-zero exit, no audio (an existing --output_file untouched,
+//   - error: one line that starts with expect.line_prefix
+//     ("piper-plus: language_id: out-of-range" / "... unknown-language-code")
+//     and ends with "[JSONL line 1]", exit 1, no audio (an existing --output_file untouched,
 //     nothing on stdout under --streaming) and no synthesis run.
 TEST_F(OnnxIoKindsCli, JsonlLanguageIdCasesOfTheSharedFixture) {
     const json cases = loadJsonlLanguageIdCases();
@@ -1180,14 +1197,14 @@ TEST_F(OnnxIoKindsCli, JsonlLanguageIdCasesOfTheSharedFixture) {
             const auto r = runCli(args, input, caseDir / (mode.stem + ".stderr"));
 
             if (result == "error") {
-                const int64_t lid = c.at("jsonl").at("language_id").get<int64_t>();
-                const int numLanguages = config.value("num_languages", 1);
-                const std::string line = "piper-plus: language_id: out-of-range (language id " +
-                                         std::to_string(lid) + " is out of range [0, " +
-                                         std::to_string(numLanguages) + ")) [JSONL line 1]";
-                EXPECT_NE(r.status, 0) << r.err;
+                // The fixture's line prefix ("piper-plus: language_id:
+                // out-of-range" / "... unknown-language-code"), then this
+                // runtime's own details in parentheses and the line number.
+                const std::string prefix = c.at("expect").at("line_prefix").get<std::string>();
+                EXPECT_EQ(r.status, 1) << r.err;
                 EXPECT_EQ(linesStartingWith(r.err, "piper-plus: "), 1u) << r.err;
-                EXPECT_EQ(linesStartingWith(r.err, line), 1u) << r.err;
+                EXPECT_EQ(linesStartingWith(r.err, prefix + " ("), 1u) << r.err;
+                EXPECT_EQ(linesContaining(r.err, ") [JSONL line 1]"), 1u) << r.err;
                 if (mode.streaming) {
                     EXPECT_TRUE(r.out.empty()) << r.err;
                 } else if (mode.existing) {
@@ -1210,10 +1227,12 @@ TEST_F(OnnxIoKindsCli, JsonlLanguageIdCasesOfTheSharedFixture) {
                 EXPECT_GT(fs::file_size(wav), 44u) << r.err;
             }
             const size_t wantWarnings = (result == "warn" && !mode.quiet) ? 1u : 0u;
-            // The line's warning only: the load-time "Multilingual model missing
-            // language_id_map, defaulting to ja+en" (the G2P languages of a
-            // multilingual config without a map) is about the voice, not the line.
+            // One line about the missing map, the line's own: the load adds no
+            // second one (the former "Multilingual model missing
+            // language_id_map, defaulting to ja+en"), cli-flag-contract.toml
+            // [language_resolution] library_no_map_warning.
             EXPECT_EQ(linesContaining(r.err, "no language_id_map"), wantWarnings) << r.err;
+            EXPECT_EQ(linesContaining(r.err, "missing language_id_map"), 0u) << r.err;
             if (!mode.quiet) {
                 const auto feeds = loggedFeeds(r.err, "synthesis");
                 ASSERT_EQ(feeds.size(), 1u) << r.err;

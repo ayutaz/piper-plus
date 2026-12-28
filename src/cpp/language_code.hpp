@@ -12,13 +12,21 @@
 //     Portuguese (docs/spec/pt-dialect-contract.toml [language_codes]). All
 //     five use the language_id_map entry of "pt"; the dialect only picks the
 //     phonemizer. No other spelling (e.g. "PT-pt") is accepted.
+//   - The languages of a model (docs/spec/cli-flag-contract.toml
+//     [language_resolution] language_set): with a language_id_map, the map's
+//     values (num_languages is not read; a map may skip ids); without one,
+//     [0, numLanguages) when numLanguages >= 2; otherwise none. An empty
+//     language_id_map ({}) is no map (parseModelConfig leaves it unset).
 //   - A model with a language_id_map: a code that is not in the map, or a
-//     numeric id outside [0, numLanguages), is an error.
+//     numeric id that is not one of its values, is an error.
 //   - A model without a language_id_map: a code passes no language id and
 //     the caller warns once. A numeric id does the same when num_languages is
 //     absent or 1; with num_languages >= 2 it is fed when inside
 //     [0, numLanguages) and an error outside it
-//     (tests/fixtures/onnx_io_kinds/jsonl_language_id_cases.json).
+//     (tests/fixtures/onnx_io_kinds/jsonl_language_id_cases.json). For text
+//     input, a code that no phonemizer of this runtime reads ("xx") is an
+//     error too (no_map_unknown_text_code); a JSONL phoneme_ids line's code
+//     needs no phonemizer and only warns.
 
 #include <cstdint>
 #include <optional>
@@ -63,13 +71,28 @@ std::string availableLanguageCodes(const ModelConfig& modelConfig);
 // has a language_id_map that lacks the code.
 LanguageSelection resolveLanguageCode(const std::string& code, const ModelConfig& modelConfig);
 
-// A numeric language id. Throws LanguageCodeError when it is outside
-// [0, numLanguages) of a multilingual model (one with a language_id_map or
-// numLanguages > 1).
+// Whether the model has a language set: a language_id_map, or numLanguages
+// >= 2 without one.
+bool hasLanguageSet(const ModelConfig& modelConfig);
+
+// A numeric language id. Throws LanguageCodeError when it is not one of the
+// language_id_map's values, or, without a map, outside [0, numLanguages) of a
+// model with numLanguages >= 2.
 LanguageSelection resolveLanguageId(int64_t id, const ModelConfig& modelConfig);
 
-// The CLI --language value: a decimal id ("5") or a language code.
-LanguageSelection resolveLanguageOption(const std::string& value, const ModelConfig& modelConfig);
+// Whether a phonemizer of the C++ runtime reads the code: ja, en, zh, ko, es,
+// fr, sv and the five Portuguese codes.
+bool g2pReadsLanguageCode(const std::string& code);
+
+// A language code for text input: resolveLanguageCode, and without a
+// language_id_map a code no phonemizer reads (g2pReadsLanguageCode) throws
+// "piper-plus: language_id: unknown-language-code (...)" instead of warning.
+LanguageSelection resolveTextLanguageCode(const std::string& code, const ModelConfig& modelConfig);
+
+// The CLI --language value: a decimal id ("5") or a language code
+// (resolveTextLanguageCode when textInput, else resolveLanguageCode).
+LanguageSelection resolveLanguageOption(const std::string& value, const ModelConfig& modelConfig,
+                                        bool textInput = false);
 
 // Puts the selection into the synthesis config (the id only when there is
 // one; the dialect always).

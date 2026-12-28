@@ -45,6 +45,17 @@ internal sealed class JsonlUtterance
     [JsonPropertyName("language_id")]
     public JsonElement? LanguageId { get; set; }
 
+    /// <summary>
+    /// A language code, read like <c>--language</c> of one language
+    /// (<see cref="Program.ResolveJsonlLanguage"/>): it gives the lid and, on
+    /// a <see cref="Text"/> line, the G2P (<see cref="Program.JsonlTextLineLanguage"/>).
+    /// <see cref="LanguageId"/> wins for both when the line has both
+    /// (<c>docs/spec/cli-flag-contract.toml</c> <c>[language_resolution]</c>
+    /// <c>jsonl_language_code</c> / <c>jsonl_text_line</c>).
+    /// </summary>
+    [JsonPropertyName("language")]
+    public string? Language { get; set; }
+
     [JsonPropertyName("output_file")]
     public string? OutputFile { get; set; }
 
@@ -797,7 +808,21 @@ internal static partial class Program
                     return Environment.ExitCode;
                 }
 
-                if (cliLanguage.Warning is not null)
+                // Without a map, a code no G2P reads cannot read text: --text
+                // stops here with the one line, before the warning and before
+                // the model is loaded (no_map_unknown_text_code). Over JSONL
+                // the first "text" line stops with it (a "phoneme_ids" line
+                // needs no G2P), so the warning is not printed before it.
+                string? noG2pLanguageError = NoMapUnknownTextCodeError(config, language);
+                if (noG2pLanguageError is not null && !string.IsNullOrEmpty(textInput))
+                {
+                    Console.Error.WriteLine(noG2pLanguageError);
+                    Environment.ExitCode = 1;
+                    return Environment.ExitCode;
+                }
+
+                bool jsonlInput = string.IsNullOrEmpty(textInput) && !rawPhonemes;
+                if (cliLanguage.Warning is not null && !(noG2pLanguageError is not null && jsonlInput))
                 {
                     LogWarning(quiet, cliLanguage.Warning);
                 }
@@ -1021,6 +1046,10 @@ internal static partial class Program
                     // The warning of a language_id the model takes no ID for
                     // is printed once per run, as the one of --language.
                     bool languageIdWarned = false;
+
+                    // The G2P of each language a text line reads, as in synthesis
+                    // (jsonl_text_line), made once per language.
+                    var testPhonemizers = new Dictionary<string, IPhonemizer>(StringComparer.Ordinal);
                     using var testStdin = new BufferedStream(Console.OpenStandardInput());
                     foreach ((int lineNum, string? line, string? utf8Error) in JsonlInput.ReadLines(testStdin))
                     {
@@ -1044,7 +1073,11 @@ internal static partial class Program
                             int? testLanguageId = JsonlIdParser.Read(utterance.LanguageId, "language_id");
                             _ = JsonlInput.SpeakerEmbedding(utterance.SpeakerEmbedding);
 
-                            JsonlLanguage testLanguage = ResolveJsonlLanguageId(config, testLanguageId);
+                            JsonlLanguage testLanguage = ResolveJsonlLanguage(
+                                config,
+                                testLanguageId,
+                                utterance.Language,
+                                textLine: utterance.Text is { } lineText && TextSanitizer.StripControlChars(lineText).Length > 0);
                             if (testLanguage.Error is { } languageIdError)
                             {
                                 throw new FormatException(languageIdError);
@@ -1061,8 +1094,53 @@ internal static partial class Program
                                 : string.Empty;
                             if (testText.Length > 0)
                             {
+                                // The line's own language picks its G2P, else
+                                // --language (jsonl_text_line); a --language no
+                                // G2P reads is rejected as in synthesis
+                                // (no_map_unknown_text_code).
+                                string? testG2pLanguage = JsonlTextLineLanguage(config, testLanguageId, utterance.Language);
+                                if (testG2pLanguage is null && noG2pLanguageError is not null)
+                                {
+                                    throw new FormatException(noG2pLanguageError);
+                                }
+
                                 Console.Error.WriteLine(
                                     $"[test-mode] line {lineNum}: text=\"{utterance.Text}\"");
+
+                                // The ids synthesis would feed (an SSML line is
+                                // synthesized segment by segment: text only).
+                                string testToPhon = customDict is not null ? customDict.ApplyToText(testText) : testText;
+                                if (SsmlParser.IsSsml(testToPhon))
+                                {
+                                    continue;
+                                }
+
+                                string testG2p = testG2pLanguage ?? language;
+                                if (!testPhonemizers.TryGetValue(testG2p, out IPhonemizer? testPhonemizer))
+                                {
+                                    try
+                                    {
+#pragma warning disable IL2026 // RequiresUnreferencedCode -- G2P engines resolved via reflection
+                                        testPhonemizer = ResolveTextModePhonemizer(testG2p, config);
+#pragma warning restore IL2026
+                                    }
+                                    catch (NotSupportedException ex)
+                                    {
+                                        LogError(ex.Message);
+                                        Environment.ExitCode = 1;
+                                        return Environment.ExitCode;
+                                    }
+
+                                    testPhonemizers[testG2p] = testPhonemizer;
+                                }
+
+                                (long[] textIds, _) = PhonemeEncoder.EncodeDirect(
+                                    testPhonemizer,
+                                    testToPhon,
+                                    testPhonemizer.GetPhonemeIdMap() ?? config?.PhonemeIdMap ?? new Dictionary<string, int[]>());
+                                Console.Error.WriteLine(
+                                    $"[test-mode] line {lineNum}: phoneme_ids({textIds.Length}): " +
+                                    $"[{string.Join(", ", textIds)}]");
                                 continue;
                             }
 
@@ -1626,7 +1704,11 @@ internal static partial class Program
                 }
 
                 // Lazily resolved phonemizer for JSONL "text" field processing
-                IPhonemizer? jsonlPhonemizer = null;
+                // The G2P of each language a JSONL text line reads, made once
+                // per language (cli-flag-contract.toml [language_resolution]
+                // jsonl_text_line: a line's "language" / "language_id" picks
+                // it, else --language).
+                var jsonlPhonemizers = new Dictionary<string, IPhonemizer>(StringComparer.Ordinal);
 
                 // Open stdout stream once for raw/wav stdout modes (avoid re-opening per utterance)
                 {
@@ -1739,13 +1821,19 @@ internal static partial class Program
                                 return Environment.ExitCode;
                             }
 
-                            // Resolve language_id from JSONL (overrides CLI default).
-                            // An ID the model's language_id_map does not have is
-                            // "piper-plus: language_id: out-of-range", as an unknown
-                            // --language is an error (Issue #1019, B-2 D9); a model
-                            // without a map and with num_languages <= 1 takes no ID:
-                            // a warning, and the CLI default is fed.
-                            JsonlLanguage lineLanguage = ResolveJsonlLanguageId(config, lineLanguageId);
+                            // Resolve the line's language_id, else its "language"
+                            // code (overrides the CLI default; language_id wins).
+                            // An ID outside the model's languages is "piper-plus:
+                            // language_id: out-of-range" and a code the map lacks
+                            // "unknown-language-code", as an unknown --language is
+                            // an error (Issue #1019, B-2 D9, B-3); a model without
+                            // a map (and with num_languages <= 1 for an ID) takes
+                            // no ID: a warning, and the CLI default is fed.
+                            JsonlLanguage lineLanguage = ResolveJsonlLanguage(
+                                config,
+                                lineLanguageId,
+                                utterance.Language,
+                                textLine: utterance.Text is { } lineText && TextSanitizer.StripControlChars(lineText).Length > 0);
                             if (lineLanguage.Error is { } languageIdError)
                             {
                                 Console.Error.WriteLine(languageIdError + JsonlInput.LineSuffix(physicalLine));
@@ -1778,6 +1866,10 @@ internal static partial class Program
                             // segment below instead of encoded here.
                             string? uttSsml = null;
 
+                            // The G2P of this text line (jsonl_text_line), for
+                            // the SSML segments below too.
+                            IPhonemizer? uttPhonemizer = null;
+
                             // Before the emptiness check, the custom dictionary and
                             // the short-text check (docs/spec/input-sanitize-contract.toml):
                             // a text of only control characters is an empty text.
@@ -1787,13 +1879,28 @@ internal static partial class Program
 
                             if (uttText.Length > 0)
                             {
-                                // Lazily create phonemizer
-                                if (jsonlPhonemizer is null)
+                                // The line's own language picks its G2P; a line
+                                // with neither "language" nor "language_id"
+                                // follows --language (jsonl_text_line).
+                                string? lineG2pLanguage = JsonlTextLineLanguage(config, lineLanguageId, utterance.Language);
+
+                                // A --language no G2P reads, on a model without a
+                                // map, for a line that follows it: the one line,
+                                // before this line's inference (no_map_unknown_text_code).
+                                if (lineG2pLanguage is null && noG2pLanguageError is not null)
+                                {
+                                    Console.Error.WriteLine(noG2pLanguageError + JsonlInput.LineSuffix(physicalLine));
+                                    Environment.ExitCode = 1;
+                                    return Environment.ExitCode;
+                                }
+
+                                string g2pLanguage = lineG2pLanguage ?? language;
+                                if (!jsonlPhonemizers.TryGetValue(g2pLanguage, out IPhonemizer? jsonlPhonemizer))
                                 {
                                     try
                                     {
 #pragma warning disable IL2026 // RequiresUnreferencedCode -- G2P engines resolved via reflection
-                                        jsonlPhonemizer = ResolveTextModePhonemizer(language, config);
+                                        jsonlPhonemizer = ResolveTextModePhonemizer(g2pLanguage, config);
 #pragma warning restore IL2026
                                     }
                                     catch (NotSupportedException ex)
@@ -1802,7 +1909,11 @@ internal static partial class Program
                                         Environment.ExitCode = 1;
                                         return Environment.ExitCode;
                                     }
+
+                                    jsonlPhonemizers[g2pLanguage] = jsonlPhonemizer;
                                 }
+
+                                uttPhonemizer = jsonlPhonemizer;
 
                                 string textToPhon = uttText;
 
@@ -1919,8 +2030,8 @@ internal static partial class Program
                                     audio = SynthesizeSsml(
                                         model, uttSsml,
                                         segment => PhonemeEncoder.EncodeDirect(
-                                            jsonlPhonemizer!, segment,
-                                            jsonlPhonemizer!.GetPhonemeIdMap() ?? config.PhonemeIdMap),
+                                            uttPhonemizer!, segment,
+                                            uttPhonemizer!.GetPhonemeIdMap() ?? config.PhonemeIdMap),
                                         uttSpeaker, uttLanguageId, effectiveNoiseScale, effectiveLengthScale, effectiveNoiseW,
                                         phonemeSilenceMap, config.PhonemeIdMap, sentenceSilence,
                                         uttSpeakerEmbedding, coreLogger);

@@ -910,7 +910,14 @@ describe("bin/piper-cli.js JSONL language_id: jsonl_language_id_cases.json ([lan
   }
 
   for (const lidCase of LID_CASES.cases) {
-    const { result: want, lid } = lidCase.expect;
+    const { result: want, lid, line_prefix: linePrefix } = lidCase.expect;
+    // The warning names what the line gave: its language_id (which wins over
+    // a "language" code on the same line), else its "language" code
+    // ([language_resolution] jsonl_language_code).
+    const warningPrefix =
+      "language_id" in lidCase.jsonl
+        ? "piper-plus: warning: language_id "
+        : "piper-plus: warning: language ";
     it(`${lidCase.id}: ${want}${want === "error" ? "" : ` (lid ${lid})`}`, () => {
       const dir = mkdtempSync(join(tmpdir(), "onnx-io-kinds-lid-"));
       try {
@@ -923,7 +930,8 @@ describe("bin/piper-cli.js JSONL language_id: jsonl_language_id_cases.json ([lan
         for (const target of targets) {
           const result = runCli(null, [lidCase.jsonl], target, configPath, { modelPath });
           if (want === "error") {
-            assertCliErrorLine(result, "piper-plus: language_id: out-of-range");
+            assert.ok(linePrefix, `${lidCase.id}: an error case names its line_prefix`);
+            assertCliErrorLine(result, linePrefix);
             assert.equal(result.status, 1, "an input error exits 1");
             assert.equal(result.feeds.length, 0, "no session.run");
             continue;
@@ -932,7 +940,7 @@ describe("bin/piper-cli.js JSONL language_id: jsonl_language_id_cases.json ([lan
           const lines = piperLines(result.stderr);
           if (want === "warn") {
             assert.equal(lines.length, 1, `one warning line:\n${result.stderr}`);
-            assert.ok(lines[0].startsWith("piper-plus: warning: language_id "), lines[0]);
+            assert.ok(lines[0].startsWith(warningPrefix), lines[0]);
           } else {
             assert.deepEqual(lines, [], "no warning");
           }

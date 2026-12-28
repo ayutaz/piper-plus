@@ -35,6 +35,37 @@ pub const SPEAKER_EMBEDDING_ERROR_PREFIX: &str = "piper-plus: speaker_embedding:
 /// `[language_id.error_codes]` `unknown_code_error`).
 pub const UNKNOWN_LANGUAGE_CODE_PREFIX: &str = "piper-plus: language_id: unknown-language-code ";
 
+/// The language codes a G2P of this runtime reads: the codes a caller may
+/// name for text (`--language`, a JSONL text line's `"language"`,
+/// `SynthesisParams::language_override`). Portuguese takes the five codes of
+/// `docs/spec/pt-dialect-contract.toml` `[language_codes]` (Issue #1399).
+/// For a model without a `language_id_map`, a code outside this list stops
+/// text input (`docs/spec/cli-flag-contract.toml` `[language_resolution]`
+/// no_map_unknown_text_code); whether a code is read is decided by the code,
+/// not by the model's `phoneme_type`.
+pub const G2P_LANGUAGE_CODES: &[&str] = &[
+    "ja", "en", "zh", "ko", "es", "fr", "pt", "pt-BR", "pt-br", "pt-PT", "pt-pt", "sv",
+];
+
+/// For text on a model without a `language_id_map`: `Ok` for a code in
+/// [`G2P_LANGUAGE_CODES`], else [`PiperError::UnsupportedLanguage`] with the
+/// one line `piper-plus: language_id: unknown-language-code (...)`
+/// (`docs/spec/cli-flag-contract.toml` `[language_resolution]`
+/// no_map_unknown_text_code). [`VoiceConfig::resolve_text_language_id`] and
+/// the WASM phonemizer call it.
+pub fn check_g2p_language_code(code: &str) -> Result<(), PiperError> {
+    if G2P_LANGUAGE_CODES.contains(&code) {
+        return Ok(());
+    }
+    Err(PiperError::UnsupportedLanguage {
+        code: format!(
+            "{UNKNOWN_LANGUAGE_CODE_PREFIX}('{code}' is not a language code any G2P of this \
+             runtime reads, and the model has no language_id_map; supported: {})",
+            G2P_LANGUAGE_CODES.join(", ")
+        ),
+    })
+}
+
 /// Prefix of the speaker id range error
 /// (`docs/spec/inference-input-contract.toml` `[speaker_id]`).
 pub const SPEAKER_ID_OUT_OF_RANGE_PREFIX: &str = "piper-plus: speaker_id: out-of-range ";
@@ -348,8 +379,9 @@ impl Default for AudioConfig {
 pub enum CallerLanguageId {
     /// この ID を渡す。
     Pass(i64),
-    /// `language_id_map` が無く `num_languages <= 1` のモデル: ID は渡さず、
-    /// 呼び出し側が警告を 1 行出す (グラフが lid を宣言していれば 0)。
+    /// `language_id_map` が無い (`{}` を含む) モデルで、数値の ID なら
+    /// `num_languages <= 1`、コードなら常に: ID は渡さず、呼び出し側が警告を
+    /// 1 行出す (グラフが lid を宣言していれば 0)。
     NoMap,
 }
 
@@ -568,6 +600,42 @@ impl VoiceConfig {
         }
     }
 
+    /// テキスト (G2P を通る入力) に呼び出し側が指定した言語コードの language
+    /// ID ([`Self::resolve_language_id`] に、map の無いモデルでの未知コードの
+    /// 検査を足したもの)。
+    ///
+    /// - map がある: [`Self::resolve_language_id`] と同じ。
+    /// - map が無く、コードが [`G2P_LANGUAGE_CODES`] にある: `Ok(None)`。
+    ///   呼び出し側は警告を 1 回出す。
+    /// - map が無く、どの G2P も読まないコード (`xx`、`ja-en` のような組み
+    ///   合わせ): [`PiperError::UnsupportedLanguage`] (`piper-plus:
+    ///   language_id: unknown-language-code (...)`、1 行。
+    ///   `docs/spec/cli-flag-contract.toml` `[language_resolution]`
+    ///   no_map_unknown_text_code)。openjtalk モデルでも止める。
+    ///
+    /// phoneme_ids の行の `"language"` は G2P を通らないので、これではなく
+    /// [`Self::check_language_code`] で照らす (未知コードも警告で続行)。
+    pub fn resolve_text_language_id(&self, code: &str) -> Result<Option<i64>, PiperError> {
+        if self.language_id_map.is_empty() {
+            check_g2p_language_code(code)?;
+        }
+        self.resolve_language_id(code)
+    }
+
+    /// What a language code still does for a model without a
+    /// `language_id_map`, for the end of the map-less warning
+    /// (`docs/spec/cli-flag-contract.toml` `[language_resolution]` no_map /
+    /// no_map_openjtalk): a `phoneme_type` `"openjtalk"` model reads the
+    /// whole text as Japanese whatever the code, every other model uses the
+    /// code to pick the phonemizer.
+    pub fn no_language_map_effect(&self) -> &'static str {
+        if self.phoneme_type == PhonemeType::OpenJTalk {
+            "an openjtalk model reads the text as Japanese"
+        } else {
+            "the language only selects the phonemizer"
+        }
+    }
+
     /// `language_id_map` のコードを名前順に返す。
     pub fn available_languages(&self) -> Vec<&str> {
         let mut codes: Vec<&str> = self.language_id_map.keys().map(String::as_str).collect();
@@ -576,24 +644,26 @@ impl VoiceConfig {
     }
 
     /// 入口 (CLI の JSONL `language_id` など) で呼び出し側が数値で指定した
-    /// language ID を、モデルに照らして決める
-    /// (`docs/spec/cli-flag-contract.toml` `[language_resolution]`)。
+    /// language ID を、モデルの言語の集合に照らして決める
+    /// (`docs/spec/cli-flag-contract.toml` `[language_resolution]`
+    /// language_set、正本は学習側 `resolve_jsonl_language_ids` /
+    /// `check_unmapped_language_id`)。
     ///
-    /// - `language_id_map` があるモデル: `[0, N)` の ID は
+    /// - `language_id_map` があるモデル: map の**値**の集合に入る ID は
     ///   [`CallerLanguageId::Pass`]、それ以外 (負を含む) は
     ///   `PiperError::InvalidArgument` (`piper-plus: language_id:
-    ///   out-of-range (...)`、1 行)。N は `num_languages` と map の大きさの
-    ///   大きい方 (`num_languages` の無い config は serde の既定値 1 になる
-    ///   ため、map の大きさで数える。`num_languages > 1` なら読み込み時の
-    ///   検証で両者は等しい)。
-    /// - map が無く `num_languages <= 1`: [`CallerLanguageId::NoMap`]。
-    ///   呼び出し側は警告を 1 行出し、ID は渡さない (グラフが lid を宣言
-    ///   していれば 0 が渡る)。
-    /// - map が無く `num_languages > 1`: `[0, num_languages)` の ID は
-    ///   [`CallerLanguageId::Pass`]、それ以外は map のあるモデルと同じ
-    ///   `piper-plus: language_id: out-of-range (...)` のエラー (`[language_resolution]`
-    ///   unknown_code の「A numeric id outside the model's languages is the
-    ///   same error」。正本は学習側 `check_unmapped_language_id`)。
+    ///   out-of-range (...)`、1 行)。`num_languages` は見ない: producer
+    ///   (`prepare_multilingual_dataset.py`) は `max(id) + 1` を書くので map
+    ///   は id を飛ばすことがあり (`{"ja": 0, "en": 2}`)、config の数が古い
+    ///   こともある。
+    /// - map が無く `num_languages <= 1` (無い・0 を含む):
+    ///   [`CallerLanguageId::NoMap`]。呼び出し側は警告を 1 行出し、ID は
+    ///   渡さない (グラフが lid を宣言していれば 0 が渡る)。
+    /// - map が無く `num_languages` N > 1: `[0, N)` の ID は
+    ///   [`CallerLanguageId::Pass`]、それ以外は同じ `out-of-range` の
+    ///   エラー。
+    ///
+    /// `"language_id_map": {}` は map 無しと同じ (empty_map)。
     ///
     /// エンジンの層 ([`crate::engine::OnnxEngine::synthesize`] に
     /// `SynthesisRequest::language_id` を直接渡す経路) はこれを通さず、ID を
@@ -615,8 +685,7 @@ impl VoiceConfig {
                 ),
             });
         }
-        let count = self.num_languages.max(self.language_id_map.len());
-        if usize::try_from(id).is_ok_and(|i| i < count) {
+        if self.language_id_map.values().any(|&v| v == id) {
             return Ok(CallerLanguageId::Pass(id));
         }
         let mut entries: Vec<(&str, i64)> = self
@@ -632,9 +701,28 @@ impl VoiceConfig {
             .join(", ");
         Err(PiperError::InvalidArgument {
             reason: format!(
-                "piper-plus: language_id: out-of-range (language_id {id} is not in [0, {count}) \
-                 for this model; available: {available})"
+                "piper-plus: language_id: out-of-range (language_id {id} is not in this model's \
+                 language_id_map; available: {available})"
             ),
+        })
+    }
+
+    /// 入口 (CLI の JSONL `phoneme_ids` 行の `"language"` など) で呼び出し側が
+    /// コードで指定した言語を、`--language` と同じ規則でモデルに照らす
+    /// (`docs/spec/cli-flag-contract.toml` `[language_resolution]`
+    /// jsonl_language_code、正本は学習側 `resolve_jsonl_language_ids`)。
+    ///
+    /// - map があるモデル: map にあるコード (pt の方言コードは `"pt"`) は
+    ///   [`CallerLanguageId::Pass`]。無いコード (`ja-en` のような組み合わせを
+    ///   含む) は [`PiperError::UnsupportedLanguage`] (`piper-plus:
+    ///   language_id: unknown-language-code (...)`、1 行)。
+    /// - map が無いモデル (`{}` を含む): [`CallerLanguageId::NoMap`]。
+    ///   呼び出し側は警告を 1 行出し、ID は渡さない。G2P を通らない入力
+    ///   (phoneme_ids) なので、どの G2P も知らないコードでも止めない。
+    pub fn check_language_code(&self, code: &str) -> Result<CallerLanguageId, PiperError> {
+        Ok(match self.resolve_language_id(code)? {
+            Some(id) => CallerLanguageId::Pass(id),
+            None => CallerLanguageId::NoMap,
         })
     }
 
@@ -774,23 +862,12 @@ impl VoiceConfig {
             ));
         }
 
-        // 7-8. Multilingual/Bilingual: a language_id_map that is there must
-        // match num_languages. An empty one is valid: the phonemizer falls
-        // back to `phonemizer_languages()` and the graph's lid gets 0
-        // (onnx-io-signature.toml [runtime_feed] config_gates_load = false).
-        if matches!(
-            self.phoneme_type,
-            PhonemeType::Multilingual | PhonemeType::Bilingual
-        ) && !self.language_id_map.is_empty()
-            && self.num_languages > 1
-            && self.language_id_map.len() != self.num_languages
-        {
-            return Err(format!(
-                "num_languages={} but language_id_map has {} entries",
-                self.num_languages,
-                self.language_id_map.len()
-            ));
-        }
+        // 7-8. num_speakers / num_languages never stop a config: neither 0,
+        // absent, nor a num_languages that disagrees with language_id_map
+        // (`docs/spec/cli-flag-contract.toml` `[language_resolution]`
+        // config_counts). The producer writes num_languages = max(id) + 1,
+        // so a map may skip ids (`{"ja": 0, "en": 2}` with 3); the
+        // languages are the map's values ([`Self::check_language_id`]).
 
         // 9. speaker_id_map warning (non-blocking)
         if self.num_speakers > 1 && self.speaker_id_map.is_empty() {
@@ -941,8 +1018,8 @@ mod tests {
     /// (`docs/spec/onnx-io-signature.toml` [runtime_feed]
     /// config_gates_load = false, case lid-without-language-map): the
     /// phonemizer falls back to the Python runtime's languages and the
-    /// graph's lid gets 0. A map that is there must still match
-    /// num_languages.
+    /// graph's lid gets 0. A map that disagrees with num_languages is valid
+    /// too.
     #[test]
     fn test_validate_multilingual_empty_lang_map() {
         for (phoneme_type, expected) in [
@@ -973,9 +1050,11 @@ mod tests {
             "num_languages": 6,
             "language_id_map": {"ja": 0, "en": 1}
         }"#;
+        // A num_languages that disagrees with the map does not stop the
+        // config (`[language_resolution]` config_counts): the languages are
+        // the map's values.
         let config: VoiceConfig = serde_json::from_str(json).unwrap();
-        let err = config.validate().unwrap_err();
-        assert!(err.contains("num_languages=6"), "Error: {err}");
+        assert!(config.validate().is_ok(), "{:?}", config.validate());
         assert_eq!(config.phonemizer_languages(), ["en", "ja"]);
     }
 
@@ -1059,9 +1138,10 @@ mod tests {
         }
     }
 
-    /// `[language_resolution]` for a numeric id: [0, N) with a map (N is
-    /// num_languages, or the map's size without it), dropped without a map
-    /// and num_languages <= 1, [0, num_languages) without a map otherwise.
+    /// `[language_resolution]` language_set for a numeric id: the map's
+    /// values with a map (num_languages not read), dropped without a map and
+    /// num_languages <= 1, [0, num_languages) without a map otherwise. `{}`
+    /// is no map.
     #[test]
     fn check_language_id_follows_the_language_map() {
         let load = |json: &str| VoiceConfig::from_json_str(json).unwrap();
@@ -1103,6 +1183,116 @@ mod tests {
                     && reason.contains("[0, 3)"),
                 "{reason}"
             );
+        }
+
+        // num_languages disagreeing with the map: the map's values decide.
+        let stale_three = load(r#"{"num_languages": 3, "language_id_map": {"ja": 0, "en": 1}}"#);
+        let stale_one = load(r#"{"num_languages": 1, "language_id_map": {"ja": 0, "en": 1}}"#);
+        assert!(stale_three.check_language_id(2).is_err());
+        assert_eq!(
+            stale_one.check_language_id(1).unwrap(),
+            CallerLanguageId::Pass(1)
+        );
+        // A map that skips an id: the skipped id is not a language.
+        let sparse = load(r#"{"num_languages": 3, "language_id_map": {"ja": 0, "en": 2}}"#);
+        assert_eq!(
+            sparse.check_language_id(2).unwrap(),
+            CallerLanguageId::Pass(2)
+        );
+        let Err(PiperError::InvalidArgument { reason }) = sparse.check_language_id(1) else {
+            panic!("1 is not a value of the sparse map");
+        };
+        assert!(reason.contains("ja=0, en=2"), "{reason}");
+        // `{}` is no map.
+        let empty = load(r#"{"language_id_map": {}}"#);
+        assert_eq!(empty.check_language_id(5).unwrap(), CallerLanguageId::NoMap);
+    }
+
+    /// `[language_resolution]` no_map_unknown_text_code: for text, a
+    /// map-less model stops a code no G2P reads (openjtalk too) and gives no
+    /// id for a code one reads; a model with a map resolves as before.
+    #[test]
+    fn resolve_text_language_id_stops_unknown_codes_without_a_map() {
+        let load = |json: &str| VoiceConfig::from_json_str(json).unwrap();
+        for json in [
+            "{}",
+            r#"{"phoneme_type": "openjtalk"}"#,
+            r#"{"language_id_map": {}}"#,
+            r#"{"num_languages": 3}"#,
+        ] {
+            let config = load(json);
+            for code in G2P_LANGUAGE_CODES {
+                assert_eq!(
+                    config.resolve_text_language_id(code).unwrap(),
+                    None,
+                    "{json} {code}"
+                );
+            }
+            for code in ["xx", "de", "ja-en", "PT-pt"] {
+                let Err(err) = config.resolve_text_language_id(code) else {
+                    panic!("{json} {code} must be refused");
+                };
+                assert!(
+                    err.to_string()
+                        .starts_with("piper-plus: language_id: unknown-language-code ("),
+                    "{json} {code}: {err}"
+                );
+            }
+        }
+        let mapped = load(r#"{"language_id_map": {"ja": 0, "en": 1}}"#);
+        assert_eq!(mapped.resolve_text_language_id("en").unwrap(), Some(1));
+        assert!(mapped.resolve_text_language_id("zh").is_err());
+    }
+
+    /// `[language_resolution]` no_map_openjtalk: the map-less warning of an
+    /// openjtalk model says the text is read as Japanese, not that the
+    /// language picks the phonemizer.
+    #[test]
+    fn no_language_map_effect_follows_the_phoneme_type() {
+        let load = |json: &str| VoiceConfig::from_json_str(json).unwrap();
+        let openjtalk = load(r#"{"phoneme_type": "openjtalk"}"#).no_language_map_effect();
+        assert!(openjtalk.contains("Japanese"), "{openjtalk}");
+        assert!(!openjtalk.contains("phonemizer"), "{openjtalk}");
+        for json in [r#"{"phoneme_type": "multilingual"}"#, "{}"] {
+            let effect = load(json).no_language_map_effect();
+            assert!(
+                effect.contains("selects the phonemizer"),
+                "{json}: {effect}"
+            );
+        }
+    }
+
+    /// `[language_resolution]` jsonl_language_code: a code read like
+    /// `--language` (pt dialects take `pt`; a code or combination the map
+    /// lacks is unknown-language-code); no map (or `{}`) is NoMap for any
+    /// code.
+    #[test]
+    fn check_language_code_follows_the_language_map() {
+        let load = |json: &str| VoiceConfig::from_json_str(json).unwrap();
+        let mapped = load(r#"{"language_id_map": {"ja": 0, "pt": 2}}"#);
+        assert_eq!(
+            mapped.check_language_code("pt-PT").unwrap(),
+            CallerLanguageId::Pass(2)
+        );
+        for code in ["en", "xx", "ja-pt", "ja-en"] {
+            let Err(err) = mapped.check_language_code(code) else {
+                panic!("{code} must be refused");
+            };
+            assert!(
+                err.to_string()
+                    .starts_with("piper-plus: language_id: unknown-language-code ("),
+                "{code}: {err}"
+            );
+        }
+        for json in [r#"{"num_languages": 2}"#, r#"{"language_id_map": {}}"#] {
+            let config = load(json);
+            for code in ["en", "xx"] {
+                assert_eq!(
+                    config.check_language_code(code).unwrap(),
+                    CallerLanguageId::NoMap,
+                    "{json} {code}"
+                );
+            }
         }
     }
 }

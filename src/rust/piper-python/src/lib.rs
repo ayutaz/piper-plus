@@ -360,8 +360,10 @@ impl PiperVoice {
     ///         ``"pt"`` / ``"pt-BR"`` / ``"pt-br"`` read Brazilian and
     ///         ``"pt-PT"`` / ``"pt-pt"`` European Portuguese (all use the
     ///         model's ``"pt"`` language ID). A code the model's
-    ///         ``language_id_map`` lacks raises ValueError. ``""`` is the
-    ///         same as omitting it.
+    ///         ``language_id_map`` lacks, or, for a model without one, a
+    ///         code no G2P reads (e.g. ``"xx"``), raises ValueError
+    ///         (``piper-plus: language_id: unknown-language-code (...)``).
+    ///         ``""`` is the same as omitting it.
     ///     noise_scale: Noise scale for VITS stochastic synthesis. ``None`` (default)
     ///         takes the config's ``inference`` section, else 0.4.
     ///     length_scale: Duration scale -- values > 1.0 produce slower speech.
@@ -452,8 +454,10 @@ impl PiperVoice {
     ///         ``"pt"`` / ``"pt-BR"`` / ``"pt-br"`` read Brazilian and
     ///         ``"pt-PT"`` / ``"pt-pt"`` European Portuguese (all use the
     ///         model's ``"pt"`` language ID). A code the model's
-    ///         ``language_id_map`` lacks raises ValueError. ``""`` is the
-    ///         same as omitting it.
+    ///         ``language_id_map`` lacks, or, for a model without one, a
+    ///         code no G2P reads (e.g. ``"xx"``), raises ValueError
+    ///         (``piper-plus: language_id: unknown-language-code (...)``).
+    ///         ``""`` is the same as omitting it.
     ///     noise_scale: Noise scale for VITS stochastic synthesis. ``None`` (default)
     ///         takes the config's ``inference`` section, else 0.4.
     ///     length_scale: Duration scale -- values > 1.0 produce slower speech.
@@ -1110,6 +1114,17 @@ mod tests {
         assert_eq!(kind, PyErrKind::Value);
         assert!(
             message.starts_with("piper-plus: language_id: unknown-language-code ('fr'"),
+            "{message}"
+        );
+        // A code no G2P reads, for a model without a map (the text entry
+        // points: `[language_resolution]` no_map_unknown_text_code):
+        // ValueError with the same coded line.
+        let map_less = piper_core::VoiceConfig::from_json_str("{}").unwrap();
+        let unknown = map_less.resolve_text_language_id("xx").unwrap_err();
+        let (kind, message) = py_error_parts(&unknown);
+        assert_eq!(kind, PyErrKind::Value);
+        assert!(
+            message.starts_with("piper-plus: language_id: unknown-language-code ('xx'"),
             "{message}"
         );
         // The load-time width errors: ValueError, as the Python runtime.

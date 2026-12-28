@@ -22,6 +22,22 @@ PT_DIALECT_CODES: Mapping[str, str] = {
 }
 
 
+# The single language codes the runtime's G2P reads (phonemize/: Japanese,
+# English, Chinese, Spanish, French, Portuguese BR / EU, Swedish; Korean is a
+# gap of this runtime, docs/spec/feature-matrix.toml lang_ko) and the
+# Portuguese spellings of PT_DIALECT_CODES.
+G2P_LANGUAGE_CODES: frozenset[str] = frozenset(
+    {"ja", "en", "zh", "es", "fr", "pt", "pt-PT", "sv", *PT_DIALECT_CODES}
+)
+
+
+# The attribute (``logging`` ``extra``) of the library's no_map warning
+# record: PiperVoice logs it once per voice; the CLI, which prints its own
+# line, drops records that carry it ([language_resolution]
+# library_no_map_warning).
+NO_LANGUAGE_MAP_WARNING_ATTR = "piper_plus_no_language_map"
+
+
 class LanguageNotInModelError(ValueError):
     """A language code or id the model's ``language_id_map`` does not have.
 
@@ -49,8 +65,68 @@ class LanguageSelection:
     warning: str | None = None
 
 
+def split_language_codes(language: str) -> list[str]:
+    """The codes of ``language``, a code or a ``-`` combination; a Portuguese
+    code of :data:`PT_DIALECT_CODES` is one code (``ja-pt-PT`` is ``ja`` and
+    ``pt-PT``), as ``piper_train.infer_onnx.split_language_codes``."""
+    parts = language.split("-")
+    codes: list[str] = []
+    i = 0
+    while i < len(parts):
+        pair = "-".join(parts[i : i + 2])
+        if i + 1 < len(parts) and pair in PT_DIALECT_CODES:
+            codes.append(pair)
+            i += 2
+        else:
+            codes.append(parts[i])
+            i += 1
+    return codes
+
+
+def check_text_language_without_map(language: str) -> None:
+    """Refuse a language code no G2P of this runtime reads (text input of a
+    model without a ``language_id_map``).
+
+    ``docs/spec/cli-flag-contract.toml`` ``[language_resolution]``
+    ``no_map_unknown_text_code``: without a map the code is not checked
+    against the model, but the text still needs a G2P for it. A code (or one
+    code of a combination) outside :data:`G2P_LANGUAGE_CODES` raises
+    :class:`LanguageNotInModelError` (``piper-plus: language_id:
+    unknown-language-code (...)``). A numeric id and ``""`` are not codes
+    and pass.
+    """
+    if not language or language.isdigit():
+        return
+    unknown = [c for c in split_language_codes(language) if c not in G2P_LANGUAGE_CODES]
+    if unknown:
+        raise LanguageNotInModelError(
+            "piper-plus: language_id: unknown-language-code "
+            f"(language {language!r}: {unknown[0]!r} is not a language the G2P "
+            "reads, and the model config has no language_id_map; G2P "
+            f"languages: {', '.join(sorted(G2P_LANGUAGE_CODES))})"
+        )
+
+
+def model_languages_without_map(num_languages: object) -> int | None:
+    """The number N of a map-less model's languages ``[0, N)``, else None.
+
+    ``[language_resolution]`` ``language_set``: without a
+    ``language_id_map`` the languages are ``[0, N)`` when ``num_languages``
+    N (an int, not a bool) is > 1; otherwise the model has none (no_map).
+    """
+    if (
+        isinstance(num_languages, int)
+        and not isinstance(num_languages, bool)
+        and num_languages > 1
+    ):
+        return num_languages
+    return None
+
+
 def resolve_language(
-    language: str, language_id_map: Mapping[str, int] | None
+    language: str,
+    language_id_map: Mapping[str, int] | None,
+    num_languages: object = None,
 ) -> LanguageSelection:
     """Resolve a language code or numeric id against ``language_id_map``.
 
@@ -59,7 +135,10 @@ def resolve_language(
     dialect), or a numeric language id as the C++ CLI accepts. Raises
     :class:`LanguageNotInModelError` naming the value and the available
     codes when the map has no such language. A model without a map gets no
-    id and a ``warning``. ``""`` is no language (Issue #1019 rule 8): no
+    id and a ``warning``, except a numeric id of a model whose
+    *num_languages* N (config.json's) is > 1: an id in ``[0, N)`` is kept
+    and one outside it is out-of-range ([language_resolution]
+    ``language_set``). ``""`` is no language (Issue #1019 rule 8): no
     id, no G2P language, no warning, as when no language is given.
     """
     if not language:
@@ -70,6 +149,19 @@ def resolve_language(
     else:
         phonemizer_language = PT_DIALECT_CODES.get(language, language)
         key = "pt" if language in PT_DIALECT_CODES else language
+    if not language_id_map and language.isdigit():
+        count = model_languages_without_map(num_languages)
+        if count is not None:
+            # No map but num_languages N > 1: the ids [0, N), as a JSONL
+            # line's language_id ([language_resolution] language_set).
+            language_id = int(language)
+            if language_id < count:
+                return LanguageSelection(language_id, None)
+            raise LanguageNotInModelError(
+                "piper-plus: language_id: out-of-range "
+                f"(language id {language_id} is not in this model's languages "
+                f"[0, {count}); no language_id_map in the config)"
+            )
     if not language_id_map:
         return LanguageSelection(
             None,

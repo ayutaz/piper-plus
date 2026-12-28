@@ -274,6 +274,23 @@ pub fn jsonl_speaker_embedding(value: Option<&Value>) -> Result<Option<Vec<f32>>
         .map(Some)
 }
 
+/// A JSONL line's `"language"` as a code: `None` for a value the training
+/// side reads as "no language" (`if not language`: `null`, `""`, `false`,
+/// `0`, `[]`, `{}`), the string itself for a string, and the JSON text of
+/// any other value (the training side's `str(language)`; a map has no such
+/// code, so it is unknown-language-code there).
+pub fn jsonl_language_code(value: &Value) -> Option<String> {
+    match value {
+        Value::Null | Value::Bool(false) => None,
+        Value::String(code) if code.is_empty() => None,
+        Value::String(code) => Some(code.clone()),
+        Value::Number(n) if n.as_f64() == Some(0.0) => None,
+        Value::Array(items) if items.is_empty() => None,
+        Value::Object(map) if map.is_empty() => None,
+        other => Some(other.to_string()),
+    }
+}
+
 /// JSONL の1行を表す構造体
 #[derive(Debug, Deserialize)]
 pub struct JsonlUtterance {
@@ -287,6 +304,17 @@ pub struct JsonlUtterance {
 
     #[serde(default)]
     pub language_id: Option<i64>,
+
+    /// 行の言語コード (`"language"`)。`--language` と同じ規則でモデルに照らす
+    /// ([`crate::config::VoiceConfig::check_language_code`]、
+    /// `docs/spec/cli-flag-contract.toml` `[language_resolution]`
+    /// jsonl_language_code)。`language_id` があれば `language_id` が勝つ。
+    /// [`JsonlUtterance::parse`] は、正本 (`resolve_jsonl_language_ids` の
+    /// `if not language`) と同じく `null` / `""` / `false` / `0` / 空の配列・
+    /// オブジェクトを指定なし (`None`) として読み、文字列でない値は JSON の
+    /// 文字列表現をコードとして読む (map のあるモデルでは unknown-language-code)。
+    #[serde(default)]
+    pub language: Option<String>,
 
     /// 1 音素 ID につき 1 要素。`None` 要素は `[0, 0, 0]` として扱う。
     ///
@@ -445,6 +473,7 @@ impl JsonlUtterance {
         let raw_speaker_id = object.remove("speaker_id");
         let raw_language_id = object.remove("language_id");
         let raw_embedding = object.remove("speaker_embedding");
+        let raw_language = object.remove("language");
         let phoneme_ids = jsonl_phoneme_ids(raw_phoneme_ids.as_ref())?;
         let speaker_id = jsonl_id("speaker_id", raw_speaker_id.as_ref())?;
         let language_id = jsonl_id("language_id", raw_language_id.as_ref())?;
@@ -455,6 +484,7 @@ impl JsonlUtterance {
         utt.speaker_id = speaker_id;
         utt.language_id = language_id;
         utt.speaker_embedding = speaker_embedding;
+        utt.language = raw_language.as_ref().and_then(jsonl_language_code);
         if let Some(raw) = raw_prosody {
             utt.prosody_features = prosody_field_from_value(&raw)
                 .map_err(|reason| PiperError::InvalidArgument { reason })?;
@@ -658,6 +688,29 @@ mod tests {
         assert_eq!(utt.phoneme_ids, vec![1, 2, 3]);
         assert!(utt.speaker_id.is_none());
         assert!(utt.prosody_features.is_none());
+        assert!(utt.language.is_none());
+    }
+
+    /// `"language"` read as the training side reads it (`if not language`
+    /// is no language; another value is its text).
+    #[test]
+    fn test_parse_language_code() {
+        for (value, want) in [
+            (r#""en""#, Some("en")),
+            (r#""pt-PT""#, Some("pt-PT")),
+            (r#""""#, None),
+            ("null", None),
+            ("false", None),
+            ("0", None),
+            ("[]", None),
+            ("{}", None),
+            ("5", Some("5")),
+            ("true", Some("true")),
+        ] {
+            let line = format!(r#"{{"phoneme_ids": [1, 2], "language": {value}}}"#);
+            let utt = JsonlUtterance::parse(&line).unwrap();
+            assert_eq!(utt.language.as_deref(), want, "{value}");
+        }
     }
 
     #[test]

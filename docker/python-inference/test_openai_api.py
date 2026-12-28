@@ -2535,6 +2535,73 @@ class TestLanguageCodes:
         assert not [r for r in caplog.records if "language_id_map" in r.getMessage()]
 
 
+class TestUnknownCodeWithoutMap:
+    """docs/spec/cli-flag-contract.toml [language_resolution]
+    no_map_unknown_text_code: a model without a language_id_map still needs
+    a G2P for the text, so a code no G2P reads (``xx``, or one code of a
+    combination) is ``piper-plus: language_id: unknown-language-code``
+    (HTTP 400) before the G2P and the session, whatever the phoneme_type; a
+    code the G2P reads warns once and goes on (TestLanguageCodes)."""
+
+    @pytest.fixture()
+    def no_map(self, six_lang_engine, monkeypatch):
+        import inference as inference_mod
+
+        monkeypatch.setattr(
+            inference_mod,
+            "text_to_phoneme_ids_and_prosody",
+            lambda *_a, **_kw: ([9, 1, 10], [None] * 3),
+        )
+
+        def _build(phoneme_type="multilingual"):
+            return six_lang_engine(None, _PLAIN_INPUTS, phoneme_type=phoneme_type)
+
+        return _build
+
+    @pytest.mark.parametrize("phoneme_type", ["multilingual", "openjtalk"])
+    @pytest.mark.parametrize("code", ["xx", "ja-xx"])
+    def test_engine(self, no_map, code, phoneme_type, caplog):
+        engine, session = no_map(phoneme_type)
+        caplog.set_level("WARNING")
+        import inference as inference_mod
+
+        with pytest.raises(
+            inference_mod.LanguageNotInModelError,
+            match=r"^piper-plus: language_id: unknown-language-code .*'xx'",
+        ):
+            engine.synthesize("hola", language=code)
+        assert session.last_feed is None
+        assert not [r for r in caplog.records if "language_id_map" in r.getMessage()]
+
+    @pytest.mark.parametrize(
+        "route", ["speech", "speech-stream", "synthesize", "timing"]
+    )
+    def test_http(self, no_map, monkeypatch, route):
+        monkeypatch.delenv("PIPER_PLUS_API_KEYS", raising=False)
+        monkeypatch.setenv("PIPER_PLUS_RATE_LIMIT_ENABLED", "false")
+        engine, session = no_map()
+        client = TestClient(create_app(engine, __file__))
+        if route.startswith("speech"):
+            resp = client.post(
+                "/v1/audio/speech",
+                json={
+                    "input": "hola",
+                    "language": "xx",
+                    "stream": route == "speech-stream",
+                },
+            )
+        elif route == "synthesize":
+            resp = client.get("/synthesize", params={"text": "hola", "language": "xx"})
+        else:
+            resp = client.post(
+                "/api/phoneme-timing", json={"text": "hola", "language": "xx"}
+            )
+        assert resp.status_code == 400, resp.text
+        detail = resp.json()["detail"]
+        assert detail.startswith("piper-plus: language_id: unknown-language-code")
+        assert session.last_feed is None
+
+
 class TestLanguageCodesHttp:
     @pytest.fixture()
     def real_client(self, six_lang_engine, monkeypatch):

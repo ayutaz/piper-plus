@@ -543,13 +543,18 @@ CASES: list[dict] = [
         "model": ML,
         "entry": "jsonl",
         "jsonl_text": _line(language="de"),
-        "applies_to": ["python_train", "python_runtime", "cpp"],
-        "not_applies": {
-            "rust": "does not read a phoneme_ids line's `language` key (B-2 plan §7, language resolution work)",
-            "go": "does not read a phoneme_ids line's `language` key (B-2 plan §7, language resolution work)",
-            "csharp": "does not read a JSONL line's `language` key",
-            "wasm_npm": "does not read a JSONL line's `language` key",
-        },
+        # Every CLI reads a JSONL line's `language` like --language since
+        # B-3 (cli-flag-contract.toml [language_resolution]
+        # jsonl_language_code).
+        "applies_to": [
+            "python_train",
+            "python_runtime",
+            "rust",
+            "go",
+            "csharp",
+            "cpp",
+            "wasm_npm",
+        ],
         "want": _err("language_id", "unknown-language-code"),
     },
     # --- D11: config.json that is not JSON.

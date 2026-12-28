@@ -71,6 +71,7 @@ from piper_plus_g2p.ssml import SSMLParser, is_ssml_envelope
 from piper_train.infer_onnx import (
     EncodedPhonemes,
     LanguageNotInModelError,
+    check_text_language_without_map,
     encode_text,
     get_text_phonemizer,
     ids_have_bos_eos,
@@ -474,12 +475,19 @@ class PiperInferenceEngine:
         (``ja-en``, ``ja-pt-PT``) gets 0; one with a language the map lacks,
         or any other code the model's ``language_id_map`` lacks, raises
         :class:`LanguageNotInModelError` naming the available codes. A model
-        with no ``language_id_map`` warns once and gets 0.
+        with no ``language_id_map`` warns once and gets 0, unless no G2P
+        reads the code (``xx``): that raises
+        :class:`LanguageNotInModelError` too.
         """
         if not language:
             # No language, or "" (Issue #1019 rule 8).
             return int(self.language_id_map.get("ja", 0))
         language_id = resolve_language_id(language, self.language_id_map)
+        if not self.language_id_map:
+            # docs/spec/cli-flag-contract.toml [language_resolution]
+            # no_map_unknown_text_code: the text still needs a G2P for the
+            # code (raises unknown-language-code for one no G2P reads).
+            check_text_language_without_map(language)
         if not self.language_id_map and not self._warned_no_language_map:
             self._warned_no_language_map = True
             _LOGGER.warning(

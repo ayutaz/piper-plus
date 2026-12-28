@@ -92,7 +92,14 @@ import { buildPhonemeIdToTokenMap, durationsToTiming, dropSpecialIdEntries } fro
 import { RustWasmAdapter } from "./phonemizer/rust-wasm-adapter.js";
 import { JsG2pAdapter } from "./phonemizer/js-g2p-adapter.js";
 import { CompositePhonemizer } from "./phonemizer/composite-phonemizer.js";
-import { PT_EU, languageId, phonemizerLanguage, resolveLanguageCode } from "./language-code.js";
+import {
+  PT_EU,
+  checkG2pLanguageCode,
+  configLanguageIdMap,
+  languageId,
+  phonemizerLanguage,
+  resolveLanguageCode,
+} from "./language-code.js";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -923,10 +930,13 @@ export class PiperPlus {
       // Python runtime, every text is read by the Japanese phonemizer (the
       // Rust WASM, which then uses the openjtalk id layout), whatever
       // language_id_map holds; piper_train.preprocess writes none for it.
+      // An empty language_id_map {} is no map (cli-flag-contract.toml
+      // [language_resolution] empty_map).
+      const configMap = configLanguageIdMap(this._config);
       let languages = this._isOpenJTalk()
         ? ["ja"]
-        : this._config.language_id_map
-          ? Object.keys(this._config.language_id_map)
+        : configMap
+          ? Object.keys(configMap)
           : undefined;
 
       const phonemizerMap = new Map();
@@ -1067,8 +1077,11 @@ export class PiperPlus {
    *   docs/spec/pt-dialect-contract.toml and throws
    *   `piper-plus: language_id: unknown-language-code` for a code the map
    *   does not hold.
-   * - Without it (a single-language model): a console.warn, once per
-   *   instance, then the code goes to the phonemizer; there is no language
+   * - Without it (a single-language model; an empty map {} is none): a
+   *   code no G2P of the package reads (`xx`, a combination such as `ja-en`)
+   *   throws `piper-plus: language_id: unknown-language-code`
+   *   (checkG2pLanguageCode); any other code is warned about with a
+   *   console.warn, once per instance, then goes to the phonemizer; there is no language
    *   id, so a `lid` the graph declares is fed as 0 ([runtime_feed] lid).
    *
    * An openjtalk model (#1082) is checked the same way, since the code
@@ -1084,15 +1097,19 @@ export class PiperPlus {
     if (!language) {
       return this._detectLanguage(text);
     }
-    const languageIdMap = this._config.language_id_map;
+    const languageIdMap = configLanguageIdMap(this._config);
     if (languageIdMap) {
       return resolveLanguageCode(language, languageIdMap);
     }
+    // A code no G2P of the package reads is an error, not a warning
+    // ([language_resolution] no_map_unknown_text_code), for an openjtalk
+    // model too.
+    checkG2pLanguageCode(language);
     if (!this._warnedLanguageWithoutIdMap) {
       this._warnedLanguageWithoutIdMap = true;
       console.warn(
         `[piper-plus] language "${language}" was given, but the model has no ` +
-          `language_id_map (a single-language model); ` +
+          `language_id_map, so no language id is used; ` +
           (this._isOpenJTalk()
             ? `an openjtalk model reads the text in Japanese.`
             : `it only picks the phonemizer.`)
@@ -1153,7 +1170,7 @@ export class PiperPlus {
     ) {
       await this._loadWasmEnglishDictionary();
     }
-    if (language === PT_EU && this._config.language_id_map) {
+    if (language === PT_EU && configLanguageIdMap(this._config)) {
       // language_id_map has no pt-PT key, so no phonemizer was set up for it
       // and the Rust WASM reads `pt` as Brazilian. The JS G2P has the
       // European one; it is rule based and made on the first request.
@@ -1352,7 +1369,7 @@ export class PiperPlus {
     // sid / lid whenever the graph declares them; the config decides only
     // the language id's value, never whether lid is fed. pt-PT and the other
     // Portuguese codes take the id of pt (docs/spec/pt-dialect-contract.toml).
-    const languageIdMap = this._config?.language_id_map;
+    const languageIdMap = configLanguageIdMap(this._config);
     const lidValue = language && languageIdMap ? languageId(language, languageIdMap) : undefined;
     Object.assign(feeds, createIdFeeds(ort, contract, { languageId: lidValue }));
 

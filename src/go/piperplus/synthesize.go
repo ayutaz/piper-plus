@@ -437,13 +437,24 @@ func (v *Voice) prepareSynthesisRequest(text string, so SynthesisOptions) (*Synt
 		return nil, false, fmt.Errorf("piperplus: phonemizer not configured; use SynthesizeFromIDs for direct phoneme input")
 	}
 	// Resolve the language ID before phonemizing: a code the model does not
-	// take is an error (Issue #1019); the five Portuguese codes take the ID
-	// of "pt" (docs/spec/pt-dialect-contract.toml [language_codes]).
-	languageID, hasLanguageID, err := v.config.ResolveLanguageID(so.Language)
+	// take is an error (Issue #1019), and so is, on a model without a
+	// language_id_map, a code no phonemizer reads
+	// (docs/spec/cli-flag-contract.toml [language_resolution]
+	// no_map_unknown_text_code); the five Portuguese codes take the ID of
+	// "pt" (docs/spec/pt-dialect-contract.toml [language_codes]).
+	// A numeric language id (WithLanguageID) is checked first and, with a
+	// map, picks the code the text is read in (jsonl_text_line).
+	so, idOption, err := v.applyLanguageIDOption(so)
 	if err != nil {
 		return nil, false, err
 	}
-	if so.Language != "" && !hasLanguageID {
+	languageID, hasLanguageID, err := v.config.ResolveTextLanguageID(so.Language)
+	if err != nil {
+		return nil, false, err
+	}
+	if idOption != nil {
+		languageID = *idOption
+	} else if so.Language != "" && !hasLanguageID {
 		v.warnNoLanguageMap(so.Language)
 	}
 	ph := v.phonemizerFor(so.Language)
@@ -505,7 +516,7 @@ func (v *Voice) prepareSynthesisRequest(text string, so SynthesisOptions) (*Synt
 	// When language is not specified but the model is multilingual, default to the
 	// phonemizer's primary language so the language ID matches the phonemized output.
 	// TODO: support per-segment language detection for mixed-language text.
-	if so.Language == "" && v.config.IsMultilingual() {
+	if so.Language == "" && idOption == nil && v.config.IsMultilingual() {
 		defaultLang := v.phonemizer.LanguageCode()
 		if lid, ok := v.config.LanguageIDMap[defaultLang]; ok {
 			languageID = lid
@@ -587,7 +598,8 @@ func (v *Voice) Synthesize(ctx context.Context, text string, opts ...SynthesisOp
 // caller's input and of the model that every request of this synthesis
 // would hit, the input's first: a speaker id outside the model's speakers
 // (*JSONLIDError, "piper-plus: speaker_id: out-of-range"), a language code
-// the language_id_map lacks (*LanguageCodeError), a caller embedding of the
+// the language_id_map lacks, or no phonemizer reads on a model without a map
+// (*LanguageCodeError), a caller embedding of the
 // wrong width (*SpeakerEmbeddingError), then a model without a float32
 // "output" output (*OutputMissingError / *OutputDtypeError). The engine
 // checks the embedding and the output again for each request.
@@ -596,7 +608,11 @@ func (v *Voice) checkModelInput(so SynthesisOptions) error {
 		return err
 	}
 	if v.config != nil {
-		if _, _, err := v.config.ResolveLanguageID(so.Language); err != nil {
+		so, _, err := v.applyLanguageIDOption(so)
+		if err != nil {
+			return err
+		}
+		if _, _, err := v.config.ResolveTextLanguageID(so.Language); err != nil {
 			return err
 		}
 	}
@@ -658,7 +674,9 @@ func (v *Voice) synthesizeSSMLText(
 	// plain-text path. Each segment resolves the code again in
 	// prepareSynthesisRequest, so the pt dialect codes read every segment in
 	// their dialect.
-	if _, _, err := v.config.ResolveLanguageID(so.Language); err != nil {
+	if idSo, _, err := v.applyLanguageIDOption(so); err != nil {
+		return nil, err
+	} else if _, _, err := v.config.ResolveTextLanguageID(idSo.Language); err != nil {
 		return nil, err
 	}
 	return synthesizeSSML(ctx, text, v.config.Audio.SampleRate, so.SentenceSilence, func(part string, rate float32) (*SynthesisResult, error) {

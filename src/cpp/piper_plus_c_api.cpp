@@ -144,7 +144,24 @@ struct PiperPlusEngine {
     // later synthesis. Kept apart from voice.synthesisConfig, which the
     // per-call guards restore.
     piper::LanguageSelection language;
+
+    // Whether this engine already logged that its model has no
+    // language_id_map for a language code given to it: once per engine
+    // (docs/spec/cli-flag-contract.toml [language_resolution]
+    // library_no_map_warning).
+    bool warnedNoLanguageMap = false;
 };
+
+namespace {
+
+void warnNoLanguageMapOnce(PiperPlusEngine& engine, const std::string& warning) {
+    if (!warning.empty() && !engine.warnedNoLanguageMap) {
+        engine.warnedNoLanguageMap = true;
+        spdlog::warn("{}", warning);
+    }
+}
+
+}  // namespace
 
 // ===== RAII guards (M5-1) =====
 
@@ -686,11 +703,11 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_set_language(PiperPlusEngine* engine,
     try {
         // Resolved before anything changes: an error leaves the engine's
         // language as it was (Issue #1019 / #1399, language_code.hpp).
-        auto selection = piper::resolveLanguageCode(language, engine->voice.modelConfig);
-        if (!selection.warning.empty()) {
-            spdlog::warn("{}", selection.warning);
-            selection.warning.clear();
-        }
+        // A code no phonemizer reads ("xx") is an error also without a map:
+        // the engine reads text (no_map_unknown_text_code).
+        auto selection = piper::resolveTextLanguageCode(language, engine->voice.modelConfig);
+        warnNoLanguageMapOnce(*engine, selection.warning);
+        selection.warning.clear();
         engine->language = std::move(selection);
         return PIPER_PLUS_OK;
     } catch (const piper::LanguageCodeError& e) {
@@ -1333,23 +1350,19 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_phonemize(
         // Resolve explicit language to ID (affects defaultLatin selection
         // inside phonemizeText) and the Portuguese dialect. A code the
         // model's language_id_map lacks is an error; a model without a map
-        // only warns (Issue #1019 / #1399, language_code.hpp). ConfigGuard
+        // warns once per engine, and fails a code no phonemizer reads
+        // (Issue #1019 / #1399, language_code.hpp). ConfigGuard
         // restores both after the call.
         std::optional<int64_t> explicitLangId;
         if (language && language[0] != '\0') {
             piper::LanguageSelection selection;
             try {
-                selection = piper::resolveLanguageCode(language, engine->voice.modelConfig);
+                selection = piper::resolveTextLanguageCode(language, engine->voice.modelConfig);
             } catch (const piper::LanguageCodeError& e) {
                 set_error(e.what());
                 return PIPER_PLUS_ERR_TEXT;
             }
-            if (!selection.warning.empty()) {
-                static std::atomic<bool> warnedNoMap{false};
-                if (!warnedNoMap.exchange(true)) {
-                    spdlog::warn("{}", selection.warning);
-                }
-            }
+            warnNoLanguageMapOnce(*engine, selection.warning);
             if (selection.languageId) {
                 explicitLangId = *selection.languageId;
             }

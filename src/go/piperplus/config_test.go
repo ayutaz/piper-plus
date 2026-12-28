@@ -124,27 +124,79 @@ func TestLoadConfig_InvalidMissingAudio(t *testing.T) {
 	}
 }
 
-func TestLoadConfig_InvalidZeroSpeakers(t *testing.T) {
-	_, err := LoadConfig(filepath.Join("testdata", "invalid_zero_speakers.json"))
-	if err == nil {
-		t.Fatal("LoadConfig should return an error when num_speakers == 0")
+// num_speakers 0 and num_languages 0 load (docs/spec/cli-flag-contract.toml
+// [language_resolution] config_counts = "never-reject"; cases
+// num-speakers-zero-id-1 / no-map-num-languages-zero-id-0 of
+// tests/fixtures/onnx_io_kinds/jsonl_language_id_cases.json): the graph says
+// which inputs the model takes. The testdata files keep their old names.
+func TestLoadConfig_ZeroSpeakersLoads(t *testing.T) {
+	cfg, err := LoadConfig(filepath.Join("testdata", "invalid_zero_speakers.json"))
+	if err != nil {
+		t.Fatalf("LoadConfig with num_speakers 0: %v", err)
 	}
-
-	var cfgErr *ConfigError
-	if !errors.As(err, &cfgErr) {
-		t.Errorf("error type = %T, want *ConfigError", err)
+	if cfg.NumSpeakers != 0 || cfg.IsMultiSpeaker() {
+		t.Errorf("num_speakers = %d, multi-speaker %v; want 0, false", cfg.NumSpeakers, cfg.IsMultiSpeaker())
 	}
 }
 
-func TestLoadConfig_InvalidZeroLanguages(t *testing.T) {
-	_, err := LoadConfig(filepath.Join("testdata", "invalid_zero_languages.json"))
-	if err == nil {
-		t.Fatal("LoadConfig should return an error when num_languages == 0")
+func TestLoadConfig_ZeroLanguagesLoads(t *testing.T) {
+	cfg, err := LoadConfig(filepath.Join("testdata", "invalid_zero_languages.json"))
+	if err != nil {
+		t.Fatalf("LoadConfig with num_languages 0: %v", err)
 	}
+	if cfg.NumLanguages != 0 || cfg.IsMultilingual() {
+		t.Errorf("num_languages = %d, multilingual %v; want 0, false", cfg.NumLanguages, cfg.IsMultilingual())
+	}
+	// No map and num_languages 0: no language set, a language_id is dropped.
+	if send, err := cfg.CheckLanguageID(1); send || err != nil {
+		t.Errorf("CheckLanguageID(1) = %v, %v; want false, nil", send, err)
+	}
+}
 
-	var cfgErr *ConfigError
-	if !errors.As(err, &cfgErr) {
-		t.Errorf("error type = %T, want *ConfigError", err)
+// A negative count loads too: nothing reads num_speakers / num_languages as
+// a size to allocate, and the graph decides the inputs.
+func TestLoadConfig_CountsNeverReject(t *testing.T) {
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"speakers-minus-one":  `"num_speakers": -1`,
+		"languages-minus-one": `"num_languages": -1`,
+		"map-two-nl-one":      `"num_languages": 1, "language_id_map": {"ja": 0, "en": 1}`,
+		"map-two-nl-absent":   `"language_id_map": {"ja": 0, "en": 1}`,
+		"map-two-nl-three":    `"num_languages": 3, "language_id_map": {"ja": 0, "en": 1}`,
+		"empty-map":           `"num_languages": 1, "language_id_map": {}`,
+	} {
+		path := filepath.Join(dir, name+".json")
+		data := `{"audio": {"sample_rate": 22050}, "phoneme_id_map": {"_": [0], "^": [1], "$": [2]}, ` + body + `}`
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadConfig(path); err != nil {
+			t.Errorf("%s: LoadConfig: %v", name, err)
+		}
+	}
+}
+
+// A language_id_map with two or more languages makes the model multilingual
+// whatever num_languages says (absent is read as 1); without a map (an
+// empty one included) num_languages > 1 does.
+func TestIsMultilingual_LanguageSet(t *testing.T) {
+	two := map[string]int64{"ja": 0, "en": 1}
+	for _, tc := range []struct {
+		name string
+		cfg  VoiceConfig
+		want bool
+	}{
+		{"map-two-nl-one", VoiceConfig{NumLanguages: 1, LanguageIDMap: two}, true},
+		{"map-two-nl-zero", VoiceConfig{NumLanguages: 0, LanguageIDMap: two}, true},
+		{"map-one-nl-three", VoiceConfig{NumLanguages: 3, LanguageIDMap: map[string]int64{"ja": 0}}, false},
+		{"empty-map-nl-two", VoiceConfig{NumLanguages: 2, LanguageIDMap: map[string]int64{}}, true},
+		{"empty-map-nl-one", VoiceConfig{NumLanguages: 1, LanguageIDMap: map[string]int64{}}, false},
+		{"no-map-nl-two", VoiceConfig{NumLanguages: 2}, true},
+		{"no-map-nl-one", VoiceConfig{NumLanguages: 1}, false},
+	} {
+		if got := tc.cfg.IsMultilingual(); got != tc.want {
+			t.Errorf("%s: IsMultilingual = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }
 

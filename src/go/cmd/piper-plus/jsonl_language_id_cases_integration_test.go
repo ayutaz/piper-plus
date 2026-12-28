@@ -9,8 +9,12 @@ package main
 //   - warn: one language_id_map warning (none under --quiet), exit 0, audio
 //     written, lid 0 fed.
 //   - pass: no warning, exit 0, audio written, lid expect.lid fed.
-//   - error: one error line, non-zero exit, no audio (an existing
-//     --output-file is left as it was) and no synthesis run.
+//   - error: one error line starting with expect.line_prefix, non-zero
+//     exit, no audio (an existing --output-file is left as it was) and no
+//     synthesis run.
+//
+// A case's line carries "language_id", "language" (a code, read like
+// --language), or both ("language_id" wins).
 //
 // Each case copies <model>.onnx and <model>.onnx.json with config_patch
 // applied (a null value removes the key) to a temporary directory, so
@@ -34,8 +38,9 @@ type jsonlLanguageIDCase struct {
 	ConfigPatch map[string]json.RawMessage `json:"config_patch"`
 	JSONL       json.RawMessage            `json:"jsonl"`
 	Expect      struct {
-		Result string   `json:"result"`
-		Lid    *float64 `json:"lid"`
+		Result     string   `json:"result"`
+		Lid        *float64 `json:"lid"`
+		LinePrefix string   `json:"line_prefix"`
 	} `json:"expect"`
 }
 
@@ -139,10 +144,16 @@ func TestCLI_JSONLLanguageIDCases(t *testing.T) {
 					}
 				}
 			case "error":
+				// "piper-plus: language_id: out-of-range" for an id,
+				// "... unknown-language-code" for a "language" code.
+				prefix := tc.Expect.LinePrefix
+				if prefix == "" {
+					t.Fatalf("case %s: error without expect.line_prefix", tc.ID)
+				}
 				for _, entry := range lidEntries {
 					res, out := runLidEntry(t, model, entry, line, "--debug")
 					label := tc.ID + "/" + entry.label
-					requireErrorLine(t, label, res, "piper-plus: language_id: out-of-range")
+					requireErrorLine(t, label, res, prefix)
 					if out != "" {
 						if _, err := os.Stat(out); err == nil {
 							t.Errorf("%s: left %s", label, out)
@@ -166,7 +177,7 @@ func TestCLI_JSONLLanguageIDCases(t *testing.T) {
 					t.Fatal(err)
 				}
 				res := runCLI(t, nil, "--model", model, "--batch", batch, "--output-file", out)
-				requireErrorLine(t, tc.ID+"/output-file", res, "piper-plus: language_id: out-of-range")
+				requireErrorLine(t, tc.ID+"/output-file", res, prefix)
 				if got, err := os.ReadFile(out); err != nil || !bytes.Equal(got, keep) {
 					t.Errorf("%s: existing output file changed: %q, %v", tc.ID, got, err)
 				}

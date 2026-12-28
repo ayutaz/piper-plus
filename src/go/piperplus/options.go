@@ -46,7 +46,10 @@ type SynthesisRequest struct {
 
 // SynthesisOptions holds resolved parameters for text-level synthesis.
 type SynthesisOptions struct {
-	Language         string
+	Language string
+	// LanguageID is a numeric language id for the text path (nil = none);
+	// see [WithLanguageID].
+	LanguageID       *int64
 	SpeakerID        int64
 	NoiseScale       float32
 	LengthScale      float32
@@ -66,10 +69,28 @@ type SynthesisOption func(*SynthesisOptions)
 // (docs/spec/pt-dialect-contract.toml). On a model with a language_id_map,
 // a code the map does not take makes synthesis fail with an error wrapping
 // [ErrUnsupportedLang] (see [VoiceConfig.ResolveLanguageID]). A model
-// without a language_id_map takes any code, sends no language ID and warns
-// once per Voice.
+// without a language_id_map takes any code a phonemizer of this runtime
+// reads, sends no language ID and warns once per Voice; a code no phonemizer
+// reads ("xx") fails the same way before inference
+// ([VoiceConfig.ResolveTextLanguageID]).
 func WithLanguage(lang string) SynthesisOption {
 	return func(o *SynthesisOptions) { o.Language = lang }
+}
+
+// WithLanguageID sets a numeric language id for text synthesis, as a JSONL
+// text line's "language_id" (docs/spec/cli-flag-contract.toml
+// [language_resolution] jsonl_text_line). The id is checked against the
+// model's language set ([VoiceConfig.CheckLanguageID]): one outside it makes
+// synthesis fail before inference with "piper-plus: language_id:
+// out-of-range" (a *[JSONLIDError]). Inside it, the id is fed as lid and, on
+// a model with a language_id_map, the text is read in the map's code for the
+// id: it wins over [WithLanguage] for both (a pt-PT dialect given there is
+// then lost). Without a map and with num_languages N > 1 the id is fed and
+// the phonemizer follows WithLanguage / the config. Without a map and with
+// num_languages <= 1 there is no id to send: it warns once per Voice and
+// feeds nothing for it, as for a phoneme_ids line.
+func WithLanguageID(id int64) SynthesisOption {
+	return func(o *SynthesisOptions) { o.LanguageID = &id }
 }
 
 // WithSpeakerID sets the speaker ID for multi-speaker models. Synthesize,

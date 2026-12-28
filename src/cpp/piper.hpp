@@ -154,6 +154,12 @@ struct ModelSession {
   // (vits/models.py:1015-1037). Without this the session rejects the
   // call with "Required inputs missing".
   bool hasSpeakerEmbeddingInput = false;
+  // Whether the graph declares speaker_embedding_mask, with or without
+  // speaker_embedding: the mask is fed whenever it is declared (1 when the
+  // caller gives an embedding, else 0), as the training side's
+  // ort_utils.fill_declared_inputs does (onnx-io-signature.toml
+  // [runtime_feed]).
+  bool hasSpeakerEmbeddingMask = false;
   // Second axis of the speaker_embedding input as the graph declares it, read
   // by loadModel(): std::nullopt when the model has no such input, a value
   // <= 0 when the axis is dynamic (symbolic).
@@ -337,6 +343,13 @@ using ConditioningFeed = std::map<std::string, FedTensor>;
 /// nothing synthesizes.
 void setConditioningFeedObserver(
     std::function<void(const std::string& stage, const ConditioningFeed& feed)> observer);
+
+/// The conditioning inputs buildInputTensors would hand to Run() for
+/// `inputs` on a session with these input flags (hasMultiSpeaker,
+/// hasLidInput, hasSpeakerEmbedding*, speakerEmbeddingDim), without running
+/// the session, which may be empty. Lets the tests check the feed of graph
+/// kinds that no fixture model has.
+ConditioningFeed conditioningFeedOf(const InferenceInputs& inputs, const ModelSession& session);
 
 /// The ConditioningFeed as compact JSON: {"name": {"dtype", "shape",
 /// "values"}}, the form the --debug "ORT feed" line carries.
