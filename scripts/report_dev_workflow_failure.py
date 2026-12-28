@@ -22,7 +22,8 @@ a ``workflow_run`` event for the re-run; when one arrives as well (run
 51855416778 did), both report the same run and the table keeps one row.
 
 A row is marked ``no_runner`` when every failed job of the run's latest
-attempt never got a runner, on either path (#1397).
+attempt never got a runner, on either path (#1397), and also when another
+workflow's report replaces a stored row with a newer failed run.
 """
 
 from __future__ import annotations
@@ -57,6 +58,7 @@ from dev_failure_notification_policy import (
 
 GhRunner = Callable[[list[str]], subprocess.CompletedProcess[str]]
 Classifier = Callable[[str, int], object]
+RunnerCheck = Callable[[str, dict], bool]
 
 # Body writes are read back and redone this many times when a concurrent
 # report for another workflow overwrote this run's row.
@@ -93,7 +95,7 @@ def _latest_attempt_runner_only(repository: str, run: dict) -> bool:
 
 
 def no_runner_mark(
-    repository: str, run: dict, *, check: Callable[[str, dict], bool] | None = None
+    repository: str, run: dict, *, check: RunnerCheck | None = None
 ) -> bool:
     """True when every failed job of the run's latest attempt never got a runner.
 
@@ -158,7 +160,15 @@ def report_failure(
     no_runner: bool = False,
     runner: GhRunner = _gh,
     sleep: Callable[[float], None] = time.sleep,
+    runner_check: RunnerCheck | None = None,
 ) -> str:
+    """Write this failure into the tracking Issue; return the action taken.
+
+    ``no_runner`` is the mark of the reported run, decided by ``main``. A
+    newer failed run that replaces another row is judged here with
+    ``no_runner_mark`` (``runner_check`` stands in for its API call), so a
+    runner-only run keeps its mark on that path too (#1397).
+    """
     # A hand-back after the follow-up stopped waiting (180 minutes): a re-run
     # that is still going is reported rather than dropped.
     unfinished = dispatched and run.get("status") != "completed"
@@ -190,6 +200,15 @@ def report_failure(
     inventory_names = frozenset(inventory)
     latest: dict[str, dict] = {}
     looked_up: set[str] = set()
+    marks: dict[tuple[int, int], bool] = {}
+
+    def refreshed_no_runner(found: dict) -> bool:
+        # Asked once per run attempt, also across write retries.
+        key = (int(found["id"]), found.get("run_attempt") or 1)
+        if key not in marks:
+            marks[key] = no_runner_mark(repository, found, check=runner_check)
+        return marks[key]
+
     for _ in range(MAX_WRITE_ATTEMPTS):
         # Look up the rows of the body and the reported workflow, then read
         # the body again: the write is based on a read with no lookup after
@@ -220,6 +239,7 @@ def report_failure(
             entry,
             inventory_names=inventory_names,
             latest=latest,
+            no_runner=refreshed_no_runner,
         )
         action = _write_issue(
             repository, title, number, issue_body(state), runner=runner

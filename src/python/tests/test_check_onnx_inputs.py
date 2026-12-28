@@ -193,9 +193,14 @@ _VARIANTS = {v["name"]: v for v in _SPEC["variants"]}
 _DTYPES = {
     "int64": onnx.TensorProto.INT64,
     "int32": onnx.TensorProto.INT32,
+    "int8": onnx.TensorProto.INT8,
+    "uint8": onnx.TensorProto.UINT8,
     "float32": onnx.TensorProto.FLOAT,
     "float16": onnx.TensorProto.FLOAT16,
+    "bfloat16": onnx.TensorProto.BFLOAT16,
 }
+# Size given to a "fixed:<label>" axis (fixed, size depends on the model).
+_FIXED_SIZE = 8
 
 
 def _spec_tensor(variant: dict, name: str) -> dict:
@@ -204,8 +209,25 @@ def _spec_tensor(variant: dict, name: str) -> dict:
     return tensor
 
 
+def _concrete_shape(shape):
+    if shape is None:
+        return None
+    return [
+        _FIXED_SIZE if isinstance(a, str) and a.startswith("fixed:") else a
+        for a in shape
+    ]
+
+
 def _value_info(name: str, dtype: str, shape: list):
-    return onnx.helper.make_tensor_value_info(name, _DTYPES[dtype], shape)
+    return onnx.helper.make_tensor_value_info(
+        name, _DTYPES[dtype], _concrete_shape(shape)
+    )
+
+
+def _zeros(name: str, elem_type: int, dims: list[int]):
+    return onnx.helper.make_tensor(
+        name, elem_type, dims, [0] * max(1, int(np.prod(dims)))
+    )
 
 
 def _make_signature_onnx(
@@ -217,22 +239,41 @@ def _make_signature_onnx(
     opset: int | None = None,
     reverse_outputs: bool = False,
     initializer_inputs: bool = False,
+    optional: tuple[str, ...] = (),
+    extra_ops: list[tuple[str, str]] = (),
+    subgraph_ops: list[tuple[str, str]] = (),
+    extra_opset_imports: list[tuple[str, int]] = (),
+    ir_version: int = 8,
+    default_inputs: tuple[str, ...] = (),
+    weight_dtype: str | None = None,
+    name: str | None = None,
 ) -> Path:
     """Write a toy graph whose inputs / outputs follow one spec kind.
 
     ``change`` maps a tensor name to the dtype / shape to use instead.
+    ``optional`` names optional inputs / outputs of the kind to declare too.
+    ``extra_ops`` / ``subgraph_ops`` add ``(domain, op_type)`` nodes to the
+    main graph / to the then-branch of an If node. ``default_inputs`` gives
+    those graph inputs an initializer of the same name (a default value).
+    ``weight_dtype`` adds one weight initializer of that dtype.
     """
     variant = _VARIANTS[variant_name]
     change = change or {}
 
-    def info(name: str):
-        tensor = _spec_tensor(variant, name)
-        tensor.update(change.get(name, {}))
-        return _value_info(name, tensor["dtype"], tensor["shape"])
+    def info(tensor_name: str):
+        tensor = _spec_tensor(variant, tensor_name)
+        tensor.update(change.get(tensor_name, {}))
+        return _value_info(tensor_name, tensor["dtype"], tensor["shape"])
 
-    inputs = [info(n) for n in variant["inputs"]]
+    input_names = list(variant["inputs"]) + [
+        n for n in variant.get("optional_inputs", []) if n in optional
+    ]
+    output_names = list(variant["outputs"]) + [
+        n for n in variant.get("optional_outputs", []) if n in optional
+    ]
+    inputs = [info(n) for n in input_names]
     inputs += [_value_info(n, d, s) for n, d, s in extra_inputs]
-    outputs = [info(n) for n in variant["outputs"]]
+    outputs = [info(n) for n in output_names]
     if reverse_outputs:
         outputs.reverse()
     # Only the declared signature matters. A constant of the declared dtype
@@ -244,13 +285,31 @@ def _make_signature_onnx(
         dims = [
             d.dim_value if d.HasField("dim_value") else 1 for d in tensor_type.shape.dim
         ]
-        value = onnx.helper.make_tensor(
-            out.name + "_value",
-            tensor_type.elem_type,
-            dims,
-            [0] * max(1, int(np.prod(dims))),
-        )
+        value = _zeros(out.name + "_value", tensor_type.elem_type, dims)
         nodes.append(onnx.helper.make_node("Constant", [], [out.name], value=value))
+    for index, (domain, op_type) in enumerate(extra_ops):
+        nodes.append(
+            onnx.helper.make_node(op_type, [], [f"extra_{index}"], domain=domain)
+        )
+    if subgraph_ops:
+        branch_nodes = [
+            onnx.helper.make_node(op_type, [], [f"branch_{index}"], domain=domain)
+            for index, (domain, op_type) in enumerate(subgraph_ops)
+        ]
+        branch_out = onnx.helper.make_tensor_value_info(
+            "branch_0", onnx.TensorProto.FLOAT, [1]
+        )
+        branch = onnx.helper.make_graph(branch_nodes, "branch", [], [branch_out])
+        nodes.append(onnx.helper.make_node("Constant", [], ["cond"], value_int=1))
+        nodes.append(
+            onnx.helper.make_node(
+                "If",
+                ["cond"],
+                ["if_out"],
+                then_branch=branch,
+                else_branch=branch,
+            )
+        )
     initializers = []
     if initializer_inputs:
         # Old exporters (IR < 4) also list every weight as a graph input.
@@ -259,15 +318,23 @@ def _make_signature_onnx(
         )
         initializers.append(weight)
         inputs.append(_value_info("emb_g.weight", "float32", [2]))
+    for default in default_inputs:
+        value_info = next(i for i in inputs if i.name == default)
+        tensor_type = value_info.type.tensor_type
+        dims = [
+            d.dim_value if d.HasField("dim_value") else 1 for d in tensor_type.shape.dim
+        ]
+        initializers.append(_zeros(default, tensor_type.elem_type, dims))
+    if weight_dtype is not None:
+        initializers.append(_zeros("weight", _DTYPES[weight_dtype], [2]))
     graph = onnx.helper.make_graph(
         nodes, "toy", inputs, outputs, initializer=initializers
     )
-    model = onnx.helper.make_model(
-        graph,
-        opset_imports=[onnx.helper.make_opsetid("", opset or _SPEC["graph"]["opset"])],
-    )
-    model.ir_version = 8
-    path = tmp_path / f"{variant_name}.onnx"
+    opset_imports = [onnx.helper.make_opsetid("", opset or _SPEC["graph"]["opset"])]
+    opset_imports += [onnx.helper.make_opsetid(d, v) for d, v in extra_opset_imports]
+    model = onnx.helper.make_model(graph, opset_imports=opset_imports)
+    model.ir_version = ir_version
+    path = tmp_path / f"{name or variant_name}.onnx"
     onnx.save(model, str(path))
     return path
 
@@ -287,14 +354,109 @@ class TestSignatureAcceptsSpecKinds:
         assert ok, msg
 
     def test_weights_listed_as_inputs_are_not_inputs(self, tmp_path):
-        path = _make_signature_onnx(tmp_path, "single-speaker", initializer_inputs=True)
+        """IR < 4 required every initializer to be a graph input too."""
+        path = _make_signature_onnx(
+            tmp_path, "single-speaker", initializer_inputs=True, ir_version=3
+        )
         ok, msg = check_mod.check_signature(path)
         assert ok, msg
 
     def test_known_inputs_match_the_spec(self):
-        """KNOWN_OPTIONAL_INPUTS is every input tensor the spec defines."""
-        spec_inputs = {n for v in _SPEC["variants"] for n in v["inputs"]}
+        """KNOWN_OPTIONAL_INPUTS is every input tensor of the TTS kinds (the
+        streaming encoder / decoder are not loaded by the runtimes)."""
+        spec_inputs = {
+            n
+            for v in _SPEC["variants"]
+            if v.get("abi", "tts") == "tts"
+            for n in v["inputs"]
+        }
         assert spec_inputs == check_mod.KNOWN_OPTIONAL_INPUTS
+
+    @pytest.mark.parametrize("ir_version", [4, 7, 8])
+    def test_ir_version_up_to_the_maximum(self, tmp_path, ir_version):
+        assert ir_version <= _SPEC["graph"]["ir_version_max"]
+        path = _make_signature_onnx(tmp_path, "single-speaker", ir_version=ir_version)
+        ok, msg = check_mod.check_signature(path)
+        assert ok, msg
+
+    def test_legacy_operator_is_accepted(self, tmp_path):
+        """NonZero / GatherND are in older exports (test/models, upstream)."""
+        legacy = _SPEC["graph"]["legacy_ops"]
+        path = _make_signature_onnx(
+            tmp_path, "single-speaker", extra_ops=[("", op) for op in legacy]
+        )
+        ok, msg = check_mod.check_signature(path)
+        assert ok, msg
+
+    def test_ai_onnx_domain_name_is_the_default_domain(self, tmp_path):
+        path = _make_signature_onnx(
+            tmp_path, "single-speaker", extra_ops=[("ai.onnx", "Relu")]
+        )
+        ok, msg = check_mod.check_signature(path)
+        assert ok, msg
+
+    def test_fp16_weights_with_fp32_io(self, tmp_path):
+        """The export default: half-precision weights, float32 I/O."""
+        path = _make_signature_onnx(tmp_path, "zero-shot", weight_dtype="float16")
+        ok, msg = check_mod.check_signature(path)
+        assert ok, msg
+
+    def test_declared_default_input_is_accepted(self, tmp_path):
+        """A kind may list a default-valued input; none does today."""
+        spec = _spec_with(
+            "multilingual", default_inputs=["lid"], name="multilingual-lid-default"
+        )
+        path = _make_signature_onnx(tmp_path, "multilingual", default_inputs=("lid",))
+        ok, msg = check_mod.check_signature(
+            path, variant="multilingual-lid-default", spec=spec
+        )
+        assert ok, msg
+
+
+class TestStreamingKinds:
+    """export_onnx_streaming.py writes encoder.onnx and decoder.onnx; only
+    piper_train.infer_onnx_streaming loads them (Issue #1442)."""
+
+    ENCODER_CONDITIONING = ("speaker_embedding", "lid", "prosody_features")
+
+    @pytest.mark.parametrize(
+        "optional",
+        [
+            (),
+            ("prosody_features",),
+            ("lid", "g"),
+            ("speaker_embedding", "g"),
+            ("speaker_embedding", "lid", "prosody_features", "g"),
+        ],
+        ids=lambda o: "+".join(o) or "plain",
+    )
+    def test_encoder_with_its_conditioning(self, tmp_path, optional):
+        path = _make_signature_onnx(tmp_path, "streaming-encoder", optional=optional)
+        ok, msg = check_mod.check_signature(path)
+        assert ok, msg
+        assert "'streaming-encoder'" in msg
+        ok, msg = check_mod.check_signature(path, variant="streaming-encoder")
+        assert ok, msg
+
+    @pytest.mark.parametrize("optional", [(), ("g",)])
+    def test_decoder_with_and_without_g(self, tmp_path, optional):
+        path = _make_signature_onnx(tmp_path, "streaming-decoder", optional=optional)
+        ok, msg = check_mod.check_signature(path)
+        assert ok, msg
+        assert "'streaming-decoder'" in msg
+
+    def test_streaming_kinds_are_not_tts_kinds(self):
+        for name in ("streaming-encoder", "streaming-decoder"):
+            assert _VARIANTS[name]["abi"] == name
+
+
+def _spec_with(base: str, **fields) -> dict:
+    """The spec with one more kind: a copy of ``base`` with ``fields``."""
+    import copy
+
+    spec = copy.deepcopy(_SPEC)
+    spec["variants"].append({**copy.deepcopy(_VARIANTS[base]), **fields})
+    return spec
 
 
 class TestSignatureRejects:
@@ -443,6 +605,191 @@ class TestSignatureRejects:
             check_mod.check_signature(path, variant="no-such-kind")
 
 
+class TestGraphRejects:
+    """Kind-independent graph checks: operators, domains, IR version,
+    default-valued inputs and precision (Issue #1442)."""
+
+    def _fails(self, path: Path, *needles: str, variant: str | None = None, spec=None):
+        ok, msg = check_mod.check_signature(path, variant=variant, spec=spec)
+        assert not ok, f"expected a failure, got: {msg}"
+        for needle in needles:
+            assert needle in msg, f"{needle!r} not in: {msg}"
+        return msg
+
+    @pytest.mark.parametrize("op", ["STFT", "DFT", "LSTM", "Loop"])
+    def test_operator_not_in_the_allowlist(self, tmp_path, op):
+        path = _make_signature_onnx(
+            tmp_path, "multilingual-prosody", extra_ops=[("", op)]
+        )
+        self._fails(path, "operator", op)
+        self._fails(path, op, variant="multilingual-prosody")
+
+    def test_operator_inside_a_subgraph(self, tmp_path):
+        """Nodes in If / Loop bodies run too."""
+        path = _make_signature_onnx(
+            tmp_path, "single-speaker", subgraph_ops=[("", "STFT")]
+        )
+        self._fails(path, "operator", "STFT")
+
+    @pytest.mark.parametrize(
+        ("domain", "op"),
+        [
+            ("com.microsoft", "FusedConv"),
+            ("com.microsoft", "MatMulNBits"),
+            ("ai.onnx.ml", "LinearRegressor"),
+            ("org.pytorch.aten", "ATen"),
+        ],
+    )
+    def test_node_in_another_domain(self, tmp_path, domain, op):
+        path = _make_signature_onnx(
+            tmp_path,
+            "zero-shot-multilingual-prosody",
+            extra_ops=[(domain, op)],
+            extra_opset_imports=[(domain, 1)],
+        )
+        self._fails(path, "domain", domain)
+
+    def test_opset_import_of_another_domain(self, tmp_path):
+        """An imported domain is a dependency even without a node in it."""
+        path = _make_signature_onnx(
+            tmp_path, "single-speaker", extra_opset_imports=[("com.microsoft", 1)]
+        )
+        self._fails(path, "domain", "com.microsoft")
+
+    @pytest.mark.parametrize("ir_version", [9, 10])
+    def test_ir_version_above_the_maximum(self, tmp_path, ir_version):
+        path = _make_signature_onnx(tmp_path, "single-speaker", ir_version=ir_version)
+        self._fails(path, "IR version", str(ir_version))
+
+    def test_default_value_added_to_a_declared_input(self, tmp_path):
+        """lid with an initializer is optional: runtimes that list the
+        session inputs no longer see it, and the model silently uses 0."""
+        path = _make_signature_onnx(tmp_path, "multilingual", default_inputs=("lid",))
+        self._fails(path, "default", "lid")
+        self._fails(path, "default", "lid", variant="multilingual")
+
+    def test_new_input_with_a_default_value(self, tmp_path):
+        """A new input with an initializer was dropped by the reader before."""
+        path = _make_signature_onnx(
+            tmp_path,
+            "multilingual-prosody",
+            extra_inputs=[("emotion_id", "int64", [1])],
+            default_inputs=("emotion_id",),
+        )
+        self._fails(path, "emotion_id")
+
+    def test_default_value_removed(self, tmp_path):
+        """A default-valued input that loses its default becomes required."""
+        spec = _spec_with(
+            "multilingual", default_inputs=["lid"], name="multilingual-lid-default"
+        )
+        path = _make_signature_onnx(tmp_path, "multilingual")
+        self._fails(
+            path, "default", "lid", variant="multilingual-lid-default", spec=spec
+        )
+
+    @pytest.mark.parametrize(
+        ("change", "tensor"),
+        [
+            ({"output": {"dtype": "float16"}}, "output"),
+            ({"durations": {"dtype": "float16"}}, "durations"),
+            ({"scales": {"dtype": "float16"}}, "scales"),
+            ({"speaker_embedding": {"dtype": "bfloat16"}}, "speaker_embedding"),
+        ],
+    )
+    def test_half_precision_io_fails_as_precision(self, tmp_path, change, tensor):
+        """FP16 I/O is outside [precision]; the reason says so, whichever kind."""
+        path = _make_signature_onnx(tmp_path, "zero-shot", change=change)
+        self._fails(path, "precision", tensor)
+        self._fails(path, "precision", tensor, variant="zero-shot")
+
+    def test_half_precision_io_fails_as_precision_for_streaming(self, tmp_path):
+        path = _make_signature_onnx(
+            tmp_path, "streaming-encoder", change={"z": {"dtype": "float16"}}
+        )
+        self._fails(path, "precision", "z")
+
+    @pytest.mark.parametrize("dtype", ["int8", "uint8", "bfloat16"])
+    def test_quantized_or_bf16_weights(self, tmp_path, dtype):
+        path = _make_signature_onnx(tmp_path, "single-speaker", weight_dtype=dtype)
+        self._fails(path, "precision", dtype)
+
+    @pytest.mark.parametrize(
+        "op", ["QuantizeLinear", "DequantizeLinear", "QLinearConv", "MatMulInteger"]
+    )
+    def test_quantization_operator(self, tmp_path, op):
+        """No exporter or runtime handles quantised models ([precision])."""
+        path = _make_signature_onnx(tmp_path, "single-speaker", extra_ops=[("", op)])
+        self._fails(path, "precision", op)
+
+
+class TestStreamingRejects:
+    def _fails(self, path: Path, *needles: str, variant: str | None = None):
+        ok, msg = check_mod.check_signature(path, variant=variant)
+        assert not ok, f"expected a failure, got: {msg}"
+        for needle in needles:
+            assert needle in msg, f"{needle!r} not in: {msg}"
+        return msg
+
+    def test_encoder_outputs_swapped(self, tmp_path):
+        path = _make_signature_onnx(tmp_path, "streaming-encoder", reverse_outputs=True)
+        self._fails(path, "output order", variant="streaming-encoder")
+
+    def test_decoder_checked_as_encoder(self, tmp_path):
+        path = _make_signature_onnx(tmp_path, "streaming-decoder", optional=("g",))
+        self._fails(path, "z", variant="streaming-encoder")
+
+    def test_encoder_checked_as_decoder(self, tmp_path):
+        path = _make_signature_onnx(tmp_path, "streaming-encoder")
+        self._fails(path, "input", variant="streaming-decoder")
+
+    def test_encoder_is_not_a_tts_kind(self, tmp_path):
+        path = _make_signature_onnx(tmp_path, "streaming-encoder")
+        self._fails(path, "output", variant="single-speaker")
+
+    def test_conditioned_encoder_without_g(self, tmp_path):
+        """lid / speaker_embedding feed g; the decoder needs it."""
+        path = _make_signature_onnx(tmp_path, "streaming-encoder", optional=("lid",))
+        self._fails(path, "g")
+        self._fails(path, "g", variant="streaming-encoder")
+
+    def test_g_without_conditioning(self, tmp_path):
+        path = _make_signature_onnx(
+            tmp_path, "streaming-encoder", optional=("prosody_features", "g")
+        )
+        self._fails(path, "g", variant="streaming-encoder")
+
+    def test_new_encoder_input(self, tmp_path):
+        path = _make_signature_onnx(
+            tmp_path,
+            "streaming-encoder",
+            extra_inputs=[("emotion_id", "int64", ["batch"])],
+        )
+        self._fails(path, "emotion_id")
+
+    def test_z_channels_made_dynamic(self, tmp_path):
+        path = _make_signature_onnx(
+            tmp_path,
+            "streaming-decoder",
+            change={"z": {"shape": ["batch", "channels", "time"]}},
+        )
+        self._fails(path, "z", "fixed")
+
+    def test_z_time_made_fixed(self, tmp_path):
+        path = _make_signature_onnx(
+            tmp_path,
+            "streaming-decoder",
+            change={"z": {"shape": ["batch", "fixed:c", 100]}},
+        )
+        self._fails(path, "z", "dynamic")
+
+    def test_y_mask_int64(self, tmp_path):
+        path = _make_signature_onnx(
+            tmp_path, "streaming-decoder", change={"y_mask": {"dtype": "int64"}}
+        )
+        self._fails(path, "y_mask", "int64")
+
+
 class TestSignatureCli:
     def _main(self, monkeypatch, *argv: str) -> int:
         monkeypatch.setattr(sys, "argv", ["check_onnx_inputs.py", *argv])
@@ -470,6 +817,29 @@ class TestSignatureCli:
         path = _make_signature_onnx(tmp_path, "zero-shot-prosody")
         assert self._main(monkeypatch, "--variant", "zero-shot-prosody", str(path)) == 0
         assert self._main(monkeypatch, "--variant", "multilingual", str(path)) == 1
+
+    @pytest.mark.parametrize(
+        ("kind", "optional"),
+        [("streaming-encoder", ("lid", "g")), ("streaming-decoder", ("g",))],
+    )
+    def test_streaming_kind_from_the_cli(self, tmp_path, monkeypatch, kind, optional):
+        """The TTS name gate does not apply to the streaming graphs."""
+        path = _make_signature_onnx(tmp_path, kind, optional=optional)
+        assert self._main(monkeypatch, "--variant", kind, str(path)) == 0
+        assert self._main(monkeypatch, "--signature", str(path)) == 0
+        # The name-only default mode is the TTS gate: the decoder's z / g are
+        # not TTS inputs (the encoder's inputs all are TTS input names).
+        if kind == "streaming-decoder":
+            assert self._main(monkeypatch, str(path)) == 1
+
+    def test_operator_failure_from_the_cli(self, tmp_path, monkeypatch, capsys):
+        path = _make_signature_onnx(
+            tmp_path, "single-speaker", extra_ops=[("", "STFT")]
+        )
+        # The graph is checked before onnxruntime is asked to load it, so the
+        # reason is a FAIL line (exit 1), not a load error (exit 2).
+        assert self._main(monkeypatch, "--signature", str(path)) == 1
+        assert "STFT" in capsys.readouterr().out
 
     def test_strict_and_variant_together(self, tmp_path, monkeypatch):
         path = _make_signature_onnx(tmp_path, "fixture-426-sid-mask")

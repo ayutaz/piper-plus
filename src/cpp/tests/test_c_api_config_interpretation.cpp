@@ -20,10 +20,13 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -361,4 +364,232 @@ TEST_F(CApiConfigInterpretation, EmbeddingOfAnotherWidthIsRejected) {
     EXPECT_FALSE(synthesize(r.engine, &opts).empty());
 
     piper_plus_free(r.engine);
+}
+
+// ===========================================================================
+// default_languages (#1442)
+// ===========================================================================
+
+namespace {
+
+// The case's config: the zero-shot model's config without the keys that
+// decide the languages, then the case's own keys (`config`), as the fixture's
+// "minimal config" (no phoneme_type key unless the case lists one).
+json defaultLanguagesConfig(const json& base, const json& c) {
+    json cfg = base;
+    for (const char* key : {"phoneme_type", "language", "language_id_map", "num_languages"}) {
+        cfg.erase(key);
+    }
+    addCaseConfig(c, cfg);
+    return cfg;
+}
+
+// piper_plus_phonemize's space-separated phonemes as tokens.
+std::vector<std::string> tokensOf(const char* phonemes) {
+    std::vector<std::string> out;
+    std::string cur;
+    for (const char* p = phonemes; p && *p; ++p) {
+        if (*p == ' ') {
+            if (!cur.empty()) out.push_back(cur);
+            cur.clear();
+        } else {
+            cur += *p;
+        }
+    }
+    if (!cur.empty()) out.push_back(cur);
+    return out;
+}
+
+// The phonemes of `text` through piper_plus_phonemize (language NULL when "").
+std::vector<std::string> phonemizeTokens(PiperPlusEngine* engine, const std::string& text,
+                                         const std::string& language, const std::string& name) {
+    PiperPlusPhonemeResult result;
+    std::memset(&result, 0, sizeof(result));
+    const auto rc = piper_plus_phonemize(engine, text.c_str(),
+                                         language.empty() ? nullptr : language.c_str(), &result);
+    EXPECT_EQ(rc, PIPER_PLUS_OK) << name << ": " << piper_plus_get_last_error();
+    if (rc != PIPER_PLUS_OK) return {};
+    return tokensOf(result.phonemes);
+}
+
+std::string joined(const std::vector<std::string>& tokens) {
+    std::string out;
+    for (const auto& t : tokens) out += (out.empty() ? "" : " ") + t;
+    return out;
+}
+
+}  // namespace
+
+// The text of default_languages.latin_texts a case reads, and whether it must
+// be read as that entry's phonemes:
+//   * latin_language has an entry: that entry, read as its phonemes;
+//   * else the case's code has one (bilingual: es / pt-PT / sv): that entry,
+//     not read as its phonemes;
+//   * else (en, ja, no code): none.
+struct LatinCheck {
+    std::string key;  // "" when the case reads none
+    bool pinned = false;
+};
+
+LatinCheck latinCheck(const json& section, const json& c) {
+    const auto& texts = section.at("latin_texts");
+    const auto latin = c.value("latin_language", std::string());
+    if (!latin.empty() && texts.contains(latin)) return {latin, true};
+    const auto code = c.value("language", std::string());
+    if (!code.empty() && texts.contains(code)) return {code, false};
+    return {};
+}
+
+// A config without a language_id_map given a language code reads Latin-script
+// text with that code's rules (es, fr, pt / pt-BR, pt-PT European, sv) when it
+// is "multilingual" (phoneme_type absent included); "bilingual" reads it as
+// English. Through the code of piper_plus_phonemize and through
+// piper_plus_set_language, each case's latin_texts entry is its phonemes
+// (latinCheck). A case without a code does not read swedish_text with the
+// Swedish rules.
+//
+// Each case is its own test (CApiDefaultLanguages/<case>), so the ctest shards
+// of this binary split the cases: every case creates an engine, which loads the
+// CMU and pinyin dictionaries (about 4 s on the Windows Debug job), and the
+// cases in one test took the binary past its 300 s TIMEOUT.
+class CApiDefaultLanguages : public CApiConfigInterpretation,
+                             public ::testing::WithParamInterface<std::string> {
+   protected:
+    static const json& section() { return fixture().at("default_languages"); }
+    static const json& caseNamed(const std::string& name) {
+        for (const auto& c : section().at("cases")) {
+            if (c.at("name").get<std::string>() == name) return c;
+        }
+        throw std::runtime_error("no default_languages case named " + name);
+    }
+};
+
+namespace {
+
+std::vector<std::string> defaultLanguageCaseNames() {
+    std::vector<std::string> names;
+    for (const auto& c : fixture().at("default_languages").at("cases")) {
+        names.push_back(c.at("name").get<std::string>());
+    }
+    return names;
+}
+
+std::string testNameOf(const ::testing::TestParamInfo<std::string>& info) {
+    std::string out;
+    for (const char ch : info.param) {
+        out += std::isalnum(static_cast<unsigned char>(ch)) ? ch : '_';
+    }
+    return out;
+}
+
+}  // namespace
+
+INSTANTIATE_TEST_SUITE_P(Cases, CApiDefaultLanguages,
+                         ::testing::ValuesIn(defaultLanguageCaseNames()), testNameOf);
+
+// Which cases the Latin test pins: sv x3, es x2, fr x2, pt / pt-BR, pt-PT;
+// bilingual es / pt-PT / sv and the 6 cases without a code are read but not
+// pinned; en / ja are not read.
+TEST_F(CApiConfigInterpretation, LatinTextCasesAreCounted) {
+    const auto& section = fixture().at("default_languages");
+    int pinnedCases = 0;
+    int unpinnedCases = 0;
+    for (const auto& c : section.at("cases")) {
+        const auto check = latinCheck(section, c);
+        if (check.key.empty() && !c.value("language", std::string()).empty()) continue;
+        (check.pinned ? pinnedCases : unpinnedCases)++;
+    }
+    EXPECT_EQ(pinnedCases, 10);
+    EXPECT_EQ(unpinnedCases, 9);
+}
+
+TEST_P(CApiDefaultLanguages, LatinTextIsReadWithTheRulesOfTheCode) {
+    const std::string sj = "\xC9\xA7";  // U+0267, the Swedish sj-sound
+    const auto& c = caseNamed(GetParam());
+    {
+        const auto name = c.at("name").get<std::string>();
+        const auto language = c.value("language", std::string());
+        const auto check = latinCheck(section(), c);
+        if (check.key.empty() && !language.empty()) return;  // en / ja: not pinned (counted above)
+        const auto& entry = check.key.empty() ? section().at("swedish_text")
+                                              : section().at("latin_texts").at(check.key);
+        const auto text = entry.at("text").get<std::string>();
+        const auto phonemes = entry.at("phonemes").get<std::vector<std::string>>();
+
+        auto r = create(defaultLanguagesConfig(baseConfig(), c), "default_languages_" + name);
+        ASSERT_EQ(r.status, PIPER_PLUS_OK) << name << ": " << r.error;
+        std::vector<std::vector<std::string>> reads;
+        reads.push_back(phonemizeTokens(r.engine, text, language, name + " (phonemize code)"));
+        if (!language.empty()) {
+            ASSERT_EQ(piper_plus_set_language(r.engine, language.c_str()), PIPER_PLUS_OK)
+                << name << ": " << piper_plus_get_last_error();
+            reads.push_back(phonemizeTokens(r.engine, text, "", name + " (set_language)"));
+        }
+        for (const auto& got : reads) {
+            if (check.pinned) {
+                EXPECT_EQ(got, phonemes)
+                    << name << ": '" << text << "' read as '" << joined(got) << "', want the "
+                    << check.key << " '" << joined(phonemes) << "'";
+            } else {
+                EXPECT_NE(got, phonemes)
+                    << name << ": '" << text << "' read with the rules of '" << language << "'";
+                if (check.key.empty() || check.key == "sv") {
+                    EXPECT_EQ(std::find(got.begin(), got.end(), sj), got.end())
+                        << name << ": '" << text << "' read with the Swedish rules: '"
+                        << joined(got) << "'";
+                }
+            }
+        }
+        piper_plus_free(r.engine);
+    }
+}
+
+// The language set of every case is expected_languages: the engine without a
+// map reads each probe text as an engine whose language_id_map holds exactly
+// those languages (given the case's code when the map has it). A set of ja/en
+// (the old fallback) reads the Chinese and the accented Latin words otherwise.
+TEST_P(CApiDefaultLanguages, LanguagesWithoutAMapAreTheFixtureSet) {
+    const std::vector<std::string> probes = {
+        "\xE3\x81\x93\xE3\x82\x93\xE3\x81\xAB\xE3\x81\xA1\xE3\x81\xAF",  // こんにちは
+        "\xE4\xBD\xA0\xE5\xA5\xBD",                                      // 你好
+        "hello world",
+        "se\xC3\xB1or",        // señor
+        "a\xC3\xA7\xC3\xA3o",  // ação
+        "gar\xC3\xA7on",       // garçon
+        "sjuk och hej",
+        section().at("swedish_text").at("text").get<std::string>(),
+    };
+    {
+        const auto& c = caseNamed(GetParam());
+        const auto name = c.at("name").get<std::string>();
+        const auto expected = c.at("expected_languages").get<std::vector<std::string>>();
+        const auto language = c.value("language", std::string());
+
+        auto noMap = create(defaultLanguagesConfig(baseConfig(), c), "languages_nomap_" + name);
+        ASSERT_EQ(noMap.status, PIPER_PLUS_OK) << name << ": " << noMap.error;
+
+        json mapCfg = defaultLanguagesConfig(baseConfig(), c);
+        // The fixture's "pt-PT" is the map's "pt" (the code pt-PT picks the
+        // dialect); pt-BR / pt-PT are looked up as "pt".
+        const auto key = [](const std::string& code) {
+            return code.rfind("pt-", 0) == 0 ? std::string("pt") : code;
+        };
+        json idMap = json::object();
+        for (std::size_t i = 0; i < expected.size(); ++i) idMap[key(expected[i])] = i;
+        mapCfg["language_id_map"] = idMap;
+        mapCfg["num_languages"] = expected.size();
+        auto withMap = create(mapCfg, "languages_map_" + name);
+        ASSERT_EQ(withMap.status, PIPER_PLUS_OK) << name << ": " << withMap.error;
+        const bool mapHasCode = !language.empty() && idMap.contains(key(language));
+
+        for (const auto& probe : probes) {
+            const auto got = phonemizeTokens(noMap.engine, probe, language, name);
+            const auto want =
+                phonemizeTokens(withMap.engine, probe, mapHasCode ? language : "", name + " (map)");
+            EXPECT_EQ(got, want) << name << ": '" << probe << "' read as '" << joined(got)
+                                 << "', the languages of the fixture read '" << joined(want) << "'";
+        }
+        piper_plus_free(noMap.engine);
+        piper_plus_free(withMap.engine);
+    }
 }

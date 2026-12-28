@@ -6,11 +6,15 @@ PyTorchとONNX推論の一致性を検証するテスト
 （A1/A2/A3値）を使用する場合のデータ型の一致性を検証します。
 """
 
+import math
 from pathlib import Path
 
 import numpy as np
 import pytest
 import torch
+
+
+pytestmark = pytest.mark.unit
 
 
 # ============================================================================
@@ -387,3 +391,181 @@ class TestPyTorchONNXParity:
 
         # durations出力が存在することを確認
         assert onnx_durations is not None, "ONNX durations出力が見つかりません"
+
+
+# ============================================================================
+# 出力長 (Issue #1442): len(output) == max(1, sum(ceil(durations))) * hop
+# ============================================================================
+#
+# Phoneme timing ((hop_length / sample_rate) * 1000 per frame) and the
+# duration-based trimming of every runtime assume that the audio has exactly
+# hop samples per rounded-up duration frame. A graph that breaks it (a decoder
+# with another upsampling factor, durations taken before length_scale, floor
+# instead of ceil) still produces finite audio, so only this check sees it.
+
+
+def decoder_hop(model) -> int:
+    """Samples per frame of the MB-iSTFT decoder: ups strides * iSTFT hop * subbands."""
+    dec = model.dec
+    return (
+        math.prod(int(up.stride[0]) for up in dec.ups) * dec.hop_length * dec.subbands
+    )
+
+
+def toy_length_graph(path: Path, durations: list[float], samples: int) -> None:
+    """A graph whose durations and audio length are fixed constants."""
+    import onnx
+    from onnx import TensorProto, helper
+
+    nodes = [
+        helper.make_node(
+            "Constant",
+            [],
+            ["durations"],
+            value=helper.make_tensor(
+                "d", TensorProto.FLOAT, [1, len(durations)], durations
+            ),
+        ),
+        helper.make_node(
+            "Constant",
+            [],
+            ["output"],
+            value=helper.make_tensor(
+                "o", TensorProto.FLOAT, [1, 1, samples], [0.0] * samples
+            ),
+        ),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        "length_probe",
+        [
+            helper.make_tensor_value_info(
+                "input", TensorProto.INT64, ["batch", "phonemes"]
+            )
+        ],
+        [
+            helper.make_tensor_value_info("output", TensorProto.FLOAT, [1, 1, samples]),
+            helper.make_tensor_value_info(
+                "durations", TensorProto.FLOAT, [1, len(durations)]
+            ),
+        ],
+    )
+    model = helper.make_model(
+        graph, opset_imports=[helper.make_opsetid("", 15)], ir_version=8
+    )
+    onnx.save(model, str(path))
+
+
+def run_toy(path: Path) -> tuple[np.ndarray, np.ndarray]:
+    import onnxruntime
+
+    session = onnxruntime.InferenceSession(str(path))
+    audio, durations = session.run(
+        ["output", "durations"], {"input": np.array([[1, 2]], dtype=np.int64)}
+    )
+    return audio, durations
+
+
+class TestOutputLength:
+    """出力長の検査 (piper_train.onnx_validation.check_output_length)"""
+
+    def test_mock_decoder_hop_is_256(self, mock_vits_model):
+        # upsample_rates (4, 4) * iSTFT hop 4 * PQMF 4 subbands (CLAUDE.md).
+        assert decoder_hop(mock_vits_model) == 256
+
+    @pytest.mark.parametrize(
+        "length_scale,phoneme_count", [(1.0, None), (1.2, None), (0.8, 3), (1.0, 40)]
+    )
+    def test_export_audio_length_follows_durations(
+        self,
+        mock_vits_model,
+        temp_onnx_model,
+        sample_phoneme_ids,
+        length_scale,
+        phoneme_count,
+    ):
+        from piper_train.onnx_validation import check_output_length
+
+        ids = sample_phoneme_ids
+        if phoneme_count is not None:
+            ids = (sample_phoneme_ids * 4)[:phoneme_count]
+        audio, durations = onnx_inference(
+            temp_onnx_model,
+            ids,
+            noise_scale=0.0,
+            length_scale=length_scale,
+            noise_scale_w=0.0,
+        )
+        assert durations.shape == (1, len(ids))
+        assert (
+            check_output_length(audio, durations[0], decoder_hop(mock_vits_model)) == []
+        )
+
+    def test_pytorch_audio_length_follows_durations(
+        self, mock_vits_model, sample_phoneme_ids
+    ):
+        from piper_train.onnx_validation import check_output_length
+
+        text = torch.LongTensor(sample_phoneme_ids).unsqueeze(0)
+        with torch.no_grad():
+            result = mock_vits_model.infer(
+                text,
+                torch.LongTensor([len(sample_phoneme_ids)]),
+                noise_scale=0.0,
+                length_scale=1.0,
+                noise_scale_w=0.0,
+            )
+        assert (
+            check_output_length(
+                result.audio.numpy(),
+                result.durations[0].numpy(),
+                decoder_hop(mock_vits_model),
+            )
+            == []
+        )
+
+    def test_toy_graph_with_the_promised_length_passes(self, tmp_path):
+        from piper_train.onnx_validation import check_output_length
+
+        path = tmp_path / "ok.onnx"
+        # ceil(1.5) + ceil(2.0) + ceil(0.2) = 2 + 2 + 1 = 5 frames
+        toy_length_graph(path, [1.5, 2.0, 0.2], 5 * 256)
+        audio, durations = run_toy(path)
+        assert check_output_length(audio, durations[0], 256) == []
+
+    @pytest.mark.parametrize(
+        "durations,samples,reason",
+        [
+            # floor instead of ceil: 1 + 2 + 0 = 3 frames
+            ([1.5, 2.0, 0.2], 3 * 256, "floor"),
+            # a decoder with another upsampling factor (hop 128)
+            ([1.5, 2.0, 0.2], 5 * 128, "hop"),
+            # one frame short (trimmed tail)
+            ([1.5, 2.0, 0.2], 4 * 256, "short"),
+            # all durations 0: infer clamps the frame count to 1
+            ([0.0, 0.0], 0 * 256 + 1, "clamp"),
+        ],
+    )
+    def test_toy_graph_with_another_length_fails(
+        self, tmp_path, durations, samples, reason
+    ):
+        from piper_train.onnx_validation import check_output_length
+
+        path = tmp_path / f"{reason}.onnx"
+        toy_length_graph(path, durations, samples)
+        audio, onnx_durations = run_toy(path)
+        problems = check_output_length(audio, onnx_durations[0], 256)
+        assert len(problems) == 1 and f"audio has {samples} samples" in problems[0]
+
+    def test_zero_durations_give_one_frame(self):
+        from piper_train.onnx_validation import expected_output_samples
+
+        assert expected_output_samples(np.zeros(4, dtype=np.float32), 256) == 256
+
+    def test_nonfinite_durations_fail(self):
+        from piper_train.onnx_validation import check_output_length
+
+        problems = check_output_length(
+            np.zeros(256, dtype=np.float32), np.array([np.nan], dtype=np.float32), 256
+        )
+        assert problems and "not finite" in problems[0]

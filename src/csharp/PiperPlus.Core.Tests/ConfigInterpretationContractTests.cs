@@ -36,6 +36,8 @@ public sealed class ConfigInterpretationContractTests : IDisposable
 
     public static TheoryData<string> SpeakerEmbeddingDimCases() => Names("speaker_embedding_dim");
 
+    public static TheoryData<string> DefaultLanguagesCases() => Names("default_languages");
+
     // ----------------------------------------------------------------
     // scales (#1071)
     // ----------------------------------------------------------------
@@ -280,6 +282,53 @@ public sealed class ConfigInterpretationContractTests : IDisposable
         InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => new PiperModel(session, config));
 
         Assert.Contains("piper-plus: config: unsupported-phoneme-type", ex.Message, StringComparison.Ordinal);
+    }
+
+    // ----------------------------------------------------------------
+    // default languages of a config without a language_id_map (#1442)
+    // ----------------------------------------------------------------
+
+    /// <summary>
+    /// A config without a <c>language_id_map</c> (absent or <c>{}</c>) loads,
+    /// also through the model entry, whatever its <c>language</c> block
+    /// (upstream <c>en_GB</c> / <c>en_US</c>, <c>pt-PT</c>, <c>zh</c>) says:
+    /// the block is not read. The Core has no language code of its own; the
+    /// languages the text is read over (<c>expected_languages</c>) and the
+    /// Swedish reading for the code <c>sv</c> are checked end to end in
+    /// <c>PiperPlus.Cli.Tests/ConfigDefaultLanguagesCliTests.cs</c>.
+    /// </summary>
+    /// <param name="name">The fixture case.</param>
+    [Theory]
+    [MemberData(nameof(DefaultLanguagesCases))]
+    public void DefaultLanguages_ConfigLoadsWithoutLanguageIdMap(string name)
+    {
+        JsonElement c = Case("default_languages", name);
+        string modelPath = Path.Join(TextSanitizerContractTests.RepoRoot(), MultilingualModel);
+        string configPath = WriteConfigFrom(modelPath + ".json", root =>
+        {
+            foreach (string key in new[] { "language", "language_id_map", "num_languages", "phoneme_type" })
+            {
+                root.Remove(key);
+            }
+
+            WriteCaseConfig(c, root);
+        });
+
+        PiperConfig config = PiperConfig.LoadFromFile(configPath);
+        AssertCaseConfigLoaded(c, config);
+        Assert.True(config.LanguageIdMap is null or { Count: 0 });
+
+        // "bilingual" is kept as written (the CLI reads it over ja / en) and
+        // is the multilingual kind; an absent key is multilingual.
+        string? phonemeType = c.GetProperty("config").TryGetProperty("phoneme_type", out JsonElement kind)
+            ? kind.GetString()
+            : null;
+        Assert.Equal(phonemeType, config.PhonemeType);
+        Assert.Equal("multilingual", PiperConfig.ResolvePhonemeType(config.PhonemeType));
+
+        using var session = new InferenceSession(modelPath);
+        using var model = new PiperModel(session, config);
+        Assert.True(model.SampleRate > 0);
     }
 
     // ----------------------------------------------------------------

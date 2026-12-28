@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "../config_interpretation.hpp"
+#include "../language_code.hpp"
 #include "../piper.hpp"
 #include "json.hpp"
 
@@ -37,6 +38,7 @@ namespace piper {
 // Defined in piper.cpp, not declared in piper.hpp (as in test_phonemize_config.cpp).
 void parsePhonemizeConfig(json& configRoot, PhonemizeConfig& phonemizeConfig);
 void parseSynthesisConfig(json& configRoot, SynthesisConfig& synthesisConfig);
+void parseModelConfig(json& configRoot, ModelConfig& modelConfig);
 }  // namespace piper
 
 namespace {
@@ -179,6 +181,53 @@ TEST(ConfigPhonemeType, ParsePhonemizeConfigFollowsEveryFixtureCase) {
             ASSERT_EQ(kind, "multilingual") << name;
             EXPECT_EQ(pc.phonemeType, piper::MultilingualPhonemes) << name;
             EXPECT_TRUE(pc.interspersePad) << name;
+        }
+    }
+}
+
+// ===========================================================================
+// default_languages (#1442)
+// ===========================================================================
+
+// The languages a config without a language_id_map is phonemized over, and
+// the language that reads Latin-script text, as loadVoice reads the config
+// (parsePhonemizeConfig / parseModelConfig) and the CLI / C API apply a
+// language code (resolveTextLanguageCode -> applyLanguageSelection). The
+// config's `language` block is read by nothing here: the upstream en_GB /
+// en_US cases get the same set as the others. The fixture names European
+// Portuguese "pt-PT"; here it is "pt" with SynthesisConfig::europeanPortuguese.
+// A case with a code and no latin_language (the code ja) pins no Latin
+// language.
+TEST(ConfigDefaultLanguages, MultilingualLanguagesFollowEveryFixtureCase) {
+    const auto& cases = fixture().at("default_languages").at("cases");
+    ASSERT_EQ(cases.size(), 22u);
+    for (const auto& c : cases) {
+        const auto name = c.at("name").get<std::string>();
+        json cfg = json::object();
+        addCaseConfig(c, cfg);
+        piper::PhonemizeConfig pc;
+        piper::ModelConfig mc;
+        ASSERT_NO_THROW(piper::parsePhonemizeConfig(cfg, pc)) << name;
+        ASSERT_NO_THROW(piper::parseModelConfig(cfg, mc)) << name;
+        ASSERT_EQ(pc.phonemeType, piper::MultilingualPhonemes) << name;
+
+        piper::SynthesisConfig sc;
+        if (c.contains("language")) {
+            const auto selection =
+                piper::resolveTextLanguageCode(c.at("language").get<std::string>(), mc);
+            EXPECT_FALSE(selection.warning.empty()) << name << ": a model with a map";
+            piper::applyLanguageSelection(sc, selection);
+        }
+        auto got = piper::multilingualLanguages(pc, mc, sc);
+        const auto dialect = [&](const std::string& lang) {
+            return lang == "pt" && sc.europeanPortuguese ? std::string("pt-PT") : lang;
+        };
+        for (auto& lang : got.languages) lang = dialect(lang);
+        std::sort(got.languages.begin(), got.languages.end());
+        EXPECT_EQ(got.languages, c.at("expected_languages").get<std::vector<std::string>>())
+            << name;
+        if (c.contains("latin_language") || !c.contains("language")) {
+            EXPECT_EQ(dialect(got.latin), c.value("latin_language", std::string("en"))) << name;
         }
     }
 }

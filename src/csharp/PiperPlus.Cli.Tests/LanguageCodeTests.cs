@@ -807,6 +807,21 @@ public sealed class LanguageCodeTests
             string model = CliRunner.RepoPath(Model);
             List<string> args = ["--model", model, "--config", configPath, "--json-input", "--no-warmup"];
             args.AddRange(testMode ? ["--test-mode"] : ["--output-dir", outDir]);
+
+            // A map-less config reads its default languages, ja among them
+            // (#1442), so the first run on a machine without the OpenJTalk
+            // dictionary downloads it and prints the progress to stderr. Run
+            // once in --test-mode first, so the run below shows only its own
+            // lines.
+            CliRunner.Run(
+                ["{\"text\": \"hello\"}"],
+                "--model",
+                model,
+                "--config",
+                configPath,
+                "--json-input",
+                "--no-warmup",
+                "--test-mode");
             (int exit, string stderr) = CliRunner.Run([$"{{\"text\": \"hello\", \"language\": \"{code}\"}}"], [.. args]);
             string[] lines = stderr.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                 .Where(l => !l.StartsWith("[INF]", StringComparison.Ordinal)

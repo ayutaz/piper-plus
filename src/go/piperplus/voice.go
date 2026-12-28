@@ -18,7 +18,9 @@ type Voice struct {
 	phonemizer phonemize.Phonemizer
 	// ptDialects holds, for a model that reads Portuguese, the phonemizer of
 	// each dialect (ptDialectBR / ptDialectEU) that a pt / pt-BR / pt-br or
-	// pt-PT / pt-pt language code reads with; nil otherwise.
+	// pt-PT / pt-pt language code reads with, and for a "multilingual" model
+	// without a language_id_map the one the code "sv" reads with
+	// (codeSwedish); nil otherwise.
 	ptDialects map[string]phonemize.Phonemizer
 	textDict   *phonemize.TextDictionary // custom dictionary for text substitution
 	// phonemeSilence is the load-time default from WithPhonemeSilenceLoad,

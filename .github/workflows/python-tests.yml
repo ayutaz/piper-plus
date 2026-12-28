@@ -122,6 +122,8 @@ on:
       - 'docs/spec/inference-input-contract.toml'
       - 'docs/spec/onnx-export-contract.toml'
       - 'docs/spec/model-sha256-manifest.toml'
+      # test_onnx_io_signature.py reads the public kinds from variants().
+      - 'scripts/public_base_runtime.py'
       - 'test/models/multilingual-test-medium.onnx'
       - 'test/models/zero-shot-test.onnx'
       - 'tests/fixtures/mb_istft_speaker_embedding/build_fixture.py'
@@ -247,6 +249,8 @@ on:
       - 'docs/spec/inference-input-contract.toml'
       - 'docs/spec/onnx-export-contract.toml'
       - 'docs/spec/model-sha256-manifest.toml'
+      # test_onnx_io_signature.py reads the public kinds from variants().
+      - 'scripts/public_base_runtime.py'
       - 'test/models/multilingual-test-medium.onnx'
       - 'test/models/zero-shot-test.onnx'
       - 'tests/fixtures/mb_istft_speaker_embedding/build_fixture.py'

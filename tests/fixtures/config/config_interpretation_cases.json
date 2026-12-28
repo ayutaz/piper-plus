@@ -119,5 +119,40 @@
       {"name": "graph_dynamic_config_string", "graph_dim": "dynamic", "config_dim": "192", "expected_error": "invalid-config-dim"},
       {"name": "graph_192_config_boolean", "graph_dim": 192, "config_dim": true, "expected_error": "invalid-config-dim"}
     ]
+  },
+  "default_languages": {
+    "description": "The languages a config without a language_id_map (absent or {}) is phonemized over (#1442): phoneme_type 'multilingual' (or absent) reads ja, en, zh, es, fr, pt; 'bilingual' reads ja, en. The config's 'language' block (language.code, which piper_train.preprocess writes and upstream Piper voices fill with region codes such as en_US / en_GB) does not change the set and must not stop the voice from loading. 'config' lists the keys written into a minimal config (no phoneme_type key unless listed). 'expected_languages' is sorted. 'language' (optional) is the language code given with the text (--language, an API's language); without it no code is given. A 'multilingual' config (phoneme_type absent included) given the code 'sv' adds sv to the set and reads Latin-script text with the Swedish rules ('latin_language'); without the code sv is not added (the per-word Swedish detection would re-read words such as 'och' on the 6-language models), and 'bilingual' never adds it. 'swedish_text' is a word and its phonemes (PUA tokens) under the Swedish rules: with 'latin_language' sv a runtime reads it as these phonemes. An explicit code other than sv ('en', 'es', 'fr', 'pt' / 'pt-BR', 'pt-PT', 'ja') keeps the default set ('pt-PT' reads pt as European Portuguese, listed as 'pt-PT') and reads Latin-script text with that code's rules ('latin_language'); on 'bilingual' the set stays ja / en and Latin-script text is read as English. 'latin_texts' holds a word and its phonemes under the rule-based Latin G2Ps (es, fr, pt, pt-PT, sv; 'swedish_text' is its sv entry): a case whose 'latin_language' has an entry reads that entry's text, given the case's code, as its phonemes; a case whose code has an entry but whose 'latin_language' differs (bilingual) does not. English is not pinned to phonemes (its reading depends on the CMU dictionary a runtime loads), nor is the code 'ja' ('latin_language' absent: the Python runtime reads Latin-script text with the Japanese G2P there, which not every runtime builds without a map). Expected values come from the Python runtime: PiperVoice._multilingual_languages(phonemizer_language) after _select_language(None, language), _latin_language, and PiperVoice.phonemize(text, language='sv').",
+    "cases": [
+      {"name": "upstream_en_gb", "config": {"language": {"code": "en_GB", "family": "en", "region": "GB"}, "num_languages": 1}, "expected_languages": ["en", "es", "fr", "ja", "pt", "zh"]},
+      {"name": "upstream_en_us_no_language_count", "config": {"language": {"code": "en_US"}}, "expected_languages": ["en", "es", "fr", "ja", "pt", "zh"]},
+      {"name": "multilingual_en_us", "config": {"phoneme_type": "multilingual", "language": {"code": "en_US"}, "num_languages": 1}, "expected_languages": ["en", "es", "fr", "ja", "pt", "zh"]},
+      {"name": "multilingual_pt_pt", "config": {"phoneme_type": "multilingual", "language": {"code": "pt-PT"}, "num_languages": 1}, "expected_languages": ["en", "es", "fr", "ja", "pt", "zh"]},
+      {"name": "multilingual_zh_empty_map", "config": {"phoneme_type": "multilingual", "language": {"code": "zh"}, "language_id_map": {}, "num_languages": 1}, "expected_languages": ["en", "es", "fr", "ja", "pt", "zh"]},
+      {"name": "bilingual_en_us", "config": {"phoneme_type": "bilingual", "language": {"code": "en_US"}, "num_languages": 1}, "expected_languages": ["en", "ja"]},
+      {"name": "multilingual_code_sv", "config": {"phoneme_type": "multilingual", "num_languages": 1}, "language": "sv", "expected_languages": ["en", "es", "fr", "ja", "pt", "sv", "zh"], "latin_language": "sv"},
+      {"name": "upstream_en_gb_code_sv", "config": {"language": {"code": "en_GB", "family": "en", "region": "GB"}, "num_languages": 1}, "language": "sv", "expected_languages": ["en", "es", "fr", "ja", "pt", "sv", "zh"], "latin_language": "sv"},
+      {"name": "multilingual_empty_map_code_sv", "config": {"phoneme_type": "multilingual", "language_id_map": {}, "num_languages": 1}, "language": "sv", "expected_languages": ["en", "es", "fr", "ja", "pt", "sv", "zh"], "latin_language": "sv"},
+      {"name": "bilingual_code_sv", "config": {"phoneme_type": "bilingual", "language": {"code": "en_US"}, "num_languages": 1}, "language": "sv", "expected_languages": ["en", "ja"], "latin_language": "en"},
+      {"name": "multilingual_code_en", "config": {"phoneme_type": "multilingual", "num_languages": 1}, "language": "en", "expected_languages": ["en", "es", "fr", "ja", "pt", "zh"], "latin_language": "en"},
+      {"name": "multilingual_code_es", "config": {"phoneme_type": "multilingual", "num_languages": 1}, "language": "es", "expected_languages": ["en", "es", "fr", "ja", "pt", "zh"], "latin_language": "es"},
+      {"name": "multilingual_code_fr", "config": {"phoneme_type": "multilingual", "num_languages": 1}, "language": "fr", "expected_languages": ["en", "es", "fr", "ja", "pt", "zh"], "latin_language": "fr"},
+      {"name": "multilingual_code_pt", "config": {"phoneme_type": "multilingual", "num_languages": 1}, "language": "pt", "expected_languages": ["en", "es", "fr", "ja", "pt", "zh"], "latin_language": "pt"},
+      {"name": "multilingual_code_pt_br", "config": {"phoneme_type": "multilingual", "num_languages": 1}, "language": "pt-BR", "expected_languages": ["en", "es", "fr", "ja", "pt", "zh"], "latin_language": "pt"},
+      {"name": "multilingual_code_pt_pt", "config": {"phoneme_type": "multilingual", "num_languages": 1}, "language": "pt-PT", "expected_languages": ["en", "es", "fr", "ja", "pt-PT", "zh"], "latin_language": "pt-PT"},
+      {"name": "upstream_en_gb_code_es", "config": {"language": {"code": "en_GB", "family": "en", "region": "GB"}, "num_languages": 1}, "language": "es", "expected_languages": ["en", "es", "fr", "ja", "pt", "zh"], "latin_language": "es"},
+      {"name": "multilingual_empty_map_code_fr", "config": {"phoneme_type": "multilingual", "language_id_map": {}, "num_languages": 1}, "language": "fr", "expected_languages": ["en", "es", "fr", "ja", "pt", "zh"], "latin_language": "fr"},
+      {"name": "multilingual_code_ja", "config": {"phoneme_type": "multilingual", "num_languages": 1}, "language": "ja", "expected_languages": ["en", "es", "fr", "ja", "pt", "zh"]},
+      {"name": "bilingual_code_en", "config": {"phoneme_type": "bilingual", "language": {"code": "en_US"}, "num_languages": 1}, "language": "en", "expected_languages": ["en", "ja"], "latin_language": "en"},
+      {"name": "bilingual_code_es", "config": {"phoneme_type": "bilingual", "language": {"code": "en_US"}, "num_languages": 1}, "language": "es", "expected_languages": ["en", "ja"], "latin_language": "en"},
+      {"name": "bilingual_code_pt_pt", "config": {"phoneme_type": "bilingual", "language": {"code": "en_US"}, "num_languages": 1}, "language": "pt-PT", "expected_languages": ["en", "ja"], "latin_language": "en"}
+    ],
+    "swedish_text": {"text": "sjuk", "phonemes": ["\u02c8", "\u0267", "\ue061", "k"]},
+    "latin_texts": {
+      "es": {"text": "ciudad", "phonemes": ["s", "i", "u", "\u00f0", "\u02c8", "a", "\u00f0"]},
+      "fr": {"text": "gar\u00e7on", "phonemes": ["\u0261", "a", "\u0281", "s", "\ue058"]},
+      "pt": {"text": "cidade", "phonemes": ["s", "i", "d", "a", "\ue055", "i"]},
+      "pt-PT": {"text": "cidade", "phonemes": ["s", "i", "d", "a", "d", "\u0268"]},
+      "sv": {"text": "sjuk", "phonemes": ["\u02c8", "\u0267", "\ue061", "k"]}
+    }
   }
 }

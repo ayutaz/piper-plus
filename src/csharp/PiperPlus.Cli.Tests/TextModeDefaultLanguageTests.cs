@@ -128,11 +128,21 @@ public class TextModeDefaultLanguageTests
         Assert.Equal("en", Program.DefaultTextLanguage(WithLanguages(new() { ["en"] = 0 })));
     }
 
+    /// <summary>
+    /// A multilingual / bilingual config without a <c>language_id_map</c>
+    /// (absent or <c>{}</c>) is read over its default languages, as the
+    /// Python runtime (#1442; <c>default_languages</c> of
+    /// <c>config_interpretation_cases.json</c>, <see cref="ConfigDefaultLanguagesCliTests"/>);
+    /// an openjtalk one reads Japanese.
+    /// </summary>
     [Fact]
-    public void NoLanguageIdMap_Japanese()
+    public void NoLanguageIdMap_DefaultLanguagesOfThePhonemeType()
     {
-        Assert.Equal("ja", Program.DefaultTextLanguage(WithLanguages(null)));
-        Assert.Equal("ja", Program.DefaultTextLanguage(WithLanguages([])));
+        Assert.Equal("ja-en-zh-es-fr-pt", Program.DefaultTextLanguage(WithLanguages(null)));
+        Assert.Equal("ja-en-zh-es-fr-pt", Program.DefaultTextLanguage(WithLanguages([])));
+        Assert.Equal("ja-en-zh-es-fr-pt", Program.DefaultTextLanguage(new PiperConfig { PhonemeType = "multilingual" }));
+        Assert.Equal("ja-en", Program.DefaultTextLanguage(new PiperConfig { PhonemeType = "bilingual" }));
+        Assert.Equal("ja", Program.DefaultTextLanguage(new PiperConfig { PhonemeType = "openjtalk" }));
     }
 
     [Fact]

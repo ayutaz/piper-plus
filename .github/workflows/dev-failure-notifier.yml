@@ -59,6 +59,7 @@ on:
       - 'Multi-Runtime RTF Benchmark'
       - 'mutation-testing'
       - 'npm publish'
+      - 'ONNX Released Runtime'
       - 'Parity Hub'
       - 'Pre-commit'
       - 'Public Base Runtime Verification'

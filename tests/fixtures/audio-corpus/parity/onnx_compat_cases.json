@@ -1,0 +1,1500 @@
+{
+  "schema_version": 1,
+  "generated_by": "scripts/build_onnx_compat_cases.py",
+  "description": "Cases of the cross-runtime ONNX compatibility check (#1442). Phoneme IDs and prosody come from the training-side Python; every case runs with noise 0. Regenerate with python scripts/build_onnx_compat_cases.py (--check finds drift).",
+  "contract": "docs/spec/audio-parity-contract.toml",
+  "matrix": "docs/spec/onnx-compat-matrix.toml",
+  "sources": {
+    "tests/fixtures/onnx_io_kinds/cases.json": "d204980422dfaceecf2954472a4f9ac48c4af20a345e19faab00aff11fd5ef20",
+    "tests/fixtures/audio-corpus/manifest.json": "a6d98ac2efa93f6d9f29738839c110a926dbc89242478cf566c29926367eb676",
+    "tests/fixtures/audio-corpus/parity/zero_shot_phoneme_ids.jsonl": "3f58ec8ed228427c01a1ae4f19e03b488221bc6531cb65b0512d57a6f60d04ba",
+    "test/models/test_speaker.npy": "afb05d56b0e91c2891b580fa34ba20d5306fbae62cccdb80e3d029052e23d098",
+    "test/models/multilingual-test-medium.onnx.json": "924f456f6085bee21306171e2d4262f5724f089f241ebccb50e465eaebf217a8"
+  },
+  "defaults": {
+    "scales": {
+      "noise_scale": 0.0,
+      "noise_w": 0.0,
+      "length_scale": 1.0
+    },
+    "sentence_silence": 0.0,
+    "env": {
+      "PIPER_PLUS_DISABLE_WARMUP": "1",
+      "PIPER_PLUS_DISABLE_CACHE": "1"
+    }
+  },
+  "models": {
+    "multilingual-test-medium": {
+      "model": "test/models/multilingual-test-medium.onnx",
+      "config": "test/models/multilingual-test-medium.onnx.json",
+      "kind": "legacy-hifigan-multilingual-prosody",
+      "model_sha256": "375694f9a9c24d57ebbccfff7e16b20a3775a926754603f34123744d2e4d9d2a",
+      "config_sha256": "924f456f6085bee21306171e2d4262f5724f089f241ebccb50e465eaebf217a8",
+      "sample_rate": 22050,
+      "hop_length": 256
+    },
+    "zero-shot-test": {
+      "model": "test/models/zero-shot-test.onnx",
+      "config": "test/models/zero-shot-test.onnx.json",
+      "kind": "zero-shot-prosody",
+      "model_sha256": "14caa6e7f22d574dc433b6aa46a88db6dfa6a838e780eb92185aa50ab5cb140a",
+      "config_sha256": "f6464342509953e4483e6109c7a2a107523e07725368d92b1db244eb6b196be8",
+      "sample_rate": 22050,
+      "hop_length": 256
+    },
+    "kinds/zero-shot-multilingual-prosody": {
+      "model": "tests/fixtures/onnx_io_kinds/zero-shot-multilingual-prosody.onnx",
+      "config": "tests/fixtures/onnx_io_kinds/zero-shot-multilingual-prosody.onnx.json",
+      "kind": "zero-shot-multilingual-prosody",
+      "model_sha256": "32c10846e1923a3ce78c26f4f114277173470011bd071b054d5ee40e0c8e56c6",
+      "config_sha256": "20ae96c7dddc00e3a7de86e3b444447b8b838cf508d1fe5e33d0d12f4d058e60",
+      "sample_rate": 22050,
+      "hop_length": 256
+    },
+    "kinds/multilingual-prosody": {
+      "model": "tests/fixtures/onnx_io_kinds/multilingual-prosody.onnx",
+      "config": "tests/fixtures/onnx_io_kinds/multilingual-prosody.onnx.json",
+      "kind": "multilingual-prosody",
+      "model_sha256": "b4cf62a299b57d680b52553c269ca01c794cc7416cab42b0b4e6c4c5ef615ca9",
+      "config_sha256": "bc3a6f9aeca12ab8beab19e974ac0d980ae0eb858fa5fde66a91a32d75877bb6",
+      "sample_rate": 22050,
+      "hop_length": 256
+    },
+    "kinds/v1.12-voice-cloning-multilingual-prosody": {
+      "model": "tests/fixtures/onnx_io_kinds/v1.12-voice-cloning-multilingual-prosody.onnx",
+      "config": "tests/fixtures/onnx_io_kinds/v1.12-voice-cloning-multilingual-prosody.onnx.json",
+      "kind": "v1.12-voice-cloning-multilingual-prosody",
+      "model_sha256": "42f591ff88aa45404ba1f06e3d69f3f5ae1de12949346839611689fdc2ac9619",
+      "config_sha256": "bc3a6f9aeca12ab8beab19e974ac0d980ae0eb858fa5fde66a91a32d75877bb6",
+      "sample_rate": 22050,
+      "hop_length": 256
+    },
+    "kinds/fixture-426-sid-mask": {
+      "model": "tests/fixtures/onnx_io_kinds/fixture-426-sid-mask.onnx",
+      "config": "tests/fixtures/onnx_io_kinds/fixture-426-sid-mask.onnx.json",
+      "kind": "fixture-426-sid-mask",
+      "model_sha256": "35952f377e2050eba7a3eb7d71c8e7799e80771ea4c9d9b16811002c5d0733c9",
+      "config_sha256": "20ae96c7dddc00e3a7de86e3b444447b8b838cf508d1fe5e33d0d12f4d058e60",
+      "sample_rate": 22050,
+      "hop_length": 256
+    },
+    "kinds/legacy-upstream-multispeaker": {
+      "model": "tests/fixtures/onnx_io_kinds/legacy-upstream-multispeaker.onnx",
+      "config": "tests/fixtures/onnx_io_kinds/legacy-upstream-multispeaker.onnx.json",
+      "kind": "legacy-upstream-multispeaker",
+      "model_sha256": "9ce72bae197477e4e21c4e7ea5e48d22e3d3b80e0237d8edf1e478a7da82ad24",
+      "config_sha256": "20ae96c7dddc00e3a7de86e3b444447b8b838cf508d1fe5e33d0d12f4d058e60",
+      "sample_rate": 22050,
+      "hop_length": 256
+    },
+    "kinds/reversed-output-order": {
+      "model": "tests/fixtures/onnx_io_kinds/reversed-output-order.onnx",
+      "config": "tests/fixtures/onnx_io_kinds/reversed-output-order.onnx.json",
+      "kind": "zero-shot-multilingual-prosody (output_order deviation)",
+      "model_sha256": "712935468dc6e0214f6935a967a06cc9c1d0d04aef0dab5e23228306ec6eab18",
+      "config_sha256": "20ae96c7dddc00e3a7de86e3b444447b8b838cf508d1fe5e33d0d12f4d058e60",
+      "sample_rate": 22050,
+      "hop_length": 256
+    },
+    "kinds/sid-single-speaker-config": {
+      "model": "tests/fixtures/onnx_io_kinds/sid-single-speaker-config.onnx",
+      "config": "tests/fixtures/onnx_io_kinds/sid-single-speaker-config.onnx.json",
+      "kind": "fixture-426-sid-mask",
+      "model_sha256": "35952f377e2050eba7a3eb7d71c8e7799e80771ea4c9d9b16811002c5d0733c9",
+      "config_sha256": "bc3a6f9aeca12ab8beab19e974ac0d980ae0eb858fa5fde66a91a32d75877bb6",
+      "sample_rate": 22050,
+      "hop_length": 256
+    },
+    "kinds/lid-without-language-map": {
+      "model": "tests/fixtures/onnx_io_kinds/lid-without-language-map.onnx",
+      "config": "tests/fixtures/onnx_io_kinds/lid-without-language-map.onnx.json",
+      "kind": "multilingual-prosody",
+      "model_sha256": "b4cf62a299b57d680b52553c269ca01c794cc7416cab42b0b4e6c4c5ef615ca9",
+      "config_sha256": "bc9f94a1dfe3bae78580d6bf2a503742534a0246ea9f272ff2f48ff402387d5e",
+      "sample_rate": 22050,
+      "hop_length": 256
+    },
+    "kinds/symbolic-embedding-width": {
+      "model": "tests/fixtures/onnx_io_kinds/symbolic-embedding-width.onnx",
+      "config": "tests/fixtures/onnx_io_kinds/symbolic-embedding-width.onnx.json",
+      "kind": "zero-shot-multilingual-prosody (speaker_embedding deviation)",
+      "model_sha256": "6d3250e4de2575ac4895605ba49a73379b97d82e862bb2897bb6ef2d9396a712",
+      "config_sha256": "07143f088919bcac19ded0994246ce5bbff8c42a773ed3543e5ffab76f04e9d1",
+      "sample_rate": 22050,
+      "hop_length": 256
+    },
+    "kinds/int64-durations": {
+      "model": "tests/fixtures/onnx_io_kinds/int64-durations.onnx",
+      "config": "tests/fixtures/onnx_io_kinds/int64-durations.onnx.json",
+      "kind": "zero-shot-multilingual-prosody (durations deviation)",
+      "model_sha256": "1c99b1d33f74a9f50ca5c2c1b7b7fc57e39c56ee18acc3ceaf1a2b8eabdb8519",
+      "config_sha256": "20ae96c7dddc00e3a7de86e3b444447b8b838cf508d1fe5e33d0d12f4d058e60",
+      "sample_rate": 22050,
+      "hop_length": 256
+    }
+  },
+  "cases": [
+    {
+      "key": "lang-ja",
+      "group": "lang",
+      "layer": "fixed_ids",
+      "model": "multilingual-test-medium",
+      "language": "ja",
+      "mode": "batch",
+      "input": {
+        "phoneme_ids": [1, 0, 32, 0, 14, 0, 8, 0, 27, 0, 57, 0, 11, 0, 46, 0, 11, 0, 63, 0, 10, 0, 0, 33, 0, 14, 0, 9, 0, 8, 0, 14, 0, 63, 0, 10, 0, 11, 0, 8, 0, 11, 0, 38, 0, 13, 0, 9, 0, 8, 0, 28, 0, 32, 0, 11, 0, 40, 0, 13, 0, 48, 0, 17, 0, 57, 0, 13, 0, 2],
+        "language_id": 0,
+        "speaker_id": null,
+        "speaker_embedding": null,
+        "prosody_features": null
+      },
+      "scales": {
+        "noise_scale": 0.0,
+        "noise_w": 0.0,
+        "length_scale": 1.0
+      },
+      "env": {},
+      "warm_cache_runs": 0,
+      "timing": false,
+      "cells": ["fixed_ids"],
+      "compare": {
+        "cross_runtime": true,
+        "same_runtime_as": null
+      },
+      "source": "training: MultilingualPhonemizer.phonemize_with_prosody + PiperEncoder.encode_with_prosody (piper_train.preprocess)"
+    },
+    {
+      "key": "lang-en",
+      "group": "lang",
+      "layer": "fixed_ids",
+      "model": "multilingual-test-medium",
+      "language": "en",
+      "mode": "batch",
+      "input": {
+        "phoneme_ids": [1, 0, 54, 0, 68, 0, 77, 0, 87, 0, 14, 0, 74, 0, 90, 0, 89, 0, 38, 0, 68, 0, 40, 0, 87, 0, 13, 0, 73, 0, 89, 0, 73, 0, 50, 0, 89, 0, 68, 0, 89, 0, 44, 0, 51, 0, 87, 0, 12, 0, 75, 0, 38, 0, 68, 0, 53, 0, 68, 0, 77, 0, 89, 0, 40, 0, 87, 0, 13, 0, 73, 0, 91, 0, 2],
+        "language_id": 1,
+        "speaker_id": null,
+        "speaker_embedding": null,
+        "prosody_features": null
+      },
+      "scales": {
+        "noise_scale": 0.0,
+        "noise_w": 0.0,
+        "length_scale": 1.0
+      },
+      "env": {},
+      "warm_cache_runs": 0,
+      "timing": false,
+      "cells": ["fixed_ids"],
+      "compare": {
+        "cross_runtime": true,
+        "same_runtime_as": null
+      },
+      "source": "training: MultilingualPhonemizer.phonemize_with_prosody + PiperEncoder.encode_with_prosody (piper_train.preprocess)"
+    },
+    {
+      "key": "lang-zh",
+      "group": "lang",
+      "layer": "fixed_ids",
+      "model": "multilingual-test-medium",
+      "language": "zh",
+      "mode": "batch",
+      "input": {
+        "phoneme_ids": [1, 0, 57, 0, 11, 0, 143, 0, 108, 0, 113, 0, 144, 0, 90, 0, 100, 0, 125, 0, 142, 0, 98, 0, 124, 0, 142, 0, 98, 0, 124, 0, 142, 0, 101, 0, 11, 0, 145, 0, 108, 0, 116, 0, 143, 0, 108, 0, 113, 0, 144, 0, 91, 0, 2],
+        "language_id": 2,
+        "speaker_id": null,
+        "speaker_embedding": null,
+        "prosody_features": null
+      },
+      "scales": {
+        "noise_scale": 0.0,
+        "noise_w": 0.0,
+        "length_scale": 1.0
+      },
+      "env": {},
+      "warm_cache_runs": 0,
+      "timing": false,
+      "cells": ["fixed_ids"],
+      "compare": {
+        "cross_runtime": true,
+        "same_runtime_as": null
+      },
+      "source": "training: MultilingualPhonemizer.phonemize_with_prosody + PiperEncoder.encode_with_prosody (piper_train.preprocess)"
+    },
+    {
+      "key": "lang-es",
+      "group": "lang",
+      "layer": "fixed_ids",
+      "model": "multilingual-test-medium",
+      "language": "es",
+      "mode": "batch",
+      "input": {
+        "phoneme_ids": [1, 0, 87, 0, 14, 0, 77, 0, 10, 0, 90, 0, 89, 0, 44, 0, 87, 0, 12, 0, 13, 0, 57, 0, 14, 0, 48, 0, 89, 0, 40, 0, 87, 0, 11, 0, 10, 0, 48, 0, 89, 0, 10, 0, 89, 0, 38, 0, 87, 0, 14, 0, 84, 0, 14, 0, 48, 0, 91, 0, 2],
+        "language_id": 3,
+        "speaker_id": null,
+        "speaker_embedding": null,
+        "prosody_features": null
+      },
+      "scales": {
+        "noise_scale": 0.0,
+        "noise_w": 0.0,
+        "length_scale": 1.0
+      },
+      "env": {},
+      "warm_cache_runs": 0,
+      "timing": false,
+      "cells": ["fixed_ids"],
+      "compare": {
+        "cross_runtime": true,
+        "same_runtime_as": null
+      },
+      "source": "training: MultilingualPhonemizer.phonemize_with_prosody + PiperEncoder.encode_with_prosody (piper_train.preprocess)"
+    },
+    {
+      "key": "lang-fr",
+      "group": "lang",
+      "layer": "fixed_ids",
+      "model": "multilingual-test-medium",
+      "language": "fr",
+      "mode": "batch",
+      "input": {
+        "phoneme_ids": [1, 0, 44, 0, 157, 0, 82, 0, 12, 0, 161, 0, 90, 0, 89, 0, 77, 0, 89, 0, 48, 0, 14, 0, 77, 0, 70, 0, 51, 0, 89, 0, 44, 0, 161, 0, 11, 0, 51, 0, 91, 0, 2],
+        "language_id": 4,
+        "speaker_id": null,
+        "speaker_embedding": null,
+        "prosody_features": null
+      },
+      "scales": {
+        "noise_scale": 0.0,
+        "noise_w": 0.0,
+        "length_scale": 1.0
+      },
+      "env": {},
+      "warm_cache_runs": 0,
+      "timing": false,
+      "cells": ["fixed_ids"],
+      "compare": {
+        "cross_runtime": true,
+        "same_runtime_as": null
+      },
+      "source": "training: MultilingualPhonemizer.phonemize_with_prosody + PiperEncoder.encode_with_prosody (piper_train.preprocess)"
+    },
+    {
+      "key": "lang-pt",
+      "group": "lang",
+      "layer": "fixed_ids",
+      "model": "multilingual-test-medium",
+      "language": "pt",
+      "mode": "batch",
+      "input": {
+        "phoneme_ids": [1, 0, 14, 0, 77, 0, 10, 0, 90, 0, 89, 0, 14, 0, 82, 0, 11, 0, 89, 0, 13, 0, 48, 0, 38, 0, 10, 0, 89, 0, 171, 0, 89, 0, 44, 0, 13, 0, 77, 0, 12, 0, 89, 0, 86, 0, 11, 0, 10, 0, 91, 0, 2],
+        "language_id": 5,
+        "speaker_id": null,
+        "speaker_embedding": null,
+        "prosody_features": null
+      },
+      "scales": {
+        "noise_scale": 0.0,
+        "noise_w": 0.0,
+        "length_scale": 1.0
+      },
+      "env": {},
+      "warm_cache_runs": 0,
+      "timing": false,
+      "cells": ["fixed_ids"],
+      "compare": {
+        "cross_runtime": true,
+        "same_runtime_as": null
+      },
+      "source": "training: MultilingualPhonemizer.phonemize_with_prosody + PiperEncoder.encode_with_prosody (piper_train.preprocess)"
+    },
+    {
+      "key": "short-ja",
+      "group": "short",
+      "layer": "fixed_ids",
+      "model": "multilingual-test-medium",
+      "language": "ja",
+      "mode": "batch",
+      "input": {
+        "phoneme_ids": [1, 0, 54, 0, 10, 0, 9, 0, 8, 0, 11, 0, 2],
+        "language_id": 0,
+        "speaker_id": null,
+        "speaker_embedding": null,
+        "prosody_features": null
+      },
+      "scales": {
+        "noise_scale": 0.0,
+        "noise_w": 0.0,
+        "length_scale": 1.0
+      },
+      "env": {},
+      "warm_cache_runs": 0,
+      "timing": false,
+      "cells": ["short"],
+      "compare": {
+        "cross_runtime": true,
+        "same_runtime_as": null
+      },
+      "source": "training: MultilingualPhonemizer.phonemize_with_prosody + PiperEncoder.encode_with_prosody (piper_train.preprocess)"
+    },
+    {
+      "key": "prosody-ja",
+      "group": "prosody",
+      "layer": "fixed_ids",
+      "model": "multilingual-test-medium",
+      "language": "ja",
+      "mode": "batch",
+      "input": {
+        "phoneme_ids": [1, 0, 32, 0, 14, 0, 8, 0, 27, 0, 57, 0, 11, 0, 46, 0, 11, 0, 63, 0, 10, 0, 0, 33, 0, 14, 0, 9, 0, 8, 0, 14, 0, 63, 0, 10, 0, 11, 0, 8, 0, 11, 0, 38, 0, 13, 0, 9, 0, 8, 0, 28, 0, 32, 0, 11, 0, 40, 0, 13, 0, 48, 0, 17, 0, 57, 0, 13, 0, 2],
+        "language_id": 0,
+        "speaker_id": null,
+        "speaker_embedding": null,
+        "prosody_features": [[0,0,0],[0,0,0],[-4,1,5],[0,0,0],[-4,1,5],[0,0,0],[0,0,0],[0,0,0],[-3,2,4],[0,0,0],[-2,3,3],[0,0,0],[-2,3,3],[0,0,0],[-1,4,2],[0,0,0],[-1,4,2],[0,0,0],[0,5,1],[0,0,0],[0,5,1],[0,0,0],[0,0,0],[0,1,3],[0,0,0],[0,1,3],[0,0,0],[0,0,0],[0,0,0],[0,0,0],[0,0,0],[1,2,2],[0,0,0],[2,3,1],[0,0,0],[2,3,1],[0,0,0],[-1,1,2],[0,0,0],[0,0,0],[0,0,0],[0,2,1],[0,0,0],[0,1,6],[0,0,0],[0,1,6],[0,0,0],[0,0,0],[0,0,0],[0,0,0],[0,0,0],[1,2,5],[0,0,0],[2,3,4],[0,0,0],[2,3,4],[0,0,0],[3,4,3],[0,0,0],[3,4,3],[0,0,0],[4,5,2],[0,0,0],[4,5,2],[0,0,0],[5,6,1],[0,0,0],[5,6,1],[0,0,0],[0,0,0]]
+      },
+      "scales": {
+        "noise_scale": 0.0,
+        "noise_w": 0.0,
+        "length_scale": 1.0
+      },
+      "env": {},
+      "warm_cache_runs": 0,
+      "timing": false,
+      "cells": ["prosody"],
+      "compare": {
+        "cross_runtime": true,
+        "same_runtime_as": null
+      },
+      "source": "training: MultilingualPhonemizer.phonemize_with_prosody + PiperEncoder.encode_with_prosody (piper_train.preprocess)"
+    },
+    {
+      "key": "length-ja",
+      "group": "length",
+      "layer": "fixed_ids",
+      "model": "multilingual-test-medium",
+      "language": "ja",
+      "mode": "batch",
+      "input": {
+        "phoneme_ids": [1, 0, 32, 0, 14, 0, 8, 0, 27, 0, 57, 0, 11, 0, 46, 0, 11, 0, 63, 0, 10, 0, 0, 33, 0, 14, 0, 9, 0, 8, 0, 14, 0, 63, 0, 10, 0, 11, 0, 8, 0, 11, 0, 38, 0, 13, 0, 9, 0, 8, 0, 28, 0, 32, 0, 11, 0, 40, 0, 13, 0, 48, 0, 17, 0, 57, 0, 13, 0, 2],
+        "language_id": 0,
+        "speaker_id": null,
+        "speaker_embedding": null,
+        "prosody_features": null
+      },
+      "scales": {
+        "noise_scale": 0.0,
+        "noise_w": 0.0,
+        "length_scale": 1.3
+      },
+      "env": {},
+      "warm_cache_runs": 0,
+      "timing": false,
+      "cells": ["length"],
+      "compare": {
+        "cross_runtime": true,
+        "same_runtime_as": null
+      },
+      "source": "training: MultilingualPhonemizer.phonemize_with_prosody + PiperEncoder.encode_with_prosody (piper_train.preprocess)"
+    },
+    {
+      "key": "streaming-ja",
+      "group": "streaming",
+      "layer": "fixed_ids",
+      "model": "multilingual-test-medium",
+      "language": "ja",
+      "mode": "streaming",
+      "input": {
+        "phoneme_ids": [1, 0, 32, 0, 14, 0, 8, 0, 27, 0, 57, 0, 11, 0, 46, 0, 11, 0, 63, 0, 10, 0, 0, 33, 0, 14, 0, 9, 0, 8, 0, 14, 0, 63, 0, 10, 0, 11, 0, 8, 0, 11, 0, 38, 0, 13, 0, 9, 0, 8, 0, 28, 0, 32, 0, 11, 0, 40, 0, 13, 0, 48, 0, 17, 0, 57, 0, 13, 0, 2],
+        "language_id": 0,
+        "speaker_id": null,
+        "speaker_embedding": null,
+        "prosody_features": null
+      },
+      "scales": {
+        "noise_scale": 0.0,
+        "noise_w": 0.0,
+        "length_scale": 1.0
+      },
+      "env": {},
+      "warm_cache_runs": 0,
+      "timing": false,
+      "cells": ["streaming"],
+      "compare": {
+        "cross_runtime": true,
+        "same_runtime_as": "lang-ja"
+      },
+      "source": "training: MultilingualPhonemizer.phonemize_with_prosody + PiperEncoder.encode_with_prosody (piper_train.preprocess)"
+    },
+    {
+      "key": "streaming-en",
+      "group": "streaming",
+      "layer": "fixed_ids",
+      "model": "multilingual-test-medium",
+      "language": "en",
+      "mode": "streaming",
+      "input": {
+        "phoneme_ids": [1, 0, 54, 0, 68, 0, 77, 0, 87, 0, 14, 0, 74, 0, 90, 0, 89, 0, 38, 0, 68, 0, 40, 0, 87, 0, 13, 0, 73, 0, 89, 0, 73, 0, 50, 0, 89, 0, 68, 0, 89, 0, 44, 0, 51, 0, 87, 0, 12, 0, 75, 0, 38, 0, 68, 0, 53, 0, 68, 0, 77, 0, 89, 0, 40, 0, 87, 0, 13, 0, 73, 0, 91, 0, 2],
+        "language_id": 1,
+        "speaker_id": null,
+        "speaker_embedding": null,
+        "prosody_features": null
+      },
+      "scales": {
+        "noise_scale": 0.0,
+        "noise_w": 0.0,
+        "length_scale": 1.0
+      },
+      "env": {},
+      "warm_cache_runs": 0,
+      "timing": false,
+      "cells": ["streaming"],
+      "compare": {
+        "cross_runtime": true,
+        "same_runtime_as": "lang-en"
+      },
+      "source": "training: MultilingualPhonemizer.phonemize_with_prosody + PiperEncoder.encode_with_prosody (piper_train.preprocess)"
+    },
+    {
+      "key": "cache-ja",
+      "group": "cache",
+      "layer": "fixed_ids",
+      "model": "multilingual-test-medium",
+      "language": "ja",
+      "mode": "batch",
+      "input": {
+        "phoneme_ids": [1, 0, 32, 0, 14, 0, 8, 0, 27, 0, 57, 0, 11, 0, 46, 0, 11, 0, 63, 0, 10, 0, 0, 33, 0, 14, 0, 9, 0, 8, 0, 14, 0, 63, 0, 10, 0, 11, 0, 8, 0, 11, 0, 38, 0, 13, 0, 9, 0, 8, 0, 28, 0, 32, 0, 11, 0, 40, 0, 13, 0, 48, 0, 17, 0, 57, 0, 13, 0, 2],
+        "language_id": 0,
+        "speaker_id": null,
+        "speaker_embedding": null,
+        "prosody_features": null
+      },
+      "scales": {
+        "noise_scale": 0.0,
+        "noise_w": 0.0,
+        "length_scale": 1.0
+      },
+      "env": {
+        "PIPER_PLUS_DISABLE_CACHE": null
+      },
+      "warm_cache_runs": 1,
+      "timing": false,
+      "cells": ["cache"],
+      "compare": {
+        "cross_runtime": true,
+        "same_runtime_as": "lang-ja"
+      },
+      "source": "training: MultilingualPhonemizer.phonemize_with_prosody + PiperEncoder.encode_with_prosody (piper_train.preprocess)"
+    },
+    {
+      "key": "lang-ja-lid1",
+      "group": "lang",
+      "layer": "fixed_ids",
+      "model": "multilingual-test-medium",
+      "language": "ja",
+      "mode": "batch",
+      "input": {
+        "phoneme_ids": [1, 0, 32, 0, 14, 0, 8, 0, 27, 0, 57, 0, 11, 0, 46, 0, 11, 0, 63, 0, 10, 0, 0, 33, 0, 14, 0, 9, 0, 8, 0, 14, 0, 63, 0, 10, 0, 11, 0, 8, 0, 11, 0, 38, 0, 13, 0, 9, 0, 8, 0, 28, 0, 32, 0, 11, 0, 40, 0, 13, 0, 48, 0, 17, 0, 57, 0, 13, 0, 2],
+        "language_id": 1,
+        "speaker_id": null,
+        "speaker_embedding": null,
+        "prosody_features": null
+      },
+      "scales": {
+        "noise_scale": 0.0,
+        "noise_w": 0.0,
+        "length_scale": 1.0
+      },
+      "env": {},
+      "warm_cache_runs": 0,
+      "timing": false,
+      "cells": [],
+      "compare": {
+        "cross_runtime": false,
+        "same_runtime_as": null
+      },
+      "source": "training: MultilingualPhonemizer.phonemize_with_prosody + PiperEncoder.encode_with_prosody (piper_train.preprocess)"
+    },
+    {
+      "key": "e2e-ja",
+      "group": "e2e",
+      "layer": "e2e",
+      "model": "multilingual-test-medium",
+      "language": "ja",
+      "mode": "batch",
+      "input": {
+        "text": "桜の咲く季節になりました。今日は天気もよく、散歩日和です。",
+        "language": "ja"
+      },
+      "scales": {
+        "noise_scale": 0.0,
+        "noise_w": 0.0,
+        "length_scale": 1.0
+      },
+      "env": {},
+      "warm_cache_runs": 0,
+      "timing": true,
+      "cells": ["e2e", "timing"],
+      "compare": {
+        "cross_runtime": true,
+        "same_runtime_as": null
+      },
+      "source": "tests/fixtures/audio-corpus/manifest.json ja-long-001"
+    },
+    {
+      "key": "e2e-en",
+      "group": "e2e",
+      "layer": "e2e",
+      "model": "multilingual-test-medium",
+      "language": "en",
+      "mode": "batch",
+      "input": {
+        "text": "The quick brown fox jumps over the lazy dog. Pack my box with five dozen liquor jugs.",
+        "language": "en"
+      },
+      "scales": {
+        "noise_scale": 0.0,
+        "noise_w": 0.0,
+        "length_scale": 1.0
+      },
+      "env": {},
+      "warm_cache_runs": 0,
+      "timing": true,
+      "cells": ["e2e", "timing"],
+      "compare": {
+        "cross_runtime": true,
+        "same_runtime_as": null
+      },
+      "source": "tests/fixtures/audio-corpus/manifest.json en-long-001"
+    },
+    {
+      "key": "e2e-zh",
+      "group": "e2e",
+      "layer": "e2e",
+      "model": "multilingual-test-medium",
+      "language": "zh",
+      "mode": "batch",
+      "input": {
+        "text": "春天来了，樱花盛开，公园里非常热闹。",
+        "language": "zh"
+      },
+      "scales": {
+        "noise_scale": 0.0,
+        "noise_w": 0.0,
+        "length_scale": 1.0
+      },
+      "env": {},
+      "warm_cache_runs": 0,
+      "timing": true,
+      "cells": ["e2e", "timing"],
+      "compare": {
+        "cross_runtime": true,
+        "same_runtime_as": null
+      },
+      "source": "tests/fixtures/audio-corpus/manifest.json zh-long-001"
+    },
+    {
+      "key": "e2e-es",
+      "group": "e2e",
+      "layer": "e2e",
+      "model": "multilingual-test-medium",
+      "language": "es",
+      "mode": "batch",
+      "input": {
+        "text": "La primavera ha llegado y las flores están floreciendo en el jardín.",
+        "language": "es"
+      },
+      "scales": {
+        "noise_scale": 0.0,
+        "noise_w": 0.0,
+        "length_scale": 1.0
+      },
+      "env": {},
+      "warm_cache_runs": 0,
+      "timing": true,
+      "cells": ["e2e", "timing"],
+      "compare": {
+        "cross_runtime": true,
+        "same_runtime_as": null
+      },
+      "source": "tests/fixtures/audio-corpus/manifest.json es-long-001"
+    },
+    {
+      "key": "e2e-fr",
+      "group": "e2e",
+      "layer": "e2e",
+      "model": "multilingual-test-medium",
+      "language": "fr",
+      "mode": "batch",
+      "input": {
+        "text": "Le printemps est arrivé et les fleurs s'épanouissent dans le jardin.",
+        "language": "fr"
+      },
+      "scales": {
+        "noise_scale": 0.0,
+        "noise_w": 0.0,
+        "length_scale": 1.0
+      },
+      "env": {},
+      "warm_cache_runs": 0,
+      "timing": true,
+      "cells": ["e2e", "timing"],
+      "compare": {
+        "cross_runtime": true,
+        "same_runtime_as": null
+      },
+      "source": "tests/fixtures/audio-corpus/manifest.json fr-long-001"
+    },
+    {
+      "key": "e2e-pt",
+      "group": "e2e",
+      "layer": "e2e",
+      "model": "multilingual-test-medium",
+      "language": "pt",
+      "mode": "batch",
+      "input": {
+        "text": "A primavera chegou e as flores estão a desabrochar no jardim.",
+        "language": "pt"
+      },
+      "scales": {
+        "noise_scale": 0.0,
+        "noise_w": 0.0,
+        "length_scale": 1.0
+      },
+      "env": {},
+      "warm_cache_runs": 0,
+      "timing": true,
+      "cells": ["e2e", "timing"],
+      "compare": {
+        "cross_runtime": true,
+        "same_runtime_as": null
+      },
+      "source": "tests/fixtures/audio-corpus/manifest.json pt-long-001"
+    },
+    {
+      "key": "kinds-zero-shot-multilingual-prosody-default",
+      "group": "kinds",
+      "layer": "fixed_ids",
+      "model": "kinds/zero-shot-multilingual-prosody",
+      "language": "en",
+      "mode": "batch",
+      "input": {
+        "phoneme_ids": [1, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 2],
+        "language_id": 1,
+        "speaker_id": null,
+        "speaker_embedding": null,
+        "prosody_features": null
+      },
+      "scales": {
+        "noise_scale": 0.0,
+        "noise_w": 0.0,
+        "length_scale": 1.0
+      },
+      "env": {},
+      "warm_cache_runs": 0,
+      "timing": false,
+      "cells": ["load", "fixed_ids"],
+      "compare": {
+        "cross_runtime": true,
+        "same_runtime_as": null
+      },
+      "source": "tests/fixtures/onnx_io_kinds/cases.json phoneme_ids (BOS, the 7 inner IDs three times, EOS) and expected_feed",
+      "scenario": "default"
+    },
+    {
+      "key": "kinds-zero-shot-multilingual-prosody-with_embedding",
+      "group": "kinds",
+      "layer": "fixed_ids",
+      "model": "kinds/zero-shot-multilingual-prosody",
+      "language": "en",
+      "mode": "batch",
+      "input": {
+        "phoneme_ids": [1, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 2],
+        "language_id": 1,
+        "speaker_id": null,
+        "speaker_embedding": [0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118],
+        "prosody_features": null
+      },
+      "scales": {
+        "noise_scale": 0.0,
+        "noise_w": 0.0,
+        "length_scale": 1.0
+      },
+      "env": {},
+      "warm_cache_runs": 0,
+      "timing": false,
+      "cells": ["speaker"],
+      "compare": {
+        "cross_runtime": true,
+        "same_runtime_as": null
+      },
+      "source": "tests/fixtures/onnx_io_kinds/cases.json phoneme_ids (BOS, the 7 inner IDs three times, EOS) and expected_feed",
+      "scenario": "with_embedding"
+    },
+    {
+      "key": "kinds-multilingual-prosody-default",
+      "group": "kinds",
+      "layer": "fixed_ids",
+      "model": "kinds/multilingual-prosody",
+      "language": "en",
+      "mode": "batch",
+      "input": {
+        "phoneme_ids": [1, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 2],
+        "language_id": 1,
+        "speaker_id": null,
+        "speaker_embedding": null,
+        "prosody_features": null
+      },
+      "scales": {
+        "noise_scale": 0.0,
+        "noise_w": 0.0,
+        "length_scale": 1.0
+      },
+      "env": {},
+      "warm_cache_runs": 0,
+      "timing": false,
+      "cells": ["load", "fixed_ids"],
+      "compare": {
+        "cross_runtime": true,
+        "same_runtime_as": null
+      },
+      "source": "tests/fixtures/onnx_io_kinds/cases.json phoneme_ids (BOS, the 7 inner IDs three times, EOS) and expected_feed",
+      "scenario": "default"
+    },
+    {
+      "key": "kinds-v1.12-voice-cloning-multilingual-prosody-default",
+      "group": "kinds",
+      "layer": "fixed_ids",
+      "model": "kinds/v1.12-voice-cloning-multilingual-prosody",
+      "language": "en",
+      "mode": "batch",
+      "input": {
+        "phoneme_ids": [1, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 2],
+        "language_id": 1,
+        "speaker_id": null,
+        "speaker_embedding": null,
+        "prosody_features": null
+      },
+      "scales": {
+        "noise_scale": 0.0,
+        "noise_w": 0.0,
+        "length_scale": 1.0
+      },
+      "env": {},
+      "warm_cache_runs": 0,
+      "timing": false,
+      "cells": ["load", "fixed_ids"],
+      "compare": {
+        "cross_runtime": true,
+        "same_runtime_as": null
+      },
+      "source": "tests/fixtures/onnx_io_kinds/cases.json phoneme_ids (BOS, the 7 inner IDs three times, EOS) and expected_feed",
+      "scenario": "default"
+    },
+    {
+      "key": "kinds-v1.12-voice-cloning-multilingual-prosody-with_embedding",
+      "group": "kinds",
+      "layer": "fixed_ids",
+      "model": "kinds/v1.12-voice-cloning-multilingual-prosody",
+      "language": "en",
+      "mode": "batch",
+      "input": {
+        "phoneme_ids": [1, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 2],
+        "language_id": 1,
+        "speaker_id": null,
+        "speaker_embedding": [0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625],
+        "prosody_features": null
+      },
+      "scales": {
+        "noise_scale": 0.0,
+        "noise_w": 0.0,
+        "length_scale": 1.0
+      },
+      "env": {},
+      "warm_cache_runs": 0,
+      "timing": false,
+      "cells": ["speaker"],
+      "compare": {
+        "cross_runtime": true,
+        "same_runtime_as": null
+      },
+      "source": "tests/fixtures/onnx_io_kinds/cases.json phoneme_ids (BOS, the 7 inner IDs three times, EOS) and expected_feed",
+      "scenario": "with_embedding"
+    },
+    {
+      "key": "kinds-fixture-426-sid-mask-default",
+      "group": "kinds",
+      "layer": "fixed_ids",
+      "model": "kinds/fixture-426-sid-mask",
+      "language": "en",
+      "mode": "batch",
+      "input": {
+        "phoneme_ids": [1, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 2],
+        "language_id": null,
+        "speaker_id": null,
+        "speaker_embedding": null,
+        "prosody_features": null
+      },
+      "scales": {
+        "noise_scale": 0.0,
+        "noise_w": 0.0,
+        "length_scale": 1.0
+      },
+      "env": {},
+      "warm_cache_runs": 0,
+      "timing": false,
+      "cells": ["load", "fixed_ids"],
+      "compare": {
+        "cross_runtime": true,
+        "same_runtime_as": null
+      },
+      "source": "tests/fixtures/onnx_io_kinds/cases.json phoneme_ids (BOS, the 7 inner IDs three times, EOS) and expected_feed",
+      "scenario": "default"
+    },
+    {
+      "key": "kinds-fixture-426-sid-mask-with_embedding",
+      "group": "kinds",
+      "layer": "fixed_ids",
+      "model": "kinds/fixture-426-sid-mask",
+      "language": "en",
+      "mode": "batch",
+      "input": {
+        "phoneme_ids": [1, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 2],
+        "language_id": null,
+        "speaker_id": null,
+        "speaker_embedding": [0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118],
+        "prosody_features": null
+      },
+      "scales": {
+        "noise_scale": 0.0,
+        "noise_w": 0.0,
+        "length_scale": 1.0
+      },
+      "env": {},
+      "warm_cache_runs": 0,
+      "timing": false,
+      "cells": ["speaker"],
+      "compare": {
+        "cross_runtime": true,
+        "same_runtime_as": null
+      },
+      "source": "tests/fixtures/onnx_io_kinds/cases.json phoneme_ids (BOS, the 7 inner IDs three times, EOS) and expected_feed",
+      "scenario": "with_embedding"
+    },
+    {
+      "key": "kinds-fixture-426-sid-mask-with_speaker_id_1",
+      "group": "kinds",
+      "layer": "fixed_ids",
+      "model": "kinds/fixture-426-sid-mask",
+      "language": "en",
+      "mode": "batch",
+      "input": {
+        "phoneme_ids": [1, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 2],
+        "language_id": null,
+        "speaker_id": 1,
+        "speaker_embedding": null,
+        "prosody_features": null
+      },
+      "scales": {
+        "noise_scale": 0.0,
+        "noise_w": 0.0,
+        "length_scale": 1.0
+      },
+      "env": {},
+      "warm_cache_runs": 0,
+      "timing": false,
+      "cells": ["speaker"],
+      "compare": {
+        "cross_runtime": true,
+        "same_runtime_as": null
+      },
+      "source": "tests/fixtures/onnx_io_kinds/cases.json phoneme_ids (BOS, the 7 inner IDs three times, EOS) and expected_feed",
+      "scenario": "with_speaker_id_1"
+    },
+    {
+      "key": "kinds-legacy-upstream-multispeaker-default",
+      "group": "kinds",
+      "layer": "fixed_ids",
+      "model": "kinds/legacy-upstream-multispeaker",
+      "language": "en",
+      "mode": "batch",
+      "input": {
+        "phoneme_ids": [1, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 2],
+        "language_id": null,
+        "speaker_id": null,
+        "speaker_embedding": null,
+        "prosody_features": null
+      },
+      "scales": {
+        "noise_scale": 0.0,
+        "noise_w": 0.0,
+        "length_scale": 1.0
+      },
+      "env": {},
+      "warm_cache_runs": 0,
+      "timing": false,
+      "cells": ["load", "fixed_ids"],
+      "compare": {
+        "cross_runtime": true,
+        "same_runtime_as": null
+      },
+      "source": "tests/fixtures/onnx_io_kinds/cases.json phoneme_ids (BOS, the 7 inner IDs three times, EOS) and expected_feed",
+      "scenario": "default"
+    },
+    {
+      "key": "kinds-legacy-upstream-multispeaker-with_speaker_id_1",
+      "group": "kinds",
+      "layer": "fixed_ids",
+      "model": "kinds/legacy-upstream-multispeaker",
+      "language": "en",
+      "mode": "batch",
+      "input": {
+        "phoneme_ids": [1, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 2],
+        "language_id": null,
+        "speaker_id": 1,
+        "speaker_embedding": null,
+        "prosody_features": null
+      },
+      "scales": {
+        "noise_scale": 0.0,
+        "noise_w": 0.0,
+        "length_scale": 1.0
+      },
+      "env": {},
+      "warm_cache_runs": 0,
+      "timing": false,
+      "cells": ["speaker"],
+      "compare": {
+        "cross_runtime": true,
+        "same_runtime_as": null
+      },
+      "source": "tests/fixtures/onnx_io_kinds/cases.json phoneme_ids (BOS, the 7 inner IDs three times, EOS) and expected_feed",
+      "scenario": "with_speaker_id_1"
+    },
+    {
+      "key": "kinds-reversed-output-order-default",
+      "group": "kinds",
+      "layer": "fixed_ids",
+      "model": "kinds/reversed-output-order",
+      "language": "en",
+      "mode": "batch",
+      "input": {
+        "phoneme_ids": [1, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 2],
+        "language_id": 1,
+        "speaker_id": null,
+        "speaker_embedding": null,
+        "prosody_features": null
+      },
+      "scales": {
+        "noise_scale": 0.0,
+        "noise_w": 0.0,
+        "length_scale": 1.0
+      },
+      "env": {},
+      "warm_cache_runs": 0,
+      "timing": false,
+      "cells": ["load", "fixed_ids"],
+      "compare": {
+        "cross_runtime": true,
+        "same_runtime_as": null
+      },
+      "source": "tests/fixtures/onnx_io_kinds/cases.json phoneme_ids (BOS, the 7 inner IDs three times, EOS) and expected_feed",
+      "scenario": "default"
+    },
+    {
+      "key": "kinds-reversed-output-order-with_embedding",
+      "group": "kinds",
+      "layer": "fixed_ids",
+      "model": "kinds/reversed-output-order",
+      "language": "en",
+      "mode": "batch",
+      "input": {
+        "phoneme_ids": [1, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 2],
+        "language_id": 1,
+        "speaker_id": null,
+        "speaker_embedding": [0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118],
+        "prosody_features": null
+      },
+      "scales": {
+        "noise_scale": 0.0,
+        "noise_w": 0.0,
+        "length_scale": 1.0
+      },
+      "env": {},
+      "warm_cache_runs": 0,
+      "timing": false,
+      "cells": ["speaker"],
+      "compare": {
+        "cross_runtime": true,
+        "same_runtime_as": null
+      },
+      "source": "tests/fixtures/onnx_io_kinds/cases.json phoneme_ids (BOS, the 7 inner IDs three times, EOS) and expected_feed",
+      "scenario": "with_embedding"
+    },
+    {
+      "key": "kinds-sid-single-speaker-config-default",
+      "group": "kinds",
+      "layer": "fixed_ids",
+      "model": "kinds/sid-single-speaker-config",
+      "language": "en",
+      "mode": "batch",
+      "input": {
+        "phoneme_ids": [1, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 2],
+        "language_id": null,
+        "speaker_id": null,
+        "speaker_embedding": null,
+        "prosody_features": null
+      },
+      "scales": {
+        "noise_scale": 0.0,
+        "noise_w": 0.0,
+        "length_scale": 1.0
+      },
+      "env": {},
+      "warm_cache_runs": 0,
+      "timing": false,
+      "cells": ["load", "fixed_ids"],
+      "compare": {
+        "cross_runtime": true,
+        "same_runtime_as": null
+      },
+      "source": "tests/fixtures/onnx_io_kinds/cases.json phoneme_ids (BOS, the 7 inner IDs three times, EOS) and expected_feed",
+      "scenario": "default"
+    },
+    {
+      "key": "kinds-sid-single-speaker-config-with_embedding",
+      "group": "kinds",
+      "layer": "fixed_ids",
+      "model": "kinds/sid-single-speaker-config",
+      "language": "en",
+      "mode": "batch",
+      "input": {
+        "phoneme_ids": [1, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 2],
+        "language_id": null,
+        "speaker_id": null,
+        "speaker_embedding": [0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118],
+        "prosody_features": null
+      },
+      "scales": {
+        "noise_scale": 0.0,
+        "noise_w": 0.0,
+        "length_scale": 1.0
+      },
+      "env": {},
+      "warm_cache_runs": 0,
+      "timing": false,
+      "cells": ["speaker"],
+      "compare": {
+        "cross_runtime": true,
+        "same_runtime_as": null
+      },
+      "source": "tests/fixtures/onnx_io_kinds/cases.json phoneme_ids (BOS, the 7 inner IDs three times, EOS) and expected_feed",
+      "scenario": "with_embedding"
+    },
+    {
+      "key": "kinds-sid-single-speaker-config-with_speaker_id_1",
+      "group": "kinds",
+      "layer": "fixed_ids",
+      "model": "kinds/sid-single-speaker-config",
+      "language": "en",
+      "mode": "batch",
+      "input": {
+        "phoneme_ids": [1, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 2],
+        "language_id": null,
+        "speaker_id": 1,
+        "speaker_embedding": null,
+        "prosody_features": null
+      },
+      "scales": {
+        "noise_scale": 0.0,
+        "noise_w": 0.0,
+        "length_scale": 1.0
+      },
+      "env": {},
+      "warm_cache_runs": 0,
+      "timing": false,
+      "cells": ["speaker"],
+      "compare": {
+        "cross_runtime": true,
+        "same_runtime_as": null
+      },
+      "source": "tests/fixtures/onnx_io_kinds/cases.json phoneme_ids (BOS, the 7 inner IDs three times, EOS) and expected_feed",
+      "scenario": "with_speaker_id_1"
+    },
+    {
+      "key": "kinds-lid-without-language-map-default",
+      "group": "kinds",
+      "layer": "fixed_ids",
+      "model": "kinds/lid-without-language-map",
+      "language": null,
+      "mode": "batch",
+      "input": {
+        "phoneme_ids": [1, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 2],
+        "language_id": 0,
+        "speaker_id": null,
+        "speaker_embedding": null,
+        "prosody_features": null
+      },
+      "scales": {
+        "noise_scale": 0.0,
+        "noise_w": 0.0,
+        "length_scale": 1.0
+      },
+      "env": {},
+      "warm_cache_runs": 0,
+      "timing": false,
+      "cells": ["load", "fixed_ids"],
+      "compare": {
+        "cross_runtime": true,
+        "same_runtime_as": null
+      },
+      "source": "tests/fixtures/onnx_io_kinds/cases.json phoneme_ids (BOS, the 7 inner IDs three times, EOS) and expected_feed",
+      "scenario": "default"
+    },
+    {
+      "key": "kinds-symbolic-embedding-width-default",
+      "group": "kinds",
+      "layer": "fixed_ids",
+      "model": "kinds/symbolic-embedding-width",
+      "language": "en",
+      "mode": "batch",
+      "input": {
+        "phoneme_ids": [1, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 2],
+        "language_id": 1,
+        "speaker_id": null,
+        "speaker_embedding": null,
+        "prosody_features": null
+      },
+      "scales": {
+        "noise_scale": 0.0,
+        "noise_w": 0.0,
+        "length_scale": 1.0
+      },
+      "env": {},
+      "warm_cache_runs": 0,
+      "timing": false,
+      "cells": ["load", "fixed_ids"],
+      "compare": {
+        "cross_runtime": true,
+        "same_runtime_as": null
+      },
+      "source": "tests/fixtures/onnx_io_kinds/cases.json phoneme_ids (BOS, the 7 inner IDs three times, EOS) and expected_feed",
+      "scenario": "default"
+    },
+    {
+      "key": "kinds-symbolic-embedding-width-with_embedding",
+      "group": "kinds",
+      "layer": "fixed_ids",
+      "model": "kinds/symbolic-embedding-width",
+      "language": "en",
+      "mode": "batch",
+      "input": {
+        "phoneme_ids": [1, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 2],
+        "language_id": 1,
+        "speaker_id": null,
+        "speaker_embedding": [0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118],
+        "prosody_features": null
+      },
+      "scales": {
+        "noise_scale": 0.0,
+        "noise_w": 0.0,
+        "length_scale": 1.0
+      },
+      "env": {},
+      "warm_cache_runs": 0,
+      "timing": false,
+      "cells": ["speaker"],
+      "compare": {
+        "cross_runtime": true,
+        "same_runtime_as": null
+      },
+      "source": "tests/fixtures/onnx_io_kinds/cases.json phoneme_ids (BOS, the 7 inner IDs three times, EOS) and expected_feed",
+      "scenario": "with_embedding"
+    },
+    {
+      "key": "kinds-int64-durations-default",
+      "group": "kinds",
+      "layer": "fixed_ids",
+      "model": "kinds/int64-durations",
+      "language": "en",
+      "mode": "batch",
+      "input": {
+        "phoneme_ids": [1, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 2],
+        "language_id": 1,
+        "speaker_id": null,
+        "speaker_embedding": null,
+        "prosody_features": null
+      },
+      "scales": {
+        "noise_scale": 0.0,
+        "noise_w": 0.0,
+        "length_scale": 1.0
+      },
+      "env": {},
+      "warm_cache_runs": 0,
+      "timing": false,
+      "cells": ["load", "fixed_ids"],
+      "compare": {
+        "cross_runtime": true,
+        "same_runtime_as": null
+      },
+      "source": "tests/fixtures/onnx_io_kinds/cases.json phoneme_ids (BOS, the 7 inner IDs three times, EOS) and expected_feed",
+      "scenario": "default"
+    },
+    {
+      "key": "kinds-int64-durations-with_embedding",
+      "group": "kinds",
+      "layer": "fixed_ids",
+      "model": "kinds/int64-durations",
+      "language": "en",
+      "mode": "batch",
+      "input": {
+        "phoneme_ids": [1, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 2],
+        "language_id": 1,
+        "speaker_id": null,
+        "speaker_embedding": [0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118, 0.07216878235340118],
+        "prosody_features": null
+      },
+      "scales": {
+        "noise_scale": 0.0,
+        "noise_w": 0.0,
+        "length_scale": 1.0
+      },
+      "env": {},
+      "warm_cache_runs": 0,
+      "timing": false,
+      "cells": ["speaker"],
+      "compare": {
+        "cross_runtime": true,
+        "same_runtime_as": null
+      },
+      "source": "tests/fixtures/onnx_io_kinds/cases.json phoneme_ids (BOS, the 7 inner IDs three times, EOS) and expected_feed",
+      "scenario": "with_embedding"
+    },
+    {
+      "key": "kinds-zero-shot-multilingual-prosody-lid0",
+      "group": "kinds",
+      "layer": "fixed_ids",
+      "model": "kinds/zero-shot-multilingual-prosody",
+      "language": "ja",
+      "mode": "batch",
+      "input": {
+        "phoneme_ids": [1, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 2],
+        "language_id": 0,
+        "speaker_id": null,
+        "speaker_embedding": null,
+        "prosody_features": null
+      },
+      "scales": {
+        "noise_scale": 0.0,
+        "noise_w": 0.0,
+        "length_scale": 1.0
+      },
+      "env": {},
+      "warm_cache_runs": 0,
+      "timing": false,
+      "cells": [],
+      "compare": {
+        "cross_runtime": false,
+        "same_runtime_as": null
+      },
+      "source": "tests/fixtures/onnx_io_kinds/cases.json phoneme_ids (BOS, the 7 inner IDs three times, EOS) and expected_feed"
+    },
+    {
+      "key": "kinds-multilingual-prosody-lid0",
+      "group": "kinds",
+      "layer": "fixed_ids",
+      "model": "kinds/multilingual-prosody",
+      "language": "ja",
+      "mode": "batch",
+      "input": {
+        "phoneme_ids": [1, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 2],
+        "language_id": 0,
+        "speaker_id": null,
+        "speaker_embedding": null,
+        "prosody_features": null
+      },
+      "scales": {
+        "noise_scale": 0.0,
+        "noise_w": 0.0,
+        "length_scale": 1.0
+      },
+      "env": {},
+      "warm_cache_runs": 0,
+      "timing": false,
+      "cells": [],
+      "compare": {
+        "cross_runtime": false,
+        "same_runtime_as": null
+      },
+      "source": "tests/fixtures/onnx_io_kinds/cases.json phoneme_ids (BOS, the 7 inner IDs three times, EOS) and expected_feed"
+    },
+    {
+      "key": "kinds-zero-shot-multilingual-prosody-embedding-negated",
+      "group": "kinds",
+      "layer": "fixed_ids",
+      "model": "kinds/zero-shot-multilingual-prosody",
+      "language": "en",
+      "mode": "batch",
+      "input": {
+        "phoneme_ids": [1, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8, 9, 10, 2],
+        "language_id": 1,
+        "speaker_id": null,
+        "speaker_embedding": [-0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118, -0.07216878235340118],
+        "prosody_features": null
+      },
+      "scales": {
+        "noise_scale": 0.0,
+        "noise_w": 0.0,
+        "length_scale": 1.0
+      },
+      "env": {},
+      "warm_cache_runs": 0,
+      "timing": false,
+      "cells": [],
+      "compare": {
+        "cross_runtime": false,
+        "same_runtime_as": null
+      },
+      "source": "tests/fixtures/onnx_io_kinds/cases.json phoneme_ids (BOS, the 7 inner IDs three times, EOS) and expected_feed"
+    },
+    {
+      "key": "zero-shot-speaker",
+      "group": "zero-shot",
+      "layer": "fixed_ids",
+      "model": "zero-shot-test",
+      "language": null,
+      "mode": "batch",
+      "input": {
+        "phoneme_ids": [1, 10, 0, 11, 0, 12, 0, 13, 0, 14, 0, 2],
+        "language_id": null,
+        "speaker_id": null,
+        "speaker_embedding": [0.024874763563275337, -0.08489631861448288, 0.06126107648015022, 0.07678048312664032, -0.15926752984523773, -0.10629993677139282, 0.010435909032821655, -0.02581561915576458, -0.0013715175446122885, -0.06963595747947693, 0.07178729772567749, 0.06349296122789383, 0.00539023894816637, 0.09201931953430176, 0.03816387057304382, -0.07014603912830353, 0.03010198287665844, -0.07827581465244293, 0.07170993834733963, -0.0040755681693553925, -0.015090744011104107, -0.05558586120605469, 0.09979888796806335, -0.012614600360393524, -0.0349653959274292, -0.02874547801911831, 0.0434536337852478, 0.02983204834163189, 0.03369232267141342, 0.03516891971230507, 0.1748276650905609, -0.03317660093307495, -0.041815564036369324, -0.06643015891313553, 0.05028383061289787, 0.09216062724590302, -0.00930179562419653, -0.06858392804861069, -0.06730431318283081, 0.05310939997434616, 0.06067356467247009, 0.04433894157409668, -0.0543271042406559, 0.018951868638396263, 0.009525333531200886, 0.01785205863416195, 0.07113675773143768, 0.018252624198794365, 0.055421289056539536, 0.005516636185348034, 0.023601487278938293, 0.051533523947000504, -0.11895101517438889, -0.026095503941178322, -0.03839761018753052, -0.0521530844271183, -0.02246050164103508, 0.12203553318977356, -0.07067980617284775, 0.07904280722141266, -0.1373765766620636, -0.027337443083524704, 0.013285910710692406, 0.04785469174385071, 0.058059077709913254, 0.06476277858018875, -0.028467237949371338, -0.03774284943938255, 0.0700385645031929, -0.015616616234183311, -0.10413723438978195, -0.09251286834478378, -0.0750570297241211, 0.04058438539505005, 0.01162654347717762, 0.05636592209339142, -0.03487762436270714, 0.012941963970661163, 0.051068395376205444, -0.025252675637602806, 0.037287622690200806, -0.05403454974293709, -0.02963692881166935, -0.03116215020418167, -0.09761916846036911, 0.039752695709466934, -0.03831840306520462, 0.001019923947751522, 0.03924446552991867, 0.03645137697458267, 0.0543169341981411, -0.008039599284529686, -0.034554824233055115, -0.006507582496851683, -0.13774102926254272, -0.11813115328550339, -0.10797504335641861, -0.0814075693488121, 0.03263449668884277, -0.07391636073589325, -0.030870288610458374, 0.10605902224779129, -0.029082654044032097, 0.06020510941743851, -0.07621337473392487, -0.016770344227552414, -0.07755250483751297, -0.027676057070493698, 0.06859630346298218, -0.14100517332553864, 0.035463012754917145, 0.019406909123063087, -0.048501841723918915, -0.11804505437612534, 0.005888099316507578, -0.04322372004389763, 0.01899389922618866, 0.0017838412895798683, 0.1307569295167923, -0.019539155066013336, -0.08355047553777695, 0.014634686522185802, 0.01795884035527706, 0.11095364391803741, 0.06817207485437393, 0.029132213443517685, 0.1194528117775917, -0.09704148769378662, -0.052224405109882355, -0.075638547539711, -0.031821079552173615, -0.11238208413124084, 0.051848847419023514, -0.018140554428100586, -0.12006533145904541, -0.08290407806634903, 0.0255928635597229, 0.0684182196855545, 0.1629977822303772, 0.2378653585910797, 0.033829204738140106, -0.08077829331159592, -0.17404387891292572, 0.021853908896446228, -0.06636226922273636, -0.03390657901763916, -0.04996688291430473, -0.011493086814880371, 0.0870184376835823, 0.012820239178836346, -0.012949730269610882, -0.08454281836748123, -0.13670825958251953, -0.03969844430685043, -0.004390394780784845, 0.14432021975517273, 0.01063461136072874, 0.08022330701351166, -0.040758658200502396, -0.09672971069812775, -0.07878471910953522, -0.059201885014772415, 0.17375192046165466, -0.06705170124769211, 0.06844782084226608, -0.07370804250240326, 0.07604646682739258, 0.03142444044351578, -0.012786715291440487, -0.0033275396563112736, -0.053451843559741974, 0.03641390800476074, -0.037141356617212296, -0.10004904121160507, -0.10432101041078568, 0.014088752679526806, 0.12890489399433136, 0.013060486875474453, -0.009684721939265728, 0.02333265170454979, 0.1066119596362114, 0.017908701673150063, -0.03354494646191597, 0.09030891209840775, 0.035000383853912354, 0.12536732852458954, 0.01495785266160965, -0.09995625168085098, -0.11168601363897324, 0.13476908206939697, 0.1407068371772766, -0.014654569327831268],
+        "prosody_features": null
+      },
+      "scales": {
+        "noise_scale": 0.0,
+        "noise_w": 0.0,
+        "length_scale": 1.0
+      },
+      "env": {},
+      "warm_cache_runs": 0,
+      "timing": false,
+      "cells": ["fixed_ids", "speaker"],
+      "compare": {
+        "cross_runtime": true,
+        "same_runtime_as": null
+      },
+      "source": "tests/fixtures/audio-corpus/parity/zero_shot_phoneme_ids.jsonl phoneme_ids + test/models/test_speaker.npy"
+    },
+    {
+      "key": "zero-shot-speaker-negated",
+      "group": "zero-shot",
+      "layer": "fixed_ids",
+      "model": "zero-shot-test",
+      "language": null,
+      "mode": "batch",
+      "input": {
+        "phoneme_ids": [1, 10, 0, 11, 0, 12, 0, 13, 0, 14, 0, 2],
+        "language_id": null,
+        "speaker_id": null,
+        "speaker_embedding": [-0.024874763563275337, 0.08489631861448288, -0.06126107648015022, -0.07678048312664032, 0.15926752984523773, 0.10629993677139282, -0.010435909032821655, 0.02581561915576458, 0.0013715175446122885, 0.06963595747947693, -0.07178729772567749, -0.06349296122789383, -0.00539023894816637, -0.09201931953430176, -0.03816387057304382, 0.07014603912830353, -0.03010198287665844, 0.07827581465244293, -0.07170993834733963, 0.0040755681693553925, 0.015090744011104107, 0.05558586120605469, -0.09979888796806335, 0.012614600360393524, 0.0349653959274292, 0.02874547801911831, -0.0434536337852478, -0.02983204834163189, -0.03369232267141342, -0.03516891971230507, -0.1748276650905609, 0.03317660093307495, 0.041815564036369324, 0.06643015891313553, -0.05028383061289787, -0.09216062724590302, 0.00930179562419653, 0.06858392804861069, 0.06730431318283081, -0.05310939997434616, -0.06067356467247009, -0.04433894157409668, 0.0543271042406559, -0.018951868638396263, -0.009525333531200886, -0.01785205863416195, -0.07113675773143768, -0.018252624198794365, -0.055421289056539536, -0.005516636185348034, -0.023601487278938293, -0.051533523947000504, 0.11895101517438889, 0.026095503941178322, 0.03839761018753052, 0.0521530844271183, 0.02246050164103508, -0.12203553318977356, 0.07067980617284775, -0.07904280722141266, 0.1373765766620636, 0.027337443083524704, -0.013285910710692406, -0.04785469174385071, -0.058059077709913254, -0.06476277858018875, 0.028467237949371338, 0.03774284943938255, -0.0700385645031929, 0.015616616234183311, 0.10413723438978195, 0.09251286834478378, 0.0750570297241211, -0.04058438539505005, -0.01162654347717762, -0.05636592209339142, 0.03487762436270714, -0.012941963970661163, -0.051068395376205444, 0.025252675637602806, -0.037287622690200806, 0.05403454974293709, 0.02963692881166935, 0.03116215020418167, 0.09761916846036911, -0.039752695709466934, 0.03831840306520462, -0.001019923947751522, -0.03924446552991867, -0.03645137697458267, -0.0543169341981411, 0.008039599284529686, 0.034554824233055115, 0.006507582496851683, 0.13774102926254272, 0.11813115328550339, 0.10797504335641861, 0.0814075693488121, -0.03263449668884277, 0.07391636073589325, 0.030870288610458374, -0.10605902224779129, 0.029082654044032097, -0.06020510941743851, 0.07621337473392487, 0.016770344227552414, 0.07755250483751297, 0.027676057070493698, -0.06859630346298218, 0.14100517332553864, -0.035463012754917145, -0.019406909123063087, 0.048501841723918915, 0.11804505437612534, -0.005888099316507578, 0.04322372004389763, -0.01899389922618866, -0.0017838412895798683, -0.1307569295167923, 0.019539155066013336, 0.08355047553777695, -0.014634686522185802, -0.01795884035527706, -0.11095364391803741, -0.06817207485437393, -0.029132213443517685, -0.1194528117775917, 0.09704148769378662, 0.052224405109882355, 0.075638547539711, 0.031821079552173615, 0.11238208413124084, -0.051848847419023514, 0.018140554428100586, 0.12006533145904541, 0.08290407806634903, -0.0255928635597229, -0.0684182196855545, -0.1629977822303772, -0.2378653585910797, -0.033829204738140106, 0.08077829331159592, 0.17404387891292572, -0.021853908896446228, 0.06636226922273636, 0.03390657901763916, 0.04996688291430473, 0.011493086814880371, -0.0870184376835823, -0.012820239178836346, 0.012949730269610882, 0.08454281836748123, 0.13670825958251953, 0.03969844430685043, 0.004390394780784845, -0.14432021975517273, -0.01063461136072874, -0.08022330701351166, 0.040758658200502396, 0.09672971069812775, 0.07878471910953522, 0.059201885014772415, -0.17375192046165466, 0.06705170124769211, -0.06844782084226608, 0.07370804250240326, -0.07604646682739258, -0.03142444044351578, 0.012786715291440487, 0.0033275396563112736, 0.053451843559741974, -0.03641390800476074, 0.037141356617212296, 0.10004904121160507, 0.10432101041078568, -0.014088752679526806, -0.12890489399433136, -0.013060486875474453, 0.009684721939265728, -0.02333265170454979, -0.1066119596362114, -0.017908701673150063, 0.03354494646191597, -0.09030891209840775, -0.035000383853912354, -0.12536732852458954, -0.01495785266160965, 0.09995625168085098, 0.11168601363897324, -0.13476908206939697, -0.1407068371772766, 0.014654569327831268],
+        "prosody_features": null
+      },
+      "scales": {
+        "noise_scale": 0.0,
+        "noise_w": 0.0,
+        "length_scale": 1.0
+      },
+      "env": {},
+      "warm_cache_runs": 0,
+      "timing": false,
+      "cells": [],
+      "compare": {
+        "cross_runtime": false,
+        "same_runtime_as": null
+      },
+      "source": "tests/fixtures/audio-corpus/parity/zero_shot_phoneme_ids.jsonl phoneme_ids + test/models/test_speaker.npy"
+    }
+  ],
+  "controls": [
+    {
+      "key": "sensitivity-lid-multilingual-test-medium",
+      "model": "multilingual-test-medium",
+      "input": "lid",
+      "check": "sensitivity:lid",
+      "a": "lang-ja",
+      "b": "lang-ja-lid1",
+      "expect": "identical",
+      "reason": "single-speaker multilingual FT exported with emb_lang unified: lid does not change the audio, so a lost or wrong lid cannot be seen with this model"
+    },
+    {
+      "key": "sensitivity-lid-kinds-multilingual-prosody",
+      "model": "kinds/multilingual-prosody",
+      "input": "lid",
+      "check": "sensitivity:lid",
+      "a": "kinds-multilingual-prosody-default",
+      "b": "kinds-multilingual-prosody-lid0",
+      "expect": "identical",
+      "reason": "the fixture's emb_lang rows are the same (unified like a single-speaker multilingual export): lid does not change the audio"
+    },
+    {
+      "key": "sensitivity-lid-kinds-zero-shot-multilingual-prosody",
+      "model": "kinds/zero-shot-multilingual-prosody",
+      "input": "lid",
+      "check": "sensitivity:lid",
+      "a": "kinds-zero-shot-multilingual-prosody-default",
+      "b": "kinds-zero-shot-multilingual-prosody-lid0",
+      "expect": "differs",
+      "reason": "lid 1 against lid 0 measured 12.8 dB (#1442 plan, section 0): a dropped lid fails the pair"
+    },
+    {
+      "key": "sensitivity-speaker-embedding-kinds-zero-shot-multilingual-prosody",
+      "model": "kinds/zero-shot-multilingual-prosody",
+      "input": "speaker_embedding",
+      "check": "sensitivity:speaker_embedding",
+      "a": "kinds-zero-shot-multilingual-prosody-with_embedding",
+      "b": "kinds-zero-shot-multilingual-prosody-embedding-negated",
+      "expect": "differs",
+      "reason": "the embedding with its sign flipped measured 17.9 dB: a dropped embedding fails the pair"
+    },
+    {
+      "key": "sensitivity-speaker-embedding-zero-shot-test",
+      "model": "zero-shot-test",
+      "input": "speaker_embedding",
+      "check": "sensitivity:speaker_embedding",
+      "a": "zero-shot-speaker",
+      "b": "zero-shot-speaker-negated",
+      "expect": "differs",
+      "reason": "test_speaker.npy against its negation: the embedding reaches the decoder"
+    },
+    {
+      "key": "sensitivity-sid-kinds-legacy-upstream-multispeaker",
+      "model": "kinds/legacy-upstream-multispeaker",
+      "input": "sid",
+      "check": "sensitivity:sid",
+      "a": "kinds-legacy-upstream-multispeaker-default",
+      "b": "kinds-legacy-upstream-multispeaker-with_speaker_id_1",
+      "expect": "differs",
+      "reason": "sid 0 against sid 1 measured 21.0 dB: a dropped speaker id fails the pair"
+    },
+    {
+      "key": "sensitivity-sid-kinds-fixture-426-sid-mask",
+      "model": "kinds/fixture-426-sid-mask",
+      "input": "sid",
+      "check": "sensitivity:sid",
+      "a": "kinds-fixture-426-sid-mask-default",
+      "b": "kinds-fixture-426-sid-mask-with_speaker_id_1",
+      "expect": "differs",
+      "reason": "sid 0 against sid 1 with the embedding masked: the speaker id reaches the decoder"
+    },
+    {
+      "key": "sensitivity-prosody-multilingual-test-medium",
+      "model": "multilingual-test-medium",
+      "input": "prosody",
+      "check": "sensitivity:prosody",
+      "a": "lang-ja",
+      "b": "prosody-ja",
+      "expect": "differs",
+      "reason": "prosody changes the predicted durations: 46080 against 49920 frames with the Python runtime"
+    }
+  ]
+}

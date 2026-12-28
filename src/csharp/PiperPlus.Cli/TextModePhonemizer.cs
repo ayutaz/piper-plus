@@ -27,10 +27,17 @@ internal static partial class Program
     ///         map has it, the others follow in ID order: the first language
     ///         gives the language ID, which was <c>ja</c>'s before.</item>
     ///   <item>A <c>language_id_map</c> with one language: that language.</item>
-    ///   <item>No <c>language_id_map</c> (openjtalk models) or no config
-    ///         (<c>--test-mode</c>): <c>ja</c>, the earlier default.</item>
+    ///   <item>No <c>language_id_map</c> (absent or <c>{}</c>) on a
+    ///         <c>multilingual</c> config (or one without <c>phoneme_type</c>):
+    ///         <c>ja-en-zh-es-fr-pt</c>; on a <c>bilingual</c> config:
+    ///         <c>ja-en</c> (<see cref="NoMapLanguageSet"/>, #1442). The
+    ///         config's <c>language</c> block (<c>en_GB</c>, ...) is not read.</item>
+    ///   <item>An openjtalk config without a <c>language_id_map</c>, or no
+    ///         config (<c>--test-mode</c>): <c>ja</c>, the earlier default.</item>
     /// </list>
-    /// An explicit <c>--language</c> is used as given. For an openjtalk model
+    /// An explicit <c>--language</c> is used as given; without a map a single
+    /// code keeps the default languages and picks the rules of Latin-script
+    /// text (<see cref="NoMapLanguageSet"/>). For an openjtalk model
     /// the code only gives the language ID: its text is always read with
     /// <see cref="JapanesePhonemizer"/> (<see cref="ResolveTextModePhonemizer(string, PiperConfig)"/>).
     /// </summary>
@@ -40,7 +47,7 @@ internal static partial class Program
     {
         if (config?.LanguageIdMap is not { Count: > 0 } map)
         {
-            return "ja";
+            return NoMapDefaultLanguages(config) is { } languages ? string.Join('-', languages) : "ja";
         }
 
         return string.Join(
@@ -50,6 +57,120 @@ internal static partial class Program
                 .ThenBy(kv => kv.Key, StringComparer.Ordinal)
                 .Select(kv => kv.Key));
     }
+
+    /// <summary>
+    /// The languages a config without a <c>language_id_map</c> reads text
+    /// over, and the one that reads Latin-script text (#1442), as the Python
+    /// runtime's <c>PiperVoice._multilingual_languages</c> /
+    /// <c>_latin_language</c> (<c>tests/fixtures/config/config_interpretation_cases.json</c>
+    /// <c>default_languages</c>).
+    /// </summary>
+    /// <param name="Languages">The languages of the <see cref="MultilingualPhonemizer"/>.</param>
+    /// <param name="LatinLanguage">The language that reads Latin-script text.</param>
+    internal readonly record struct NoMapLanguages(IReadOnlyList<string> Languages, string LatinLanguage);
+
+    /// <summary>The languages a <c>multilingual</c> model without a <c>language_id_map</c> was trained on.</summary>
+    private static readonly string[] S_noMapMultilingualLanguages = ["ja", "en", "zh", "es", "fr", "pt"];
+
+    /// <summary>The languages of a <c>bilingual</c> model without a <c>language_id_map</c>.</summary>
+    private static readonly string[] S_noMapBilingualLanguages = ["ja", "en"];
+
+    /// <summary>
+    /// The default languages of a config without a <c>language_id_map</c>
+    /// (absent or <c>{}</c>): <c>ja en zh es fr pt</c> for
+    /// <c>multilingual</c> (or no <c>phoneme_type</c>), <c>ja en</c> for
+    /// <c>bilingual</c>, whatever its <c>language</c> block says;
+    /// <c>null</c> for an openjtalk config, a config with a map, or none.
+    /// </summary>
+    private static string[]? NoMapDefaultLanguages(PiperConfig? config)
+    {
+        if (config is null || config.LanguageIdMap is { Count: > 0 } || !UsesTrainingLayout(config))
+        {
+            return null;
+        }
+
+        return config.PhonemeType == "bilingual" ? S_noMapBilingualLanguages : S_noMapMultilingualLanguages;
+    }
+
+    /// <summary>
+    /// The single codes a config without a <c>language_id_map</c> is read
+    /// over its default languages for (<see cref="NoMapLanguageSet"/>): the
+    /// default languages, the Portuguese dialect codes and <c>sv</c>.
+    /// </summary>
+    private static readonly HashSet<string> S_noMapSetCodes =
+        new(StringComparer.Ordinal) { "ja", "en", "zh", "es", "fr", "pt", "pt-BR", "pt-br", "pt-PT", "pt-pt", "sv" };
+
+    /// <summary>
+    /// The languages --text mode reads a config without a
+    /// <c>language_id_map</c> over for the code <paramref name="language"/>,
+    /// or <c>null</c> when the code picks its phonemizer as for any other
+    /// config (<see cref="ResolveTextModePhonemizer(string)"/>).
+    /// <list type="bullet">
+    ///   <item>The default code (<see cref="DefaultTextLanguage"/>, no
+    ///         <c>--language</c>): the default languages, Latin text in
+    ///         English.</item>
+    ///   <item>A code of a default language, a Portuguese code or <c>sv</c>
+    ///         on a <c>multilingual</c> config: the default languages, Latin
+    ///         text with that code's rules (<c>pt</c> / <c>pt-BR</c> /
+    ///         <c>pt-br</c> Brazilian Portuguese). <c>pt-PT</c> / <c>pt-pt</c>
+    ///         read Portuguese as European Portuguese (listed as
+    ///         <c>pt-PT</c>). <c>sv</c> adds <c>sv</c>: without the code it is
+    ///         not added, as the per-word Swedish detection would re-read Latin
+    ///         words such as "och" on the 6-language models.</item>
+    ///   <item>Those codes on a <c>bilingual</c> config: <c>ja en</c>, Latin
+    ///         text in English; no other language is added.</item>
+    /// </list>
+    /// As the Python runtime's <c>PiperVoice._multilingual_languages</c> /
+    /// <c>_latin_language</c>: the Latin language is the code's when it is
+    /// one of the languages and reads Latin-script text
+    /// (<see cref="S_noMapLatinCodes"/>), else English. <c>ko</c> and
+    /// combined codes keep their own phonemizers (<c>null</c>).
+    /// </summary>
+    /// <param name="config">The model config, or <c>null</c>.</param>
+    /// <param name="language">The code given or defaulted.</param>
+    /// <returns>The languages and the Latin language, or <c>null</c>.</returns>
+    internal static NoMapLanguages? NoMapLanguageSet(PiperConfig? config, string language)
+    {
+        if (NoMapDefaultLanguages(config) is not { } languages)
+        {
+            return null;
+        }
+
+        if (language == string.Join('-', languages))
+        {
+            return new NoMapLanguages(languages, "en");
+        }
+
+        if (!S_noMapSetCodes.Contains(language))
+        {
+            return null;
+        }
+
+        string code = IsEuropeanPortuguese(language) ? "pt-PT" : LanguageKey(language);
+        string[] set = languages;
+        if (config!.PhonemeType != "bilingual")
+        {
+            set = code switch
+            {
+                "sv" => [.. languages, "sv"],
+                "pt-PT" => [.. languages.Select(l => l == "pt" ? "pt-PT" : l)],
+                _ => languages,
+            };
+        }
+
+        return new NoMapLanguages(set, set.Contains(code) && S_noMapLatinCodes.Contains(code) ? code : "en");
+    }
+
+    /// <summary>
+    /// The codes whose rules read Latin-script text when given
+    /// (<see cref="NoMapLanguageSet"/>): the Latin-script languages of the
+    /// Python runtime (<c>_LATIN_LANGUAGES</c>) and <c>pt-PT</c>. Under
+    /// <c>ja</c> / <c>zh</c> Latin text stays English: the Japanese G2P drops
+    /// it and the Chinese one would lose the ZH-EN loanword reading (the
+    /// fixture does not pin <c>ja</c>).
+    /// </summary>
+    private static readonly HashSet<string> S_noMapLatinCodes =
+        new(StringComparer.Ordinal) { "en", "es", "fr", "pt", "pt-PT", "sv" };
 
     /// <summary>
     /// Whether the model was trained on the layout of <c>_post_process_ids</c>
@@ -83,6 +204,12 @@ internal static partial class Program
     /// <c>phonemizer_depends_on = "phoneme_type"</c>).
     /// </para>
     /// <para>
+    /// A <c>multilingual</c> / <c>bilingual</c> model without a
+    /// <c>language_id_map</c> is read over its default languages for the
+    /// default code and for an explicit code of one language, Latin text with
+    /// that code's rules (<see cref="NoMapLanguageSet"/>, #1442).
+    /// </para>
+    /// <para>
     /// For the other models <paramref name="language"/> picks the G2P only;
     /// the model decides how
     /// the phonemes become IDs (<see cref="UsesTrainingLayout"/>). A
@@ -105,6 +232,19 @@ internal static partial class Program
         if (config is not null && !UsesTrainingLayout(config))
         {
             return ResolveSingleLanguagePhonemizer("ja");
+        }
+
+        if (NoMapLanguageSet(config, language) is { } noMap)
+        {
+            var phonemizers = new Dictionary<string, IPhonemizer>();
+            foreach (string code in noMap.Languages)
+            {
+                // pt-PT is registered under pt, the code the language
+                // detector gives Latin text (LanguageKey).
+                phonemizers[LanguageKey(code)] = ResolveSingleLanguagePhonemizer(code);
+            }
+
+            return new MultilingualPhonemizer(phonemizers, LanguageKey(noMap.LatinLanguage));
         }
 
         IPhonemizer phonemizer = ResolveTextModePhonemizer(language);

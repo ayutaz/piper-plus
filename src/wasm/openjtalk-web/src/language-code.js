@@ -142,6 +142,40 @@ export function configLanguageIdMap(config) {
 }
 
 /**
+ * The languages the phonemizer of a config without language_id_map (none, or
+ * `{}`) reads, as Python's `PiperVoice._multilingual_languages` (#1442):
+ *
+ * - phoneme_type "bilingual": ja, en (Latin-script text is read in English);
+ * - "multilingual" (or no phoneme_type): ja, en, zh, es, fr, pt, plus sv when
+ *   `language` is `sv` (only then: with sv among the languages the per-word
+ *   Swedish detection would re-read words such as "och" on the 6-language
+ *   models), and pt-PT in place of pt when `language` is `pt-PT`.
+ *
+ * The config's "language" block (language.code) is not read. Null for a
+ * config with a map and for "openjtalk".
+ *
+ * @param {object|null|undefined} config
+ * @param {string} [language] the phonemizer code of the request (phonemizerLanguage)
+ * @returns {string[]|null}
+ */
+export function defaultPhonemizerLanguages(config, language) {
+  if (configLanguageIdMap(config) || config?.phoneme_type === "openjtalk") {
+    return null;
+  }
+  if (config?.phoneme_type === "bilingual") {
+    return ["ja", "en"];
+  }
+  const languages = ["ja", "en", "zh", "es", "fr", "pt"];
+  if (language === "sv") {
+    languages.push("sv");
+  }
+  if (language === PT_EU) {
+    languages[languages.indexOf("pt")] = PT_EU;
+  }
+  return languages;
+}
+
+/**
  * The language ids of a model, the same for every entry
  * (docs/spec/cli-flag-contract.toml [language_resolution] language_set):
  *
