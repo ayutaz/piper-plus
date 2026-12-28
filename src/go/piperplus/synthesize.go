@@ -29,34 +29,27 @@ func createPhonemizer(config *VoiceConfig, dicts *dictData) (phonemize.Phonemize
 //
 // phoneme_type "openjtalk" always gets the Japanese phonemizer, whatever
 // num_languages / language_id_map say, as the Python runtime reads it
-// (docs/spec/inference-input-contract.toml [phoneme_type]). Other
-// multilingual models get a MultilingualPhonemizer over the
-// language_id_map; other single-language models the phonemizer of the
-// config's language code. A single-language "multilingual" / "bilingual"
-// config with no language code gets a MultilingualPhonemizer over
-// defaultMultilingualLanguages, as the Python runtime does.
+// (docs/spec/inference-input-contract.toml [phoneme_type]). A
+// "multilingual" / "bilingual" config gets a MultilingualPhonemizer over
+// its language_id_map, or, without one, over defaultMultilingualLanguages.
+// The config's "language" block does not pick the phonemizer: Python
+// (PiperVoice._multilingual_languages) and Rust
+// (VoiceConfig::phonemizer_languages) do not read it, and an upstream code
+// such as "en_US" names no phonemizer (#1442).
 func createPhonemizers(config *VoiceConfig, dicts *dictData) (phonemize.Phonemizer, map[string]phonemize.Phonemizer, error) {
 	if config.PhonemeType != PhonemeTypeOpenJTalk {
 		if config.hasLanguageIDMap() {
 			return createMultilingualPhonemizers(config.LanguageIDMap, dicts)
 		}
-		if singleLanguageCode(config) == "" {
-			return createMultilingualPhonemizers(defaultMultilingualLanguages(config), dicts)
-		}
+		return createDefaultMultilingualPhonemizers(config, dicts)
 	}
 
-	code := singleLanguageCode(config)
-	base, err := phonemizerForLanguage(code, dicts)
+	// openjtalk: the Japanese phonemizer, no Portuguese dialects.
+	base, err := phonemizerForLanguage(singleLanguageCode(config), dicts)
 	if err != nil {
 		return nil, nil, err
 	}
-	if ptDialectOf(code) == "" {
-		return base, nil, nil
-	}
-	return base, map[string]phonemize.Phonemizer{
-		ptDialectBR: phonemize.NewPortuguesePhonemizer(),
-		ptDialectEU: phonemize.NewEuropeanPortuguesePhonemizer(),
-	}, nil
+	return base, nil, nil
 }
 
 // createMultilingualPhonemizers builds a MultilingualPhonemizer over the
@@ -67,9 +60,17 @@ func createMultilingualPhonemizers(languageIDMap map[string]int64, dicts *dictDa
 	if err != nil {
 		return nil, nil, err
 	}
+	base, byCode := multilingualPhonemizers(phonemizers)
+	return base, byCode, nil
+}
+
+// multilingualPhonemizers joins per-language phonemizers into a
+// MultilingualPhonemizer and, when they include "pt", the Portuguese dialect
+// phonemizers of createPhonemizers.
+func multilingualPhonemizers(phonemizers map[string]phonemize.Phonemizer) (phonemize.Phonemizer, map[string]phonemize.Phonemizer) {
 	base := newMultilingualPhonemizer(phonemizers)
 	if _, ok := phonemizers["pt"]; !ok {
-		return base, nil, nil
+		return base, nil
 	}
 	// The language set has "pt" only; the European reading is the same
 	// set of phonemizers with "pt" read as pt-PT.
@@ -78,15 +79,52 @@ func createMultilingualPhonemizers(languageIDMap map[string]int64, dicts *dictDa
 	return base, map[string]phonemize.Phonemizer{
 		ptDialectBR: base,
 		ptDialectEU: newMultilingualPhonemizer(eu),
-	}, nil
+	}
 }
 
-// defaultMultilingualLanguages is the language set of a single-language
-// "multilingual" / "bilingual" config that names no language, as Python's
-// PiperVoice._multilingual_languages: ja + en for "bilingual", the six
-// trained languages otherwise. nil when the config names a language.
+// createDefaultMultilingualPhonemizers builds the phonemizers of a
+// "multilingual" / "bilingual" config without a language_id_map: a
+// MultilingualPhonemizer over defaultMultilingualLanguages and its
+// Portuguese dialects, and for "multilingual" one more over those languages
+// and "sv" that the code "sv" reads with (codeSwedish), as Python's
+// PiperVoice._multilingual_languages adds "sv" for that code. Without the
+// code the default languages read the text: "sv" among them re-reads Latin
+// words such as "och" as Swedish, which the released 6-language models were
+// not trained with.
+func createDefaultMultilingualPhonemizers(config *VoiceConfig, dicts *dictData) (phonemize.Phonemizer, map[string]phonemize.Phonemizer, error) {
+	phonemizers, err := languagePhonemizers(defaultMultilingualLanguages(config), dicts)
+	if err != nil {
+		return nil, nil, err
+	}
+	base, byCode := multilingualPhonemizers(phonemizers)
+	if config.PhonemeType == PhonemeTypeBilingual {
+		return base, byCode, nil
+	}
+	sv, err := phonemizerForLanguage(codeSwedish, dicts)
+	if err != nil {
+		return nil, nil, err
+	}
+	withSwedish := maps.Clone(phonemizers)
+	withSwedish[codeSwedish] = sv
+	if byCode == nil {
+		byCode = map[string]phonemize.Phonemizer{}
+	}
+	byCode[codeSwedish] = newMultilingualPhonemizer(withSwedish)
+	return base, byCode, nil
+}
+
+// codeSwedish is the language code, and the Voice.ptDialects key, of the
+// phonemizer that reads Swedish on a config without a language_id_map.
+const codeSwedish = "sv"
+
+// defaultMultilingualLanguages is the language set of a "multilingual" /
+// "bilingual" config without a language_id_map, as Python's
+// PiperVoice._multilingual_languages and Rust's
+// VoiceConfig::phonemizer_languages: ja + en for "bilingual", the six
+// trained languages otherwise, whatever the config's "language" block says.
+// nil for a config with a map and for "openjtalk".
 func defaultMultilingualLanguages(config *VoiceConfig) map[string]int64 {
-	if config.hasLanguageIDMap() || singleLanguageCode(config) != "" {
+	if config.hasLanguageIDMap() || config.PhonemeType == PhonemeTypeOpenJTalk {
 		return nil
 	}
 	codes := []string{"ja", "en", "zh", "es", "fr", "pt"}
@@ -155,25 +193,24 @@ func newMultilingualPhonemizer(phonemizers map[string]phonemize.Phonemizer) phon
 }
 
 // singleLanguageCode is the language a single-language model is read in:
-// Japanese for phoneme_type "openjtalk", otherwise the config's language
-// code ("" when it has none). Unsupported phoneme types never get here:
-// LoadConfig rejects them (#1082).
+// Japanese for phoneme_type "openjtalk", "" otherwise. A "multilingual" /
+// "bilingual" config is read over its language_id_map or
+// defaultMultilingualLanguages, never over its "language" block (#1442).
+// Unsupported phoneme types never get here: LoadConfig rejects them (#1082).
 func singleLanguageCode(config *VoiceConfig) string {
 	if config.PhonemeType == PhonemeTypeOpenJTalk {
 		return "ja"
-	}
-	if config.Language != nil {
-		return config.Language.Code
 	}
 	return ""
 }
 
 // dictionaryLanguages lists the languages whose dictionaries LoadVoice
-// loads: the language_id_map of a multilingual model, plus, for a
-// single-language model or an openjtalk one, the language its phonemizer
-// reads. A single-language openjtalk config has no language_id_map
-// (piper_train.preprocess does not write one), and a multi-language one
-// may lack "ja"; both still need the OpenJTalk dictionary.
+// loads: the language_id_map of a multilingual model, the
+// defaultMultilingualLanguages of one without a map, and for an openjtalk
+// model its map plus Japanese. A single-language openjtalk config has no
+// language_id_map (piper_train.preprocess does not write one), and a
+// multi-language one may lack "ja"; both still need the OpenJTalk
+// dictionary.
 func dictionaryLanguages(config *VoiceConfig) map[string]int64 {
 	if config.hasLanguageIDMap() && config.PhonemeType != PhonemeTypeOpenJTalk {
 		return config.LanguageIDMap
@@ -275,10 +312,17 @@ func phonemizeText(p phonemize.Phonemizer, text, language string) (*phonemize.Ph
 
 // phonemizerFor returns the phonemizer that reads language: the Portuguese
 // dialect phonemizer the code names (pt / pt-BR / pt-br or pt-PT / pt-pt) on
-// a model that reads Portuguese, the Voice's phonemizer otherwise.
+// a model that reads Portuguese, the one with Swedish for "sv" on a
+// "multilingual" model without a language_id_map
+// (createDefaultMultilingualPhonemizers), the Voice's phonemizer otherwise.
 func (v *Voice) phonemizerFor(language string) phonemize.Phonemizer {
 	if p := v.ptDialects[ptDialectOf(language)]; p != nil {
 		return p
+	}
+	if language == codeSwedish {
+		if p := v.ptDialects[codeSwedish]; p != nil {
+			return p
+		}
 	}
 	return v.phonemizer
 }

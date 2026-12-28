@@ -1,19 +1,25 @@
-# Runtime Parity Deep — audio output equivalence
-# ===============================================
-# 同一 model + 同一 phoneme IDs から 6 runtime (Python / Rust / Go / C# /
-# C++ / WASM) が出力する WAV が「同じ音」かを検証し、 違えば失敗にする。
-# 判定 (scripts/audio_parity.py): フレーム数の一致が必須で、 そのうえで
-# sha256 の一致か、 peak 正規化 RMS の差とゲインを合わせた SNR の両方が
-# docs/spec/audio-parity-contract.toml の閾値を満たせば合格。
+# Runtime Parity Deep — ONNX compatibility per model kind and runtime
+# ===================================================================
+# 6 runtime (Python / Rust / Go / C# / C++ / WASM) が、 同じ ONNX モデルと同じ
+# 入力から「同じ音」を出すかを、 モデルの種別 × 検査 × runtime のセルごとに
+# 判定し、 どれかのセルが落ちれば失敗にする (Issue #1442)。
 #
-# 各 runtime は同一の fixture を入力:
-#   - model:       test/models/multilingual-test-medium.onnx (~38 MB, git)
-#   - phoneme IDs: tests/fixtures/audio-corpus/parity/deterministic_phoneme_ids.jsonl
-#     (短文対策の padding がかからない 70 ID)
-#   - noise_scale = noise_w = 0、 length_scale = 1、 sentence silence 0
-#     (既定の noise は runtime ごとに乱数を引くので一致しない)
-# 各 dump job が WAV 1 個を artifact upload → compare job が 15 pair を判定。
-# dump job が落ちて WAV が欠けた場合も --require-all-runtimes で失敗にする。
+# 入力: tests/fixtures/audio-corpus/parity/onnx_compat_cases.json (CASES)
+#   - 固定 phoneme IDs (6 言語、 短文、 prosody、 length、 onnx_io_kinds の各
+#     グラフ、 zero-shot の埋め込み、 streaming、 .opt.onnx キャッシュ) と、
+#     テキストから各 runtime の G2P を通す E2E (timing も書く)。
+#   - 全ケース noise_scale = noise_w = 0、 sentence silence 0。 scales は
+#     fixture が持つので、 この workflow は渡さない (既定の noise は runtime
+#     ごとに乱数を引き、 SNR 0.19 dB になる)。
+# 各 dump job: scripts/onnx_parity_driver.py run (WASM は npm package の公開
+#   API を通す src/wasm/openjtalk-web/scripts/onnx-parity-runtime.mjs) が全
+#   ケースを合成し、 <dump>/report.json と WAV を artifact に置く。 失敗した
+#   ケースがあっても report.json は残し、 compare に渡す。
+# compare job: scripts/onnx_compat_report.py --require-all が
+#   docs/spec/onnx-compat-matrix.toml のセルを判定する (閾値は
+#   docs/spec/audio-parity-contract.toml、 比較は scripts/audio_parity.py)。
+#   dump の無い runtime のセルは unverified で失敗。 検出力の対照 (lid / sid /
+#   埋め込み / prosody をわざと変えたペア) が反応しないモデルのセルは n/a。
 
 name: Runtime Parity Deep
 
@@ -21,10 +27,12 @@ on:
   pull_request:
     branches: [dev]
     paths:
-      # The code the six dump jobs build and run. They read phoneme IDs, so
-      # the training code and the G2P packages (src/python, src/wasm/g2p) do
-      # not change their audio; neither do the runtimes' tests. A push to
-      # dev runs on every change (docs/ci/pr-vs-dev-matrix.md).
+      # The code the six dump jobs build and run. The end-to-end cases run
+      # each runtime's G2P from text, so the local @piper-plus/g2p the WASM
+      # dump links (src/wasm/g2p) changes their audio too; the training code
+      # (src/python) only regenerates the fixture, which is listed below.
+      # The runtimes' tests do not change it. A push to dev runs on every
+      # change (docs/ci/pr-vs-dev-matrix.md).
       - 'src/python_run/**'
       - 'src/rust/**'
       - 'src/go/**'
@@ -33,31 +41,52 @@ on:
       - 'CMakeLists.txt'
       - 'cmake/**'
       - 'src/wasm/openjtalk-web/**'
+      - 'src/wasm/g2p/**'
       - '!src/python_run/tests/**'
       - '!src/rust/*/tests/**'
       - '!src/go/**/*_test.go'
       - '!src/csharp/*.Tests/**'
       - '!src/cpp/tests/**'
       - '!src/wasm/openjtalk-web/test/**'
+      - '!src/wasm/g2p/test/**'
       - '!src/**/*.md'
+      # dump-wasm runs the runner's node:test file before the dump.
+      - 'src/wasm/openjtalk-web/test/js/test-onnx-parity-runtime.js'
+      # The cases (CASES, onnx_compat_cases.json and its README) and the
+      # models they name: multilingual-test-medium, zero-shot-test and the
+      # small graphs of tests/fixtures/onnx_io_kinds.
       - 'tests/fixtures/audio-corpus/**'
-      # The model every dump synthesizes with (MODEL_PATH / CONFIG_PATH).
+      - 'tests/fixtures/onnx_io_kinds/**'
       - 'test/models/multilingual-test-medium.onnx'
       - 'test/models/multilingual-test-medium.onnx.json'
+      - 'test/models/zero-shot-test.onnx'
+      - 'test/models/zero-shot-test.onnx.json'
+      # What the dumps and the compare job run and judge with.
       - 'docs/spec/audio-parity-contract.toml'
+      - 'docs/spec/onnx-compat-matrix.toml'
       - 'scripts/audio_parity.py'
+      - 'scripts/onnx_parity_driver.py'
+      - 'scripts/onnx_compat_report.py'
       - 'scripts/install_onnxruntime_nuget.sh'
       - '.github/workflows/runtime-parity-deep.yml'
       # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
       - '.github/actions/npm-cache/**'
       - '.github/actions/ort-cache/**'
+      - '.github/actions/nltk-data/**'
       - 'scripts/download_ort_android.sh'
+      - 'scripts/fetch_nltk_data.py'
   # A push runs on the same paths as a pull request: the push to dev runs
   # what pull requests leave out, for the same changes
   # (docs/ci/pr-vs-dev-matrix.md, docs/ci/dev-push-triggers.md).
   push:
     branches: [dev]
     paths:
+      # The code the six dump jobs build and run. The end-to-end cases run
+      # each runtime's G2P from text, so the local @piper-plus/g2p the WASM
+      # dump links (src/wasm/g2p) changes their audio too; the training code
+      # (src/python) only regenerates the fixture, which is listed below.
+      # The runtimes' tests do not change it. A push to dev runs on every
+      # change (docs/ci/pr-vs-dev-matrix.md).
       - 'src/python_run/**'
       - 'src/rust/**'
       - 'src/go/**'
@@ -66,25 +95,40 @@ on:
       - 'CMakeLists.txt'
       - 'cmake/**'
       - 'src/wasm/openjtalk-web/**'
+      - 'src/wasm/g2p/**'
       - '!src/python_run/tests/**'
       - '!src/rust/*/tests/**'
       - '!src/go/**/*_test.go'
       - '!src/csharp/*.Tests/**'
       - '!src/cpp/tests/**'
       - '!src/wasm/openjtalk-web/test/**'
+      - '!src/wasm/g2p/test/**'
       - '!src/**/*.md'
+      # dump-wasm runs the runner's node:test file before the dump.
+      - 'src/wasm/openjtalk-web/test/js/test-onnx-parity-runtime.js'
+      # The cases (CASES, onnx_compat_cases.json and its README) and the
+      # models they name: multilingual-test-medium, zero-shot-test and the
+      # small graphs of tests/fixtures/onnx_io_kinds.
       - 'tests/fixtures/audio-corpus/**'
-      # The model every dump synthesizes with (MODEL_PATH / CONFIG_PATH).
+      - 'tests/fixtures/onnx_io_kinds/**'
       - 'test/models/multilingual-test-medium.onnx'
       - 'test/models/multilingual-test-medium.onnx.json'
+      - 'test/models/zero-shot-test.onnx'
+      - 'test/models/zero-shot-test.onnx.json'
+      # What the dumps and the compare job run and judge with.
       - 'docs/spec/audio-parity-contract.toml'
+      - 'docs/spec/onnx-compat-matrix.toml'
       - 'scripts/audio_parity.py'
+      - 'scripts/onnx_parity_driver.py'
+      - 'scripts/onnx_compat_report.py'
       - 'scripts/install_onnxruntime_nuget.sh'
       - '.github/workflows/runtime-parity-deep.yml'
       # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
       - '.github/actions/npm-cache/**'
       - '.github/actions/ort-cache/**'
+      - '.github/actions/nltk-data/**'
       - 'scripts/download_ort_android.sh'
+      - 'scripts/fetch_nltk_data.py'
   workflow_dispatch:
 
 # A run on dev is not cancelled by the next push: caches are saved on dev only,
@@ -100,12 +144,9 @@ permissions:
   pull-requests: write
 
 env:
-  MODEL_PATH: test/models/multilingual-test-medium.onnx
-  CONFIG_PATH: test/models/multilingual-test-medium.onnx.json
-  FIXTURE: tests/fixtures/audio-corpus/parity/deterministic_phoneme_ids.jsonl
-  # ONNX Runtime version pinned to match .github/workflows/go-ci.yml so the
-  # Go runtime can dlopen the same .so the production CI does.
-  ORT_VERSION: '1.24.4'
+  # Every case of the ONNX compatibility fixture (models, inputs, scales,
+  # environment), generated by scripts/build_onnx_compat_cases.py.
+  CASES: tests/fixtures/audio-corpus/parity/onnx_compat_cases.json
 
 jobs:
   dump-python:
@@ -119,7 +160,7 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v6.1.0
       - uses: actions/setup-python@v6.3.0
@@ -132,24 +173,29 @@ jobs:
           pip install --no-cache-dir uv
           uv pip install --system -e "src/python_run[cpu]"
 
-      - name: Synthesize via --json-input
+      # The English G2P of the end-to-end cases (the vendored g2p_en) reads
+      # NLTK data: a pinned nltk_data commit with sha256 checks (#1076);
+      # exports NLTK_DATA. Japanese uses pyopenjtalk-plus's bundled
+      # dictionary and Chinese pypinyin's.
+      - name: Fetch pinned NLTK data
+        uses: ./.github/actions/nltk-data
+
+      - name: Synthesize every case
         run: |
-          mkdir -p /tmp/parity
-          # piper-plus is the installed entry point name; use the module path
-          # to avoid bin shadowing if multiple wheels are present.
-          python -m piper_plus \
-            --model "$MODEL_PATH" \
-            --config "$CONFIG_PATH" \
-            --json-input \
-            --noise-scale 0 --noise-w 0 --length-scale 1 --sentence-silence 0 \
-            --output-file /tmp/parity/python.wav \
-            < "$FIXTURE"
-          ls -lh /tmp/parity/python.wav
+          # The driver runs `python -m piper_plus` (the module path avoids bin
+          # shadowing if multiple wheels are present).
+          python scripts/onnx_parity_driver.py run --runtime python \
+            --executable python \
+            --cases "$CASES" --out /tmp/parity/python --commit "$GITHUB_SHA"
+
+      - name: Check the dump
+        run: python scripts/onnx_parity_driver.py validate-dump /tmp/parity/python --cases "$CASES"
 
       - uses: actions/upload-artifact@v7.0.2
+        if: always()
         with:
-          name: parity-wav-python
-          path: /tmp/parity/python.wav
+          name: onnx-compat-dump-python
+          path: /tmp/parity/python
           retention-days: 7
 
   dump-rust:
@@ -163,7 +209,7 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: src/rust
@@ -182,27 +228,29 @@ jobs:
       - name: Build piper-plus-cli (release)
         run: cargo build --release -p piper-plus-cli
 
-      - name: Synthesize via JSONL stdin
+      - uses: actions/setup-python@v6.3.0
+        with:
+          python-version: "3.13"
+
+      - name: Synthesize every case
         working-directory: ${{ github.workspace }}
         run: |
-          mkdir -p /tmp/parity
-          # Rust CLI auto-detects JSONL when --text is absent and stdin is
-          # piped; --output-file overrides per-line output_file when missing.
           # Binary name is `piper-plus-cli` (Cargo.toml package name; no
-          # [[bin]] override).
-          ./src/rust/target/release/piper-plus-cli \
-            --model "$MODEL_PATH" \
-            --config "$CONFIG_PATH" \
-            --output-file /tmp/parity/rust.wav \
-            --noise-scale 0 --noise-w 0 --length-scale 1 --sentence-silence 0 \
-            --no-warmup \
-            < "$FIXTURE"
-          ls -lh /tmp/parity/rust.wav
+          # [[bin]] override). The Japanese dictionary (naist-jdic), the CMU
+          # dictionary and the pinyin tables are built into it.
+          python scripts/onnx_parity_driver.py run --runtime rust \
+            --executable "$GITHUB_WORKSPACE/src/rust/target/release/piper-plus-cli" \
+            --cases "$CASES" --out /tmp/parity/rust --commit "$GITHUB_SHA"
+
+      - name: Check the dump
+        working-directory: ${{ github.workspace }}
+        run: python scripts/onnx_parity_driver.py validate-dump /tmp/parity/rust --cases "$CASES"
 
       - uses: actions/upload-artifact@v7.0.2
+        if: always()
         with:
-          name: parity-wav-rust
-          path: /tmp/parity/rust.wav
+          name: onnx-compat-dump-rust
+          path: /tmp/parity/rust
           retention-days: 7
 
   dump-go:
@@ -216,7 +264,13 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
+    env:
+      # ONNX Runtime version pinned to match .github/workflows/go-ci.yml so
+      # the Go runtime can dlopen the same .so the production CI does. Only
+      # here: the driver records ORT_VERSION as the dump's ORT version, and
+      # the other runtimes bring their own ONNX Runtime.
+      ORT_VERSION: '1.24.4'
     steps:
       - uses: actions/checkout@v6.1.0
       - uses: actions/setup-go@v6.5.0
@@ -241,32 +295,63 @@ jobs:
           platform: linux-x64
           dest: ${{ github.workspace }}/onnxruntime
 
-      - name: Build piper-plus (Go CLI)
+      # Japanese text needs the `openjtalk` build tag (CGo + libopenjtalk);
+      # without it the Go CLI refuses `--language ja`. The same build, key
+      # and path as the `openjtalk` job of go-ci.yml, so either workflow's
+      # entry (saved on dev only, #1099) serves both. The build also leaves
+      # the post9 dictionary in openjtalk/dic.
+      - name: Restore OpenJTalk
+        id: cache-openjtalk
+        uses: actions/cache/restore@v5.1.0
+        with:
+          path: ${{ runner.temp }}/openjtalk
+          key: openjtalk-${{ runner.os }}-${{ hashFiles('src/go/scripts/build-openjtalk.sh') }}
+      - name: Build OpenJTalk (same script as src/go/docker/Dockerfile)
+        if: steps.cache-openjtalk.outputs.cache-hit != 'true'
         working-directory: src/go
-        run: go build -o /tmp/piper-plus-go ./cmd/piper-plus
+        run: bash scripts/build-openjtalk.sh "$RUNNER_TEMP/openjtalk-work" "$RUNNER_TEMP/openjtalk/install" "$RUNNER_TEMP/openjtalk/dic"
+      - name: Save OpenJTalk (dev only)
+        if: github.ref == 'refs/heads/dev' && steps.cache-openjtalk.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5.1.0
+        with:
+          path: ${{ runner.temp }}/openjtalk
+          key: ${{ steps.cache-openjtalk.outputs.cache-primary-key }}
 
-      - name: Synthesize via --json-input
+      - name: Build piper-plus (Go CLI, openjtalk tag)
+        working-directory: src/go
+        run: |
+          OJ=$RUNNER_TEMP/openjtalk
+          export CGO_ENABLED=1
+          export CGO_CFLAGS="-I$OJ/install/include/openjtalk"
+          export CGO_LDFLAGS="-L$OJ/install/lib -lopenjtalk -lstdc++ -lm"
+          go build -tags openjtalk -o /tmp/piper-plus-go ./cmd/piper-plus
+
+      - uses: actions/setup-python@v6.3.0
+        with:
+          python-version: "3.13"
+
+      - name: Synthesize every case
         env:
           ONNX_RUNTIME_SHARED_LIBRARY_PATH: ${{ github.workspace }}/onnxruntime/lib/libonnxruntime.so
         run: |
-          mkdir -p /tmp/parity
-          # Go CLI の JSONL mode は --output-file を無視し --output-dir に
-          # line_001.wav (連番) を書く設計 (src/go/cmd/piper-plus/main.go:425)。
-          # parity gate のために rename して go.wav に揃える。
-          /tmp/piper-plus-go \
-            --model "$MODEL_PATH" \
-            --config "$CONFIG_PATH" \
-            --json-input \
-            --noise-scale 0 --noise-w 0 --length-scale 1 --sentence-silence 0 \
-            --output-dir /tmp/parity/go-out \
-            < "$FIXTURE"
-          mv /tmp/parity/go-out/line_001.wav /tmp/parity/go.wav
-          ls -lh /tmp/parity/go.wav
+          # The Go CLI reads the CMU dictionary and the pinyin tables from
+          # disk (the canonical copies) and the OpenJTalk dictionary from the
+          # build above. In JSONL mode it writes --output-dir/line_001.wav;
+          # the driver moves it to <case>/audio.wav.
+          export OPENJTALK_DICTIONARY_PATH="$RUNNER_TEMP/openjtalk/dic"
+          export PIPER_PLUS_DICTIONARIES_PATH="$GITHUB_WORKSPACE/src/rust/piper-plus-g2p/data"
+          python scripts/onnx_parity_driver.py run --runtime go \
+            --executable /tmp/piper-plus-go \
+            --cases "$CASES" --out /tmp/parity/go --commit "$GITHUB_SHA"
+
+      - name: Check the dump
+        run: python scripts/onnx_parity_driver.py validate-dump /tmp/parity/go --cases "$CASES"
 
       - uses: actions/upload-artifact@v7.0.2
+        if: always()
         with:
-          name: parity-wav-go
-          path: /tmp/parity/go.wav
+          name: onnx-compat-dump-go
+          path: /tmp/parity/go
           retention-days: 7
 
   dump-csharp:
@@ -280,7 +365,7 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6.1.0
       - uses: actions/setup-dotnet@v5.4.0
@@ -290,22 +375,38 @@ jobs:
       - name: Build PiperPlus.Cli (release)
         run: dotnet build src/csharp/PiperPlus.Cli/PiperPlus.Cli.csproj -c Release
 
-      - name: Synthesize via --json-input
+      # The post9 OpenJTalk dictionary of go-ci.yml's OpenJTalk entry (the
+      # one dump-go uses), restored only. On a miss the CLI downloads the
+      # same post9 dictionary itself (DictionaryManager).
+      - name: Restore OpenJTalk (its dictionary)
+        uses: actions/cache/restore@v5.1.0
+        with:
+          path: ${{ runner.temp }}/openjtalk
+          key: openjtalk-${{ runner.os }}-${{ hashFiles('src/go/scripts/build-openjtalk.sh') }}
+
+      - uses: actions/setup-python@v6.3.0
+        with:
+          python-version: "3.13"
+
+      - name: Synthesize every case
         run: |
-          mkdir -p /tmp/parity
-          dotnet run --project src/csharp/PiperPlus.Cli/PiperPlus.Cli.csproj -c Release --no-build -- \
-            --model "$MODEL_PATH" \
-            --config "$CONFIG_PATH" \
-            --json-input \
-            --noise-scale 0 --noise-w 0 --length-scale 1 --sentence-silence 0 \
-            --output-file /tmp/parity/csharp.wav \
-            < "$FIXTURE"
-          ls -lh /tmp/parity/csharp.wav
+          # The CMU dictionary and the pinyin tables are embedded in the CLI.
+          if [ -s "$RUNNER_TEMP/openjtalk/dic/sys.dic" ]; then
+            export OPENJTALK_DICTIONARY_PATH="$RUNNER_TEMP/openjtalk/dic"
+          fi
+          python scripts/onnx_parity_driver.py run --runtime csharp \
+            --executable dotnet \
+            --executable-arg "$GITHUB_WORKSPACE/src/csharp/PiperPlus.Cli/bin/Release/net10.0/PiperPlus.Cli.dll" \
+            --cases "$CASES" --out /tmp/parity/csharp --commit "$GITHUB_SHA"
+
+      - name: Check the dump
+        run: python scripts/onnx_parity_driver.py validate-dump /tmp/parity/csharp --cases "$CASES"
 
       - uses: actions/upload-artifact@v7.0.2
+        if: always()
         with:
-          name: parity-wav-csharp
-          path: /tmp/parity/csharp.wav
+          name: onnx-compat-dump-csharp
+          path: /tmp/parity/csharp
           retention-days: 7
 
   dump-cpp:
@@ -319,7 +420,7 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v6.1.0
 
@@ -333,23 +434,40 @@ jobs:
           mkdir -p build
           cd build
           cmake -DCMAKE_BUILD_TYPE=Release ..
-          make -j"$(nproc)" piper
+          # openjtalk_dic_download extracts the post9 dictionary to
+          # build/share/open_jtalk/dic (cmake/ExternalDeps.cmake). No target
+          # depends on it, so `make piper` alone leaves it out; the full
+          # build of _build-test-cpp.yml gets it through `all`.
+          make -j"$(nproc)" piper openjtalk_dic_download
 
-      - name: Synthesize via --json-input
+      - uses: actions/setup-python@v6.3.0
+        with:
+          python-version: "3.13"
+
+      - name: Synthesize every case
         run: |
-          mkdir -p /tmp/parity
-          ./build/piper-plus \
-            --model "$MODEL_PATH" \
-            --json-input \
-            --noise_scale 0 --noise_w 0 --length_scale 1 --sentence_silence 0 \
-            --output_file /tmp/parity/cpp.wav \
-            < "$FIXTURE"
-          ls -lh /tmp/parity/cpp.wav
+          # cmake extracts the post9 OpenJTalk dictionary to
+          # build/share/open_jtalk/dic (cmake/ExternalDeps.cmake), which the
+          # binary in build/ does not look for on its own; the CMU dictionary
+          # and the pinyin tables are read from disk (the canonical copies).
+          if [ ! -s build/share/open_jtalk/dic/sys.dic ]; then
+            echo "::error::cmake did not extract the post9 dictionary to build/share/open_jtalk/dic"
+            exit 1
+          fi
+          export OPENJTALK_DICTIONARY_PATH="$GITHUB_WORKSPACE/build/share/open_jtalk/dic"
+          export PIPER_PLUS_DICTIONARIES_PATH="$GITHUB_WORKSPACE/src/rust/piper-plus-g2p/data"
+          python scripts/onnx_parity_driver.py run --runtime cpp \
+            --executable "$GITHUB_WORKSPACE/build/piper-plus" \
+            --cases "$CASES" --out /tmp/parity/cpp --commit "$GITHUB_SHA"
+
+      - name: Check the dump
+        run: python scripts/onnx_parity_driver.py validate-dump /tmp/parity/cpp --cases "$CASES"
 
       - uses: actions/upload-artifact@v7.0.2
+        if: always()
         with:
-          name: parity-wav-cpp
-          path: /tmp/parity/cpp.wav
+          name: onnx-compat-dump-cpp
+          path: /tmp/parity/cpp
           retention-days: 7
 
   dump-wasm:
@@ -363,7 +481,9 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # 30: the release build of the Rust WASM G2P below (a few minutes
+    # without the cache entry) comes before the cases.
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: src/wasm/openjtalk-web
@@ -382,24 +502,25 @@ jobs:
           mode: restore
           dependency-path: src/wasm/openjtalk-web/package-lock.json
 
-      - name: Install onnxruntime-node (no full npm install)
-        # The full `npm install` triggers WASM build dependencies that are
-        # unrelated to the parity gate. We only need onnxruntime-node for
-        # bin/piper-cli.js to load the model. Install the version that
-        # package-lock.json records: an unpinned install took each new release,
-        # and onnxruntime-node 1.31.1 reached npm before its NuGet GPU package,
-        # so its install script failed on every run.
+      - name: Install the npm dependencies and the local @piper-plus/g2p
+        # The runner imports the package's public API (src/index.js) and the
+        # ONNX Runtime packages at the versions package-lock.json records
+        # (`npm ci`; an unpinned install took each new release, and
+        # onnxruntime-node 1.31.1 reached npm before its NuGet GPU package).
+        # --ignore-scripts: no install script downloads a GPU build or a
+        # browser. The end-to-end cases run the G2P of this commit, so the
+        # local @piper-plus/g2p replaces the registry one (CLAUDE.md, npm).
         run: |
           set -euo pipefail
-          version="$(node -p "require('./package-lock.json').packages['node_modules/onnxruntime-node'].version")"
           for attempt in 1 2 3; do
-            echo "Installing native ONNX Runtime Node package (attempt ${attempt}/3)"
-            if npm install --no-save --no-package-lock "onnxruntime-node@${version}"; then
+            echo "Installing the npm dependencies (attempt ${attempt}/3)"
+            if npm ci --ignore-scripts --no-audit --no-fund &&
+               npm install --ignore-scripts --no-save --no-audit --no-fund "@piper-plus/g2p@file:../g2p"; then
               exit 0
             fi
             if [ "$attempt" -lt 3 ]; then sleep 15; fi
           done
-          echo "onnxruntime-node install failed after 3 attempts" >&2
+          echo "npm install failed after 3 attempts" >&2
           exit 1
 
       - name: Save npm cache (dev only)
@@ -408,23 +529,86 @@ jobs:
           mode: save
           dependency-path: src/wasm/openjtalk-web/package-lock.json
 
-      - name: Synthesize via bin/piper-cli.js
+      - name: Test the runner
+        # The runner's own node:test file (dump schema, skipped / failed
+        # cases, exit codes) on a few cases, before it writes the dump the
+        # compare job judges.
+        run: node --test test/js/test-onnx-parity-runtime.js
+
+      # The end-to-end ja / zh cases need the Rust WASM G2P (piper-wasm with
+      # the dictionaries built in); without it the runner skips them. The
+      # same build as the multilingual variant of build-wasm-reusable.yml.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      # Restore the entry of build-wasm-reusable.yml (shared-key
+      # wasm-release, written by its multilingual variant on dev) and leave
+      # the write to it (docs/ci/actions-cache.md).
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src/rust -> target
+          shared-key: wasm-release
+          save-if: false
+
+      - name: Install wasm-pack
+        # The prebuilt binary at the pin of build-wasm-reusable.yml and
+        # rust-tests.yml (taiki-e/install-action, #991).
+        uses: taiki-e/install-action@v2.91.8
+        with:
+          tool: wasm-pack@0.15.0
+
+      - name: Build the Rust WASM G2P (multilingual)
+        working-directory: src/rust/piper-wasm
+        run: wasm-pack build --target web --release --out-dir /tmp/wasm-g2p -- --features multilingual
+
+      - uses: actions/setup-python@v6.3.0
+        with:
+          python-version: "3.13"
+
+      - name: Synthesize every case
         working-directory: ${{ github.workspace }}
         run: |
-          mkdir -p /tmp/parity
-          node src/wasm/openjtalk-web/bin/piper-cli.js \
-            --model "$MODEL_PATH" \
-            --config "$CONFIG_PATH" \
-            --json-input \
-            --noise-scale 0 --noise-w 0 --length-scale 1 \
-            --output-file /tmp/parity/wasm.wav \
-            < "$FIXTURE"
-          ls -lh /tmp/parity/wasm.wav
+          # The public API (PiperPlus, synthesizeStreaming, AudioResult.timing
+          # and the text path), as public-base-runtime.mjs; the Node parity
+          # bin reads JSONL only. Writes the same report.json as the driver.
+          # --wasm-g2p: the Rust WASM G2P built above.
+          # The runner exits 1 when a case is not ok. A `skipped` case is one
+          # the API cannot run (a speaker id other than 0: feature-matrix.toml
+          # speaker_select), recorded in report.json; the compare job judges
+          # it against the matrix (a gap cell, or a fail), so only a `failed`
+          # case, or no report, fails this job.
+          rc=0
+          node src/wasm/openjtalk-web/scripts/onnx-parity-runtime.mjs \
+            --cases "$CASES" --out /tmp/parity/wasm --commit "$GITHUB_SHA" \
+            --wasm-g2p /tmp/wasm-g2p || rc=$?
+          if [ "$rc" -ne 0 ]; then
+            python - /tmp/parity/wasm/report.json "$rc" <<'PY'
+          import json
+          import sys
+
+          path, rc = sys.argv[1], int(sys.argv[2])
+          try:
+              cases = json.load(open(path, encoding="utf-8"))["cases"]
+          except (OSError, ValueError, KeyError) as error:
+              sys.exit(f"the runner exited {rc} without a readable report: {error}")
+          failed = [c["key"] for c in cases if c["status"] not in ("ok", "skipped")]
+          skipped = [c["key"] for c in cases if c["status"] == "skipped"]
+          if failed or not skipped:
+              sys.exit(f"the runner exited {rc}; failed case(s): {', '.join(failed) or 'none'}")
+          print(f"::notice::{len(skipped)} case(s) skipped, judged by compare: {', '.join(skipped)}")
+          PY
+          fi
+
+      - name: Check the dump
+        working-directory: ${{ github.workspace }}
+        run: python scripts/onnx_parity_driver.py validate-dump /tmp/parity/wasm --cases "$CASES"
 
       - uses: actions/upload-artifact@v7.0.2
+        if: always()
         with:
-          name: parity-wav-wasm
-          path: /tmp/parity/wasm.wav
+          name: onnx-compat-dump-wasm
+          path: /tmp/parity/wasm
           retention-days: 7
 
   compare:
@@ -443,61 +627,67 @@ jobs:
       vars.CIRCLECI_PR_OFFLOAD != 'false') &&
       !cancelled() }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6.1.0
       - uses: actions/setup-python@v6.3.0
         with:
-          # Match dump-python (3.13). Both producer and compare side run on
-          # the same Python interpreter to avoid latent numpy/scipy ABI
-          # drift in tier 2/3 comparison. Issue #527 unified all default
-          # Python to 3.13.
+          # Match the dumps (3.13), so producer and judge read WAV and TOML
+          # with the same interpreter (Issue #527 unified the default to 3.13).
           python-version: "3.13"
 
-      - name: Validate contract toml
-        # The script raises if any threshold is 0 / missing, so this step is
-        # itself the meta-gate: a contract drift fails before any audio is
-        # touched.
-        run: python scripts/audio_parity.py compare --help >/dev/null
+      - name: Check the matrix against the fixture
+        # Before any audio: a duplicated cell, a gap without a reason, a case
+        # whose cell the matrix does not define, or a max_gaps drift fails
+        # here (exit 2), not as a wall of red cells.
+        run: python scripts/onnx_compat_report.py check-matrix --matrix docs/spec/onnx-compat-matrix.toml --cases "$CASES"
 
-      - name: Download per-runtime wav artifacts
+      - name: Download the per-runtime dumps
         uses: actions/download-artifact@v8.0.2
         with:
           path: /tmp/parity-artifacts
-          pattern: parity-wav-*
+          pattern: onnx-compat-dump-*
           merge-multiple: false
 
-      - name: Run audio_parity.py compare
+      - name: Judge every cell
+        env:
+          # How to run the judgement again, recorded in the report. In env:
+          # the step itself runs no gh command.
+          RERUN_COMMAND: gh workflow run runtime-parity-deep.yml --ref dev
         run: |
           mkdir -p /tmp/parity
-          # 注: argparse の `nargs="*"` は同名 flag が複数回現れると
-          # 最後の値で上書きする (Phase 2 のサイレントバグ 原因)。
-          # 6 runtime を「単一 --inputs に複数 RUNTIME=PATH」で渡す。
-          declare -a INPUTS=()
-          for r in python rust go csharp cpp wasm; do
-            wav="/tmp/parity-artifacts/parity-wav-${r}/${r}.wav"
-            if [ -f "$wav" ]; then
-              INPUTS+=("${r}=${wav}")
-            else
-              echo "ERROR: $wav missing — runtime ${r} did not produce a WAV; compare will fail."
-            fi
-          done
-          echo "Collected inputs (${#INPUTS[@]} runtimes): ${INPUTS[*]}"
-          python scripts/audio_parity.py compare \
-            --inputs "${INPUTS[@]}" \
-            --output /tmp/parity/parity-diff.md \
-            --fail-on-mismatch \
-            --require-all-runtimes || rc=$?
+          # A dump directory is the one holding report.json (the report reads
+          # the runtime from it). A runtime without one is not passed: with
+          # --require-all its cells are unverified and fail the job.
+          declare -a DUMPS=()
+          while IFS= read -r report; do
+            DUMPS+=("$(dirname "$report")")
+          done < <(find /tmp/parity-artifacts -maxdepth 2 -name report.json | sort)
+          echo "Dumps (${#DUMPS[@]}): ${DUMPS[*]}"
+          if [ "${#DUMPS[@]}" -eq 0 ]; then
+            echo "No runtime produced a dump." | tee /tmp/parity/parity-diff.md
+            exit 1
+          fi
+          python scripts/onnx_compat_report.py --dumps "${DUMPS[@]}" \
+            --producer runtime-parity-deep:compare --require-all \
+            --cases "$CASES" --matrix docs/spec/onnx-compat-matrix.toml \
+            --contract docs/spec/audio-parity-contract.toml \
+            --out /tmp/parity/onnx-compat-report.json --markdown /tmp/parity/parity-diff.md \
+            --commit "$GITHUB_SHA" --event "$GITHUB_EVENT_NAME" \
+            --rerun "$RERUN_COMMAND" || rc=$?
           cat /tmp/parity/parity-diff.md
           exit "${rc:-0}"
+
+      - name: Write report to job summary
+        if: always()
+        run: |
+          if [ -f /tmp/parity/parity-diff.md ]; then
+            cat /tmp/parity/parity-diff.md >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       # Fork PRs get a read-only GITHUB_TOKEN, so the comment would fail and
       # take the job down. They read the report in the job summary instead
       # (pre-commit hook fork-pr-comment-guard).
-      - name: Write report to job summary
-        if: always() && github.event_name == 'pull_request'
-        run: cat /tmp/parity/parity-diff.md >> "$GITHUB_STEP_SUMMARY"
-
       - name: Post sticky comment
         if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         uses: marocchino/sticky-pull-request-comment@v3.0.5
@@ -505,12 +695,13 @@ jobs:
           header: runtime-parity-deep
           path: /tmp/parity/parity-diff.md
 
-      - name: Upload diff + wavs
+      - name: Upload the report and the dumps
         uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
           name: runtime-parity-deep-${{ github.run_id }}
           path: |
+            /tmp/parity/onnx-compat-report.json
             /tmp/parity/parity-diff.md
-            /tmp/parity-artifacts/**/*.wav
+            /tmp/parity-artifacts/**
           retention-days: 30

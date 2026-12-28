@@ -94,6 +94,7 @@ on:
       - Linux ARMv7 release verification
       - Memory regression (per-language)
       - Model Card Generation
+      - ONNX Released Runtime
       - Parity Hub
       - PR metadata
       - Pre-commit

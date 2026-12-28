@@ -1050,10 +1050,12 @@ jobs:
       - setup-step-runner
       - bundle-select: { circleci_job: bundle-cross-runtime }
       # build-essential: cargo and cgo (dump-rust, dump-go, rust-integration).
-      # cmake: `cmake -E tar` of the ONNX Runtime NuGet install (ort-cache).
+      # cmake: `cmake -E tar` of the ONNX Runtime NuGet install (ort-cache)
+      # and the OpenJTalk build of dump-go. wget: src/go/scripts/build-openjtalk.sh
+      # fetches the post9 sdist with it when the OpenJTalk entry below misses.
       # ICU (icu: true): .NET (dump-csharp, csharp-integration). ccache: below. The
       # C++ jobs install their own build tools.
-      - bundle-prepare: { apt: build-essential cmake ccache, icu: true }
+      - bundle-prepare: { apt: build-essential cmake ccache wget, icu: true }
       - run:
           name: Put ccache first on the PATH and record the ccache key
           command: |
@@ -1074,6 +1076,21 @@ jobs:
           keys:
             - v1-bundle-cross-runtime-deps-{{ arch }}-{{ checksum "/tmp/bundle-deps-key" }}
             - v1-bundle-cross-runtime-deps-{{ arch }}-
+      # The OpenJTalk build (src/go/scripts/build-openjtalk.sh) dump-go and
+      # dump-csharp restore as go-ci.yml's Actions cache entry, and the NLTK
+      # data of .github/actions/nltk-data (dump-python). RUNNER_TEMP keeps
+      # them between the bundle's jobs (KEEP_TEMP of
+      # scripts/run_offload_bundle.py). The step runner takes a present path
+      # for a cache hit without reading the key, so each has the exact key of
+      # its build script and no prefix fallback, as go-openjtalk: a changed
+      # script builds again instead of reusing the old entry.
+      - restore_cache:
+          keys:
+            - v1-bundle-cross-runtime-openjtalk-{{ arch }}-{{ checksum "src/go/scripts/build-openjtalk.sh" }}
+      - restore_cache:
+          # fetch_nltk_data.py also re-checks the sha256 of every zip.
+          keys:
+            - v1-bundle-cross-runtime-nltk-data-{{ checksum "scripts/fetch_nltk_data.py" }}-{{ checksum ".github/actions/nltk-data/action.yml" }}
       - run:
           name: Reset the ccache statistics
           command: ccache -z
@@ -1109,6 +1126,17 @@ jobs:
             - /home/circleci/.npm
             - /home/circleci/.cache/uv
             - /tmp/run-steps/tmp/ort-cache
+            # The post9 OpenJTalk dictionary the C# CLI downloads for the
+            # end-to-end cases of dump-csharp (DictionaryManager's data dir)
+            - /home/circleci/.local/share/piper-plus
+      - save_cache:
+          key: v1-bundle-cross-runtime-openjtalk-{{ arch }}-{{ checksum "src/go/scripts/build-openjtalk.sh" }}
+          paths:
+            - /tmp/run-steps/tmp/openjtalk
+      - save_cache:
+          key: v1-bundle-cross-runtime-nltk-data-{{ checksum "scripts/fetch_nltk_data.py" }}-{{ checksum ".github/actions/nltk-data/action.yml" }}
+          paths:
+            - /tmp/run-steps/tmp/nltk_data
 
 workflows:
   pr-offload:

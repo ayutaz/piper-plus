@@ -95,6 +95,22 @@ COPY_SITES: dict[str, dict[str, str]] = {
             "reference audio archive of the public base runtime check; not "
             "a model artifact"
         ),
+        "a5a91abb7de0f104358a25aded480ddacf1ff0762886325886ec406a2e86aab3": (
+            "upstream rhasspy/piper-voices en_US-amy-low.onnx at the v1.0.0 "
+            "commit; not a piper-plus model, so not in the manifest"
+        ),
+        "2250a9a605b8dc35a116717fadc5056695dd809e34a15d02f72a0f52d53d3ebb": (
+            "upstream rhasspy/piper-voices en_US-amy-low.onnx.json at the "
+            "v1.0.0 commit; not a piper-plus model"
+        ),
+        "d6dab6f3b92db43ea3f78c7f20dc8eadb47a1f15d8a1c9d451cf3ccd201a2f66": (
+            "upstream rhasspy/piper-voices en_GB-semaine-medium.onnx at the "
+            "v1.0.0 commit; not a piper-plus model, so not in the manifest"
+        ),
+        "6425dcb878684043b77d772b173ae006d86a583b110303edda48b8438ecee5ee": (
+            "upstream rhasspy/piper-voices en_GB-semaine-medium.onnx.json at "
+            "the v1.0.0 commit; not a piper-plus model"
+        ),
     },
     "scripts/tsukuyomi_release/publish_bundle.py": {},
     "src/csharp/PiperPlus.Core.Tests/CampplusParityTests.cs": {},

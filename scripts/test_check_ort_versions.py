@@ -613,6 +613,8 @@ ORT_CACHE_GO_WORKFLOWS = [
     ".github/workflows/go-ci.yml",
     ".github/workflows/public-base-runtime.yml",
     ".github/workflows/runtime-parity-deep.yml",
+    # The released Go CLI of the ONNX compatibility check (#1442).
+    ".github/workflows/onnx-released-runtime.yml",
 ]
 
 
@@ -838,7 +840,7 @@ def test_real_repository_passes(cov, monkeypatch, capsys):
 # ---------------------------------------------------------------------------
 # Issue #1133: the Go runtime loads the ORT shared library from the official
 # NuGet package, and its version (1.24.4 today) was written out in five
-# places that no gate compared. The Go floor check only reads go.mod, which
+# places that no gate compared (six since onnx-released-runtime.yml, #1442). The Go floor check only reads go.mod, which
 # pins the ``onnxruntime_go`` binding, not the library it dlopens.
 # ---------------------------------------------------------------------------
 
@@ -847,18 +849,19 @@ _GO_SITES = [
     ".github/workflows/runtime-parity-deep.yml",
     ".github/workflows/public-base-runtime.yml",
     ".github/workflows/multi-runtime-rtf.yml",
+    ".github/workflows/onnx-released-runtime.yml",
     "src/go/docker/Dockerfile",
 ]
 _GO_VERSION_NOW = "1.24.4"
 
 
-def test_go_shared_lib_targets_are_the_five_sites(cov):
+def test_go_shared_lib_targets_are_the_six_sites(cov):
     assert sorted(str(p) for p in cov.GO_SHARED_LIB_TARGETS) == sorted(_GO_SITES)
     assert cov.GO_SHARED_LIB_SOURCE in cov.GO_SHARED_LIB_TARGETS
 
 
 def _go_fixture(cov, monkeypatch, tmp_path, edit=None, nuget_edit=None):
-    """Copy the five real Go sites and the NuGet install script into
+    """Copy the six real Go sites and the NuGet install script into
     ``tmp_path``, apply ``edit(rel_path, text) -> text`` to each, point the
     gate at the copies and run ``main()`` with only the Go group active."""
     remap: dict[Path, Path] = {}
@@ -904,7 +907,7 @@ def test_go_shared_lib_real_copies_pass(cov, monkeypatch, tmp_path, capsys):
 
 @pytest.mark.parametrize("site", _GO_SITES)
 def test_go_shared_lib_one_site_drift_fails(cov, monkeypatch, tmp_path, capsys, site):
-    """Only one of the five sites moves to another version."""
+    """Only one of the six sites moves to another version."""
 
     def edit(rel, text):
         if rel != site:
@@ -919,7 +922,7 @@ def test_go_shared_lib_one_site_drift_fails(cov, monkeypatch, tmp_path, capsys, 
 
 
 def test_go_shared_lib_below_canonical_fails(cov, monkeypatch, tmp_path, capsys):
-    """All five agree, the NuGet table knows the version, but it is below the
+    """All six agree, the NuGet table knows the version, but it is below the
     C++ canonical (1.20.0)."""
     rc = _go_fixture(
         cov,
@@ -967,7 +970,7 @@ def test_go_shared_lib_scoped_step_missing_fails(cov, monkeypatch, tmp_path, cap
 def test_go_shared_lib_version_missing_from_nuget_table_fails(
     cov, monkeypatch, tmp_path, capsys
 ):
-    """All five moved together to a version whose SHA-512 the install script
+    """All six moved together to a version whose SHA-512 the install script
     does not have: CI would fail at download time, so the gate must too."""
     rc = _go_fixture(
         cov,

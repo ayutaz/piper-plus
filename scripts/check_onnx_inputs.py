@@ -34,6 +34,12 @@ Usage
     python scripts/check_onnx_inputs.py --signature model.onnx
     python scripts/check_onnx_inputs.py --variant zero-shot-multilingual-prosody model.onnx
 
+    # Signature mode also checks rules that do not depend on the kind: IR
+    # version, operator domains, the operator allowlist, default-valued
+    # inputs and precision ([graph] / [precision] of the spec). The streaming
+    # encoder / decoder of export_onnx_streaming.py are kinds too:
+    python scripts/check_onnx_inputs.py --variant streaming-encoder encoder.onnx
+
 Exit codes
 ----------
     0 — model is fine for distribution
@@ -167,11 +173,21 @@ def _axis(dim) -> int | str:
     return dim.dim_param or "?"
 
 
+DEFAULT_DOMAINS = ("", "ai.onnx")
+
+# IR 4 stopped requiring every initializer to be a graph input; from then on
+# a graph input with an initializer of the same name has a default value.
+_IR_DEFAULTS = 4
+
+
 def read_signature(onnx_path: Path) -> dict:
-    """The opset and the declared inputs / outputs of an ONNX file.
+    """The opset, IR version, operators and declared inputs / outputs.
 
     Reads the graph proto only (no external data, no session), so a model
-    that onnxruntime cannot load is still described.
+    that onnxruntime cannot load is still described. ``inputs`` holds every
+    input a caller can feed: from IR 4 on, an input with an initializer of
+    the same name too (listed again in ``defaults``); before IR 4 every
+    weight was also listed as a graph input, and those are left out.
     """
     import onnx
 
@@ -181,34 +197,137 @@ def read_signature(onnx_path: Path) -> dict:
         out = {}
         for value in values:
             tensor_type = value.type.tensor_type
-            dtype = DTYPE_NAMES.get(
-                tensor_type.elem_type, f"type{tensor_type.elem_type}"
-            )
-            shape = (
-                [_axis(d) for d in tensor_type.shape.dim]
-                if tensor_type.HasField("shape")
-                else None
-            )
-            out[value.name] = (dtype, shape)
+            out[value.name] = (_dtype_name(tensor_type.elem_type), _shape(tensor_type))
         return out
 
     initializers = {init.name for init in model.graph.initializer}
+    inputs = tensors(model.graph.input)
+    if model.ir_version >= _IR_DEFAULTS:
+        defaults = {name for name in inputs if name in initializers}
+    else:
+        inputs = {k: v for k, v in inputs.items() if k not in initializers}
+        defaults = set()
     opset = next(
-        (o.version for o in model.opset_import if o.domain in ("", "ai.onnx")),
+        (o.version for o in model.opset_import if o.domain in DEFAULT_DOMAINS),
         None,
     )
     return {
         "opset": opset,
-        # Old exporters list initializers as graph inputs; they are not fed.
-        "inputs": {
-            k: v for k, v in tensors(model.graph.input).items() if k not in initializers
-        },
+        "ir_version": model.ir_version,
+        "opset_domains": sorted({o.domain for o in model.opset_import}),
+        "ops": _operators(model.graph),
+        "initializer_dtypes": sorted(
+            {_dtype_name(init.data_type) for init in model.graph.initializer}
+        ),
+        "inputs": inputs,
+        "defaults": defaults,
         "outputs": tensors(model.graph.output),
     }
 
 
-def expected_signature(spec: dict, variant: dict) -> dict:
-    """``{"inputs": {name: (dtype, shape)}, "outputs": ...}`` of one kind."""
+def _dtype_name(elem_type: int) -> str:
+    return DTYPE_NAMES.get(elem_type, f"type{elem_type}")
+
+
+def _shape(tensor_type) -> list | None:
+    if not tensor_type.HasField("shape"):
+        return None
+    return [_axis(d) for d in tensor_type.shape.dim]
+
+
+def _operators(graph) -> set[tuple[str, str]]:
+    """``(domain, op_type)`` of every node, nodes in If / Loop / Scan bodies too."""
+    import onnx
+
+    found = set()
+    for node in graph.node:
+        found.add((node.domain, node.op_type))
+        for attr in node.attribute:
+            if attr.type == onnx.AttributeProto.GRAPH:
+                found |= _operators(attr.g)
+            for sub in attr.graphs:
+                found |= _operators(sub)
+    return found
+
+
+def accepted_precision(spec: dict) -> tuple[set[str], set[str]]:
+    """``(float I/O dtypes, float weight dtypes)`` of the spec's accepted
+    [precision] forms."""
+    forms = [f for f in spec["precision"]["forms"] if f["checker"] == "accept"]
+    return {f["io"] for f in forms}, {w for f in forms for w in f["weights"]}
+
+
+_FLOAT_DTYPES = {"float16", "bfloat16", "float32", "float64"}
+
+
+def check_graph(actual: dict, spec: dict) -> list[str]:
+    """Problems with the rules that do not depend on the kind: opset, IR
+    version, operator domains, operator allowlist and precision."""
+    graph = spec["graph"]
+    precision = spec["precision"]
+    problems = []
+    if actual["opset"] != graph["opset"]:
+        problems.append(f"opset {actual['opset']}, expected {graph['opset']}")
+    if actual["ir_version"] > graph["ir_version_max"]:
+        problems.append(
+            f"IR version {actual['ir_version']}, at most {graph['ir_version_max']} "
+            "(the highest IR version run through the runtimes)"
+        )
+
+    allowed_domains = set(graph["domains"])
+    if allowed_domains & set(DEFAULT_DOMAINS):
+        allowed_domains |= set(DEFAULT_DOMAINS)
+    foreign = sorted(
+        {d for d in actual["opset_domains"] if d not in allowed_domains}
+        | {d for d, _ in actual["ops"] if d not in allowed_domains}
+    )
+    for domain in foreign:
+        ops = sorted(op for d, op in actual["ops"] if d == domain)
+        problems.append(
+            f"operator domain {domain!r} (operators {ops}): only the default "
+            "domain ai.onnx is allowed ([graph] domains)"
+        )
+
+    quantization = set(precision["quantization_ops"])
+    allowed_ops = set(graph["ops"]) | set(graph["legacy_ops"])
+    default_ops = {op for d, op in actual["ops"] if d in DEFAULT_DOMAINS}
+    for op in sorted(default_ops & quantization):
+        problems.append(
+            f"precision: quantization operator {op}; no exporter or runtime "
+            "supports quantised models ([precision] int8)"
+        )
+    unknown_ops = sorted(default_ops - allowed_ops - quantization)
+    if unknown_ops:
+        problems.append(
+            f"operator(s) {unknown_ops} not in [graph] ops: an operator the "
+            "runtimes have not run (add it only after it runs on every runtime)"
+        )
+
+    io_ok, weights_ok = accepted_precision(spec)
+    for kind, tensors in (("input", actual["inputs"]), ("output", actual["outputs"])):
+        for name, (dtype, _) in tensors.items():
+            if dtype in _FLOAT_DTYPES and dtype not in io_ok:
+                problems.append(
+                    f"precision: {kind} {name} is {dtype}; graph I/O must be "
+                    f"{' / '.join(sorted(io_ok))} ([precision]: an FP16 export "
+                    "converts the weights only and keeps the I/O float32)"
+                )
+    allowed_weights = weights_ok | set(precision["other_initializer_dtypes"])
+    for dtype in actual["initializer_dtypes"]:
+        if dtype not in allowed_weights:
+            problems.append(
+                f"precision: {dtype} weights; [precision] accepts "
+                f"{sorted(weights_ok)} weights"
+            )
+    return problems
+
+
+def expected_signature(spec: dict, variant: dict, present: dict | None = None) -> dict:
+    """``{"inputs": {name: (dtype, shape)}, "outputs": ...}`` of one kind.
+
+    ``present`` (a read signature) adds the kind's optional inputs / outputs
+    that the model declares; without it only the required ones are listed.
+    """
     overrides = variant.get("overrides", {})
 
     def tensors(names) -> dict[str, tuple[str, list]]:
@@ -218,10 +337,29 @@ def expected_signature(spec: dict, variant: dict) -> dict:
             out[name] = (tensor["dtype"], list(tensor["shape"]))
         return out
 
+    def names(kind: str) -> list[str]:
+        required = list(variant[kind])
+        if present is None:
+            return required
+        optional = variant.get(f"optional_{kind}", [])
+        return required + [n for n in optional if n in present[kind]]
+
     return {
-        "inputs": tensors(variant["inputs"]),
-        "outputs": tensors(variant["outputs"]),
+        "inputs": tensors(names("inputs")),
+        "outputs": tensors(names("outputs")),
     }
+
+
+def _name_sets_fit(actual: dict, variant: dict) -> bool:
+    """The model's input / output names are the kind's required names plus
+    some of its optional ones."""
+    for kind in ("inputs", "outputs"):
+        got = set(actual[kind])
+        required = set(variant[kind])
+        optional = set(variant.get(f"optional_{kind}", []))
+        if not required <= got <= required | optional:
+            return False
+    return True
 
 
 def _compare_tensors(kind: str, actual: dict, expected: dict) -> list[str]:
@@ -247,7 +385,13 @@ def _compare_tensors(kind: str, actual: dict, expected: dict) -> list[str]:
             )
             continue
         for index, (got, want) in enumerate(zip(got_shape, want_shape, strict=True)):
-            if isinstance(want, str) and isinstance(got, int):
+            if isinstance(want, str) and want.startswith("fixed:"):
+                if not isinstance(got, int):
+                    problems.append(
+                        f"{kind} {name}: axis {index} is dynamic ({got}), "
+                        f"expected fixed ({want.removeprefix('fixed:')})"
+                    )
+            elif isinstance(want, str) and isinstance(got, int):
                 problems.append(
                     f"{kind} {name}: axis {index} is fixed at {got}, "
                     f"expected dynamic ({want})"
@@ -265,12 +409,10 @@ def _compare_tensors(kind: str, actual: dict, expected: dict) -> list[str]:
 
 
 def compare_signature(actual: dict, spec: dict, variant: dict) -> list[str]:
-    """Every difference between a read signature and one spec kind."""
-    expected = expected_signature(spec, variant)
-    problems = []
-    want_opset = spec["graph"]["opset"]
-    if actual["opset"] != want_opset:
-        problems.append(f"opset {actual['opset']}, expected {want_opset}")
+    """Every difference between a read signature and one spec kind, the
+    kind-independent rules (check_graph) included."""
+    expected = expected_signature(spec, variant, present=actual)
+    problems = check_graph(actual, spec)
     problems += _compare_tensors("input", actual["inputs"], expected["inputs"])
     problems += _compare_tensors("output", actual["outputs"], expected["outputs"])
     # Some readers take outputs by position (C++ checks that index 1 is
@@ -281,6 +423,29 @@ def compare_signature(actual: dict, spec: dict, variant: dict) -> list[str]:
     want_order = list(expected["outputs"])
     if set(got_order) == set(want_order) and got_order != want_order:
         problems.append(f"output order {got_order}, expected {want_order}")
+    # Default-valued inputs (an initializer of the same name): onnxruntime
+    # leaves them out of the session inputs the runtimes read.
+    got_defaults = set(actual.get("defaults", ()))
+    want_defaults = set(variant.get("default_inputs", []))
+    for name in sorted(got_defaults - want_defaults):
+        problems.append(
+            f"input {name} has a default value (an initializer of the same "
+            "name): runtimes that list the session inputs do not see it and "
+            "the model runs on the default"
+        )
+    for name in sorted(want_defaults - got_defaults):
+        problems.append(f"input {name} lost its default value: it is now required")
+    # An optional output that must be declared exactly when one of the
+    # listed inputs is (the streaming encoder's g).
+    for output, inputs in variant.get("declared_iff_any", {}).items():
+        has_output = output in actual["outputs"]
+        has_input = any(name in actual["inputs"] for name in inputs)
+        if has_output != has_input:
+            problems.append(
+                f"output {output} is {'declared' if has_output else 'missing'} "
+                f"but the model {'has' if has_input else 'has none of'} {inputs}: "
+                f"{output} is declared exactly when one of them is"
+            )
     return problems
 
 
@@ -302,12 +467,7 @@ def check_signature(
             raise ValueError(f"unknown model kind {variant!r}; known: {sorted(kinds)}")
         candidates = [kinds[variant]]
     else:
-        names = (set(actual["inputs"]), set(actual["outputs"]))
-        candidates = [
-            v
-            for v in spec["variants"]
-            if (set(v["inputs"]), set(v["outputs"])) == names
-        ]
+        candidates = [v for v in spec["variants"] if _name_sets_fit(actual, v)]
         if not candidates:
             return False, (
                 "no model kind in docs/spec/onnx-io-signature.toml has inputs "
@@ -358,9 +518,10 @@ def main() -> int:
     parser.add_argument(
         "--signature",
         action="store_true",
-        help="Also check dtype, rank, dynamic axes and opset of every input "
-        "and output against docs/spec/onnx-io-signature.toml; the model kind "
-        "is found from the input / output names (Issue #1442).",
+        help="Check dtype, rank, dynamic axes of every input and output, and "
+        "the opset, IR version, operator domains and allowlist, default-valued "
+        "inputs and precision, against docs/spec/onnx-io-signature.toml; the "
+        "model kind is found from the input / output names (Issue #1442).",
     )
     parser.add_argument(
         "--variant",
@@ -384,16 +545,30 @@ def main() -> int:
         if not path.exists():
             print(f"ERROR: {path} does not exist", file=sys.stderr)
             return 2
+        signature_mode = bool(args.signature or args.variant)
         try:
-            ok, msg = check(
-                path,
-                allow_voice_cloning=args.allow_voice_cloning,
-                strict_expected=args.expected if args.strict else None,
-            )
-            if ok and (args.signature or args.variant):
+            if signature_mode and not args.strict:
+                # The signature names the exact input set of a kind, which
+                # covers the name-only gate (whose known set is the TTS ABI
+                # and would refuse the streaming graphs). The graph is
+                # checked before onnxruntime loads it, so an unknown
+                # operator is a FAIL line, not a load error; a model that
+                # passes must still load.
                 ok, msg = check_signature(
                     path, variant=args.variant, spec=load_signature_spec(args.spec)
                 )
+                if ok:
+                    get_input_names(path)
+            else:
+                ok, msg = check(
+                    path,
+                    allow_voice_cloning=args.allow_voice_cloning,
+                    strict_expected=args.expected if args.strict else None,
+                )
+                if ok and signature_mode:
+                    ok, msg = check_signature(
+                        path, variant=args.variant, spec=load_signature_spec(args.spec)
+                    )
         except Exception as e:
             # InferenceSession can raise onnxruntime.capi exceptions for
             # corrupt/incompatible ONNX, plus IOError, ValueError, etc.

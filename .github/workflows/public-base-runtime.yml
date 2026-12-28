@@ -19,6 +19,14 @@ on:
       # The base's ONNX signature check in `prepare` (Issue #1442).
       - 'scripts/check_onnx_inputs.py'
       - 'docs/spec/onnx-io-signature.toml'
+      # summarize compares the WAVs (compare_pair) and judges the cells
+      # (Issue #1442).
+      - 'scripts/audio_parity.py'
+      - 'docs/spec/audio-parity-contract.toml'
+      - 'scripts/onnx_compat_report.py'
+      - 'scripts/onnx_parity_driver.py'
+      - 'docs/spec/onnx-compat-matrix.toml'
+      - 'tests/fixtures/audio-corpus/parity/onnx_compat_cases.json'
       # What each runtime builds and runs (Issue #1442; only Go and C++ were
       # listed, so a change to the other four never ran their inference).
       # Python: src/python_run, installed by `pip install -e` (setup.py
@@ -83,6 +91,14 @@ on:
       # The base's ONNX signature check in `prepare` (Issue #1442).
       - 'scripts/check_onnx_inputs.py'
       - 'docs/spec/onnx-io-signature.toml'
+      # summarize compares the WAVs (compare_pair) and judges the cells
+      # (Issue #1442).
+      - 'scripts/audio_parity.py'
+      - 'docs/spec/audio-parity-contract.toml'
+      - 'scripts/onnx_compat_report.py'
+      - 'scripts/onnx_parity_driver.py'
+      - 'docs/spec/onnx-compat-matrix.toml'
+      - 'tests/fixtures/audio-corpus/parity/onnx_compat_cases.json'
       # What each runtime builds and runs (Issue #1442; only Go and C++ were
       # listed, so a change to the other four never ran their inference).
       # Python: src/python_run, installed by `pip install -e` (setup.py
@@ -179,6 +195,13 @@ jobs:
                 - 'notebooks/finetune.ipynb'
                 - 'scripts/fetch_nltk_data.py'
                 - '.github/actions/nltk-data/**'
+                # summarize needs the WAVs of every runtime (Issue #1442).
+                - 'scripts/audio_parity.py'
+                - 'docs/spec/audio-parity-contract.toml'
+                - 'scripts/onnx_compat_report.py'
+                - 'scripts/onnx_parity_driver.py'
+                - 'docs/spec/onnx-compat-matrix.toml'
+                - 'tests/fixtures/audio-corpus/parity/onnx_compat_cases.json'
             rust:
               - 'src/rust/Cargo.toml'
               - 'src/rust/Cargo.lock'
@@ -240,17 +263,27 @@ jobs:
       # Pinned nltk_data commit with sha256 checks (#1076); exports NLTK_DATA.
       - name: Fetch pinned NLTK data
         uses: ./.github/actions/nltk-data
+      # A push to dev and a dispatch also fetch the pinned public models
+      # (PUBLIC_MODELS in the script: tsukuyomi zs-v1, the v1.12 tsukuyomi,
+      # upstream amy-low and semaine), once, for every runtime (Issue #1442).
+      # A pull request runs the base only, as before.
       - name: Prepare pinned public inputs without HF credentials
+        env:
+          PUBLIC_MODELS: ${{ github.event_name != 'pull_request' }}
         run: |
-          /tmp/base-env/bin/python scripts/public_base_runtime.py prepare --workspace /tmp/public-base-inputs
-      # dtype, rank, dynamic axes and opset of the pinned public base against
-      # docs/spec/onnx-io-signature.toml (Issue #1442), before six runtimes
-      # spend time on it. onnx is the version uv.lock pins.
-      - name: Check the public base ONNX signature
+          args=()
+          if [ "$PUBLIC_MODELS" = true ]; then args+=(--public-models); fi
+          /tmp/base-env/bin/python scripts/public_base_runtime.py prepare --workspace /tmp/public-base-inputs "${args[@]}"
+      # dtype, rank, dynamic axes and opset of every fetched model against its
+      # kind in docs/spec/onnx-io-signature.toml (Issue #1442), before six
+      # runtimes spend time on them. onnx is the version uv.lock pins.
+      - name: Check the ONNX signature of every fetched model
         run: |
           uv pip install --python /tmp/base-env/bin/python onnx==1.23.2
-          /tmp/base-env/bin/python scripts/check_onnx_inputs.py \
-            --variant zero-shot-multilingual-prosody /tmp/public-base-inputs/base.onnx
+          /tmp/base-env/bin/python scripts/public_base_runtime.py variants --workspace /tmp/public-base-inputs > /tmp/variants.tsv
+          while IFS=$'\t' read -r variant model; do
+            /tmp/base-env/bin/python scripts/check_onnx_inputs.py --variant "$variant" "$model"
+          done < /tmp/variants.tsv
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: public-base-inputs
@@ -262,6 +295,7 @@ jobs:
             /tmp/public-base-inputs/embedding.npy
             /tmp/public-base-inputs/cases.json
             /tmp/public-base-inputs/inputs.json
+            /tmp/public-base-inputs/public/
           if-no-files-found: error
           retention-days: 7
 
@@ -269,7 +303,7 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.runtimes != '[]'
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -357,24 +391,64 @@ jobs:
     # runtime still gets its verdict.
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    # The gain-matched SNR of every case pair is pure Python (audio_parity.py).
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6.1.0
       - uses: actions/setup-python@v6.3.0
         with:
           python-version: '3.13'
+      # The six public-base-<runtime> reports and WAVs; [!i] leaves out
+      # public-base-inputs (the models, about 290 MB on a push to dev).
       - uses: actions/download-artifact@v8.0.2
         with:
-          pattern: public-base-*
+          pattern: public-base-[!i]*
           path: /tmp/public-base-reports
+      # Frames, then sha256 or peak RMS + SNR (audio_parity.compare_pair) of
+      # every runtime's WAV against the reference runtime's, the embedding
+      # (and semaine's sid) sensitivity controls, and on a push to dev or a
+      # dispatch the public models of every runtime. The cells go to
+      # /tmp/onnx-compat-results.json (onnx-compat-results/1) even on failure.
       - name: Require evidence from every runtime that ran
         env:
           RUNTIMES: ${{ needs.prepare.outputs.runtimes }}
+          PUBLIC_MODELS: ${{ github.event_name != 'pull_request' }}
         run: |
-          python scripts/public_base_runtime.py summarize --workspace /tmp/public-base-reports --output /tmp/public-base-summary.json --runtimes "$RUNTIMES"
+          args=()
+          if [ "$PUBLIC_MODELS" = true ]; then args+=(--public-models); fi
+          python scripts/public_base_runtime.py summarize --workspace /tmp/public-base-reports \
+            --output /tmp/public-base-summary.json --runtimes "$RUNTIMES" \
+            --results /tmp/onnx-compat-results.json "${args[@]}"
+      # The cells against docs/spec/onnx-compat-matrix.toml: pass / fail /
+      # existing gap / n/a / unverified, with the evidence (Issue #1442). Not
+      # on a pull request: it runs the base only and often one runtime, so
+      # the cross-runtime and public-model cells would read as unverified;
+      # summarize above is the pull request's verdict.
+      - name: Judge the cells and write the table
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        env:
+          COMMIT: ${{ github.sha }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ ! -f /tmp/onnx-compat-results.json ]; then
+            echo "summarize stopped before it compared the WAVs; no cells to judge"
+            exit 0
+          fi
+          python scripts/onnx_compat_report.py --producer public-base-runtime:summarize \
+            --extra-results /tmp/onnx-compat-results.json --require-all \
+            --out /tmp/onnx-compat-report.json --markdown /tmp/onnx-compat-report.md \
+            --commit "$COMMIT" --event "$EVENT" \
+            --rerun "gh workflow run public-base-runtime.yml --ref dev" || status=$?
+          cat /tmp/onnx-compat-report.md >> "$GITHUB_STEP_SUMMARY" || true
+          exit "${status:-0}"
       - uses: actions/upload-artifact@v7.0.2
+        if: always()
         with:
           name: public-base-summary
-          path: /tmp/public-base-summary.json
-          if-no-files-found: error
+          path: |
+            /tmp/public-base-summary.json
+            /tmp/onnx-compat-results.json
+            /tmp/onnx-compat-report.json
+            /tmp/onnx-compat-report.md
+          if-no-files-found: warn
           retention-days: 30

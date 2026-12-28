@@ -10,11 +10,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"log/slog"
 	"math"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
+	"sort"
 	"strings"
 	"testing"
 
@@ -64,6 +68,25 @@ type configInterpretationCases struct {
 			ExpectedError string          `json:"expected_error"`
 		} `json:"cases"`
 	} `json:"speaker_embedding_dim"`
+	DefaultLanguages struct {
+		Cases []struct {
+			Name   string         `json:"name"`
+			Config map[string]any `json:"config"`
+			// Language is the code given with the text ("" = none).
+			Language          string   `json:"language"`
+			ExpectedLanguages []string `json:"expected_languages"`
+			LatinLanguage     string   `json:"latin_language"`
+		} `json:"cases"`
+		SwedishText latinText            `json:"swedish_text"`
+		LatinTexts  map[string]latinText `json:"latin_texts"`
+	} `json:"default_languages"`
+}
+
+// latinText is a word of default_languages and its phonemes under one
+// rule-based Latin G2P.
+type latinText struct {
+	Text     string   `json:"text"`
+	Phonemes []string `json:"phonemes"`
 }
 
 func loadConfigInterpretationCases(t *testing.T) configInterpretationCases {
@@ -81,7 +104,8 @@ func loadConfigInterpretationCases(t *testing.T) configInterpretationCases {
 	if err := json.Unmarshal(data, &cases); err != nil {
 		t.Fatalf("parse %s: %v", configInterpretationFixture, err)
 	}
-	if len(cases.Scales.Cases) == 0 || len(cases.PhonemeType.Cases) == 0 || len(cases.SpeakerEmbeddingDim.Cases) == 0 {
+	if len(cases.Scales.Cases) == 0 || len(cases.PhonemeType.Cases) == 0 || len(cases.SpeakerEmbeddingDim.Cases) == 0 ||
+		len(cases.DefaultLanguages.Cases) == 0 {
 		t.Fatalf("%s has an empty case list", configInterpretationFixture)
 	}
 	return cases
@@ -437,5 +461,105 @@ func TestDictionaryLanguages_OpenJTalkMultiLanguage(t *testing.T) {
 	}
 	if _, ok := dictionaryLanguages(cfg)["ja"]; !ok {
 		t.Errorf("dictionaryLanguages(%v) = %v, want one with ja", cfg.LanguageIDMap, dictionaryLanguages(cfg))
+	}
+}
+
+// TestConfigInterpretation_DefaultLanguages: a config without a
+// language_id_map is phonemized over the fixture's default languages
+// (default_languages), the same set as Python
+// PiperVoice._multilingual_languages and Rust
+// VoiceConfig::phonemizer_languages, whatever its language block says. A
+// code keeps the set ("sv" adds Swedish on "multilingual", "pt-PT" reads pt
+// as European) and reads Latin-script text with its rules (latin_texts);
+// "bilingual" reads it as English. An upstream voice's "en_GB" / "en_US"
+// stopped LoadVoice with `unsupported language` from #1418 to #1442.
+func TestConfigInterpretation_DefaultLanguages(t *testing.T) {
+	cases := loadConfigInterpretationCases(t)
+	section := cases.DefaultLanguages
+	if !reflect.DeepEqual(section.LatinTexts["sv"], section.SwedishText) {
+		t.Fatalf("latin_texts.sv %v differs from swedish_text %v", section.LatinTexts["sv"], section.SwedishText)
+	}
+	for _, tc := range section.Cases {
+		t.Run(tc.Name, func(t *testing.T) {
+			cfg, err := LoadConfig(writeInterpretationConfig(t, tc.Config))
+			if err != nil {
+				t.Fatalf("LoadConfig: %v", err)
+			}
+			idMap := map[string][]int64{"_": {0}, "^": {1}, "$": {2}, " ": {3}}
+			for _, lt := range section.LatinTexts {
+				for _, tok := range lt.Phonemes {
+					if _, ok := idMap[tok]; !ok {
+						idMap[tok] = []int64{int64(len(idMap))}
+					}
+				}
+			}
+			cfg.PhonemeIDMap = idMap
+			v := newCodeTestVoice(t, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			checkDefaultLanguagesCase(t, v, tc.Language, tc.ExpectedLanguages)
+			read := func(text string) []string {
+				t.Helper()
+				so := defaultSynthesisOptions()
+				so.Language = tc.Language
+				req, _, err := v.prepareSynthesisRequest(text, so)
+				if err != nil {
+					t.Fatalf("%q with language %q: %v", text, tc.Language, err)
+				}
+				return requestTokens(t, req.PhonemeIDs, idMap)
+			}
+			if lt, ok := section.LatinTexts[tc.LatinLanguage]; ok {
+				if got := read(lt.Text); !reflect.DeepEqual(got, lt.Phonemes) {
+					t.Errorf("%q with language %q: %q, want the %s reading %q", lt.Text, tc.Language, got, tc.LatinLanguage, lt.Phonemes)
+				}
+			}
+			if lt, ok := section.LatinTexts[tc.Language]; ok && tc.LatinLanguage != tc.Language {
+				if got := read(lt.Text); reflect.DeepEqual(got, lt.Phonemes) {
+					t.Errorf("%q with language %q: read with the %s rules %q; latin_language is %q", lt.Text, tc.Language, tc.Language, got, tc.LatinLanguage)
+				}
+			}
+			if tc.LatinLanguage != "sv" {
+				if got := read(section.SwedishText.Text); reflect.DeepEqual(got, section.SwedishText.Phonemes) {
+					t.Errorf("%q with language %q: read as Swedish %q", section.SwedishText.Text, tc.Language, got)
+				}
+			}
+		})
+	}
+}
+
+// checkDefaultLanguagesCase compares the languages v reads text given
+// language in with expected: pt read as European Portuguese (pt-PT / pt-pt)
+// is "pt-PT" there, as Python lists it.
+func checkDefaultLanguagesCase(t *testing.T, v *Voice, language string, expected []string) {
+	t.Helper()
+	ph := v.phonemizerFor(language)
+	var got []string
+	if lp, ok := ph.(interface{ LanguageCode() string }); ok {
+		got = strings.Split(lp.LanguageCode(), "-")
+	}
+	if !slices.Contains(got, "ja") {
+		// A Japanese phonemizer that cannot be built here (no CGo OpenJTalk
+		// engine, or no dictionary under the openjtalk tag) is skipped
+		// (languagePhonemizers); dictionaryLanguages below still has "ja".
+		got = append(got, "ja")
+	}
+	if ptDialectOf(language) == ptDialectEU && v.ptDialects[ptDialectEU] == ph {
+		for i, code := range got {
+			if code == "pt" {
+				got[i] = "pt-PT"
+			}
+		}
+	}
+	sort.Strings(got)
+	if !reflect.DeepEqual(got, expected) {
+		t.Errorf("languages %v, want %v", got, expected)
+	}
+	if language == "" {
+		dict := make([]string, 0)
+		for code := range dictionaryLanguages(v.config) {
+			dict = append(dict, code)
+		}
+		sort.Strings(dict)
+		if !reflect.DeepEqual(dict, expected) {
+			t.Errorf("dictionary languages %v, want %v", dict, expected)
+		}
 	}
 }

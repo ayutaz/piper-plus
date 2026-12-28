@@ -207,7 +207,11 @@ def main() -> None:
 
     # Sample decoder inputs: the encoder's outputs for the sample encoder
     # inputs (zero noise scales, so simplification checks are deterministic).
-    encoder_outputs = validate_export(encoder_path, encoder_feeds)
+    # Each graph must also be its docs/spec/onnx-io-signature.toml kind
+    # (inputs, outputs, operators, IR version, precision; Issue #1442).
+    encoder_outputs = validate_export(
+        encoder_path, encoder_feeds, signature="streaming-encoder"
+    )
     decoder_feeds = dict(zip(["z", "y_mask", "g"], encoder_outputs, strict=False))
 
     if args.simplify:
@@ -226,8 +230,8 @@ def main() -> None:
         _LOGGER.info("Simplifying decoder...")
         _simplify_or_exit(decoder_path, decoder_feeds)
 
-    validate_export(encoder_path, encoder_feeds)
-    validate_export(decoder_path, decoder_feeds)
+    validate_export(encoder_path, encoder_feeds, signature="streaming-encoder")
+    validate_export(decoder_path, decoder_feeds, signature="streaming-decoder")
 
 
 def _simplify_or_exit(onnx_path, feeds) -> None:
