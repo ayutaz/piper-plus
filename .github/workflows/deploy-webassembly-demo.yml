@@ -75,7 +75,7 @@ jobs:
       - name: Install wasm-pack
         # A prebuilt binary at the pin build-wasm-reusable.yml and rust-tests.yml
         # use (cargo install built it from source, ~5 min).
-        uses: taiki-e/install-action@v2.91.1
+        uses: taiki-e/install-action@v2.91.8
         with:
           tool: wasm-pack@0.15.0
 
@@ -444,7 +444,7 @@ jobs:
         uses: actions/configure-pages@v6.0.0
 
       - name: Upload artifact
-        uses: actions/upload-pages-artifact@v5.0.0
+        uses: actions/upload-pages-artifact@v5.0.1
         with:
           path: ./deploy
 

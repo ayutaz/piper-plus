@@ -48,6 +48,18 @@ jobs:
       pull-requests: read
     outputs:
       macos: ${{ github.event_name != 'pull_request' || steps.filter.outputs.macos == 'true' }}
+      # The external macOS runner for `scripts-tests-macos`, or '' for the
+      # GitHub-hosted label (docs/ci/macos-runner-distribution.md): Groundbox
+      # while the repository variable MACOS_GROUNDBOX_ENABLED is `true`, on a
+      # same-repository pull request to dev only (a dev push stays hosted: the
+      # Groundbox credit covers the pull requests alone). Read here, not in a
+      # job `if:` (the fork-PR comment guard gate).
+      macos-runner: >-
+        ${{ vars.MACOS_GROUNDBOX_ENABLED == 'true'
+        && github.event_name == 'pull_request'
+        && github.event.pull_request.base.ref == 'dev'
+        && github.event.pull_request.head.repo.full_name == github.repository
+        && 'groundbox-macos-6vcpu' || '' }}
     steps:
       - uses: actions/checkout@v6.1.0
         if: github.event_name == 'pull_request'
@@ -189,7 +201,10 @@ jobs:
     name: tests/scripts (macos-latest)
     needs: changes
     if: needs.changes.outputs.macos == 'true'
-    runs-on: macos-latest
+    # The name stays `tests/scripts (macos-latest)` on Groundbox too.
+    # Groundbox runs pull requests only and the pip cache is saved on dev
+    # only, so it restores the hosted entry dev saved.
+    runs-on: ${{ needs.changes.outputs.macos-runner || 'macos-latest' }}
     timeout-minutes: 30
     env:
       PYTHONUTF8: '1'

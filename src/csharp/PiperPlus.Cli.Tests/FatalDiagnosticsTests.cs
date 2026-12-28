@@ -28,7 +28,7 @@ public sealed class FatalDiagnosticsTests
     {
         // The message alone did not say it was a FileNotFoundException; that
         // is what identified the defect class in #735.
-        var writer = new StringWriter();
+        using var writer = new StringWriter();
 
         Program.WriteFatalDiagnostics(new FileNotFoundException(), writer);
 
@@ -41,7 +41,7 @@ public sealed class FatalDiagnosticsTests
     {
         // The whole point: FileNotFoundException's parameterless message is
         // "Unable to find the specified file." with no path in it.
-        var writer = new StringWriter();
+        using var writer = new StringWriter();
 
         Program.WriteFatalDiagnostics(
             new FileNotFoundException("not found", "/models/missing.onnx"), writer);
@@ -55,7 +55,7 @@ public sealed class FatalDiagnosticsTests
     {
         // Anti-vacuity for the case above: a handler that always printed the
         // line (empty) would satisfy it while telling the reader nothing.
-        var writer = new StringWriter();
+        using var writer = new StringWriter();
 
         Program.WriteFatalDiagnostics(new FileNotFoundException(), writer);
 
@@ -68,7 +68,7 @@ public sealed class FatalDiagnosticsTests
     {
         // Whether the throw happened in BuildRootCommand() or inside
         // Parse()/Invoke() is exactly what #735 cannot currently tell.
-        var writer = new StringWriter();
+        using var writer = new StringWriter();
         Exception thrown;
         try
         {
@@ -94,7 +94,7 @@ public sealed class FatalDiagnosticsTests
     {
         // A single "Caused by" would stop at the first level and hide the
         // root, which for a load failure is usually the interesting one.
-        var writer = new StringWriter();
+        using var writer = new StringWriter();
         var root = new FileNotFoundException("root cause", "/a/b.dll");
         var middle = new InvalidOperationException("middle", root);
         var outer = new ApplicationException("outer", middle);
@@ -111,7 +111,7 @@ public sealed class FatalDiagnosticsTests
     {
         // The existing line is what CI logs and issue reports already quote;
         // moving or dropping it would break the continuity of #735's record.
-        var writer = new StringWriter();
+        using var writer = new StringWriter();
 
         Program.WriteFatalDiagnostics(new FileNotFoundException(), writer);
 

@@ -206,6 +206,18 @@ jobs:
     timeout-minutes: 5
     outputs:
       macos: ${{ github.event_name != 'pull_request' || steps.filter.outputs.macos == 'true' }}
+      # The external macOS runner for `test-macos`, or '' for the GitHub-hosted
+      # label (docs/ci/macos-runner-distribution.md): Groundbox while the
+      # repository variable MACOS_GROUNDBOX_ENABLED is `true`, on a
+      # same-repository pull request to dev only (a dev push stays hosted: the
+      # Groundbox credit covers the pull requests alone). Read here, not in a
+      # job `if:` (the fork-PR comment guard gate).
+      macos-runner: >-
+        ${{ vars.MACOS_GROUNDBOX_ENABLED == 'true'
+        && github.event_name == 'pull_request'
+        && github.event.pull_request.base.ref == 'dev'
+        && github.event.pull_request.head.repo.full_name == github.repository
+        && 'groundbox-macos-6vcpu' || '' }}
     steps:
       - uses: actions/checkout@v6.1.0
         if: github.event_name == 'pull_request'
@@ -290,7 +302,11 @@ jobs:
     name: test (${{ matrix.os }}, ${{ matrix.python-version }})
     needs: changes
     if: needs.changes.outputs.macos == 'true'
-    runs-on: ${{ matrix.os }}
+    # Groundbox while MACOS_GROUNDBOX_ENABLED is `true` (`changes` above);
+    # `matrix.os` and so the name stay macos-latest. Groundbox runs pull
+    # requests only and the uv cache is saved on dev only, so it restores
+    # the hosted entry dev saved.
+    runs-on: ${{ needs.changes.outputs.macos-runner || matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false

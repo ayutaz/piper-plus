@@ -1,6 +1,8 @@
 name: GetMac macOS G2P
 
 # Keep the GetMac allocation opt-in and separate from required PR checks.
+# A manual smoke test of the runner (docs/ci/macos-runner-distribution.md):
+# run it before setting the repository variable MACOS_GETMAC_ENABLED to `true`.
 on:
   workflow_dispatch:
 
@@ -28,6 +30,17 @@ jobs:
           sw_vers
           xcodebuild -version
           rustc -Vv
+
+      # What swift-g2p-ci.yml's Xcode 16.4 entry needs when it runs here
+      # (docs/ci/macos-runner-distribution.md): passwordless sudo for
+      # xcode-select and the Xcode at the path it selects. A push to dev also
+      # runs its tests on an iOS simulator; the runtimes are listed.
+      - name: Check what the routed jobs need
+        run: |
+          set -euo pipefail
+          sudo -n true
+          test -d /Applications/Xcode_16.4.app
+          xcrun simctl list runtimes
 
       - name: Test the native G2P library
         working-directory: src/rust

@@ -467,7 +467,7 @@ jobs:
       # sha256. The dev-saved build cache missed on 4 of the last 6 runs,
       # and each miss built it from source in 126-181 s.
       - name: Install cargo-audit
-        uses: taiki-e/install-action@v2.91.1
+        uses: taiki-e/install-action@v2.91.8
         with:
           tool: cargo-audit@${{ env.CARGO_AUDIT_VERSION }}
       - name: Verify cargo-audit version

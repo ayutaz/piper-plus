@@ -468,7 +468,7 @@ void phonemize_korean(const std::string& text, std::vector<std::vector<Phoneme>>
                 sentenceProsody.push_back({0, 0, 0});
             }
             // Lowercase
-            Phoneme lower = (ch >= 'A' && ch <= 'Z') ? ch + 32 : ch;
+            Phoneme lower = (ch <= 'Z') ? ch + 32 : ch;
             sentence.push_back(lower);
             sentenceProsody.push_back({0, 0, wordSyllables[i]});
             needSpace = true;

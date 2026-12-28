@@ -77,11 +77,31 @@ def _load(name: str) -> dict:
     return yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
 
 
+def _names_macos(text: str) -> bool:
+    # An external runner's label need not say macOS ("getmac-sequoia").
+    return "macos" in text or any(label in text for label in ci_job_matrix.EXTERNAL_RUNNER_OS)
+
+
 def _runs_on_macos(job: dict) -> bool:
     runs_on = str(job.get("runs-on", ""))
-    if "macos" in runs_on:
+    if _names_macos(runs_on):
         return True
-    return "matrix." in runs_on and "macos" in str(job.get("strategy", {}).get("matrix", ""))
+    return "matrix." in runs_on and _names_macos(str(job.get("strategy", {}).get("matrix", "")))
+
+
+@pytest.mark.parametrize(
+    ("runs_on", "macos"),
+    [
+        ("macos-15", True),
+        ("getmac-sequoia", True),
+        ("groundbox-macos-6vcpu", True),
+        ("${{ matrix.runner || 'macos-15' }}", True),
+        ("ubuntu-24.04", False),
+    ],
+)
+def test_runs_on_macos_knows_the_external_runners(runs_on, macos):
+    """A job moved to GetMac (docs/ci/macos-runner-distribution.md) is still checked."""
+    assert _runs_on_macos({"runs-on": runs_on}) is macos
 
 
 def _swift_matrix() -> dict:

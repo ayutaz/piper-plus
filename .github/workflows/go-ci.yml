@@ -188,6 +188,19 @@ jobs:
     timeout-minutes: 5
     outputs:
       macos: ${{ github.event_name != 'pull_request' || steps.filter.outputs.macos == 'true' }}
+      # The external macOS runner for the macOS entry of
+      # `unit-test-macos-windows`, or '' for the GitHub-hosted label
+      # (docs/ci/macos-runner-distribution.md): Groundbox while the repository
+      # variable MACOS_GROUNDBOX_ENABLED is `true`, on a same-repository pull
+      # request to dev only (a dev push stays hosted: the Groundbox credit
+      # covers the pull requests alone). Read here, not in a job `if:` (the
+      # fork-PR comment guard gate).
+      macos-runner: >-
+        ${{ vars.MACOS_GROUNDBOX_ENABLED == 'true'
+        && github.event_name == 'pull_request'
+        && github.event.pull_request.base.ref == 'dev'
+        && github.event.pull_request.head.repo.full_name == github.repository
+        && 'groundbox-macos-6vcpu' || '' }}
       windows: ${{ github.event_name != 'pull_request' || steps.filter.outputs.windows == 'true' }}
     steps:
       - uses: actions/checkout@v6.1.0
@@ -352,7 +365,11 @@ jobs:
     # changes (the `changes` job above); off a pull request both read `true`.
     # The job is skipped when neither does (an empty matrix fails the run).
     if: needs.changes.outputs.macos == 'true' || needs.changes.outputs.windows == 'true'
-    runs-on: ${{ matrix.os }}
+    # macOS on Groundbox while MACOS_GROUNDBOX_ENABLED is `true` (`changes`
+    # above); `matrix.os` and so the name stay macos-latest. Groundbox runs
+    # pull requests only and go-cache saves on dev only, so it restores the
+    # hosted entry dev saved.
+    runs-on: ${{ matrix.os == 'macos-latest' && needs.changes.outputs.macos-runner || matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false

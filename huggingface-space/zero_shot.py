@@ -11,7 +11,6 @@ not import gradio.
 
 import hashlib
 import json
-import logging
 import threading
 import unicodedata
 from collections.abc import Callable
@@ -26,8 +25,6 @@ from piper_plus.voice import PiperVoice
 from piper_plus_g2p.ssml import SSMLParser, SSMLSegment
 from piper_train.ort_utils import resolve_scales
 
-
-_LOGGER = logging.getLogger(__name__)
 
 # Keep in sync with scripts/public_base_runtime.py (a test enforces this).
 BASE_REPO = "ayousanz/piper-plus-base"

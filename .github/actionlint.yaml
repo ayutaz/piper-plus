@@ -1,4 +1,8 @@
-# The manual G2P job uses GetMac's macOS 15 image with Xcode 16.4.
+# The external macOS runners (docs/ci/macos-runner-distribution.md):
+# GetMac's macOS 15 image with Xcode 16.4, and Groundbox's 6-vCPU macOS 26
+# image. scripts/ci_job_matrix.py EXTERNAL_RUNNER_OS lists the same labels
+# (tests/scripts/test_macos_external_runner_routing.py).
 self-hosted-runner:
   labels:
     - getmac-sequoia
+    - groundbox-macos-6vcpu

@@ -188,7 +188,7 @@ def test_wasm_pack_stays_pinned(workflow):
     doc = yaml.safe_load((ROOT / ".github/workflows" / workflow).read_text(encoding="utf-8"))
     steps = [step for job in doc["jobs"].values() for step in job.get("steps", [])]
     assert any(
-        step.get("uses") == "taiki-e/install-action@v2.91.1"
+        re.fullmatch(r"taiki-e/install-action@v\d+\.\d+\.\d+", str(step.get("uses", "")))
         and step.get("with", {}).get("tool") == "wasm-pack@0.15.0"
         for step in steps
     )

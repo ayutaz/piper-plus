@@ -24,7 +24,6 @@ Usage at synthesis time::
 
 from __future__ import annotations
 
-import logging
 import math
 import re
 from dataclasses import dataclass
@@ -32,8 +31,6 @@ from dataclasses import dataclass
 import defusedxml.ElementTree as DefusedET
 from defusedxml.common import DefusedXmlException
 
-
-_LOGGER = logging.getLogger(__name__)
 
 # An SSML input longer than this many Unicode code points (``len`` of a
 # ``str``) is rejected; plain text is not checked (#1080). Before #1080 the
