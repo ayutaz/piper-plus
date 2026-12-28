@@ -45,8 +45,8 @@
 #                src/python/tests/test_detect_pqmf_variant.py)
 
 [meta]
-spec_version = "1.1.0"
-last_updated = "2026-12-26"
+spec_version = "1.2.0"
+last_updated = "2026-12-29"
 contract_version = 1
 canonical_source = "https://huggingface.co/ayousanz/piper-plus-base"
 status = "active"
@@ -58,8 +58,8 @@ forward_compat_policy = "strict"
 # The MB-iSTFT PQMF bank was fixed in 2026-08 (`PQMF` docstring in
 # src/python/piper_train/vits/mb_istft.py). The buffer SHAPES did not change,
 # so a checkpoint trained before the fix loads strictly, restores its legacy
-# coefficients through state_dict, and every export of it keeps them. Neither
-# the checkpoint nor config.json records the bank; the shape snapshot above
+# coefficients through state_dict, and every export of it keeps them. Models
+# saved before 2026-12-29 do not record the bank, and the shape snapshot above
 # cannot tell the two apart either. `detect_pqmf_variant` reads the values.
 #
 # Rules (enforced by src/python/tests/test_detect_pqmf_variant.py, which also
@@ -97,8 +97,28 @@ forward_compat_policy = "strict"
 # relative spectral error worse on all 24 utterances measured in issue #1444,
 # because the decoder was trained against the legacy bank. Moving a legacy
 # model to the canonical bank means retraining or fine-tuning, decided per
-# model; load, resume, fine-tuning from it and export all keep the
-# checkpoint's own coefficients.
+# model; by default (`--pqmf-bank checkpoint`) load, resume, fine-tuning from
+# it and export all keep the checkpoint's own coefficients.
+#
+# Explicit switch (`explicit_switch_flag`, issue #1444): `piper_train
+# --pqmf-bank canonical` (hparam `pqmf_bank`) and
+# `piper_train.tools.train_decoder_only --pqmf-bank canonical` replace the
+# loaded bank with the canonical one after every load path (multispeaker
+# fine-tune, single-speaker transfer, `load_from_checkpoint`,
+# `trainer.fit(ckpt_path=...)` and its weights-only fallback); the decoder is
+# then retrained against it. Tests: src/python/tests/test_pqmf_bank_switch.py,
+# src/python/tests/test_train_decoder_only.py.
+#
+# Record: `VitsModel.on_save_checkpoint` writes `checkpoint[record_checkpoint_key]`
+# and export_onnx / export_onnx_streaming (decoder.onnx) write the ONNX
+# metadata entry `record_onnx_metadata_key` (JSON): `{"schema": 1, "bank",
+# "switched_from", "source_global_step"}`. `bank` is read from the buffers;
+# `switched_from` is the bank a switch replaced (null if none) and is kept
+# through later loads, so a model moved from the legacy bank stays apart from
+# one trained on the canonical bank from the start. The tool prints the record
+# as `recorded` (null when absent); the verdict always comes from the
+# coefficients, and a record naming another bank makes it `unknown`
+# (`record_contradiction`).
 [pqmf_variant]
 tool = "src/python/piper_train/tools/detect_pqmf_variant.py"
 tests = "src/python/tests/test_detect_pqmf_variant.py"
@@ -113,6 +133,12 @@ atol = 1e-3
 tolerance_rule = "max(atol, 2 * eps(dtype) * max|ref|)"
 group_disagreement = "unknown"
 auto_replace = false
+explicit_switch_flag = "--pqmf-bank"
+explicit_switch_choices = ["checkpoint", "canonical"]
+record_checkpoint_key = "pqmf_bank"
+record_onnx_metadata_key = "piper_plus.pqmf_bank"
+record_fields = ["schema", "bank", "switched_from", "source_global_step"]
+record_contradiction = "unknown"
 
 [pqmf_variant.exit_codes]
 known = 0

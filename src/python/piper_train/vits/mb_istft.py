@@ -45,7 +45,10 @@ class PQMF(nn.Module):
     zero-shot "gabi-gabi" noise. All buffer SHAPES are unchanged, so legacy
     checkpoints restore their original (buggy) coefficients via state_dict
     and keep their trained behaviour; only newly-constructed banks get the
-    canonical coefficients.
+    canonical coefficients, unless a load asks for the switch explicitly
+    (``--pqmf-bank canonical``, :func:`load_canonical_pqmf_`; issue #1444)
+    and the decoder is retrained against it
+    (``piper_train.tools.train_decoder_only``).
 
     All filter tensors are registered as buffers so that they follow the
     module's device automatically (no ``.cuda()`` hard-coding).
@@ -192,6 +195,68 @@ def legacy_pqmf_coefficients(
         torch.from_numpy(synthesis).float(),
         torch.from_numpy(updown),
     )
+
+
+# --- Which bank a model carries (issue #1444) ---------------------------------
+#
+# ``--pqmf-bank`` / hparam ``pqmf_bank``: "checkpoint" keeps whatever bank a
+# load restores (the default), "canonical" replaces it with ``PQMF()``'s after
+# the load. A switch is recorded under ``PQMF_BANK_RECORD_KEY`` in the
+# checkpoint and ``PQMF_BANK_ONNX_METADATA_KEY`` in exported ONNX metadata;
+# ``piper_train.tools.detect_pqmf_variant`` reports that record.
+PQMF_BANK_OPTIONS = ("checkpoint", "canonical")
+PQMF_BANK_RECORD_KEY = "pqmf_bank"
+PQMF_BANK_ONNX_METADATA_KEY = "piper_plus.pqmf_bank"
+PQMF_BANK_RECORD_SCHEMA = 1
+_PQMF_BUFFERS = ("analysis_filter", "synthesis_filter", "updown_filter")
+
+
+def canonical_pqmf_state(subbands: int = 4) -> dict[str, torch.Tensor]:
+    """The canonical bank as a ``PQMF`` state dict (float32, CPU)."""
+    return dict(PQMF(subbands=subbands).state_dict())
+
+
+def identify_pqmf_bank(pqmf) -> str:
+    """``"legacy"`` / ``"canonical"`` / ``"unknown"`` for a PQMF or its buffers.
+
+    Accepts a :class:`PQMF` or a mapping with its three buffers. Unlike
+    ``detect_pqmf_variant`` (which tolerates FP16 rounding of exported
+    models), this compares the float32 buffers of a live model, so any other
+    value is ``unknown``.
+    """
+    state = pqmf.state_dict() if isinstance(pqmf, nn.Module) else pqmf
+    try:
+        values = [
+            state[name].detach().to("cpu", torch.float32) for name in _PQMF_BUFFERS
+        ]
+    except KeyError:
+        return "unknown"
+    subbands = int(values[0].shape[0])
+    references = {
+        "canonical": [canonical_pqmf_state(subbands)[n] for n in _PQMF_BUFFERS],
+        "legacy": list(legacy_pqmf_coefficients(subbands=subbands)),
+    }
+    for bank, refs in references.items():
+        if all(
+            v.shape == r.shape and torch.allclose(v, r, rtol=0.0, atol=1e-6)
+            for v, r in zip(values, refs, strict=True)
+        ):
+            return bank
+    return "unknown"
+
+
+def load_canonical_pqmf_(pqmf: "PQMF") -> None:
+    """Overwrite ``pqmf``'s buffers in place with the canonical bank.
+
+    In place, so every module sharing this PQMF (the decoder's synthesis and
+    the sub-band loss target) changes together and the buffers keep their
+    device and dtype.
+    """
+    canonical = canonical_pqmf_state(pqmf.subbands)
+    with torch.no_grad():
+        for name in _PQMF_BUFFERS:
+            buffer = getattr(pqmf, name)
+            buffer.copy_(canonical[name].to(buffer.device, buffer.dtype))
 
 
 class MBiSTFTGenerator(nn.Module):

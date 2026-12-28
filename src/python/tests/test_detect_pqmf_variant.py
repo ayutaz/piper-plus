@@ -932,6 +932,18 @@ def test_contract_table_matches_the_tool():
     assert table["auto_replace"] is False
     assert table["exit_codes"] == {"known": 0, "unknown": 1, "unreadable": 2}
 
+    # The recorded bank (--pqmf-bank, issue #1444).
+    from piper_train.vits import mb_istft
+
+    assert table["explicit_switch_flag"] == "--pqmf-bank"
+    assert tuple(table["explicit_switch_choices"]) == mb_istft.PQMF_BANK_OPTIONS
+    assert det.record_keys() == (
+        table["record_checkpoint_key"],
+        table["record_onnx_metadata_key"],
+    )
+    assert tuple(table["record_fields"]) == det._RECORD_FIELDS
+    assert table["record_contradiction"] == "unknown"
+
     module, _, name = table["reference_legacy"].rpartition(".")
     assert (
         getattr(__import__(module, fromlist=[name]), name) is legacy_pqmf_coefficients
