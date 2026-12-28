@@ -10,6 +10,7 @@ from torch import autocast
 from torch.nn import functional as F
 from torch.utils.data import DataLoader, Dataset, random_split
 
+from .band_split_discriminator import BandSplitSpectrogramDiscriminator
 from .commons import (
     migrate_prefilm_decoder_cond,
     migrate_prefilm_optimizer_states,
@@ -251,6 +252,10 @@ class VitsModel(pl.LightningModule):
         wavlm_model_name: str = "microsoft/wavlm-base-plus",
         c_wavlm: float = 0.5,
         wavlm_every_n_steps: int = 1,
+        # Band-split multi-resolution discriminator (opt-in, Issue #1446).
+        # Off: no module, no state_dict key, no loss term, same D optimizer.
+        use_band_split_mrd: bool = False,
+        c_band_split_mrd: float = 1.0,
         # MB-iSTFT options
         c_sub_stft: float = 1.0,
         sub_stft_fft_sizes: tuple[int, ...] = (171, 384, 683),
@@ -353,6 +358,16 @@ class VitsModel(pl.LightningModule):
             hop_sizes=self.hparams.sub_stft_hop_sizes,
             win_sizes=self.hparams.sub_stft_win_sizes,
         )
+
+        # Band-split MRD (optional, Issue #1446). Built after every other
+        # module so enabling it leaves their random initialisation unchanged.
+        self.model_d_bmrd = None
+        if getattr(self.hparams, "use_band_split_mrd", False):
+            _LOGGER.info(
+                "Initializing band-split MRD, c_band_split_mrd=%s",
+                self.hparams.c_band_split_mrd,
+            )
+            self.model_d_bmrd = BandSplitSpectrogramDiscriminator()
 
         # Dataset splits
         self._train_dataset: Dataset | None = None
@@ -837,19 +852,16 @@ class VitsModel(pl.LightningModule):
     def _grad_clip_parameters(self, optimizer) -> list | None:
         """Parameters clipped together before ``optimizer`` steps.
 
-        G clips every generator parameter, D the discriminator plus WavLM
-        (the same sets ``training_step`` clipped before). ``None`` for an
-        optimizer that is neither.
+        G clips every generator parameter, D every parameter its optimizer
+        holds (``discriminator_parameters``). ``None`` for an optimizer that
+        is neither.
         """
         optimizer = getattr(optimizer, "optimizer", optimizer)
         opt_g, opt_d = self.optimizers(use_pl_optimizer=False)
         if optimizer is opt_g:
             return list(self.model_g.parameters())
         if optimizer is opt_d:
-            params = list(self.model_d.parameters())
-            if self.model_d_wavlm is not None:
-                params += list(self.model_d_wavlm.parameters())
-            return params
+            return self.discriminator_parameters()
         if not getattr(self, "_warned_unknown_clip_optimizer", False):
             self._warned_unknown_clip_optimizer = True
             _LOGGER.warning(
@@ -886,6 +898,20 @@ class VitsModel(pl.LightningModule):
         if scaler is not None and getattr(raw, "_step_supports_amp_scaling", False):
             scaler.unscale_(raw)
         torch.nn.utils.clip_grad_norm_(params, grad_clip)
+
+    def discriminator_parameters(self) -> list:
+        """Parameters of the D optimizer, in its order.
+
+        MPD first, then WavLM and the band-split MRD when enabled. New
+        discriminators go at the end so the optimizer-state indices of the
+        existing ones do not move. A subclass that skips ``__init__`` (the
+        training-loop test hosts) has no ``model_d_bmrd`` and counts as off.
+        """
+        params = list(self.model_d.parameters())
+        for module in (self.model_d_wavlm, getattr(self, "model_d_bmrd", None)):
+            if module is not None:
+                params += list(module.parameters())
+        return params
 
     def _wavlm_due(self, *, generator: bool = False) -> bool:
         """Whether this batch runs the WavLM discriminator.
@@ -1204,6 +1230,20 @@ class VitsModel(pl.LightningModule):
                 self._log_with_batch_info("loss_gen_wavlm", loss_gen_wavlm, batch)
                 self._log_with_batch_info("loss_fm_wavlm", loss_fm_wavlm, batch)
 
+            # Band-split MRD, G side (optional, Issue #1446). Adversarial and
+            # feature-matching terms share one coefficient, as for WavLM.
+            if self.model_d_bmrd is not None:
+                _y_d_r_bmrd, y_d_g_bmrd, fmap_r_bmrd, fmap_g_bmrd = self.model_d_bmrd(
+                    y, y_hat
+                )
+                loss_gen_bmrd, _ = generator_loss(y_d_g_bmrd)
+                loss_fm_bmrd = feature_loss(fmap_r_bmrd, fmap_g_bmrd)
+                loss_gen_all = loss_gen_all + (
+                    (loss_gen_bmrd + loss_fm_bmrd) * self.hparams.c_band_split_mrd
+                )
+                self._log_with_batch_info("loss_gen_bmrd", loss_gen_bmrd, batch)
+                self._log_with_batch_info("loss_fm_bmrd", loss_fm_bmrd, batch)
+
             self._log_with_batch_info("loss_gen_all", loss_gen_all, batch)
             self._log_with_batch_info("loss_mel", loss_mel, batch)
             self._log_with_batch_info("loss_kl", loss_kl, batch)
@@ -1244,6 +1284,15 @@ class VitsModel(pl.LightningModule):
 
                 # Log WavLM discriminator loss
                 self._log_with_batch_info("loss_disc_wavlm", loss_disc_wavlm, batch)
+
+            # Band-split MRD, D side (optional, Issue #1446)
+            if self.model_d_bmrd is not None:
+                y_d_r_bmrd, y_d_g_bmrd, _, _ = self.model_d_bmrd(y, y_hat_detached)
+                loss_disc_bmrd, _, _ = discriminator_loss(y_d_r_bmrd, y_d_g_bmrd)
+                loss_disc_all = (
+                    loss_disc_all + loss_disc_bmrd * self.hparams.c_band_split_mrd
+                )
+                self._log_with_batch_info("loss_disc_bmrd", loss_disc_bmrd, batch)
 
             self._log_with_batch_info("loss_disc_all", loss_disc_all, batch)
 
@@ -1466,10 +1515,8 @@ class VitsModel(pl.LightningModule):
         # Collect generator parameters (exclude frozen DP params when freeze_dp)
         g_params = [p for p in self.model_g.parameters() if p.requires_grad]
 
-        # Collect discriminator parameters (including WavLM if enabled)
-        d_params = list(self.model_d.parameters())
-        if self.model_d_wavlm is not None:
-            d_params = d_params + list(self.model_d_wavlm.parameters())
+        # Collect discriminator parameters (WavLM / band-split MRD if enabled)
+        d_params = self.discriminator_parameters()
 
         optimizers = [
             torch.optim.AdamW(
