@@ -181,7 +181,7 @@ internal static class TextStreaming
     /// <returns>The number of zero samples; 0 when the seconds are not positive.</returns>
     internal static int SentenceSilenceSamples(float seconds, int sampleRate)
     {
-        if (!(seconds > 0))
+        if (float.IsNaN(seconds) || seconds <= 0)
         {
             return 0;
         }

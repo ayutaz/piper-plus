@@ -169,7 +169,7 @@ public sealed class NonStreamingSentenceTests
         Assert.Equal(["p1", "p2", "p3"], timing.Select(e => e.Phoneme));
         for (int i = 0; i < 3; i++)
         {
-            float offset = (float)((double)((i * unit) + StrategyCPad) / SampleRate * 1000.0);
+            float offset = (float)((((double)i * unit) + StrategyCPad) / SampleRate * 1000.0);
             Assert.Equal(offset, timing[i].StartMs);
             Assert.Equal(offset + 10f, timing[i].EndMs);
             Assert.Equal(10f, timing[i].DurationMs);
@@ -281,7 +281,7 @@ public sealed class NonStreamingSentenceTests
 
             double[] both = StartTimes(timingBoth);
             double[] alone = StartTimes(timingSecond);
-            double offset = (double)(firstRaw.Length / 2) / SampleRate * 1000.0;
+            double offset = (double)firstRaw.Length / 2 / SampleRate * 1000.0;
 
             // The second sentence's entries are its own, shifted by the first
             // sentence's audio and its 0.2 s silence.
