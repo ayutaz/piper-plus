@@ -50,12 +50,13 @@ func configWithEmbeddingDim(t *testing.T, modelPath string, dim json.RawMessage,
 
 // zeroShotConfigWith writes a copy of the zero-shot test model's config with
 // speaker_embedding_dim set to the raw JSON value dim (nil = key absent).
-// language.code is set to "en" so LoadVoice can build the English G2P for
-// the single-language model.
+// Its language.code "en_US" stays: a "multilingual" config without a
+// language_id_map is read over the default languages whatever its language
+// block says (#1442; before, this helper set the code to "en" so that
+// LoadVoice could build a phonemizer).
 func zeroShotConfigWith(t *testing.T, modelPath string, dim json.RawMessage) string {
 	t.Helper()
-	return configWithEmbeddingDim(t, modelPath, dim,
-		map[string]any{"language": map[string]any{"code": "en"}})
+	return configWithEmbeddingDim(t, modelPath, dim, nil)
 }
 
 // TestLoadVoice_SpeakerEmbeddingDimResolvedAtLoad loads the fixture cases

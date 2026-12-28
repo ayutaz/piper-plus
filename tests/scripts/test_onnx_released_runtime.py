@@ -16,6 +16,7 @@ import base64
 import hashlib
 import json
 import math
+import os
 import struct
 import tarfile
 import wave
@@ -402,7 +403,7 @@ def test_run_all_hands_the_install_env_to_the_runtime_driver(tmp_path, monkeypat
     assert codes == {"reference": 0, "rust": 0, "cpp": 0}
     by_runtime = {cmd[cmd.index("--runtime") + 1] if "--runtime" in cmd else None: env
                   for cmd, env in calls[1:]}
-    assert by_runtime["cpp"]["LD_LIBRARY_PATH"] == f"{lib}:/opt/other"
+    assert by_runtime["cpp"]["LD_LIBRARY_PATH"] == f"{lib}{os.pathsep}/opt/other"
     # The reference and a runtime without an install env keep the job's.
     assert calls[0][1] is None or calls[0][1].get("LD_LIBRARY_PATH") == "/opt/other"
     assert by_runtime["rust"] is None or by_runtime["rust"]["LD_LIBRARY_PATH"] == "/opt/other"

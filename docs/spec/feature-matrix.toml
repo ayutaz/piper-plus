@@ -1714,9 +1714,9 @@ note = "WasmPhonemizer の読み込みで検査し、openjtalk の config では
 [feature.cells."Go runtime"]
 status = "implemented"
 files = ["src/go/piperplus/config.go", "src/go/piperplus/synthesize.go"]
-tests = ["src/go/piperplus/config_interpretation_test.go"]
-refs = ["configInterpretationFixture"]
-note = "LoadConfig が ErrUnsupportedPhonemeType を返す (以前は espeak を英語 G2P で合成)。NeedsProsody / PhonemeTypeText は Deprecated で残す。openjtalk は language_id_map の言語数によらず日本語 G2P と PAD なしの ID (以前は 2 言語以上で multilingual G2P)"
+tests = ["src/go/piperplus/config_interpretation_test.go", "src/go/piperplus/config_language_code_integration_test.go"]
+refs = ["configInterpretationFixture", "zero-shot-test.onnx"]
+note = "LoadConfig が ErrUnsupportedPhonemeType を返す (以前は espeak を英語 G2P で合成)。NeedsProsody / PhonemeTypeText は Deprecated で残す。openjtalk は language_id_map の言語数によらず日本語 G2P と PAD なしの ID (以前は 2 言語以上で multilingual G2P)。language_id_map の無い multilingual / bilingual は config の language ブロックを見ず、既定の言語 (6 言語、bilingual は ja / en、multilingual に --language sv なら +sv) で読む (#1442。#1418 から language.code だけを言語にし、en_US の config を読み込めなかった)。統合テストは integration タグ (go-ci の integration-test job)"
 
 [feature.cells."Go CLI"]
 status = "implemented"
@@ -2222,7 +2222,7 @@ status = "implemented"
 files = ["src/go/piperplus/onnx_feed.go", "src/go/piperplus/engine.go", "src/go/piperplus/ort_session.go", "src/go/piperplus/errors.go"]
 tests = ["src/go/piperplus/onnx_io_kinds_integration_test.go"]
 refs = ["tests/fixtures/onnx_io_kinds/cases.json"]
-note = "buildFeed が宣言された入力だけを作り、checkAudioDtype が float32 以外を OutputDtypeError にする。幅は読み込みで resolveSpeakerEmbeddingDim が決め、エラーは SpeakerEmbeddingError。language_id_map の無い config は phonemizer 無しで読み込む。durations の dtype の警告は engine を 1 回回すごとに slog に出し、WithoutDurationsWarning で止める。fp16 の出力で warmup が panic していたのを直した。テストは integration タグ (go-ci の integration-test job)"
+note = "buildFeed が宣言された入力だけを作り、checkAudioDtype が float32 以外を OutputDtypeError にする。幅は読み込みで resolveSpeakerEmbeddingDim が決め、エラーは SpeakerEmbeddingError。language_id_map の無い config も既定の言語の phonemizer で読み込む (#1442)。durations の dtype の警告は engine を 1 回回すごとに slog に出し、WithoutDurationsWarning で止める。fp16 の出力で warmup が panic していたのを直した。テストは integration タグ (go-ci の integration-test job)"
 
 [feature.cells."Go CLI"]
 status = "implemented"

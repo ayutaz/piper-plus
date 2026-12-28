@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"sort"
 	"strings"
 	"testing"
 
@@ -64,6 +65,13 @@ type configInterpretationCases struct {
 			ExpectedError string          `json:"expected_error"`
 		} `json:"cases"`
 	} `json:"speaker_embedding_dim"`
+	DefaultLanguages struct {
+		Cases []struct {
+			Name              string         `json:"name"`
+			Config            map[string]any `json:"config"`
+			ExpectedLanguages []string       `json:"expected_languages"`
+		} `json:"cases"`
+	} `json:"default_languages"`
 }
 
 func loadConfigInterpretationCases(t *testing.T) configInterpretationCases {
@@ -81,7 +89,8 @@ func loadConfigInterpretationCases(t *testing.T) configInterpretationCases {
 	if err := json.Unmarshal(data, &cases); err != nil {
 		t.Fatalf("parse %s: %v", configInterpretationFixture, err)
 	}
-	if len(cases.Scales.Cases) == 0 || len(cases.PhonemeType.Cases) == 0 || len(cases.SpeakerEmbeddingDim.Cases) == 0 {
+	if len(cases.Scales.Cases) == 0 || len(cases.PhonemeType.Cases) == 0 || len(cases.SpeakerEmbeddingDim.Cases) == 0 ||
+		len(cases.DefaultLanguages.Cases) == 0 {
 		t.Fatalf("%s has an empty case list", configInterpretationFixture)
 	}
 	return cases
@@ -437,5 +446,35 @@ func TestDictionaryLanguages_OpenJTalkMultiLanguage(t *testing.T) {
 	}
 	if _, ok := dictionaryLanguages(cfg)["ja"]; !ok {
 		t.Errorf("dictionaryLanguages(%v) = %v, want one with ja", cfg.LanguageIDMap, dictionaryLanguages(cfg))
+	}
+}
+
+// TestConfigInterpretation_DefaultLanguages: a config without a
+// language_id_map is phonemized over the fixture's default languages
+// (default_languages), the same set as Python
+// PiperVoice._multilingual_languages and Rust
+// VoiceConfig::phonemizer_languages, whatever its language block says. An
+// upstream voice's "en_GB" / "en_US" stopped LoadVoice with
+// `unsupported language` from #1418 to #1442.
+func TestConfigInterpretation_DefaultLanguages(t *testing.T) {
+	cases := loadConfigInterpretationCases(t)
+	for _, tc := range cases.DefaultLanguages.Cases {
+		t.Run(tc.Name, func(t *testing.T) {
+			cfg, err := LoadConfig(writeInterpretationConfig(t, tc.Config))
+			if err != nil {
+				t.Fatalf("LoadConfig: %v", err)
+			}
+			if _, _, err := createPhonemizers(cfg, &dictData{}); err != nil {
+				t.Fatalf("createPhonemizers: %v", err)
+			}
+			got := make([]string, 0)
+			for code := range dictionaryLanguages(cfg) {
+				got = append(got, code)
+			}
+			sort.Strings(got)
+			if !reflect.DeepEqual(got, tc.ExpectedLanguages) {
+				t.Errorf("languages %v, want %v", got, tc.ExpectedLanguages)
+			}
+		})
 	}
 }

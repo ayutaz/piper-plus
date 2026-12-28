@@ -786,7 +786,18 @@ func TestDictionaryLanguages(t *testing.T) {
 		want   map[string]int64
 	}{
 		{"openjtalk", &VoiceConfig{PhonemeType: PhonemeTypeOpenJTalk}, map[string]int64{"ja": 0}},
-		{"single_language_code", &VoiceConfig{PhonemeType: PhonemeTypeMultilingual, NumLanguages: 1, Language: &LanguageConfig{Code: "zh"}}, map[string]int64{"zh": 0}},
+		// The config's language block is not read: Python and Rust do not
+		// read it either, and an upstream code ("en_US") names no G2P (#1442).
+		{
+			"multilingual_config_language_code_is_not_read",
+			&VoiceConfig{PhonemeType: PhonemeTypeMultilingual, NumLanguages: 1, Language: &LanguageConfig{Code: "zh"}},
+			map[string]int64{"ja": 0, "en": 0, "zh": 0, "es": 0, "fr": 0, "pt": 0},
+		},
+		{
+			"bilingual_config_language_code_is_not_read",
+			&VoiceConfig{PhonemeType: PhonemeTypeBilingual, NumLanguages: 1, Language: &LanguageConfig{Code: "en_US"}},
+			map[string]int64{"ja": 0, "en": 0},
+		},
 		// A single-language multilingual config that names no language reads
 		// the six trained languages (Python _multilingual_languages; #1082).
 		{

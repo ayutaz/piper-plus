@@ -434,7 +434,11 @@ jobs:
           mkdir -p build
           cd build
           cmake -DCMAKE_BUILD_TYPE=Release ..
-          make -j"$(nproc)" piper
+          # openjtalk_dic_download extracts the post9 dictionary to
+          # build/share/open_jtalk/dic (cmake/ExternalDeps.cmake). No target
+          # depends on it, so `make piper` alone leaves it out; the full
+          # build of _build-test-cpp.yml gets it through `all`.
+          make -j"$(nproc)" piper openjtalk_dic_download
 
       - uses: actions/setup-python@v6.3.0
         with:
@@ -569,9 +573,32 @@ jobs:
           # and the text path), as public-base-runtime.mjs; the Node parity
           # bin reads JSONL only. Writes the same report.json as the driver.
           # --wasm-g2p: the Rust WASM G2P built above.
+          # The runner exits 1 when a case is not ok. A `skipped` case is one
+          # the API cannot run (a speaker id other than 0: feature-matrix.toml
+          # speaker_select), recorded in report.json; the compare job judges
+          # it against the matrix (a gap cell, or a fail), so only a `failed`
+          # case, or no report, fails this job.
+          rc=0
           node src/wasm/openjtalk-web/scripts/onnx-parity-runtime.mjs \
             --cases "$CASES" --out /tmp/parity/wasm --commit "$GITHUB_SHA" \
-            --wasm-g2p /tmp/wasm-g2p
+            --wasm-g2p /tmp/wasm-g2p || rc=$?
+          if [ "$rc" -ne 0 ]; then
+            python - /tmp/parity/wasm/report.json "$rc" <<'PY'
+          import json
+          import sys
+
+          path, rc = sys.argv[1], int(sys.argv[2])
+          try:
+              cases = json.load(open(path, encoding="utf-8"))["cases"]
+          except (OSError, ValueError, KeyError) as error:
+              sys.exit(f"the runner exited {rc} without a readable report: {error}")
+          failed = [c["key"] for c in cases if c["status"] not in ("ok", "skipped")]
+          skipped = [c["key"] for c in cases if c["status"] == "skipped"]
+          if failed or not skipped:
+              sys.exit(f"the runner exited {rc}; failed case(s): {', '.join(failed) or 'none'}")
+          print(f"::notice::{len(skipped)} case(s) skipped, judged by compare: {', '.join(skipped)}")
+          PY
+          fi
 
       - name: Check the dump
         working-directory: ${{ github.workspace }}

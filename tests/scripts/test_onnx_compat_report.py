@@ -1070,9 +1070,37 @@ def test_repo_matrix_kinds_speaker_id_cells_are_wasm_gaps(rep):
         # The model loads in WASM: load stays checked (the skipped case is
         # not counted, Judge._load_result).
         assert cells[(model, "wasm", "load")]["expect"] == "checked"
-    gaps = [key for key, row in cells.items() if row["expect"] == "gap"]
-    assert len(gaps) == data["max_gaps"] == 7
-    assert {row["gap_ref"] for key, row in cells.items() if key in gaps} == {"speaker_select"}
+    speaker_gaps = [
+        key
+        for key, row in cells.items()
+        if row["expect"] == "gap" and row["gap_ref"] == "speaker_select"
+    ]
+    assert len(speaker_gaps) == 7
+    assert {key[1] for key in speaker_gaps} == {"wasm"}
+
+
+# The Python runtime CLI synthesizes non-streaming text sentence by sentence;
+# the other runtimes read it as one utterance (text-splitter-contract.toml has
+# no rule for non-streaming text), so its two-sentence e2e cases differ.
+PYTHON_E2E_GAPS = {("multilingual-test-medium", "python", c) for c in ("e2e", "timing")}
+
+
+def test_repo_matrix_python_e2e_sentence_split_is_a_gap(rep):
+    import tomllib
+
+    data = tomllib.loads(MATRIX.read_text(encoding="utf-8"))
+    cells, errors = rep.expand_matrix(data, RUNTIMES_6)
+    assert errors == []
+    for key in PYTHON_E2E_GAPS:
+        row = cells[key]
+        assert row["expect"] == "gap" and row["gap_ref"] == "text_splitter", key
+        assert "one sentence at a time" in row["reason"]
+        for runtime in ("rust", "go", "csharp", "cpp", "wasm"):
+            assert cells[(key[0], runtime, key[2])]["expect"] == "checked"
+    gaps = {key for key, row in cells.items() if row["expect"] == "gap"}
+    assert len(gaps) == data["max_gaps"] == 9
+    assert {cells[key]["gap_ref"] for key in gaps} == {"speaker_select", "text_splitter"}
+    assert {k for k in gaps if cells[k]["gap_ref"] == "text_splitter"} == PYTHON_E2E_GAPS
 
 
 def test_repo_matrix_lists_streaming_abis_as_na(rep):

@@ -119,5 +119,16 @@
       {"name": "graph_dynamic_config_string", "graph_dim": "dynamic", "config_dim": "192", "expected_error": "invalid-config-dim"},
       {"name": "graph_192_config_boolean", "graph_dim": 192, "config_dim": true, "expected_error": "invalid-config-dim"}
     ]
+  },
+  "default_languages": {
+    "description": "The languages a config without a language_id_map (absent or {}) is phonemized over (#1442): phoneme_type 'multilingual' (or absent) reads ja, en, zh, es, fr, pt; 'bilingual' reads ja, en. The config's 'language' block (language.code, which piper_train.preprocess writes and upstream Piper voices fill with region codes such as en_US / en_GB) does not change the set and must not stop the voice from loading. 'config' lists the keys written into a minimal config (no phoneme_type key unless listed). 'expected_languages' is sorted. Readers: Python PiperVoice._multilingual_languages (no language code given), Rust VoiceConfig::phonemizer_languages, Go dictionaryLanguages after LoadConfig / LoadVoice.",
+    "cases": [
+      {"name": "upstream_en_gb", "config": {"language": {"code": "en_GB", "family": "en", "region": "GB"}, "num_languages": 1}, "expected_languages": ["en", "es", "fr", "ja", "pt", "zh"]},
+      {"name": "upstream_en_us_no_language_count", "config": {"language": {"code": "en_US"}}, "expected_languages": ["en", "es", "fr", "ja", "pt", "zh"]},
+      {"name": "multilingual_en_us", "config": {"phoneme_type": "multilingual", "language": {"code": "en_US"}, "num_languages": 1}, "expected_languages": ["en", "es", "fr", "ja", "pt", "zh"]},
+      {"name": "multilingual_pt_pt", "config": {"phoneme_type": "multilingual", "language": {"code": "pt-PT"}, "num_languages": 1}, "expected_languages": ["en", "es", "fr", "ja", "pt", "zh"]},
+      {"name": "multilingual_zh_empty_map", "config": {"phoneme_type": "multilingual", "language": {"code": "zh"}, "language_id_map": {}, "num_languages": 1}, "expected_languages": ["en", "es", "fr", "ja", "pt", "zh"]},
+      {"name": "bilingual_en_us", "config": {"phoneme_type": "bilingual", "language": {"code": "en_US"}, "num_languages": 1}, "expected_languages": ["en", "ja"]}
+    ]
   }
 }

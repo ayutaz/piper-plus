@@ -23,6 +23,8 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
+import sys
 from functools import cache
 from pathlib import Path
 
@@ -185,6 +187,96 @@ def test_wasm_dump_builds_the_rust_wasm_g2p_and_hands_it_to_the_runner():
     built = _step_index("dump-wasm", lambda s: "wasm-pack build" in str(s.get("run", "")))
     synth = _step_index("dump-wasm", lambda s: WASM_RUNNER in str(s.get("run", "")))
     assert built < synth
+
+
+def test_cpp_dump_builds_the_target_that_extracts_the_post9_dictionary():
+    """`make piper` alone does not run openjtalk_dic_download (no target
+    depends on it), and the synthesis step stops on a missing
+    build/share/open_jtalk/dic/sys.dic (run 52248703971)."""
+    cmake = (ROOT / "cmake/ExternalDeps.cmake").read_text(encoding="utf-8")
+    assert "openjtalk_dic_download" in cmake
+    assert '"${CMAKE_CURRENT_BINARY_DIR}/share/open_jtalk/dic"' in cmake
+    (build,) = [s for s in _steps("dump-cpp") if s.get("name") == "cmake configure + build piper"]
+    make = [line for line in build["run"].splitlines() if line.strip().startswith("make ")]
+    assert len(make) == 1, make
+    assert {"piper", "openjtalk_dic_download"} <= set(make[0].split()), make[0]
+
+
+_FAKE_NODE = """#!/bin/sh
+# Stands in for node: writes report.json with the statuses in FAKE_STATUSES
+# to the --out directory and exits FAKE_RC.
+out=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--out" ]; then out="$2"; fi
+  shift
+done
+if [ -n "$FAKE_STATUSES" ]; then
+  mkdir -p "$out"
+  python3 - "$out/report.json" "$FAKE_STATUSES" <<'PY'
+import json, sys
+statuses = sys.argv[2].split(",")
+json.dump({"cases": [{"key": f"c{i}", "status": s} for i, s in enumerate(statuses)]},
+          open(sys.argv[1], "w"))
+PY
+fi
+exit "$FAKE_RC"
+"""
+
+
+def _run_the_wasm_synthesis_step(tmp_path, rc, statuses):
+    (step,) = [
+        s for s in _steps("dump-wasm") if WASM_RUNNER in str(s.get("run", ""))
+    ]
+    out = tmp_path / "parity-wasm"
+    script = step["run"].replace("/tmp/parity/wasm", str(out))
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    node = bin_dir / "node"
+    node.write_text(_FAKE_NODE, encoding="utf-8")
+    node.chmod(0o755)
+    python = bin_dir / "python"
+    python.symlink_to(sys.executable)
+    step_file = tmp_path / "synthesize.sh"
+    step_file.write_text(script, encoding="utf-8")
+    env = {
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+        "CASES": CASES,
+        "GITHUB_SHA": "0" * 40,
+        "FAKE_RC": str(rc),
+        "FAKE_STATUSES": statuses,
+    }
+    return subprocess.run(
+        ["bash", "-e", str(step_file)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+
+
+@pytest.mark.skipif(os.name == "nt", reason="runs the step's bash script")
+@pytest.mark.parametrize(
+    ("rc", "statuses", "passes"),
+    (
+        (0, "ok,ok", True),
+        # A case the API cannot run (speaker id 1): compare judges it.
+        (1, "ok,skipped,skipped", True),
+        (1, "ok,failed", False),
+        (1, "ok,skipped,failed", False),
+        # No report, or a non-zero exit with nothing skipped.
+        (1, "", False),
+        (1, "ok,ok", False),
+    ),
+)
+def test_wasm_synthesis_step_fails_only_on_a_failed_case(tmp_path, rc, statuses, passes):
+    """The runner exits 1 on a skipped case too (run 52248703971: the three
+    speaker_id 1 cases); the step passes it on to compare and fails on a
+    failed case or a missing report."""
+    done = _run_the_wasm_synthesis_step(tmp_path, rc, statuses)
+    assert (done.returncode == 0) is passes, done.stdout + done.stderr
+    if passes and rc:
+        assert "skipped, judged by compare" in done.stdout
 
 
 def test_wasm_dump_runs_the_runner_tests_before_the_dump():

@@ -707,6 +707,18 @@ forbid = [
 # code, only the numeric ids [0, num_languages):
 # cli-flag-contract.toml [language_resolution.jsonl_language_id]). Go refused
 # that last config at load until #1471, alone among the runtimes.
+#
+# A "multilingual" / "bilingual" config without a language_id_map is read
+# over the default languages: ja, en, zh, es, fr, pt (ja, en for
+# "bilingual"), plus sv for the code "sv" on "multilingual", as Python
+# PiperVoice._multilingual_languages and Rust VoiceConfig::phonemizer_languages
+# read it. The config's "language" block (language.code / espeak.voice, which
+# piper_train.preprocess writes and upstream configs fill with codes such as
+# "en_US") picks neither the phonemizer, the language set nor the
+# dictionaries; a --language code still picks the G2P rules. Go read
+# language.code as the model's only language from #1418 to #1442 and failed
+# to load test/models/zero-shot-test.onnx.json and the upstream voices
+# ("en_US", "en_GB").
 [phoneme_type]
 config_key = "phoneme_type"
 default = "multilingual"

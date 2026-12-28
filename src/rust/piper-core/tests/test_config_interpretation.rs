@@ -667,3 +667,33 @@ mod entry_points {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// default_languages (#1442): the languages of a config without a map
+// ---------------------------------------------------------------------------
+
+/// A config without a language_id_map is phonemized over the fixture's
+/// languages whatever its `language` block says (an upstream voice's
+/// `en_GB`). Python and Go read the same cases.
+#[test]
+fn default_languages_ignore_the_language_block() {
+    let fx = fixture();
+    let cases = cases(&fx, "default_languages");
+    assert!(!cases.is_empty());
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let mut json = json!({"phoneme_id_map": {"^": [1], "_": [0], "$": [2]}});
+        for (key, value) in case["config"].as_object().unwrap() {
+            json[key] = value.clone();
+        }
+        let config =
+            VoiceConfig::from_json_str(&json.to_string()).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let expected: Vec<String> = case["expected_languages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(config.phonemizer_languages(), expected, "{name}");
+    }
+}

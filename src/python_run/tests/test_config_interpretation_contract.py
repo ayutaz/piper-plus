@@ -742,3 +742,21 @@ def test_inference_config_keeps_unset_scales_none():
     assert (
         InferenceConfig.from_args(explicit).to_synthesize_args()["noise_scale"] == 0.4
     )
+
+
+# ---------------------------------------------------------------------------
+# default_languages (#1442): the languages of a config without a map
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "case", FIXTURE["default_languages"]["cases"], ids=lambda c: c["name"]
+)
+def test_default_languages_ignore_the_language_block(case):
+    """A config without a language_id_map is phonemized over the fixture's
+    languages whatever its ``language`` block says (an upstream voice's
+    ``en_GB``). Go and Rust read the same cases."""
+    config = PiperConfig.from_dict(_base_config(**case["config"]))
+    # Phonemization never touches the ONNX session.
+    voice = PiperVoice(session=None, config=config)  # type: ignore[arg-type]
+    assert sorted(voice._multilingual_languages()) == case["expected_languages"]
