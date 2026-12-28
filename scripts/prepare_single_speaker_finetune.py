@@ -2,14 +2,75 @@
 
 Equal vocabulary sizes do not imply equal token IDs. Audio caches remain in
 the input directory; the new dataset references them by absolute path.
+
+The output takes the base's config, so the dataset must also have the base's
+ID layout: a multilingual / bilingual base is trained and synthesized with a
+pad between phonemes, an openjtalk one (``--language ja``) without.
 """
 
 import argparse
 import json
+import sys
+from itertools import pairwise
 from pathlib import Path
 
 
 LEGACY_PHONEME_TYPES = ("espeak", "text")
+# The runtime reads a config without phoneme_type as multilingual.
+DEFAULT_PHONEME_TYPE = "multilingual"
+UNPADDED_PHONEME_TYPES = ("openjtalk",)
+
+
+def _phoneme_type(config):
+    return config.get("phoneme_type") or DEFAULT_PHONEME_TYPE
+
+
+def _layout(phoneme_type):
+    if phoneme_type in UNPADDED_PHONEME_TYPES:
+        return "no pad between phonemes"
+    return "a pad between phonemes"
+
+
+def _preprocess_language(base):
+    """``--language`` that preprocesses with the base's phoneme type."""
+    if _phoneme_type(base) in UNPADDED_PHONEME_TYPES:
+        return "ja"
+    languages = base.get("language_id_map") or {"ja": 0}
+    return "-".join(sorted(languages, key=languages.get))
+
+
+def _check_layout(old, base):
+    """Refuse a dataset whose pad layout differs from the base's.
+
+    preprocess ``--language ja`` (openjtalk) writes ``^ x y $``; the
+    multilingual / bilingual paths write ``^ _ x _ y _ $``, and the runtime
+    builds the IDs the same way for the base's phoneme type. A dataset in the
+    other layout trains a model on sequences it is never given at inference
+    (Issue #1216: the zs-v1 base reads unpadded Japanese at CER 143%).
+    """
+    source_type, base_type = _phoneme_type(old), _phoneme_type(base)
+    if (source_type in UNPADDED_PHONEME_TYPES) == (base_type in UNPADDED_PHONEME_TYPES):
+        return
+    raise ValueError(
+        f"The input dataset uses phoneme_type {source_type!r} "
+        f"({_layout(source_type)}) but the base uses {base_type!r} "
+        f"({_layout(base_type)}); the fine-tuned model would be trained on "
+        "phoneme IDs the runtime never gives it. Re-run piper_train.preprocess "
+        f"with --language {_preprocess_language(base)} (the base's languages) "
+        "and align that output."
+    )
+
+
+def _check_pads(ids, pad, number):
+    """``^ _ x _ y _ $``: every ID but the last is a pad or followed by one."""
+    for position, (current, following) in enumerate(pairwise(ids)):
+        if pad not in (current, following):
+            raise ValueError(
+                f"Line {number}: phoneme IDs {current} and {following} at "
+                f"position {position} have no pad between them; the base "
+                "expects a pad between phonemes. Re-run piper_train.preprocess "
+                "with the base's languages."
+            )
 
 
 def prepare(source: Path, base_config: Path, output: Path) -> int:
@@ -28,6 +89,7 @@ def prepare(source: Path, base_config: Path, output: Path) -> int:
                 "IDs cannot be aligned with a native G2P vocabulary. "
                 "Re-run piper_train.preprocess with a native --language."
             )
+    _check_layout(old, base)
     if old["num_speakers"] != 1:
         raise ValueError("This helper requires a single-speaker input dataset")
     inverse = {}
@@ -35,13 +97,18 @@ def prepare(source: Path, base_config: Path, output: Path) -> int:
         if len(ids) != 1 or ids[0] in inverse:
             raise ValueError("Source vocabulary must assign a unique ID to each token")
         inverse[ids[0]] = token
+    # An openjtalk (--language ja) config has no language map: it is Japanese.
     old_languages = {v: k for k, v in old.get("language_id_map", {"ja": 0}).items()}
-    new_languages = base["language_id_map"]
+    new_languages = base.get("language_id_map", {"ja": 0})
+    padded = _phoneme_type(base) not in UNPADDED_PHONEME_TYPES
+    pad = old["phoneme_id_map"].get("_", [0])[0]
     entries = []
     for number, line in enumerate(
         (source / "dataset.jsonl").read_text(encoding="utf-8").splitlines(), 1
     ):
         entry = json.loads(line)
+        if padded:
+            _check_pads(entry["phoneme_ids"], pad, number)
         remapped = []
         for old_id in entry["phoneme_ids"]:
             token = inverse.get(old_id)
@@ -56,7 +123,10 @@ def prepare(source: Path, base_config: Path, output: Path) -> int:
         prosody = entry.get("prosody_features")
         if prosody is not None and len(prosody) != len(remapped):
             raise ValueError(f"Line {number}: prosody length differs from phoneme IDs")
-        language = old_languages.get(entry.get("language_id", 0))
+        # Training reads a null language_id as 0, and preprocess writes null
+        # for a single-language dataset.
+        language_id = entry.get("language_id")
+        language = old_languages.get(0 if language_id is None else language_id)
         if language not in new_languages:
             raise ValueError(
                 f"Line {number}: language {language!r} is absent from the base"
@@ -100,11 +170,11 @@ def main():
     parser.add_argument("--base-config", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     args = parser.parse_args()
-    print(
-        json.dumps(
-            {"utterances": prepare(args.input_dir, args.base_config, args.output_dir)}
-        )
-    )
+    try:
+        count = prepare(args.input_dir, args.base_config, args.output_dir)
+    except (ValueError, FileExistsError) as exc:
+        sys.exit(f"error: {exc}")
+    print(json.dumps({"utterances": count}))
 
 
 if __name__ == "__main__":

@@ -30,6 +30,8 @@ SOURCE_COMMIT = "dd37074e73ec38e473e8595f4f3502b98c86492c"
 NATIVE_PREPROCESS_COMMIT = "07a96cb02dcdda1152de34f10f793574f3c2e703"
 SUPPORTED_LANGUAGES = ("ja", "en", "zh", "es", "fr", "pt")
 LATIN_LANGUAGES = ("en", "es", "fr", "pt")
+# --language of the base's multilingual path, in its language_id_map order.
+BASE_LANGUAGE_ORDER = "ja-en-zh-es-fr-pt"
 
 
 def notebook():
@@ -122,7 +124,46 @@ def test_preprocess_passes_language_and_no_removed_option():
         if isinstance(arg, ast.Constant) and arg.value == "--language"
     )
     value = argv[position + 1]
-    assert isinstance(value, ast.Name) and value.id == "PRIMARY_LANGUAGE"
+    assert isinstance(value, ast.Name) and value.id == "PREPROCESS_LANGUAGE"
+
+
+@pytest.mark.parametrize("language", SUPPORTED_LANGUAGES)
+def test_preprocess_language_matches_the_base_id_layout(language):
+    """``ja`` goes through the base's 6-language path, the others stay single.
+
+    The ``zs-v1`` base was trained on IDs with a pad between phonemes.
+    ``--language ja`` (openjtalk) writes no pad while the aligned config keeps
+    the base's ``multilingual`` type, so inference would feed padded IDs to a
+    model fine-tuned on unpadded ones. The 6-language path would read
+    ``en``/``es``/``fr``/``pt`` Latin text as English, so only ``ja`` uses it.
+    """
+    namespace = run_settings(language)
+    expected = BASE_LANGUAGE_ORDER if language == "ja" else language
+    assert namespace["PREPROCESS_LANGUAGE"] == expected
+    assert namespace["PRIMARY_LANGUAGE"] == language
+
+
+def test_base_language_order_is_the_base_language_id_map_order():
+    # zs-v1 language_id_map: ja=0, en=1, zh=2, es=3, fr=4, pt=5
+    namespace = run_settings("ja")
+    assert namespace["PREPROCESS_LANGUAGE"].split("-") == list(
+        namespace["SUPPORTED_LANGUAGES"]
+    )
+    assert tuple(BASE_LANGUAGE_ORDER.split("-")) == SUPPORTED_LANGUAGES
+
+
+def test_inference_language_stays_the_primary_language():
+    cell = next(c for c in code_cells() if "LANGUAGE_KEY =" in c)
+    assigned = [
+        node.value
+        for node in ast.parse(cell).body
+        if isinstance(node, ast.Assign)
+        and any(
+            isinstance(t, ast.Name) and t.id == "LANGUAGE_KEY" for t in node.targets
+        )
+    ]
+    assert len(assigned) == 1
+    assert isinstance(assigned[0], ast.Name) and assigned[0].id == "PRIMARY_LANGUAGE"
 
 
 def test_source_is_pinned_to_the_commit_not_the_v2_0_0_tag_or_a_branch():
@@ -136,7 +177,9 @@ def test_source_is_pinned_to_the_commit_not_the_v2_0_0_tag_or_a_branch():
         node.value.value
         for node in ast.parse(source_cell()).body
         if isinstance(node, ast.Assign)
-        and any(isinstance(t, ast.Name) and t.id == "SOURCE_COMMIT" for t in node.targets)
+        and any(
+            isinstance(t, ast.Name) and t.id == "SOURCE_COMMIT" for t in node.targets
+        )
         and isinstance(node.value, ast.Constant)
     ]
     assert pinned == [SOURCE_COMMIT]

@@ -1,5 +1,7 @@
 import importlib.util
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -13,7 +15,13 @@ module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 
 
-def inputs(tmp_path, ids=(1, 3, 0, 2), language_id=0):
+# ``^ _ a _ $``: preprocess puts a pad between phonemes for a multilingual
+# (or bilingual) dataset; the base is trained and synthesized that way.
+PADDED_IDS = (1, 0, 3, 0, 2)
+SIX_LANGUAGES = {"ja": 0, "en": 1, "zh": 2, "es": 3, "fr": 4, "pt": 5}
+
+
+def inputs(tmp_path, ids=PADDED_IDS, language_id=0):
     source = tmp_path / "prepared"
     source.mkdir()
     source_config = {
@@ -48,9 +56,9 @@ def test_preserves_phoneme_and_language_identity_despite_equal_vocab_size(tmp_pa
     source, base, output = inputs(tmp_path)
     module.prepare(source, base, output)
     result = json.loads((output / "dataset.jsonl").read_text(encoding="utf-8"))
-    assert result["phoneme_ids"] == [1, 4, 0, 2]
+    assert result["phoneme_ids"] == [1, 0, 4, 0, 2]
     assert result["language_id"] == 1
-    assert result["prosody_features"] == [None] * 4
+    assert result["prosody_features"] == [None] * 5
     assert Path(result["audio_norm_path"]) == source / "audio.pt"
     config = json.loads((output / "config.json").read_text(encoding="utf-8"))
     assert config["num_speakers"] == 1
@@ -127,3 +135,103 @@ def test_rejects_legacy_phoneme_sets_without_creating_output(tmp_path, side, leg
     with pytest.raises(ValueError, match=legacy):
         module.prepare(source, base, output)
     assert not output.exists()
+
+
+def _edit(path, **changes):
+    config = json.loads(path.read_text(encoding="utf-8"))
+    for key, value in changes.items():
+        if value is None:
+            config.pop(key, None)
+        else:
+            config[key] = value
+    path.write_text(json.dumps(config), encoding="utf-8")
+
+
+def _openjtalk_dataset(tmp_path):
+    """What ``preprocess --language ja`` writes: no pad, no language map."""
+    source, base, output = inputs(tmp_path, ids=(1, 3, 4, 2), language_id=None)
+    _edit(source / "config.json", phoneme_type="openjtalk", language_id_map=None)
+    _edit(base, phoneme_type="multilingual", language_id_map=SIX_LANGUAGES)
+    return source, base, output
+
+
+def test_rejects_openjtalk_dataset_for_a_multilingual_base(tmp_path):
+    """``--language ja`` data has no pad; the multilingual base expects one.
+
+    Training it would teach the model ID sequences the runtime never sends
+    (the runtime pads multilingual input), so the result is silently broken.
+    """
+    source, base, output = _openjtalk_dataset(tmp_path)
+    with pytest.raises(ValueError, match="openjtalk") as error:
+        module.prepare(source, base, output)
+    assert "--language ja-en-zh-es-fr-pt" in str(error.value)
+    assert not output.exists()
+
+
+def test_rejects_padded_dataset_for_an_openjtalk_base(tmp_path):
+    source, base, output = inputs(tmp_path)
+    _edit(source / "config.json", phoneme_type="multilingual")
+    _edit(base, phoneme_type="openjtalk")
+    with pytest.raises(ValueError, match="openjtalk"):
+        module.prepare(source, base, output)
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("phoneme_type", ["multilingual", None])
+def test_rejects_unpadded_ids_for_a_padded_base(tmp_path, phoneme_type):
+    """The IDs themselves must have the base's pad layout.
+
+    A config without ``phoneme_type`` is read as multilingual, as the runtime
+    reads it.
+    """
+    source, base, output = inputs(tmp_path, ids=(1, 3, 4, 2))
+    _edit(source / "config.json", phoneme_type=phoneme_type)
+    with pytest.raises(ValueError, match="Line 1: .*pad"):
+        module.prepare(source, base, output)
+    assert not output.exists()
+
+
+def test_null_language_id_is_the_first_language(tmp_path):
+    """Training reads a null ``language_id`` as 0; so does the alignment."""
+    source, base, output = inputs(tmp_path, language_id=None)
+    module.prepare(source, base, output)
+    result = json.loads((output / "dataset.jsonl").read_text(encoding="utf-8"))
+    assert result["language_id"] == 1  # "ja" (0 in the dataset) in the base
+
+
+def test_main_reports_the_mismatch_without_a_traceback(tmp_path):
+    source, base, output = _openjtalk_dataset(tmp_path)
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--input-dir",
+            str(source),
+            "--base-config",
+            str(base),
+            "--output-dir",
+            str(output),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 1
+    assert "Traceback" not in proc.stderr
+    assert "openjtalk" in proc.stderr
+    assert "--language ja-en-zh-es-fr-pt" in proc.stderr
+    assert not output.exists()
+
+
+def test_aligns_openjtalk_dataset_to_an_openjtalk_base(tmp_path):
+    """Both sides without pad and without a language map (``--language ja``).
+
+    preprocess writes a null ``language_id`` there; it is the one language.
+    """
+    source, base, output = inputs(tmp_path, ids=(1, 3, 4, 2), language_id=None)
+    _edit(source / "config.json", phoneme_type="openjtalk", language_id_map=None)
+    _edit(base, phoneme_type="openjtalk", language_id_map=None)
+    module.prepare(source, base, output)
+    result = json.loads((output / "dataset.jsonl").read_text(encoding="utf-8"))
+    assert result["phoneme_ids"] == [1, 4, 3, 2]
+    assert result["language_id"] == 0

@@ -119,7 +119,11 @@ uv run python scripts/prepare_single_speaker_finetune.py \
 ```
 
 The same symbol count does not mean the same phoneme IDs; training an
-unaligned dataset maps the phonemes to the wrong embeddings.
+unaligned dataset maps the phonemes to the wrong embeddings. The script also
+stops when the dataset's phoneme ID layout differs from the base's: the
+`zs-v1` base (`phoneme_type` `multilingual`) expects a pad between phonemes,
+which `--language ja` (`openjtalk`) does not write, so preprocess Japanese data
+for it with `--language ja-en-zh-es-fr-pt`.
 
 Neither WebUI exposes a reference-audio/speaker-embedding input for the public
 `zs-v1/base.onnx`. Use a fixed-voice model for these UI examples; use the
