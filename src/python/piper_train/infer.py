@@ -66,7 +66,11 @@ def main():
     args.output_dir = Path(args.output_dir)
     args.output_dir.mkdir(parents=True, exist_ok=True)
 
-    model = VitsModel.load_from_checkpoint(args.checkpoint, dataset=None)
+    # On the CPU, where the inputs below are built, also for a GPU-saved
+    # checkpoint on a machine that sees a GPU (#987).
+    model = VitsModel.load_from_checkpoint(
+        args.checkpoint, dataset=None, map_location="cpu"
+    )
 
     # Check if model uses prosody features
     has_prosody = getattr(model.model_g, "prosody_dim", 0) > 0

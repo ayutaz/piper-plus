@@ -35,7 +35,11 @@ def main():
     args.output = Path(args.output)
     args.output.parent.mkdir(parents=True, exist_ok=True)
 
-    model = VitsModel.load_from_checkpoint(args.checkpoint, dataset=None)
+    # On the CPU, where the inputs below are built, also for a GPU-saved
+    # checkpoint on a machine that sees a GPU (#987).
+    model = VitsModel.load_from_checkpoint(
+        args.checkpoint, dataset=None, map_location="cpu"
+    )
     model_g = model.model_g
 
     # Inference only
