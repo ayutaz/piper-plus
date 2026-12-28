@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798422996682,
+  "lastUpdate": 1798432099170,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -5070,6 +5070,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 232.3,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "fc93f731d7c2776c668a4d35c55dd682d1d1886f",
+          "message": "refactor: clear CodeQL quality findings that change no behavior (#1481)\n\n- C++: drop an always-true comparison in the Korean ASCII lowercasing and\n  count code points before the push_back in custom_dictionary.\n- C#: dispose test StringWriters, narrow the cache-publish catch to the\n  IO errors File.Move / WriteAllText throw, use Path.Join, and use\n  Select / Where / Count where a loop only mapped or filtered.\n- Python: remove unused loggers (runtime SSML, HF Space zero-shot) and a\n  try/else around stdlib imports in the HF Space.",
+          "timestamp": "2026-12-28T13:20:22+09:00",
+          "tree_id": "8f63035f3efc99ccaf42de84530f61b80607cd66",
+          "url": "https://github.com/ayutaz/piper-plus/commit/fc93f731d7c2776c668a4d35c55dd682d1d1886f"
+        },
+        "date": 1798432096686,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0442,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 11.1,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 12.8,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 332.5,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 230.7,
             "unit": "MB"
           },
           {
