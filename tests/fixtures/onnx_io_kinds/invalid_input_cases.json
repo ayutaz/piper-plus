@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "description": "Invalid inputs that every runtime refuses before inference, and the neighbouring inputs that still synthesize. A CLI case runs <model>.onnx with <model>.onnx.json (or config_text written to a file and passed as --config; config \"directory\": --config names a directory; config \"absent\": the model alone in a directory, no config.json beside it and no --config; config \"nonexistent\": --config names a path with no file; config_drop: keys removed from the config; model_file \"not-onnx\" / \"nonexistent\": --model is a text file / a path with no file) on the JSONL line jsonl_text (or the bytes of stdin_hex as the whole stdin) (entry jsonl) or on --text text --language language (entry text), with the abstract flags of `flags` spelled as flag_names gives them. expect for an error: exit 1, exactly stderr_error_lines line on stderr that starts with line_prefix (expect_any lists other accepted prefixes for the runtimes it names), no inference (inference false; true only for the model's output errors, which are found after the session runs), no audio written (an existing file is left as it was). quiet_stderr_lines: with --quiet the error line is the whole stderr. expect for a success: exit 0, the conditioning inputs fed as `feed` (cases.json form). api_cases and http_cases take expect from the CLI case derived_from.",
+  "description": "Invalid inputs that every runtime refuses before inference, and the neighbouring inputs that still synthesize. A CLI case runs <model>.onnx with <model>.onnx.json (or config_text written to a file and passed as --config; config_set: the [keypath, raw JSON text] pairs config_text was made from, the model's config with each value put in place; config \"directory\": --config names a directory; config \"absent\": the model alone in a directory, no config.json beside it and no --config; config \"nonexistent\": --config names a path with no file; config_drop: keys removed from the config; model_file \"not-onnx\" / \"nonexistent\": --model is a text file / a path with no file) on the JSONL line jsonl_text (or the bytes of stdin_hex as the whole stdin) (entry jsonl) or on --text text --language language (entry text), with the abstract flags of `flags` spelled as flag_names gives them. expect for an error: exit 1, exactly stderr_error_lines line on stderr that starts with line_prefix (expect_any lists other accepted prefixes for the runtimes it names; a config wrong-dtype / out-of-range prefix holds the keypath, the JSON type and the expected type, and the line goes on with ' [<config path>]'), no inference (inference false; true only for the model's output errors, which are found after the session runs), no audio written (an existing file is left as it was). quiet_stderr_lines: with --quiet the error line is the whole stderr. expect for a success: exit 0, the conditioning inputs fed as `feed` (cases.json form). api_cases and http_cases take expect from the CLI case derived_from.",
   "spec": [
     "docs/spec/onnx-io-signature.toml [runtime_feed.invalid_input]",
     "docs/spec/inference-input-contract.toml",
@@ -1283,16 +1283,70 @@
       "applies_to": [
         "python_train",
         "python_runtime",
-        "docker",
+        "rust",
+        "go",
+        "csharp",
         "cpp",
-        "wasm_npm"
+        "wasm_npm",
+        "docker"
       ],
-      "not_applies": {
-        "rust": "already one line with its own config code; invalid-json is the code of the three Python CLIs, C++ and npm (B-2 item 10)",
-        "go": "already one line with its own config code; invalid-json is the code of the three Python CLIs, C++ and npm (B-2 item 10)",
-        "csharp": "already one line with its own config code; invalid-json is the code of the three Python CLIs, C++ and npm (B-2 item 10)"
-      },
       "note": "the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "invalid-json",
+        "line_prefix": "piper-plus: config: invalid-json",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "config-top-level-array",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_text": "[]\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "B-7 D11: serde read an empty array as the config struct (Rust); the docker CLI reads --text only",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "invalid-json",
+        "line_prefix": "piper-plus: config: invalid-json",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "config-top-level-null",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_text": "null\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "B-7 D11: Go read null as an empty config (missing-field); the docker CLI reads --text only",
       "expect": {
         "exit": 1,
         "field": "config",
@@ -1477,6 +1531,1981 @@
         "stderr_error_lines": 1,
         "inference": false,
         "output_written": false
+      }
+    },
+    {
+      "id": "config-num-speakers-string",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "num_speakers",
+          "\"2\""
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":\"2\",\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "the canonical skipped the speaker id bound before B-7; the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: config: wrong-dtype (num_speakers is string, expected integer)",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "keypath": "num_speakers"
+      }
+    },
+    {
+      "id": "config-num-speakers-fraction-zero",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "num_speakers",
+          "2.0"
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2.0,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "a number written with a fraction is not an integer (D3); the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: config: wrong-dtype (num_speakers is number, expected integer)",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "keypath": "num_speakers"
+      }
+    },
+    {
+      "id": "config-num-speakers-bool",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "num_speakers",
+          "true"
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":true,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: config: wrong-dtype (num_speakers is boolean, expected integer)",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "keypath": "num_speakers"
+      }
+    },
+    {
+      "id": "config-num-speakers-array",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "num_speakers",
+          "[]"
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":[],\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: config: wrong-dtype (num_speakers is array, expected integer)",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "keypath": "num_speakers"
+      }
+    },
+    {
+      "id": "config-num-languages-string",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "num_languages",
+          "\"2\""
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":\"2\",\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: config: wrong-dtype (num_languages is string, expected integer)",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "keypath": "num_languages"
+      }
+    },
+    {
+      "id": "config-num-symbols-fraction-zero",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "num_symbols",
+          "40.0"
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40.0,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "D14: only an absent or null num_symbols falls back to max(phoneme_id_map) + 1; the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: config: wrong-dtype (num_symbols is number, expected integer)",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "keypath": "num_symbols"
+      }
+    },
+    {
+      "id": "config-lid-map-value-string",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "language_id_map[\"ja\"]",
+          "\"0\""
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":\"0\",\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: config: wrong-dtype (language_id_map[\"ja\"] is string, expected integer)",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "keypath": "language_id_map[\"ja\"]"
+      }
+    },
+    {
+      "id": "config-lid-map-value-bool",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "language_id_map[\"ja\"]",
+          "true"
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":true,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "the canonical fed lid 1 for ja before B-7; the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: config: wrong-dtype (language_id_map[\"ja\"] is boolean, expected integer)",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "keypath": "language_id_map[\"ja\"]"
+      }
+    },
+    {
+      "id": "config-lid-map-value-fraction-zero",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "language_id_map[\"en\"]",
+          "1.0"
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1.0},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: config: wrong-dtype (language_id_map[\"en\"] is number, expected integer)",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "keypath": "language_id_map[\"en\"]"
+      }
+    },
+    {
+      "id": "config-lid-map-value-null",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "language_id_map[\"ja\"]",
+          "null"
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":null,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "Go read a null map value as 0 before B-7; the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: config: wrong-dtype (language_id_map[\"ja\"] is null, expected integer)",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "keypath": "language_id_map[\"ja\"]"
+      }
+    },
+    {
+      "id": "config-lid-map-array",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "language_id_map",
+          "[\"ja\",\"en\"]"
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":[\"ja\",\"en\"],\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: config: wrong-dtype (language_id_map is array, expected object)",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "keypath": "language_id_map"
+      }
+    },
+    {
+      "id": "config-lid-map-string",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "language_id_map",
+          "\"x\""
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":\"x\",\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: config: wrong-dtype (language_id_map is string, expected object)",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "keypath": "language_id_map"
+      }
+    },
+    {
+      "id": "config-sid-map-value-string",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "speaker_id_map[\"speaker_0\"]",
+          "\"0\""
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":\"0\",\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: config: wrong-dtype (speaker_id_map[\"speaker_0\"] is string, expected integer)",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "keypath": "speaker_id_map[\"speaker_0\"]"
+      }
+    },
+    {
+      "id": "config-pid-map-value-integer",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "phoneme_id_map[\"^\"]",
+          "1"
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":1,\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: config: wrong-dtype (phoneme_id_map[\"^\"] is integer, expected array)",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "keypath": "phoneme_id_map[\"^\"]"
+      }
+    },
+    {
+      "id": "config-pid-map-element-string",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "phoneme_id_map[\"^\"][0]",
+          "\"1\""
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[\"1\"],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: config: wrong-dtype (phoneme_id_map[\"^\"][0] is string, expected integer)",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "keypath": "phoneme_id_map[\"^\"][0]"
+      }
+    },
+    {
+      "id": "config-pid-map-element-fraction-zero",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "phoneme_id_map[\"^\"][0]",
+          "1.0"
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1.0],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: config: wrong-dtype (phoneme_id_map[\"^\"][0] is number, expected integer)",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "keypath": "phoneme_id_map[\"^\"][0]"
+      }
+    },
+    {
+      "id": "config-pid-map-element-null",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "phoneme_id_map[\"$\"][0]",
+          "null"
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[null],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: config: wrong-dtype (phoneme_id_map[\"$\"][0] is null, expected integer)",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "keypath": "phoneme_id_map[\"$\"][0]"
+      }
+    },
+    {
+      "id": "config-pid-map-array",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "phoneme_id_map",
+          "[]"
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":[],\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: config: wrong-dtype (phoneme_id_map is array, expected object)",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "keypath": "phoneme_id_map"
+      }
+    },
+    {
+      "id": "config-pid-map-value-integer-text",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "text",
+      "text": "a bad cab",
+      "language": "en",
+      "config_set": [
+        [
+          "phoneme_id_map[\"^\"]",
+          "1"
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":1,\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "docker"
+      ],
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: config: wrong-dtype (phoneme_id_map[\"^\"] is integer, expected array)",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "keypath": "phoneme_id_map[\"^\"]"
+      }
+    },
+    {
+      "id": "config-pid-map-element-string-text",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "text",
+      "text": "a bad cab",
+      "language": "en",
+      "config_set": [
+        [
+          "phoneme_id_map[\"^\"][0]",
+          "\"1\""
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[\"1\"],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "docker"
+      ],
+      "note": "D17: the canonical said phoneme_ids: wrong-dtype here before B-7",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: config: wrong-dtype (phoneme_id_map[\"^\"][0] is string, expected integer)",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "keypath": "phoneme_id_map[\"^\"][0]"
+      }
+    },
+    {
+      "id": "config-pid-map-null-text",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "text",
+      "text": "a bad cab",
+      "language": "en",
+      "config_set": [
+        [
+          "phoneme_id_map",
+          "null"
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":null,\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "docker"
+      ],
+      "note": "D5 / D10: a null phoneme_id_map is the absent key: --text needs it",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "missing-field",
+        "line_prefix": "piper-plus: config: missing-field",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "config-phoneme-map-value-string",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "phoneme_map[\"a\"]",
+          "\"b\""
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{\"a\":\"b\"},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: config: wrong-dtype (phoneme_map[\"a\"] is string, expected array)",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "keypath": "phoneme_map[\"a\"]"
+      }
+    },
+    {
+      "id": "config-inference-string",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "inference",
+          "\"x\""
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":\"x\",\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: config: wrong-dtype (inference is string, expected object)",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "keypath": "inference"
+      }
+    },
+    {
+      "id": "config-inference-array",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "inference",
+          "[]"
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":[],\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "serde read an empty array as the inference struct (Rust) before B-7; the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: config: wrong-dtype (inference is array, expected object)",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "keypath": "inference"
+      }
+    },
+    {
+      "id": "config-noise-scale-string",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "inference.noise_scale",
+          "\"0.667\""
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":\"0.667\",\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: config: wrong-dtype (inference.noise_scale is string, expected number)",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "keypath": "inference.noise_scale"
+      }
+    },
+    {
+      "id": "config-noise-scale-bool",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "inference.noise_scale",
+          "true"
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":true,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: config: wrong-dtype (inference.noise_scale is boolean, expected number)",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "keypath": "inference.noise_scale"
+      }
+    },
+    {
+      "id": "config-length-scale-string",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "inference.length_scale",
+          "\"1\""
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":\"1\",\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: config: wrong-dtype (inference.length_scale is string, expected number)",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "keypath": "inference.length_scale"
+      }
+    },
+    {
+      "id": "config-noise-w-array",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "inference.noise_w",
+          "[]"
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":[]},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: config: wrong-dtype (inference.noise_w is array, expected number)",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "keypath": "inference.noise_w"
+      }
+    },
+    {
+      "id": "config-noise-scale-w-string",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "inference.noise_scale_w",
+          "\"0.8\""
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8,\"noise_scale_w\":\"0.8\"},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "noise_scale_w is the legacy name of noise_w; the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: config: wrong-dtype (inference.noise_scale_w is string, expected number)",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "keypath": "inference.noise_scale_w"
+      }
+    },
+    {
+      "id": "config-audio-string",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "audio",
+          "\"x\""
+        ]
+      ],
+      "config_text": "{\"audio\":\"x\",\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: config: wrong-dtype (audio is string, expected object)",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "keypath": "audio"
+      }
+    },
+    {
+      "id": "config-audio-array",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "audio",
+          "[16000,256]"
+        ]
+      ],
+      "config_text": "{\"audio\":[16000,256],\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "serde read the array as the audio struct (sample rate 16000) in Rust before B-7; the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: config: wrong-dtype (audio is array, expected object)",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "keypath": "audio"
+      }
+    },
+    {
+      "id": "config-sample-rate-string",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "audio.sample_rate",
+          "\"22050\""
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":\"22050\",\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "the canonical does not read sample_rate (it writes --sample-rate) but checks it (D1); the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: config: wrong-dtype (audio.sample_rate is string, expected integer)",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "keypath": "audio.sample_rate"
+      }
+    },
+    {
+      "id": "config-sample-rate-fraction",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "audio.sample_rate",
+          "22050.5"
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050.5,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: config: wrong-dtype (audio.sample_rate is number, expected integer)",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "keypath": "audio.sample_rate"
+      }
+    },
+    {
+      "id": "config-sample-rate-fraction-zero",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "audio.sample_rate",
+          "22050.0"
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050.0,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: config: wrong-dtype (audio.sample_rate is number, expected integer)",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "keypath": "audio.sample_rate"
+      }
+    },
+    {
+      "id": "config-sample-rate-bool",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "audio.sample_rate",
+          "true"
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":true,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "npm wrote a 1 Hz WAV before B-7; the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: config: wrong-dtype (audio.sample_rate is boolean, expected integer)",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "keypath": "audio.sample_rate"
+      }
+    },
+    {
+      "id": "config-hop-size-string",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "audio.hop_size",
+          "\"256\""
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":\"256\"},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: config: wrong-dtype (audio.hop_size is string, expected integer)",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "keypath": "audio.hop_size"
+      }
+    },
+    {
+      "id": "config-hop-size-fraction-zero",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "audio.hop_size",
+          "256.0"
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256.0},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "the canonical's resolve_hop_size took 256.0 before B-7 (D3); the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: config: wrong-dtype (audio.hop_size is number, expected integer)",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "keypath": "audio.hop_size"
+      }
+    },
+    {
+      "id": "config-sample-rate-zero",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "audio.sample_rate",
+          "0"
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":0,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "Rust and npm wrote a 0 Hz WAV before B-7; the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "out-of-range",
+        "line_prefix": "piper-plus: config: out-of-range (audio.sample_rate is 0, expected 1 to 2147483647)",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "keypath": "audio.sample_rate"
+      }
+    },
+    {
+      "id": "config-sample-rate-negative",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "audio.sample_rate",
+          "-1"
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":-1,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "out-of-range",
+        "line_prefix": "piper-plus: config: out-of-range (audio.sample_rate is -1, expected 1 to 2147483647)",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "keypath": "audio.sample_rate"
+      }
+    },
+    {
+      "id": "config-lid-map-value-negative",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "language_id_map[\"ja\"]",
+          "-1"
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":-1,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "Gather counts a negative id from the end; the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "out-of-range",
+        "line_prefix": "piper-plus: config: out-of-range (language_id_map[\"ja\"] is -1, expected 0 to 2147483647)",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "keypath": "language_id_map[\"ja\"]"
+      }
+    },
+    {
+      "id": "config-num-speakers-negative",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "num_speakers",
+          "-1"
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":-1,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "out-of-range",
+        "line_prefix": "piper-plus: config: out-of-range (num_speakers is -1, expected 0 to 2147483647)",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "keypath": "num_speakers"
+      }
+    },
+    {
+      "id": "config-num-symbols-past-int32",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "num_symbols",
+          "2147483648"
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":2147483648,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "every checked integer is at most 2^31 - 1 (C# reads Int32); the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "out-of-range",
+        "line_prefix": "piper-plus: config: out-of-range (num_symbols is 2147483648, expected 0 to 2147483647)",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "keypath": "num_symbols"
+      }
+    },
+    {
+      "id": "config-num-speakers-null",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "num_speakers",
+          "null"
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":null,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "D5: null is the absent key (no speaker id bound); the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 0,
+        "inference": true,
+        "output_written": true,
+        "feed": {
+          "sid": {
+            "dtype": "int64",
+            "shape": [
+              1
+            ],
+            "fill": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "config-num-symbols-null",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "num_symbols",
+          "null"
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":null,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "D14: null is the absent key: the bound is max(phoneme_id_map) + 1; the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 0,
+        "inference": true,
+        "output_written": true,
+        "feed": {
+          "sid": {
+            "dtype": "int64",
+            "shape": [
+              1
+            ],
+            "fill": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "config-noise-scale-null",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "inference.noise_scale",
+          "null"
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":null,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "D5: null is the absent key (the default scale); the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 0,
+        "inference": true,
+        "output_written": true,
+        "feed": {
+          "sid": {
+            "dtype": "int64",
+            "shape": [
+              1
+            ],
+            "fill": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "config-audio-null",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "audio",
+          "null"
+        ]
+      ],
+      "config_text": "{\"audio\":null,\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "D5: null is the absent key (sample rate 22050, hop 256); the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 0,
+        "inference": true,
+        "output_written": true,
+        "feed": {
+          "sid": {
+            "dtype": "int64",
+            "shape": [
+              1
+            ],
+            "fill": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "config-length-scale-integer",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "inference.length_scale",
+          "1"
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "an integer is a number (training writes \"length_scale\": 1); the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 0,
+        "inference": true,
+        "output_written": true,
+        "feed": {
+          "sid": {
+            "dtype": "int64",
+            "shape": [
+              1
+            ],
+            "fill": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "config-hop-size-zero",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "audio.hop_size",
+          "0"
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":0},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "0 and below fall back to 256 (short-text-contract.toml [trim] default_hop_size); the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 0,
+        "inference": true,
+        "output_written": true,
+        "feed": {
+          "sid": {
+            "dtype": "int64",
+            "shape": [
+              1
+            ],
+            "fill": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "config-ignored-piper-version",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "piper_version",
+          "2"
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"},\"piper_version\":2}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "D2: a key no runtime synthesizes with is not looked at (Go refused it before B-7); the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 0,
+        "inference": true,
+        "output_written": true,
+        "feed": {
+          "sid": {
+            "dtype": "int64",
+            "shape": [
+              1
+            ],
+            "fill": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "config-ignored-espeak",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "espeak",
+          "\"x\""
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":\"x\",\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "D2 (Go and C# refused it before B-7); the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 0,
+        "inference": true,
+        "output_written": true,
+        "feed": {
+          "sid": {
+            "dtype": "int64",
+            "shape": [
+              1
+            ],
+            "fill": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "config-ignored-prosody-id-map",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "prosody_id_map",
+          "{\"0\":\"0\"}"
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"},\"prosody_id_map\":{\"0\":\"0\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "D2 (Go and C# refused it before B-7); the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 0,
+        "inference": true,
+        "output_written": true,
+        "feed": {
+          "sid": {
+            "dtype": "int64",
+            "shape": [
+              1
+            ],
+            "fill": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "config-ignored-dataset",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "dataset",
+          "1"
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"},\"dataset\":1}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "D2; the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 0,
+        "inference": true,
+        "output_written": true,
+        "feed": {
+          "sid": {
+            "dtype": "int64",
+            "shape": [
+              1
+            ],
+            "fill": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "config-ignored-language-code",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "language.code",
+          "1"
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":1}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "D2; the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 0,
+        "inference": true,
+        "output_written": true,
+        "feed": {
+          "sid": {
+            "dtype": "int64",
+            "shape": [
+              1
+            ],
+            "fill": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "config-ignored-audio-quality",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "audio.quality",
+          "1"
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256,\"quality\":1},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "D2; the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 0,
+        "inference": true,
+        "output_written": true,
+        "feed": {
+          "sid": {
+            "dtype": "int64",
+            "shape": [
+              1
+            ],
+            "fill": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "config-key-case-differs",
+      "rule": "D-B7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_set": [
+        [
+          "Num_Speakers",
+          "\"x\""
+        ]
+      ],
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"},\"Num_Speakers\":\"x\"}\n",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "D16: keys match exactly; Go's encoding/json matched Num_Speakers to num_speakers before B-7; the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 0,
+        "inference": true,
+        "output_written": true,
+        "feed": {
+          "sid": {
+            "dtype": "int64",
+            "shape": [
+              1
+            ],
+            "fill": 0
+          }
+        }
       }
     },
     {
@@ -2766,6 +4795,194 @@
         "field": "speaker_id",
         "code": "out-of-range",
         "line_prefix": "piper-plus: speaker_id: out-of-range"
+      }
+    },
+    {
+      "id": "api-config-num-speakers-string",
+      "model": "legacy-upstream-multispeaker",
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":\"2\",\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "call": {},
+      "applies_to": [
+        "python_runtime",
+        "piper_python",
+        "rust",
+        "go",
+        "csharp",
+        "c_api",
+        "wasm_npm"
+      ],
+      "derived_from": "config-num-speakers-string",
+      "expect": {
+        "field": "config",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: config: wrong-dtype (num_speakers is string, expected integer)",
+        "keypath": "num_speakers"
+      }
+    },
+    {
+      "id": "api-config-lid-map-value-bool",
+      "model": "legacy-upstream-multispeaker",
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":true,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "call": {},
+      "applies_to": [
+        "python_runtime",
+        "piper_python",
+        "rust",
+        "go",
+        "csharp",
+        "c_api",
+        "wasm_npm"
+      ],
+      "derived_from": "config-lid-map-value-bool",
+      "expect": {
+        "field": "config",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: config: wrong-dtype (language_id_map[\"ja\"] is boolean, expected integer)",
+        "keypath": "language_id_map[\"ja\"]"
+      }
+    },
+    {
+      "id": "api-config-noise-scale-string",
+      "model": "legacy-upstream-multispeaker",
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":\"0.667\",\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "call": {},
+      "applies_to": [
+        "python_runtime",
+        "piper_python",
+        "rust",
+        "go",
+        "csharp",
+        "c_api",
+        "wasm_npm"
+      ],
+      "derived_from": "config-noise-scale-string",
+      "expect": {
+        "field": "config",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: config: wrong-dtype (inference.noise_scale is string, expected number)",
+        "keypath": "inference.noise_scale"
+      }
+    },
+    {
+      "id": "api-config-pid-map-element-null",
+      "model": "legacy-upstream-multispeaker",
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[null],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "call": {},
+      "applies_to": [
+        "python_runtime",
+        "piper_python",
+        "rust",
+        "go",
+        "csharp",
+        "c_api",
+        "wasm_npm"
+      ],
+      "derived_from": "config-pid-map-element-null",
+      "expect": {
+        "field": "config",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: config: wrong-dtype (phoneme_id_map[\"$\"][0] is null, expected integer)",
+        "keypath": "phoneme_id_map[\"$\"][0]"
+      }
+    },
+    {
+      "id": "api-config-audio-array",
+      "model": "legacy-upstream-multispeaker",
+      "config_text": "{\"audio\":[16000,256],\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "call": {},
+      "applies_to": [
+        "python_runtime",
+        "piper_python",
+        "rust",
+        "go",
+        "csharp",
+        "c_api",
+        "wasm_npm"
+      ],
+      "derived_from": "config-audio-array",
+      "expect": {
+        "field": "config",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: config: wrong-dtype (audio is array, expected object)",
+        "keypath": "audio"
+      }
+    },
+    {
+      "id": "api-config-sample-rate-zero",
+      "model": "legacy-upstream-multispeaker",
+      "config_text": "{\"audio\":{\"sample_rate\":0,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "call": {},
+      "applies_to": [
+        "python_runtime",
+        "piper_python",
+        "rust",
+        "go",
+        "csharp",
+        "c_api",
+        "wasm_npm"
+      ],
+      "derived_from": "config-sample-rate-zero",
+      "expect": {
+        "field": "config",
+        "code": "out-of-range",
+        "line_prefix": "piper-plus: config: out-of-range (audio.sample_rate is 0, expected 1 to 2147483647)",
+        "keypath": "audio.sample_rate"
+      }
+    },
+    {
+      "id": "api-config-ignored-piper-version",
+      "model": "legacy-upstream-multispeaker",
+      "config_text": "{\"audio\":{\"sample_rate\":22050,\"hop_size\":256},\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"},\"piper_version\":2}\n",
+      "call": {},
+      "applies_to": [
+        "python_runtime",
+        "piper_python",
+        "rust",
+        "go",
+        "csharp",
+        "c_api",
+        "wasm_npm"
+      ],
+      "derived_from": "config-ignored-piper-version",
+      "expect": {
+        "exit": 0,
+        "feed": {
+          "sid": {
+            "dtype": "int64",
+            "shape": [
+              1
+            ],
+            "fill": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "api-config-audio-null",
+      "model": "legacy-upstream-multispeaker",
+      "config_text": "{\"audio\":null,\"espeak\":{\"voice\":\"en-us\"},\"inference\":{\"noise_scale\":0.667,\"length_scale\":1.0,\"noise_w\":0.8},\"phoneme_type\":\"multilingual\",\"phoneme_map\":{},\"phoneme_id_map\":{\"_\":[0],\"^\":[1],\"$\":[2],\" \":[3],\"a\":[4],\"b\":[5],\"c\":[6],\"d\":[7],\"e\":[8],\"f\":[9],\"g\":[10],\"h\":[11],\"i\":[12],\"j\":[13],\"k\":[14],\"l\":[15],\"m\":[16],\"n\":[17],\"o\":[18],\"p\":[19],\"q\":[20],\"r\":[21],\"s\":[22],\"t\":[23],\"u\":[24],\"v\":[25],\"w\":[26],\"x\":[27],\"y\":[28],\"z\":[29],\"A\":[30],\"B\":[31],\"C\":[32],\"D\":[33],\"E\":[34],\"F\":[35],\"G\":[36],\"H\":[37],\"I\":[38],\"J\":[39]},\"num_symbols\":40,\"num_speakers\":2,\"speaker_id_map\":{\"speaker_0\":0,\"speaker_1\":1},\"num_languages\":2,\"language_id_map\":{\"ja\":0,\"en\":1},\"language\":{\"code\":\"ja-en\"}}\n",
+      "call": {},
+      "applies_to": [
+        "python_runtime",
+        "piper_python",
+        "rust",
+        "go",
+        "csharp",
+        "c_api",
+        "wasm_npm"
+      ],
+      "derived_from": "config-audio-null",
+      "expect": {
+        "exit": 0,
+        "feed": {
+          "sid": {
+            "dtype": "int64",
+            "shape": [
+              1
+            ],
+            "fill": 0
+          }
+        }
       }
     }
   ],

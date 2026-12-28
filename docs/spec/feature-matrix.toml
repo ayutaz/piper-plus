@@ -31,7 +31,7 @@
 # max_gaps. A new gap fails; closing a gap fails until max_gaps is lowered.
 
 schema_version = 1
-max_gaps = 169
+max_gaps = 182
 
 [meta]
 spec_version = "1.0"
@@ -2399,6 +2399,94 @@ files = ["docker/webui/app.py"]
 tests = ["docker/webui/test_app.py"]
 refs = ["invalid_input_cases.json"]
 note = "config・話者・scale・出力のエラーを 1 行の gr.Error にする。Speaker ID 欄が空なら話者 0"
+# ---------------------------------------------------------------------------
+# config_dtype_rejection: config.json の値の型の誤りを読み込みで 1 行にする (B-7)
+# ---------------------------------------------------------------------------
+[[feature]]
+key = "config_dtype_rejection"
+label = "config.json の値の型の誤り (と整数の範囲外) を読み込みで 1 行 `piper-plus: config: wrong-dtype` / `out-of-range` にする"
+contract = "docs/spec/inference-input-contract.toml"
+gates = ["check_inference_input_contract.py"]
+test_pattern = "invalid_input|InvalidInput|invalid-input"
+env = []
+cli_flags = []
+
+[feature.cells."Python G2P"]
+status = "n/a"
+reason = "G2P (音素化) だけのパッケージで、モデルの config.json を読み込む入口が無い"
+
+[feature.cells."Python runtime"]
+status = "gap"
+reason = "B-7 のこの PR で直す (input_checks.load_config_json と PiperConfig.from_dict が値の型を見ない。CLI・PiperVoice.load・PiperPlus・http_server・webui)"
+
+[feature.cells."C# Core"]
+status = "gap"
+reason = "B-7 のこの PR で直す (PiperConfig.LoadFromFile の JsonException が契約の行にならず、null と espeak / prosody の型を見る)"
+
+[feature.cells."C# CLI"]
+status = "gap"
+reason = "B-7 のこの PR で直す (`[ERR] Failed to load config: ...` の行になる)"
+
+[feature.cells."Rust core"]
+status = "gap"
+reason = "B-7 のこの PR で直す (VoiceConfig::from_json_str の serde が配列を struct として読み、型の誤りが serde の文言になる)"
+
+[feature.cells."Rust CLI"]
+status = "gap"
+reason = "B-7 のこの PR で直す (契約の行の後ろに ` [Failed to load config.json]` が付く)"
+
+[feature.cells."Rust G2P"]
+status = "n/a"
+reason = "G2P (音素化) だけの crate で、モデルの config.json を読み込む入口が無い"
+
+[feature.cells."Rust WASM"]
+status = "gap"
+reason = "B-7 のこの PR で直す (WasmPhonemizer::new が from_json_str を通らず serde を直接呼び、型の誤りが serde の文言になる)"
+
+[feature.cells."Go runtime"]
+status = "gap"
+reason = "B-7 のこの PR で直す (LoadConfig が encoding/json の文言になり、読まないキーの型で止まり、map の null を 0 にし、キーの大文字小文字を区別しない)"
+
+[feature.cells."Go CLI"]
+status = "gap"
+reason = "B-7 のこの PR で直す (`piper-plus: failed to load voice: ...` の行になる)"
+
+[feature.cells."Go G2P"]
+status = "n/a"
+reason = "G2P (音素化) だけの Go module で、モデルの config.json を読み込む入口が無い"
+
+[feature.cells."WASM npm (TTS)"]
+status = "gap"
+reason = "B-7 のこの PR で直す (Node CLI・initialize()・ModelManager.loadModel が値の型を見ず、sample_rate true で 1 Hz の WAV を書く)"
+
+[feature.cells."WASM npm (G2P)"]
+status = "n/a"
+reason = "G2P (音素化) だけの npm パッケージで、config.json を読み込む入口が無い (Encoder が受け取る phoneme_id_map の値の検査は npm の担当が同じ PR で足す)"
+
+[feature.cells."C API"]
+status = "gap"
+reason = "B-7 のこの PR で直す (nlohmann の暗黙の変換で num_speakers 2.5 や true を通し、型の誤りが type_error の文言になる)"
+
+[feature.cells."iOS SPM"]
+status = "gap"
+reason = "B-7 のこの PR で直す (C API の piper_plus_create が直れば、その戻り値と文言をそのまま返す)"
+
+[feature.cells."Swift G2P"]
+status = "n/a"
+reason = "Rust G2P の FFI ラッパーで G2P だけ。モデルの config.json を読み込む入口が無い"
+
+[feature.cells."Kotlin Android"]
+status = "n/a"
+reason = "G2P (音素化) だけの Android ライブラリで、モデルの config.json を読み込む入口が無い"
+
+[feature.cells."Docker python-inference"]
+status = "gap"
+reason = "B-7 のこの PR で直す (読み込みは正本の piper_train.ort_utils.load_config_json で直った。CLI と FastAPI の起動のテストがまだ)"
+
+[feature.cells."Docker webui"]
+status = "gap"
+reason = "B-7 のこの PR で直す (読み込みは正本の piper_train.ort_utils.load_config_json で直った。test_app.py のテストがまだ)"
+
 [[feature]]
 key = "speaker_select"
 label = "話者 ID の指定"

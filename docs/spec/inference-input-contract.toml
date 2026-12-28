@@ -746,12 +746,14 @@ codes = ["unsupported-phoneme-type"]
 # line "piper-plus: config: <code> (<path>: <reason>)" and exit 1, before
 # the model is used:
 # - invalid-json: a file that is not JSON (a syntax error, an empty file,
-#   bytes that are not UTF-8) or whose top level is not an object. The three
-#   Python CLIs (training-side infer_onnx / infer_onnx_streaming, the Python
-#   runtime, the docker CLI) printed the JSONDecodeError traceback before
-#   B-2. The other runtimes already stop with one line whose code is their
-#   own; invalid-json is not required of them (case config-invalid-json
-#   lists them in not_applies).
+#   bytes that are not UTF-8) or whose top level is not an object (an
+#   array, null, a number). The three Python CLIs (training-side infer_onnx
+#   / infer_onnx_streaming, the Python runtime, the docker CLI) printed the
+#   JSONDecodeError traceback before B-2. Rust, Go and C# stopped with one
+#   line in their own words until B-7 (D12), which gives every CLI this
+#   code (cases config-invalid-json, config-top-level-array: serde read
+#   `[]` as the config struct in Rust; config-top-level-null: Go read
+#   `null` as an empty config and said missing-field).
 # - unreadable: a path that exists but cannot be read (a directory, no
 #   permission, another OS error; a path with no file is missing), in every
 #   CLI that reads config.json (case config-unreadable passes a directory as
@@ -778,22 +780,26 @@ codes = ["unsupported-phoneme-type"]
 # - missing-field: --text with a config.json that has no phoneme_id_map
 #   (case config-missing-field), in every CLI with --text. Before B-2 the
 #   training-side Python logged "phoneme_id_map not found in config.json".
+# - wrong-dtype / out-of-range: a value of a key some runtime synthesizes
+#   with that has the wrong JSON type, or an integer outside its range
+#   ([config_file.wrong_dtype], B-7).
 # Out of this contract:
-# - a config value of the wrong type (noise_scale not a number,
-#   language_id_map not an object, num_speakers a string): B-3's contract;
 # - the npm Node CLI without --config: --config is a required flag there,
 #   a usage error (exit 2, [runtime_feed.cli] argument_syntax_errors); the
 #   absent-config cases list wasm_npm in not_applies;
 # - the C# CLI's --test-mode, which goes on without a config;
 # - the Python runtime's public API (PiperVoice.load): it keeps raising the
 #   OSError it raises now (FileNotFoundError, IsADirectoryError,
-#   PermissionError); only the CLI entry turns it into the line.
+#   PermissionError); only the CLI entry turns it into the line. A value of
+#   the wrong type is in the contract there too: ValueError with the line
+#   ([config_file.wrong_dtype] entries).
 # Before B-2 the C++ CLI aborted (exit 134) on a config it could not open,
 # and C# listed the auto-detected paths for an explicit --config that was a
 # directory; both become the lines above.
 # <reason> is the runtime's own text (the OS error, the parser's message).
 [config_file]
-applies_to = ["python-train", "python-runtime", "docker"]  # invalid-json
+# invalid-json: every CLI that reads config.json since B-7 (D12).
+applies_to = ["python-train", "python-runtime", "rust", "go", "csharp", "cpp", "wasm-npm", "docker"]
 fixture = "tests/fixtures/onnx_io_kinds/invalid_input_cases.json"
 
 [config_file.unreadable]
@@ -812,9 +818,124 @@ applies_to = ["python-train", "python-runtime", "rust", "go", "csharp", "cpp", "
 when = "--text and config.json has no phoneme_id_map"
 fields = ["phoneme_id_map"]
 
+# B-7: config.json values of the wrong JSON type. Before B-7 the typed
+# runtimes (Rust serde, Go encoding/json, C# System.Text.Json) refused most
+# of them in their own words ("invalid type: string \"2\", expected usize",
+# "cannot unmarshal string into Go struct field", "The JSON value could not
+# be converted to System.Int32"), and the dynamic ones went on: the
+# canonical skipped the speaker id bound for num_speakers "2" and fed lid 1
+# for language_id_map {"ja": true}, npm wrote a 1 Hz WAV for sample_rate
+# true, C++ truncated num_speakers 2.5 and language_id_map {"ja": 1.5}, the
+# Python runtime printed a TypeError traceback for a string id in the map.
+# Every runtime now reads the same list of keys the same way and stops with
+# one line:
+#   piper-plus: config: wrong-dtype (<keypath> is <type>, expected <type>) [<config path>]
+#   piper-plus: config: out-of-range (<keypath> is <value>, expected <range>) [<config path>]
+# <type> is the JSON type name: null, boolean, integer (a number written
+# without a fraction or an exponent), number (any other number), string,
+# array, object. The expected type is integer / number / string / array /
+# object; the range is "<min> to 2147483647" ("at most 2147483647" for
+# audio.hop_size). The text up to ")" is the same in every runtime (the
+# fixture's line_prefix holds all of it); " [<config path>]" is the path the
+# runtime read.
+[config_file.wrong_dtype]
+applies_to = ["python-train", "python-runtime", "rust", "go", "csharp", "cpp", "wasm-npm", "docker"]
+when = "config.json is read (right after the JSON parse, before the model loads), on every input kind (text / JSONL / streaming); the canonical's JSONL input without a config does not read one (config-absent-jsonl)"
+codes = ["wrong-dtype", "out-of-range"]
+# Entries that read config.json and must check it the same way. A CLI exits
+# 1; the C API returns PIPER_PLUS_ERR_CONFIG (-3) and
+# piper_plus_get_last_error() gives the line; an HTTP server fails to start;
+# the Python APIs raise ValueError with the line (piper-python too).
+entries = [
+    "every CLI (case rule D-B7 of the fixture)",
+    "the public voice-loading APIs (api_cases api-config-*: Python PiperVoice.load / PiperPlus, piper-python, Rust VoiceConfig::from_json_str / PiperVoice / WasmVoice, Go LoadVoice, C# PiperConfig.LoadFromFile / PiperSession, C API piper_plus_create, npm initialize() / ModelManager.loadModel)",
+    "the HTTP servers at start (Python http_server, Go serve, docker FastAPI) and the docker WebUI's model load",
+]
+# Checked in this order; the first wrong value is reported (D9). Inside a
+# map the order is not fixed (Go maps and Rust HashMaps have none): a case
+# has one wrong value. An object's own type is checked before its members.
+checked_keys = [
+    { key = "audio", type = "object" },
+    { key = "audio.sample_rate", type = "integer", min = 1 },
+    { key = "audio.hop_size", type = "integer", note = "0 and below fall back to 256 (short-text-contract.toml [trim] default_hop_size)" },
+    { key = "inference", type = "object" },
+    { key = "inference.noise_scale", type = "number" },
+    { key = "inference.length_scale", type = "number" },
+    { key = "inference.noise_w", type = "number" },
+    { key = "inference.noise_scale_w", type = "number" },
+    { key = "num_speakers", type = "integer", min = 0 },
+    { key = "num_languages", type = "integer", min = 0 },
+    { key = "num_symbols", type = "integer", min = 0 },
+    { key = "speaker_id_map", type = "object", values = "integer", min = 0 },
+    { key = "language_id_map", type = "object", values = "integer", min = 0 },
+    { key = "phoneme_id_map", type = "object", values = "array", elements = "integer", min = 0 },
+    { key = "phoneme_map", type = "object", values = "array", elements = "string" },
+]
+# Every integer of a checked key (the values of the maps and the elements
+# of phoneme_id_map's arrays included) is at most 2^31 - 1 (C# reads Int32).
+integer_max = 2147483647
+# D6: below the minimum or above integer_max is out-of-range (sample_rate 0
+# wrote a 0 Hz WAV in Rust and npm; a negative map id is counted from the
+# end by Gather). num_speakers 0 and num_languages that disagree with the
+# map stay accepted (cli-flag-contract.toml [language_resolution]
+# config_counts = "never-reject").
+out_of_range = "below min, or above integer_max"
+# D2: keys no runtime synthesizes with are not looked at, whatever their
+# type (Go refused piper_version 2 and C# espeak "x" before B-7; that config
+# now loads). Unknown keys are not looked at either.
+ignored_keys = ["dataset", "espeak", "language", "piper_version", "prosody_num_symbols", "prosody_id_map", "audio.quality", "any key not in checked_keys"]
+# D15: keys that keep the code they had.
+own_codes = { phoneme_type = "config: unsupported-phoneme-type ([phoneme_type])", speaker_embedding_dim = "speaker_embedding: invalid-config-dim ([speaker_embedding.resolution])" }
+# D3: 2.0 is a number, not an integer (as speaker_embedding_dim 192.0 is
+# invalid-config-dim). The canonical's resolve_hop_size took 256.0 until B-7.
+integer_rejects_fraction = true
+# D3: the npm Node CLI reads the config's text and tells 2.0 from 2
+# (JSON.parse's reviver context.source, Node 24 and later). An npm API
+# entry that reads the config with response.json(), and a JS engine that
+# gives the reviver no source text, cannot: there 2.0 is read as the
+# integer 2 (known difference npm-fraction-zero below).
+npm_object_api_exception = "response.json() and a JSON.parse without source text read 2.0 as 2"
+# D4: true / false are never numbers (Python's bool is an int, nlohmann and
+# JS convert true to 1).
+bool_is_not_number = true
+# D5: a checked key whose value is null is the absent key (its default, or
+# missing-field for phoneme_id_map with --text, case
+# config-pid-map-null-text); a null map value or array element is
+# wrong-dtype. phoneme_type null stays unsupported-phoneme-type.
+null = "absent"
+null_in_map_or_array = "wrong-dtype"
+# D16: keys match exactly ("Num_Speakers" is another key; Go's
+# encoding/json matched it to num_speakers before B-7).
+key_matching = "exact"
+# D10: the type is checked before missing-field.
+checked_before = "missing-field"
+# D17: a wrong phoneme_id_map element is a config error (the canonical's
+# --text said phoneme_ids: wrong-dtype before B-7).
+phoneme_id_map_element_field = "config"
+message_format = "piper-plus: config: <code> (<keypath> is <type or value>, expected <type or range>) [<config path>]"
+# Fixed keys joined by "."; a map key as a JSON string in [...] (only '"',
+# '\' and U+0000..U+001F escaped, as \" \\ \b \f \n \r \t or
+# \u00xx with lower-case hex; everything else as is); an array index as
+# [N] from 0. Examples: audio.sample_rate, language_id_map["ja"],
+# phoneme_id_map["^"][0].
+keypath_syntax = "dotted fixed keys, [\"json string\"] map keys, [N] indexes"
+fixture_rule = "D-B7"
+
+[[config_file.wrong_dtype.known_differences]]
+id = "npm-fraction-zero"
+runtime = ["WASM npm (TTS)"]
+what = "An npm API entry that reads config.json with response.json(), and a JS engine that passes no source text to the JSON.parse reviver, read 2.0 as the integer 2: the key loads instead of wrong-dtype. The Node CLI reads the text and refuses it; the api_cases have no x.0 case."
+reason = "JSON.parse and response.json() give 2.0 and 2 as the same Number; only the reviver's context.source (Node 24 and later) keeps the text, and a fetched Response may be read only once."
+
+[[config_file.wrong_dtype.known_differences]]
+id = "cpp-phoneme-silence"
+runtime = ["C API"]
+what = "C++ also checks inference.phoneme_silence (an object of numbers) with the same line; the other runtimes do not look at the key."
+reason = "C++ alone reads inference.phoneme_silence to synthesize; the other runtimes take the phoneme silence from a flag only, so the key is an ignored key for them (D1 / D2)."
+
 [config_file.error_codes]
 prefix = "piper-plus: config: "
-codes = ["invalid-json", "unreadable", "missing", "missing-field"]
+codes = ["invalid-json", "unreadable", "missing", "missing-field", "wrong-dtype", "out-of-range"]
 
 # ===========================================================================
 # speaker_id (sid) — multi-speaker models only
