@@ -1,0 +1,410 @@
+"""runtime-parity-deep.yml runs every case of the ONNX compatibility fixture
+on six runtimes and judges the cells against the matrix (Issue #1442).
+
+Until #1442 each dump job synthesized one fixed line of 70 phoneme IDs
+(``deterministic_phoneme_ids.jsonl``) with one model, so the gate could not
+see a runtime that dropped ``speaker_embedding``, ``sid`` or prosody, read a
+streaming chunk wrong, or diverged in its G2P. Now every dump runs all cases
+of ``tests/fixtures/audio-corpus/parity/onnx_compat_cases.json`` through
+``scripts/onnx_parity_driver.py`` (WASM: the npm package's public API in
+``src/wasm/openjtalk-web/scripts/onnx-parity-runtime.mjs``) and the compare
+job judges every (model, runtime, check) cell of
+``docs/spec/onnx-compat-matrix.toml`` with ``scripts/onnx_compat_report.py
+--require-all``: a runtime without a dump is ``unverified`` and fails.
+
+The scales come from the fixture (noise 0 for every case: the default noise
+draws random numbers per runtime and leaves 0.19 dB SNR), so the workflow
+must not pass its own. A same-repository pull request runs these jobs on
+CircleCI (``bundle-cross-runtime``), which runs the same steps read from this
+workflow, so the CircleCI job only needs the tools those steps expect.
+"""
+
+from __future__ import annotations
+
+import re
+from functools import cache
+from pathlib import Path
+
+import pytest
+import yaml
+
+
+ROOT = Path(__file__).resolve().parents[2]
+WORKFLOW = ROOT / ".github" / "workflows" / "runtime-parity-deep.yml"
+CIRCLE = ROOT / ".circleci" / "pr-offload.yml"
+OFFLOAD = ROOT / ".circleci" / "offload.toml"
+
+CASES = "tests/fixtures/audio-corpus/parity/onnx_compat_cases.json"
+MATRIX = "docs/spec/onnx-compat-matrix.toml"
+CONTRACT = "docs/spec/audio-parity-contract.toml"
+DRIVER = "scripts/onnx_parity_driver.py"
+REPORT = "scripts/onnx_compat_report.py"
+WASM_RUNNER = "src/wasm/openjtalk-web/scripts/onnx-parity-runtime.mjs"
+PRODUCER = "runtime-parity-deep:compare"
+
+DRIVER_RUNTIMES = ("python", "rust", "go", "csharp", "cpp")
+RUNTIMES = (*DRIVER_RUNTIMES, "wasm")
+# go-ci.yml's `openjtalk` job builds OpenJTalk with this script and keeps it
+# in the Actions cache under this key and path; the parity dumps restore the
+# same entry (saved on dev only), so the build runs once for both workflows.
+OPENJTALK_CACHE_KEY = (
+    "openjtalk-${{ runner.os }}-${{ hashFiles('src/go/scripts/build-openjtalk.sh') }}"
+)
+OPENJTALK_CACHE_PATH = "${{ runner.temp }}/openjtalk"
+
+
+@cache
+def _doc() -> dict:
+    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+
+
+def _on() -> dict:
+    doc = _doc()
+    # PyYAML reads the bare key `on` as True.
+    return doc.get("on", doc.get(True))
+
+
+def _job(name: str) -> dict:
+    return _doc()["jobs"][name]
+
+
+def _steps(name: str) -> list[dict]:
+    return _job(name)["steps"]
+
+
+def _script(name: str) -> str:
+    """Every `run:` of a job, with line continuations joined."""
+    text = "\n".join(str(step.get("run", "")) for step in _steps(name))
+    return re.sub(r"\\\n\s*", " ", text)
+
+
+def _uses(name: str) -> list[str]:
+    return [str(step["uses"]) for step in _steps(name) if "uses" in step]
+
+
+def _commands(name: str, script: str) -> list[str]:
+    """The command lines of a job that call ``script``."""
+    return [line for line in _script(name).splitlines() if script in line]
+
+
+# ---------------------------------------------------------------------------
+# The six dumps run every case.
+# ---------------------------------------------------------------------------
+
+
+def test_workflow_has_a_dump_job_per_runtime_and_a_compare_job():
+    jobs = set(_doc()["jobs"])
+    assert {f"dump-{r}" for r in RUNTIMES} | {"compare"} == jobs
+
+
+def test_cases_and_scripts_are_named_once_in_the_workflow_env():
+    env = _doc()["env"]
+    assert env["CASES"] == CASES
+    # The single-line fixture of #1068 is lang-ja of the new fixture now.
+    assert "FIXTURE" not in env
+    assert "deterministic_phoneme_ids" not in WORKFLOW.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("runtime", DRIVER_RUNTIMES)
+def test_driver_dump_runs_every_case_of_the_fixture(runtime):
+    lines = [
+        line
+        for line in _commands(f"dump-{runtime}", DRIVER)
+        if re.search(rf"{re.escape(DRIVER)}\s+run\b", line)
+    ]
+    assert len(lines) == 1, lines
+    line = lines[0]
+    assert f"--runtime {runtime}" in line
+    assert '--cases "$CASES"' in line
+    assert f"--out /tmp/parity/{runtime}" in line
+    assert "--executable" in line
+    assert '--commit "$GITHUB_SHA"' in line
+    # Every case: a dump that narrows the cases leaves cells unverified.
+    for narrowing in ("--groups", "--keys", "--dry-run"):
+        assert narrowing not in line, f"dump-{runtime} narrows the cases: {line}"
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_every_dump_validates_its_dump_against_the_schema(runtime):
+    lines = [
+        line
+        for line in _commands(f"dump-{runtime}", DRIVER)
+        if "validate-dump" in line
+    ]
+    assert lines, f"dump-{runtime} does not run {DRIVER} validate-dump"
+    assert f"/tmp/parity/{runtime}" in lines[0]
+    assert '--cases "$CASES"' in lines[0]
+
+
+def test_wasm_dump_runs_the_npm_package_runner_not_the_bin():
+    """bin/piper-cli.js reads JSONL only (no text, no streaming, no timing)
+    and zero-filled speaker_embedding; the runner goes through the public
+    API, as public-base-runtime.mjs does."""
+    script = _script("dump-wasm")
+    lines = [line for line in script.splitlines() if WASM_RUNNER in line]
+    assert len(lines) == 1, lines
+    line = lines[0]
+    assert line.lstrip().startswith("node ")
+    assert '--cases "$CASES"' in line
+    assert "--out /tmp/parity/wasm" in line
+    assert '--commit "$GITHUB_SHA"' in line
+    assert "bin/piper-cli.js" not in script
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_scales_come_from_the_fixture(runtime):
+    """noise 0, length 1 and no sentence silence are the fixture's defaults
+    (length-ja alone uses 1.3); a flag here would override every case."""
+    script = _script(f"dump-{runtime}")
+    for flag in ("noise-scale", "noise_scale", "noise-w", "noise_w",
+                 "length-scale", "length_scale", "sentence-silence",
+                 "sentence_silence"):
+        assert f"--{flag}" not in script, f"dump-{runtime} passes --{flag}"
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_every_dump_uploads_its_dump_even_when_a_case_failed(runtime):
+    """The driver writes report.json and exits 1 when a case failed; the
+    compare job still needs that dump to report which cells failed."""
+    uploads = [
+        step for step in _steps(f"dump-{runtime}")
+        if str(step.get("uses", "")).startswith("actions/upload-artifact@")
+    ]
+    assert len(uploads) == 1
+    step = uploads[0]
+    assert step.get("if") == "always()"
+    assert step["with"]["name"] == f"onnx-compat-dump-{runtime}"
+    assert step["with"]["path"] == f"/tmp/parity/{runtime}"
+
+
+# ---------------------------------------------------------------------------
+# The dictionaries of the E2E cases (text -> each runtime's G2P).
+# ---------------------------------------------------------------------------
+
+
+def test_python_dump_fetches_the_pinned_nltk_data_for_english():
+    assert "./.github/actions/nltk-data" in _uses("dump-python")
+
+
+def _restores_openjtalk(name: str) -> list[dict]:
+    return [
+        step for step in _steps(name)
+        if str(step.get("uses", "")).startswith("actions/cache/restore@")
+        and step["with"]["key"] == OPENJTALK_CACHE_KEY
+        and step["with"]["path"] == OPENJTALK_CACHE_PATH
+    ]
+
+
+def test_go_dump_builds_the_japanese_engine_with_the_go_ci_openjtalk_cache():
+    """Without the `openjtalk` build tag the Go CLI refuses Japanese text."""
+    assert _restores_openjtalk("dump-go")
+    script = _script("dump-go")
+    assert "scripts/build-openjtalk.sh" in script
+    assert re.search(r"go build -tags openjtalk\b", script)
+    saves = [
+        step for step in _steps("dump-go")
+        if str(step.get("uses", "")).startswith("actions/cache/save@")
+    ]
+    assert saves and all(
+        "github.ref == 'refs/heads/dev'" in str(step.get("if", "")) for step in saves
+    )
+
+
+def test_csharp_dump_reads_the_same_post9_dictionary():
+    assert _restores_openjtalk("dump-csharp")
+    assert "OPENJTALK_DICTIONARY_PATH" in _script("dump-csharp")
+
+
+@pytest.mark.parametrize("runtime", ("go", "cpp"))
+def test_go_and_cpp_find_the_canonical_cmudict_and_pinyin(runtime):
+    """Go and C++ read cmudict_data.json / pinyin_*.json from disk (Rust and
+    C# embed them); PIPER_PLUS_DICTIONARIES_PATH points at the canonical copy."""
+    script = _script(f"dump-{runtime}")
+    assert "PIPER_PLUS_DICTIONARIES_PATH" in script
+    assert "src/rust/piper-plus-g2p/data" in script
+    assert "OPENJTALK_DICTIONARY_PATH" in script
+
+
+# ---------------------------------------------------------------------------
+# compare judges every cell.
+# ---------------------------------------------------------------------------
+
+
+def test_compare_needs_all_six_dumps_and_runs_after_a_failed_one():
+    job = _job("compare")
+    assert sorted(job["needs"]) == sorted(f"dump-{r}" for r in RUNTIMES)
+    assert "!cancelled()" in job["if"]
+
+
+def test_compare_checks_the_matrix_before_reading_audio():
+    lines = _commands("compare", REPORT)
+    assert any("check-matrix" in line for line in lines), lines
+
+
+def test_compare_judges_every_runtime_with_the_report_script():
+    lines = [
+        line for line in _commands("compare", REPORT) if "check-matrix" not in line
+    ]
+    assert len(lines) == 1, lines
+    line = lines[0]
+    assert "--require-all" in line
+    assert "--runtimes" not in line
+    assert f"--producer {PRODUCER}" in line
+    assert '--cases "$CASES"' in line
+    assert f"--matrix {MATRIX}" in line
+    assert f"--contract {CONTRACT}" in line
+    assert "--dumps" in line
+    assert "--markdown" in line
+    # The old one-WAV-per-runtime comparison is replaced, not run beside it.
+    assert "audio_parity.py compare" not in _script("compare")
+
+
+def test_compare_downloads_the_dumps_and_keeps_the_report():
+    downloads = [
+        step for step in _steps("compare")
+        if str(step.get("uses", "")).startswith("actions/download-artifact@")
+    ]
+    assert len(downloads) == 1
+    assert downloads[0]["with"]["pattern"] == "onnx-compat-dump-*"
+    uploads = [
+        step for step in _steps("compare")
+        if str(step.get("uses", "")).startswith("actions/upload-artifact@")
+    ]
+    assert uploads and uploads[0].get("if") == "always()"
+    assert "onnx-compat-report.json" in uploads[0]["with"]["path"]
+
+
+def test_workflow_has_no_continue_on_error():
+    """A red cell must fail the run; continue-on-error once hid it."""
+    assert "continue-on-error" not in WORKFLOW.read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# Triggers: what the jobs read starts the workflow.
+# ---------------------------------------------------------------------------
+
+READ_BY_THE_JOBS = (
+    CASES,
+    MATRIX,
+    CONTRACT,
+    DRIVER,
+    REPORT,
+    "scripts/audio_parity.py",
+    WASM_RUNNER,
+    "test/models/multilingual-test-medium.onnx",
+    "test/models/multilingual-test-medium.onnx.json",
+    "test/models/zero-shot-test.onnx",
+    "test/models/zero-shot-test.onnx.json",
+    "tests/fixtures/onnx_io_kinds/zero-shot-multilingual-prosody.onnx",
+    "tests/fixtures/onnx_io_kinds/zero-shot-multilingual-prosody.onnx.json",
+    ".github/actions/nltk-data/action.yml",
+    "scripts/fetch_nltk_data.py",
+    "src/go/scripts/build-openjtalk.sh",
+    "src/rust/piper-plus-g2p/data/cmudict_data.json",
+    "src/rust/piper-plus-g2p/data/pinyin_single.json",
+    # The E2E cases run the local @piper-plus/g2p in the WASM dump.
+    "src/wasm/g2p/src/index.js",
+)
+
+
+def _matches(path: str, patterns: list[str]) -> bool:
+    from fnmatch import fnmatchcase
+
+    def match(pattern: str) -> bool:
+        regex = re.escape(pattern).replace(r"\*\*", ".*").replace(r"\*", "[^/]*")
+        return re.fullmatch(regex, path) is not None or fnmatchcase(path, pattern)
+
+    included = False
+    for pattern in patterns:
+        if pattern.startswith("!"):
+            if match(pattern[1:]):
+                included = False
+        elif match(pattern):
+            included = True
+    return included
+
+
+@pytest.mark.parametrize("event", ("pull_request", "push"))
+@pytest.mark.parametrize("path", READ_BY_THE_JOBS)
+def test_files_the_jobs_read_start_the_workflow(event, path):
+    assert _matches(path, _on()[event]["paths"]), f"{event} paths miss {path}"
+
+
+def test_push_runs_on_the_pull_request_paths():
+    assert _on()["push"]["paths"] == _on()["pull_request"]["paths"]
+
+
+# ---------------------------------------------------------------------------
+# CircleCI (bundle-cross-runtime) runs the same steps.
+# ---------------------------------------------------------------------------
+
+
+def test_circleci_bundle_lists_every_job_of_the_workflow():
+    import tomllib
+
+    entries = tomllib.loads(OFFLOAD.read_text(encoding="utf-8"))["job"]
+    mapped = {
+        e["job"] for e in entries
+        if e.get("workflow") == "Runtime Parity Deep"
+        and e["circleci_job"] == "bundle-cross-runtime"
+    }
+    assert mapped == set(_doc()["jobs"])
+
+
+def _circle_steps() -> list:
+    return yaml.safe_load(CIRCLE.read_text(encoding="utf-8"))["jobs"][
+        "bundle-cross-runtime"
+    ]["steps"]
+
+
+def test_circleci_bundle_installs_what_the_openjtalk_build_downloads_with():
+    """build-openjtalk.sh fetches the post9 sdist with wget, which cimg/base
+    lacks, when the CircleCI OpenJTalk entry misses."""
+    steps = _circle_steps()
+    prepare = [
+        step["bundle-prepare"] for step in steps
+        if isinstance(step, dict) and "bundle-prepare" in step
+    ]
+    assert len(prepare) == 1
+    assert "wget" in prepare[0]["apt"].split()
+
+
+@pytest.mark.parametrize(
+    ("temp", "script"),
+    (
+        ("openjtalk", "src/go/scripts/build-openjtalk.sh"),
+        ("nltk_data", "scripts/fetch_nltk_data.py"),
+    ),
+)
+def test_circleci_bundle_keeps_the_dump_caches_under_the_exact_key(temp, script):
+    """The OpenJTalk build (dump-go, dump-csharp) and the NLTK data
+    (dump-python) sit in RUNNER_TEMP, as on Actions. The bundle keeps them
+    between its jobs (KEEP_TEMP) and CircleCI keeps them between runs. The
+    step runner takes a present path for a cache hit without reading the
+    key, so the CircleCI key carries the script's checksum and has no prefix
+    fallback: a changed script must not get the old entry back."""
+    import importlib.util
+    import sys
+
+    spec = importlib.util.spec_from_file_location(
+        "run_offload_bundle", ROOT / "scripts" / "run_offload_bundle.py"
+    )
+    assert spec and spec.loader
+    bundle = sys.modules.get(spec.name)
+    if bundle is None:
+        bundle = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = bundle
+        spec.loader.exec_module(bundle)
+    assert temp in bundle.KEEP_TEMP
+
+    path = f"/tmp/run-steps/tmp/{temp}"
+    steps = [s for s in _circle_steps() if isinstance(s, dict)]
+    saves = [s["save_cache"] for s in steps if "save_cache" in s
+             and path in s["save_cache"]["paths"]]
+    assert len(saves) == 1, saves
+    assert saves[0]["paths"] == [path]
+    key = saves[0]["key"]
+    assert f'{{{{ checksum "{script}" }}}}' in key
+    restores = [s["restore_cache"]["keys"] for s in steps if "restore_cache" in s
+                and key in s["restore_cache"]["keys"]]
+    assert restores == [[key]]

@@ -1,0 +1,724 @@
+# ONNX compatibility matrix (#1442)
+# =================================
+# One cell per model x runtime x check. This file says what each cell should
+# be; scripts/onnx_compat_report.py judges it from what the runs produced
+# (the dumps of scripts/onnx_parity_driver.py and of the WASM runner, and the
+# results other producers pass with --extra-results) and writes
+# onnx-compat-report.json plus a Markdown table. How a result is made and the
+# status table are in that script's docstring.
+#
+# Axes
+#   model    a key of tests/fixtures/audio-corpus/parity/onnx_compat_cases.json
+#            "models" (multilingual-test-medium, zero-shot-test, kinds/<name>),
+#            or public/<name> for the published models that
+#            public-base-runtime.yml downloads (not in the fixture), or
+#            abi/<abi> for a graph ABI of docs/spec/onnx-io-signature.toml
+#            that the six runtimes do not load (abi/streaming-encoder,
+#            abi/streaming-decoder).
+#   runtime  derived from docs/spec/audio-parity-contract.toml [runtimes]
+#            (python, rust, csharp, go, wasm, cpp); never written here except
+#            to narrow a row. "-" is the runtime of a model-level check.
+#   check    meta.checks. The fixture's case "cells" and control "check" name
+#            the cells each case gives a result for.
+#
+# A row: model, check, runtimes (["*"] = every runtime), expect, producer.
+#   checked  the producer gives a result; a pass is a pass, anything else
+#            fails, a missing result is unverified (never a pass).
+#   gap      reason + gap_ref (a feature-matrix.toml key or a
+#            tests/fixtures/g2p/known_divergences.json id): known to fail. A
+#            pass fails too, so the row is removed when the gap closes.
+#   n/a      reason: the cell cannot be checked (for a sensitivity control:
+#            the model does not react to the input; the fixture's control says
+#            expect = "identical").
+# A row may carry a note (shown in the report).
+#
+# Producers
+#   runtime-parity-deep:compare          .github/workflows/runtime-parity-deep.yml
+#   public-base-runtime:summarize        .github/workflows/public-base-runtime.yml
+#   onnx-released-runtime:report         .github/workflows/onnx-released-runtime.yml
+#   python-tests:test_onnx_io_signature  src/python/tests/test_onnx_io_signature.py
+#                                        (judged there; "elsewhere" in a report)
+#
+# Gate: python scripts/onnx_compat_report.py check-matrix (every cell the
+# fixture gives a result for is defined, no duplicates, a control that
+# expects "identical" is n/a and one that expects "differs" is not, and the
+# number of gap cells equals max_gaps: a new gap fails, and a closed gap
+# fails until max_gaps is lowered).
+#
+# OS is not an axis: the acoustic comparison runs on Linux; each runtime's
+# own tests on its macOS / Windows representative check loading and the feed
+# there (#1471).
+
+schema_version = 1
+max_gaps = 2
+
+[meta]
+spec_version = "1.0"
+last_updated = "2026-12-28"
+canonical_source = "docs/spec/onnx-compat-matrix.toml"
+forward_compat_policy = "strict"
+fixture = "tests/fixtures/audio-corpus/parity/onnx_compat_cases.json"
+runtimes_from = "docs/spec/audio-parity-contract.toml [runtimes]"
+model_level_runtime = "-"
+checks = [
+    "signature",
+    "load",
+    "fixed_ids",
+    "e2e",
+    "short",
+    "speaker",
+    "prosody",
+    "length",
+    "timing",
+    "streaming",
+    "cache",
+    "sensitivity:lid",
+    "sensitivity:sid",
+    "sensitivity:speaker_embedding",
+    "sensitivity:prosody",
+    "released",
+]
+
+
+# multilingual-test-medium: legacy HiFi-GAN, FP16 weights, float32 I/O (onnx-io-signature.toml legacy-hifigan-multilingual-prosody)
+[[cells]]
+model = "multilingual-test-medium"
+check = "fixed_ids"
+runtimes = ["*"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+
+[[cells]]
+model = "multilingual-test-medium"
+check = "short"
+runtimes = ["*"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+
+[[cells]]
+model = "multilingual-test-medium"
+check = "prosody"
+runtimes = ["*"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+
+[[cells]]
+model = "multilingual-test-medium"
+check = "length"
+runtimes = ["*"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+
+[[cells]]
+model = "multilingual-test-medium"
+check = "streaming"
+runtimes = ["*"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+
+[[cells]]
+model = "multilingual-test-medium"
+check = "cache"
+runtimes = ["*"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+note = "go, cpp and wasm write no .opt.onnx cache (ort-session-contract.toml [cache.exceptions]); for them the cell shows that turning PIPER_PLUS_DISABLE_CACHE off changes nothing"
+
+[[cells]]
+model = "multilingual-test-medium"
+check = "e2e"
+runtimes = ["*"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+note = "each runtime's own G2P from text; the phoneme sequence (timing output) must equal the reference's before the audio is compared"
+
+[[cells]]
+model = "multilingual-test-medium"
+check = "timing"
+runtimes = ["*"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+
+[[cells]]
+model = "multilingual-test-medium"
+check = "sensitivity:lid"
+runtimes = ["*"]
+expect = "n/a"
+reason = "single-speaker multilingual FT exported with emb_lang unified: lid does not change the audio (the control lang-ja / lang-ja-lid1 is sample-identical), so a lost or wrong lid cannot be seen with this model; zero-shot-multilingual-prosody checks it"
+
+[[cells]]
+model = "multilingual-test-medium"
+check = "sensitivity:prosody"
+runtimes = ["*"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+
+# zero-shot-test: zero-shot-prosody (speaker_embedding, no lid)
+[[cells]]
+model = "zero-shot-test"
+check = "fixed_ids"
+runtimes = ["*"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+
+[[cells]]
+model = "zero-shot-test"
+check = "speaker"
+runtimes = ["*"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+
+[[cells]]
+model = "zero-shot-test"
+check = "sensitivity:speaker_embedding"
+runtimes = ["*"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+
+# tests/fixtures/onnx_io_kinds (#1471): every model that returns audio, one case per feed scenario
+[[cells]]
+model = "kinds/zero-shot-multilingual-prosody"
+check = "load"
+runtimes = ["*"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+
+[[cells]]
+model = "kinds/zero-shot-multilingual-prosody"
+check = "fixed_ids"
+runtimes = ["*"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+
+[[cells]]
+model = "kinds/zero-shot-multilingual-prosody"
+check = "speaker"
+runtimes = ["*"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+
+[[cells]]
+model = "kinds/zero-shot-multilingual-prosody"
+check = "sensitivity:lid"
+runtimes = ["*"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+
+[[cells]]
+model = "kinds/zero-shot-multilingual-prosody"
+check = "sensitivity:speaker_embedding"
+runtimes = ["*"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+
+[[cells]]
+model = "kinds/multilingual-prosody"
+check = "load"
+runtimes = ["*"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+
+[[cells]]
+model = "kinds/multilingual-prosody"
+check = "fixed_ids"
+runtimes = ["*"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+
+[[cells]]
+model = "kinds/multilingual-prosody"
+check = "sensitivity:lid"
+runtimes = ["*"]
+expect = "n/a"
+reason = "the fixture's emb_lang rows are the same, like a single-speaker multilingual export: lid does not change the audio (control sensitivity-lid-kinds-multilingual-prosody)"
+
+[[cells]]
+model = "kinds/v1.12-voice-cloning-multilingual-prosody"
+check = "load"
+runtimes = ["*"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+
+[[cells]]
+model = "kinds/v1.12-voice-cloning-multilingual-prosody"
+check = "fixed_ids"
+runtimes = ["*"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+
+[[cells]]
+model = "kinds/v1.12-voice-cloning-multilingual-prosody"
+check = "speaker"
+runtimes = ["*"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+
+[[cells]]
+model = "kinds/fixture-426-sid-mask"
+check = "load"
+runtimes = ["*"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+
+[[cells]]
+model = "kinds/fixture-426-sid-mask"
+check = "fixed_ids"
+runtimes = ["*"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+
+[[cells]]
+model = "kinds/fixture-426-sid-mask"
+check = "speaker"
+runtimes = ["*"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+
+[[cells]]
+model = "kinds/fixture-426-sid-mask"
+check = "sensitivity:sid"
+runtimes = ["*"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+
+[[cells]]
+model = "kinds/legacy-upstream-multispeaker"
+check = "load"
+runtimes = ["*"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+
+[[cells]]
+model = "kinds/legacy-upstream-multispeaker"
+check = "fixed_ids"
+runtimes = ["*"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+
+[[cells]]
+model = "kinds/legacy-upstream-multispeaker"
+check = "speaker"
+runtimes = ["*"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+
+[[cells]]
+model = "kinds/legacy-upstream-multispeaker"
+check = "sensitivity:sid"
+runtimes = ["*"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+
+[[cells]]
+model = "kinds/reversed-output-order"
+check = "load"
+runtimes = ["*"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+
+[[cells]]
+model = "kinds/reversed-output-order"
+check = "fixed_ids"
+runtimes = ["*"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+
+[[cells]]
+model = "kinds/reversed-output-order"
+check = "speaker"
+runtimes = ["*"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+
+[[cells]]
+model = "kinds/sid-single-speaker-config"
+check = "load"
+runtimes = ["*"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+
+[[cells]]
+model = "kinds/sid-single-speaker-config"
+check = "fixed_ids"
+runtimes = ["*"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+
+[[cells]]
+model = "kinds/sid-single-speaker-config"
+check = "speaker"
+runtimes = ["*"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+
+[[cells]]
+model = "kinds/lid-without-language-map"
+check = "load"
+runtimes = ["*"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+
+[[cells]]
+model = "kinds/lid-without-language-map"
+check = "fixed_ids"
+runtimes = ["*"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+
+[[cells]]
+model = "kinds/symbolic-embedding-width"
+check = "load"
+runtimes = ["*"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+
+[[cells]]
+model = "kinds/symbolic-embedding-width"
+check = "fixed_ids"
+runtimes = ["*"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+
+[[cells]]
+model = "kinds/symbolic-embedding-width"
+check = "speaker"
+runtimes = ["*"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+
+[[cells]]
+model = "kinds/int64-durations"
+check = "load"
+runtimes = ["*"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+
+[[cells]]
+model = "kinds/int64-durations"
+check = "fixed_ids"
+runtimes = ["*"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+
+[[cells]]
+model = "kinds/int64-durations"
+check = "speaker"
+runtimes = ["*"]
+expect = "checked"
+producer = "runtime-parity-deep:compare"
+
+# signature: names, dtypes, ranks, axes, opset of the graph against onnx-io-signature.toml (model-level)
+[[cells]]
+model = "multilingual-test-medium"
+check = "signature"
+runtimes = ["-"]
+expect = "checked"
+producer = "python-tests:test_onnx_io_signature"
+
+[[cells]]
+model = "zero-shot-test"
+check = "signature"
+runtimes = ["-"]
+expect = "checked"
+producer = "python-tests:test_onnx_io_signature"
+
+[[cells]]
+model = "kinds/zero-shot-multilingual-prosody"
+check = "signature"
+runtimes = ["-"]
+expect = "checked"
+producer = "python-tests:test_onnx_io_signature"
+
+[[cells]]
+model = "kinds/multilingual-prosody"
+check = "signature"
+runtimes = ["-"]
+expect = "checked"
+producer = "python-tests:test_onnx_io_signature"
+
+[[cells]]
+model = "kinds/v1.12-voice-cloning-multilingual-prosody"
+check = "signature"
+runtimes = ["-"]
+expect = "checked"
+producer = "python-tests:test_onnx_io_signature"
+
+[[cells]]
+model = "kinds/fixture-426-sid-mask"
+check = "signature"
+runtimes = ["-"]
+expect = "checked"
+producer = "python-tests:test_onnx_io_signature"
+
+[[cells]]
+model = "kinds/legacy-upstream-multispeaker"
+check = "signature"
+runtimes = ["-"]
+expect = "checked"
+producer = "python-tests:test_onnx_io_signature"
+
+[[cells]]
+model = "kinds/reversed-output-order"
+check = "signature"
+runtimes = ["-"]
+expect = "checked"
+producer = "python-tests:test_onnx_io_signature"
+
+[[cells]]
+model = "kinds/sid-single-speaker-config"
+check = "signature"
+runtimes = ["-"]
+expect = "checked"
+producer = "python-tests:test_onnx_io_signature"
+
+[[cells]]
+model = "kinds/lid-without-language-map"
+check = "signature"
+runtimes = ["-"]
+expect = "checked"
+producer = "python-tests:test_onnx_io_signature"
+
+[[cells]]
+model = "kinds/symbolic-embedding-width"
+check = "signature"
+runtimes = ["-"]
+expect = "checked"
+producer = "python-tests:test_onnx_io_signature"
+
+[[cells]]
+model = "kinds/int64-durations"
+check = "signature"
+runtimes = ["-"]
+expect = "checked"
+producer = "python-tests:test_onnx_io_signature"
+
+# streaming encoder / decoder (onnx-io-signature.toml abi = "streaming-encoder" /
+# "streaming-decoder"): test_onnx_io_signature checks the graph; none of the six
+# runtimes loads it, so every runtime cell is n/a.
+[[cells]]
+model = "abi/streaming-encoder"
+check = "signature"
+runtimes = ["-"]
+expect = "checked"
+producer = "python-tests:test_onnx_io_signature"
+
+[[cells]]
+model = "abi/streaming-encoder"
+check = "load"
+runtimes = ["*"]
+expect = "n/a"
+reason = "only the training-side infer_onnx_streaming reads the streaming encoder; the six runtimes load the single-graph TTS model"
+
+[[cells]]
+model = "abi/streaming-decoder"
+check = "signature"
+runtimes = ["-"]
+expect = "checked"
+producer = "python-tests:test_onnx_io_signature"
+
+[[cells]]
+model = "abi/streaming-decoder"
+check = "load"
+runtimes = ["*"]
+expect = "n/a"
+reason = "only the training-side infer_onnx_streaming reads the streaming decoder; the six runtimes load the single-graph TTS model"
+
+# released: the model synthesized by the latest released version of each runtime (registry versions resolved in the job); version-specific known differences live in that workflow's [released_known_gaps]
+[[cells]]
+model = "multilingual-test-medium"
+check = "released"
+runtimes = ["*"]
+expect = "checked"
+producer = "onnx-released-runtime:report"
+
+[[cells]]
+model = "zero-shot-test"
+check = "released"
+runtimes = ["*"]
+expect = "checked"
+producer = "onnx-released-runtime:report"
+
+[[cells]]
+model = "kinds/zero-shot-multilingual-prosody"
+check = "released"
+runtimes = ["*"]
+expect = "checked"
+producer = "onnx-released-runtime:report"
+
+[[cells]]
+model = "kinds/multilingual-prosody"
+check = "released"
+runtimes = ["*"]
+expect = "checked"
+producer = "onnx-released-runtime:report"
+
+[[cells]]
+model = "kinds/v1.12-voice-cloning-multilingual-prosody"
+check = "released"
+runtimes = ["*"]
+expect = "checked"
+producer = "onnx-released-runtime:report"
+
+[[cells]]
+model = "kinds/fixture-426-sid-mask"
+check = "released"
+runtimes = ["*"]
+expect = "checked"
+producer = "onnx-released-runtime:report"
+
+[[cells]]
+model = "kinds/legacy-upstream-multispeaker"
+check = "released"
+runtimes = ["*"]
+expect = "checked"
+producer = "onnx-released-runtime:report"
+
+[[cells]]
+model = "kinds/reversed-output-order"
+check = "released"
+runtimes = ["*"]
+expect = "checked"
+producer = "onnx-released-runtime:report"
+
+[[cells]]
+model = "kinds/sid-single-speaker-config"
+check = "released"
+runtimes = ["*"]
+expect = "checked"
+producer = "onnx-released-runtime:report"
+
+[[cells]]
+model = "kinds/lid-without-language-map"
+check = "released"
+runtimes = ["*"]
+expect = "checked"
+producer = "onnx-released-runtime:report"
+
+[[cells]]
+model = "kinds/symbolic-embedding-width"
+check = "released"
+runtimes = ["*"]
+expect = "checked"
+producer = "onnx-released-runtime:report"
+
+[[cells]]
+model = "kinds/int64-durations"
+check = "released"
+runtimes = ["*"]
+expect = "checked"
+producer = "onnx-released-runtime:report"
+
+# Published models (public-base-runtime.yml prepare downloads them by pinned revision and sha256)
+# public zs-v1 base (zero-shot-multilingual-prosody), revision 3620ed78; real CAM++ embedding
+[[cells]]
+model = "public/zs-v1-base"
+check = "load"
+runtimes = ["*"]
+expect = "checked"
+producer = "public-base-runtime:summarize"
+
+[[cells]]
+model = "public/zs-v1-base"
+check = "fixed_ids"
+runtimes = ["*"]
+expect = "checked"
+producer = "public-base-runtime:summarize"
+
+[[cells]]
+model = "public/zs-v1-base"
+check = "sensitivity:speaker_embedding"
+runtimes = ["*"]
+expect = "checked"
+producer = "public-base-runtime:summarize"
+
+# public tsukuyomi zs-v1 (multilingual-prosody), revision 93c1fb6d
+[[cells]]
+model = "public/tsukuyomi-zs-v1"
+check = "load"
+runtimes = ["*"]
+expect = "checked"
+producer = "public-base-runtime:summarize"
+
+[[cells]]
+model = "public/tsukuyomi-zs-v1"
+check = "fixed_ids"
+runtimes = ["*"]
+expect = "checked"
+producer = "public-base-runtime:summarize"
+
+# legacy tsukuyomi 6lang v2 fp16 (v1.12-voice-cloning-multilingual-prosody, 256-wide)
+[[cells]]
+model = "public/tsukuyomi-6lang-v2-fp16"
+check = "load"
+runtimes = ["*"]
+expect = "checked"
+producer = "public-base-runtime:summarize"
+
+[[cells]]
+model = "public/tsukuyomi-6lang-v2-fp16"
+check = "fixed_ids"
+runtimes = ["*"]
+expect = "checked"
+producer = "public-base-runtime:summarize"
+
+# upstream piper amy-low (legacy-upstream-single-speaker)
+[[cells]]
+model = "public/amy-low"
+check = "load"
+runtimes = ["*"]
+expect = "checked"
+producer = "public-base-runtime:summarize"
+
+[[cells]]
+model = "public/amy-low"
+check = "fixed_ids"
+runtimes = ["*"]
+expect = "checked"
+producer = "public-base-runtime:summarize"
+
+# upstream piper semaine (legacy-upstream-multispeaker)
+[[cells]]
+model = "public/semaine"
+check = "load"
+runtimes = ["*"]
+expect = "checked"
+producer = "public-base-runtime:summarize"
+
+[[cells]]
+model = "public/semaine"
+check = "fixed_ids"
+runtimes = ["*"]
+expect = "checked"
+producer = "public-base-runtime:summarize"
+
+[[cells]]
+model = "public/semaine"
+check = "speaker"
+runtimes = ["python", "rust", "go", "csharp", "cpp"]
+expect = "checked"
+producer = "public-base-runtime:summarize"
+
+[[cells]]
+model = "public/semaine"
+check = "speaker"
+runtimes = ["wasm"]
+expect = "gap"
+producer = "public-base-runtime:summarize"
+gap_ref = "speaker_select"
+reason = "the WASM synthesis API cannot select a speaker_id, so the multi-speaker semaine model is synthesized with speaker 0 only"
+
+[[cells]]
+model = "public/semaine"
+check = "sensitivity:sid"
+runtimes = ["python", "rust", "go", "csharp", "cpp"]
+expect = "checked"
+producer = "public-base-runtime:summarize"
+
+[[cells]]
+model = "public/semaine"
+check = "sensitivity:sid"
+runtimes = ["wasm"]
+expect = "gap"
+producer = "public-base-runtime:summarize"
+gap_ref = "speaker_select"
+reason = "the WASM synthesis API cannot select a speaker_id, so the multi-speaker semaine model is synthesized with speaker 0 only"

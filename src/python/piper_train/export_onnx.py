@@ -885,7 +885,18 @@ def main() -> None:
 
     # Validate the exported artifact, not just source-code tokens. Use zero
     # stochastic scales so FP32/FP16 compare the same synthesis trajectory.
-    from .onnx_validation import check_fp16_parity, validate_export  # noqa: PLC0415
+    from .onnx_validation import (  # noqa: PLC0415
+        check_fp16_parity,
+        export_kind,
+        validate_export,
+    )
+
+    # The onnx-io-signature.toml kind this export must be (Issue #1442).
+    kind = export_kind(
+        zero_shot=include_speaker_embedding,
+        multilingual=include_lid,
+        prosody=has_prosody,
+    )
 
     validation_feeds = dict(
         zip(
@@ -914,7 +925,7 @@ def main() -> None:
                 f"piper_train.export_onnx: --simplify failed for {args.output}"
             )
 
-    fp32_outputs = validate_export(args.output, validation_feeds)
+    fp32_outputs = validate_export(args.output, validation_feeds, signature=kind)
 
     # Apply FP16 conversion (default: enabled)
     # Uses a temporary file for atomic replacement to avoid data corruption
@@ -923,7 +934,9 @@ def main() -> None:
         tmp_fp16 = args.output.with_suffix(".onnx.fp16_tmp")
         try:
             convert_fp16(args.output, tmp_fp16)
-            converted_outputs = validate_export(tmp_fp16, validation_feeds)
+            converted_outputs = validate_export(
+                tmp_fp16, validation_feeds, signature=kind
+            )
             check_fp16_parity(fp32_outputs, converted_outputs)
             tmp_fp16.replace(args.output)
         except Exception:

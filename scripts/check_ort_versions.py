@@ -323,6 +323,7 @@ GO_SHARED_LIB_TARGETS: list[Path] = [
     Path(".github/workflows/runtime-parity-deep.yml"),
     Path(".github/workflows/public-base-runtime.yml"),
     Path(".github/workflows/multi-runtime-rtf.yml"),
+    Path(".github/workflows/onnx-released-runtime.yml"),
     Path("src/go/docker/Dockerfile"),
 ]
 

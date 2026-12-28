@@ -63,6 +63,7 @@ class TierResult:
     name: str
     passed: bool
     detail: str
+    value: float | None = None  # the measured number (Δrms or SNR dB); inf = identical
 
 
 @dataclass
@@ -70,6 +71,7 @@ class PairwiseResult:
     a: str
     b: str
     tiers: list[TierResult] = field(default_factory=list)
+    metrics: dict = field(default_factory=dict)
 
     @property
     def passed(self) -> bool:
@@ -98,11 +100,57 @@ class ComparisonReport:
         return [p for p in self.pairs if not p.passed]
 
 
+# A per-model SNR threshold may go below the default, never below this: a
+# missing conditioning input measured 12-21 dB and noise 0-1 dB (#1442 plan,
+# section 0), so 40 dB still separates them from a real match.
+MODEL_SNR_FLOOR_DB = 40.0
+
+
 def load_contract(path: Path = CONTRACT_TOML) -> dict:
     data = tomllib.loads(path.read_text(encoding="utf-8"))
     thresholds = data.get("thresholds", {})
     _validate_thresholds(thresholds)
+    _validate_model_thresholds(data.get("models", {}))
     return data
+
+
+def _validate_model_thresholds(models: dict) -> None:
+    """``[models.<key>].snr_min_db``: at least 40 dB, with the runs it came from.
+
+    The value is "the lowest of three dev pushes minus 15 dB"; without the
+    runs nobody can tell whether it was measured or picked to make a failure
+    go away.
+    """
+    for key, spec in models.items():
+        if not isinstance(spec, dict) or "snr_min_db" not in spec:
+            continue
+        value = spec["snr_min_db"]
+        if not isinstance(value, (int, float)) or value < MODEL_SNR_FLOOR_DB:
+            raise ValueError(
+                f"models[{key!r}].snr_min_db must be >= {MODEL_SNR_FLOOR_DB:g} dB, "
+                f"got {value!r}"
+            )
+        evidence = spec.get("snr_min_db_evidence")
+        if (
+            not isinstance(evidence, list)
+            or not evidence
+            or not all(
+                isinstance(url, str) and url.startswith("https://") for url in evidence
+            )
+        ):
+            raise ValueError(
+                f"models[{key!r}].snr_min_db needs snr_min_db_evidence: the run "
+                "URLs it was measured on (lowest of three dev pushes minus 15 dB)"
+            )
+
+
+def snr_threshold(contract: dict, model: str | None = None) -> float:
+    """The SNR a pair must reach: the model's own value, else [thresholds]."""
+    if model is not None:
+        spec = contract.get("models", {}).get(model)
+        if isinstance(spec, dict) and "snr_min_db" in spec:
+            return float(spec["snr_min_db"])
+    return float(contract.get("thresholds", {}).get("snr_min_db", 60.0))
 
 
 def _validate_thresholds(thresholds: dict) -> None:
@@ -215,6 +263,7 @@ def tier2_rms(a: WavSnapshot, b: WavSnapshot, threshold: float) -> TierResult:
         name="peak_rms",
         passed=diff <= threshold,
         detail=f"Δrms(peak-normalised)={diff:.5f} (≤ {threshold})",
+        value=diff,
     )
 
 
@@ -246,29 +295,128 @@ def tier3_snr(a: WavSnapshot, b: WavSnapshot, thresholds: dict) -> TierResult:
     )
     threshold = thresholds.get("snr_min_db", 60.0)
     if noise_energy == 0:
-        return TierResult("snr", True, f"samples identical after gain {gain:.4f}")
+        return TierResult(
+            "snr", True, f"samples identical after gain {gain:.4f}", value=math.inf
+        )
     snr_db = 10.0 * math.log10(signal_energy / noise_energy)
     return TierResult(
         name="snr",
         passed=snr_db >= threshold,
         detail=f"SNR={snr_db:.2f} dB after gain {gain:.4f} (≥ {threshold})",
+        value=snr_db,
     )
 
 
-def compare_pair(a: WavSnapshot, b: WavSnapshot, contract: dict) -> PairwiseResult:
-    thresholds = contract.get("thresholds", {})
+def compare_pair(
+    a: WavSnapshot, b: WavSnapshot, contract: dict, model: str | None = None
+) -> PairwiseResult:
+    """Judge one pair; ``model`` selects ``[models.<model>].snr_min_db``."""
+    thresholds = dict(contract.get("thresholds", {}))
+    thresholds["snr_min_db"] = snr_threshold(contract, model)
     result = PairwiseResult(a=a.runtime, b=b.runtime)
     result.tiers.append(tier_frames(a, b))
-    if not result.tiers[-1].passed:
-        return result
-    result.tiers.append(tier1_sha256(a, b))
     if result.tiers[-1].passed:
-        return result
-    result.tiers.append(
-        tier2_rms(a, b, threshold=thresholds.get("peak_rms_max_diff", 0.005))
-    )
-    result.tiers.append(tier3_snr(a, b, thresholds))
+        result.tiers.append(tier1_sha256(a, b))
+        if not result.tiers[-1].passed:
+            result.tiers.append(
+                tier2_rms(a, b, threshold=thresholds.get("peak_rms_max_diff", 0.005))
+            )
+            result.tiers.append(tier3_snr(a, b, thresholds))
+    result.metrics = _metrics(a, b, result, thresholds["snr_min_db"])
     return result
+
+
+def _metrics(
+    a: WavSnapshot, b: WavSnapshot, result: PairwiseResult, snr_min_db: float
+) -> dict:
+    """JSON-safe numbers of a pair (no NaN / inf: identical is a flag)."""
+    by_name = {t.name: t for t in result.tiers}
+    snr = by_name.get("snr")
+    rms = by_name.get("peak_rms")
+    identical = a.sha256 == b.sha256 or (
+        snr is not None and snr.value is not None and math.isinf(snr.value)
+    )
+    snr_db = None
+    if snr is not None and snr.value is not None and not math.isinf(snr.value):
+        snr_db = round(snr.value, 3)
+    return {
+        "frames": [a.num_frames, b.num_frames],
+        "sample_rates": [a.sample_rate, b.sample_rate],
+        "sha256_equal": a.sha256 == b.sha256,
+        "identical": identical,
+        "snr_db": snr_db,
+        "peak_rms_diff": None if rms is None or rms.value is None else rms.value,
+        "snr_min_db": snr_min_db,
+        "passed": result.passed,
+    }
+
+
+def compare_files(
+    path_a: Path,
+    path_b: Path,
+    contract: dict,
+    model: str | None = None,
+    *,
+    a: str = "a",
+    b: str = "b",
+) -> PairwiseResult:
+    """``compare_pair`` on two WAV files (for scripts that hold paths)."""
+    return compare_pair(
+        snapshot(a, Path(path_a)), snapshot(b, Path(path_b)), contract, model
+    )
+
+
+def evaluate_control(result: PairwiseResult) -> str:
+    """A sensitivity control: the changed input must make the pair fail.
+
+    ``sensitive`` when the two outputs are not the same sound (frames differ
+    or the SNR is under the threshold); ``insensitive`` when they still pass,
+    so this model cannot show that the input is missing.
+    """
+    return "insensitive" if result.passed else "sensitive"
+
+
+@dataclass
+class CaseComparison:
+    case: str
+    model: str | None
+    pairs: list[PairwiseResult] = field(default_factory=list)
+    missing: list[str] = field(default_factory=list)
+
+    @property
+    def passed(self) -> bool:
+        return not self.missing and all(p.passed for p in self.pairs)
+
+
+def compare_cases(
+    case_wavs: dict[str, dict[str, Path | None]],
+    contract: dict,
+    models: dict[str, str] | None = None,
+) -> list[CaseComparison]:
+    """Every pair of runtimes for every case.
+
+    ``case_wavs`` maps case -> runtime -> WAV (``None`` = the runtime has no
+    WAV for that case). A case with a missing WAV fails, whatever the other
+    pairs say: a runtime that could not synthesize one case is not a match.
+    """
+    out: list[CaseComparison] = []
+    for case, by_runtime in case_wavs.items():
+        model = (models or {}).get(case)
+        comparison = CaseComparison(case=case, model=model)
+        present = {}
+        for runtime, path in sorted(by_runtime.items()):
+            if path is None:
+                comparison.missing.append(runtime)
+            else:
+                present[runtime] = snapshot(runtime, Path(path))
+        names = sorted(present)
+        for i, first in enumerate(names):
+            for second in names[i + 1 :]:
+                comparison.pairs.append(
+                    compare_pair(present[first], present[second], contract, model)
+                )
+        out.append(comparison)
+    return out
 
 
 def render_markdown(report: ComparisonReport) -> str:

@@ -89,8 +89,12 @@ OFF_VARS = {"CIRCLECI_PR_OFFLOAD": "false"}
 # bundle jobs of .circleci/pr-offload.yml restore and save there.
 KEEP_IGNORED: tuple[str, ...] = ("src/rust/target",)
 # RUNNER_TEMP entries a later job keeps: the bundle jobs' save_cache paths
-# under /tmp/run-steps/tmp (ort-cache's RUNNER_TEMP/ort-cache).
-KEEP_TEMP: tuple[str, ...] = ("ort-cache",)
+# under /tmp/run-steps/tmp (ort-cache's RUNNER_TEMP/ort-cache; the OpenJTalk
+# build under go-ci.yml's key that runtime-parity-deep's dump-go and
+# dump-csharp restore, RUNNER_TEMP/openjtalk; .github/actions/nltk-data's
+# RUNNER_TEMP/nltk_data). A restored entry is an Actions cache hit there
+# (run_workflow_job_steps.act_cache), as on Actions.
+KEEP_TEMP: tuple[str, ...] = ("ort-cache", "openjtalk", "nltk_data")
 EVENT = "pull_request"
 # A change to these runs every entry: they decide how every job runs.
 OWN_FILES = frozenset(

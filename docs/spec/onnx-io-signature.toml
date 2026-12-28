@@ -15,6 +15,14 @@
 # size; a string is a dynamic axis, which the model must leave dynamic (a
 # symbolic `dim_param` or no size). The string itself is a label, not ABI:
 # torch / onnx shape inference rename some (e.g. `Unsqueezeoutput_dim_3`).
+# A string "fixed:<label>" is a fixed axis whose size the model decides
+# (the streaming graphs' channel axes: inter_channels, gin_channels).
+#
+# Besides the inputs and outputs, the checker applies rules that do not
+# depend on the kind ([graph] and [precision] below): the default-domain
+# opset, the IR version, the operator domains, the operator allowlist, the
+# default-valued inputs a kind declares, and the precision of weights and
+# I/O. A model must pass both.
 #
 # Evidence for each kind:
 #   status = "verified": `verified_by` lists checks that run in tests or CI
@@ -24,12 +32,20 @@
 #     artifact:<path>   an ONNX file in the repository
 #     fixture:<path>    a builder script that writes an ONNX file
 #     ci:<workflow>     the workflow runs `check_onnx_inputs.py --variant <kind>`
-#                       on a downloaded model
-#   status = "manual": `checked` names published files that were compared
-#     once by hand with `check_onnx_inputs.py --variant`; no CI job downloads
-#     them. A file in model-sha256-manifest.toml is named
-#     `manifest:<model>/<filename>` (its hash is not copied here); any other
-#     file as `<URL> sha256=<hash>`
+#                       on a downloaded model (public-base-runtime.yml: the
+#                       pinned zs-v1 base on every run; the other pinned
+#                       public models, `public_base_runtime.py variants`, on
+#                       a push to dev and a dispatch)
+#     export-streaming:<config>
+#                       export_onnx_streaming.py run on the spot on the tiny
+#                       checkpoint of that export_onnx configuration
+#                       (test_onnx_io_signature.py)
+#   `checked` names published files that were compared with
+#   `check_onnx_inputs.py --variant` (by hand, or in the ci: workflow). A
+#   file in model-sha256-manifest.toml is named
+#   `manifest:<model>/<filename>` (its hash is not copied here); any other
+#   file as `<URL> sha256=<hash>`
+#   status = "manual": only `checked`; no CI job downloads them.
 #   status = "unverified": `reason` says why there is no evidence
 # The tests fail when a kind claims evidence that does not run.
 #
@@ -58,6 +74,44 @@ tests = [
 # onnx-export-contract.toml [opset].main_tts_model and
 # export_onnx.py OPSET_VERSION (the tests compare all three).
 opset = 15
+# Highest ONNX IR version a model may have. Every checked model is IR 8: the
+# current exports (torch 2.11), test/models (torch 2.10), the published
+# piper-plus models and the upstream piper voices (torch 2.0). The oldest
+# onnxruntime a runtime pins (1.20: C++, iOS, Android) reads up to IR 10, but
+# no IR 9 / 10 model has been run through the runtimes, so the bound is what
+# was run, not what ORT accepts. The tests check that the exporters write
+# exactly this version.
+ir_version_max = 8
+# Operator domains a model may import and use. "ai.onnx" is the default
+# domain ("" in the proto). A contrib domain (com.microsoft, ORT's fused
+# ops), ai.onnx.ml or a custom-op domain needs operators that some runtimes'
+# onnxruntime builds do not have (the WASM and mobile builds are reduced),
+# so a model with one fails even when no node uses it (an opset import is a
+# dependency). ORT's own optimised cache (.opt.onnx,
+# ort-session-contract.toml [cache]) may hold contrib ops; it is written for
+# the machine that reads it and is not a model this file checks.
+domains = ["ai.onnx"]
+# Default-domain operators (op_type, nodes in If / Loop bodies included) of
+# the current exports: export_onnx.py for every kind (FP16 default and
+# --no-fp16 --no-stochastic) and export_onnx_streaming.py. The tests check
+# that the exporters write exactly this set: a new operator fails until it is
+# added here (after it runs on every runtime: the oldest pinned ORT and
+# onnxruntime-web); an operator they stopped writing moves to legacy_ops.
+ops = [
+    "Add", "And", "Cast", "Ceil", "Clip", "Concat", "Constant",
+    "ConstantOfShape", "Conv", "ConvTranspose", "Cos", "CumSum", "Div",
+    "Equal", "Erf", "Exp", "Expand", "Gather", "GatherElements", "Gemm",
+    "GreaterOrEqual", "Identity", "If", "LeakyRelu", "Less", "LessOrEqual",
+    "MatMul", "Mul", "Neg", "Pad", "Pow", "RandomNormalLike", "Range",
+    "ReduceMax", "ReduceMean", "ReduceSum", "Relu", "Reshape", "ScatterND",
+    "Shape", "Sigmoid", "Sin", "Slice", "Softmax", "Softplus", "Split", "Sqrt",
+    "Squeeze", "Sub", "Tanh", "Transpose", "Unsqueeze", "Where",
+]
+# Operators of older exports that the current exporters no longer write:
+# test/models/*.onnx and the published piper-plus models (torch 2.10), the
+# upstream piper voices (torch 2.0). The tests check that each is in a
+# repository model.
+legacy_ops = ["GatherND", "NonZero", "Not"]
 
 # ============================================================================
 # Tensors. A kind below lists which of these its graph declares.
@@ -113,9 +167,36 @@ dtype = "float32"
 shape = ["batch", "phonemes"]
 role = "frames per phoneme (phoneme timing). float32, not int64"
 
+# The streaming encoder / decoder only (abi = "streaming-encoder" /
+# "streaming-decoder" kinds below).
+[tensors.z]
+dtype = "float32"
+shape = ["batch", "fixed:inter_channels", "time"]
+role = "streaming: prior sample expanded to frames (encoder output, decoder input)"
+
+[tensors.y_mask]
+dtype = "float32"
+shape = ["batch", 1, "time"]
+role = "streaming: frame mask (encoder output, decoder input)"
+
+[tensors.g]
+dtype = "float32"
+shape = ["batch", "fixed:gin_channels", 1]
+role = "streaming: global conditioning from speaker_embedding / lid (encoder output, decoder input)"
+
 # ============================================================================
 # Model kinds. `inputs` / `outputs` are the exact name sets of the graph.
 # `overrides` replaces a tensor's dtype or shape for that kind only.
+# `default_inputs` lists inputs that carry a default value (an initializer of
+# the same name, IR >= 4); no kind has one, so a model that gives any input a
+# default fails (onnxruntime then hides it from the session inputs the
+# runtimes read, and the model silently runs on the default), and a kind
+# whose default disappears fails too (the input becomes required).
+# `abi`: absent (= "tts") is a model the six runtimes load and [runtime_feed]
+# governs; "streaming-encoder" / "streaming-decoder" are the encoder / decoder
+# pair only piper_train.infer_onnx_streaming loads. Only streaming kinds have `optional_inputs` / `optional_outputs` (declared or
+# not, by the model's configuration) and `declared_iff_any` (an optional
+# output declared exactly when one of the listed inputs is).
 # ============================================================================
 
 [[variants]]
@@ -148,7 +229,10 @@ inputs = ["input", "input_lengths", "scales", "lid", "prosody_features"]
 outputs = ["output", "durations"]
 source = "export_onnx.py: num_speakers=1, num_languages>1, prosody_dim=16 (6lang MB-iSTFT FT, e.g. tsukuyomi zs-v1)"
 status = "verified"
-verified_by = ["export:multilingual-prosody"]
+verified_by = [
+    "export:multilingual-prosody",
+    "ci:.github/workflows/public-base-runtime.yml",
+]
 checked = ["manifest:tsukuyomi-zs-v1/releases/zs-v1/tsukuyomi.onnx (2026-12-26)"]
 
 [[variants]]
@@ -209,7 +293,8 @@ name = "v1.12-voice-cloning-multilingual-prosody"
 inputs = ["input", "input_lengths", "scales", "lid", "prosody_features", "speaker_embedding", "speaker_embedding_mask"]
 outputs = ["output", "durations"]
 source = "v1.12 / v1.13 export_onnx.py: speaker_embedding (ECAPA-TDNN, 256 wide) and mask always declared; single speaker, multilingual, prosody. The legacy tsukuyomi model that `--model tsukuyomi` downloads"
-status = "manual"
+status = "verified"
+verified_by = ["ci:.github/workflows/public-base-runtime.yml"]
 checked = ["manifest:tsukuyomi-chan-6lang-fp16/tsukuyomi-chan-6lang-fp16.onnx (2026-12-26)"]
 overrides = { speaker_embedding = { shape = ["batch", 256] } }
 
@@ -227,7 +312,8 @@ name = "legacy-upstream-single-speaker"
 inputs = ["input", "input_lengths", "scales"]
 outputs = ["output"]
 source = "upstream piper single-speaker export (rhasspy/piper-voices, most voices.json entries): no durations output, audio [batch, 1, 1, samples]"
-status = "manual"
+status = "verified"
+verified_by = ["ci:.github/workflows/public-base-runtime.yml"]
 checked = [
     "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_US/amy/low/en_US-amy-low.onnx sha256=a5a91abb7de0f104358a25aded480ddacf1ff0762886325886ec406a2e86aab3 (2026-12-26)",
 ]
@@ -238,31 +324,144 @@ name = "legacy-upstream-multispeaker"
 inputs = ["input", "input_lengths", "scales", "sid"]
 outputs = ["output"]
 source = "upstream piper multi-speaker export (rhasspy/piper-voices, voices.json entries with num_speakers > 1): sid of fixed size 1, no durations output, audio [batch, 1, 1, samples]"
-status = "manual"
+status = "verified"
+verified_by = ["ci:.github/workflows/public-base-runtime.yml"]
 checked = [
     "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_GB/semaine/medium/en_GB-semaine-medium.onnx sha256=d6dab6f3b92db43ea3f78c7f20dc8eadb47a1f15d8a1c9d451cf3ccd201a2f66 (2026-12-26)",
 ]
 overrides = { sid = { shape = [1] }, output = { shape = ["batch", "legacy_axis1", 1, "time"] } }
 
+# export_onnx_streaming.py writes encoder.onnx and decoder.onnx. None of the
+# six runtimes loads them (their "streaming" synthesis splits sentences and
+# runs the TTS model above; streaming-api-contract.toml); only
+# piper_train/infer_onnx_streaming.py does: it builds the encoder's
+# conditioning feed with build_conditioning_feed from the declared inputs and
+# hands the encoder's outputs to the decoder by name. The streaming export has
+# no FP16 step (float32 weights). The encoder declares the same conditioning
+# inputs as export_onnx.py for the same checkpoint (speaker_embedding 192
+# wide, lid, prosody_features), and g exactly when it has speaker_embedding or
+# lid; the decoder takes g exactly when the encoder returns it (checked on the
+# exported pairs).
+
+[[variants]]
+name = "streaming-encoder"
+abi = "streaming-encoder"
+inputs = ["input", "input_lengths", "scales"]
+optional_inputs = ["speaker_embedding", "lid", "prosody_features"]
+outputs = ["z", "y_mask"]
+optional_outputs = ["g"]
+declared_iff_any = { g = ["speaker_embedding", "lid"] }
+source = "export_onnx_streaming.py export_encoder: phoneme IDs -> z / y_mask (+ g)"
+status = "verified"
+verified_by = [
+    "export-streaming:multilingual",
+    "export-streaming:single-speaker",
+    "export-streaming:single-speaker-prosody",
+    "export-streaming:zero-shot-multilingual-prosody",
+]
+
+[[variants]]
+name = "streaming-decoder"
+abi = "streaming-decoder"
+inputs = ["z", "y_mask"]
+optional_inputs = ["g"]
+outputs = ["output"]
+source = "export_onnx_streaming.py export_decoder: z / y_mask (+ g) -> audio [batch, 1, time]"
+status = "verified"
+verified_by = [
+    "export-streaming:multilingual",
+    "export-streaming:single-speaker",
+    "export-streaming:single-speaker-prosody",
+    "export-streaming:zero-shot-multilingual-prosody",
+]
+
+# ============================================================================
+# Precision: weights and graph I/O, per runtime
+# ============================================================================
+# Which precision a model may have, and which runtimes run it. The checker
+# reads this table: the dtypes of an "accept" form are allowed (float weights
+# from `weights`, float graph I/O from `io`); a float I/O tensor or a float
+# weight of any other dtype fails with a "precision:" reason whatever the
+# kind, and so do the quantization operators below.
+# Runtime cells: supported (a runtime test synthesizes such a model),
+# unsupported (a runtime test shows the runtime refuses it), untested (no
+# runtime test either way), n/a (no such model exists to run). `reason`
+# explains every cell that is not "supported".
+# Evidence: artifact:/fixture:/ci: a file, export:<config> an export in
+# test_onnx_io_signature.py, case:<name> a case of
+# tests/fixtures/onnx_io_kinds/cases.json, which every runtime's tests
+# synthesize through a public entry point.
+# ORT's optimised cache (.opt.onnx; Python runtime, Rust, C#) is written by
+# onnxruntime from the model for the machine that reads it, at
+# ORT_ENABLE_ALL; it is not a distributed model and this table and the
+# checker do not apply to it (ort-session-contract.toml [cache]).
+
+[precision]
+runtimes = ["python-runtime", "rust", "go", "csharp", "cpp", "wasm"]
+# Non-float initializers every export has (shape constants, index tables).
+other_initializer_dtypes = ["bool", "int32", "int64"]
+# Default-domain quantization operators. None is in [graph] ops; the reason
+# a model with one fails is "precision" (see the int8 form).
+quantization_ops = [
+    "ConvInteger", "DequantizeLinear", "DynamicQuantizeLinear",
+    "MatMulInteger", "QLinearConv", "QLinearMatMul", "QuantizeLinear",
+]
+
+[[precision.forms]]
+name = "fp32"
+weights = ["float32"]
+io = "float32"
+checker = "accept"
+runtimes = { python-runtime = "supported", rust = "supported", go = "supported", csharp = "supported", cpp = "supported", wasm = "untested" }
+evidence = [
+    "artifact:test/models/zero-shot-test.onnx (float32 weights; the Python runtime / Rust / Go / C# / C++ zero-shot tests)",
+    "export:multilingual-prosody (--no-fp16 --no-stochastic)",
+]
+reason = "wasm: no WASM test loads a float32-weight TTS export (zero-shot-test.onnx is not in the WASM suites; the onnx-inputs fixtures are float32 toy graphs, not exports)"
+
+[[precision.forms]]
+name = "fp16-weights"
+weights = ["float16"]
+io = "float32"
+checker = "accept"
+runtimes = { python-runtime = "supported", rust = "supported", go = "supported", csharp = "supported", cpp = "supported", wasm = "supported" }
+evidence = [
+    "fixture:tests/fixtures/onnx_io_kinds/build_fixtures.py (every audio case of cases.json has float16 weights)",
+    "artifact:test/models/multilingual-test-medium.onnx (float16 weights; runtime-parity-deep.yml synthesizes it in the six runtimes)",
+    "export:zero-shot-multilingual-prosody (export_onnx.py default)",
+]
+# The export default (export_onnx.py, tools/convert_fp16.py keep_io_types):
+# weights in float16 with a Cast back to float32 before use, graph inputs
+# and outputs float32. Same signature as FP32.
+
+[[precision.forms]]
+name = "fp16-io"
+weights = ["float16"]
+io = "float16"
+checker = "reject"
+runtimes = { python-runtime = "unsupported", rust = "unsupported", go = "unsupported", csharp = "unsupported", cpp = "unsupported", wasm = "unsupported" }
+evidence = ["case:fp16-output"]
+reason = "every runtime refuses a float16 audio output with 'piper-plus: output: wrong-dtype' (case fp16-output) and feeds scales / speaker_embedding as float32; an FP16 conversion without keep_io_types produces this"
+
+[[precision.forms]]
+name = "int8"
+weights = ["int8", "uint8"]
+io = "float32"
+checker = "reject"
+runtimes = { python-runtime = "n/a", rust = "n/a", go = "n/a", csharp = "n/a", cpp = "n/a", wasm = "n/a" }
+reason = "no quantised model exists: neither export_onnx.py nor any tool writes int8 / QDQ / weight-only quantization, and no runtime test loads one (only a proposal in docs/research/improvement-survey-2026-06-15.md). The checker rejects int8 / uint8 weights and the quantization operators"
+
 # ============================================================================
 # Not covered by this file
 # ============================================================================
-# - export_onnx_streaming.py (encoder / decoder split): none of the six
-#   runtimes loads it; only piper_train/infer_onnx_streaming.py does. Its
-#   encoder takes input / input_lengths / scales and, when the model has
-#   them, speaker_embedding / lid / prosody_features, and returns z / y_mask
-#   (and g); the decoder takes z / y_mask (and g) and returns output. It is
-#   a different ABI, not one of the kinds above, and its signature is not
-#   pinned here. infer_onnx_streaming builds the encoder's conditioning feed
-#   with build_conditioning_feed and reads both graphs' outputs by name.
 # - v1.11 multi-speaker exports (sid + lid + prosody): no model was compared.
 # - The speaker encoder ONNX (CAM++ / ECAPA-TDNN): a separate model.
-# - Operators, opset of non-default domains, the IR version, default values
-#   of optional inputs and output length are not checked here.
-# - FP16: export_onnx.py converts weights only and keeps every graph input and
-#   output float32 (tools/convert_fp16.py), so the FP16 export has the same
-#   signature as FP32 (the export tests run with FP16 on). No quantised
-#   (int8) export exists.
+# - Output length (len(output) == max(1, sum(ceil(durations))) * hop_length)
+#   is a property of a run, not of the graph: checked by
+#   piper_train.onnx_validation.check_output_length
+#   (src/python/tests/test_pytorch_onnx_parity.py).
+# - The values of fixed weights, and numerical parity between runtimes
+#   (audio-parity-contract.toml).
 
 # ============================================================================
 # How a runtime feeds and reads a model
