@@ -424,7 +424,9 @@ pre-commit / pre-push gate は `.pre-commit-config.yaml` に集約 (cross-langua
 
 PR では macOS / Windows を matrix ごとに代表 1 構成だけ、Linux は代表の版と変わったランタイムの
 job だけを回し、全部の組み合わせは dev への push で回す (無料プランの同時実行は全体で約 20、macOS は
-5)。dev で落ちた組み合わせは dev-failure-notifier が 1 件の Issue の表に載せる。workflow を足す・matrix を広げる
+5)。例外として、`python-tests` / `g2p-python-ci` / `rust-tests` の `piper-plus-python build` の macOS は dev の
+push でも Python 3.13 だけで、ほかの版は毎晩の schedule と dispatch で回す。dev で落ちた組み合わせは
+dev-failure-notifier が 1 件の Issue の表に載せる (毎晩の失敗は `<workflow> (schedule)` の行)。workflow を足す・matrix を広げる
 ときは [`docs/ci/pr-vs-dev-matrix.md`](docs/ci/pr-vs-dev-matrix.md) の書き方に従う。PR で回る
 macOS / Windows の job は `tests/scripts/test_pr_os_job_allowlist.py` の許可リストと、Linux の選択は
 `tests/scripts/test_pr_linux_job_selection.py` と一致しないと落ちる。

@@ -110,6 +110,16 @@ on:
       - 'tests/fixtures/g2p/swedish_lid_matrix.json'
       - 'tests/fixtures/g2p/zh_en_loanword_matrix.json'
       - 'src/python_run/piper_plus/phonemize/data/zh_en_loanword.json'
+  # Nightly: the macOS `test` entries of every Python version but 3.13,
+  # which a push to dev no longer runs (the 5 hosted macOS runners were full
+  # and half of the dev macOS jobs were cancelled before a runner picked them
+  # up), plus the other jobs a push runs (validate-release and publish stay
+  # off: they need a tag or a dispatch). Failures go to the
+  # dev-failure-notifier table as their own `(schedule)` row
+  # (docs/ci/pr-vs-dev-matrix.md). 19:23 UTC (04:23 JST), after python-tests
+  # and rust-tests.
+  schedule:
+    - cron: '23 19 * * *'
   workflow_dispatch:
     inputs:
       release_tag:
@@ -117,8 +127,11 @@ on:
         required: true
         type: string
 
+# The schedule has its own group: in the dev push group a pending nightly run
+# would be replaced by the next push, and a running one would hold the next
+# dev push back until its macOS jobs got runners.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.inputs.release_tag && format('refs/tags/{0}', github.event.inputs.release_tag) || github.head_ref || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.inputs.release_tag && format('refs/tags/{0}', github.event.inputs.release_tag) || github.head_ref || github.ref }}${{ github.event_name == 'schedule' && '-schedule' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -199,8 +212,8 @@ jobs:
   # a `needs` on the `test` matrix made Ubuntu and Windows queue again behind
   # it. tests/scripts/test_pr_macos_job_selection.py checks that every source
   # with a platform branch is in the filter. A change to this workflow alone
-  # runs macOS on the push to dev. Off a pull request (push, tag, dispatch)
-  # the output reads `true`.
+  # runs macOS on the push to dev. Off a pull request (push, tag, schedule,
+  # dispatch) the output reads `true`.
   changes:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -218,6 +231,12 @@ jobs:
         && github.event.pull_request.base.ref == 'dev'
         && github.event.pull_request.head.repo.full_name == github.repository
         && 'groundbox-macos-6vcpu' || '' }}
+      # Whether `test-macos` runs every Python version: on the nightly
+      # schedule, a dispatch and off dev (a tag, main). A pull request and a
+      # push to dev run 3.13 only (docs/ci/pr-vs-dev-matrix.md).
+      macos-every-version: >-
+        ${{ github.event_name != 'pull_request' && github.ref != 'refs/heads/dev'
+        || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     steps:
       - uses: actions/checkout@v6.1.0
         if: github.event_name == 'pull_request'
@@ -245,7 +264,7 @@ jobs:
       matrix:
         # macOS is the `test-macos` job below (it waits for `changes`).
         os: [ubuntu-latest, windows-latest]
-        # test-macos runs this list on a push to dev; keep them the same.
+        # test-macos runs this list on the nightly schedule; keep them the same.
         python-version: ['3.11', '3.12', '3.13', '3.14', '3.15']
         # A pull request runs Windows on 3.13 only and Ubuntu on the oldest,
         # 3.13 (coverage upload) and the newest version. A push to dev runs
@@ -296,8 +315,9 @@ jobs:
           retention-days: 7
 
   # The macOS entries of `test` (same name). A pull request runs 3.13 when
-  # a macOS input changes (`changes` above); a push to dev, a tag and a
-  # dispatch run every version of `test`.
+  # a macOS input changes (`changes` above) and a push to dev runs 3.13; the
+  # nightly schedule, a tag, a push to main and a dispatch run every version
+  # of `test` (`macos-every-version` of `changes`).
   test-macos:
     name: test (${{ matrix.os }}, ${{ matrix.python-version }})
     needs: changes
@@ -313,7 +333,7 @@ jobs:
       matrix:
         os: [macos-latest]
         python-version: >-
-          ${{ fromJSON(github.event_name == 'pull_request' && '["3.13"]'
+          ${{ fromJSON(needs.changes.outputs.macos-every-version != 'true' && '["3.13"]'
           || '["3.11", "3.12", "3.13", "3.14", "3.15"]') }}
     steps: *g2p-python-test-steps
 

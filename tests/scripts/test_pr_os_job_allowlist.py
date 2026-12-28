@@ -14,7 +14,9 @@ requests fails here: give it a pull-request ``exclude`` (and let the push to
 dev run it), or add it to ``PR_JOBS`` and say why in the doc.
 
 ``DEV_PUSH_ONLY`` lists the jobs taken off pull requests. Each must still run
-on a push to dev, or its coverage is gone.
+on a push to dev, or its coverage is gone. ``NIGHTLY_ONLY`` lists the jobs
+taken off the push to dev as well (macOS Python versions); each must run on
+the nightly schedule and on a dispatch.
 """
 
 from __future__ import annotations
@@ -112,10 +114,6 @@ DEV_PUSH_ONLY = {
     "ci.yml::cpp-tests / C++ Release on windows-2022",
     "contract-gates-extended.yml::contract-checks (macos-latest)",
     "csharp-ci.yml::build-and-test (macos-latest)",
-    "g2p-python-ci.yml::test (macos-latest, 3.11)",
-    "g2p-python-ci.yml::test (macos-latest, 3.12)",
-    "g2p-python-ci.yml::test (macos-latest, 3.14)",
-    "g2p-python-ci.yml::test (macos-latest, 3.15)",
     "g2p-python-ci.yml::test (windows-latest, 3.11)",
     "g2p-python-ci.yml::test (windows-latest, 3.12)",
     "g2p-python-ci.yml::test (windows-latest, 3.14)",
@@ -130,19 +128,12 @@ DEV_PUSH_ONLY = {
     "go-ci.yml::build (windows-latest, windows, amd64, piper-plus-windows-amd64)",
     "python-license.yml::Wheels (macos-latest, Python 3.11)",
     "python-license.yml::Wheels (windows-latest, Python 3.11)",
-    "python-tests.yml::python-tests (macos-latest, 3.11)",
-    "python-tests.yml::python-tests (macos-latest, 3.12)",
-    "python-tests.yml::python-tests (macos-latest, 3.14)",
     "python-tests.yml::python-tests (windows-latest, 3.11)",
     "python-tests.yml::python-tests (windows-latest, 3.12)",
     "python-tests.yml::python-tests (windows-latest, 3.14)",
     "release-shared-lib.yml::Build windows-x64",
     "rust-tests.yml::build (aarch64-apple-darwin)",
     "rust-tests.yml::build (x86_64-pc-windows-msvc)",
-    "rust-tests.yml::piper-plus-python build (macos-latest, 3.11)",
-    "rust-tests.yml::piper-plus-python build (macos-latest, 3.12)",
-    "rust-tests.yml::piper-plus-python build (macos-latest, 3.14)",
-    "rust-tests.yml::piper-plus-python build (macos-latest, 3.15)",
     "rust-tests.yml::piper-plus-python build (windows-latest, 3.11)",
     "rust-tests.yml::piper-plus-python build (windows-latest, 3.12)",
     "rust-tests.yml::piper-plus-python build (windows-latest, 3.14)",
@@ -154,6 +145,27 @@ DEV_PUSH_ONLY = {
     "swift-g2p-ci.yml::swift test (PiperPlusG2PTests, macOS, Xcode 26.3)",
     "test-multilingual-tts.yml::Build and test multilingual TTS (macos-latest) / Build on macos-latest",
     "test-multilingual-tts.yml::Build and test multilingual TTS (windows-latest) / Build on windows-latest",
+}
+
+
+# Jobs neither a pull request nor a push to dev starts: the macOS Python
+# versions other than 3.13 of these three workflows. The 5 hosted macOS
+# runners were full and about half of the dev push macOS jobs were cancelled
+# before a runner picked them up, so a push to dev runs the pull request's
+# representative (3.13) and the nightly schedule (and a dispatch) runs every
+# version (docs/ci/pr-vs-dev-matrix.md). Each must still run on the schedule.
+NIGHTLY_ONLY = {
+    "g2p-python-ci.yml::test (macos-latest, 3.11)",
+    "g2p-python-ci.yml::test (macos-latest, 3.12)",
+    "g2p-python-ci.yml::test (macos-latest, 3.14)",
+    "g2p-python-ci.yml::test (macos-latest, 3.15)",
+    "python-tests.yml::python-tests (macos-latest, 3.11)",
+    "python-tests.yml::python-tests (macos-latest, 3.12)",
+    "python-tests.yml::python-tests (macos-latest, 3.14)",
+    "rust-tests.yml::piper-plus-python build (macos-latest, 3.11)",
+    "rust-tests.yml::piper-plus-python build (macos-latest, 3.12)",
+    "rust-tests.yml::piper-plus-python build (macos-latest, 3.14)",
+    "rust-tests.yml::piper-plus-python build (macos-latest, 3.15)",
 }
 
 
@@ -174,6 +186,24 @@ def push_jobs():
     jobs, warnings = ci_job_matrix.expand("push")
     assert not warnings, warnings
     return jobs
+
+
+def _expand_nightly_workflows(event):
+    workflows = {key.split("::", 1)[0] for key in NIGHTLY_ONLY}
+    jobs, warnings = ci_job_matrix.expand(event)
+    relevant = [w for w in warnings if w.split(":", 1)[0] in workflows]
+    assert not relevant, relevant
+    return [j for j in jobs if j.workflow in workflows]
+
+
+@pytest.fixture(scope="module")
+def schedule_jobs():
+    return _expand_nightly_workflows("schedule")
+
+
+@pytest.fixture(scope="module")
+def dispatch_jobs():
+    return _expand_nightly_workflows("workflow_dispatch")
 
 
 @pytest.mark.parametrize("os_name", ["macos", "windows"])
@@ -203,6 +233,25 @@ def test_jobs_taken_off_pull_requests_still_run_on_dev_push(pr_jobs, push_jobs):
     assert not still_on_pr, f"DEV_PUSH_ONLY jobs still run on pull requests: {still_on_pr}"
 
 
+def test_macos_python_versions_taken_off_dev_push_run_nightly(
+    pr_jobs, push_jobs, schedule_jobs, dispatch_jobs
+):
+    on_schedule = {j.key for j in schedule_jobs}
+    lost = sorted(NIGHTLY_ONLY - on_schedule)
+    assert not lost, f"neither a pull request, a push to dev nor the schedule runs: {lost}"
+    not_on_dispatch = sorted(NIGHTLY_ONLY - {j.key for j in dispatch_jobs})
+    assert not not_on_dispatch, f"a dispatch must run the nightly entries too: {not_on_dispatch}"
+    still_started = sorted(NIGHTLY_ONLY & ({j.key for j in pr_jobs} | {j.key for j in push_jobs}))
+    assert not still_started, f"NIGHTLY_ONLY jobs still run on a pull request or a push to dev: {still_started}"
+
+
+def test_schedule_runs_every_dev_push_job_of_the_nightly_workflows(push_jobs, schedule_jobs):
+    workflows = {key.split("::", 1)[0] for key in NIGHTLY_ONLY}
+    on_schedule = {j.key for j in schedule_jobs}
+    missing = sorted(j.key for j in push_jobs if j.workflow in workflows and j.key not in on_schedule)
+    assert not missing, f"run on a push to dev but not on the nightly schedule: {missing}"
+
+
 def test_dev_push_runs_every_pr_macos_and_windows_job(pr_jobs, push_jobs):
     # A push to dev runs the full set; a pull request runs a subset of it.
     on_push = {j.key for j in push_jobs}
@@ -229,6 +278,15 @@ def test_exclude_entry_with_an_event_expression():
     push = ci_job_matrix.expand_matrix(matrix, ci_job_matrix._context("push", {}))
     assert {(c["os"], c["py"]) for c in pr} == {("ubuntu", "3.11"), ("ubuntu", "3.13"), ("macos", "3.13")}
     assert len(push) == 4
+
+
+def test_schedule_is_expanded_on_dev():
+    # A schedule runs on the default branch (dev) and has no paths.
+    ctx = ci_job_matrix._context("schedule", {})
+    assert (ctx["github"]["event_name"], ctx["github"]["ref"]) == ("schedule", "refs/heads/dev")
+    nightly = {"on": {"schedule": [{"cron": "23 17 * * *"}], "push": {"branches": ["dev"]}}}
+    assert ci_job_matrix.starts_on(nightly, "schedule")
+    assert not ci_job_matrix.starts_on({"on": {"push": {"branches": ["dev"]}}}, "schedule")
 
 
 def test_include_extends_matching_combinations_and_adds_the_rest():

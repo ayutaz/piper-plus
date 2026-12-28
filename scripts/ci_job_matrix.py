@@ -2,9 +2,9 @@
 """Expand the GitHub Actions jobs one event starts, without running them.
 
 Reads ``.github/workflows/*.yml`` and lists every job (matrix entry included)
-that a ``pull_request`` to dev, a ``push`` to dev or a ``workflow_dispatch`` on
-a feature branch (its inputs at their defaults) would start, with the OS its
-runner uses. Path filters are ignored, so the result is the job set of a
+that a ``pull_request`` to dev, a ``push`` to dev, a ``schedule`` (which runs on
+dev, the default branch) or a ``workflow_dispatch`` on a feature branch (its
+inputs at their defaults) would start, with the OS its runner uses. Path filters are ignored, so the result is the job set of a
 change that touches every runtime: the worst case one pull request can queue.
 
 Used by ``tests/scripts/test_pr_os_job_allowlist.py`` (the macOS / Windows
@@ -14,6 +14,7 @@ to compare job counts::
 
     python scripts/ci_job_matrix.py --event pull_request --summary
     python scripts/ci_job_matrix.py --event push --os macos
+    python scripts/ci_job_matrix.py --event schedule --os macos
 
 Expressions (``${{ ... }}``) are evaluated with a small evaluator. ``needs``
 outputs read as ``'true'`` (every path filter matched) and unknown values as
@@ -381,6 +382,9 @@ def starts_on(doc: dict, event: str, branch: str = "dev") -> bool:
     trig = _triggers(doc)
     if event not in trig:
         return False
+    if event == "schedule":
+        # A list of crons, run on the default branch (dev).
+        return branch == "dev"
     return _branch_ok(trig[event], branch)
 
 
@@ -473,8 +477,13 @@ def _paths_filter_outputs(
 
 # ``workflow_dispatch`` is run on a pull request's branch
 # (``gh workflow run <workflow> --ref <branch>``, docs/ci/pr-vs-dev-matrix.md).
-_REF = {"push": "refs/heads/dev", "workflow_dispatch": "refs/heads/feature"}
-_REF_NAME = {"push": "dev", "workflow_dispatch": "feature"}
+# A ``schedule`` runs on the default branch, dev.
+_REF = {
+    "push": "refs/heads/dev",
+    "schedule": "refs/heads/dev",
+    "workflow_dispatch": "refs/heads/feature",
+}
+_REF_NAME = {"push": "dev", "schedule": "dev", "workflow_dispatch": "feature"}
 
 
 def _context(
@@ -635,7 +644,8 @@ def expand(
         doc = yaml.safe_load(path.read_text("utf-8"))
         if not isinstance(doc, dict) or not starts_on(doc, event):
             continue
-        if not path_filter_passes(_triggers(doc)[event], files):
+        # A schedule has no paths; its trigger is a list of crons.
+        if event != "schedule" and not path_filter_passes(_triggers(doc)[event], files):
             continue
         inputs = {}
         if event == "workflow_dispatch":
@@ -650,7 +660,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument(
         "--event",
-        choices=("pull_request", "push", "workflow_dispatch"),
+        choices=("pull_request", "push", "schedule", "workflow_dispatch"),
         default="pull_request",
     )
     ap.add_argument("--os", choices=("linux", "macos", "windows", "unknown"))

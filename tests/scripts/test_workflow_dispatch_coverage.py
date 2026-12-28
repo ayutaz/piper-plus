@@ -162,7 +162,6 @@ PUSH_ONLY_SWITCHES = {
     "codeql.yml": (1, "the path filter runs on a pull request and a push; a schedule and a dispatch analyze every language"),
     "docker-build.yml": (1, "the path filter runs on a pull request and a dev push; a tag and a dispatch build every image"),
     "multi-runtime-rtf.yml": (2, "stores the dev measurements; a branch has no baseline to write"),
-    "python-tests.yml": (1, "saves the macOS WavLM cache on dev only"),
     "release-kotlin-g2p.yml": (1, "verifies the version on a tag push and a dispatch alike"),
     "rtf-regression.yml": (2, "writes the gh-pages baseline on dev only"),
     "swift-g2p-ci.yml": (1, _MACOS_RUNNER),
