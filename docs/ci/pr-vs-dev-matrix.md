@@ -7,7 +7,10 @@ cancel され、PR の CI が赤くなっていました。
 
 そのため、PR (pull_request event) では macOS と Windows を代表の 1 構成だけにし、Linux も
 代表の版と、PR が変えたものに関係する job だけにします。全部の組み合わせは dev への push で
-回します。dev の push で回る組み合わせが失敗すると、
+回します (例外: `python-tests` / `g2p-python-ci` / `rust-tests` の `piper-plus-python build` の
+macOS の Python の版は、dev の push でも代表の 3.13 だけにし、ほかの版は毎晩の schedule で回す。
+下の「[macOS の Python の版は毎晩の schedule で回す](#macos-の-python-の版は毎晩の-schedule-で回す)」)。
+dev の push や schedule で回る組み合わせが失敗すると、
 [dev-failure-notifier](dev-failure-notifier.md) が 1 件の Issue (`[ci-failure] dev CI failures`)
 の表に載せます。PR で見えなかった組み合わせの失敗は、マージ後にこの Issue で気づく、
 という前提です。同じリポジトリから dev への PR では、Linux の job の一部を GitHub Actions ではなく CircleCI で回します (下の「[Linux の job の一部を CircleCI で回す](#linux-の-job-の一部を-circleci-で回す)」)。
@@ -45,7 +48,11 @@ cancel され、PR の CI が赤くなっていました。
 - リポジトリのファイルを読んで比べるだけの gate は、PR では Ubuntu と Windows で回す。Windows は
   CRLF の checkout、既定の文字コード (cp1252)、パス区切りが違う。macOS は Ubuntu と同じ POSIX / LF
   なので、dev の push だけにする。
-- PR で減らした組み合わせは、dev の push (同じ paths) で必ず回す。dev の push の paths の決め方は
+- macOS の Python の版の総当たりは、dev の push でも回さない。`python-tests.yml`・
+  `g2p-python-ci.yml`・`rust-tests.yml` (`piper-plus-python build`) の macOS は、PR と dev の push で
+  代表の 3.13 だけを回し、ほかの版は毎晩の schedule と dispatch で回す (下の「[macOS の Python の版は毎晩の schedule で回す](#macos-の-python-の版は毎晩の-schedule-で回す)」)。
+  Ubuntu と Windows の版、macOS の 3.13 以外の job は、これまでどおり dev の push で全部回す。
+- PR で減らした組み合わせは、dev の push (同じ paths) で必ず回す (上の macOS の Python の版は毎晩の schedule)。dev の push の paths の決め方は
   [dev-push-triggers.md](dev-push-triggers.md) を参照する。PR でしか動かない workflow の
   matrix を減らすときは、同じ paths の `push: branches: [dev]` を足す。足したら
   `dev-failure-notifier.yml` の一覧にも workflow 名を足す (`tests/scripts/test_dev_failure_notification_policy.py`
@@ -59,7 +66,7 @@ cancel され、PR の CI が赤くなっていました。
 dev 限定の構成は、PR では回らないまま merge されることがありました
 (#1345 の Android API 24、#1340 の Node 26)。そこで、PR か branch への push で起動する workflow には、すべて
 `workflow_dispatch` を付けます。dispatch で起動すると、dev の push と同じ「全部回る」側に
-なります (PR が変えたファイルにも依存しない)。
+なります (PR が変えたファイルにも依存しない。毎晩の schedule だけで回る macOS の Python の版も回す)。
 
 ```bash
 gh workflow run kotlin-g2p-ci.yml --ref <pr-branch>
@@ -97,10 +104,10 @@ gh run list --workflow kotlin-g2p-ci.yml --branch <pr-branch> --event workflow_d
 
 | workflow | job | PR | dev の push |
 |---|---|---|---|
-| `python-tests.yml` | `test` | Ubuntu 3.11 / 3.13 / 3.14。Windows 3.13 と macOS 3.13 は、それぞれ Windows / macOS の入力が変わったときだけ (下記) | 3 OS × 3.11〜3.14 (以前は Ubuntu 3.13 だけだった) |
-| `g2p-python-ci.yml` | `test` | Windows 3.13、macOS 3.13 は macOS の入力が変わったときだけ (下記) | 3 OS × 3.11〜3.15 |
+| `python-tests.yml` | `test` | Ubuntu 3.11 / 3.13 / 3.14。Windows 3.13 と macOS 3.13 は、それぞれ Windows / macOS の入力が変わったときだけ (下記) | Ubuntu / Windows × 3.11〜3.14、macOS 3.13 (以前は Ubuntu 3.13 だけだった)。macOS 3.11 / 3.12 / 3.14 は毎晩の schedule (下記) |
+| `g2p-python-ci.yml` | `test` | Windows 3.13、macOS 3.13 は macOS の入力が変わったときだけ (下記) | Ubuntu / Windows × 3.11〜3.15、macOS 3.13。macOS 3.11 / 3.12 / 3.14 / 3.15 は毎晩の schedule (下記) |
 | `rust-tests.yml` | `test` | Windows と macOS は、それぞれの入力が変わったときだけ (下記。Ubuntu は同じリポジトリの PR では CircleCI) | 3 OS |
-| `rust-tests.yml` | `python-bindings` | Ubuntu 3.11 / 3.13 / 3.15。Windows 3.13 と macOS 3.13 は、それぞれの入力が変わったときだけ (下記) | 3 OS × 3.11〜3.15 |
+| `rust-tests.yml` | `python-bindings` | Ubuntu 3.11 / 3.13 / 3.15。Windows 3.13 と macOS 3.13 は、それぞれの入力が変わったときだけ (下記) | Ubuntu / Windows × 3.11〜3.15、macOS 3.13。macOS 3.11 / 3.12 / 3.14 / 3.15 は毎晩の schedule (下記) |
 | `rust-tests.yml` | `build` (CLI) | Linux だけ (`test` が macOS / Windows を回す) | 3 target |
 | `g2p-rust-ci.yml` | `test` | Ubuntu stable / 1.88。macOS stable は crate の `Cargo.toml` と FFI の面、Windows stable は crate の `Cargo.toml` が変わったときだけ (下記) | 3 OS × 2 toolchain |
 | `python-license.yml` | `wheel-consumer` | Ubuntu 3.11 / 3.13 / 3.14。macOS / Windows 3.13 はパッケージのファイル (下記) が変わったときだけ | Ubuntu 3.11〜3.14、macOS / Windows 3.11 / 3.13 (release の workflow_call も全部) |
@@ -139,8 +146,9 @@ Linux の job (PR が変えたファイルで決まる):
 | `test-multilingual-tts.yml` / `test-japanese-tts.yml` / `test-arm64-tts.yml` | C++ の build に入るファイル (`src/cpp/**`、`CMakeLists.txt`、`cmake/**`、`VERSION`、`voices.json`、G2P の data、`build-piper.yml` が使う action と script) が変わったとき | 以前の PR と同じ `src/**` に CMake などを足したもの (`test-japanese-tts` は push を新設) | ほかのランタイムのファイルは C++ の CLI に入らない。CMake だけの変更は以前は PR で回っていなかった |
 | `build-all-platforms.yml` | 回さない (以前は同上) | 同上 (以前は文書以外の全部の push) | PR の build は `test-japanese-tts.yml` / `test-multilingual-tts.yml` の Ubuntu と同じ `build-piper.yml` の Release build だった |
 | `test-arm64-multilingual.yml` (PR だけ) | C++ の build に入るファイル (以前は `src/**`) | (PR だけの workflow) | Dockerfile の builder は全部のファイルを copy するが、build するのは CMake だけ |
-| `runtime-parity-deep.yml` | 6 つの dump が build するコード (`src/python_run`、`src/rust`、`src/go`、`src/csharp`、`src/cpp`、CMake、`src/wasm/openjtalk-web`)、テスト用モデル、テストと `*.md` を除く | PR と同じ paths | dump は phoneme ID を読むので、学習コードと G2P パッケージは音声を変えない。CMake の変更は以前は PR で回っていなかった |
-| `public-base-runtime.yml` (PR だけだった) | 変わったランタイムの推論 (共通ファイルなら 6 つ)。起動する paths は 6 つのランタイムが build・実行するファイル (`src/python_run`、`piper-plus-cli` が build する Rust の crate、`src/go`、`PiperPlus.Cli` と csproj が埋め込む G2P の辞書、`src/cpp` と CMake、`openjtalk-web/src` と `@piper-plus/g2p`)。各ランタイムのテスト・benchmark・`*.md` だけの変更では起動しない (以前は `src/go` と `src/cpp` だけで、Rust・C#・Python・WASM を変えても回らなかった、#1442) | 6 つ (push を新設、paths は PR と同じ) | `summarize --runtimes` が回ったランタイムの証拠だけを要求する。どのファイルがどのランタイムを起動するかは `tests/scripts/test_public_base_runtime_triggers.py` が Cargo の path 依存と csproj から導いて確かめる |
+| `runtime-parity-deep.yml` | 6 つの dump が build するコード (`src/python_run`、`src/rust`、`src/go`、`src/csharp`、`src/cpp`、CMake、`src/wasm/openjtalk-web`、E2E のケースが WASM の G2P に使う `src/wasm/g2p`)、ケースの fixture (`tests/fixtures/audio-corpus/**`、`tests/fixtures/onnx_io_kinds/**`) とそれが名指すテスト用モデル (`multilingual-test-medium`・`zero-shot-test` の `.onnx` と `.onnx.json`)、判定に使う `audio-parity-contract.toml`・`onnx-compat-matrix.toml`・`audio_parity.py`・`onnx_parity_driver.py`・`onnx_compat_report.py`、job が呼ぶ action と script (`nltk-data`・`fetch_nltk_data.py` など)。テストと `*.md` を除く | PR と同じ paths | 各 dump が fixture `onnx_compat_cases.json` の 44 ケースを全部合成し (timeout は python 25 分、rust・go・csharp 30 分、cpp 35 分、wasm 20 分)、`compare` (15 分) が `onnx_compat_report.py --require-all` でモデル × 検査 × ランタイムのセルを判定する。dump の無いランタイムのセルは未検証で失敗する。学習コードは fixture を作り直すときだけ音声を変え、そのときは fixture が変わる。CMake の変更は以前は PR で回っていなかった |
+| `public-base-runtime.yml` (PR だけだった) | 変わったランタイムの推論 (共通ファイルなら 6 つ)。公開 zs-v1 base だけ。起動する paths は 6 つのランタイムが build・実行するファイル (`src/python_run`、`piper-plus-cli` が build する Rust の crate、`src/go`、`PiperPlus.Cli` と csproj が埋め込む G2P の辞書、`src/cpp` と CMake、`openjtalk-web/src` と `@piper-plus/g2p`) と、summarize が使う `audio_parity.py`・`audio-parity-contract.toml`・`onnx_compat_report.py`・`onnx_parity_driver.py`・`onnx-compat-matrix.toml`・`onnx_compat_cases.json` (これらは 6 つすべてを起動する)。各ランタイムのテスト・benchmark・`*.md` だけの変更では起動しない (以前は `src/go` と `src/cpp` だけで、Rust・C#・Python・WASM を変えても回らなかった、#1442) | 6 つ × (base + 固定 revision の公開モデル 4 つ: tsukuyomi zs-v1、v1.12 tsukuyomi (256 幅)、上流 amy-low、semaine)。dispatch も同じ。モデルは prepare で 1 回だけ落とし artifact で渡す (paths は PR と同じ) | `summarize --runtimes` が回ったランタイムの WAV を frames と `compare_pair` (sha256 か peak RMS + SNR) で python 基準に比べ、埋め込み (と semaine の sid) の検出力の対照を見る。dev の push / dispatch は `--public-models` で公開モデルも必須にし、`onnx_compat_report.py --require-all` でセルの表を step summary に出す (PR では呼ばない: base だけで、1 ランタイムだけのことが多く、比べる相手が無いセルが未検証になるため)。どのファイルがどのランタイムを起動するかは `tests/scripts/test_public_base_runtime_triggers.py` が Cargo の path 依存と csproj から導いて確かめる |
+| `onnx-released-runtime.yml` (新設) | exporter とそれが書くもの (`export_onnx.py`、`convert_fp16.py`、`vits/**`、`tests/fixtures/onnx_io_kinds/**`、`onnx-io-signature.toml`)、job が呼び・開くファイル (`onnx_released_runtime.py`、`check_onnx_inputs.py`、`onnx_parity_driver.py`、`audio_parity.py`、`onnx_compat_report.py`、`audio-parity-contract.toml`、`onnx-compat-matrix.toml`、`onnx_compat_cases.json`、テスト用モデル、ORT の action と script) が変わったとき。Linux の 1 job | PR と同じ paths。ほかに毎週月曜の schedule と dispatch | 6 つのランタイムの公開済みの最新版 (PyPI・crates.io と release の binary・npm・NuGet・Go の module proxy・C++ の release asset) を入れ、HEAD の exporter が書く `onnx_io_kinds` のモデルと `zero-shot-test`・`multilingual-test-medium` (lang-ja) を合成し、今の Python ランタイムの frames と SNR に比べる。落ちたセルは `audio-parity-contract.toml` の `[[released_known_gaps]]` がランタイム・版・モデルを名指すときだけ既知の差とし、ほかの失敗と、入れられない・動かないランタイムは失敗にする。新しい release は commit 無しに答えを変えるので、schedule で見る |
 | `cli-help-extract.yml` (PR と週 1 の schedule で動く) | CLI か canonical が変わったランタイムの help の取得 (sanitizer、その規則とテスト、workflow が変わったら 6 つ) | (dev の push では動かない。schedule と dispatch で 6 つ) | 各ランタイムの help は、そのランタイムの canonical (`docs/reference/cli-help/<runtime>.txt`) とだけ比べる。ランタイムどうしは比べない。`drift-check` は選ばれなかったランタイムを `NOT_RUN` とし、drift に数えない |
 | `codeql.yml` | 変わった言語の解析 | 変わった言語 (以前と同じ)、schedule は全部 | 以前も変わっていない言語は step を飛ばしていた。runner を取らなくなっただけ |
 | `security-audit.yml` | 依存のファイルが変わった ecosystem の監査 (共通ファイルなら全部) | 依存のファイルが変わったときに全部、毎日の schedule も全部 | `pip-audit` などは変わっていない lockfile を見ても結果が同じ。`trivy-docker` は全 event で Dockerfile の config scan だけを回し、image の build と scan は schedule と手動実行だけ (下記) |
@@ -311,6 +319,48 @@ PR で回っていた。これも同じ書き方にすると、2026-12-25 に op
 この 3 つの PR の macOS の job は 20 本から 2 本 (`src/ffi.rs` と `fetch_nltk_data.py` を変えた
 PR)、PR の macOS の job 全体は 50 本から 32 本になる。G2P の crate の一般の変更は、PR では Ubuntu
 の `--all-features` (FFI を含む) で試し、macOS は dev の push で回す。
+
+## macOS の Python の版は毎晩の schedule で回す
+
+PR の macOS を絞った後も、dev の push の macOS の job は多く、2026-12 には dev の push の macOS の
+job の約半分が runner の付かないまま cancel されていました (macOS の同時実行は 5 本で、アカウントの
+ほかのリポジトリと共有)。dev の push 1 回あたりの macOS の job (全部のランタイムに触る push、
+`python scripts/ci_job_matrix.py --event push --summary`) のうち 11 本が、次の 3 つの workflow の
+Python の版の総当たりでした。そこで、この 3 つの macOS は dev の push でも PR と同じ代表の 3.13
+だけにし、ほかの版は毎晩の schedule で回します。dev の push の macOS の job は 43 本から 32 本に
+なります。Python の版で変わるのは wheel の解決と CPython の非互換で、macOS に固有の差は 3.13 と
+Ubuntu / Windows の全部の版で大半が見つかる、という前提です。
+
+| workflow | job | PR / dev の push の macOS | 毎晩 (cron、UTC) と dispatch の macOS |
+|---|---|---|---|
+| `python-tests.yml` | `python-tests (macos-latest, <版>)` | 3.13 | 3.11〜3.14 (`23 17 * * *`) |
+| `rust-tests.yml` | `piper-plus-python build (macos-latest, <版>)` | 3.13 | 3.11〜3.15 (`23 18 * * *`) |
+| `g2p-python-ci.yml` | `test (macos-latest, <版>)` | 3.13 | 3.11〜3.15 (`23 19 * * *`) |
+
+- 切り替えは各 workflow の `changes` job の出力 `macos-every-version` で書く。PR と dev の push は
+  `false`、schedule・dispatch・dev 以外 (tag の push、`g2p-python-ci.yml` の main への push) は `true`
+  で、matrix の macOS の `exclude` (`g2p-python-ci.yml` は `test-macos` の版の一覧) がこれを読む。
+  `github.event_name == 'push'` では書かない (dispatch が PR の側になる。`test_workflow_dispatch_coverage.py`)。
+- schedule は workflow 全体を回す (Ubuntu / Windows と、macOS の 3.13 以外の job も)。dev の push と
+  同じ job に、macOS の Python の版を足したものになる。`g2p-python-ci.yml` の公開の job
+  (`validate-release` / `publish`) は tag と dispatch だけで、schedule では動かない。
+- cron の時刻はほかの schedule (すべて UTC 0〜9 時) と重ならない UTC 17〜19 時 (日本時間 2〜4 時) にし、
+  3 つの macOS の job が同時に並ばないよう 1 時間ずつずらす。
+- schedule の run は dev の push と別の concurrency group (`...-schedule`) にする。同じ group だと、
+  待っている毎晩の run が次の dev の push に置き換えられて cancel され、動いている毎晩の run は
+  macOS の runner を待つあいだ次の dev の push を止める。
+- macOS の runner は GitHub-hosted のまま。Groundbox / GetMac への振り分け
+  ([macos-runner-distribution.md](macos-runner-distribution.md)) は PR と dev の push だけで、schedule は振らない。
+- 毎晩の run の失敗は [dev-failure-notifier](dev-failure-notifier.md) の Issue の表に、push の行とは
+  別の `<workflow> (schedule)` の行として載る。dev の push が通っても毎晩の失敗は消えず、次の毎晩の
+  run が通ったときに消える (push と schedule の両方で動く workflow は、どれも同じ扱い)。
+- PR ブランチで全部の版を確かめるときは、ほかの dev 限定の構成と同じく
+  `gh workflow run <workflow> --ref <pr-branch>` (dispatch は macOS も全部の版を回す)。
+  macOS の Python の版でしか動かない領域を触る PR は、この dispatch の緑を Test Plan に書く。
+- `tests/scripts/test_pr_macos_job_selection.py` (`MACOS_NIGHTLY_PYTHON`) が、PR と dev の push の
+  macOS が 3.13 だけ、schedule と dispatch が全部の版、dev の push の Windows が全部の版であることを、
+  `tests/scripts/test_pr_os_job_allowlist.py` (`NIGHTLY_ONLY`) が、外した 11 本が schedule と dispatch で
+  回り、schedule が dev の push の job を全部回すことを検査する。
 
 ## Windows は Windows の入力が変わった PR だけで回す
 

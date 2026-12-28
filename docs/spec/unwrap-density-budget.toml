@@ -47,8 +47,12 @@ description = "PyO3 binding — Python 側に Result/PyErr で伝播するべき
 [crates.piper-wasm]
 # B-3: +10 in the unit tests of config loading (num_speakers / num_languages
 # 0, absent or disagreeing with the map) and of unknown codes without a map.
-current_pct = 8.15  # 230 / 2821
-max_pct = 8.36
+# #1442: +151 lines and no unwrap (the code "sv" without a map; its tests
+# return errors with `?`), so the measured density fell and the cap follows.
+# #1442 again: +114 lines and no unwrap (every default_languages case read by
+# the fixture's latin_texts rule, with `?`).
+current_pct = 7.45  # 230 / 3086
+max_pct = 7.66
 description = "WASM binding — wasm_bindgen の constraint で panic relaxed"
 
 [crates.piper-plus-g2p]

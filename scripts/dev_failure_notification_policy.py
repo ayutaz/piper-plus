@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -166,6 +167,63 @@ def _safe_url(value: object) -> str | None:
     return value
 
 
+# A workflow that runs on both a dev push and a schedule gets one row per
+# event. Its schedule may run more than its push: python-tests, rust-tests and
+# G2P Python CI run the macOS Python versions other than 3.13 nightly only
+# (docs/ci/pr-vs-dev-matrix.md). With one row, the next dev push that passed
+# dropped a nightly failure within hours, though no push runs those entries.
+# Each row is checked against the runs of its own event.
+SCHEDULE_ROW_SUFFIX = " (schedule)"
+
+
+def _push_and_schedule(target: WorkflowTarget | None) -> bool:
+    return target is not None and {"push:dev", "schedule"} <= set(target.events)
+
+
+def row_key(
+    workflow_name: object, event: object, inventory: dict[str, WorkflowTarget]
+) -> str:
+    """The table row a failed run of ``event`` goes to.
+
+    The workflow name, with ``SCHEDULE_ROW_SUFFIX`` for a schedule run of a
+    workflow that also runs on a dev push.
+    """
+    name = _safe_name(workflow_name)
+    if event == "schedule" and _push_and_schedule(inventory.get(str(workflow_name))):
+        return name + SCHEDULE_ROW_SUFFIX
+    return name
+
+
+def row_keys(inventory: dict[str, WorkflowTarget]) -> frozenset[str]:
+    """Every row the table may hold; rows of other names are dropped."""
+    keys = {_safe_name(name) for name in inventory}
+    keys |= {
+        _safe_name(name) + SCHEDULE_ROW_SUFFIX
+        for name, target in inventory.items()
+        if _push_and_schedule(target)
+    }
+    return frozenset(keys)
+
+
+def row_source(
+    key: str, inventory: dict[str, WorkflowTarget]
+) -> tuple[WorkflowTarget, str | None] | None:
+    """The workflow of a row and the event of the runs that update it.
+
+    ``None`` as the event: every dev ``push`` / ``schedule`` run counts (a
+    workflow with one of the two). ``None`` overall: not a row of the
+    inventory.
+    """
+    by_key = {_safe_name(name): target for name, target in inventory.items()}
+    if key in by_key:
+        target = by_key[key]
+        return target, "push" if _push_and_schedule(target) else None
+    base = key.removesuffix(SCHEDULE_ROW_SUFFIX)
+    if base != key and _push_and_schedule(by_key.get(base)):
+        return by_key[base], "schedule"
+    return None
+
+
 def run_entry(
     run: dict[str, Any],
     run_url: str | None = None,
@@ -284,6 +342,7 @@ def merge_state(
     *,
     inventory_names: frozenset[str] | set[str],
     latest: dict[str, dict[str, Any]] | None,
+    no_runner: Callable[[dict[str, Any]], bool] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Previous rows plus this failure, refreshed from the newest dev runs.
 
@@ -292,6 +351,12 @@ def merge_state(
     as it is. A row whose newest dev run succeeded after the stored failure
     is dropped; a newer failure replaces the stored one. The reported run's
     row always stays.
+
+    ``no_runner`` says whether such a newer failure never got a runner, the
+    same mark ``run_entry`` stores for the reported run (#1397): without it,
+    a runner-only run that nobody reported (run 52286694202) entered the
+    table as a real failure through another workflow's report. ``None``
+    leaves refreshed rows unmarked.
     """
     name = _safe_name(workflow_name)
     rows = {key: dict(row) for key, row in previous.items() if key in inventory_names}
@@ -312,7 +377,7 @@ def merge_state(
                 continue
             if run.get("conclusion") == "failure":
                 row = {
-                    **run_entry(run),
+                    **run_entry(run, no_runner=bool(no_runner and no_runner(run))),
                     "failures": row.get("failures", 1)
                     + (int(run["id"]) != row["run_id"]),
                 }
@@ -343,7 +408,9 @@ ISSUE_INTRO = (
     "Dev workflows whose latest `push` / `schedule` run on `dev` failed. "
     "`Dev failure notifier` (`.github/workflows/dev-failure-notifier.yml`) "
     "rewrites this table on every reported failure and drops a row once a "
-    "newer dev run of that workflow succeeds. It never closes this Issue."
+    "newer dev run of that workflow succeeds. A workflow that runs on both "
+    "has a separate `(schedule)` row for its nightly / weekly runs, dropped "
+    "only by a newer schedule run that succeeds. It never closes this Issue."
 )
 
 

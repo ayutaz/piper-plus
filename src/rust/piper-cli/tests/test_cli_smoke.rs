@@ -1326,6 +1326,148 @@ fn language_outside_the_model_map_fails_in_every_input_mode() {
     );
 }
 
+/// A config without a `language_id_map` given `--language` (#1442,
+/// `tests/fixtures/config/config_interpretation_cases.json`
+/// `default_languages`): a `multilingual` config (or one without
+/// `phoneme_type`) reads Latin-script text with the code's rules (`sv`,
+/// `es`, `fr`, `pt` / `pt-BR`, `pt-PT`); a `bilingual` config keeps ja / en
+/// and reads it as English without stopping. Each case is read by the
+/// fixture's `latin_texts` rule: a case whose `latin_language` has an entry
+/// reads that entry's text, given the case's code, as its phonemes; a case
+/// whose code has an entry but whose `latin_language` differs does not; a
+/// case without a code does not read the Swedish word as Swedish. The test
+/// model's map lacks some of the phonemes, so the edited config gives them
+/// IDs past the model's (`--test-mode` prints the IDs and runs no inference).
+#[test]
+fn language_code_without_a_map_reads_latin_text_by_the_fixture() {
+    let Some(model) = model_or_skip() else {
+        return;
+    };
+    let fixture: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            repo_root().join("tests/fixtures/config/config_interpretation_cases.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let section = &fixture["default_languages"];
+    let texts = &section["latin_texts"];
+    let phonemes_of = |entry: &serde_json::Value| -> Vec<String> {
+        entry["phonemes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect()
+    };
+    let all_phonemes: Vec<String> = texts
+        .as_object()
+        .unwrap()
+        .values()
+        .flat_map(phonemes_of)
+        .collect();
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (mut same, mut different) = (0, 0);
+    for case in section["cases"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let code = case.get("language").and_then(serde_json::Value::as_str);
+        let latin = case
+            .get("latin_language")
+            .and_then(serde_json::Value::as_str);
+        let (entry, reads_as) = if let Some(entry) = latin.and_then(|l| texts.get(l)) {
+            (entry, true)
+        } else if let Some(entry) = code
+            .filter(|c| Some(*c) != latin)
+            .and_then(|c| texts.get(c))
+        {
+            (entry, false)
+        } else if code.is_none() {
+            (&section["swedish_text"], false)
+        } else {
+            continue;
+        };
+        let text = entry["text"].as_str().unwrap();
+        let phonemes = phonemes_of(entry);
+
+        let dir = tmp.path().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut id_map = serde_json::Map::new();
+        let config = edited_config("multilingual-test-medium", &dir, |c| {
+            let object = c.as_object_mut().unwrap();
+            object.remove("language_id_map");
+            object.remove("phoneme_type");
+            let map = object["phoneme_id_map"].as_object_mut().unwrap();
+            let mut next = 1000;
+            for phoneme in &all_phonemes {
+                if !map.contains_key(phoneme) {
+                    map.insert(phoneme.clone(), serde_json::json!([next]));
+                    next += 1;
+                }
+            }
+            id_map = map.clone();
+            for (key, value) in case["config"].as_object().unwrap() {
+                c[key] = value.clone();
+            }
+        });
+        let want: Vec<i64> = phonemes
+            .iter()
+            .flat_map(|p| {
+                id_map[p]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_i64().unwrap())
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let pad_bos_eos: Vec<i64> = ["_", "^", "$"]
+            .iter()
+            .map(|t| id_map[*t][0].as_i64().unwrap())
+            .collect();
+
+        let mut cmd = cli();
+        cmd.args([
+            "--model",
+            model.to_str().unwrap(),
+            "--config",
+            config.to_str().unwrap(),
+            "--no-warmup",
+            "--test-mode",
+            "--text",
+            text,
+        ]);
+        if let Some(code) = code {
+            cmd.args(["--language", code]);
+        }
+        let output = cmd.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let ids: Vec<i64> = serde_json::from_slice(&output.stdout).unwrap();
+        let read: Vec<i64> = ids
+            .into_iter()
+            .filter(|id| !pad_bos_eos.contains(id))
+            .collect();
+        if reads_as {
+            same += 1;
+            assert_eq!(read, want, "{name}: {text:?} with {code:?}");
+        } else {
+            if code.is_some() {
+                different += 1;
+            }
+            assert_ne!(read, want, "{name}: {text:?} with {code:?}");
+        }
+    }
+    assert_eq!(same, 10, "the fixture's cases with a latin_texts language");
+    assert_eq!(
+        different, 3,
+        "the fixture's bilingual cases with a latin_texts code"
+    );
+}
+
 /// `--streaming` takes the same codes as `--text`: a Portuguese dialect code
 /// (the id of `pt`) and `""` (auto-detection) stream audio to stdout.
 #[test]

@@ -1,6 +1,7 @@
 import argparse
 import json
 import logging
+import math
 from pathlib import Path
 from pickle import UnpicklingError
 
@@ -178,6 +179,18 @@ def _positive_int(value: str) -> int:
     return number
 
 
+def _non_negative_float(value: str) -> float:
+    """argparse type for a finite loss coefficient that may be 0."""
+    number = float(value)
+    if not math.isfinite(number) or number < 0:
+        raise argparse.ArgumentTypeError(f"must be a finite number >= 0, got {value}")
+    return number
+
+
+# Used when --c-band-split-mrd is not given and no resumed run supplies one.
+DEFAULT_C_BAND_SPLIT_MRD = 1.0
+
+
 def create_parser():
     """Create the argument parser for piper_train.
 
@@ -267,6 +280,27 @@ def create_parser():
         "--no-wavlm",
         action="store_true",
         help="Disable WavLM discriminator (faster training, slightly lower quality)",
+    )
+    # Band-split MRD (Issue #1446, opt-in)
+    parser.add_argument(
+        "--band-split-mrd",
+        dest="use_band_split_mrd",
+        action="store_true",
+        default=False,
+        help="Add a band-split multi-resolution spectrogram discriminator "
+        "(DAC-style, STFT 2048/1024/512, 5 bands) to target high-band "
+        "roughness. Training only; the exported ONNX is unchanged. "
+        "Kept on automatically when --resume_from_checkpoint resumes a run "
+        "trained with it.",
+    )
+    parser.add_argument(
+        "--c-band-split-mrd",
+        dest="c_band_split_mrd",
+        type=_non_negative_float,
+        default=None,
+        help="Weight of the band-split MRD adversarial + feature-matching loss "
+        f"(default: {DEFAULT_C_BAND_SPLIT_MRD}, or the resumed run's value). "
+        "Has no effect without --band-split-mrd.",
     )
     parser.add_argument(
         "--freeze-dp",
@@ -619,6 +653,9 @@ def apply_transfer_defaults(
     2. freeze_dp: auto-enable when --resume-from-multispeaker-checkpoint is used.
     3. freeze_dp: keep it when --resume_from_checkpoint resumes a run that
        was trained with it (the optimizer state needs the same parameters).
+    4. band-split MRD: likewise keep it on (and its coefficient, unless
+       --c-band-split-mrd is given) when the resumed run was trained with it,
+       so its weights and optimizer state load strictly (Issue #1446).
 
     Mutates *args* in place.  Callers should use ``vars(args)`` afterward
     to obtain a dict view that reflects the updated values.
@@ -647,6 +684,7 @@ def apply_transfer_defaults(
     # (freeze_dp 自動有効) を --resume_from_checkpoint だけで再開すると DP の
     # parameter が optimizer に戻り、Lightning が ValueError で止まる。
     resume_from = getattr(args, "resume_from_checkpoint", None)
+    saved: dict | None = None
     if resume_from and not args.freeze_dp:
         saved = load_checkpoint(resume_from).get("hyper_parameters", {})
         if saved.get("freeze_dp"):
@@ -654,6 +692,32 @@ def apply_transfer_defaults(
             _LOGGER.info(
                 "Enabled --freeze-dp: the checkpoint being resumed was trained with it"
             )
+
+    # band-split MRD を再開元の checkpoint から引き継ぐ (Issue #1446)
+    # 付け忘れると識別器の重みが strict に読めず、Lightning の再開が
+    # weights-only の fallback (epoch 0、optimizer 初期化) に落ちる。
+    use_bmrd = getattr(args, "use_band_split_mrd", False)
+    c_bmrd = getattr(args, "c_band_split_mrd", None)
+    if resume_from and (not use_bmrd or c_bmrd is None):
+        if saved is None:
+            saved = load_checkpoint(resume_from).get("hyper_parameters", {})
+        if saved.get("use_band_split_mrd"):
+            if not use_bmrd:
+                args.use_band_split_mrd = True
+                _LOGGER.info(
+                    "Enabled --band-split-mrd: the checkpoint being resumed "
+                    "was trained with it"
+                )
+            if c_bmrd is None and saved.get("c_band_split_mrd") is not None:
+                args.c_band_split_mrd = float(saved["c_band_split_mrd"])
+    if getattr(args, "c_band_split_mrd", None) is None:
+        args.c_band_split_mrd = DEFAULT_C_BAND_SPLIT_MRD
+    if getattr(args, "use_band_split_mrd", False):
+        _LOGGER.info(
+            "Band-split MRD enabled: c_band_split_mrd=%s", args.c_band_split_mrd
+        )
+    elif c_bmrd is not None:
+        _LOGGER.warning("--c-band-split-mrd has no effect without --band-split-mrd")
 
 
 def main():

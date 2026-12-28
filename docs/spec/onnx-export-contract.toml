@@ -25,7 +25,7 @@
 
 [meta]
 spec_version = "1.0"
-last_updated = "2026-05-09"
+last_updated = "2026-12-28"
 applies_to = ["python-export", "all-runtime-loaders"]
 canonical_source = "src/python/piper_train/export_onnx.py"
 forward_compat_policy = "strict"
@@ -193,6 +193,10 @@ preserve_through_fp16 = true
 # ============================================================================
 # The exporters call piper_train.onnx_validation on each actual artifact.
 # This validates graph bytes, creates ORT sessions and runs deterministic feeds.
+# Before the session, the TTS export (FP32 and FP16) and both streaming graphs
+# are compared with their kind of docs/spec/onnx-io-signature.toml (inputs,
+# outputs, opset, IR version, operator allowlist, precision; Issue #1442), and
+# a mismatch fails the export. The speaker encoder is not such a kind.
 # The model-quality-gate steps of lint-gates.yml (formerly the Model Quality
 # Gate workflow) test this validator with real tiny ONNX graphs and negative
 # outputs. Normal PR CI does not re-export every published checkpoint. Runtime

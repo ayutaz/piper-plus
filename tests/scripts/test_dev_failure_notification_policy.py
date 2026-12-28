@@ -609,11 +609,15 @@ class _FakeGitHub:
         parts = urlsplit(endpoint)
         workflow = unquote(parts.path.split("/actions/workflows/")[1].split("/")[0])
         name = self.files.get(workflow, workflow)
+        from urllib.parse import parse_qs
+
+        event = parse_qs(parts.query).get("event", [None])[0]
         listed = [
             run
             for run in sorted(self.runs or [], key=lambda run: run["id"], reverse=True)
             if run.get("path", f".github/workflows/{workflow}") == f".github/workflows/{workflow}"
             and (run.get("path") or run.get("name") == name)
+            and (event is None or run.get("event") == event)
         ]
         return self._page(endpoint, listed)
 
@@ -714,6 +718,9 @@ def _report(tmp_path, gh, run=None, **kwargs):
         gh.files = {
             target.workflow: target.name for target in policy.derive_inventory(tmp_path)
         }
+    # No test calls the GitHub API: a failed run found while refreshing a row
+    # is judged as a real failure unless the test passes its own check.
+    kwargs.setdefault("runner_check", lambda repository, run: False)
     return reporter.report_failure(
         run or _push_run(id=500, run_attempt=2, updated_at="2026-12-22T01:02:03Z"),
         tmp_path,
@@ -952,6 +959,120 @@ def test_schedule_success_drops_the_row(tmp_path):
     )
     _report(tmp_path, gh)
     assert set(_state_of(gh, 7)) == {"Dev Build"}
+
+
+# --- push and schedule rows (the nightly macOS Python versions) -------------
+
+
+def _write_push_and_schedule(tmp_path, index, name):
+    (tmp_path / f"w{index}.yml").write_text(
+        f"name: {name}\non:\n  push:\n    branches: [dev]\n"
+        "  schedule:\n    - cron: '23 17 * * *'\n",
+        encoding="utf-8",
+    )
+
+
+def _schedule_run(run_id, name="python-tests"):
+    return _push_run(
+        id=run_id, name=name, event="schedule", updated_at="2026-12-22T17:40:00Z"
+    )
+
+
+def test_schedule_failure_of_a_push_and_schedule_workflow_gets_its_own_row(tmp_path):
+    """python-tests runs the macOS Python versions but 3.13 nightly only: its
+    nightly failure is a row of its own, next to the push row."""
+    policy = _load()
+    _write_inventory(tmp_path, "Dev Build")
+    _write_push_and_schedule(tmp_path, 1, "python-tests")
+    gh = _FakeGitHub(issues=[_tracking_issue({"python-tests": _row(400)})], runs=[])
+    assert _report(tmp_path, gh, _schedule_run(500)) == "edit"
+    state = _state_of(gh, 7)
+    assert set(state) == {"python-tests", "python-tests" + policy.SCHEDULE_ROW_SUFFIX}
+    assert state["python-tests"] == _row(400)
+    assert state["python-tests (schedule)"]["run_id"] == 500
+    assert "| python-tests (schedule) | [500](" in gh._by_number(7)["body"]
+    # Each row is looked up in the runs of its own event.
+    lookups = [call for call in _api_calls(gh) if "/w1.yml/" in call]
+    assert sorted("event=schedule" in call for call in lookups) == [False, True]
+    assert sorted("event=push" in call for call in lookups) == [False, True]
+
+
+def test_a_dev_push_that_passed_does_not_drop_the_schedule_row(tmp_path):
+    _write_inventory(tmp_path, "Dev Build")
+    _write_push_and_schedule(tmp_path, 1, "python-tests")
+    gh = _FakeGitHub(
+        issues=[_tracking_issue({"python-tests": _row(400), "python-tests (schedule)": _row(410)})],
+        runs=[_dev_run(450, "python-tests", "success")],
+    )
+    _report(tmp_path, gh)
+    state = _state_of(gh, 7)
+    # The push row is fixed by the push; the nightly failure stays.
+    assert set(state) == {"Dev Build", "python-tests (schedule)"}
+    assert state["python-tests (schedule)"] == _row(410)
+
+
+def test_a_schedule_run_that_passed_drops_only_the_schedule_row(tmp_path):
+    _write_inventory(tmp_path, "Dev Build")
+    _write_push_and_schedule(tmp_path, 1, "python-tests")
+    gh = _FakeGitHub(
+        issues=[_tracking_issue({"python-tests": _row(400), "python-tests (schedule)": _row(410)})],
+        runs=[_dev_run(450, "python-tests", "success", event="schedule")],
+    )
+    _report(tmp_path, gh)
+    assert set(_state_of(gh, 7)) == {"Dev Build", "python-tests"}
+
+
+def test_a_newer_schedule_failure_replaces_the_schedule_row_only(tmp_path):
+    _write_inventory(tmp_path, "Dev Build")
+    _write_push_and_schedule(tmp_path, 1, "python-tests")
+    gh = _FakeGitHub(
+        issues=[_tracking_issue({"python-tests": _row(400), "python-tests (schedule)": _row(410)})],
+        runs=[_dev_run(460, "python-tests", "failure", event="schedule")],
+    )
+    _report(tmp_path, gh)
+    state = _state_of(gh, 7)
+    assert state["python-tests"] == _row(400)
+    assert (state["python-tests (schedule)"]["run_id"], state["python-tests (schedule)"]["failures"]) == (460, 2)
+
+
+def test_a_schedule_only_workflow_keeps_one_plain_row(tmp_path):
+    policy = _load()
+    (tmp_path / "w0.yml").write_text(
+        "name: Rekor Verify\non:\n  schedule:\n    - cron: '0 3 * * 1'\n", encoding="utf-8"
+    )
+    gh = _FakeGitHub(runs=[])
+    assert _report(tmp_path, gh, _schedule_run(500, "Rekor Verify")) == "create"
+    assert set(_state_of(gh)) == {"Rekor Verify"}
+    inventory = policy.inventory_by_name(tmp_path)
+    assert policy.row_keys(inventory) == {"Rekor Verify"}
+    assert policy.row_source("Rekor Verify", inventory)[1] is None
+    # No event filter: the lookup counts push and schedule runs as before.
+    assert all("event=" not in call for call in _api_calls(gh))
+
+
+def test_row_keys_and_sources_of_a_push_and_schedule_workflow(tmp_path):
+    policy = _load()
+    _write_inventory(tmp_path, "Dev Build")
+    _write_push_and_schedule(tmp_path, 1, "python-tests")
+    inventory = policy.inventory_by_name(tmp_path)
+    assert policy.row_keys(inventory) == {"Dev Build", "python-tests", "python-tests (schedule)"}
+    assert policy.row_key("python-tests", "schedule", inventory) == "python-tests (schedule)"
+    assert policy.row_key("python-tests", "push", inventory) == "python-tests"
+    assert policy.row_key("Dev Build", "schedule", inventory) == "Dev Build"
+    assert policy.row_source("python-tests", inventory) == (inventory["python-tests"], "push")
+    assert policy.row_source("python-tests (schedule)", inventory) == (inventory["python-tests"], "schedule")
+    assert policy.row_source("Dev Build (schedule)", inventory) is None
+
+
+def test_nightly_macos_python_workflows_have_push_and_schedule_rows():
+    """The three workflows whose macOS Python versions but 3.13 run nightly
+    only (docs/ci/pr-vs-dev-matrix.md) report their nightly runs in a row of
+    their own."""
+    policy = _load()
+    inventory = policy.inventory_by_name(WORKFLOWS)
+    keys = policy.row_keys(inventory)
+    for name in ("python-tests", "rust-tests", "G2P Python CI"):
+        assert {name, name + policy.SCHEDULE_ROW_SUFFIX} <= keys, name
 
 
 def test_a_failed_lookup_keeps_only_that_workflows_row(tmp_path):
@@ -1288,3 +1409,146 @@ def test_a_row_that_appears_while_looking_up_is_looked_up_before_the_write(tmp_p
     # erased by a write based on the body read before it appeared.
     assert set(_state_of(gh, 7)) == {"Dev Build", "CI"}
     assert sum("/w2.yml/" in call[-1] for call in gh.calls if call[0] == "api") == 1
+
+
+# --- #1397: a row refreshed from another workflow's report keeps the mark -------
+
+PY_LICENSE = "Python license and wheel consumers"
+
+
+def _refresh_report(tmp_path, stored, runs, check):
+    """Report Dev Build run 500 while the table holds ``stored`` rows."""
+    _write_inventory(tmp_path, "Dev Build", PY_LICENSE)
+    gh = _FakeGitHub(issues=[_tracking_issue(stored)], runs=runs)
+    assert _report(tmp_path, gh, runner_check=check) == "edit"
+    return _state_of(gh, 7)
+
+
+def test_a_runner_only_run_found_while_refreshing_another_row_is_marked(tmp_path):
+    """#1397: run 52286694202 (Python license and wheel consumers) never got a
+    runner, and neither rerun-runner-cancels nor the notifier reported it.
+    A report of another workflow then replaced the stored row with it, and
+    the table showed it as a real failure without the mark."""
+    checked = []
+
+    def check(repository, run):
+        checked.append((repository, run["id"], run["run_attempt"]))
+        return True
+
+    state = _refresh_report(
+        tmp_path,
+        {PY_LICENSE: _row(400)},
+        [_dev_run(450, PY_LICENSE, "failure")],
+        check,
+    )
+    row = state[PY_LICENSE]
+    assert (row["run_id"], row["failures"], row.get("no_runner")) == (450, 2, True)
+    # Asked once, about that run's latest attempt; not about the reported run,
+    # whose mark main() already decided.
+    assert checked == [(_load().REPOSITORY, 450, 1)]
+    assert "no_runner" not in state["Dev Build"]
+
+
+def test_a_real_failure_found_while_refreshing_another_row_stays_unmarked(tmp_path):
+    state = _refresh_report(
+        tmp_path,
+        {PY_LICENSE: _row(400)},
+        [_dev_run(450, PY_LICENSE, "failure")],
+        lambda repository, run: False,
+    )
+    assert state[PY_LICENSE]["run_id"] == 450
+    assert "no_runner" not in state[PY_LICENSE]
+
+
+def test_a_runner_check_error_while_refreshing_leaves_the_row_unmarked(tmp_path):
+    """Same as no_runner_mark on the reported run: a doubt drops the mark,
+    it never hides the failure or fails the report."""
+
+    def broken(repository, run):
+        raise RuntimeError("HTTP 502")
+
+    state = _refresh_report(
+        tmp_path,
+        {PY_LICENSE: _row(400)},
+        [_dev_run(450, PY_LICENSE, "failure")],
+        broken,
+    )
+    assert state[PY_LICENSE]["run_id"] == 450
+    assert "no_runner" not in state[PY_LICENSE]
+
+
+def test_a_marked_row_keeps_its_mark_when_its_run_is_not_newer(tmp_path):
+    checked = []
+
+    def check(repository, run):
+        checked.append(run["id"])
+        return False
+
+    state = _refresh_report(
+        tmp_path,
+        {PY_LICENSE: {**_row(400), "no_runner": True}},
+        [_dev_run(400, PY_LICENSE, "failure")],
+        check,
+    )
+    assert state[PY_LICENSE]["no_runner"] is True
+    assert checked == []
+
+
+def test_a_marked_row_replaced_by_a_newer_runner_only_run_stays_marked(tmp_path):
+    state = _refresh_report(
+        tmp_path,
+        {PY_LICENSE: {**_row(400), "no_runner": True}},
+        [_dev_run(400, PY_LICENSE, "failure", attempt=2)],
+        lambda repository, run: True,
+    )
+    row = state[PY_LICENSE]
+    assert (row["run_id"], row["run_attempt"], row["no_runner"]) == (400, 2, True)
+
+
+def test_a_marked_reported_row_is_kept_while_another_row_is_refreshed(tmp_path):
+    state = _refresh_report(
+        tmp_path,
+        {PY_LICENSE: _row(400)},
+        [_dev_run(450, PY_LICENSE, "failure")],
+        lambda repository, run: False,
+    )
+    assert "no_runner" not in state["Dev Build"]
+    _write_inventory(tmp_path, "Dev Build", PY_LICENSE)
+    gh = _FakeGitHub(
+        issues=[_tracking_issue({PY_LICENSE: _row(400)})],
+        runs=[_dev_run(450, PY_LICENSE, "failure")],
+    )
+    _report(tmp_path, gh, no_runner=True, runner_check=lambda repository, run: False)
+    state = _state_of(gh, 7)
+    assert state["Dev Build"]["no_runner"] is True
+    assert "no_runner" not in state[PY_LICENSE]
+
+
+def test_merge_state_marks_a_refreshed_row_by_the_given_check():
+    policy = _load()
+    entry = policy.run_entry(_push_run(id=500))
+    latest = {
+        "Go CI": _dev_run(450, "Go CI", "failure"),
+        "CI": _dev_run(460, "CI", "failure"),
+    }
+    state = policy.merge_state(
+        {"Go CI": _row(400), "CI": {**_row(410), "no_runner": True}},
+        "Dev Build",
+        entry,
+        inventory_names={"Dev Build", "Go CI", "CI"},
+        latest=latest,
+        no_runner=lambda run: run["id"] == 450,
+    )
+    assert state["Go CI"]["no_runner"] is True
+    # A newer real failure replaces a marked row, and the mark goes with it.
+    assert state["CI"]["run_id"] == 460
+    assert "no_runner" not in state["CI"]
+    # Without a check (an older caller), a refreshed row is unmarked as before.
+    state = policy.merge_state(
+        {"Go CI": _row(400)},
+        "Dev Build",
+        entry,
+        inventory_names={"Dev Build", "Go CI"},
+        latest=latest,
+    )
+    assert "no_runner" not in state["Go CI"]

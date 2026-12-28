@@ -184,37 +184,45 @@ func TestPtDialectCodes_SingleLanguageModel(t *testing.T) {
 	checkPtCodesThroughRequest(t, newCodeTestVoice(t, config, logger), f, 0)
 }
 
-// TestPtDialectCodes_ConfigLanguageCode: a single-language model whose config
-// names a dialect is read in that dialect when no code is given.
-func TestPtDialectCodes_ConfigLanguageCode(t *testing.T) {
+// TestPtDialectCodes_ConfigLanguageCodeIsNotRead: the language block of a
+// "multilingual" config without a language_id_map does not pick the
+// phonemizer (Python PiperVoice._multilingual_languages and Rust
+// VoiceConfig::phonemizer_languages do not read it; #1442). Without a code
+// the text reads as it does on the same config with no language block, and
+// the five codes still read their dialect.
+func TestPtDialectCodes_ConfigLanguageCodeIsNotRead(t *testing.T) {
 	f := loadPtDialectCodeFixture(t)
+	idMap := ptPhonemeIDMap(f)
+	plain := newCodeTestVoice(t, &VoiceConfig{
+		NumLanguages: 1,
+		PhonemeType:  PhonemeTypeMultilingual,
+		PhonemeIDMap: idMap,
+	}, nil)
 	for _, c := range ptDialectCodes {
 		config := &VoiceConfig{
 			NumLanguages: 1,
+			PhonemeType:  PhonemeTypeMultilingual,
 			Language:     &LanguageConfig{Code: c.code},
-			PhonemeIDMap: ptPhonemeIDMap(f),
+			PhonemeIDMap: idMap,
 		}
-		v := newCodeTestVoice(t, config, nil)
+		v := newCodeTestVoice(t, config, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
 		for _, tc := range f.TestCases {
 			for _, ex := range tc.Examples {
-				want := ex.BR
-				if c.eu {
-					want = ex.EU
-				}
 				req, _, err := v.prepareSynthesisRequest(ex.Word, defaultSynthesisOptions())
 				if err != nil {
 					t.Fatalf("config %s %q: %v", c.code, ex.Word, err)
 				}
-				got := requestTokens(t, req.PhonemeIDs, config.PhonemeIDMap)
-				w := make([]string, 0, len(want))
-				for _, tok := range phonemize.MapSequence(want) {
-					w = append(w, phonemize.RegisterToken(tok))
+				want, _, err := plain.prepareSynthesisRequest(ex.Word, defaultSynthesisOptions())
+				if err != nil {
+					t.Fatalf("no language block %q: %v", ex.Word, err)
 				}
-				if !reflect.DeepEqual(got, w) {
-					t.Errorf("config %s on %q: got %q, want %q", c.code, ex.Word, got, w)
+				if !reflect.DeepEqual(req.PhonemeIDs, want.PhonemeIDs) {
+					t.Errorf("config %s on %q: %v, want %v (as with no language block)",
+						c.code, ex.Word, req.PhonemeIDs, want.PhonemeIDs)
 				}
 			}
 		}
+		checkPtCodesThroughRequest(t, v, f, 0)
 	}
 }
 
@@ -376,7 +384,6 @@ func TestHandler_Synthesize_UnknownLanguage(t *testing.T) {
 func TestLanguageCode_WarningsGoToVoiceLogger(t *testing.T) {
 	noMap := &VoiceConfig{
 		NumLanguages: 1,
-		Language:     &LanguageConfig{Code: "es"},
 		PhonemeIDMap: map[string][]int64{"_": {0}, "^": {1}, "$": {2}, " ": {3}, "o": {4}, "l": {5}, "a": {6}, "ˈ": {7}},
 	}
 	multi := &VoiceConfig{
@@ -385,39 +392,55 @@ func TestLanguageCode_WarningsGoToVoiceLogger(t *testing.T) {
 		PhonemeIDMap:  noMap.PhonemeIDMap,
 	}
 
+	type voiceCase struct {
+		name      string
+		code      string
+		v, qv     *Voice
+		shown     *bytes.Buffer
+		quietSeen *bytes.Buffer
+	}
+	// The voices are built first: building the default languages' phonemizers
+	// of the model without a map (#1442) logs that no CMU / pinyin dictionary
+	// was given, to the slog default, before any language code is read.
+	var cases []voiceCase
+	for _, tc := range []struct {
+		name   string
+		config *VoiceConfig
+		code   string
+	}{
+		{"code on a model without a map", noMap, "es"},
+		{"no code on a multilingual model", multi, ""},
+	} {
+		shown, quiet := &bytes.Buffer{}, &bytes.Buffer{}
+		cases = append(cases, voiceCase{
+			name:  tc.name,
+			code:  tc.code,
+			v:     newCodeTestVoice(t, tc.config, slog.New(slog.NewTextHandler(shown, nil))),
+			qv:    newCodeTestVoice(t, tc.config, slog.New(slog.NewTextHandler(quiet, &slog.HandlerOptions{Level: slog.LevelError + 1}))),
+			shown: shown, quietSeen: quiet,
+		})
+	}
+
 	// Without the slog default: a warning written there would not be seen.
 	defaultBuf := &bytes.Buffer{}
 	savedDefault := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(defaultBuf, nil)))
 	t.Cleanup(func() { slog.SetDefault(savedDefault) })
 
-	for _, tc := range []struct {
-		name   string
-		config *VoiceConfig
-		code   string
-	}{
-		{"code on a model without a map", noMap, "sv"},
-		{"no code on a multilingual model", multi, ""},
-	} {
-		var shown bytes.Buffer
-		v := newCodeTestVoice(t, tc.config, slog.New(slog.NewTextHandler(&shown, nil)))
+	for _, tc := range cases {
 		so := defaultSynthesisOptions()
 		so.Language = tc.code
-		if _, _, err := v.prepareSynthesisRequest("hola", so); err != nil {
+		if _, _, err := tc.v.prepareSynthesisRequest("hola", so); err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
-		if !strings.Contains(shown.String(), "level=WARN") {
-			t.Errorf("%s: the warning is not on the Voice logger:\n%s", tc.name, shown.String())
+		if !strings.Contains(tc.shown.String(), "level=WARN") {
+			t.Errorf("%s: the warning is not on the Voice logger:\n%s", tc.name, tc.shown.String())
 		}
-
-		var quiet bytes.Buffer
-		qv := newCodeTestVoice(t, tc.config,
-			slog.New(slog.NewTextHandler(&quiet, &slog.HandlerOptions{Level: slog.LevelError + 1})))
-		if _, _, err := qv.prepareSynthesisRequest("hola", so); err != nil {
+		if _, _, err := tc.qv.prepareSynthesisRequest("hola", so); err != nil {
 			t.Fatalf("%s (quiet): %v", tc.name, err)
 		}
-		if quiet.Len() != 0 {
-			t.Errorf("%s: a logger that drops warnings wrote:\n%s", tc.name, quiet.String())
+		if tc.quietSeen.Len() != 0 {
+			t.Errorf("%s: a logger that drops warnings wrote:\n%s", tc.name, tc.quietSeen.String())
 		}
 	}
 	if defaultBuf.Len() != 0 {

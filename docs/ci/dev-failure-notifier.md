@@ -36,6 +36,14 @@ required gate (`ci-required` / `required-gate/all-workflows`) の判定には
     以前は repository 全体の完了済み run を新しい順に 200 件だけ読んでいた。200 件は
     `dev` の 20〜40 分ぶんで、数時間前に直った workflow の `success` が範囲に入らず、
     行が表に残り続けた (#1397 の 12 行のうち 9 行)。
+  - `push` と `schedule` の両方で動く workflow は、`schedule` の run の失敗を `<workflow> (schedule)`
+    の別の行に載せる (`dev_failure_notification_policy.SCHEDULE_ROW_SUFFIX`)。`python-tests` /
+    `rust-tests` / `G2P Python CI` の macOS の Python の版 (3.13 以外) は毎晩の schedule でしか
+    回らないため ([pr-vs-dev-matrix.md](pr-vs-dev-matrix.md))、1 行のままだと次の dev の push が
+    通っただけで毎晩の失敗が消えていた。この 2 行は、それぞれ自分の event の run だけで引き直す
+    (API に `&event=push` / `&event=schedule` を付ける)。push の行は push の `success` で、
+    `(schedule)` の行は schedule の `success` で消える。どちらか一方でしか動かない workflow は
+    従来どおり 1 行で、`push` と `schedule` のどちらの run でも引き直す。
   - 対象一覧 (下記) から外れた workflow の行は消す。
   - ある workflow の run が読めなかったとき (API や JSON のエラー)、または 10 ページ
     以内に数える run が無かったときは、その workflow の行を消さずに残す (失敗を
@@ -92,6 +100,11 @@ cancel だったときは、attempt の欄に「no runner was assigned to this a
 書き、state に `"no_runner": true` を持ちます (#1397)。判定は `classify_runner_cancels.latest_attempt_runner_only` で、
 `workflow_run` の経路 (再実行の attempt の event を含む) と `workflow_dispatch` の
 引き渡しの両方で行います。再実行に委ねた run (表に載せない) は判定しません。
+ほかの workflow を報告するついでに、既存の行をより新しい失敗の run で書き換える
+ときも、その run を同じ判定にかけます (`report_failure` の `runner_check` で
+注入、`merge_state` の `no_runner`)。以前はここで判定せず、誰も報告しなかった
+ランナー不足の run (Python license and wheel consumers の run 52286694202) が、
+印なしの本物の失敗のように表に載りました。
 API のエラーや、ジョブが 1 ページ (100 件) に収まらないときは印を付けません
 (印は失敗の説明であって、失敗を隠さない)。
 

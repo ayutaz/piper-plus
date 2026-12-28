@@ -81,3 +81,31 @@ canonical fixture。`src/python_run/tests/test_zero_shot_parity_fixture.py` が
 `test/models/zero-shot-test.onnx` と組み合わせて読み込み、
 `scripts/audio_parity.py` の `--speaker-embedding` オプションは別途 contract
 validation に使える。
+
+## onnx_compat_cases.json (#1442 のモデル種別 × ランタイムの比較)
+
+`docs/spec/onnx-compat-matrix.toml` のセル (モデル × ランタイム × 検査) に結果を出す全ケース。
+`scripts/build_onnx_compat_cases.py` が作る (手で編集しない。`--check` で drift を検査し、
+`tests/scripts/test_build_onnx_compat_cases.py` が CI で回す)。各ランタイムは
+`scripts/onnx_parity_driver.py` (Python / Rust / Go / C# / C++) と
+`src/wasm/openjtalk-web/scripts/onnx-parity-runtime.mjs` (WASM) で全ケースを合成し、
+`scripts/onnx_compat_report.py` が `scripts/audio_parity.py` の判定でセルを決める。
+
+| group | モデル | 中身 | 検査 |
+|---|---|---|---|
+| lang | multilingual-test-medium | 6 言語 × 1 文の固定 ID (ja は `deterministic_phoneme_ids.jsonl` と同じ 70 ID) | fixed_ids |
+| short | 同上 | 「はい」の 13 ID (短文対策の padding と trim が動く) | short |
+| prosody | 同上 | ja + A1/A2/A3 (学習側の値) | prosody |
+| length | 同上 | ja、`length_scale = 1.3` | length |
+| kinds | `tests/fixtures/onnx_io_kinds/` の音声を返すモデル | `cases.json` の feed の scenario ごと。ID は BOS + 内側の 7 ID × 3 + EOS (padding を避ける) | load / fixed_ids / speaker |
+| zero-shot | `test/models/zero-shot-test.onnx` | `test_speaker.npy` とその符号反転 | fixed_ids / speaker |
+| streaming | multilingual-test-medium | lang の ja / en を `--streaming` で (同じランタイムの batch と比べる) | streaming |
+| cache | 同上 | ja を `PIPER_PLUS_DISABLE_CACHE` なしで 2 回 (2 回目を使う) | cache |
+| e2e | 同上 | `manifest.json` の `*-long-001` を `--text` / `--language` で。timing も書く | e2e / timing |
+
+- phoneme_ids と prosody は学習側の手順 (`piper_train.preprocess`: `MultilingualPhonemizer.phonemize_with_prosody`、
+  EOS の印を外して最後を EOS に、`PiperEncoder.encode_with_prosody`) で作る。ランタイムの出力は写さない。
+- 全ケース `noise_scale = noise_w = 0`、`sentence_silence = 0`。既定の noise は乱数で、同じランタイムの 2 回でも SNR 0.19 dB になる。
+- `controls` は検出力の対照: 条件の入力 (lid / sid / speaker_embedding / prosody) だけを変えた 2 ケース。
+  `expect = "differs"` は対が不合格になるはず (なれば入力の欠落を検出できる)。`"identical"` はそのモデルが
+  入力に反応しない (multilingual-test-medium と kinds/multilingual-prosody の lid) ことを示し、matrix のセルは n/a。

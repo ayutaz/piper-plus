@@ -21,6 +21,7 @@ For Windows, see [ssamjh's guide using WSL](https://ssamjh.nz/create-custom-pipe
 - [Multilingual Training (6言語ベース)](#multilingual-training-6言語ベース)
 - [Transfer Learning (転移学習)](#transfer-learning-転移学習)
 - [WavLM Discriminator](#wavlm-discriminator)
+- [Band-split MRD (帯域分割の識別器)](#band-split-mrd-帯域分割の識別器)
 - [Testing](#testing)
 - [Multilingual Inference (6言語モデル)](#multilingual-inference-6言語モデル)
 - [Tensorboard](#tensorboard)
@@ -266,6 +267,23 @@ A worker that fails on an utterance (an exception, or longer than `--timeout-sec
 - To keep training an existing eSpeak-based model or dataset, use upstream Piper or an environment with piper-plus v2.1.0 or earlier, which still has the eSpeak path. In those versions the `preprocess` extra installs `piper-phonemize` only on macOS x86_64 with CPython 3.11 / 3.12 (see the environment marker in that version's `pyproject.toml`); the extra no longer exists after Issue #996.
 - To switch to the piper-plus G2P, preprocess again from `metadata.csv`. Because `dataset.jsonl` is opened in append mode, preprocessing stops with an error when the output directory already has a `config.json` whose `phoneme_type` is `espeak` / `text`, or whose `phoneme_type` / `phoneme_id_map` differs from the current run, so old eSpeak ids and new ids are never mixed. Use a new output directory.
 - `scripts/prepare_single_speaker_finetune.py` also stops when the input dataset's or the base's `config.json` has `phoneme_type` `espeak` / `text`, instead of silently remapping old eSpeak phonemes to new ids by matching token strings.
+
+### Auditing a Dataset (read-only)
+
+`piper_train.tools.audit_dataset` measures every utterance and writes a decision candidate per row (`keep` / `review` / `reject`) without touching the manifest or the audio (issue #1450). Dropping rows is a separate step that you do yourself.
+
+``` sh
+uv run python -m piper_train.tools.audit_dataset \
+  --dataset-dir /path/to/training_dir/ \
+  --manifest eval=/path/to/eval.jsonl \
+  --output /path/to/audit/audit.jsonl \
+  --jobs 8
+```
+
+- Input: `--dataset-dir` reads `dataset.jsonl` (or an LJSpeech `metadata.csv`) as split `train`; `--manifest SPLIT=PATH` adds more splits. `language` / `corpus` come from the row (`language_id` through `config.json`), else `--default-language` / `--default-corpus`.
+- Output: `audit.jsonl` has one JSON object per row with `decision`, `reasons`, `metrics`, `missing` (measurements that could not be taken, such as F0 without pyworld), `not_run` (ASR, phoneme recognition and forced alignment are not run yet), `duplicates` and `tool` (git commit and threshold version). `audit.summary.json` has the retention rate per split, language, corpus and speaker, and the audio / text / speaker overlap between splits.
+- `reject` reasons: missing or unreadable audio, too short, silent, the v9 band gate (`hi_ratio` < `--hi-ratio-min` 0.0005 or `fmax999` < `--fmax999-min` 6000 Hz), and the same audio twice in one split. `review` reasons (provisional thresholds): clipping, low SNR, F0 anomalies, and the same audio in two splits. The module docstring lists every measurement and where each default comes from.
+- Set thresholds on the training data. Do not tune them on an evaluation split.
 
 
 ## 3段階前処理パイプライン
@@ -780,6 +798,30 @@ uv run python -m piper_train \
 ```
 
 
+### Band-split MRD (帯域分割の識別器)
+
+`--band-split-mrd` で、帯域ごとに判定する識別器 (DAC 型の multi-resolution
+spectrogram discriminator、Issue #1446) を MPD に足します。**既定は無効**で、無効のときの学習
+(損失・optimizer・checkpoint の key) は何も変わりません。
+
+- STFT 2048 / 1024 / 512 の 3 解像度を、それぞれ 5 帯域 (22.05 kHz で境界 1.1 / 2.8 / 5.5 / 8.3 kHz)
+  に分け、帯域ごとの畳み込みで判定します。mel 損失や WavLM 識別器では弱い、2.8 kHz より上のざらつきを狙います。
+- `--c-band-split-mrd` (既定 1.0) は、G 側の敵対損失 + feature matching 損失と、D 側の損失に掛ける係数です。
+- 学習時だけ使い、ONNX には入りません (推論の速さ・入出力は変わりません)。PQMF と STFT 窓は固定で、学習で更新されません。
+- 有効で学習した run を `--resume_from_checkpoint` で再開すると、自動で有効のまま (係数も引き継ぎ) になります。
+  無効で学習した checkpoint に途中から足すと、識別器の重みが checkpoint に無いため、再開は weights-only
+  (epoch 0、optimizer は初期化) になります。
+- 品質の効果は未確認です (6 言語での比較は Issue #1446 で行う)。
+
+```sh
+uv run python -m piper_train \
+    --dataset-dir /path/to/training_dir/ \
+    --band-split-mrd \
+    --c-band-split-mrd 1.0 \
+    ...
+```
+
+
 ### Testing
 
 To test your voice during training, you can use test sentences from `test/fixtures/` or generate your own with the `piper-plus-g2p` package (`src/python/g2p/piper_plus_g2p/`). Run the following command to generate audio files:
@@ -1206,6 +1248,8 @@ Summary of key CLI options for `piper_train`:
 | `--max-spec-length N` | no limit | Drop utterances whose spectrogram cache has more than N frames (22050 Hz, hop 256: 700 frames ≈ 8.1 s). Must be positive. The excluded count is logged. Before #1040 this option was accepted but not applied. |
 | `--samples-per-speaker N` | - | Activate `SpeakerBalancedBatchSampler` with N samples per speaker per batch. |
 | `--c-wavlm` | 0.5 | WavLM discriminator loss weight. Reduce if audio clipping occurs. |
+| `--band-split-mrd` | off | Add the band-split multi-resolution spectrogram discriminator (Issue #1446). Training only; the exported ONNX is unchanged. Stays on when `--resume_from_checkpoint` resumes a run trained with it. See [Band-split MRD](#band-split-mrd-帯域分割の識別器). |
+| `--c-band-split-mrd` | 1.0 (or the resumed run's value) | Weight of the band-split MRD losses (G: adversarial + feature matching, D: discriminator loss). Finite and >= 0. No effect without `--band-split-mrd`. |
 | `--num-test-examples N` | 2 | Number of test audio examples to generate during validation. |
 | `--c-sub-stft` | `1.0` | Weight for sub-band STFT loss (MB-iSTFT decoder). |
 | `--aux-f0` / `--aux-vuv` / `--aux-energy` | off | Training-only F0 / voicing / energy heads on the expanded prior; F0 and V/UV need `preprocess --extract-f0`. Not exported. See [Auxiliary prosody heads](#auxiliary-prosody-heads---aux-f0----aux-vuv----aux-energy). |

@@ -27,6 +27,16 @@ How config.json is interpreted (Issues #1071 / #1082), every runtime:
     regexes must not match. Such a default turns "not given" into an
     explicit value and hides the config's ``inference`` section.
 
+The graph tensors of docs/spec/onnx-io-signature.toml (Issue #1442):
+
+  - every input of a model kind that the runtimes load has a feed rule
+    ([runtime_feed].<name> there, or a section of this contract) and every
+    output a [runtime_feed] dtype equal to its own: a new required input
+    that no runtime knows to feed fails here;
+  - every such input appears in tests/fixtures/onnx_io_kinds/cases.json, and
+    every case of a kind has the spec's dtype / rank / fixed axes: a dtype
+    changed in the spec without rebuilding the fixture fails here.
+
 Out of scope (informational only, not gated):
   - per-runtime error-prefix conformance (toml's `implementation_status`
     already says most runtimes pass-through to ORT; gating would block
@@ -296,6 +306,186 @@ def check_no_default_sites(spec: dict) -> list[str]:
     return errors
 
 
+# ---------------------------------------------------------------------------
+# Graph tensors and their feed rules (Issue #1442)
+# ---------------------------------------------------------------------------
+# docs/spec/onnx-io-signature.toml lists the tensors of every model kind
+# ([tensors], [[variants]]) and how a runtime feeds and reads them
+# ([runtime_feed]). tests/fixtures/onnx_io_kinds/cases.json (written by
+# build_fixtures.py) is the fixture every runtime's tests synthesize. Checked:
+#   - every input of a runtime kind has a feed rule: a [runtime_feed].<name>
+#     key of the signature, or a section of this contract (``input`` is
+#     [phoneme_ids]); every output has [runtime_feed].<dtype key> equal to its
+#     dtype. A new input without a rule is one runtimes do not know to feed.
+#   - every input appears in a fixture case of a spec kind, so every runtime
+#     has fed it in a test; every fixture case of a kind has that kind's
+#     names, dtype, rank and fixed / dynamic axes (spec changed, fixture not
+#     rebuilt -> drift). Fault cases (kind = null, base_kind = the kind they
+#     break) differ on purpose and only need a known base_kind.
+# A kind with ``abi`` other than "tts" ("streaming-encoder" /
+# "streaming-decoder": export_onnx_streaming.py, which no runtime loads) is outside
+# these checks, and so are the tensors only such kinds use (z / y_mask / g).
+
+SIGNATURE = REPO_ROOT / "docs/spec/onnx-io-signature.toml"
+RUNTIME_ABI = "tts"
+# A graph input whose rule in this contract has another section name.
+INPUT_SECTIONS = {"input": "phoneme_ids"}
+# A graph output whose [runtime_feed] dtype key is not "<name>_dtype".
+OUTPUT_DTYPE_KEYS = {"output": "audio_dtype"}
+REBUILD_HINT = "rebuild with tests/fixtures/onnx_io_kinds/build_fixtures.py"
+
+
+def _runtime_kinds(signature: dict) -> list[dict]:
+    return [
+        v
+        for v in signature.get("variants", [])
+        if v.get("abi", RUNTIME_ABI) == RUNTIME_ABI
+    ]
+
+
+def _kind_tensors(signature: dict, kind: dict, role: str) -> dict:
+    """``{name: (dtype, shape)}`` of a kind's inputs or outputs, overrides applied."""
+    overrides = kind.get("overrides", {})
+    out = {}
+    for name in kind[role]:
+        tensor = {**signature["tensors"].get(name, {}), **overrides.get(name, {})}
+        out[name] = (tensor.get("dtype"), list(tensor.get("shape", [])))
+    return out
+
+
+def check_signature_feed(signature: dict, contract: dict) -> list[str]:
+    """Every runtime-kind tensor has a feed / read rule."""
+    errors: list[str] = []
+    tensors = signature.get("tensors", {})
+    feed = signature.get("runtime_feed", {})
+    used = {
+        name
+        for kind in signature.get("variants", [])
+        for key in ("inputs", "outputs", "optional_inputs", "optional_outputs")
+        for name in kind.get(key, [])
+    }
+    for name in sorted(set(tensors) - used):
+        errors.append(
+            f"onnx-io-signature.toml [tensors.{name}]: no model kind declares it"
+        )
+    kinds = _runtime_kinds(signature)
+    inputs = sorted({name for kind in kinds for name in kind["inputs"]})
+    outputs = sorted({name for kind in kinds for name in kind["outputs"]})
+    for name in sorted(set(inputs + outputs) - set(tensors)):
+        errors.append(
+            f"onnx-io-signature.toml: tensor {name!r} is used by a kind but has "
+            f"no [tensors.{name}]"
+        )
+    for name in inputs:
+        section = INPUT_SECTIONS.get(name, name)
+        if name not in feed and section not in contract:
+            errors.append(
+                f"input tensor {name!r} has no feed rule: add [runtime_feed].{name} "
+                f"to onnx-io-signature.toml or [{section}] to "
+                "inference-input-contract.toml (what every runtime feeds, and when)"
+            )
+    for name in outputs:
+        key = OUTPUT_DTYPE_KEYS.get(name, f"{name}_dtype")
+        want = tensors.get(name, {}).get("dtype")
+        if key not in feed:
+            errors.append(
+                f"output tensor {name!r} has no read rule: add [runtime_feed].{key} "
+                "to onnx-io-signature.toml"
+            )
+        elif feed[key] != want:
+            errors.append(
+                f"onnx-io-signature.toml [runtime_feed].{key} = {feed[key]!r}, "
+                f"but [tensors.{name}] dtype = {want!r}"
+            )
+    return errors
+
+
+def _compare_case_tensors(case: str, role: str, got: dict, want: dict) -> list[str]:
+    errors = []
+    missing = sorted(set(want) - set(got))
+    extra = sorted(set(got) - set(want))
+    if missing:
+        errors.append(f"missing {role}(s) {missing}")
+    if extra:
+        errors.append(f"unexpected {role}(s) {extra}")
+    for name in [n for n in want if n in got]:
+        want_dtype, want_shape = want[name]
+        got_dtype = got[name].get("dtype")
+        got_shape = list(got[name].get("shape") or [])
+        if got_dtype != want_dtype:
+            errors.append(f"{role} {name}: dtype {got_dtype}, spec {want_dtype}")
+        if len(got_shape) != len(want_shape):
+            errors.append(
+                f"{role} {name}: rank {len(got_shape)}, spec rank {len(want_shape)}"
+            )
+            continue
+        for axis, (g, w) in enumerate(zip(got_shape, want_shape, strict=True)):
+            if isinstance(w, str) and isinstance(g, int):
+                errors.append(
+                    f"{role} {name}: axis {axis} is fixed at {g}, spec dynamic ({w})"
+                )
+            elif isinstance(w, int) and not isinstance(g, int):
+                errors.append(
+                    f"{role} {name}: axis {axis} is dynamic ({g}), spec fixed {w}"
+                )
+            elif isinstance(w, int) and g != w:
+                errors.append(f"{role} {name}: axis {axis} is {g}, spec {w}")
+    return [f"cases.json case {case!r}: {e} ({REBUILD_HINT})" for e in errors]
+
+
+def check_feed_fixture(signature: dict, cases: dict) -> list[str]:
+    """The ONNX I/O kinds fixture covers every input and matches the spec."""
+    errors: list[str] = []
+    kinds = {k["name"]: k for k in _runtime_kinds(signature)}
+    covered: set[str] = set()
+    for case in cases.get("cases", []):
+        name = case.get("name")
+        kind_name = case.get("kind")
+        if kind_name is None:
+            base = case.get("base_kind")
+            if base not in kinds:
+                errors.append(
+                    f"cases.json case {name!r}: base_kind {base!r} is not a kind of "
+                    f"onnx-io-signature.toml ({REBUILD_HINT})"
+                )
+            continue
+        kind = kinds.get(kind_name)
+        if kind is None:
+            errors.append(
+                f"cases.json case {name!r}: kind {kind_name!r} is not a kind of "
+                f"onnx-io-signature.toml ({REBUILD_HINT})"
+            )
+            continue
+        for role, key in (("input", "inputs"), ("output", "outputs")):
+            errors += _compare_case_tensors(
+                name, role, case.get(key, {}), _kind_tensors(signature, kind, key)
+            )
+        covered |= set(case.get("inputs", {}))
+    inputs = sorted({n for kind in kinds.values() for n in kind["inputs"]})
+    for tensor in inputs:
+        if tensor not in covered:
+            errors.append(
+                f"input tensor {tensor!r} appears in no case of a model kind in "
+                f"cases.json, so no runtime test feeds it: add a case ({REBUILD_HINT})"
+            )
+    return errors
+
+
+def check_signature_contract(contract: dict) -> list[str]:
+    """The checks above against the signature spec and fixture in the repository."""
+    if not SIGNATURE.is_file():
+        return [f"signature spec missing: {SIGNATURE}"]
+    with SIGNATURE.open("rb") as f:
+        signature = tomllib.load(f)
+    errors = check_signature_feed(signature, contract)
+    rel = signature.get("runtime_feed", {}).get("fixture")
+    if not rel or not (REPO_ROOT / rel).is_file():
+        return errors + [
+            f"onnx-io-signature.toml [runtime_feed].fixture missing: {rel}"
+        ]
+    return errors + check_feed_fixture(signature, _load_fixture(rel))
+
+
 def main(argv: list[str] | None = None) -> int:
     if not CONTRACT.exists():
         print(f"ERROR: contract missing: {CONTRACT}", file=sys.stderr)
@@ -358,6 +548,7 @@ def main(argv: list[str] | None = None) -> int:
         rule_errors += check_consumers(label, section, runtimes)
     rule_errors += check_fallback_sites(spec)
     rule_errors += check_no_default_sites(spec)
+    rule_errors += check_signature_contract(spec)
 
     failed: list[tuple[str, str, str, str]] = []
     print(f"Contract: {CONTRACT.relative_to(REPO_ROOT)}")

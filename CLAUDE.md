@@ -175,6 +175,7 @@ B (FT) は A から `--devices 1`、`--base_lr 2e-5` (1/10 で catastrophic forg
 - **言語グループ均等サンプリング** (`vits/dataset.py:SpeakerBalancedBatchSampler`) — 話者比 ≥ 3:1 で自動有効化。CLI: `--language-balanced-sampling`。
 - **学習高速化** — Validation 頻度削減、DataLoader 最適化 (num_workers=2, pin_memory)、DDP `find_unused_parameters=True`。CLI: `--val-every-n-epochs`, `--limit-val-batches`, `--num-workers`, `--no-pin-memory`。
 - **韻律の補助 head (opt-in)** (`vits/prosody_aux.py`、Issue #1448) — `preprocess --extract-f0` の F0 を dataset → collate → 学習 step に渡し、prior の平均 `m_p` から話者ごとに標準化した log F0 / 有声・無声 / フレームの log energy を予測する補助損失 (勾配は text encoder だけに届く)。無声 (`vuv=0`) と F0 の欠測 (`f0_mask=0`) を分ける。既定は無効で、無効時は損失・param group・ckpt の key・ONNX が変わらない。学習専用で ONNX に入らない。品質の効果は未確認。CLI: `--aux-f0`, `--aux-vuv`, `--aux-energy`, `--c-aux-{f0,vuv,energy}` (既定 1.0)。テスト: `src/python/tests/test_prosody_aux.py`。
+- **帯域分割の識別器 (band-split MRD、opt-in)** (`vits/band_split_discriminator.py`) — STFT 2048/1024/512 を 5 帯域に分けて判定する DAC 型の識別器を MPD に足し、高域のざらつきを狙う。既定は無効で、無効時は損失・optimizer・ckpt の key が変わらない。学習専用で ONNX に入らない。`--resume_from_checkpoint` は有効で学習した run を有効のまま再開する。品質の効果は未確認 (#1446)。CLI: `--band-split-mrd`, `--c-band-split-mrd` (既定 1.0)。テスト: `src/python/tests/test_band_split_mrd.py`。
 - **WandB Audio Logging** (`vits/lightning.py:on_validation_epoch_end`) — Validation 時に音声サンプルアップロード。CLI: `--audio-log-epochs`, `--num-test-examples`。
 - **エネルギー VAD 高速キャッシュ** (`norm_audio/__init__.py`) — Silero ONNX VAD を numpy エネルギー VAD に置換、~25x 高速化 (~390ms → ~8ms/file)。
 - **Super-MAS Triton-GPU MAS accelerator** (`vits/monotonic_align/__init__.py`) — arXiv:2409.07704 (Park et al., 2024)。 CUDA tensor + `super_monotonic_align` package 利用可能時に Triton kernel に dispatch、 19-72x 高速化 (報告値)。 既存 Cython は CPU / package 未導入 / `PIPER_PLUS_DISABLE_SUPER_MAS=1` 時のフォールバックとして温存。 推論経路への影響ゼロ (学習時 `SynthesizerTrn.forward` 内 1 箇所のみ呼び出し)。 Opt-in install: `pip install "piper-train[super-mas]"` (PyPI 非配布、 git+https のみ)。 algorithmic equivalence (upstream は bit-identical を明示保証しないが `max_neg_val` edge case 修正済)。
@@ -184,6 +185,7 @@ B (FT) は A から `--devices 1`、`--base_lr 2e-5` (1/10 で catastrophic forg
 - **FP16 デフォルト** (`export_onnx.py`) — モデルサイズ ~50% 削減。CLI: `--no-fp16` で無効化。
 - **emb_lang 自動統一** (`export_onnx.py:should_unify_emb_lang`) — シングルスピーカー多言語モデルで自動有効化、声質統一。CLI: `--unify-emb-lang` / `--no-unify-emb-lang` (auto), `--unify-emb-lang-source N`。テスト: `src/python/tests/test_export_onnx.py`。
 - **Speaker Embedding 入力パス** (`vits/models.py:infer`, `export_onnx.py`) — `speaker_embedding` テンソルで声質指定、speaker_id と排他。export CLI: `--export-mode auto|zero-shot|sid` (`sid` は非推奨で zero-shot に fallback)。推論 CLI (`infer_onnx.py`): `--speaker-embedding`, `--reference-audio`, `--speaker-encoder-model`。テスト: `src/python/tests/test_speaker_embedding.py`。
+- **ONNX シグネチャ検査** (`onnx_validation.py:validate_export(signature=...)`, `scripts/check_onnx_inputs.py --signature`) — export のたびに、書いたモデル (FP16 の前後と streaming の encoder / decoder) を `docs/spec/onnx-io-signature.toml` の種別と比べ、入出力 (名前・dtype・rank・軸) と種別によらない規則 (opset・IR version 8 以下・演算子の許可リスト・重みと I/O の precision) が違えば export を失敗させる。tiny の構成で出ない演算子を本番の構成が書くと export が落ちるので、その演算子を全ランタイムで回してから spec に足す (#1442)。テスト: `src/python/tests/test_onnx_io_signature.py`、`tests/scripts/test_onnx_artifact_validation.py`。
 
 ### Voice Cloning
 
@@ -424,7 +426,9 @@ pre-commit / pre-push gate は `.pre-commit-config.yaml` に集約 (cross-langua
 
 PR では macOS / Windows を matrix ごとに代表 1 構成だけ、Linux は代表の版と変わったランタイムの
 job だけを回し、全部の組み合わせは dev への push で回す (無料プランの同時実行は全体で約 20、macOS は
-5)。dev で落ちた組み合わせは dev-failure-notifier が 1 件の Issue の表に載せる。workflow を足す・matrix を広げる
+5)。例外として、`python-tests` / `g2p-python-ci` / `rust-tests` の `piper-plus-python build` の macOS は dev の
+push でも Python 3.13 だけで、ほかの版は毎晩の schedule と dispatch で回す。dev で落ちた組み合わせは
+dev-failure-notifier が 1 件の Issue の表に載せる (毎晩の失敗は `<workflow> (schedule)` の行)。workflow を足す・matrix を広げる
 ときは [`docs/ci/pr-vs-dev-matrix.md`](docs/ci/pr-vs-dev-matrix.md) の書き方に従う。PR で回る
 macOS / Windows の job は `tests/scripts/test_pr_os_job_allowlist.py` の許可リストと、Linux の選択は
 `tests/scripts/test_pr_linux_job_selection.py` と一致しないと落ちる。

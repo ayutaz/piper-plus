@@ -60,6 +60,11 @@ struct LanguageSelection {
     // Empty when the model has no language_id_map (the id is left alone).
     std::optional<LanguageId> languageId;
     bool europeanPortuguese = false;
+    // The code's language_id_map key ("pt" for the five Portuguese codes), ""
+    // for a numeric id. A multilingual model without a language_id_map reads
+    // Latin-script text with its rules, and "sv" adds Swedish
+    // (piper::multilingualLanguages).
+    std::string languageCode;
     // Non-empty when the caller should warn (the model has no language_id_map).
     std::string warning;
 };
@@ -95,15 +100,15 @@ LanguageSelection resolveLanguageOption(const std::string& value, const ModelCon
                                         bool textInput = false);
 
 // Puts the selection into the synthesis config (the id only when there is
-// one; the dialect always).
+// one; the dialect and the language code always).
 void applyLanguageSelection(SynthesisConfig& synthesisConfig, const LanguageSelection& selection);
 
 // The language of one C API synthesis call, from the language set on the
 // engine (piper_plus_set_language; empty when none is set) and the call's
 // PiperPlusSynthOptions.language_id:
 //   - optionsLanguageId < 0 (the default -1): the engine's id and dialect.
-//   - optionsLanguageId >= 0: that id, and the engine's dialect only when
-//     the engine's language has that same id.
+//   - optionsLanguageId >= 0: that id, and the engine's dialect (and language
+//     code) only when the engine's language has that same id.
 // The result carries no warning.
 LanguageSelection synthesisLanguage(const LanguageSelection& engineLanguage,
                                     int64_t optionsLanguageId);

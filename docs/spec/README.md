@@ -21,7 +21,8 @@ piper-plus の **ランタイム横断の仕様・整合契約** の目次。`.t
 | SSML | [`ssml-contract.toml`](ssml-contract.toml) | `<speak>` / `<break>` / `<prosody rate>` |
 | 推論入力 | [`inference-input-contract.toml`](inference-input-contract.toml) | scales / language_id 正規化 |
 | ONNX エクスポート | [`onnx-export-contract.toml`](onnx-export-contract.toml) | EMA / FP16 / emb_lang 統一 |
-| ONNX 入出力シグネチャ | [`onnx-io-signature.toml`](onnx-io-signature.toml) | モデル種別ごとの入出力の名前・dtype・rank・動的軸・opset (`check_onnx_inputs.py --signature`) |
+| ONNX 入出力シグネチャ | [`onnx-io-signature.toml`](onnx-io-signature.toml) | モデル種別ごとの入出力の名前・dtype・rank・動的軸と、種別によらないグラフの規則 (opset・IR version・演算子の domain と許可リスト・重みと I/O の precision)。`check_onnx_inputs.py --signature` と、export のたびの `onnx_validation.validate_export(signature=...)` が使う |
+| ONNX 互換性の表 | [`onnx-compat-matrix.toml`](onnx-compat-matrix.toml) | モデル × ランタイム × 検査のセル (`checked` / `gap` / `n/a`)。`onnx_compat_report.py check-matrix` が表と fixture を照合し、`runtime-parity-deep.yml` の compare と `public-base-runtime.yml` の summarize が各セルの結果を出す |
 | CLI フラグ | [`cli-flag-contract.toml`](cli-flag-contract.toml) | CLI parity とランタイム別の未対応項目 |
 | 言語 ID マップ | [`language-id-map-contract.toml`](language-id-map-contract.toml) | ja=0 ~ sv=6 (拡張: ko=7) |
 | PT 方言 | [`pt-dialect-contract.toml`](pt-dialect-contract.toml) | BR / EU 切替 |

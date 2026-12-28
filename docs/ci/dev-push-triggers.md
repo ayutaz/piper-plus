@@ -45,7 +45,14 @@ PR の job から runner を奪っていました。
 - **`runtime-parity-deep.yml`** は、PR と同じ paths に、全 dump が読むテスト用モデル
   (`test/models/multilingual-test-medium.onnx` と `.onnx.json`) を PR と push の両方で足しました。
   テストだけの変更や学習コードの変更では、PR でも dev の push でも動きません
-  (dump は phoneme ID を読むので、出力が変わらない)。
+  (dump は phoneme ID を読むので、出力が変わらない)。#1442 で、E2E のケースが使う
+  `src/wasm/g2p`、`tests/fixtures/onnx_io_kinds/**`、`test/models/zero-shot-test.onnx` (と `.onnx.json`)、
+  `docs/spec/onnx-compat-matrix.toml`、`scripts/onnx_parity_driver.py`・`scripts/onnx_compat_report.py`、
+  `nltk-data` の action と `scripts/fetch_nltk_data.py` を PR と push の両方の paths に足しました。
+- **`public-base-runtime.yml`** は PR と同じ paths で起動し、dev の push と dispatch でだけ公開モデル
+  4 つを追加で合成します (PR は base だけ)。モデルの取得は push ごとに prepare の 1 回 (約 220 MB) です。
+- **`onnx-released-runtime.yml`** (#1442) は PR と同じ paths の push と、毎週月曜の schedule で動きます。
+  各ランタイムの新しい release は、このリポジトリの commit 無しに結果を変えるためです。
 
 ### workflow ごとの dev の push
 
@@ -55,6 +62,7 @@ PR の job から runner を奪っていました。
 | `codeql.yml` | すべての push (`filter` job だけで終わることが多い) | 言語別 filter の和集合。schedule は全部の言語 |
 | `consumer-contracts.yml` / `contract-gates-extended.yml` / `model-card-generation.yml` / `parity-hub.yml` / `python-license.yml` | すべての push | PR と同じ paths |
 | `runtime-parity-deep.yml` | すべての push | PR と同じ paths (テスト用モデルを足した) |
+| `onnx-released-runtime.yml` | (新設、#1442) | PR と同じ paths (exporter・`onnx_io_kinds`・判定に使う script と契約)。毎週月曜の schedule と dispatch も |
 | `build-linux-armv7.yml` | dev への push (新設) | PR の paths (ARMv7 固有のファイルだけ) に `src/cpp/**`・`cmake/**`・`VERSION` を足したもの。一般の C++ の変更は PR では回さず、ここで検証する |
 | `security-audit.yml` | すべての push、毎週の schedule | PR と同じ paths、毎日の schedule |
 | `release-drafter.yml` / `scorecard.yml` / `scripts-tests.yml` | すべての push | 変えていない |
@@ -75,6 +83,8 @@ docs だけの push (`README.md`、`CHANGELOG.md`、`docs/guides/**`) は、47 j
 
 `dev-failure-notifier.yml` の一覧は、`push: dev` か `schedule` を持つ workflow から導出されます。
 paths の有無は見ないので、一覧は変わりません ([dev-failure-notifier.md](dev-failure-notifier.md))。
+`onnx-released-runtime.yml` (#1442) は `push: dev` と `schedule` を持つので一覧に入り、required gate の
+`workflow_run` の一覧にも入ります (PR でも動くため)。
 `required_status_check_gate.yml` は dev と main の push を見ないので、影響はありません。
 
 ## dev の run はキャンセルしない

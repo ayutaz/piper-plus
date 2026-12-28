@@ -602,6 +602,33 @@ impl MultilingualPhonemizer {
         self.phonemizers.insert(lang.to_string(), phonemizer);
     }
 
+    /// Add a Latin-script language that reads text only when a caller names
+    /// it (`phonemize_with_eos(text, Some(lang))`, `phonemize_with_language`).
+    ///
+    /// With the code, the text is segmented over the languages given to
+    /// [`Self::new`] plus `lang`, and Latin-script text goes to `lang`.
+    /// Without it nothing changes: auto-detection keeps the languages given
+    /// to `new`, so adding `sv` does not turn on the per-word Swedish
+    /// detection, which would re-read words such as "och" (Issue #1442: the
+    /// Python runtime adds `sv` to a config without `language_id_map` only
+    /// for the code `sv`). [`Self::languages`] does not list `lang`.
+    ///
+    /// A language already given to `new` is left as it is.
+    pub fn add_named_language(&mut self, lang: &str, phonemizer: Box<dyn Phonemizer>) {
+        if self.languages.iter().any(|l| l == lang) {
+            return;
+        }
+        self.phonemizers.insert(lang.to_string(), phonemizer);
+        if LATIN_SEGMENT_LANGUAGES.contains(&lang) {
+            let mut languages = self.languages.clone();
+            languages.push(lang.to_string());
+            self.latin_detectors.insert(
+                lang.to_string(),
+                UnicodeLanguageDetector::new(&languages, lang),
+            );
+        }
+    }
+
     /// Return the list of supported language codes.
     pub fn languages(&self) -> &[String] {
         &self.languages
@@ -1352,6 +1379,29 @@ mod tests {
         // Without a language, Latin text goes to the default (en).
         let (tokens, _) = mp.phonemize_with_prosody("perro grande").unwrap();
         assert_eq!(tokens, vec!["en:perro grande"]);
+    }
+
+    /// A language added with `add_named_language` reads Latin text only when
+    /// named: without the code the per-word Swedish detection stays off, so
+    /// "och" is still read by the default (Issue #1442).
+    #[test]
+    fn test_named_language_reads_only_when_named() {
+        let mut mp = make_label_phonemizer();
+        mp.add_named_language("sv", Box::new(LabelPhonemizer("sv")));
+        let (tokens, _) = mp.phonemize_with_language("sjuk och 你好", "sv").unwrap();
+        assert_eq!(tokens, vec!["sv:sjuk och", "zh:你好"]);
+        let (tokens, _, _) = mp.phonemize_with_eos("sjuk och", Some("sv")).unwrap();
+        assert_eq!(tokens, vec!["sv:sjuk och"]);
+        let (tokens, _) = mp.phonemize_with_prosody("sjuk och").unwrap();
+        assert_eq!(tokens, vec!["en:sjuk och"]);
+        let (tokens, _) = mp.phonemize_with_language("sjuk och", "es").unwrap();
+        assert_eq!(tokens, vec!["es:sjuk och"]);
+        assert_eq!(mp.languages(), ["en", "es", "zh"]);
+
+        // A language given to `new` is kept.
+        mp.add_named_language("es", Box::new(LabelPhonemizer("sv")));
+        let (tokens, _) = mp.phonemize_with_language("hola", "es").unwrap();
+        assert_eq!(tokens, vec!["es:hola"]);
     }
 
     #[test]

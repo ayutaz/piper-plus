@@ -23,7 +23,7 @@ Three enforcement modes are used by `scripts/check_ort_versions.py`:
 |-------|-------|------|
 | Exact-match | C++ pipeline (cmake + 9 workflows) + `docker/cpp-dev/Dockerfile` + `scripts/build_ort_armv7.sh` | Must equal canonical exactly; every file must yield at least one version |
 | Floor-check | Each ecosystem's dependency manifest | Pin must satisfy `>= canonical` |
-| Go shared library | The 5 sites that download the ORT shared library for the Go runtime | Must equal `env.ORT_VERSION` of `go-ci.yml`, which must be `>= canonical` and have a `linux-x64` SHA-512 in `scripts/install_onnxruntime_nuget.sh` |
+| Go shared library | The 6 sites that download the ORT shared library for the Go runtime | Must equal `env.ORT_VERSION` of `go-ci.yml`, which must be `>= canonical` and have a `linux-x64` SHA-512 in `scripts/install_onnxruntime_nuget.sh` |
 
 The exact-match group reads every shape the C++ pipeline uses to pin ORT:
 `set(ONNXRUNTIME_VERSION ...)`, `ONNXRUNTIME_VERSION:` env, the GitHub
@@ -45,7 +45,7 @@ shared-library group, or the gate fails.
 The Go shared-library group (Issue #1133) covers the ORT the Go runtime
 actually loads. `go.mod` pins only the `onnxruntime_go` binding (floor
 group); the shared library comes from the official NuGet package, and its
-version is written out in five places:
+version is written out in six places:
 
 | Site | Shape |
 |------|-------|
@@ -53,6 +53,7 @@ version is written out in five places:
 | `.github/workflows/runtime-parity-deep.yml` | `env.ORT_VERSION` |
 | `.github/workflows/public-base-runtime.yml` | `env.ORT_VERSION` |
 | `.github/workflows/multi-runtime-rtf.yml` (`Download ONNX Runtime for Go` step only) | `./.github/actions/ort-cache` `version: 'X.Y.Z'` |
+| `.github/workflows/onnx-released-runtime.yml` | `env.ORT_VERSION` |
 | `src/go/docker/Dockerfile` | `ARG ORT_VERSION=X.Y.Z` |
 
 Each site must yield exactly the `go-ci.yml` version; a site that yields
@@ -136,7 +137,7 @@ When bumping the C++ canonical ORT version (e.g. 1.20.0 → 1.22.0):
      Issue #418, so it is not a pin site.)
    * C#: 5 csproj files (`PiperPlus.{Core,Cli,Cli.Tests,Core.Tests,Bench}`).
    * Go: `src/go/go.mod`, and the ORT shared library of the Go
-     shared-library group (the 5 sites above; add the new package's SHA-512
+     shared-library group (the 6 sites above; add the new package's SHA-512
      to `scripts/install_onnxruntime_nuget.sh` and update `ORT_SHA512` of
      `src/go/docker/Dockerfile`).
    * WASM: `src/wasm/openjtalk-web/package.json` peerDependencies.
