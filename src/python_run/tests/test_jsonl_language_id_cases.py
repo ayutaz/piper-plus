@@ -1,4 +1,5 @@
-"""The runtime CLI reads a JSONL line's ``language_id`` as the shared cases say.
+"""The runtime CLI reads a JSONL line's ``language_id`` / ``language`` as the
+shared cases say.
 
 docs/spec/cli-flag-contract.toml ``[language_resolution]``: the cases come
 from ``tests/fixtures/onnx_io_kinds/jsonl_language_id_cases.json`` (made by
@@ -11,8 +12,11 @@ and ``--streaming --json-input``.
 - ``warn``: one warning line on stderr, exit 0, audio, the graph's ``lid``
   gets ``expect.lid`` (0). The runtime CLI has no ``--quiet``.
 - ``pass``: no stderr line, exit 0, audio, ``lid`` gets ``expect.lid``.
-- ``error``: one stderr line, non-zero exit, no audio (an existing output
-  file is left as it was) and no inference.
+- ``error``: one stderr line starting with ``expect.line_prefix``
+  (``piper-plus: language_id: out-of-range`` for an id,
+  ``unknown-language-code`` for a code), ending in ``[JSONL line 1]``,
+  exit 1, no audio (an existing output file is left as it was) and no
+  inference.
 
 The model and config are copied to a temporary directory: nothing is written
 to the fixture directory.
@@ -57,6 +61,14 @@ LOG_PREFIXES = ("INFO:", "DEBUG:")
 
 def ORT_LOG(line: str) -> bool:  # noqa: N802 — reads as a constant predicate
     return "[I:onnxruntime" in line or "[W:onnxruntime" in line
+
+
+def _named_value(line: dict) -> str:
+    """What an error line names: the line's ``language_id``, else its
+    ``language`` code (quoted)."""
+    if line.get("language_id") is not None:
+        return str(line["language_id"])
+    return repr(line["language"])
 
 
 # What an existing output file holds before an error case runs.
@@ -153,9 +165,11 @@ def test_cli_jsonl_language_id_case(
     assert not any("Traceback" in line for line in err_lines), err_lines
 
     if expect["result"] == "error":
-        assert status != 0, err_lines
+        assert status == 1, err_lines
         assert len(err_lines) == 1, err_lines
-        assert str(case["jsonl"]["language_id"]) in err_lines[0], err_lines
+        assert err_lines[0].startswith(expect["line_prefix"]), err_lines
+        assert err_lines[0].endswith("[JSONL line 1]"), err_lines
+        assert _named_value(case["jsonl"]) in err_lines[0], err_lines
         assert feed_spy == [], "the line was synthesized"
         assert out.read_bytes() == EXISTING_BYTES
         assert captured.out == b""
@@ -202,7 +216,8 @@ def test_cli_jsonl_language_id_error_case_process(case, entry, tmp_path):
         for line in stderr.splitlines()
         if line.strip() and not line.startswith(LOG_PREFIXES) and not ORT_LOG(line)
     ]
-    assert proc.returncode != 0, stderr
+    assert proc.returncode == 1, stderr
     assert len(err_lines) == 1, err_lines
+    assert err_lines[0].startswith(case["expect"]["line_prefix"]), err_lines
     assert proc.stdout == b""
     assert out.read_bytes() == EXISTING_BYTES

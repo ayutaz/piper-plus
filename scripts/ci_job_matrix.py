@@ -332,8 +332,22 @@ class Job:
         return f"{self.workflow}::{self.name}"
 
 
+# The self-hosted labels of the external macOS runners and the OS each runs
+# (docs/ci/macos-runner-distribution.md). A GitHub-hosted label names its OS
+# ("macos-15"); these do not all do, so "getmac-sequoia" read as unknown and
+# left the PR / dev macOS job lists. .github/actionlint.yaml lists the same
+# labels (tests/scripts/test_macos_external_runner_routing.py).
+EXTERNAL_RUNNER_OS = {
+    "getmac-sequoia": "macos",
+    "groundbox-macos-6vcpu": "macos",
+}
+
+
 def _os_of(runs_on: Any) -> str:
     text = json.dumps(runs_on).lower()
+    for label, os_name in EXTERNAL_RUNNER_OS.items():
+        if label in text:
+            return os_name
     if "macos" in text:
         return "macos"
     if "windows" in text:
@@ -423,14 +437,15 @@ def _flat(items: Any) -> list[str]:
 
 
 def _paths_filter_outputs(
-    job: dict, files: list[str] | None, event: str
+    job: dict, files: list[str] | None, event: str, vars: dict | None = None
 ) -> dict | None:
     """Outputs of a job that runs dorny/paths-filter.
 
     Each filter reads ``'true'`` / ``'false'`` and ``changes`` is the JSON list
     of the filters that matched, as the action sets them. ``files=None``
     (paths ignored) matches every filter. The job's ``outputs`` are evaluated
-    against those step outputs.
+    against those step outputs and ``vars`` (an output can pick the macOS
+    runner from a repository variable).
     """
     for step in job.get("steps") or []:
         if "dorny/paths-filter" not in str(step.get("uses", "")):
@@ -443,7 +458,7 @@ def _paths_filter_outputs(
         ]
         values = {name: "true" if name in matched else "false" for name in filters}
         values["changes"] = json.dumps(matched)
-        ctx = _context(event, {})
+        ctx = _context(event, {}, vars=vars)
         ctx["steps"] = {step.get("id", "changes"): {"outputs": values}}
         outputs = {}
         for key, expr in (job.get("outputs") or {}).items():
@@ -535,7 +550,7 @@ def _jobs_of(
     all_jobs = doc.get("jobs") or {}
     needs = _Needs()
     for jid, j in all_jobs.items():
-        outs = _paths_filter_outputs(j, files, event)
+        outs = _paths_filter_outputs(j, files, event, vars)
         if outs is not None:
             needs[jid] = {"outputs": outs, "result": "success"}
     for job_id, job in all_jobs.items():

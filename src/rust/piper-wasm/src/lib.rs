@@ -237,6 +237,10 @@ pub struct WasmPhonemizer {
     /// The codes of the model's `language_id_map`, in the order
     /// `getSupportedLanguages()` returns them.
     languages: Vec<String>,
+    /// Whether the config has a (non-empty) `language_id_map`. Without one a
+    /// language code no G2P reads is an error
+    /// ([`WasmPhonemizer::check_language`]).
+    has_language_map: bool,
 }
 
 /// The phonemizer config.json's `phoneme_type` selects (#1082), as the
@@ -419,6 +423,7 @@ impl WasmPhonemizer {
                 phoneme_id_map: config.phoneme_id_map,
                 encoder,
                 languages: vec!["ja".to_string()],
+                has_language_map: !config.language_id_map.is_empty(),
             });
         }
 
@@ -469,6 +474,7 @@ impl WasmPhonemizer {
             phoneme_id_map: config.phoneme_id_map,
             encoder,
             languages: model_languages,
+            has_language_map: !config.language_id_map.is_empty(),
         })
     }
 
@@ -817,10 +823,16 @@ impl WasmPhonemizer {
     /// `Err(message)` when `code` (a Portuguese dialect code counts as `pt`)
     /// is not in the model's `language_id_map` (Issue #1019 / #1399).
     ///
-    /// An openjtalk model reads every text as Japanese and has no
-    /// `language_id_map`, so any code goes on (`no_map` of
-    /// `docs/spec/cli-flag-contract.toml` `[language_resolution]`).
+    /// Without a `language_id_map`, a code no G2P of this runtime reads
+    /// (`xx`) is `piper-plus: language_id: unknown-language-code (...)`
+    /// (`docs/spec/cli-flag-contract.toml` `[language_resolution]`
+    /// no_map_unknown_text_code), for an openjtalk model too. An openjtalk
+    /// model reads every text as Japanese, so any code a G2P reads goes on
+    /// (`no_map_openjtalk`).
     fn check_language(&self, code: &str) -> Result<(), String> {
+        if !self.has_language_map {
+            piper_plus::config::check_g2p_language_code(code).map_err(|e| e.to_string())?;
+        }
         if matches!(self.backend, Backend::OpenJTalk(_)) {
             return Ok(());
         }
@@ -1171,6 +1183,37 @@ mod tests {
         let mut empty: serde_json::Value = serde_json::from_str(&make_test_config()).unwrap();
         empty["language_id_map"] = serde_json::json!({});
         assert!(WasmPhonemizer::new(&empty.to_string()).is_ok());
+    }
+
+    /// `docs/spec/cli-flag-contract.toml` `[language_resolution]`
+    /// config_counts: num_speakers (0, absent) and num_languages (0, absent,
+    /// or disagreeing with language_id_map, as the producer's
+    /// `max(id) + 1` does for a sparse map) never stop a config from
+    /// loading. The languages are the map's codes.
+    #[test]
+    fn test_constructor_ignores_the_speaker_and_language_counts() {
+        let base: serde_json::Value = serde_json::from_str(&make_multilingual_config()).unwrap();
+        let patches = [
+            serde_json::json!({"num_languages": 3, "language_id_map": {"ja": 0, "en": 1}}),
+            serde_json::json!({"num_languages": 1, "language_id_map": {"ja": 0, "en": 1}}),
+            serde_json::json!({"num_languages": 3, "language_id_map": {"ja": 0, "en": 2}}),
+            serde_json::json!({"num_languages": 0, "language_id_map": {"ja": 0, "en": 1}}),
+            serde_json::json!({"num_speakers": 0}),
+        ];
+        for patch in patches {
+            let mut config = base.clone();
+            for (key, value) in patch.as_object().unwrap() {
+                config[key] = value.clone();
+            }
+            let phonemizer = WasmPhonemizer::new(&config.to_string())
+                .unwrap_or_else(|_| panic!("{patch} must load"));
+            assert!(!phonemizer.get_supported_languages().is_empty(), "{patch}");
+        }
+        let mut absent = base.clone();
+        let map = absent.as_object_mut().unwrap();
+        map.remove("num_speakers");
+        map.remove("num_languages");
+        assert!(WasmPhonemizer::new(&absent.to_string()).is_ok());
     }
 
     #[test]
@@ -2118,6 +2161,41 @@ mod tests {
             assert_eq!(empty.phoneme_ids, auto.phoneme_ids, "{text}");
             assert_eq!(empty.prosody_features, auto.prosody_features, "{text}");
         }
+    }
+
+    /// `[language_resolution]` no_map_unknown_text_code: a model without a
+    /// `language_id_map` (openjtalk, multilingual, `{}`) stops a code no G2P
+    /// reads with the unknown-language-code line; a code a G2P reads goes on
+    /// for openjtalk (read as Japanese).
+    #[test]
+    fn test_check_language_stops_unknown_codes_without_a_map() {
+        let openjtalk = WasmPhonemizer::new(&openjtalk_config(serde_json::json!({
+            "^": [1], "_": [0], "$": [2], "a": [4]
+        })))
+        .unwrap();
+        let mut multilingual: serde_json::Value =
+            serde_json::from_str(&make_multilingual_config()).unwrap();
+        multilingual
+            .as_object_mut()
+            .unwrap()
+            .remove("language_id_map");
+        let mut empty = multilingual.clone();
+        empty["language_id_map"] = serde_json::json!({});
+        let map_less = WasmPhonemizer::new(&multilingual.to_string()).unwrap();
+        let empty_map = WasmPhonemizer::new(&empty.to_string()).unwrap();
+        for p in [&openjtalk, &map_less, &empty_map] {
+            for code in ["xx", "de", "ja-en"] {
+                let message = p.check_language(code).unwrap_err();
+                assert!(
+                    message.starts_with("piper-plus: language_id: unknown-language-code ("),
+                    "{code}: {message}"
+                );
+            }
+        }
+        for code in ["ja", "en", "ko", "pt-PT"] {
+            assert_eq!(openjtalk.check_language(code), Ok(()), "{code}");
+        }
+        assert_eq!(map_less.check_language("en"), Ok(()));
     }
 
     /// A combined code (`ja-en`, `es-pt-PT`) is not one language of the map

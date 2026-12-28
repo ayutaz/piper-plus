@@ -11,6 +11,7 @@
 #include <fstream>
 #include <limits>
 #include <locale>
+#include <mutex>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -308,8 +309,15 @@ void parseSynthesisConfig(json &configRoot, SynthesisConfig &synthesisConfig) {
 } /* parseSynthesisConfig */
 
 void parseModelConfig(json &configRoot, ModelConfig &modelConfig) {
-
-  modelConfig.numSpeakers = configRoot["num_speakers"].get<SpeakerId>();
+    // num_speakers / num_languages, absent (or null) or 0, never stop a config
+    // from loading: the graph says which inputs it takes
+    // (docs/spec/cli-flag-contract.toml [language_resolution] config_counts).
+    // An absent num_speakers reads as 1, as the training side's config does.
+    if (configRoot.contains("num_speakers") && !configRoot["num_speakers"].is_null()) {
+        modelConfig.numSpeakers = configRoot["num_speakers"].get<SpeakerId>();
+    } else {
+        modelConfig.numSpeakers = 1;
+    }
 
   if (configRoot.contains("speaker_id_map")) {
     if (!modelConfig.speakerIdMap) {
@@ -325,22 +333,21 @@ void parseModelConfig(json &configRoot, ModelConfig &modelConfig) {
   }
 
   // Parse num_languages (default: 1 for monolingual models)
-  if (configRoot.contains("num_languages")) {
-    modelConfig.numLanguages = configRoot["num_languages"].get<int>();
+  if (configRoot.contains("num_languages") && !configRoot["num_languages"].is_null()) {
+      modelConfig.numLanguages = configRoot["num_languages"].get<int>();
   }
 
-  // Parse language_id_map: {"ja": 0, "en": 1, ...}
-  if (configRoot.contains("language_id_map")) {
-    if (!modelConfig.languageIdMap) {
-      modelConfig.languageIdMap.emplace();
-    }
-
-    auto languageIdMapValue = configRoot["language_id_map"];
-    for (auto &langItem : languageIdMapValue.items()) {
-      std::string langCode = langItem.key();
-      (*modelConfig.languageIdMap)[langCode] =
-          langItem.value().get<LanguageId>();
-    }
+  // Parse language_id_map: {"ja": 0, "en": 1, ...}. An empty map ({}) is no
+  // map ([language_resolution] empty_map): a model without languages, not
+  // one whose every code is unknown.
+  if (configRoot.contains("language_id_map") && !configRoot["language_id_map"].is_null()) {
+      std::map<std::string, LanguageId> languageIdMap;
+      for (auto& langItem : configRoot["language_id_map"].items()) {
+          languageIdMap[langItem.key()] = langItem.value().get<LanguageId>();
+      }
+      if (!languageIdMap.empty()) {
+          modelConfig.languageIdMap = std::move(languageIdMap);
+      }
   }
 
 } /* parseModelConfig */
@@ -504,7 +511,22 @@ void loadModel(std::string modelPath, ModelSession &session,
   auto modelPathStr = modelPath.c_str();
 #endif
 
-  session.onnx = Ort::Session(session.env, modelPathStr, session.options);
+  // A model file that is not there, or that onnxruntime cannot load, is one
+  // contract line (docs/spec/inference-input-contract.toml [model_file]):
+  // "piper-plus: model: missing (<path>)" / "...: invalid-onnx (<path>:
+  // <reason>)". The C API returns it with PIPER_PLUS_ERR_MODEL.
+  {
+      std::error_code existsError;
+      if (!std::filesystem::exists(std::filesystem::path(modelPath), existsError)) {
+          throw std::runtime_error("piper-plus: model: missing (" + modelPath + ")");
+      }
+  }
+  try {
+      session.onnx = Ort::Session(session.env, modelPathStr, session.options);
+  } catch (const Ort::Exception& e) {
+      throw std::runtime_error("piper-plus: model: invalid-onnx (" + modelPath + ": " + e.what() +
+                               ")");
+  }
 
   auto endTime = std::chrono::steady_clock::now();
   spdlog::debug("Loaded onnx model in {} second(s)",
@@ -569,6 +591,7 @@ void loadModel(std::string modelPath, ModelSession &session,
     }
   }
 
+  session.hasSpeakerEmbeddingMask = hasSpeakerEmbeddingMaskTensor;
   session.speakerEmbeddingGraphDim.reset();
   session.speakerEmbeddingDim = 0;
   if (hasSpeakerEmbeddingTensor) {
@@ -650,7 +673,21 @@ void loadVoice(PiperConfig &config, std::string modelPath,
   if (!modelConfigFile.is_open()) {
     throw std::runtime_error("Failed to open model config file: " + modelConfigPath);
   }
-  voice.configRoot = json::parse(modelConfigFile);
+  // A config.json that is not JSON is one contract line
+  // (docs/spec/inference-input-contract.toml [config_file.error_codes]
+  // invalid-json), not nlohmann's own text: the CLI prints it as its one
+  // error line and the C API returns it with PIPER_PLUS_ERR_CONFIG.
+  try {
+      voice.configRoot = json::parse(modelConfigFile);
+  } catch (const json::parse_error& e) {
+      throw std::runtime_error("piper-plus: config: invalid-json (" + modelConfigPath + ": " +
+                               e.what() + ")");
+  }
+  if (!voice.configRoot.is_object()) {
+      throw std::runtime_error("piper-plus: config: invalid-json (" + modelConfigPath +
+                               ": the top level is " + voice.configRoot.type_name() +
+                               ", expected an object)");
+  }
 
   parsePhonemizeConfig(voice.configRoot, voice.phonemizeConfig);
   parseSynthesisConfig(voice.configRoot, voice.synthesisConfig);
@@ -675,11 +712,16 @@ void loadVoice(PiperConfig &config, std::string modelPath,
     spdlog::debug("Voice contains {} language(s)", voice.modelConfig.numLanguages);
   }
 
-  // Validate language_id_map for multilingual models
-  if (voice.phonemizeConfig.phonemeType == MultilingualPhonemes) {
-    if (!voice.modelConfig.languageIdMap || voice.modelConfig.languageIdMap->empty()) {
-      spdlog::warn("Multilingual model missing language_id_map, defaulting to ja+en");
-    }
+  // A multilingual phoneme_type without a language_id_map segments text into
+  // ja and en (phonemizeText). Not a warning: the run that gives a language
+  // warns once that it is not passed as an id
+  // ([language_resolution] no_map / library_no_map_warning), and a run
+  // without a language gets no warning (no_map).
+  if (voice.phonemizeConfig.phonemeType == MultilingualPhonemes &&
+      !voice.modelConfig.languageIdMap) {
+      spdlog::debug(
+          "Multilingual phoneme_type without a language map: text is segmented "
+          "into ja and en");
   }
 
   spdlog::debug("Voice contains {} speaker(s)", voice.modelConfig.numSpeakers);
@@ -856,6 +898,36 @@ void checkSpeakerEmbeddingWidth(const std::vector<float>& embedding, const Model
     }
 }
 
+void checkSpeakerId(int64_t speakerId, const ModelConfig& modelConfig) {
+    if (speakerId < 0) {
+        throw std::invalid_argument("piper-plus: speaker_id: out-of-range (got " +
+                                    std::to_string(speakerId) + "; a speaker id is >= 0)");
+    }
+    if (modelConfig.numSpeakers > 1 && speakerId >= modelConfig.numSpeakers) {
+        throw std::invalid_argument("piper-plus: speaker_id: out-of-range (got " +
+                                    std::to_string(speakerId) + "; expected [0, " +
+                                    std::to_string(modelConfig.numSpeakers) + "))");
+    }
+}
+
+namespace {
+// The voices already told that they synthesize without a speaker embedding
+// (inference-input-contract.toml [speaker_embedding.no_embedding_warning]: at
+// most once per loaded voice, through spdlog so --quiet silences it; it used
+// to go to std::cerr for every synthesis). Keyed by the session's address
+// rather than a new ModelSession field, so the struct's layout stays as it is.
+std::mutex g_noEmbeddingWarnedMutex;
+std::set<const ModelSession*> g_noEmbeddingWarned;
+
+void warnNoEmbeddingOnce(const ModelSession& session) {
+    {
+        std::lock_guard<std::mutex> lock(g_noEmbeddingWarnedMutex);
+        if (!g_noEmbeddingWarned.insert(&session).second) return;
+    }
+    spdlog::warn("Model expects 'speaker_embedding' but none provided; using zero vector");
+}
+}  // namespace
+
 // Buffers (phonemeIdsBuf, etc.) are written by this function and MUST remain
 // alive until after session.onnx.Run() returns, because Ort::Value::CreateTensor
 // holds a raw pointer into them.
@@ -932,9 +1004,7 @@ buildInputTensors(
   // Both feed vectors of session.speakerEmbeddingDim, resolved at load.
   if (session.hasSpeakerEmbedding) {
       if (inputs.speakerEmbedding.empty()) {
-          std::cerr
-              << "WARNING: Model expects 'speaker_embedding' but none provided; using zero vector"
-              << std::endl;
+          warnNoEmbeddingOnce(session);
           speakerEmbBuf.assign(static_cast<size_t>(session.speakerEmbeddingDim), 0.0f);
       } else {
           speakerEmbBuf = inputs.speakerEmbedding;  // copy
@@ -967,9 +1037,12 @@ buildInputTensors(
   // When `inputs.speakerEmbedding` is non-empty (its width was checked above),
   // it is fed with mask=1 → voice cloning path active.
   // Otherwise feed zero embedding + mask=0 → model falls back to emb_g(sid).
+  // The mask is fed whenever the graph declares it, also without a
+  // speaker_embedding input (hasSpeakerEmbeddingMask), as the Rust, Go, C# and
+  // npm runtimes do: 1 when the caller gives an embedding, else 0.
+  const bool haveProvidedEmb = !inputs.speakerEmbedding.empty();
   if (session.hasSpeakerEmbeddingInput) {
       const int64_t embDim = session.speakerEmbeddingDim;
-      const bool haveProvidedEmb = !inputs.speakerEmbedding.empty();
       if (haveProvidedEmb) {
           speakerEmbeddingBuf = inputs.speakerEmbedding;  // copy
       } else {
@@ -980,14 +1053,14 @@ buildInputTensors(
     tensors.push_back(Ort::Value::CreateTensor<float>(
         memoryInfo, speakerEmbeddingBuf.data(), speakerEmbeddingBuf.size(),
         embShape.data(), embShape.size()));
-
-    speakerEmbeddingMaskBuf = {haveProvidedEmb ? int64_t{1} : int64_t{0}};
-    std::vector<int64_t> maskShape{1, 1};
-    names.push_back("speaker_embedding_mask");
-    tensors.push_back(Ort::Value::CreateTensor<int64_t>(
-        memoryInfo, speakerEmbeddingMaskBuf.data(),
-        speakerEmbeddingMaskBuf.size(),
-        maskShape.data(), maskShape.size()));
+  }
+  if (session.hasSpeakerEmbeddingInput || session.hasSpeakerEmbeddingMask) {
+      speakerEmbeddingMaskBuf = {haveProvidedEmb ? int64_t{1} : int64_t{0}};
+      std::vector<int64_t> maskShape{1, 1};
+      names.push_back("speaker_embedding_mask");
+      tensors.push_back(Ort::Value::CreateTensor<int64_t>(
+          memoryInfo, speakerEmbeddingMaskBuf.data(), speakerEmbeddingMaskBuf.size(),
+          maskShape.data(), maskShape.size()));
   }
 
   return {std::move(tensors), std::move(names)};
@@ -1063,6 +1136,18 @@ void notifyConditioningFeed(const char* stage, const std::vector<const char*>& n
 void setConditioningFeedObserver(
     std::function<void(const std::string& stage, const ConditioningFeed& feed)> observer) {
     g_conditioningFeedObserver = std::move(observer);
+}
+
+ConditioningFeed conditioningFeedOf(const InferenceInputs& inputs, const ModelSession& session) {
+    auto memoryInfo = Ort::MemoryInfo::CreateCpu(OrtAllocatorType::OrtArenaAllocator,
+                                                 OrtMemType::OrtMemTypeDefault);
+    std::vector<int64_t> phonemeIdsBuf, phonemeIdLengthsBuf, sidBuf, lidBuf, prosodyBuf,
+        speakerEmbeddingMaskBuf;
+    std::vector<float> scalesBuf, speakerEmbeddingBuf, speakerEmbBuf;
+    auto [tensors, names] = buildInputTensors(
+        inputs, session, memoryInfo, phonemeIdsBuf, phonemeIdLengthsBuf, scalesBuf, sidBuf, lidBuf,
+        prosodyBuf, speakerEmbeddingBuf, speakerEmbeddingMaskBuf, speakerEmbBuf);
+    return readConditioningFeed(names, tensors);
 }
 
 std::string conditioningFeedJson(const ConditioningFeed& feed) {

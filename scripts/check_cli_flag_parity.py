@@ -59,6 +59,12 @@ warns and goes on unless --quiet, an empty code means "not given", ...) and
 names one test per ``common`` CLI that pins it; the rules must keep those
 values and every named test must exist.
 
+``[speaker_resolution]`` states how the speaker flags combine (B-2: --speaker
+with --speaker-embedding feeds both, a JSONL line wins over the flag, a
+negative id is out-of-range) and ``[[output_timing.known_differences]]``
+records that the timing file names are each CLI's own; the rule values and
+the known difference ids are pinned.
+
 A flag with a ``default`` in the contract also has ``default_pins``: one
 regex per runtime source whose first group must equal that default
 (Issue #1074, where Python's ``--sentence-silence`` default drifted to 0.0).
@@ -498,7 +504,17 @@ LANGUAGE_RESOLUTION_RULES = {
     "quiet": "no-warning",
     "empty_code": "unspecified",
     "combined_codes": "error-if-any-unknown",
+    # B-5: a map-less phoneme_type "openjtalk" model reads Japanese.
+    "no_map_openjtalk": "warn-and-read-japanese",
     "numeric_id_over_http": "400",
+    # B-3: the language set, the config counts and the line's code.
+    "language_set": "map-values-else-num-languages-range-else-none",
+    "empty_map": "no-map",
+    "config_counts": "never-reject",
+    "jsonl_language_code": "same-as-language-flag",
+    "jsonl_text_line": "line-picks-g2p-and-lid-language-id-wins",
+    "no_map_unknown_text_code": "error",
+    "library_no_map_warning": "once-per-voice",
     # The ids of the [[language_resolution.known_differences]] rows.
     "known_differences": ["wyoming-per-request-language", "npm-map-less-japanese"],
 }
@@ -558,6 +574,63 @@ def _jsonl_language_id_failures(
                 f"  FAIL [language_resolution.jsonl_language_id] has no test for {runtime!r}"
             )
     return failures
+
+
+# [speaker_resolution] (B-2 D3 / D4 / D5): the rules it must state.
+SPEAKER_RESOLUTION_RULES = {
+    "speaker_with_embedding": "both-fed",
+    "line_over_flag": "line",
+    "negative": "out-of-range",
+    "upper_bound": "num-speakers-above-1",
+}
+
+# The ids of the [[output_timing.known_differences]] rows (B-5: the timing
+# file names for several utterances are each CLI's own, on purpose).
+OUTPUT_TIMING_KNOWN_DIFFERENCES = ["per-runtime-timing-file-names"]
+
+
+def _lists_flags(contract: dict, *flags: str) -> bool:
+    listed = {entry.get("flag") for entry in contract.get("flags", [])}
+    return all(flag in listed for flag in flags)
+
+
+def _speaker_resolution_failures(contract: dict, root: Path = REPO_ROOT) -> list[str]:
+    """[speaker_resolution] keeps the B-2 rules and names an existing fixture.
+
+    Applies to a contract that lists the ``speaker-embedding`` flag.
+    """
+    if not _lists_flags(contract, "speaker-embedding"):
+        return []
+    section = contract.get("speaker_resolution")
+    if not isinstance(section, dict):
+        return ["  FAIL [speaker_resolution] is missing"]
+    failures = [
+        f"  FAIL [speaker_resolution].{key} must be {value!r}, got {section.get(key)!r}"
+        for key, value in SPEAKER_RESOLUTION_RULES.items()
+        if section.get(key) != value
+    ]
+    fixture = section.get("fixture")
+    if not isinstance(fixture, str) or not (root / fixture).is_file():
+        failures.append(f"  FAIL [speaker_resolution].fixture missing: {fixture!r}")
+    return failures
+
+
+def _output_timing_failures(contract: dict) -> list[str]:
+    """[[output_timing.known_differences]] keeps its pinned rows.
+
+    Applies to a contract that lists ``output-timing`` and ``json-input`` (the
+    names differ only when one run writes several utterances).
+    """
+    if not _lists_flags(contract, "output-timing", "json-input"):
+        return []
+    rows = contract.get("output_timing", {}).get("known_differences", [])
+    ids = [row.get("id") if isinstance(row, dict) else row for row in rows]
+    if ids != OUTPUT_TIMING_KNOWN_DIFFERENCES:
+        return [
+            "  FAIL [[output_timing.known_differences]] ids must be "
+            f"{OUTPUT_TIMING_KNOWN_DIFFERENCES!r}, got {ids!r}"
+        ]
+    return []
 
 
 def _language_resolution_failures(contract: dict, root: Path = REPO_ROOT) -> list[str]:
@@ -699,7 +772,11 @@ def main(argv: list[str] | None = None) -> int:
         for msg in help_failures:
             print(msg, file=sys.stderr)
 
-    resolution_failures = _language_resolution_failures(contract)
+    resolution_failures = (
+        _language_resolution_failures(contract)
+        + _speaker_resolution_failures(contract)
+        + _output_timing_failures(contract)
+    )
     failures.extend(resolution_failures)
     for msg in resolution_failures:
         print(msg, file=sys.stderr)

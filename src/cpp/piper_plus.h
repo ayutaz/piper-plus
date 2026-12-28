@@ -134,7 +134,13 @@ typedef struct PiperPlusConfig {
  *        speaker_embedding_dim when the voice is loaded); another width makes
  *        synthesis fail with "piper-plus: speaker_embedding: wrong-dim". */
 typedef struct PiperPlusSynthOptions {
-    int32_t speaker_id;                 /* Speaker index (default: 0) */
+    /* Speaker index (default: 0). -1 means "not given": the default
+     * speaker 0. -2 and below, and an index >= num_speakers when the config
+     * gives num_speakers > 1, make synthesis return PIPER_PLUS_ERR_TEXT
+     * before it runs the model, with piper_plus_get_last_error() starting
+     * "piper-plus: speaker_id: out-of-range". A config with num_speakers 1
+     * or none sets no upper bound. */
+    int32_t speaker_id;
     int32_t language_id;                /* Language index (-1 = the language of
                                            piper_plus_set_language, else auto-detect;
                                            default: -1) */
@@ -152,6 +158,8 @@ typedef struct PiperPlusSynthOptions {
      * synthesis return PIPER_PLUS_ERR before it runs the model, with
      * piper_plus_get_last_error() starting
      * "piper-plus: speaker_embedding: wrong-dim". */
+    /* 0 with a non-NULL speaker_embedding is "no embedding" too (the ABI's
+     * mark; the other runtimes refuse an empty embedding with wrong-dim). */
     int32_t      speaker_embedding_dim; /* Number of elements in speaker_embedding (0 = disabled) */
     int32_t _reserved[5];               /* Must be zero */
 } PiperPlusSynthOptions;
@@ -241,11 +249,15 @@ PIPER_PLUS_API int32_t piper_plus_language_id(
  *      European Portuguese; any other index reads as if nothing were set).
  *
  *  @return PIPER_PLUS_OK; PIPER_PLUS_ERR_TEXT when the model's
- *          language_id_map lacks the code (piper_plus_get_last_error names
+ *          language_id_map lacks the code (piper_plus_get_last_error is
+ *          "piper-plus: language_id: unknown-language-code (...)", naming
  *          the code and the codes the model has) and the language is left as
  *          it was; PIPER_PLUS_ERR on a NULL engine. A model without a
- *          language_id_map logs a warning and returns PIPER_PLUS_OK: no index
- *          is passed, only the dialect is kept.
+ *          language_id_map (or with an empty one) logs a warning, once per
+ *          engine, and returns PIPER_PLUS_OK: no index is passed, only the
+ *          dialect is kept. Without a map, a code that no phonemizer of the
+ *          runtime reads (e.g. "xx") is PIPER_PLUS_ERR_TEXT with
+ *          "piper-plus: language_id: unknown-language-code (...)".
  *  @threading Same contract as the other engine calls (one thread per
  *             engine). */
 PIPER_PLUS_API PiperPlusStatus piper_plus_set_language(PiperPlusEngine* engine,
@@ -483,7 +495,9 @@ typedef struct PiperPlusPhonemeResult {
  *  pt / pt-BR / pt-br read Brazilian and pt-PT / pt-pt European Portuguese,
  *  all with the language "pt". A code that the model's language_id_map
  *  lacks returns PIPER_PLUS_ERR_TEXT (the message names the available
- *  codes); a model without a language_id_map logs a warning and goes on. */
+ *  codes); a model without a language_id_map logs a warning (once per
+ *  engine) and goes on, except for a code no phonemizer reads (e.g. "xx"),
+ *  which is PIPER_PLUS_ERR_TEXT. */
 PIPER_PLUS_API PiperPlusStatus piper_plus_phonemize(
     PiperPlusEngine         *engine,
     const char              *text,

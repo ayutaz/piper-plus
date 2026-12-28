@@ -217,12 +217,38 @@ class TestTimingEndpointLanguageResolution:
         assert resp.status_code == 200
         assert captured["language_id"] == 3
 
-    def test_numeric_language_id_with_no_map_passes_through(self, mock_timing_result):
-        """Without a language_id_map, numeric ids are passed through unchanged."""
+    def test_numeric_language_id_with_no_map_and_no_languages_is_dropped(
+        self, mock_timing_result
+    ):
+        """Without a language_id_map and num_languages <= 1 the id selects no
+        language: lid 0 (``None``) and the voice's no_map warning
+        (cli-flag-contract.toml [language_resolution.http_language_id])."""
         client, captured = self._build(mock_timing_result, None)
         resp = client.get("/api/phoneme-timing?text=hello&language_id=5")
         assert resp.status_code == 200
-        assert captured["language_id"] == 5
+        assert captured["language_id"] is None
+
+    def test_numeric_language_id_with_no_map_takes_num_languages(
+        self, mock_timing_result
+    ):
+        """Without a map but num_languages N > 1: [0, N) is fed, outside 400."""
+        voice = _make_voice(mock_timing_result, language_id_map=None)
+        voice.config.num_languages = 6
+        captured: dict = {}
+
+        def _synth(text, **kwargs):
+            captured["language_id"] = kwargs.get("language_id")
+            return (b"fake-wav", mock_timing_result)
+
+        voice.synthesize_with_timing.side_effect = _synth
+        client = TestClient(create_app(voice, synthesize_args={}))
+        resp = client.get("/api/phoneme-timing?text=hello&language_id=5")
+        assert resp.status_code == 200
+        assert captured.pop("language_id") == 5
+        resp = client.get("/api/phoneme-timing?text=hello&language_id=6")
+        assert resp.status_code == 400
+        assert resp.json()["error"].startswith("piper-plus: language_id: out-of-range")
+        assert "language_id" not in captured
 
     def test_out_of_range_language_id_is_400(self, mock_timing_result):
         """language_id outside the configured map is an error."""
@@ -245,11 +271,14 @@ class TestTimingEndpointLanguageResolution:
         assert resp.status_code == 200
         assert captured["language_id"] == 2
 
-    def test_invalid_language_id_falls_back_to_none(self, mock_timing_result):
+    def test_invalid_language_id_is_400_wrong_dtype(self, mock_timing_result):
+        # [language_resolution.http_language_id] not_an_integer (B-3); it
+        # was read as "not given" before.
         client, captured = self._build(mock_timing_result, None)
         resp = client.get("/api/phoneme-timing?text=hello&language_id=not-an-int")
-        assert resp.status_code == 200
-        assert captured["language_id"] is None
+        assert resp.status_code == 400
+        assert resp.json()["error"].startswith("piper-plus: language_id: wrong-dtype")
+        assert "language_id" not in captured
 
     def test_unknown_language_code_is_400(self, mock_timing_result):
         # A code the map does not have is an error (Issue #1019 rule 3).
@@ -524,7 +553,9 @@ class TestInternalErrorResponses:
         assert response.status_code == 500
         assert response.json() == {"error": "Internal server error"}
         assert "secret timing detail" not in response.text
-        assert any("Timing synthesis failed" in record.message for record in caplog.records)
+        assert any(
+            "Timing synthesis failed" in record.message for record in caplog.records
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -630,12 +661,11 @@ class TestTimingEndpointSpeakerEmbedding:
 
         assert response.status_code == 400
         assert response.json()["error"] == (
-            "speaker_embedding must be valid base64-encoded float32 data"
+            "piper-plus: speaker_embedding: wrong-dtype (speaker_embedding must be a "
+            "flat list of finite numbers or base64-encoded float32 data)"
         )
 
-    def test_speaker_embedding_non_numeric_values_return_400(
-        self, mock_timing_result
-    ):
+    def test_speaker_embedding_non_numeric_values_return_400(self, mock_timing_result):
         client, _captured = self._build(mock_timing_result)
         response = client.post(
             "/api/phoneme-timing",
@@ -644,7 +674,8 @@ class TestTimingEndpointSpeakerEmbedding:
 
         assert response.status_code == 400
         assert response.json()["error"] == (
-            "speaker_embedding must be a list of numbers or base64-encoded string"
+            "piper-plus: speaker_embedding: wrong-dtype (speaker_embedding must be a "
+            "flat list of finite numbers or base64-encoded float32 data)"
         )
 
     def test_speaker_embedding_omitted_falls_back_to_speaker_id(

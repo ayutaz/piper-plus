@@ -1266,7 +1266,14 @@ fn voice_language_codes_resolve_through_the_map_without_num_languages() {
         };
         let before = runs.load(Ordering::Relaxed);
         match voice.synthesize_with_params("hello", &params) {
-            Err(PiperError::UnsupportedLanguage { code: message }) => {
+            Err(e @ PiperError::UnsupportedLanguage { .. }) => {
+                // `[language_id.error_codes]`: the error is the one coded
+                // line (B-2 D9), also as the error's Display.
+                let message = e.to_string();
+                assert!(
+                    message.starts_with(piper_plus::config::UNKNOWN_LANGUAGE_CODE_PREFIX),
+                    "{message}"
+                );
                 assert!(message.contains(&format!("'{code}'")), "{message}");
                 assert!(message.contains("available: ja, pt"), "{message}");
             }
@@ -1278,4 +1285,477 @@ fn voice_language_codes_resolve_through_the_map_without_num_languages() {
             "{code}: refused before the session runs"
         );
     }
+}
+
+/// `tests/fixtures/onnx_io_kinds/invalid_input_cases.json` `api_cases` for
+/// `rust` (B-2, `docs/spec/inference-input-contract.toml` `[speaker_id]` /
+/// `[speaker_embedding.api]`), through every public entry that takes a
+/// speaker id and an embedding: `OnnxEngine::synthesize`,
+/// `PiperVoice::synthesize_with_params` and
+/// `WasmVoice::synthesize_ids_with_embedding`. An error case fails with the
+/// case's `line_prefix` before the session runs; a success case feeds the
+/// case's `feed`.
+#[test]
+fn invalid_input_api_cases() {
+    let root = repo_root();
+    let path = root.join("tests/fixtures/onnx_io_kinds/invalid_input_cases.json");
+    let doc: Value = serde_json::from_str(
+        &std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display())),
+    )
+    .expect("invalid_input_cases.json parses");
+    let ids: Vec<i64> = doc["phoneme_ids"]
+        .as_array()
+        .expect("phoneme_ids")
+        .iter()
+        .map(|v| v.as_i64().expect("id"))
+        .collect();
+    let width = doc["embedding_files"]["width"].as_u64().expect("width") as usize;
+    let caller = vec![(1.0 / (width as f64).sqrt()) as f32; width];
+    let mut ran = 0;
+    for case in doc["api_cases"].as_array().expect("api_cases") {
+        let applies = case["applies_to"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|r| r == "rust"))
+            && case["not_applies"].get("rust").is_none();
+        if !applies {
+            continue;
+        }
+        let id = case["id"].as_str().unwrap();
+        let name = case["model"].as_str().unwrap();
+        let model = fixture_copy(&root, &format!("tests/fixtures/onnx_io_kinds/{name}.onnx"));
+        let config_path = fixture_copy(
+            &root,
+            &format!("tests/fixtures/onnx_io_kinds/{name}.onnx.json"),
+        );
+        let config = VoiceConfig::load(&config_path).expect("config");
+        let speaker_id = case["call"]["speaker_id"].as_i64();
+        let embedding: Option<Vec<f32>> = match &case["call"]["speaker_embedding"] {
+            Value::Null => None,
+            Value::String(s) if s == "caller" => Some(caller.clone()),
+            Value::Array(items) => Some(
+                items
+                    .iter()
+                    .map(|v| v.as_f64().expect("a number") as f32)
+                    .collect(),
+            ),
+            other => panic!("{id}: speaker_embedding {other} is not a Rust API value"),
+        };
+        let expect = &case["expect"];
+        let prefix = expect["line_prefix"].as_str();
+        let check = |entry: &str,
+                     result: Result<(), PiperError>,
+                     runs: u64,
+                     feed: Option<&ConditioningFeed>| {
+            match prefix {
+                Some(prefix) => {
+                    let msg = match result {
+                        Err(PiperError::InvalidArgument { reason }) => reason,
+                        other => panic!("{entry} [{id}]: expected {prefix:?}, got {other:?}"),
+                    };
+                    assert!(
+                        msg.starts_with(prefix),
+                        "{entry} [{id}]: expected {prefix:?}, got {msg:?}"
+                    );
+                    assert_eq!(runs, 0, "{entry} [{id}]: the session must not run");
+                }
+                None => {
+                    result.unwrap_or_else(|e| panic!("{entry} [{id}]: {e}"));
+                    let feed = serde_json::to_value(feed.expect("a feed")).expect("feed json");
+                    assert_feed_json_matches(entry, id, &feed, &expect["feed"]);
+                }
+            }
+        };
+
+        let mut engine = OnnxEngine::load(&model, &config, "cpu").expect("load");
+        let result = engine
+            .synthesize(&SynthesisRequest {
+                phoneme_ids: ids.clone(),
+                speaker_id,
+                speaker_embedding: embedding.clone(),
+                ..SynthesisRequest::default()
+            })
+            .map(|_| ());
+        let runs = engine.session_run_counter().load(Ordering::SeqCst);
+        check(
+            "OnnxEngine::synthesize",
+            result,
+            runs,
+            engine.last_conditioning_feed(),
+        );
+
+        let mut voice = PiperVoice::load(&model, Some(&config_path), "cpu").expect("load");
+        let params = SynthesisParams {
+            speaker_id,
+            speaker_embedding: embedding.clone(),
+            language_override: config
+                .language_id_map
+                .contains_key("en")
+                .then(|| "en".to_string()),
+            ..SynthesisParams::default()
+        };
+        let result = voice
+            .synthesize_with_params("a bad cab", &params)
+            .map(|_| ());
+        let runs = voice.engine().session_run_counter().load(Ordering::SeqCst);
+        let mut feed = voice.engine().last_conditioning_feed().cloned();
+        if let Some(feed) = feed.as_mut() {
+            // The text path feeds the language of the text; the case's feed
+            // is the phoneme-id one (lid 0).
+            feed.lid = None;
+        }
+        let mut voice_expect = expect.clone();
+        if let Some(f) = voice_expect.get_mut("feed").and_then(Value::as_object_mut) {
+            f.remove("lid");
+        }
+        match prefix {
+            Some(_) => check("PiperVoice::synthesize_with_params", result, runs, None),
+            None => {
+                result.unwrap_or_else(|e| panic!("PiperVoice [{id}]: {e}"));
+                let feed = serde_json::to_value(feed.expect("a feed")).expect("feed json");
+                assert_feed_json_matches(
+                    "PiperVoice::synthesize_with_params",
+                    id,
+                    &feed,
+                    &voice_expect["feed"],
+                );
+            }
+        }
+
+        let model_bytes = std::fs::read(&model).expect("model bytes");
+        let config_text = std::fs::read_to_string(&config_path).expect("config");
+        let mut wasm = WasmVoice::load_from_bytes(&model_bytes, &config_text).expect("load");
+        let result = wasm
+            .synthesize_ids_with_embedding(
+                &ids,
+                speaker_id,
+                None,
+                embedding.as_deref(),
+                0.667,
+                1.0,
+                0.8,
+            )
+            .map(|_| ());
+        let feed = wasm.last_conditioning_feed().cloned();
+        let runs = if prefix.is_some() && feed.is_some() {
+            1
+        } else {
+            0
+        };
+        check(
+            "WasmVoice::synthesize_ids_with_embedding",
+            result,
+            runs,
+            feed.as_ref(),
+        );
+        ran += 1;
+    }
+    assert!(ran >= 6, "expected the rust api_cases, ran {ran}");
+}
+
+/// A `tracing` writer that keeps what it is given (the warnings of
+/// [`library_warns_once_per_voice_for_a_code_without_a_language_map`]).
+#[derive(Clone, Default)]
+struct CapturedLog(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for CapturedLog {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl CapturedLog {
+    /// The captured lines under `target`.
+    fn lines_of(&self, target: &str) -> Vec<String> {
+        String::from_utf8_lossy(&self.0.lock().unwrap())
+            .lines()
+            .filter(|l| l.contains(target))
+            .map(str::to_string)
+            .collect()
+    }
+}
+
+/// `docs/spec/cli-flag-contract.toml` `[language_resolution]`
+/// library_no_map_warning: a `PiperVoice` given a language code for a model
+/// whose config has no `language_id_map` (`lid-without-language-map`, and
+/// `"language_id_map": {}`, which is no map) logs one warning per voice
+/// (under `NO_LANGUAGE_MAP_WARNING_TARGET`), however many calls and entry
+/// points; the lid is 0. A second voice warns once again. No warning without
+/// a language, nor for a model with a map.
+#[test]
+fn library_warns_once_per_voice_for_a_code_without_a_language_map() {
+    use piper_plus::voice::NO_LANGUAGE_MAP_WARNING_TARGET;
+    let (_, cases) = load_cases();
+    let find = |name: &str| {
+        cases
+            .iter()
+            .find(|c| c.name == name)
+            .unwrap_or_else(|| panic!("case {name}"))
+    };
+    let map_less = find("lid-without-language-map");
+    let mapped = find("multilingual-prosody");
+
+    let empty_map_dir = tempfile::tempdir().expect("temp dir");
+    let empty_map_model = empty_map_dir.path().join("model.onnx");
+    std::fs::copy(&map_less.model, &empty_map_model).expect("copy model");
+    let mut config: Value =
+        serde_json::from_str(&std::fs::read_to_string(&map_less.config).expect("config"))
+            .expect("config json");
+    config["language_id_map"] = serde_json::json!({});
+    let empty_map_config = empty_map_dir.path().join("model.onnx.json");
+    std::fs::write(&empty_map_config, serde_json::to_string(&config).unwrap())
+        .expect("write config");
+
+    let log = CapturedLog::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        let en = SynthesisParams {
+            language_override: Some("en".to_string()),
+            ..SynthesisParams::default()
+        };
+        let load = |model: &Path, config: &Path| {
+            PiperVoice::load(model, Some(config), "cpu")
+                .unwrap_or_else(|e| panic!("PiperVoice::load {}: {e}", model.display()))
+        };
+        for (label, model, config) in [
+            (
+                "no map",
+                map_less.model.as_path(),
+                map_less.config.as_path(),
+            ),
+            (
+                "{} map",
+                empty_map_model.as_path(),
+                empty_map_config.as_path(),
+            ),
+        ] {
+            let before = log.lines_of(NO_LANGUAGE_MAP_WARNING_TARGET).len();
+            let mut voice = load(model, config);
+            // No language: no warning.
+            voice
+                .synthesize_with_params("hello world", &SynthesisParams::default())
+                .unwrap_or_else(|e| panic!("{label}: {e}"));
+            assert_eq!(
+                log.lines_of(NO_LANGUAGE_MAP_WARNING_TARGET).len(),
+                before,
+                "{label}: warned without a language"
+            );
+            for _ in 0..2 {
+                voice
+                    .synthesize_with_params("hello world", &en)
+                    .unwrap_or_else(|e| panic!("{label}: {e}"));
+                let feed = voice.engine().last_conditioning_feed().expect("feed");
+                assert_eq!(
+                    feed.lid.as_ref().map(|t| t.values.clone()),
+                    Some(vec![0]),
+                    "{label}: lid"
+                );
+                voice
+                    .phonemize_to_ids_with_language("hello world", Some("en"))
+                    .unwrap_or_else(|e| panic!("{label}: {e}"));
+            }
+            let lines = log.lines_of(NO_LANGUAGE_MAP_WARNING_TARGET);
+            assert_eq!(lines.len(), before + 1, "{label}: one warning: {lines:?}");
+            let line = lines.last().unwrap();
+            assert!(
+                line.contains("WARN") && line.contains("no language_id_map"),
+                "{label}: {line}"
+            );
+            // Not an openjtalk model: the code picks the phonemizer
+            // (`[language_resolution]` no_map / no_map_openjtalk).
+            assert!(
+                line.contains("the language only selects the phonemizer"),
+                "{label}: {line}"
+            );
+
+            // A code no G2P reads stops text on a map-less model, before the
+            // session runs (`[language_resolution]` no_map_unknown_text_code).
+            let xx = SynthesisParams {
+                language_override: Some("xx".to_string()),
+                ..SynthesisParams::default()
+            };
+            let runs = voice.engine().session_run_counter();
+            let runs_before = runs.load(Ordering::Relaxed);
+            let direct = voice.synthesize_with_params("hello world", &xx).err();
+            let streamed = {
+                let first = voice.synthesize_stream("hello world.", &xx).next();
+                first.and_then(Result::err)
+            };
+            let phonemized = voice
+                .phonemize_to_ids_with_language("hello world", Some("xx"))
+                .err();
+            for err in [direct, streamed, phonemized] {
+                let err = err.unwrap_or_else(|| panic!("{label}: xx must be refused"));
+                assert!(
+                    err.to_string()
+                        .starts_with("piper-plus: language_id: unknown-language-code ("),
+                    "{label}: {err}"
+                );
+            }
+            assert_eq!(runs.load(Ordering::Relaxed), runs_before, "{label}: ran");
+
+            // Another voice of the same model warns once again.
+            let other = load(model, config);
+            other
+                .phonemize_to_ids_with_language("hello world", Some("ja"))
+                .unwrap_or_else(|e| panic!("{label}: {e}"));
+            other
+                .phonemize_to_ids_with_language("hello world", Some("ja"))
+                .unwrap_or_else(|e| panic!("{label}: {e}"));
+            assert_eq!(
+                log.lines_of(NO_LANGUAGE_MAP_WARNING_TARGET).len(),
+                before + 2,
+                "{label}: one warning for the second voice"
+            );
+        }
+
+        let before = log.lines_of(NO_LANGUAGE_MAP_WARNING_TARGET).len();
+        let mut voice = load(&mapped.model, &mapped.config);
+        voice
+            .synthesize_with_params("hello world", &en)
+            .expect("mapped synthesis");
+        assert_eq!(
+            log.lines_of(NO_LANGUAGE_MAP_WARNING_TARGET).len(),
+            before,
+            "a model with a map does not warn"
+        );
+    });
+}
+
+/// `SynthesisParams::language_id` (`[language_resolution]` language_set on
+/// the library's text entry points): the id is fed as lid when it is in the
+/// model's language set, wins over the language the text is detected as,
+/// and is refused before the session runs outside it; a map-less model with
+/// one language drops it with one warning per voice.
+#[test]
+fn library_language_id_follows_the_language_set() {
+    use piper_plus::voice::NO_LANGUAGE_MAP_WARNING_TARGET;
+    let (_, cases) = load_cases();
+    let find = |name: &str| {
+        cases
+            .iter()
+            .find(|c| c.name == name)
+            .unwrap_or_else(|| panic!("case {name}"))
+    };
+    let mapped = find("multilingual-prosody");
+    let map_less = find("lid-without-language-map");
+    let dir = tempfile::tempdir().expect("temp dir");
+    let edited = |name: &str, base: &Case, patch: Value| -> (PathBuf, PathBuf) {
+        let sub = dir.path().join(name);
+        std::fs::create_dir_all(&sub).unwrap();
+        let model = sub.join("model.onnx");
+        std::fs::copy(&base.model, &model).expect("copy model");
+        let mut config: Value =
+            serde_json::from_str(&std::fs::read_to_string(&base.config).expect("config"))
+                .expect("config json");
+        for (key, value) in patch.as_object().unwrap() {
+            if value.is_null() {
+                config.as_object_mut().unwrap().remove(key);
+            } else {
+                config[key] = value.clone();
+            }
+        }
+        let path = sub.join("model.onnx.json");
+        std::fs::write(&path, serde_json::to_string(&config).unwrap()).unwrap();
+        (model, path)
+    };
+    let sparse = edited(
+        "sparse",
+        mapped,
+        serde_json::json!({"language_id_map": {"ja": 0, "en": 2}, "num_languages": 3}),
+    );
+    let no_map_two = edited(
+        "no-map-two",
+        map_less,
+        serde_json::json!({"num_languages": 2}),
+    );
+    let no_map_one = edited(
+        "no-map-one",
+        map_less,
+        serde_json::json!({"num_languages": 1}),
+    );
+    let base = |c: &Case| (c.model.clone(), c.config.clone());
+
+    let log = CapturedLog::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        // (label, model, id, Some(lid fed) | None = refused, warnings)
+        type Run<'a> = (&'a str, (PathBuf, PathBuf), i64, Option<i64>, usize);
+        let runs: Vec<Run> = vec![
+            // "hello world" is detected as English (en = 1): the id wins.
+            ("map, id 0", base(mapped), 0, Some(0), 0),
+            ("map, id 1", base(mapped), 1, Some(1), 0),
+            ("map, id 5", base(mapped), 5, None, 0),
+            ("map, id -1", base(mapped), -1, None, 0),
+            // The graph's language table has 2 rows: the sparse map's id 2
+            // would pass the check and fail in ONNX Runtime, so id 0 shows
+            // the passing side (as the shared case sparse-map-id-0).
+            ("sparse map, id 0", sparse.clone(), 0, Some(0), 0),
+            ("sparse map, id 1", sparse, 1, None, 0),
+            (
+                "no map, 2 languages, id 1",
+                no_map_two.clone(),
+                1,
+                Some(1),
+                0,
+            ),
+            ("no map, 2 languages, id 2", no_map_two, 2, None, 0),
+            ("no map, 1 language, id 1", no_map_one, 1, Some(0), 1),
+        ];
+        for (label, (model, config), id, fed, warnings) in runs {
+            let before = log.lines_of(NO_LANGUAGE_MAP_WARNING_TARGET).len();
+            let mut voice = PiperVoice::load(&model, Some(&config), "cpu")
+                .unwrap_or_else(|e| panic!("{label}: load: {e}"));
+            let params = SynthesisParams {
+                language_id: Some(id),
+                ..SynthesisParams::default()
+            };
+            let runs = voice.engine().session_run_counter();
+            for _ in 0..2 {
+                let result = voice.synthesize_with_params("hello world", &params);
+                match fed {
+                    Some(lid) => {
+                        result.unwrap_or_else(|e| panic!("{label}: {e}"));
+                        let feed = voice.engine().last_conditioning_feed().expect("feed");
+                        assert_eq!(
+                            feed.lid.as_ref().map(|t| t.values.clone()),
+                            Some(vec![lid]),
+                            "{label}: lid"
+                        );
+                    }
+                    None => {
+                        let err = result.expect_err(label);
+                        // `InvalidArgument` (Display "invalid argument: <reason>"),
+                        // the reason the coded line.
+                        let Err(PiperError::InvalidArgument { reason }) = Err::<(), _>(err) else {
+                            panic!("{label}: not InvalidArgument");
+                        };
+                        assert!(
+                            reason.starts_with("piper-plus: language_id: out-of-range ("),
+                            "{label}: {reason}"
+                        );
+                        assert_eq!(runs.load(Ordering::Relaxed), 0, "{label}: ran");
+                    }
+                }
+            }
+            assert_eq!(
+                log.lines_of(NO_LANGUAGE_MAP_WARNING_TARGET).len(),
+                before + warnings,
+                "{label}: warnings"
+            );
+        }
+    });
 }

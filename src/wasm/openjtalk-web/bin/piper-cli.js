@@ -31,9 +31,14 @@
  * order is resolved by src/config-contract.js (Issue #1071). config.json's
  * phoneme_type and speaker_embedding width are checked when the model is
  * loaded, as PiperPlus.initialize() checks them (Issue #1082); either error
- * is one `piper-plus: ...` line and exit 1.
+ * is one `piper-plus: ...` line and exit 1. A --config path with no file is
+ * `piper-plus: config: missing`, one that cannot be read (a directory)
+ * `config: unreadable`, a file that is not a JSON object `config:
+ * invalid-json`; a --model path with no file is `piper-plus: model:
+ * missing`, a file onnxruntime cannot load `model: invalid-onnx`
+ * (docs/spec/inference-input-contract.toml [config_file], [model_file]).
  *
- * A scale outside its range (NaN and infinities included) exits 2 with
+ * A scale outside its range (NaN and infinities included) exits 1 with
  * `piper-plus: scales: <code> (...)`: a flag before the model is read, a
  * value taken from config.json once it is read
  * (docs/spec/inference-input-contract.toml [scales]).
@@ -42,38 +47,80 @@
  *   phoneme_ids: int[]   required
  *   speaker_id: int?     optional, fed as sid when the graph declares it (else 0)
  *   language_id: int?    optional, fed as lid when the graph declares it (else 0)
+ *   language: str?       optional language code, used when language_id is not
+ *     given (see below)
+ *   speaker_embedding: number[]?  optional, fed when the graph declares
+ *     speaker_embedding (mask 1); else zeros of the resolved width (mask 0)
  *   output_file: str?    optional (overrides --output-file per line)
  *   prosody_features: optional, one element per phoneme id; each element is
  *     {"a1":..,"a2":..,"a3":..}, [a1, a2, a3] or null (= [0, 0, 0]), and the
  *     forms may be mixed. Absent / null feeds zeros. See
  *     docs/spec/inference-input-contract.toml [prosody_features.jsonl].
  *
- *   speaker_id / language_id must be JSON integers >= 0: a string ("1"), a
- *   float (1.0 included), a boolean or another type exits 2 with
- *   `piper-plus: speaker_id: wrong-dtype` (language_id alike), a negative
- *   integer with `...: out-of-range`; null or no key means "not given"
- *   (docs/spec/onnx-io-signature.toml [runtime_feed.jsonl_ids]).
- *   language_id is then checked against config.json as the other CLIs check
- *   --language (docs/spec/cli-flag-contract.toml [language_resolution]): with
- *   language_id_map, an id outside [0, num_languages) (the map's size when
- *   num_languages is absent) exits 2 with `piper-plus: language_id:
- *   out-of-range` before anything runs, and so does an id outside
- *   [0, num_languages) without the map when num_languages > 1; without the
- *   map and with at most one language, one `piper-plus: warning:
- *   language_id ...` line per run and no id (a declared lid is 0).
+ * Every line is checked before it is fed (B-2,
+ * docs/spec/onnx-io-signature.toml [runtime_feed.invalid_input]; the shared
+ * cases are tests/fixtures/onnx_io_kinds/invalid_input_cases.json). An error
+ * is one line `piper-plus: <field>: <code> (...) [JSONL line N]` with exit 1,
+ * no session.run and no file for that line; N is the physical stdin line
+ * (blank lines counted). Numbers are judged by their JSON source text, so
+ * 1.0 is not an integer and an integer past 2^53 keeps its exact value
+ * (src/jsonl-input.js):
+ *   - the line: stdin that is not UTF-8 is `jsonl: invalid-utf8` (before any
+ *     line is synthesized), a line that is not JSON `jsonl: invalid-json`,
+ *     one that is not an object `jsonl: wrong-dtype`;
+ *   - phoneme_ids: no key or null is `missing`, [] `empty`, a value that is
+ *     not an array or an element that is not a JSON integer `wrong-dtype`, an
+ *     element outside int64, negative, or >= the model's symbols (config
+ *     num_symbols, else the largest phoneme_id_map id + 1) `out-of-range`
+ *     (docs/spec/inference-input-contract.toml [phoneme_ids.jsonl]);
+ *   - speaker_id / language_id: JSON integers in [0, 2^63 - 1]: a string
+ *     ("1"), a float (1.0 included), a boolean or another type is
+ *     `wrong-dtype`, a negative integer or one past int64 `out-of-range`;
+ *     null or no key means "not given" ([runtime_feed.jsonl_ids]). With
+ *     config num_speakers > 1, a speaker_id >= num_speakers is
+ *     `speaker_id: out-of-range` too, whether or not the graph declares sid
+ *     (inference-input-contract.toml [speaker_id]). language_id is then
+ *     checked against the model's languages as the other CLIs check
+ *     --language (docs/spec/cli-flag-contract.toml [language_resolution]
+ *     language_set): with language_id_map (an empty {} is none), an id that
+ *     is not one of the map's values is `language_id: out-of-range`
+ *     (num_languages is not read); without the map, an id outside
+ *     [0, num_languages) when num_languages > 1 is the same error; without
+ *     the map and with at most one language, one `piper-plus: warning:
+ *     language_id ...` line per run and no id (a declared lid is 0);
+ *   - language: str?   optional, read only when language_id is not given
+ *     (language_id wins), as --language (jsonl_language_code): with
+ *     language_id_map, the code's id (a Portuguese code takes pt's), and a
+ *     code the map lacks (a combination such as "ja-en" included) is
+ *     `language_id: unknown-language-code`; without the map, one
+ *     `piper-plus: warning: language ...` line per run (shared with the
+ *     language_id warning) and no id;
+ *   - speaker_embedding: a flat array of finite JSON numbers (not bool),
+ *     checked on every model: anything else is `speaker_embedding:
+ *     wrong-dtype`, and a length other than the resolved width (an empty []
+ *     included) `wrong-dim`. A model without the input does not get it: one
+ *     `piper-plus: warning: speaker_embedding ...` line per run
+ *     ([runtime_feed.jsonl_speaker_embedding]);
+ *   - prosody_features: [prosody_features.jsonl]; a value outside int64 is
+ *     `prosody_features: out-of-range`.
+ * The lines before a refused line have been synthesized and written; no line
+ * after it is.
  *
  * Feeds follow the graph, not config.json (docs/spec/onnx-io-signature.toml
- * [runtime_feed]): sid / lid whenever declared, speaker_embedding as zeros
- * of the width resolved when the model is loaded (the graph's, or config.json
- * speaker_embedding_dim when the axis is dynamic; with neither the load exits
- * 1 with `piper-plus: speaker_embedding: dim-unknown`, Issue #1082),
- * speaker_embedding_mask = 0 only when declared. The audio is read from the "output" tensor and must be
+ * [runtime_feed]): sid / lid whenever declared, speaker_embedding as the
+ * line's embedding, else zeros of the width resolved when the model is loaded
+ * (the graph's, or config.json speaker_embedding_dim when the axis is
+ * dynamic; with neither the load exits 1 with `piper-plus: speaker_embedding:
+ * dim-unknown`, Issue #1082), speaker_embedding_mask (1 with the line's
+ * embedding, else 0) only when declared. The audio is read from the "output" tensor and must be
  * float32 (`piper-plus: output: missing` / `piper-plus: output: wrong-dtype`,
  * exit 1). A "durations" output that is not float32 is ignored with a
  * `piper-plus: durations: wrong-dtype` warning (no duration-based trim).
  *
  * Errors ([runtime_feed.cli]): one line on stderr that starts with
- * `piper-plus: `, no stack trace, non-zero exit. Every ONNX Runtime session
+ * `piper-plus: `, no stack trace, exit 1 for every error of the input data,
+ * the model or its config; an argument the flag parser refuses (an unknown
+ * flag, a missing value, a required flag left out) exits 2 with the help. Every ONNX Runtime session
  * and run uses logSeverityLevel 4 (fatal), and env.logLevel is "fatal"
  * before the first session, so ONNX Runtime prints none of its own lines
  * (its "[E:onnxruntime:...]" error, the device discovery warning of some
@@ -105,7 +152,6 @@
 import process, { argv, exit, stdin, stdout, stderr } from 'node:process';
 import { closeSync, openSync, readFileSync, statSync, writeSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { createInterface } from 'node:readline';
 import {
   adjustScalesForShortInput,
   applyPostTrim,
@@ -116,13 +162,22 @@ import { floatToPcm16 } from '../src/audio-result.js';
 import { parseJsonlProsodyFeatures, prosodyFeedData } from '../src/jsonl-prosody.js';
 import { validateScales } from '../src/scales.js';
 import {
-  checkIdValue,
   createIdFeeds,
   createSpeakerFeeds,
   readInputContract,
   readSynthesisOutputs,
 } from '../src/onnx-input-contract.js';
-import { resolveEntryLanguageId } from '../src/language-code.js';
+import { resolveEntryLanguageCode, resolveEntryLanguageId } from '../src/language-code.js';
+import {
+  checkSpeakerIdRange,
+  configNumSymbols,
+  jsonTypeName,
+  parseJsonlLine,
+  readJsonlId,
+  readJsonlPhonemeIds,
+  readJsonlSpeakerEmbedding,
+  splitJsonlLines,
+} from '../src/jsonl-input.js';
 import { emitModelNotice, getModelNotice } from '../src/model-manager.js';
 import { parseConfigJson, resolvePhonemeType, resolveScales } from '../src/config-contract.js';
 
@@ -216,51 +271,6 @@ class CliError extends Error {
 function errorLine(message) {
   const text = String(message ?? 'unknown error').replace(/\s*[\r\n]+\s*/g, ' ').trim();
   return `${text.startsWith(ERROR_PREFIX) ? text : ERROR_PREFIX + text}\n`;
-}
-
-/**
- * Parse one JSONL line. Besides the value, returns the source text of the
- * top-level speaker_id / language_id, so that 1.0 (a JSON float that
- * JSON.parse gives as the number 1) is told apart from 1.
- */
-function parseJsonlLine(line, lineNo) {
-  const sources = new Map();
-  let entry;
-  try {
-    entry = JSON.parse(line, function reviver(key, value, context) {
-      if ((key === 'speaker_id' || key === 'language_id') && typeof context?.source === 'string') {
-        if (!sources.has(this)) {
-          sources.set(this, {});
-        }
-        sources.get(this)[key] = context.source;
-      }
-      return value;
-    });
-  } catch (err) {
-    throw new CliError(`jsonl: invalid JSON on line ${lineNo} (${err.message})`, 2);
-  }
-  if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
-    throw new CliError(`jsonl: line ${lineNo} is not a JSON object`, 2);
-  }
-  return { entry, idSources: sources.get(entry) ?? {} };
-}
-
-/**
- * speaker_id / language_id of a JSONL line ([runtime_feed.jsonl_ids]):
- * a JSON integer >= 0, or undefined when null / absent.
- */
-function readJsonlId(entry, key, source, lineNo) {
-  const value = entry[key];
-  try {
-    if (typeof value === 'number' && typeof source === 'string' && /[.eE]/.test(source)) {
-      throw new TypeError(
-        `piper-plus: ${key}: wrong-dtype (got ${source}; expected an integer >= 0)`,
-      );
-    }
-    return checkIdValue(value, key) ?? undefined;
-  } catch (err) {
-    throw new CliError(`${err.message} (line ${lineNo})`, 2);
-  }
 }
 
 /**
@@ -477,14 +487,53 @@ async function loadOrt() {
   }
 }
 
-async function readJsonlLines(input) {
-  const lines = [];
-  const rl = createInterface({ input, crlfDelay: Infinity });
-  for await (const raw of rl) {
-    const line = raw.trim();
-    if (line) lines.push(line);
+/** All of stdin as bytes (lines are split and decoded by splitJsonlLines). */
+async function readStdinBytes(input) {
+  const chunks = [];
+  for await (const chunk of input) {
+    chunks.push(chunk);
   }
-  return lines;
+  return Buffer.concat(chunks);
+}
+
+/**
+ * config.json, or one `piper-plus: config: <code> (<path>: <reason>)` error:
+ * missing (no file), unreadable (a directory, no permission), invalid-json
+ * (not JSON, or not an object at the top level).
+ */
+function readConfigFile(path) {
+  let text;
+  try {
+    text = readFileSync(path, 'utf8');
+  } catch (err) {
+    const code = err?.code === 'ENOENT' ? 'missing' : 'unreadable';
+    throw new CliError(`config: ${code} (${path}: ${err.message})`);
+  }
+  let config;
+  try {
+    config = parseConfigJson(text);
+  } catch (err) {
+    throw new CliError(`config: invalid-json (${path}: ${err.message})`);
+  }
+  if (config === null || typeof config !== 'object' || Array.isArray(config)) {
+    throw new CliError(
+      `config: invalid-json (${path}: the top level is ${jsonTypeName(config)}, expected an object)`,
+    );
+  }
+  return config;
+}
+
+/** A failed InferenceSession.create(): `model: missing` or `model: invalid-onnx`. */
+function modelLoadError(path, err) {
+  let exists = true;
+  try {
+    exists = statSync(path, { throwIfNoEntry: false }) !== undefined;
+  } catch {
+    // A path that cannot be looked at: onnxruntime's reason says why.
+  }
+  return new CliError(
+    exists ? `model: invalid-onnx (${path}: ${err?.message ?? err})` : `model: missing (${path})`,
+  );
 }
 
 async function main() {
@@ -510,7 +559,7 @@ async function main() {
   try {
     validateScales(resolveScales(null, opts));
   } catch (err) {
-    throw new CliError(err.message, 2);
+    throw new CliError(err.message);
   }
 
   // Usage notice for models with terms, on stderr (stdout may carry the WAV).
@@ -519,12 +568,7 @@ async function main() {
     logger: (message) => console.error(message),
   });
 
-  let config;
-  try {
-    config = parseConfigJson(readFileSync(opts.config, 'utf8'));
-  } catch (err) {
-    throw new CliError(`config: cannot read ${opts.config} (${err.message})`);
-  }
+  const config = readConfigFile(opts.config);
   // An unsupported phoneme_type fails the load (Issue #1082), as a config
   // error (exit 1). This bin reads phoneme ids, so the kind itself is not
   // used.
@@ -539,7 +583,7 @@ async function main() {
   try {
     scales = validateScales(resolveScales(config, opts));
   } catch (err) {
-    throw new CliError(err.message, 2);
+    throw new CliError(err.message);
   }
   const sampleRate = config?.audio?.sample_rate ?? 22050;
 
@@ -557,7 +601,7 @@ async function main() {
   try {
     session = await ort.InferenceSession.create(opts.model, { logSeverityLevel: ORT_LOG_SEVERITY });
   } catch (err) {
-    throw new CliError(`model: cannot load ${opts.model} (${err.message})`);
+    throw modelLoadError(opts.model, err);
   }
   let contract;
   try {
@@ -573,48 +617,78 @@ async function main() {
     );
   }
 
-  const lines = await readJsonlLines(stdin);
+  // Every line is read before the first is synthesized, so stdin that is
+  // not UTF-8 is refused before any output ([jsonl]).
+  let lines;
+  try {
+    lines = splitJsonlLines(await readStdinBytes(stdin));
+  } catch (err) {
+    throw new CliError(err.lineNo ? `${err.message} [JSONL line ${err.lineNo}]` : err.message);
+  }
+  // No line (an empty stdin, blank lines only): nothing to synthesize, no
+  // file and no error line, exit 0, as the canonical piper_train.infer_onnx.
   if (lines.length === 0) {
-    throw new CliError('jsonl: no JSONL input received on stdin.', 2);
+    return 0;
   }
 
-  let wroteAny = false;
-  let warnedLanguageId = false;
-  for (const [index, line] of lines.entries()) {
-    const lineNo = index + 1;
-    const { entry, idSources } = parseJsonlLine(line, lineNo);
-    const originalIds = entry.phoneme_ids;
-    if (!Array.isArray(originalIds) || originalIds.length === 0) {
-      throw new CliError(`phoneme_ids: missing or empty (line ${lineNo})`, 2);
-    }
-    // Before anything is fed (docs/spec/onnx-io-signature.toml
-    // [runtime_feed.jsonl_ids]).
-    const speakerId = readJsonlId(entry, 'speaker_id', idSources.speaker_id, lineNo);
-    // The id against the config's languages ([language_resolution]): out of
-    // [0, N) is an error for a model with language_id_map or with
-    // num_languages > 1; a single-language model without the map warns once
-    // and feeds no id (lid 0).
+  const numSymbols = configNumSymbols(config);
+  let warnedLanguage = false;
+  let warnedEmbedding = false;
+  for (const { lineNo, text } of lines) {
+    // Everything the line gives is checked before anything is fed; an error
+    // names the stdin line (docs/spec/inference-input-contract.toml [jsonl]
+    // line_suffix).
+    let entry;
+    let originalIds;
+    let prosodyRows;
+    let speakerId;
     let languageId;
+    let speakerFeeds;
     try {
-      const resolved = resolveEntryLanguageId(
-        readJsonlId(entry, 'language_id', idSources.language_id, lineNo),
-        config,
-      );
+      let sourceOf;
+      ({ entry, sourceOf } = parseJsonlLine(text));
+      originalIds = readJsonlPhonemeIds(entry, sourceOf, numSymbols);
+      // Before padding and whether or not the model takes the input
+      // (docs/spec/inference-input-contract.toml [prosody_features.jsonl]).
+      prosodyRows = parseJsonlProsodyFeatures(entry.prosody_features, originalIds.length, sourceOf);
+      speakerId = readJsonlId(entry, 'speaker_id', sourceOf);
+      if (speakerId !== undefined) {
+        checkSpeakerIdRange(speakerId, config);
+      }
+      // The id against the config's languages ([language_resolution]
+      // language_set): with language_id_map, an id that is not one of its
+      // values is an error; without it, an id outside [0, N) when
+      // num_languages N > 1. A model with no languages warns once and feeds no
+      // id (lid 0). Without a language_id, the line's "language" code is read
+      // as --language (jsonl_language_code): a code the map lacks is
+      // unknown-language-code, and a model without the map warns.
+      const lineLanguageId = readJsonlId(entry, 'language_id', sourceOf);
+      const resolved = lineLanguageId === undefined
+        ? resolveEntryLanguageCode(entry.language, config)
+        : resolveEntryLanguageId(lineLanguageId, config);
       languageId = resolved.languageId;
-      if (resolved.warning && !warnedLanguageId) {
-        warnedLanguageId = true;
+      if (resolved.warning && !warnedLanguage) {
+        warnedLanguage = true;
         stderr.write(errorLine(resolved.warning));
       }
+      // The type on every model, then the width of a model that takes it
+      // ([runtime_feed.jsonl_speaker_embedding]).
+      let speakerEmbedding = readJsonlSpeakerEmbedding(entry, sourceOf);
+      if (speakerEmbedding && !contract.embedding) {
+        if (!warnedEmbedding) {
+          warnedEmbedding = true;
+          stderr.write(
+            errorLine(
+              'warning: speaker_embedding was given, but the model has no ' +
+                'speaker_embedding input; it is not fed',
+            ),
+          );
+        }
+        speakerEmbedding = undefined;
+      }
+      speakerFeeds = createSpeakerFeeds(ort, contract, speakerEmbedding);
     } catch (err) {
-      throw err instanceof CliError ? err : new CliError(`${err.message} (line ${lineNo})`, 2);
-    }
-    // Validate before padding and whether or not the model takes the input
-    // (docs/spec/inference-input-contract.toml [prosody_features.jsonl]).
-    let prosodyRows;
-    try {
-      prosodyRows = parseJsonlProsodyFeatures(entry.prosody_features, originalIds.length);
-    } catch (err) {
-      throw new CliError(err.message, 2);
+      throw new CliError(`${err?.message ?? err} [JSONL line ${lineNo}]`);
     }
     // Same short-text handling as PiperPlus.synthesize() in src/index.js
     // (Strategy B, then Strategy A), so this bin measures what the npm
@@ -643,9 +717,9 @@ async function main() {
         [1, phonemeIds.length, 3],
       );
     }
-    // No embedding on this path: zeros of the resolved width, mask 0 (each
-    // only when the graph declares it).
-    Object.assign(feeds, createSpeakerFeeds(ort, contract));
+    // The line's embedding (mask 1), else zeros of the resolved width
+    // (mask 0); each only when the graph declares it.
+    Object.assign(feeds, speakerFeeds);
 
     // The outputs by name: "output" (float32) is the audio, a non-float32
     // "durations" is treated as absent.
@@ -690,9 +764,8 @@ async function main() {
     if (!stream) {
       stderr.write(`Wrote ${sink}\n`);
     }
-    wroteAny = true;
   }
-  return wroteAny ? 0 : 1;
+  return 0;
 }
 
 main().then(

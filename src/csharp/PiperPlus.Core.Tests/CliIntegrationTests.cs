@@ -36,15 +36,12 @@ public sealed class CliIntegrationTests
         ];
         string[] searchPath = (Environment.GetEnvironmentVariable("PATH") ?? string.Empty)
             .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries);
-        foreach (string directory in roots.Concat(searchPath))
+        foreach (string directory in roots.Concat(searchPath).Where(Path.IsPathFullyQualified))
         {
-            if (Path.IsPathFullyQualified(directory))
+            string candidate = Path.Join(directory, executable);
+            if (File.Exists(candidate))
             {
-                string candidate = Path.Combine(directory, executable);
-                if (File.Exists(candidate))
-                {
-                    return candidate;
-                }
+                return candidate;
             }
         }
 
@@ -814,24 +811,30 @@ public sealed class CliIntegrationTests
     }
 
     // ================================================================
-    // --speaker × voice-cloning mutual exclusion
+    // --speaker with a voice-cloning source
     // ================================================================
     [Fact]
     [Trait("Category", "CLI")]
-    public async Task Speaker_AndReferenceAudio_AreMutuallyExclusive()
+    public async Task Speaker_WithReferenceAudio_IsNotRejectedAsExclusive()
     {
-        // The CLI must reject combining --speaker with voice-cloning sources
-        // (--reference-audio / --speaker-embedding) before any model load,
-        // mirroring the SynthesisInput.Validate() contract in PiperPlus.Core.
+        // --speaker and --reference-audio / --speaker-embedding may be given
+        // together: a graph that declares sid gets the id beside the
+        // embedding (cli-flag-contract.toml [speaker_resolution], B-2 D4).
+        // The run stops at the missing reference audio, not at the pair.
+        string model = Path.Join(TextSanitizerContractTests.RepoRoot(), "test", "models", "multilingual-test-medium.onnx");
         (int exitCode, string? stdout, string? stderr) = await RunCliAsync(
-            "--model", "tsukuyomi",
+            "--model", model,
             "--text", "テスト",
-            "--speaker", "5",
-            "--reference-audio", "/nonexistent/ref.wav");
+            "--speaker", "0",
+            "--no-warmup",
+            "--reference-audio", "/nonexistent/ref.wav",
+            "--speaker-encoder-model", model);
         SkipIfBuildFailed(exitCode, stderr);
 
         string combined = stdout + stderr;
-        Assert.Contains("mutually exclusive", combined, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(1, exitCode);
+        Assert.DoesNotContain("mutually exclusive", combined, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("piper-plus: speaker_audio: missing (/nonexistent/ref.wav)", combined, StringComparison.Ordinal);
     }
 
     // ================================================================

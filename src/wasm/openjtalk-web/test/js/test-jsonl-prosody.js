@@ -228,7 +228,7 @@ describe("piper-plus bin: JSONL prosody_features end to end (prosody_phoneme_ids
     assert.ok(wav("absent").equals(wav("all-null")), "all-null rows must equal no prosody");
   });
 
-  it("a malformed line exits 2 with the error code before synthesis", async (t) => {
+  it("a malformed line exits 1 with the error code before synthesis", async (t) => {
     if (!existsSync(MODEL) || !existsSync(MODEL_CONFIG)) {
       t.skip(`model not found: ${MODEL}`);
       return;
@@ -244,7 +244,7 @@ describe("piper-plus bin: JSONL prosody_features end to end (prosody_phoneme_ids
       ["--model", MODEL, "--config", MODEL_CONFIG, "--json-input", ...DETERMINISTIC],
       `${JSON.stringify(entry)}\n`
     );
-    assert.equal(out.status, 2, out.stderr.toString());
+    assert.equal(out.status, 1, out.stderr.toString());
     const err = out.stderr.toString();
     assert.match(err, /piper-plus: prosody_features: /);
     assert.match(err, /wrong-shape-time-dim/);

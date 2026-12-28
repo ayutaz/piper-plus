@@ -14,13 +14,36 @@ from typing import Any, NoReturn
 from . import PiperVoice
 from .const import DEFAULT_SENTENCE_SILENCE
 from .download import (
+    VoiceNotFoundError,
     data_dirs_with_cwd,
     ensure_voice_exists,
     find_voice,
     get_voices,
     print_model_notice,
 )
-from .inference_config import InferenceConfig, LanguageNotInModelError, resolve_language
+from .inference_config import (
+    NO_LANGUAGE_MAP_WARNING_ATTR,
+    InferenceConfig,
+    LanguageNotInModelError,
+    check_text_language_without_map,
+    resolve_language,
+)
+from .input_checks import (
+    LANGUAGE_ID_OUT_OF_RANGE_ERROR,
+    check_speaker_id,
+    config_num_speakers,
+    config_num_symbols,
+    default_config_path,
+    invalid_onnx_error,
+    iter_jsonl_lines,
+    jsonl_where,
+    load_config_json,
+    model_missing_error,
+    onnx_load_errors,
+    parse_jsonl_line,
+    parse_jsonl_phoneme_ids,
+    parse_jsonl_speaker_embedding,
+)
 from .output_file import (
     ErrorLine,
     carries_stderr,
@@ -209,6 +232,16 @@ class _DropDurationsWarnings(logging.Filter):
         return not record.getMessage().startswith(_DURATIONS_WARNING_PREFIX)
 
 
+class _DropNoLanguageMapWarnings(logging.Filter):
+    """Drops the library's no_map warning (``PiperVoice`` given a language
+    code for a model without a ``language_id_map``): the CLI prints its own
+    line, so stderr has one warning, not two ([language_resolution]
+    ``library_no_map_warning``)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return not getattr(record, NO_LANGUAGE_MAP_WARNING_ATTR, False)
+
+
 def _wav_bytes(sample_rate: int, write_frames) -> bytes:
     """A whole mono 16-bit WAV made in memory by *write_frames(wav_file)*.
 
@@ -258,10 +291,89 @@ def _check_unmapped_language_id(num_languages: int, language_id: int) -> int:
     """
     if language_id >= num_languages:
         raise LanguageNotInModelError(
-            f"language id {language_id} is not in this model's languages "
-            f"[0, {num_languages}) (no language_id_map in the config)"
+            f"{LANGUAGE_ID_OUT_OF_RANGE_ERROR} (language id {language_id} is not "
+            f"in this model's languages [0, {num_languages}); no language_id_map "
+            "in the config)"
         )
     return language_id
+
+
+def _stdin_lines():
+    """``(line_number, line)`` of each non-blank stdin line, read as bytes so
+    a line that is not UTF-8 is named (``piper-plus: jsonl: invalid-utf8``);
+    line numbers count blank lines (``[JSONL line N]``)."""
+    return iter_jsonl_lines(getattr(sys.stdin, "buffer", sys.stdin))
+
+
+def _on_line(error: ValueError, where: str) -> ValueError:
+    """*error*'s one line with ``[JSONL line N]`` (unless it has one)."""
+    message = str(error)
+    if message.endswith(f"[{where}]"):
+        return ValueError(message)
+    return ValueError(f"{message} [{where}]")
+
+
+def _check_speaker_flag(speaker_id: int | None, num_speakers: Any) -> None:
+    """``--speaker``: ``piper-plus: speaker_id: out-of-range (...)
+    [--speaker]`` for a negative id, one past int64, or (when
+    *num_speakers* is > 1) one ``>= num_speakers``."""
+    if speaker_id is None:
+        return
+    try:
+        check_speaker_id(speaker_id, num_speakers)
+    except ValueError as e:
+        raise ValueError(f"{e} [--speaker]") from None
+
+
+def _config_path_of(config: InferenceConfig) -> Path:
+    """The config.json the model is read with (``--config``, else the one
+    beside the model, as :meth:`PiperVoice.load` looks)."""
+    if config.config_path:
+        return Path(config.config_path)
+    return default_config_path(config.model_path)
+
+
+def _check_phoneme_id_map(phoneme_id_map: Any, config: InferenceConfig) -> None:
+    """Text input needs config.json's ``phoneme_id_map``:
+    ``piper-plus: config: missing-field (...)`` without one."""
+    if not phoneme_id_map:
+        raise ValueError(
+            "piper-plus: config: missing-field (phoneme_id_map; "
+            f"{_config_path_of(config)} has none and text input needs it)"
+        )
+
+
+def _load_model(load, config: InferenceConfig, *, needs_phoneme_id_map=False):
+    """``load()`` (the voice of the run), with the failures of the input
+    files as one line (``inference-input-contract.toml`` ``[config_file]``,
+    ``[model]``):
+
+    * a model file onnxruntime cannot load:
+      ``piper-plus: model: invalid-onnx (<path>: <reason>)``;
+    * a config.json that is missing, unreadable or not a JSON object (the
+      load reads it first, before the model):
+      ``piper-plus: config: missing / unreadable / invalid-json (...)``;
+    * a config.json without ``phoneme_id_map`` when the input is text:
+      ``piper-plus: config: missing-field (...)``.
+
+    Any other failure is raised as it is.
+    """
+    # PiperPlus (--streaming) names a config it cannot find with its own
+    # ModelNotFoundError; the module is imported only when PiperPlus is.
+    resolver = sys.modules.get("piper_plus.api._model_resolver")
+    not_found = (resolver.ModelNotFoundError,) if resolver is not None else ()
+    try:
+        return load()
+    except onnx_load_errors() as e:
+        raise invalid_onnx_error(config.model_path, e) from None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, *not_found) as e:
+        if isinstance(e, ValueError) and str(e).startswith(_ERROR_LINE_PREFIX):
+            raise
+        # The config is read before the model: name what is wrong with it.
+        model_config = load_config_json(_config_path_of(config))
+        if needs_phoneme_id_map:
+            _check_phoneme_id_map(model_config.get("phoneme_id_map"), config)
+        raise
 
 
 def _run_streaming(
@@ -287,7 +399,6 @@ def _run_streaming(
     SSML (``<speak>``) input is one chunk, made by the non-streaming SSML
     path. Whitespace-only input makes no chunk.
     """
-    import json
 
     import numpy as np
 
@@ -296,15 +407,24 @@ def _run_streaming(
     from .phonemize.ssml import SSMLParser
     from .text_sanitize import strip_control_chars
 
-    tts = PiperPlus(
-        str(config.model_path),
-        config=str(config.config_path) if config.config_path else None,
-        device="gpu" if config.use_cuda else "cpu",
-        download=False,
-        noise_scale=config.noise_scale,
-        length_scale=config.length_scale,
-        noise_scale_w=config.noise_w,
+    tts = _load_model(
+        lambda: PiperPlus(
+            str(config.model_path),
+            config=str(config.config_path) if config.config_path else None,
+            device="gpu" if config.use_cuda else "cpu",
+            download=False,
+            noise_scale=config.noise_scale,
+            length_scale=config.length_scale,
+            noise_scale_w=config.noise_w,
+        ),
+        config,
+        needs_phoneme_id_map=not json_input,
     )
+    num_speakers = config_num_speakers(tts.config)
+    num_symbols = config_num_symbols(tts.config)
+    _check_speaker_flag(config.speaker_id, num_speakers)
+    if not json_input:
+        _check_phoneme_id_map(tts.config.get("phoneme_id_map"), config)
     language_id_map: dict[str, int] = tts.config.get("language_id_map") or {}
     language_by_id = {value: code for code, value in language_id_map.items()}
     # --language follows the same rules as the non-streaming path (Issue
@@ -315,14 +435,27 @@ def _run_streaming(
     warned_no_language_map = False
     if config.language is not None:
         try:
-            selection = resolve_language(config.language, language_id_map)
+            selection = resolve_language(
+                config.language, language_id_map, tts.config.get("num_languages")
+            )
+            if not json_input and not language_id_map:
+                # no_map_unknown_text_code: text needs a G2P for the code.
+                check_text_language_without_map(config.language)
         except LanguageNotInModelError as e:
-            parser.error(f"--language: {e}")
+            # One line, exit 1: piper-plus: language_id:
+            # unknown-language-code / out-of-range (...).
+            raise ValueError(f"{e} [--language]") from None
         if selection.warning is not None:
             print(f"Warning: --language: {selection.warning}", file=sys.stderr)
         warned_no_language_map = True
         config.language_id = selection.language_id
         language_code = selection.phonemizer_language
+        if language_code is None and selection.language_id is not None:
+            if not language_id_map:
+                # A numeric id of a map-less model with num_languages > 1:
+                # the text API takes it as the language (resolved the same
+                # way), since there is no code for it.
+                language_code = config.language
     if language_code is None:
         language_code = language_by_id.get(config.language_id)
 
@@ -377,7 +510,7 @@ def _run_streaming(
         sys.exit(1)
 
     def line_language(
-        entry: dict, line_language_id: int | None, where: str
+        entry: dict, line_language_id: int | None, where: str, text_line: bool
     ) -> tuple[int | None, str | None]:
         """A line's ``(language_id, code)`` under the --language rules.
 
@@ -387,30 +520,33 @@ def _run_streaming(
         ``"language": ""``) takes the ``--language`` value.
         *line_language_id* is the line's ``language_id`` already checked by
         :func:`parse_jsonl_id` (an integer >= 0, ``None`` when absent or
-        null).
+        null). A *text_line* of a model without a map needs a G2P for its
+        code, its own or ``--language``'s ([language_resolution]
+        no_map_unknown_text_code: unknown-language-code otherwise); a
+        phoneme_ids line's code needs none and stays no_map.
         """
         nonlocal warned_no_language_map
         if line_language_id is not None:
             num_languages = tts.config.get("num_languages", 1)
             if not language_id_map and _takes_unmapped_language_ids(num_languages):
-                # No map but several languages: an id in [0, num_languages).
-                try:
-                    return _check_unmapped_language_id(
-                        num_languages, line_language_id
-                    ), None
-                except LanguageNotInModelError as e:
-                    fail(f"{e} {where}")
+                # No map but several languages: an id in [0, num_languages)
+                # (LanguageNotInModelError, one line, outside it).
+                kept = _check_unmapped_language_id(num_languages, line_language_id)
+                # The id as the text API's language (no code names it).
+                return kept, str(kept)
             # A map checks the id; without one (num_languages <= 1) it
             # warns once and gets no id.
             language = str(line_language_id)
         elif entry.get("language"):
             language = str(entry["language"])
         else:
+            if text_line and not language_id_map and language_code:
+                check_text_language_without_map(language_code)
             return config.language_id, language_code
-        try:
-            selection = resolve_language(language, language_id_map)
-        except LanguageNotInModelError as e:
-            fail(f"{e} {where}")
+        # An unknown code / id raises LanguageNotInModelError (one line).
+        selection = resolve_language(language, language_id_map)
+        if text_line and selection.warning is not None:
+            check_text_language_without_map(language)
         if selection.warning is not None and not warned_no_language_map:
             print(f"Warning: {selection.warning} {where}", file=sys.stderr)
             warned_no_language_map = True
@@ -420,40 +556,47 @@ def _run_streaming(
         return selection.language_id, code
 
     def stream_jsonl_line(line_number: int, line: str) -> None:
-        where = f"[--json-input line {line_number}]"
-        try:
-            entry = json.loads(line)
-        except json.JSONDecodeError as e:
-            fail(f"invalid JSON: {e} {where}")
-        if not isinstance(entry, dict):
-            fail(f"a line must be a JSON object {where}")
+        where = jsonl_where(line_number)
+        # piper-plus: jsonl: invalid-json / wrong-dtype (...) [JSONL line N]
+        entry = parse_jsonl_line(line, where)
         if entry.get("output_file"):
             fail(
                 "--streaming cannot be combined with output_file: the audio "
-                f"goes to stdout {where}"
+                f"goes to stdout [{where}]"
             )
+        # A line with "text" (and no phoneme_ids) is streamed as text; any
+        # other line is a phoneme_ids line.
+        text_line = entry.get("phoneme_ids") is None and isinstance(
+            entry.get("text"), str
+        )
         try:
+            # Checked as the line is read, before any synthesis, as the
+            # non-streaming --json-input checks it.
+            phoneme_ids = (
+                None if text_line else parse_jsonl_phoneme_ids(entry, num_symbols)
+            )
+            prosody_rows = None if text_line else parse_prosody_features(entry)
             # [runtime_feed.jsonl_ids]: JSON integers >= 0; null / missing
             # is "not given".
             line_speaker_id = parse_jsonl_id(entry, "speaker_id")
+            if line_speaker_id is not None:
+                check_speaker_id(line_speaker_id, num_speakers)
             line_language_id = parse_jsonl_id(entry, "language_id")
-            prosody_rows = parse_prosody_features(entry)
+            line_embedding = parse_jsonl_speaker_embedding(entry)
+            language_id, language = line_language(
+                entry, line_language_id, where, text_line
+            )
         except ValueError as e:
-            print(f"{e} {where}", file=sys.stderr)
-            sys.exit(1)
+            raise _on_line(e, where) from None
         speaker_id = (
             line_speaker_id if line_speaker_id is not None else config.speaker_id
         )
-        language_id, language = line_language(entry, line_language_id, where)
-        embedding = (
-            np.asarray(entry["speaker_embedding"], dtype=np.float32)
-            if entry.get("speaker_embedding") is not None
-            else default_embedding
-        )
-        if "phoneme_ids" in entry:
+        # The line's embedding wins; null / absent takes --speaker-embedding.
+        embedding = line_embedding if line_embedding is not None else default_embedding
+        if phoneme_ids is not None:
             # The non-streaming --json-input reading, one chunk per line.
             ids_audio = tts.synthesize_ids(
-                entry["phoneme_ids"],
+                phoneme_ids,
                 speaker_id=speaker_id or 0,
                 language_id=language_id,
                 speaker_embedding=embedding,
@@ -462,8 +605,6 @@ def _run_streaming(
             ).audio
             write(ids_audio.astype("<i2").tobytes() + silence)
             return
-        if not isinstance(entry.get("text"), str):
-            fail(f"a line needs 'phoneme_ids' or 'text' {where}")
         stream_text(
             entry["text"],
             speaker_id=speaker_id,
@@ -475,10 +616,8 @@ def _run_streaming(
         # A run that fails inside ONNX Runtime is one
         # "piper-plus: inference: run-failed" line (output-file contract).
         with ort_run_failures():
-            for line_number, line in enumerate(sys.stdin, start=1):
-                line = line.strip()
-                if line:
-                    stream_jsonl_line(line_number, line)
+            for line_number, line in _stdin_lines():
+                stream_jsonl_line(line_number, line)
         return
 
     def lines():
@@ -537,16 +676,19 @@ def main() -> None:
 
 
 def _remove_durations_warning_filters() -> None:
-    """Take off the ``--output-timing`` filter of :func:`_main`, so an
-    in-process caller of :func:`main` gets the library's ``piper-plus:
-    durations:`` warning again once the run is over."""
+    """Take off the filters of :func:`_main` (``--output-timing``'s and the
+    no_map one), so an in-process caller of :func:`main` gets the library's
+    ``piper-plus: durations:`` and no_map warnings again once the run is
+    over."""
     voice_logger = logging.getLogger("piper_plus.voice")
     for log_filter in list(voice_logger.filters):
-        if isinstance(log_filter, _DropDurationsWarnings):
+        if isinstance(log_filter, _DropDurationsWarnings | _DropNoLanguageMapWarnings):
             voice_logger.removeFilter(log_filter)
 
 
 def _main() -> None:
+    # The CLI prints its own no_map warning (once per run).
+    logging.getLogger("piper_plus.voice").addFilter(_DropNoLanguageMapWarnings())
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "text",
@@ -869,11 +1011,27 @@ def _main() -> None:
                 aliases_info[voice_alias] = {"_is_alias": True, **voice_info}
 
         voices_info.update(aliases_info)
-        ensure_voice_exists(args.model, args.data_dir, args.download_dir, voices_info)
+        try:
+            ensure_voice_exists(
+                args.model, args.data_dir, args.download_dir, voices_info
+            )
+        except VoiceNotFoundError:
+            # One line, exit 1 (inference-input-contract.toml [model]).
+            raise model_missing_error(
+                args.model,
+                "no such file and not a known model name; see --list-models "
+                "or --download-model",
+            ) from None
         args.model, args.config = find_voice(args.model, args.data_dir)
 
     # Usage notice for models with terms (docs/reference/model-resolution.md §9)
     print_model_notice(model_arg, args.model, stream=diag)
+
+    # --speaker before the model loads: a negative id or one past int64 is
+    # out-of-range (the bound of the config's num_speakers is checked once
+    # the config is read, before any synthesis; also in --json-input, where
+    # a line without speaker_id takes it).
+    _check_speaker_flag(args.speaker, None)
 
     # Create inference config
     config = InferenceConfig.from_args(args)
@@ -887,9 +1045,16 @@ def _main() -> None:
         return
 
     # Load voice
-    voice = PiperVoice.load(
-        config.model_path, config_path=config.config_path, use_cuda=config.use_cuda
+    voice = _load_model(
+        lambda: PiperVoice.load(
+            config.model_path, config_path=config.config_path, use_cuda=config.use_cuda
+        ),
+        config,
     )
+    num_speakers = voice.config.num_speakers
+    _check_speaker_flag(config.speaker_id, num_speakers)
+    if not args.json_input:
+        _check_phoneme_id_map(voice.config.phoneme_id_map, config)
 
     # --output-timing with a model without usable durations is not refused
     # here: the audio is written and one "piper-plus: durations: ..." line
@@ -900,9 +1065,18 @@ def _main() -> None:
     # map warns once and gets no id.
     if config.language is not None:
         try:
-            selection = resolve_language(config.language, voice.config.language_id_map)
+            selection = resolve_language(
+                config.language,
+                voice.config.language_id_map,
+                voice.config.num_languages,
+            )
+            if not args.json_input and not voice.config.language_id_map:
+                # no_map_unknown_text_code: text needs a G2P for the code.
+                check_text_language_without_map(config.language)
         except LanguageNotInModelError as e:
-            parser.error(f"--language: {e}")
+            # One line, exit 1: piper-plus: language_id:
+            # unknown-language-code / out-of-range (...).
+            raise ValueError(f"{e} [--language]") from None
         if selection.warning is not None:
             print(f"Warning: --language: {selection.warning}", file=diag)
         config.language_id = selection.language_id
@@ -921,11 +1095,10 @@ def _main() -> None:
     # JSONL phoneme_ids stdin path (cross-runtime parity contract).
     # Bypasses G2P so the input matches Rust / Go / C# `--json-input` exactly.
     if getattr(args, "json_input", False):
-        import json
-
         import numpy as np
 
         from .jsonl_input import parse_jsonl_id, parse_prosody_features
+        from .voice import check_speaker_embedding_width
 
         sample_rate = voice.config.sample_rate
         default_embedding = (
@@ -952,6 +1125,9 @@ def _main() -> None:
         ) -> int | None:
             # line_language_id: the line's language_id checked by
             # parse_jsonl_id (an integer >= 0, None when absent or null).
+            # An id / code the model does not have raises
+            # LanguageNotInModelError: piper-plus: language_id: out-of-range /
+            # unknown-language-code (...).
             nonlocal warned_no_language_map
             if line_language_id is not None:
                 num_languages = getattr(voice.config, "num_languages", 1)
@@ -960,16 +1136,7 @@ def _main() -> None:
                 ):
                     # No map but several languages: an id in
                     # [0, num_languages).
-                    try:
-                        return _check_unmapped_language_id(
-                            num_languages, line_language_id
-                        )
-                    except LanguageNotInModelError as e:
-                        print(
-                            f"piper-plus: JSON input line {line_number}: {e}",
-                            file=sys.stderr,
-                        )
-                        sys.exit(1)
+                    return _check_unmapped_language_id(num_languages, line_language_id)
                 # A map checks the id; without one (num_languages <= 1) it
                 # warns once and gets no id.
                 language = str(line_language_id)
@@ -978,13 +1145,7 @@ def _main() -> None:
             else:
                 # No language, or "language": "" (Issue #1019 rule 8).
                 return config.language_id
-            try:
-                selection = resolve_language(language, voice.config.language_id_map)
-            except LanguageNotInModelError as e:
-                print(
-                    f"piper-plus: JSON input line {line_number}: {e}", file=sys.stderr
-                )
-                sys.exit(1)
+            selection = resolve_language(language, voice.config.language_id_map)
             if selection.warning is not None and not warned_no_language_map:
                 print(
                     f"Warning: JSON input line {line_number}: {selection.warning}",
@@ -993,33 +1154,35 @@ def _main() -> None:
                 warned_no_language_map = True
             return selection.language_id
 
-        for line_number, line in enumerate(sys.stdin, start=1):
-            line = line.strip()
-            if not line:
-                continue
-            where = f"[--json-input line {line_number}]"
+        num_symbols = voice.config.num_symbols or None
+        # stdin as bytes: a line that is not UTF-8 is "piper-plus: jsonl:
+        # invalid-utf8 (...) [JSONL line N]"; N counts blank lines.
+        for line_number, line in _stdin_lines():
+            where = jsonl_where(line_number)
+            # piper-plus: jsonl: invalid-json / wrong-dtype (...) [JSONL line N]
+            entry = parse_jsonl_line(line, where)
+            # Every field is checked as the line is read, before short-text
+            # padding, before the line is synthesized and whether or not the
+            # model declares the input (Issue #1086, B-2): phoneme_ids
+            # (JSON integers in [0, num_symbols)), prosody_features,
+            # speaker_id / language_id ([runtime_feed.jsonl_ids]; the
+            # speaker id below num_speakers when that is > 1), the language,
+            # and speaker_embedding (a flat array of finite numbers, then the
+            # model's width; [runtime_feed.jsonl_speaker_embedding]).
             try:
-                entry = json.loads(line)
-            except json.JSONDecodeError as e:
-                print(f"Error: invalid JSON: {e} {where}", file=sys.stderr)
-                sys.exit(1)
-            if not isinstance(entry, dict) or "phoneme_ids" not in entry:
-                print(
-                    f"Error: a line must be a JSON object with 'phoneme_ids' {where}",
-                    file=sys.stderr,
-                )
-                sys.exit(1)
-            phoneme_ids = entry["phoneme_ids"]
-            # Validated as the line is read, before short-text padding and
-            # whether or not the model declares the input (Issue #1086,
-            # [runtime_feed.jsonl_ids]).
-            try:
-                line_speaker_id = parse_jsonl_id(entry, "speaker_id")
-                line_language_id = parse_jsonl_id(entry, "language_id")
+                phoneme_ids = parse_jsonl_phoneme_ids(entry, num_symbols)
                 prosody_rows = parse_prosody_features(entry)
+                line_speaker_id = parse_jsonl_id(entry, "speaker_id")
+                if line_speaker_id is not None:
+                    check_speaker_id(line_speaker_id, num_speakers)
+                line_language_id = parse_jsonl_id(entry, "language_id")
+                line_embedding = parse_jsonl_speaker_embedding(entry)
+                language_id = _line_language_id(entry, line_language_id, line_number)
+                width = getattr(voice, "speaker_embedding_dim", None)
+                if line_embedding is not None and width:
+                    check_speaker_embedding_width(line_embedding, width)
             except ValueError as e:
-                print(f"{e} {where}", file=sys.stderr)
-                sys.exit(1)
+                raise _on_line(e, where) from None
             with ort_run_failures():
                 raw_audio = voice.synthesize_ids_to_raw(
                     phoneme_ids,
@@ -1028,7 +1191,7 @@ def _main() -> None:
                         if line_speaker_id is not None
                         else config.speaker_id
                     ),
-                    language_id=_line_language_id(entry, line_language_id, line_number),
+                    language_id=language_id,
                     length_scale=config.length_scale,
                     noise_scale=config.noise_scale,
                     noise_w=config.noise_w,
@@ -1036,8 +1199,8 @@ def _main() -> None:
                     # The line's own embedding, else --speaker-embedding, as
                     # the --streaming JSONL reading does.
                     speaker_embedding=(
-                        np.asarray(entry["speaker_embedding"], dtype=np.float32)
-                        if entry.get("speaker_embedding") is not None
+                        line_embedding
+                        if line_embedding is not None
                         else default_embedding
                     ),
                     prosody_features=prosody_rows,

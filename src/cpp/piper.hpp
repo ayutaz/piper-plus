@@ -154,6 +154,12 @@ struct ModelSession {
   // (vits/models.py:1015-1037). Without this the session rejects the
   // call with "Required inputs missing".
   bool hasSpeakerEmbeddingInput = false;
+  // Whether the graph declares speaker_embedding_mask, with or without
+  // speaker_embedding: the mask is fed whenever it is declared (1 when the
+  // caller gives an embedding, else 0), as the training side's
+  // ort_utils.fill_declared_inputs does (onnx-io-signature.toml
+  // [runtime_feed]).
+  bool hasSpeakerEmbeddingMask = false;
   // Second axis of the speaker_embedding input as the graph declares it, read
   // by loadModel(): std::nullopt when the model has no such input, a value
   // <= 0 when the axis is dynamic (symbolic).
@@ -266,6 +272,15 @@ int warmupModel(ModelSession& session, int runs = DEFAULT_WARMUP_RUNS);
 /// up front (docs/spec/onnx-io-signature.toml [runtime_feed]).
 void checkSpeakerEmbeddingWidth(const std::vector<float>& embedding, const ModelSession& session);
 
+/// Throws std::invalid_argument "piper-plus: speaker_id: out-of-range (...)"
+/// when `speakerId` is negative, or when config.json gives num_speakers > 1
+/// and `speakerId` is not below it, whether or not the graph declares `sid`
+/// (docs/spec/inference-input-contract.toml [speaker_id]). A config with
+/// num_speakers 1 or none sets no upper bound (case
+/// sid-single-speaker-config). The CLI checks --speaker and a JSONL
+/// speaker_id, the C API opts.speaker_id, before any ORT run.
+void checkSpeakerId(int64_t speakerId, const ModelConfig& modelConfig);
+
 /// Receives the "piper-plus: durations: wrong-dtype (...)" warning a
 /// synthesis gives when the durations output is not float32
 /// ([runtime_feed].durations_dtype_warning). By default it is logged with
@@ -328,6 +343,13 @@ using ConditioningFeed = std::map<std::string, FedTensor>;
 /// nothing synthesizes.
 void setConditioningFeedObserver(
     std::function<void(const std::string& stage, const ConditioningFeed& feed)> observer);
+
+/// The conditioning inputs buildInputTensors would hand to Run() for
+/// `inputs` on a session with these input flags (hasMultiSpeaker,
+/// hasLidInput, hasSpeakerEmbedding*, speakerEmbeddingDim), without running
+/// the session, which may be empty. Lets the tests check the feed of graph
+/// kinds that no fixture model has.
+ConditioningFeed conditioningFeedOf(const InferenceInputs& inputs, const ModelSession& session);
 
 /// The ConditioningFeed as compact JSON: {"name": {"dtype", "shape",
 /// "values"}}, the form the --debug "ORT feed" line carries.

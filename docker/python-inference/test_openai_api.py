@@ -2535,6 +2535,73 @@ class TestLanguageCodes:
         assert not [r for r in caplog.records if "language_id_map" in r.getMessage()]
 
 
+class TestUnknownCodeWithoutMap:
+    """docs/spec/cli-flag-contract.toml [language_resolution]
+    no_map_unknown_text_code: a model without a language_id_map still needs
+    a G2P for the text, so a code no G2P reads (``xx``, or one code of a
+    combination) is ``piper-plus: language_id: unknown-language-code``
+    (HTTP 400) before the G2P and the session, whatever the phoneme_type; a
+    code the G2P reads warns once and goes on (TestLanguageCodes)."""
+
+    @pytest.fixture()
+    def no_map(self, six_lang_engine, monkeypatch):
+        import inference as inference_mod
+
+        monkeypatch.setattr(
+            inference_mod,
+            "text_to_phoneme_ids_and_prosody",
+            lambda *_a, **_kw: ([9, 1, 10], [None] * 3),
+        )
+
+        def _build(phoneme_type="multilingual"):
+            return six_lang_engine(None, _PLAIN_INPUTS, phoneme_type=phoneme_type)
+
+        return _build
+
+    @pytest.mark.parametrize("phoneme_type", ["multilingual", "openjtalk"])
+    @pytest.mark.parametrize("code", ["xx", "ja-xx"])
+    def test_engine(self, no_map, code, phoneme_type, caplog):
+        engine, session = no_map(phoneme_type)
+        caplog.set_level("WARNING")
+        import inference as inference_mod
+
+        with pytest.raises(
+            inference_mod.LanguageNotInModelError,
+            match=r"^piper-plus: language_id: unknown-language-code .*'xx'",
+        ):
+            engine.synthesize("hola", language=code)
+        assert session.last_feed is None
+        assert not [r for r in caplog.records if "language_id_map" in r.getMessage()]
+
+    @pytest.mark.parametrize(
+        "route", ["speech", "speech-stream", "synthesize", "timing"]
+    )
+    def test_http(self, no_map, monkeypatch, route):
+        monkeypatch.delenv("PIPER_PLUS_API_KEYS", raising=False)
+        monkeypatch.setenv("PIPER_PLUS_RATE_LIMIT_ENABLED", "false")
+        engine, session = no_map()
+        client = TestClient(create_app(engine, __file__))
+        if route.startswith("speech"):
+            resp = client.post(
+                "/v1/audio/speech",
+                json={
+                    "input": "hola",
+                    "language": "xx",
+                    "stream": route == "speech-stream",
+                },
+            )
+        elif route == "synthesize":
+            resp = client.get("/synthesize", params={"text": "hola", "language": "xx"})
+        else:
+            resp = client.post(
+                "/api/phoneme-timing", json={"text": "hola", "language": "xx"}
+            )
+        assert resp.status_code == 400, resp.text
+        detail = resp.json()["detail"]
+        assert detail.startswith("piper-plus: language_id: unknown-language-code")
+        assert session.last_feed is None
+
+
 class TestLanguageCodesHttp:
     @pytest.fixture()
     def real_client(self, six_lang_engine, monkeypatch):
@@ -2581,10 +2648,14 @@ class TestLanguageCodesCli:
     def _run(self, monkeypatch, tmp_path, language, capsys=None):
         import inference as inference_mod
 
+        # The CLI refuses a --model path with no file before it loads; the
+        # session itself is the fake of six_lang_engine.
+        model = tmp_path / "model.onnx"
+        model.write_bytes(b"")
         argv = [
             "inference.py",
             "--model",
-            "/nonexistent/model.onnx",
+            str(model),
             "--config",
             str(tmp_path / "config.json"),
             "--text",
@@ -2619,16 +2690,23 @@ class TestLanguageCodesCli:
         assert session.last_feed["lid"].tolist() == [0]
         assert "language_id_map" not in capsys.readouterr().err
 
-    def test_cli_unknown_language_exits_2(
+    def test_cli_unknown_language_is_one_line_exit_1(
         self, six_lang_engine, monkeypatch, tmp_path, capsys
     ):
+        """A code the model lacks is one line "piper-plus: language_id:
+        unknown-language-code (...)" and exit 1 (a str SystemExit code),
+        not argparse's usage and exit 2 (B-2 D8 / D9), before the model
+        loads."""
         _, session = six_lang_engine({"ja": 0, "en": 1})
         with pytest.raises(SystemExit) as excinfo:
             self._run(monkeypatch, tmp_path, "fr")
-        assert excinfo.value.code == 2
-        err = capsys.readouterr().err
-        assert "'fr'" in err
-        assert "available: ja, en" in err
+        line = excinfo.value.code
+        assert isinstance(line, str)
+        assert line.startswith("piper-plus: language_id: unknown-language-code")
+        assert "\n" not in line
+        assert "'fr'" in line
+        assert "available: ja, en" in line
+        assert "usage:" not in capsys.readouterr().err
         assert session.last_feed is None
 
 

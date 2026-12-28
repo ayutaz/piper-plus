@@ -1,0 +1,45 @@
+name: Groundbox macOS G2P
+
+# A manual smoke test of the Groundbox runner (docs/ci/macos-runner-distribution.md).
+# Run it before setting the repository variable MACOS_GROUNDBOX_ENABLED to
+# `true`, and after a Groundbox image change. Separate from required checks.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: groundbox-macos-g2p
+  cancel-in-progress: false
+
+jobs:
+  g2p:
+    if: github.repository == 'ayutaz/piper-plus' && github.ref == 'refs/heads/dev'
+    runs-on: groundbox-macos-6vcpu
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Check the Apple toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          rustc -Vv
+
+      # What the routed jobs run without an action to install it: the C++
+      # builds (ci.yml cpp-tests, build-piper.yml) use Homebrew and
+      # passwordless sudo to put ONNX Runtime in /usr/local.
+      - name: Check what the routed jobs need
+        run: |
+          set -euo pipefail
+          sudo -n true
+          brew --version
+
+      - name: Test the native G2P library
+        working-directory: src/rust
+        run: cargo test --locked -p piper-plus-g2p --all-features

@@ -297,8 +297,9 @@ std::vector<SortedEntry> sortByLength(
     sorted.reserve(entries.size());
     for (const auto& [word, entry] : entries) {
         auto it = order.find(word);
+        const size_t length = codePointCount(word);
         sorted.push_back(
-            {&word, &entry, codePointCount(word),
+            {&word, &entry, length,
              it != order.end() ? it->second : std::numeric_limits<std::uint64_t>::max()});
     }
     std::sort(sorted.begin(), sorted.end(), [](const SortedEntry& a, const SortedEntry& b) {

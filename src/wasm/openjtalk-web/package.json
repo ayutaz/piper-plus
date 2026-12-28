@@ -73,7 +73,7 @@
     "format": "prettier --check .",
     "format:fix": "prettier --write .",
     "typecheck": "tsc --noEmit",
-    "test:onnx-inputs": "node scripts/run-onnx-input-tests.mjs test/js/test-onnx-input-contract.js test/js/test-piper-plus-onnx-inputs.js test/js/test-onnx-io-kinds.js",
+    "test:onnx-inputs": "node scripts/run-onnx-input-tests.mjs test/js/test-onnx-input-contract.js test/js/test-piper-plus-onnx-inputs.js test/js/test-onnx-io-kinds.js test/js/test-invalid-input-cases.js",
     "test:browser": "node test/browser/prepare-models.mjs && playwright test && node scripts/check-browser-report.mjs",
     "test:distribution": "node scripts/npm-distribution.mjs",
     "check:cdn": "node scripts/check-cdn-delivery.mjs",
@@ -86,7 +86,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.10.0",
-    "@playwright/test": "1.66.0",
+    "@playwright/test": "1.66.1",
     "@types/node": "^25.0.0",
     "c8": "^11.0.0",
     "eslint": "^9.10.0",
@@ -97,6 +97,12 @@
   },
   "peerDependencies": {
     "onnxruntime-web": ">=1.22.0"
+  },
+  "overrides": {
+    "test-exclude": {
+      "glob": "^14.0.6",
+      "minimatch": "^11.0.8"
+    }
   },
   "keywords": [
     "tts",

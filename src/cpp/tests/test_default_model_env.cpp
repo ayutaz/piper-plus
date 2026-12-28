@@ -11,7 +11,7 @@
 // No real model is needed:
 //
 //   - a model path that does not exist stops parseArgs() with
-//     "Model file not found: <path>", which names the path the CLI took;
+//     "piper-plus: model: missing (<path>)", which names the path the CLI took;
 //   - with an existing (dummy) model file, --debug logs
 //     "Model path: <path>" and "Model config path: <path>" right after
 //     parseArgs() returns, before the model is loaded. The load then fails on
@@ -176,7 +176,8 @@ TEST(DefaultModelEnvCli, DefaultModelEnvSuppliesOmittedModelFlag) {
     const auto result = runCli({});
 
     EXPECT_NE(result.status, 0) << result.output;
-    EXPECT_NE(result.output.find("Model file not found: " + envModel), std::string::npos)
+    EXPECT_NE(result.output.find("piper-plus: model: missing (" + envModel + ")"),
+              std::string::npos)
         << "without --model the CLI must take PIPER_PLUS_DEFAULT_MODEL; output:\n"
         << result.output;
 }
@@ -190,7 +191,8 @@ TEST(DefaultModelEnvCli, ModelFlagWinsOverDefaultModelEnv) {
     const auto result = runCli({"--model", flagModel});
 
     EXPECT_NE(result.status, 0) << result.output;
-    EXPECT_NE(result.output.find("Model file not found: " + flagModel), std::string::npos)
+    EXPECT_NE(result.output.find("piper-plus: model: missing (" + flagModel + ")"),
+              std::string::npos)
         << result.output;
     EXPECT_EQ(result.output.find(envModel), std::string::npos)
         << "--model must win over PIPER_PLUS_DEFAULT_MODEL; output:\n"
@@ -209,9 +211,13 @@ TEST(DefaultModelEnvCli, DefaultConfigEnvSuppliesOmittedConfigFlag) {
     const auto result = runCli({"--debug"});
 
     // The dummy model cannot load: the CLI must report that and exit
-    // non-zero instead of terminating on an uncaught exception.
+    // non-zero instead of terminating on an uncaught exception. The config
+    // "{}" itself loads (cli-flag-contract.toml [language_resolution]
+    // config_counts: no num_speakers is no error), so the line is the
+    // model's own.
     EXPECT_NE(result.status, 0) << result.output;
-    EXPECT_NE(result.output.find("Failed to load voice"), std::string::npos) << result.output;
+    EXPECT_NE(result.output.find("piper-plus: model: invalid-onnx (" + model), std::string::npos)
+        << result.output;
     EXPECT_NE(result.output.find("Model path: " + model), std::string::npos)
         << "without --model the CLI must take PIPER_PLUS_DEFAULT_MODEL; output:\n"
         << result.output;

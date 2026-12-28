@@ -1,7 +1,9 @@
 # Test Dockerfile for C++ unit tests
 # Builds with -DBUILD_TESTS=ON and runs ctest
+# The base image is pinned by digest; .github/dependabot.yml (docker,
+# /docker/cpp-inference) moves it.
 
-FROM ubuntu:24.04 AS builder
+FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 AS builder
 
 # Use bash with pipefail for safe pipe handling (hadolint DL4006)
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]

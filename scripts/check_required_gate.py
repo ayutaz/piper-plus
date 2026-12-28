@@ -691,10 +691,13 @@ def format_diagnostic(
         count = len(runner_unavailable)
         plural = "workflow" if count == 1 else "workflows"
         lines.append(
-            f"**Hosted runner was not acquired ({count} {plural})** "
+            f"**Runner was not acquired ({count} {plural})** "
             "(cancelled before a runner started; still failing closed). "
             "`rerun-runner-cancels.yml` re-runs the failed jobs once on the "
-            "first attempt; after that, re-run them by hand:"
+            "first attempt when GitHub reports that no runner picked them up; "
+            "an external macOS runner that is offline or busy "
+            "(docs/ci/macos-runner-distribution.md) is not re-run. "
+            "Otherwise re-run them by hand:"
         )
         for name in runner_unavailable:
             url = spokes[name].html_url if name in spokes else ""

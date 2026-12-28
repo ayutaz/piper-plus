@@ -14,7 +14,7 @@
 # 旧版 (12.6.3 + ubuntu22.04 + torch 2.2.1+cu121) では wheel bundle cuDNN 8.9
 # と image cuDNN 9 が共存していたが、 12.8 + torch 2.11.0+cu128 では wheel
 # bundle cuDNN 9.5+ と image cuDNN 9 が同 major で揃う。
-FROM nvidia/cuda:12.8.1-cudnn-devel-ubuntu24.04 AS builder
+FROM nvidia/cuda:12.8.1-cudnn-devel-ubuntu24.04@sha256:24c8e3581ea6330038b0d374920721983312627f8adbfcf390bdb4b399d280ed AS builder
 
 # Free up space in the build environment
 RUN rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/* || true
@@ -99,7 +99,7 @@ RUN uv pip install "/tmp/src/python[train]"
 # Issue #527 / DR-001 Fully-aligned 戦略)
 # wheel (copied via /opt/venv) bundles CUDA 12.8 runtime + cuDNN 9.5+
 # under site-packages、 image cuDNN 9 と同 major で揃う。
-FROM nvidia/cuda:12.8.1-cudnn-runtime-ubuntu24.04
+FROM nvidia/cuda:12.8.1-cudnn-runtime-ubuntu24.04@sha256:ac55d124da4882b497f732d8dfd9a702d5447a5f29d08d56da6f64f0a1eb34bc
 
 # Set environment variables
 ENV DEBIAN_FRONTEND=noninteractive

@@ -377,56 +377,33 @@ fn jsonl_prosody_length_mismatch_fails_with_contract_code() {
         ));
 }
 
-/// `--speaker` と `--speaker-embedding` を一緒に指定するとモデルを読む前に
-/// reject されること (CLI のフラグの規則。C# / Go の CLI も同じ)。ライブラリ
-/// (`SynthesisRequest`) と JSONL の 1 行は speaker_id と speaker_embedding を
-/// 両方受ける (`docs/spec/onnx-io-signature.toml` `[runtime_feed]`)。
+/// `--speaker` と `--speaker-embedding` / `--reference-audio` は併用できる
+/// (`docs/spec/cli-flag-contract.toml` `[speaker_resolution]`
+/// speaker_with_embedding、B-2 D4)。フラグの規則で拒まず、ここでは無い
+/// モデルの `piper-plus: model: missing` まで進む。両方を渡すことは
+/// `test_invalid_input_cases.rs` (case sid-flag-with-embedding) が確かめる。
 #[test]
-fn rejects_speaker_id_with_speaker_embedding() {
-    cli()
-        .args([
-            "--speaker",
-            "0",
-            "--speaker-embedding",
-            "/nonexistent/embedding.bin",
-            "--text",
-            "test",
-            "--model",
-            "/nonexistent/model.onnx",
-        ])
-        .assert()
-        .failure()
-        .stderr(
-            predicate::str::contains("--speaker-id")
-                .and(predicate::str::contains("--speaker-embedding"))
-                .and(predicate::str::contains("mutually exclusive")),
-        );
-}
-
-/// `--speaker` と `--reference-audio` も同じフラグの規則で、モデルや
-/// エンコーダーを読む前に reject されること。
-#[test]
-fn rejects_speaker_id_with_reference_audio() {
-    cli()
-        .args([
-            "--speaker",
-            "0",
+fn speaker_id_with_an_embedding_flag_is_not_refused() {
+    for extra in [
+        &["--speaker-embedding", "/nonexistent/embedding.bin"][..],
+        &[
             "--reference-audio",
             "/nonexistent/ref.wav",
             "--speaker-encoder-model",
             "/nonexistent/encoder.onnx",
-            "--text",
-            "test",
-            "--model",
-            "/nonexistent/model.onnx",
-        ])
-        .assert()
-        .failure()
-        .stderr(
-            predicate::str::contains("--speaker-id")
-                .and(predicate::str::contains("--reference-audio"))
-                .and(predicate::str::contains("mutually exclusive")),
-        );
+        ][..],
+    ] {
+        cli()
+            .args(["--speaker", "0"])
+            .args(extra)
+            .args(["--text", "test", "--model", "/nonexistent/model.onnx"])
+            .assert()
+            .failure()
+            .stderr(
+                predicate::str::starts_with("piper-plus: model: missing")
+                    .and(predicate::str::contains("mutually exclusive").not()),
+            );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1336,11 +1313,11 @@ fn language_outside_the_model_map_fails_in_every_input_mode() {
             if *mode == "jsonl" {
                 cmd.write_stdin(CANONICAL_JSONL.to_string() + "\n");
             }
-            cmd.assert()
-                .failure()
-                .stderr(predicate::str::contains(format!(
-                    "Language '{code}' is not available in this model. Available: en, es, fr, ja, pt, zh"
-                )));
+            // `[language_id.error_codes]` (B-2 D9): one coded line, exit 1.
+            cmd.assert().code(1).stderr(predicate::str::contains(format!(
+                "piper-plus: language_id: unknown-language-code ('{code}' is not in this model's \
+                 language_id_map; available: en, es, fr, ja, pt, zh)"
+            )));
         }
     }
     assert!(
@@ -1399,9 +1376,10 @@ fn language_rejects_portuguese_spellings_outside_the_contract() {
                 "altitude",
             ])
             .assert()
-            .failure()
+            .code(1)
             .stderr(predicate::str::contains(format!(
-                "Unsupported language: '{code}'"
+                "piper-plus: language_id: unknown-language-code ('{code}' is not a supported \
+                 language code"
             )));
     }
 }
@@ -1516,9 +1494,10 @@ fn language_quiet_hides_the_map_less_warning_but_not_errors() {
             "altitude",
         ])
         .assert()
-        .failure()
-        .stderr(predicate::str::contains(
-            "Language 'ko' is not available in this model. Available: en, es, fr, ja, pt, zh",
+        .code(1)
+        .stderr(predicate::str::starts_with(
+            "piper-plus: language_id: unknown-language-code ('ko' is not in this model's \
+             language_id_map; available: en, es, fr, ja, pt, zh)",
         ));
 }
 

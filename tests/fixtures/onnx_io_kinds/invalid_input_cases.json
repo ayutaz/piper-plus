@@ -1,0 +1,2974 @@
+{
+  "schema_version": 1,
+  "description": "Invalid inputs that every runtime refuses before inference, and the neighbouring inputs that still synthesize. A CLI case runs <model>.onnx with <model>.onnx.json (or config_text written to a file and passed as --config; config \"directory\": --config names a directory; config \"absent\": the model alone in a directory, no config.json beside it and no --config; config \"nonexistent\": --config names a path with no file; config_drop: keys removed from the config; model_file \"not-onnx\" / \"nonexistent\": --model is a text file / a path with no file) on the JSONL line jsonl_text (or the bytes of stdin_hex as the whole stdin) (entry jsonl) or on --text text --language language (entry text), with the abstract flags of `flags` spelled as flag_names gives them. expect for an error: exit 1, exactly stderr_error_lines line on stderr that starts with line_prefix (expect_any lists other accepted prefixes for the runtimes it names), no inference (inference false; true only for the model's output errors, which are found after the session runs), no audio written (an existing file is left as it was). quiet_stderr_lines: with --quiet the error line is the whole stderr. expect for a success: exit 0, the conditioning inputs fed as `feed` (cases.json form). api_cases and http_cases take expect from the CLI case derived_from.",
+  "spec": [
+    "docs/spec/onnx-io-signature.toml [runtime_feed.invalid_input]",
+    "docs/spec/inference-input-contract.toml",
+    "docs/spec/cli-flag-contract.toml [speaker_resolution]"
+  ],
+  "generator": "tests/fixtures/onnx_io_kinds/build_invalid_input_cases.py",
+  "source": "python -m piper_train.infer_onnx (main), one child process per case",
+  "phoneme_ids": [
+    1,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    2
+  ],
+  "embedding_files": {
+    "width": 192,
+    "format": "npy float32",
+    "caller": "1/sqrt(192) in every element (cases.json caller_embedding)",
+    "alternate": "-1/sqrt(192) in every element"
+  },
+  "flag_names": {
+    "speaker": {
+      "python_train": "--speaker-id",
+      "python_runtime": "--speaker",
+      "rust": "--speaker",
+      "go": "--speaker",
+      "csharp": "--speaker",
+      "cpp": "--speaker",
+      "docker": "--speaker-id"
+    },
+    "speaker_embedding": {
+      "python_train": "--speaker-embedding",
+      "python_runtime": "--speaker-embedding",
+      "rust": "--speaker-embedding",
+      "go": "--speaker-embedding",
+      "csharp": "--speaker-embedding",
+      "cpp": "--speaker-embedding"
+    },
+    "language": {
+      "python_train": "--language",
+      "python_runtime": "--language",
+      "rust": "--language",
+      "go": "--language",
+      "csharp": "--language",
+      "cpp": "--language",
+      "docker": "--language"
+    },
+    "speaker_audio": {
+      "python_train": "--reference-audio",
+      "rust": "--reference-audio",
+      "go": "--reference-audio",
+      "csharp": "--reference-audio"
+    },
+    "speaker_encoder": {
+      "python_train": "--speaker-encoder-model",
+      "rust": "--speaker-encoder-model",
+      "go": "--speaker-encoder-model",
+      "csharp": "--speaker-encoder-model"
+    },
+    "sample_rate": {
+      "python_train": "--sample-rate"
+    },
+    "noise_scale": {
+      "python_train": "--noise-scale"
+    },
+    "length_scale": {
+      "python_train": "--length-scale"
+    },
+    "noise_scale_w": {
+      "python_train": "--noise-scale-w"
+    }
+  },
+  "runtimes": {
+    "cli": [
+      "cpp",
+      "csharp",
+      "docker",
+      "go",
+      "python_runtime",
+      "python_train",
+      "rust",
+      "wasm_npm"
+    ],
+    "api": [
+      "python_runtime",
+      "piper_python",
+      "rust",
+      "go",
+      "csharp",
+      "c_api",
+      "wasm_npm"
+    ],
+    "http": [
+      "python_runtime_http",
+      "go_serve",
+      "docker_http"
+    ]
+  },
+  "http_status": {
+    "input_error": 400,
+    "model_error": 500
+  },
+  "cases": [
+    {
+      "id": "emb-empty-zero-shot",
+      "rule": "D1",
+      "model": "zero-shot-multilingual-prosody",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2],\"speaker_embedding\":[]}",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "expect": {
+        "exit": 1,
+        "field": "speaker_embedding",
+        "code": "wrong-dim",
+        "line_prefix": "piper-plus: speaker_embedding: wrong-dim",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "emb-empty-sid-mask",
+      "rule": "D1",
+      "model": "fixture-426-sid-mask",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2],\"speaker_embedding\":[]}",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "expect": {
+        "exit": 1,
+        "field": "speaker_embedding",
+        "code": "wrong-dim",
+        "line_prefix": "piper-plus: speaker_embedding: wrong-dim",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "emb-string",
+      "rule": "D1",
+      "model": "zero-shot-multilingual-prosody",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2],\"speaker_embedding\":\"abc\"}",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "expect": {
+        "exit": 1,
+        "field": "speaker_embedding",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: speaker_embedding: wrong-dtype",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "emb-number",
+      "rule": "D1",
+      "model": "zero-shot-multilingual-prosody",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2],\"speaker_embedding\":123}",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "expect": {
+        "exit": 1,
+        "field": "speaker_embedding",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: speaker_embedding: wrong-dtype",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "emb-object",
+      "rule": "D1",
+      "model": "zero-shot-multilingual-prosody",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2],\"speaker_embedding\":{}}",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "expect": {
+        "exit": 1,
+        "field": "speaker_embedding",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: speaker_embedding: wrong-dtype",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "emb-string-elements",
+      "rule": "D1",
+      "model": "zero-shot-multilingual-prosody",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2],\"speaker_embedding\":[\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\",\"0.5\"]}",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "expect": {
+        "exit": 1,
+        "field": "speaker_embedding",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: speaker_embedding: wrong-dtype",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "emb-bool-elements",
+      "rule": "D1",
+      "model": "zero-shot-multilingual-prosody",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2],\"speaker_embedding\":[true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true]}",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "expect": {
+        "exit": 1,
+        "field": "speaker_embedding",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: speaker_embedding: wrong-dtype",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "emb-null-elements",
+      "rule": "D1",
+      "model": "zero-shot-multilingual-prosody",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2],\"speaker_embedding\":[null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null]}",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "expect": {
+        "exit": 1,
+        "field": "speaker_embedding",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: speaker_embedding: wrong-dtype",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "emb-nested",
+      "rule": "D1",
+      "model": "zero-shot-multilingual-prosody",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2],\"speaker_embedding\":[[0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323]]}",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "expect": {
+        "exit": 1,
+        "field": "speaker_embedding",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: speaker_embedding: wrong-dtype",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "emb-non-finite",
+      "rule": "D1",
+      "model": "zero-shot-multilingual-prosody",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2],\"speaker_embedding\":[1e400,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323]}",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "note": "1e400 is beyond float64: a parser that reads it as infinity and one that refuses the number both end in wrong-dtype",
+      "expect": {
+        "exit": 1,
+        "field": "speaker_embedding",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: speaker_embedding: wrong-dtype",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "emb-type-on-undeclared",
+      "rule": "D2",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2],\"speaker_embedding\":\"abc\"}",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "expect": {
+        "exit": 1,
+        "field": "speaker_embedding",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: speaker_embedding: wrong-dtype",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "emb-ok-on-undeclared",
+      "rule": "D2",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2],\"speaker_embedding\":[0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323,0.07216878364870323]}",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "note": "a well-typed embedding on a graph without speaker_embedding is not fed (a warning is the runtime's own)",
+      "expect": {
+        "exit": 0,
+        "inference": true,
+        "output_written": true,
+        "feed": {
+          "sid": {
+            "dtype": "int64",
+            "shape": [
+              1
+            ],
+            "fill": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "emb-empty-with-flag-zero-shot",
+      "rule": "D3",
+      "model": "zero-shot-multilingual-prosody",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2],\"speaker_embedding\":[]}",
+      "flags": {
+        "speaker_embedding_file": "caller"
+      },
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp"
+      ],
+      "expect": {
+        "exit": 1,
+        "field": "speaker_embedding",
+        "code": "wrong-dim",
+        "line_prefix": "piper-plus: speaker_embedding: wrong-dim",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "emb-empty-with-flag-sid-mask",
+      "rule": "D3",
+      "model": "fixture-426-sid-mask",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2],\"speaker_embedding\":[]}",
+      "flags": {
+        "speaker_embedding_file": "caller"
+      },
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp"
+      ],
+      "expect": {
+        "exit": 1,
+        "field": "speaker_embedding",
+        "code": "wrong-dim",
+        "line_prefix": "piper-plus: speaker_embedding: wrong-dim",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "emb-null-with-flag",
+      "rule": "D3",
+      "model": "fixture-426-sid-mask",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2],\"speaker_embedding\":null}",
+      "flags": {
+        "speaker_embedding_file": "caller"
+      },
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp"
+      ],
+      "expect": {
+        "exit": 0,
+        "inference": true,
+        "output_written": true,
+        "feed": {
+          "sid": {
+            "dtype": "int64",
+            "shape": [
+              1
+            ],
+            "fill": 0
+          },
+          "speaker_embedding": {
+            "dtype": "float32",
+            "shape": [
+              1,
+              192
+            ],
+            "fill": 0.07216878235340118
+          },
+          "speaker_embedding_mask": {
+            "dtype": "int64",
+            "shape": [
+              1,
+              1
+            ],
+            "fill": 1
+          }
+        }
+      }
+    },
+    {
+      "id": "emb-line-over-flag",
+      "rule": "D3",
+      "model": "fixture-426-sid-mask",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2],\"speaker_embedding\":[-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323,-0.07216878364870323]}",
+      "flags": {
+        "speaker_embedding_file": "caller"
+      },
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp"
+      ],
+      "expect": {
+        "exit": 0,
+        "inference": true,
+        "output_written": true,
+        "feed": {
+          "sid": {
+            "dtype": "int64",
+            "shape": [
+              1
+            ],
+            "fill": 0
+          },
+          "speaker_embedding": {
+            "dtype": "float32",
+            "shape": [
+              1,
+              192
+            ],
+            "fill": -0.07216878235340118
+          },
+          "speaker_embedding_mask": {
+            "dtype": "int64",
+            "shape": [
+              1,
+              1
+            ],
+            "fill": 1
+          }
+        }
+      }
+    },
+    {
+      "id": "sid-line-over-flag",
+      "rule": "D3",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2],\"speaker_id\":1}",
+      "flags": {
+        "speaker": 0
+      },
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp"
+      ],
+      "expect": {
+        "exit": 0,
+        "inference": true,
+        "output_written": true,
+        "feed": {
+          "sid": {
+            "dtype": "int64",
+            "shape": [
+              1
+            ],
+            "fill": 1
+          }
+        }
+      }
+    },
+    {
+      "id": "sid-flag-with-embedding",
+      "rule": "D4",
+      "model": "fixture-426-sid-mask",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "flags": {
+        "speaker": 1,
+        "speaker_embedding_file": "caller"
+      },
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp"
+      ],
+      "expect": {
+        "exit": 0,
+        "inference": true,
+        "output_written": true,
+        "feed": {
+          "sid": {
+            "dtype": "int64",
+            "shape": [
+              1
+            ],
+            "fill": 1
+          },
+          "speaker_embedding": {
+            "dtype": "float32",
+            "shape": [
+              1,
+              192
+            ],
+            "fill": 0.07216878235340118
+          },
+          "speaker_embedding_mask": {
+            "dtype": "int64",
+            "shape": [
+              1,
+              1
+            ],
+            "fill": 1
+          }
+        }
+      }
+    },
+    {
+      "id": "sid-flag-with-embedding-text",
+      "rule": "D4",
+      "model": "fixture-426-sid-mask",
+      "entry": "text",
+      "text": "a bad cab",
+      "language": "en",
+      "flags": {
+        "speaker": 1,
+        "speaker_embedding_file": "caller"
+      },
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp"
+      ],
+      "expect": {
+        "exit": 0,
+        "inference": true,
+        "output_written": true,
+        "feed": {
+          "sid": {
+            "dtype": "int64",
+            "shape": [
+              1
+            ],
+            "fill": 1
+          },
+          "speaker_embedding": {
+            "dtype": "float32",
+            "shape": [
+              1,
+              192
+            ],
+            "fill": 0.07216878235340118
+          },
+          "speaker_embedding_mask": {
+            "dtype": "int64",
+            "shape": [
+              1,
+              1
+            ],
+            "fill": 1
+          }
+        }
+      }
+    },
+    {
+      "id": "sid-line-absent",
+      "rule": "D5",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "expect": {
+        "exit": 0,
+        "inference": true,
+        "output_written": true,
+        "feed": {
+          "sid": {
+            "dtype": "int64",
+            "shape": [
+              1
+            ],
+            "fill": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "sid-line-negative",
+      "rule": "D5",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2],\"speaker_id\":-1}",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "expect": {
+        "exit": 1,
+        "field": "speaker_id",
+        "code": "out-of-range",
+        "line_prefix": "piper-plus: speaker_id: out-of-range",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "sid-line-at-num-speakers-legacy",
+      "rule": "D5",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2],\"speaker_id\":2}",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "expect": {
+        "exit": 1,
+        "field": "speaker_id",
+        "code": "out-of-range",
+        "line_prefix": "piper-plus: speaker_id: out-of-range",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "sid-line-at-num-speakers-sid-mask",
+      "rule": "D5",
+      "model": "fixture-426-sid-mask",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2],\"speaker_id\":2}",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "expect": {
+        "exit": 1,
+        "field": "speaker_id",
+        "code": "out-of-range",
+        "line_prefix": "piper-plus: speaker_id: out-of-range",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "sid-line-at-num-speakers-zero-shot",
+      "rule": "D5",
+      "model": "zero-shot-multilingual-prosody",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2],\"speaker_id\":2}",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "note": "the graph has no sid; config num_speakers 2 still bounds the id",
+      "expect": {
+        "exit": 1,
+        "field": "speaker_id",
+        "code": "out-of-range",
+        "line_prefix": "piper-plus: speaker_id: out-of-range",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "sid-line-single-speaker",
+      "rule": "D5",
+      "model": "sid-single-speaker-config",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2],\"speaker_id\":1}",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "note": "config num_speakers 1: no upper bound (the graph's speaker table has 2 rows)",
+      "expect": {
+        "exit": 0,
+        "inference": true,
+        "output_written": true,
+        "feed": {
+          "sid": {
+            "dtype": "int64",
+            "shape": [
+              1
+            ],
+            "fill": 1
+          },
+          "speaker_embedding": {
+            "dtype": "float32",
+            "shape": [
+              1,
+              192
+            ],
+            "fill": 0.0
+          },
+          "speaker_embedding_mask": {
+            "dtype": "int64",
+            "shape": [
+              1,
+              1
+            ],
+            "fill": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "sid-line-string",
+      "rule": "jsonl_ids",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2],\"speaker_id\":\"1\"}",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "expect": {
+        "exit": 1,
+        "field": "speaker_id",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: speaker_id: wrong-dtype",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "sid-line-bool",
+      "rule": "jsonl_ids",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2],\"speaker_id\":true}",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "expect": {
+        "exit": 1,
+        "field": "speaker_id",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: speaker_id: wrong-dtype",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "sid-line-float",
+      "rule": "jsonl_ids",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2],\"speaker_id\":1.7}",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "expect": {
+        "exit": 1,
+        "field": "speaker_id",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: speaker_id: wrong-dtype",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "sid-flag-negative",
+      "rule": "D5",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "flags": {
+        "speaker": -1
+      },
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp"
+      ],
+      "note": "Rust: clap reads `--speaker=-1` only (B-2 does not change the argument syntax)",
+      "expect": {
+        "exit": 1,
+        "field": "speaker_id",
+        "code": "out-of-range",
+        "line_prefix": "piper-plus: speaker_id: out-of-range",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "sid-flag-negative-text",
+      "rule": "D5",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "text",
+      "text": "a bad cab",
+      "language": "en",
+      "flags": {
+        "speaker": -1
+      },
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "docker"
+      ],
+      "note": "Rust: clap reads `--speaker=-1` only",
+      "expect": {
+        "exit": 1,
+        "field": "speaker_id",
+        "code": "out-of-range",
+        "line_prefix": "piper-plus: speaker_id: out-of-range",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "sid-flag-at-num-speakers",
+      "rule": "D5",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "flags": {
+        "speaker": 2
+      },
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp"
+      ],
+      "expect": {
+        "exit": 1,
+        "field": "speaker_id",
+        "code": "out-of-range",
+        "line_prefix": "piper-plus: speaker_id: out-of-range",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "sid-flag-at-num-speakers-text",
+      "rule": "D5",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "text",
+      "text": "a bad cab",
+      "language": "en",
+      "flags": {
+        "speaker": 2
+      },
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "docker"
+      ],
+      "expect": {
+        "exit": 1,
+        "field": "speaker_id",
+        "code": "out-of-range",
+        "line_prefix": "piper-plus: speaker_id: out-of-range",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "sid-flag-single-speaker",
+      "rule": "D5",
+      "model": "sid-single-speaker-config",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "flags": {
+        "speaker": 1
+      },
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp"
+      ],
+      "expect": {
+        "exit": 0,
+        "inference": true,
+        "output_written": true,
+        "feed": {
+          "sid": {
+            "dtype": "int64",
+            "shape": [
+              1
+            ],
+            "fill": 1
+          },
+          "speaker_embedding": {
+            "dtype": "float32",
+            "shape": [
+              1,
+              192
+            ],
+            "fill": 0.0
+          },
+          "speaker_embedding_mask": {
+            "dtype": "int64",
+            "shape": [
+              1,
+              1
+            ],
+            "fill": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "sid-line-2p31",
+      "rule": "D7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2],\"speaker_id\":2147483648}",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "expect": {
+        "exit": 1,
+        "field": "speaker_id",
+        "code": "out-of-range",
+        "line_prefix": "piper-plus: speaker_id: out-of-range",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "sid-line-2p63",
+      "rule": "D7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2],\"speaker_id\":9223372036854775808}",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "expect": {
+        "exit": 1,
+        "field": "speaker_id",
+        "code": "out-of-range",
+        "line_prefix": "piper-plus: speaker_id: out-of-range",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "sid-line-2p64",
+      "rule": "D7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2],\"speaker_id\":18446744073709551616}",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "note": "serde_json and nlohmann hold an integer >= 2^64 as a float",
+      "expect": {
+        "exit": 1,
+        "field": "speaker_id",
+        "code": "out-of-range",
+        "line_prefix": "piper-plus: speaker_id: out-of-range",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "expect_any": {
+          "runtimes": [
+            "rust",
+            "cpp"
+          ],
+          "line_prefixes": [
+            "piper-plus: speaker_id: out-of-range",
+            "piper-plus: speaker_id: wrong-dtype"
+          ]
+        }
+      }
+    },
+    {
+      "id": "lid-line-out-of-map",
+      "rule": "D9",
+      "model": "multilingual-prosody",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2],\"language_id\":4}",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "expect": {
+        "exit": 1,
+        "field": "language_id",
+        "code": "out-of-range",
+        "line_prefix": "piper-plus: language_id: out-of-range",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "lang-flag-unknown",
+      "rule": "D9",
+      "model": "multilingual-prosody",
+      "entry": "text",
+      "text": "a bad cab",
+      "language": "de",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "docker"
+      ],
+      "expect": {
+        "exit": 1,
+        "field": "language_id",
+        "code": "unknown-language-code",
+        "line_prefix": "piper-plus: language_id: unknown-language-code",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "lang-line-unknown",
+      "rule": "D9",
+      "model": "multilingual-prosody",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2],\"language\":\"de\"}",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "expect": {
+        "exit": 1,
+        "field": "language_id",
+        "code": "unknown-language-code",
+        "line_prefix": "piper-plus: language_id: unknown-language-code",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "config-invalid-json",
+      "rule": "D11",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config_text": "{\"audio\": {\"sample_rate\": 22050",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "docker",
+        "cpp",
+        "wasm_npm"
+      ],
+      "not_applies": {
+        "rust": "already one line with its own config code; invalid-json is the code of the three Python CLIs, C++ and npm (B-2 item 10)",
+        "go": "already one line with its own config code; invalid-json is the code of the three Python CLIs, C++ and npm (B-2 item 10)",
+        "csharp": "already one line with its own config code; invalid-json is the code of the three Python CLIs, C++ and npm (B-2 item 10)"
+      },
+      "note": "the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "invalid-json",
+        "line_prefix": "piper-plus: config: invalid-json",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "config-unreadable",
+      "rule": "D11",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config": "directory",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "--config names a directory; the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "unreadable",
+        "line_prefix": "piper-plus: config: unreadable",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "config-missing-with-language",
+      "rule": "D11",
+      "model": "multilingual-prosody",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2],\"language\":\"en\"}",
+      "config": "absent",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp"
+      ],
+      "not_applies": {
+        "wasm_npm": "--config is a required flag: an argument error, exit 2 ([runtime_feed.cli] argument_syntax_errors)"
+      },
+      "note": "the canonical needs config.json here for the language code; the other CLIs need it for every input",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "missing",
+        "line_prefix": "piper-plus: config: missing",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "config-missing-explicit",
+      "rule": "D11",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config": "nonexistent",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "--config names a path with no file; the docker CLI reads --text only: run it with entry text",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "missing",
+        "line_prefix": "piper-plus: config: missing",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "config-absent-jsonl",
+      "rule": "D11",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "config": "absent",
+      "applies_to": [
+        "python_train"
+      ],
+      "not_applies": {
+        "python_runtime": "reads config.json before the first line, so it needs one for every input: config: missing (case config-missing-with-language)",
+        "rust": "reads config.json before the first line, so it needs one for every input: config: missing (case config-missing-with-language)",
+        "go": "reads config.json before the first line, so it needs one for every input: config: missing (case config-missing-with-language)",
+        "csharp": "reads config.json before the first line, so it needs one for every input: config: missing (case config-missing-with-language)",
+        "cpp": "reads config.json before the first line, so it needs one for every input: config: missing (case config-missing-with-language)",
+        "wasm_npm": "--config is a required flag: an argument error, exit 2 ([runtime_feed.cli] argument_syntax_errors)"
+      },
+      "note": "the canonical CLI's own behaviour: JSONL without a language code needs no config.json",
+      "expect": {
+        "exit": 0,
+        "inference": true,
+        "output_written": true,
+        "feed": {
+          "sid": {
+            "dtype": "int64",
+            "shape": [
+              1
+            ],
+            "fill": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "config-missing-text",
+      "rule": "D11",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "text",
+      "text": "a bad cab",
+      "language": "en",
+      "config": "absent",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "docker"
+      ],
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "missing",
+        "line_prefix": "piper-plus: config: missing",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "config-missing-field",
+      "rule": "D11",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "text",
+      "text": "a bad cab",
+      "language": "en",
+      "config_drop": [
+        "phoneme_id_map"
+      ],
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "docker"
+      ],
+      "note": "--text needs phoneme_id_map",
+      "expect": {
+        "exit": 1,
+        "field": "config",
+        "code": "missing-field",
+        "line_prefix": "piper-plus: config: missing-field",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "model-invalid-onnx",
+      "rule": "model",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "model_file": "not-onnx",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "--model is a text file (NOT_ONNX bytes), --config the model's config; the docker CLI reads --text only",
+      "expect": {
+        "exit": 1,
+        "field": "model",
+        "code": "invalid-onnx",
+        "line_prefix": "piper-plus: model: invalid-onnx",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "model-missing",
+      "rule": "model",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "model_file": "nonexistent",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm",
+        "docker"
+      ],
+      "note": "--model names a path with no file, --config the model's config; the docker CLI reads --text only",
+      "expect": {
+        "exit": 1,
+        "field": "model",
+        "code": "missing",
+        "line_prefix": "piper-plus: model: missing",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "speaker-audio-missing",
+      "rule": "voice_cloning",
+      "model": "zero-shot-multilingual-prosody",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "flags": {
+        "speaker_audio": "missing",
+        "speaker_encoder": "exists"
+      },
+      "applies_to": [
+        "python_train",
+        "rust",
+        "go",
+        "csharp"
+      ],
+      "not_applies": {
+        "cpp": "--reference-audio is not implemented (cli-flag-contract.toml known difference)",
+        "python_runtime": "no --reference-audio / --speaker-encoder-model (cli-flag-contract.toml voice_cloning)",
+        "wasm_npm": "no --reference-audio / --speaker-encoder-model (cli-flag-contract.toml voice_cloning)"
+      },
+      "note": "the audio is checked before the encoder: the encoder file exists here",
+      "expect": {
+        "exit": 1,
+        "field": "speaker_audio",
+        "code": "missing",
+        "line_prefix": "piper-plus: speaker_audio: missing",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "speaker-encoder-missing",
+      "rule": "voice_cloning",
+      "model": "zero-shot-multilingual-prosody",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "flags": {
+        "speaker_audio": "file",
+        "speaker_encoder": "missing"
+      },
+      "applies_to": [
+        "python_train",
+        "rust",
+        "go",
+        "csharp"
+      ],
+      "not_applies": {
+        "cpp": "--reference-audio is not implemented (cli-flag-contract.toml known difference)",
+        "python_runtime": "no --reference-audio / --speaker-encoder-model (cli-flag-contract.toml voice_cloning)",
+        "wasm_npm": "no --reference-audio / --speaker-encoder-model (cli-flag-contract.toml voice_cloning)"
+      },
+      "note": "the audio file is a 0.5 s 16 kHz mono silent WAV",
+      "expect": {
+        "exit": 1,
+        "field": "speaker_encoder",
+        "code": "missing",
+        "line_prefix": "piper-plus: speaker_encoder: missing",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "sample-rate-zero",
+      "rule": "canonical_flags",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "flags": {
+        "sample_rate": "0"
+      },
+      "applies_to": [
+        "python_train"
+      ],
+      "not_applies": {
+        "python_runtime": "a flag only the canonical CLI has",
+        "rust": "a flag only the canonical CLI has",
+        "go": "a flag only the canonical CLI has",
+        "csharp": "a flag only the canonical CLI has",
+        "cpp": "a flag only the canonical CLI has",
+        "wasm_npm": "a flag only the canonical CLI has"
+      },
+      "expect": {
+        "exit": 1,
+        "field": "sample-rate",
+        "code": "out-of-range",
+        "line_prefix": "piper-plus: sample-rate: out-of-range",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "noise-scale-nan",
+      "rule": "canonical_flags",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "flags": {
+        "noise_scale": "nan"
+      },
+      "applies_to": [
+        "python_train"
+      ],
+      "not_applies": {
+        "python_runtime": "scale ranges are pinned for this runtime by [scales] range_cases (tests/fixtures/phoneme_input/scale_range_cases.json)",
+        "rust": "scale ranges are pinned for this runtime by [scales] range_cases (tests/fixtures/phoneme_input/scale_range_cases.json)",
+        "go": "scale ranges are pinned for this runtime by [scales] range_cases (tests/fixtures/phoneme_input/scale_range_cases.json)",
+        "csharp": "scale ranges are pinned for this runtime by [scales] range_cases (tests/fixtures/phoneme_input/scale_range_cases.json)",
+        "cpp": "scale ranges are pinned for this runtime by [scales] range_cases (tests/fixtures/phoneme_input/scale_range_cases.json)",
+        "wasm_npm": "scale ranges are pinned for this runtime by [scales] range_cases (tests/fixtures/phoneme_input/scale_range_cases.json)"
+      },
+      "expect": {
+        "exit": 1,
+        "field": "scales",
+        "code": "noise-scale-out-of-range",
+        "line_prefix": "piper-plus: scales: noise-scale-out-of-range",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "length-scale-inf",
+      "rule": "canonical_flags",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "flags": {
+        "length_scale": "inf"
+      },
+      "applies_to": [
+        "python_train"
+      ],
+      "not_applies": {
+        "python_runtime": "scale ranges are pinned for this runtime by [scales] range_cases (tests/fixtures/phoneme_input/scale_range_cases.json)",
+        "rust": "scale ranges are pinned for this runtime by [scales] range_cases (tests/fixtures/phoneme_input/scale_range_cases.json)",
+        "go": "scale ranges are pinned for this runtime by [scales] range_cases (tests/fixtures/phoneme_input/scale_range_cases.json)",
+        "csharp": "scale ranges are pinned for this runtime by [scales] range_cases (tests/fixtures/phoneme_input/scale_range_cases.json)",
+        "cpp": "scale ranges are pinned for this runtime by [scales] range_cases (tests/fixtures/phoneme_input/scale_range_cases.json)",
+        "wasm_npm": "scale ranges are pinned for this runtime by [scales] range_cases (tests/fixtures/phoneme_input/scale_range_cases.json)"
+      },
+      "expect": {
+        "exit": 1,
+        "field": "scales",
+        "code": "length-scale-out-of-range",
+        "line_prefix": "piper-plus: scales: length-scale-out-of-range",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "noise-scale-w-minus-inf",
+      "rule": "canonical_flags",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "flags": {
+        "noise_scale_w": "-inf"
+      },
+      "applies_to": [
+        "python_train"
+      ],
+      "not_applies": {
+        "python_runtime": "scale ranges are pinned for this runtime by [scales] range_cases (tests/fixtures/phoneme_input/scale_range_cases.json)",
+        "rust": "scale ranges are pinned for this runtime by [scales] range_cases (tests/fixtures/phoneme_input/scale_range_cases.json)",
+        "go": "scale ranges are pinned for this runtime by [scales] range_cases (tests/fixtures/phoneme_input/scale_range_cases.json)",
+        "csharp": "scale ranges are pinned for this runtime by [scales] range_cases (tests/fixtures/phoneme_input/scale_range_cases.json)",
+        "cpp": "scale ranges are pinned for this runtime by [scales] range_cases (tests/fixtures/phoneme_input/scale_range_cases.json)",
+        "wasm_npm": "scale ranges are pinned for this runtime by [scales] range_cases (tests/fixtures/phoneme_input/scale_range_cases.json)"
+      },
+      "expect": {
+        "exit": 1,
+        "field": "scales",
+        "code": "noise-w-out-of-range",
+        "line_prefix": "piper-plus: scales: noise-w-out-of-range",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "pid-string-element",
+      "rule": "D12",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,\"a\",2]}",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "expect": {
+        "exit": 1,
+        "field": "phoneme_ids",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: phoneme_ids: wrong-dtype",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "pid-float-element",
+      "rule": "D12",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4.5,2]}",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "expect": {
+        "exit": 1,
+        "field": "phoneme_ids",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: phoneme_ids: wrong-dtype",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "pid-null-element",
+      "rule": "D12",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,null,2]}",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "expect": {
+        "exit": 1,
+        "field": "phoneme_ids",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: phoneme_ids: wrong-dtype",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "pid-not-array",
+      "rule": "D12",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":\"abc\"}",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "expect": {
+        "exit": 1,
+        "field": "phoneme_ids",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: phoneme_ids: wrong-dtype",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "pid-missing",
+      "rule": "D12",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"speaker_id\":0}",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "expect": {
+        "exit": 1,
+        "field": "phoneme_ids",
+        "code": "missing",
+        "line_prefix": "piper-plus: phoneme_ids: missing",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "pid-null",
+      "rule": "D12",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":null}",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "note": "null is the missing key; a null element stays wrong-dtype (pid-null-element)",
+      "expect": {
+        "exit": 1,
+        "field": "phoneme_ids",
+        "code": "missing",
+        "line_prefix": "piper-plus: phoneme_ids: missing",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "pid-2p63",
+      "rule": "D7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,9223372036854775808,2]}",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "expect": {
+        "exit": 1,
+        "field": "phoneme_ids",
+        "code": "out-of-range",
+        "line_prefix": "piper-plus: phoneme_ids: out-of-range",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "pid-2p64",
+      "rule": "D7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,18446744073709551616,2]}",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "note": "serde_json and nlohmann hold an integer >= 2^64 as a float",
+      "expect": {
+        "exit": 1,
+        "field": "phoneme_ids",
+        "code": "out-of-range",
+        "line_prefix": "piper-plus: phoneme_ids: out-of-range",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "expect_any": {
+          "runtimes": [
+            "rust",
+            "cpp"
+          ],
+          "line_prefixes": [
+            "piper-plus: phoneme_ids: out-of-range",
+            "piper-plus: phoneme_ids: wrong-dtype"
+          ]
+        }
+      }
+    },
+    {
+      "id": "pid-minus-2p63-1",
+      "rule": "D7",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,-9223372036854775809,2]}",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "note": "serde_json and nlohmann hold an integer below -2^63 as a float",
+      "expect": {
+        "exit": 1,
+        "field": "phoneme_ids",
+        "code": "out-of-range",
+        "line_prefix": "piper-plus: phoneme_ids: out-of-range",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "expect_any": {
+          "runtimes": [
+            "rust",
+            "cpp"
+          ],
+          "line_prefixes": [
+            "piper-plus: phoneme_ids: out-of-range",
+            "piper-plus: phoneme_ids: wrong-dtype"
+          ]
+        }
+      }
+    },
+    {
+      "id": "jsonl-invalid-json",
+      "rule": "jsonl",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{bad",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "expect": {
+        "exit": 1,
+        "field": "jsonl",
+        "code": "invalid-json",
+        "line_prefix": "piper-plus: jsonl: invalid-json",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "jsonl_line": 1
+      }
+    },
+    {
+      "id": "jsonl-invalid-json-after-blank-lines",
+      "rule": "jsonl",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "\n\n{bad",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "note": "N is the physical stdin line: the two blank lines count",
+      "expect": {
+        "exit": 1,
+        "field": "jsonl",
+        "code": "invalid-json",
+        "line_prefix": "piper-plus: jsonl: invalid-json",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "jsonl_line": 3
+      }
+    },
+    {
+      "id": "jsonl-invalid-utf8",
+      "rule": "jsonl",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "text": "a bad cab",
+      "language": "en",
+      "stdin_hex": "7b2270686f6e656d655f696473223a5b312c342c325d2c2278223a22ff227d0a",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "note": "stdin_hex is the whole stdin (a 0xff byte in a string)",
+      "expect": {
+        "exit": 1,
+        "field": "jsonl",
+        "code": "invalid-utf8",
+        "line_prefix": "piper-plus: jsonl: invalid-utf8",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "jsonl_line": 1
+      }
+    },
+    {
+      "id": "jsonl-not-object",
+      "rule": "jsonl",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "[1,2]",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "expect": {
+        "exit": 1,
+        "field": "jsonl",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: jsonl: wrong-dtype",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "jsonl_line": 1
+      }
+    },
+    {
+      "id": "jsonl-null",
+      "rule": "jsonl",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "null",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "expect": {
+        "exit": 1,
+        "field": "jsonl",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: jsonl: wrong-dtype",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false,
+        "jsonl_line": 1
+      }
+    },
+    {
+      "id": "pid-empty",
+      "rule": "D12",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[]}",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "expect": {
+        "exit": 1,
+        "field": "phoneme_ids",
+        "code": "empty",
+        "line_prefix": "piper-plus: phoneme_ids: empty",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "pid-negative",
+      "rule": "D12",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,-1,2]}",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "expect": {
+        "exit": 1,
+        "field": "phoneme_ids",
+        "code": "out-of-range",
+        "line_prefix": "piper-plus: phoneme_ids: out-of-range",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "pid-at-num-symbols",
+      "rule": "D12",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,40,2]}",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "note": "config num_symbols 40",
+      "expect": {
+        "exit": 1,
+        "field": "phoneme_ids",
+        "code": "out-of-range",
+        "line_prefix": "piper-plus: phoneme_ids: out-of-range",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "pid-below-num-symbols",
+      "rule": "D12",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,39,2]}",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "expect": {
+        "exit": 0,
+        "inference": true,
+        "output_written": true,
+        "feed": {
+          "sid": {
+            "dtype": "int64",
+            "shape": [
+              1
+            ],
+            "fill": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "pid-beyond-map-no-num-symbols",
+      "rule": "D12",
+      "model": "legacy-upstream-multispeaker",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,40,2]}",
+      "config_drop": [
+        "num_symbols"
+      ],
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "note": "no num_symbols: the bound is the largest phoneme_id_map id (39) + 1",
+      "expect": {
+        "exit": 1,
+        "field": "phoneme_ids",
+        "code": "out-of-range",
+        "line_prefix": "piper-plus: phoneme_ids: out-of-range",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "prosody-2p63",
+      "rule": "D7",
+      "model": "multilingual-prosody",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2],\"prosody_features\":[{\"a1\":9223372036854775808,\"a2\":0,\"a3\":0},null,null,null,null,null,null,null,null]}",
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "wasm_npm"
+      ],
+      "expect": {
+        "exit": 1,
+        "field": "prosody_features",
+        "code": "out-of-range",
+        "line_prefix": "piper-plus: prosody_features: out-of-range",
+        "stderr_error_lines": 1,
+        "inference": false,
+        "output_written": false
+      }
+    },
+    {
+      "id": "output-missing",
+      "rule": "D15",
+      "model": "missing-output",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "flags": {
+        "speaker_embedding_file": "caller"
+      },
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp"
+      ],
+      "note": "the session runs, then the output is refused; the embedding flag keeps the no-embedding warning out",
+      "expect": {
+        "exit": 1,
+        "field": "output",
+        "code": "missing",
+        "line_prefix": "piper-plus: output: missing",
+        "stderr_error_lines": 1,
+        "inference": true,
+        "output_written": false,
+        "quiet_stderr_lines": 1
+      }
+    },
+    {
+      "id": "output-dtype",
+      "rule": "D15",
+      "model": "fp16-output",
+      "entry": "jsonl",
+      "jsonl_text": "{\"phoneme_ids\":[1,4,5,6,7,8,9,10,2]}",
+      "flags": {
+        "speaker_embedding_file": "caller"
+      },
+      "applies_to": [
+        "python_train",
+        "python_runtime",
+        "rust",
+        "go",
+        "csharp",
+        "cpp"
+      ],
+      "note": "the session runs, then the output is refused",
+      "expect": {
+        "exit": 1,
+        "field": "output",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: output: wrong-dtype",
+        "stderr_error_lines": 1,
+        "inference": true,
+        "output_written": false,
+        "quiet_stderr_lines": 1
+      }
+    }
+  ],
+  "api_cases": [
+    {
+      "id": "api-sid-negative",
+      "model": "legacy-upstream-multispeaker",
+      "call": {
+        "speaker_id": -1
+      },
+      "applies_to": [
+        "python_runtime",
+        "piper_python",
+        "rust",
+        "go",
+        "csharp"
+      ],
+      "derived_from": "sid-line-negative",
+      "expect": {
+        "field": "speaker_id",
+        "code": "out-of-range",
+        "line_prefix": "piper-plus: speaker_id: out-of-range"
+      }
+    },
+    {
+      "id": "api-sid-at-num-speakers",
+      "model": "legacy-upstream-multispeaker",
+      "call": {
+        "speaker_id": 2
+      },
+      "applies_to": [
+        "python_runtime",
+        "piper_python",
+        "rust",
+        "go",
+        "csharp",
+        "c_api"
+      ],
+      "derived_from": "sid-line-at-num-speakers-legacy",
+      "expect": {
+        "field": "speaker_id",
+        "code": "out-of-range",
+        "line_prefix": "piper-plus: speaker_id: out-of-range"
+      }
+    },
+    {
+      "id": "api-sid-at-num-speakers-zero-shot",
+      "model": "zero-shot-multilingual-prosody",
+      "call": {
+        "speaker_id": 2
+      },
+      "applies_to": [
+        "python_runtime",
+        "piper_python",
+        "rust",
+        "go",
+        "csharp",
+        "c_api"
+      ],
+      "derived_from": "sid-line-at-num-speakers-zero-shot",
+      "expect": {
+        "field": "speaker_id",
+        "code": "out-of-range",
+        "line_prefix": "piper-plus: speaker_id: out-of-range"
+      }
+    },
+    {
+      "id": "api-sid-single-speaker",
+      "model": "sid-single-speaker-config",
+      "call": {
+        "speaker_id": 1
+      },
+      "applies_to": [
+        "python_runtime",
+        "piper_python",
+        "rust",
+        "go",
+        "csharp",
+        "c_api"
+      ],
+      "derived_from": "sid-line-single-speaker",
+      "expect": {
+        "exit": 0,
+        "feed": {
+          "sid": {
+            "dtype": "int64",
+            "shape": [
+              1
+            ],
+            "fill": 1
+          },
+          "speaker_embedding": {
+            "dtype": "float32",
+            "shape": [
+              1,
+              192
+            ],
+            "fill": 0.0
+          },
+          "speaker_embedding_mask": {
+            "dtype": "int64",
+            "shape": [
+              1,
+              1
+            ],
+            "fill": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "api-sid-and-embedding",
+      "model": "fixture-426-sid-mask",
+      "call": {
+        "speaker_id": 1,
+        "speaker_embedding": "caller"
+      },
+      "applies_to": [
+        "python_runtime",
+        "piper_python",
+        "rust",
+        "go",
+        "csharp",
+        "c_api"
+      ],
+      "derived_from": "sid-flag-with-embedding",
+      "expect": {
+        "exit": 0,
+        "feed": {
+          "sid": {
+            "dtype": "int64",
+            "shape": [
+              1
+            ],
+            "fill": 1
+          },
+          "speaker_embedding": {
+            "dtype": "float32",
+            "shape": [
+              1,
+              192
+            ],
+            "fill": 0.07216878235340118
+          },
+          "speaker_embedding_mask": {
+            "dtype": "int64",
+            "shape": [
+              1,
+              1
+            ],
+            "fill": 1
+          }
+        }
+      }
+    },
+    {
+      "id": "api-emb-empty",
+      "model": "zero-shot-multilingual-prosody",
+      "call": {
+        "speaker_embedding": []
+      },
+      "applies_to": [
+        "python_runtime",
+        "piper_python",
+        "rust",
+        "go",
+        "csharp",
+        "wasm_npm"
+      ],
+      "not_applies": {
+        "c_api": "dim 0 means no embedding in the ABI (known difference, D6)"
+      },
+      "derived_from": "emb-empty-zero-shot",
+      "expect": {
+        "field": "speaker_embedding",
+        "code": "wrong-dim",
+        "line_prefix": "piper-plus: speaker_embedding: wrong-dim"
+      }
+    },
+    {
+      "id": "api-emb-string-elements",
+      "model": "zero-shot-multilingual-prosody",
+      "call": {
+        "speaker_embedding": [
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5",
+          "0.5"
+        ]
+      },
+      "applies_to": [
+        "python_runtime",
+        "piper_python",
+        "wasm_npm"
+      ],
+      "derived_from": "emb-string-elements",
+      "expect": {
+        "field": "speaker_embedding",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: speaker_embedding: wrong-dtype"
+      }
+    },
+    {
+      "id": "api-emb-non-finite",
+      "model": "zero-shot-multilingual-prosody",
+      "call": {
+        "speaker_embedding": {
+          "fill": "caller",
+          "first": "+inf"
+        }
+      },
+      "applies_to": [
+        "python_runtime",
+        "piper_python",
+        "wasm_npm",
+        "csharp"
+      ],
+      "derived_from": "emb-non-finite",
+      "expect": {
+        "field": "speaker_embedding",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: speaker_embedding: wrong-dtype"
+      }
+    },
+    {
+      "id": "c-api-sid-minus-1",
+      "model": "legacy-upstream-multispeaker",
+      "call": {
+        "speaker_id": -1
+      },
+      "applies_to": [
+        "c_api"
+      ],
+      "derived_from": "sid-line-absent",
+      "expect": {
+        "exit": 0,
+        "feed": {
+          "sid": {
+            "dtype": "int64",
+            "shape": [
+              1
+            ],
+            "fill": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "c-api-sid-minus-2",
+      "model": "legacy-upstream-multispeaker",
+      "call": {
+        "speaker_id": -2
+      },
+      "applies_to": [
+        "c_api"
+      ],
+      "derived_from": "sid-line-negative",
+      "expect": {
+        "field": "speaker_id",
+        "code": "out-of-range",
+        "line_prefix": "piper-plus: speaker_id: out-of-range"
+      }
+    }
+  ],
+  "http_cases": [
+    {
+      "id": "http-sid-string",
+      "model": "legacy-upstream-multispeaker",
+      "param": "speaker_id",
+      "value": "1",
+      "applies_to": [
+        "python_runtime_http",
+        "docker_http"
+      ],
+      "derived_from": "sid-line-string",
+      "expect": {
+        "field": "speaker_id",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: speaker_id: wrong-dtype",
+        "status": 400,
+        "body_error": "the one line"
+      }
+    },
+    {
+      "id": "http-sid-bool",
+      "model": "legacy-upstream-multispeaker",
+      "param": "speaker_id",
+      "value": true,
+      "applies_to": [
+        "python_runtime_http",
+        "docker_http"
+      ],
+      "derived_from": "sid-line-bool",
+      "expect": {
+        "field": "speaker_id",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: speaker_id: wrong-dtype",
+        "status": 400,
+        "body_error": "the one line"
+      }
+    },
+    {
+      "id": "http-sid-float",
+      "model": "legacy-upstream-multispeaker",
+      "param": "speaker_id",
+      "value": 1.7,
+      "applies_to": [
+        "python_runtime_http",
+        "docker_http"
+      ],
+      "derived_from": "sid-line-float",
+      "expect": {
+        "field": "speaker_id",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: speaker_id: wrong-dtype",
+        "status": 400,
+        "body_error": "the one line"
+      }
+    },
+    {
+      "id": "http-sid-query-not-a-number",
+      "model": "legacy-upstream-multispeaker",
+      "param": "speaker",
+      "value": "abc",
+      "applies_to": [
+        "go_serve"
+      ],
+      "derived_from": "sid-line-string",
+      "expect": {
+        "field": "speaker_id",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: speaker_id: wrong-dtype",
+        "status": 400,
+        "body_error": "the one line"
+      }
+    },
+    {
+      "id": "http-sid-negative",
+      "model": "legacy-upstream-multispeaker",
+      "param": "speaker_id",
+      "value": -1,
+      "applies_to": [
+        "python_runtime_http",
+        "go_serve",
+        "docker_http"
+      ],
+      "derived_from": "sid-line-negative",
+      "expect": {
+        "field": "speaker_id",
+        "code": "out-of-range",
+        "line_prefix": "piper-plus: speaker_id: out-of-range",
+        "status": 400,
+        "body_error": "the one line"
+      }
+    },
+    {
+      "id": "http-sid-at-num-speakers",
+      "model": "legacy-upstream-multispeaker",
+      "param": "speaker_id",
+      "value": 2,
+      "applies_to": [
+        "python_runtime_http",
+        "go_serve",
+        "docker_http"
+      ],
+      "derived_from": "sid-line-at-num-speakers-legacy",
+      "expect": {
+        "field": "speaker_id",
+        "code": "out-of-range",
+        "line_prefix": "piper-plus: speaker_id: out-of-range",
+        "status": 400,
+        "body_error": "the one line"
+      }
+    },
+    {
+      "id": "http-language-unknown",
+      "model": "multilingual-prosody",
+      "param": "language",
+      "value": "de",
+      "applies_to": [
+        "python_runtime_http",
+        "go_serve",
+        "docker_http"
+      ],
+      "derived_from": "lang-flag-unknown",
+      "expect": {
+        "field": "language_id",
+        "code": "unknown-language-code",
+        "line_prefix": "piper-plus: language_id: unknown-language-code",
+        "status": 400,
+        "body_error": "the one line"
+      }
+    },
+    {
+      "id": "http-language-id-out-of-map",
+      "model": "multilingual-prosody",
+      "param": "language_id",
+      "value": 4,
+      "applies_to": [
+        "python_runtime_http"
+      ],
+      "derived_from": "lid-line-out-of-map",
+      "expect": {
+        "field": "language_id",
+        "code": "out-of-range",
+        "line_prefix": "piper-plus: language_id: out-of-range",
+        "status": 400,
+        "body_error": "the one line"
+      }
+    },
+    {
+      "id": "http-emb-string",
+      "model": "zero-shot-multilingual-prosody",
+      "param": "speaker_embedding",
+      "value": "abc",
+      "applies_to": [
+        "python_runtime_http"
+      ],
+      "derived_from": "emb-string",
+      "expect": {
+        "field": "speaker_embedding",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: speaker_embedding: wrong-dtype",
+        "status": 400,
+        "body_error": "the one line"
+      }
+    },
+    {
+      "id": "http-output-missing",
+      "model": "missing-output",
+      "param": null,
+      "value": null,
+      "applies_to": [
+        "python_runtime_http",
+        "go_serve",
+        "docker_http"
+      ],
+      "derived_from": "output-missing",
+      "expect": {
+        "field": "output",
+        "code": "missing",
+        "line_prefix": "piper-plus: output: missing",
+        "status": 500,
+        "body_error": "the one line"
+      }
+    },
+    {
+      "id": "http-output-dtype",
+      "model": "fp16-output",
+      "param": null,
+      "value": null,
+      "applies_to": [
+        "python_runtime_http",
+        "go_serve",
+        "docker_http"
+      ],
+      "derived_from": "output-dtype",
+      "expect": {
+        "field": "output",
+        "code": "wrong-dtype",
+        "line_prefix": "piper-plus: output: wrong-dtype",
+        "status": 500,
+        "body_error": "the one line"
+      }
+    }
+  ]
+}

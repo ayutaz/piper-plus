@@ -37,15 +37,13 @@ public sealed class CliInputSanitizeTests
         string path = RepoFile("tests", "fixtures", "g2p", "input_sanitize_cases.json");
         using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(path));
         var cases = new List<TextCase>();
-        foreach (JsonElement e in doc.RootElement.GetProperty("word_cases").EnumerateArray())
+        foreach (JsonElement e in doc.RootElement.GetProperty("word_cases").EnumerateArray()
+            .Where(e => e.GetProperty("language").GetString() == "es"))
         {
-            if (e.GetProperty("language").GetString() == "es")
-            {
-                cases.Add(new TextCase(
-                    "es " + e.GetProperty("control").GetString(),
-                    e.GetProperty("clean").GetString()!,
-                    e.GetProperty("dirty").GetString()!));
-            }
+            cases.Add(new TextCase(
+                "es " + e.GetProperty("control").GetString(),
+                e.GetProperty("clean").GetString()!,
+                e.GetProperty("dirty").GetString()!));
         }
 
         foreach (JsonElement e in doc.RootElement.GetProperty("pipeline_cases").EnumerateArray())
@@ -228,8 +226,10 @@ public sealed class CliInputSanitizeTests
                 "{\"text\":\"" + JsonEncodedText.Encode("\u0000" + OnlyControls) + "\"}\n", args);
             Assert.NotEqual(0, emptyExit);
             Assert.Equal(emptyExit, dirtyExit);
-            Assert.Contains("Missing or empty phoneme_ids", emptyErr, StringComparison.Ordinal);
-            Assert.Contains("Missing or empty phoneme_ids", dirtyErr, StringComparison.Ordinal);
+
+            // A line with neither phoneme_ids nor text (B-2, inference-input-contract.toml [phoneme_ids.jsonl]).
+            Assert.Contains("piper-plus: phoneme_ids: missing", emptyErr, StringComparison.Ordinal);
+            Assert.Contains("piper-plus: phoneme_ids: missing", dirtyErr, StringComparison.Ordinal);
         }
         finally
         {

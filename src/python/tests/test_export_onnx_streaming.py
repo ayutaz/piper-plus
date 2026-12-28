@@ -423,16 +423,20 @@ def test_infer_streaming_cli_matching_config_dim_synthesizes(exported, tmp_path)
     assert samples.size > 0
 
 
-def _run_infer_streaming_cli_capturing(out_dir, stdin_text, extra_args=()):
+def _run_infer_streaming_cli_capturing(
+    out_dir, stdin_text, extra_args=(), *, stdin_bytes=None, encoder=None
+):
     """``_run_infer_streaming_cli`` that also returns what reached stdout
-    when the run stops with ``SystemExit``: ``(exit, samples)``."""
+    when the run stops with ``SystemExit``: ``(exit, samples)``.
+    ``stdin_bytes`` replaces ``stdin_text`` with a UTF-8 text stream over
+    those bytes (as ``sys.stdin`` is); ``encoder`` replaces the encoder path."""
     from piper_train import infer_onnx_streaming
 
     stdout = io.TextIOWrapper(io.BytesIO())
     argv = [
         "infer_onnx_streaming",
         "--encoder",
-        str(out_dir / "encoder.onnx"),
+        str(out_dir / "encoder.onnx" if encoder is None else encoder),
         "--decoder",
         str(out_dir / "decoder.onnx"),
         "--noise-scale",
@@ -442,9 +446,14 @@ def _run_infer_streaming_cli_capturing(out_dir, stdin_text, extra_args=()):
         *extra_args,
     ]
     exit_exc = None
+    stdin = (
+        io.StringIO(stdin_text)
+        if stdin_bytes is None
+        else io.TextIOWrapper(io.BytesIO(stdin_bytes), encoding="utf-8")
+    )
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(sys, "argv", argv)
-        mp.setattr(sys, "stdin", io.StringIO(stdin_text))
+        mp.setattr(sys, "stdin", stdin)
         mp.setattr(sys, "stdout", stdout)
         try:
             infer_onnx_streaming.main()
@@ -564,6 +573,392 @@ def test_infer_streaming_cli_bad_id_exits_1_with_one_stderr_line(exported, tmp_p
         line for line in errors if line.startswith("piper-plus: language_id: ")
     ]
     assert len(errors) == 1, proc.stderr.decode()
+
+
+# Invalid input (B-2), as piper_train.infer_onnx refuses it: one
+# "piper-plus: <field>: <code> (...) [JSONL line N]" line before the encoder
+# runs, nothing written for that line.
+def _raw_streaming_line(name, key, raw):
+    """A JSONL line of ``name`` with ``key`` written as the JSON text ``raw``
+    (``NaN``, ``1e400``, integers past 2^63)."""
+    utt = json.loads(_jsonl_line(_inputs(name)))
+    utt.pop(key, None)
+    body = json.dumps(utt)[:-1]
+    sep = ", " if utt else ""
+    return body + f'{sep}"{key}": {raw}' + "}\n"
+
+
+def _raw_floats(value, n=192):
+    return "[" + ", ".join([value] * n) + "]"
+
+
+_STREAM_EMB_WRONG_DTYPE = [
+    pytest.param('"abc"', id="string"),
+    pytest.param("123", id="number"),
+    pytest.param("{}", id="object"),
+    pytest.param(_raw_floats('"0.5"'), id="string-elements"),
+    pytest.param(_raw_floats("true"), id="bool-elements"),
+    pytest.param(_raw_floats("null"), id="null-elements"),
+    pytest.param("[" + _raw_floats("0.05") + "]", id="nested"),
+    pytest.param("[NaN, " + _raw_floats("0.05", 191)[1:], id="nan"),
+    pytest.param("[1e400, " + _raw_floats("0.05", 191)[1:], id="non-finite"),
+    pytest.param('["0.5"]', id="type-before-width"),
+]
+
+
+def _assert_stream_refused(exc, samples, prefix):
+    assert exc is not None, "the line was accepted"
+    message = str(exc.code)
+    assert message.startswith(prefix), message
+    assert message.endswith("[JSONL line 1]"), message
+    assert "\n" not in message
+    assert samples.size == 0
+
+
+@pytest.mark.parametrize("raw", _STREAM_EMB_WRONG_DTYPE)
+def test_infer_streaming_cli_embedding_wrong_dtype(exported, raw):
+    name = "prosody16-zero-shot"
+    _, out_dir = exported(name)
+    exc, samples = _run_infer_streaming_cli_capturing(
+        out_dir, _raw_streaming_line(name, "speaker_embedding", raw)
+    )
+    _assert_stream_refused(exc, samples, "piper-plus: speaker_embedding: wrong-dtype (")
+
+
+def test_infer_streaming_cli_embedding_type_on_an_encoder_without_the_input(
+    exported,
+):
+    """The type is checked whether or not the encoder declares the input."""
+    name = "prosody16-multilingual"
+    _, out_dir = exported(name)
+    exc, samples = _run_infer_streaming_cli_capturing(
+        out_dir, _raw_streaming_line(name, "speaker_embedding", '"abc"')
+    )
+    _assert_stream_refused(exc, samples, "piper-plus: speaker_embedding: wrong-dtype (")
+
+
+@pytest.mark.parametrize("key", ["language_id", "speaker_id"])
+@pytest.mark.parametrize("raw", ["9223372036854775808", "18446744073709551616"])
+def test_infer_streaming_cli_id_past_int64_is_out_of_range(exported, key, raw):
+    name = "prosody16-zero-shot-multilingual"
+    _, out_dir = exported(name)
+    exc, samples = _run_infer_streaming_cli_capturing(
+        out_dir, _raw_streaming_line(name, key, raw)
+    )
+    _assert_stream_refused(exc, samples, f"piper-plus: {key}: out-of-range (")
+
+
+def test_infer_streaming_cli_speaker_id_at_num_speakers(exported, tmp_path):
+    """--config num_speakers 2: speaker_id 2 is out-of-range, 1 is taken."""
+    name = "prosody16-zero-shot"
+    _, out_dir = exported(name)
+    extra = _streaming_config(tmp_path, num_speakers=2)
+    exc, samples = _run_infer_streaming_cli_capturing(
+        out_dir, _raw_streaming_line(name, "speaker_id", "2"), extra
+    )
+    _assert_stream_refused(exc, samples, "piper-plus: speaker_id: out-of-range (")
+    samples = _run_infer_streaming_cli(
+        out_dir, _raw_streaming_line(name, "speaker_id", "1"), extra
+    )
+    assert samples.size > 0
+
+
+@pytest.mark.parametrize(
+    "raw",
+    ['[1, "a", 2]', "[1, 4.5, 2]", "[1, null, 2]", "[1, true, 2]", '"abc"'],
+    ids=["string-element", "float-element", "null-element", "bool-element", "string"],
+)
+def test_infer_streaming_cli_phoneme_ids_wrong_dtype(exported, raw):
+    name = "prosody0-single"
+    _, out_dir = exported(name)
+    exc, samples = _run_infer_streaming_cli_capturing(
+        out_dir, _raw_streaming_line(name, "phoneme_ids", raw)
+    )
+    _assert_stream_refused(exc, samples, "piper-plus: phoneme_ids: wrong-dtype (")
+
+
+def test_infer_streaming_cli_language_id_outside_the_map_is_out_of_range(
+    exported, tmp_path
+):
+    name = "prosody16-multilingual"
+    _, out_dir = exported(name)
+    exc, samples = _run_infer_streaming_cli_capturing(
+        out_dir,
+        _raw_streaming_line(name, "language_id", "4"),
+        _streaming_config(tmp_path, language_id_map={"ja": 0, "en": 1}),
+    )
+    _assert_stream_refused(exc, samples, "piper-plus: language_id: out-of-range (")
+
+
+def test_infer_streaming_cli_language_id_outside_num_languages_is_out_of_range(
+    exported, tmp_path
+):
+    name = "prosody16-multilingual"
+    _, out_dir = exported(name)
+    exc, samples = _run_infer_streaming_cli_capturing(
+        out_dir,
+        _raw_streaming_line(name, "language_id", "5"),
+        _streaming_config(tmp_path, num_languages=2),
+    )
+    _assert_stream_refused(exc, samples, "piper-plus: language_id: out-of-range (")
+
+
+@pytest.mark.parametrize(
+    "text", ["{not json", "", "[1, 2]"], ids=["syntax", "empty", "not-an-object"]
+)
+def test_infer_streaming_cli_broken_config_is_invalid_json(exported, tmp_path, text):
+    name = "prosody0-single"
+    _, out_dir = exported(name)
+    config = tmp_path / "config.json"
+    config.write_text(text, encoding="utf-8")
+    exc, samples = _run_infer_streaming_cli_capturing(
+        out_dir, _jsonl_line(_inputs(name)), ["--config", str(config)]
+    )
+    assert exc is not None
+    message = str(exc.code)
+    assert message.startswith("piper-plus: config: invalid-json ("), message
+    assert str(config) in message
+    assert "\n" not in message
+    assert samples.size == 0
+
+
+@pytest.mark.parametrize(
+    "line", ['{"language_id": 0}', '{"phoneme_ids": null}'], ids=["absent", "null"]
+)
+def test_infer_streaming_cli_phoneme_ids_missing(exported, line):
+    _, out_dir = exported("prosody0-single")
+    exc, samples = _run_infer_streaming_cli_capturing(out_dir, line + "\n")
+    _assert_stream_refused(exc, samples, "piper-plus: phoneme_ids: missing (")
+
+
+@pytest.mark.parametrize(
+    "raw", ["9223372036854775808", "-9223372036854775809"], ids=["2p63", "-2p63-1"]
+)
+def test_infer_streaming_cli_phoneme_id_past_int64_is_out_of_range(exported, raw):
+    _, out_dir = exported("prosody0-single")
+    exc, samples = _run_infer_streaming_cli_capturing(
+        out_dir, '{"phoneme_ids": [1, ' + raw + ", 2]}\n"
+    )
+    _assert_stream_refused(exc, samples, "piper-plus: phoneme_ids: out-of-range (")
+
+
+@pytest.mark.parametrize(
+    ("kind", "code"), [("directory", "unreadable"), ("absent", "missing")]
+)
+def test_infer_streaming_cli_config_that_cannot_be_opened(
+    exported, tmp_path, kind, code
+):
+    name = "prosody0-single"
+    _, out_dir = exported(name)
+    config = tmp_path / "config.json"
+    if kind == "directory":
+        config.mkdir()
+    exc, samples = _run_infer_streaming_cli_capturing(
+        out_dir, _jsonl_line(_inputs(name)), ["--config", str(config)]
+    )
+    assert exc is not None
+    message = str(exc.code)
+    assert message.startswith(f"piper-plus: config: {code} ("), message
+    assert str(config) in message
+    assert "\n" not in message
+    assert samples.size == 0
+
+
+@pytest.mark.parametrize("line", ["{bad", '{"phoneme_ids": [1, 2]'])
+def test_infer_streaming_cli_line_that_is_not_json(exported, line):
+    _, out_dir = exported("prosody0-single")
+    exc, samples = _run_infer_streaming_cli_capturing(out_dir, line + "\n")
+    _assert_stream_refused(exc, samples, "piper-plus: jsonl: invalid-json (")
+
+
+@pytest.mark.parametrize(
+    ("line", "kind"),
+    [("[1, 2]", "list"), ("5", "int"), ('"s"', "str"), ("null", "null")],
+)
+def test_infer_streaming_cli_line_that_is_not_an_object(exported, line, kind):
+    _, out_dir = exported("prosody0-single")
+    exc, samples = _run_infer_streaming_cli_capturing(out_dir, line + "\n")
+    _assert_stream_refused(
+        exc,
+        samples,
+        f"piper-plus: jsonl: wrong-dtype (the line is {kind}, expected an object)",
+    )
+
+
+def test_infer_streaming_cli_blank_lines_are_still_skipped(exported):
+    name = "prosody0-single"
+    _, out_dir = exported(name)
+    line = _jsonl_line(_inputs(name))
+    once = _run_infer_streaming_cli(out_dir, line)
+    with_blanks = _run_infer_streaming_cli(out_dir, "\n  \n" + line + "\n")
+    np.testing.assert_array_equal(with_blanks, once)
+
+
+def test_infer_streaming_cli_line_number_counts_blank_lines(exported):
+    name = "prosody0-single"
+    _, out_dir = exported(name)
+    line = _jsonl_line(_inputs(name))
+    exc, _ = _run_infer_streaming_cli_capturing(
+        out_dir, "\n" + line + "  \n" + '{"phoneme_ids": "x"}\n'
+    )
+    assert exc is not None
+    assert str(exc.code).startswith("piper-plus: phoneme_ids: wrong-dtype (")
+    assert str(exc.code).endswith("[JSONL line 4]"), exc.code
+
+
+def test_infer_streaming_cli_phoneme_ids_empty(exported):
+    _, out_dir = exported("prosody0-single")
+    exc, samples = _run_infer_streaming_cli_capturing(out_dir, '{"phoneme_ids": []}\n')
+    _assert_stream_refused(exc, samples, "piper-plus: phoneme_ids: empty (")
+
+
+def _num_symbols_config(tmp_path, **config):
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(config), encoding="utf-8")
+    return ["--config", str(path)]
+
+
+@pytest.mark.parametrize(
+    ("raw", "config"),
+    [
+        pytest.param("[1, -1, 2]", None, id="negative-without-config"),
+        pytest.param("[1, 40, 2]", {"num_symbols": 40}, id="num-symbols"),
+        pytest.param(
+            "[1, 40, 2]",
+            {"phoneme_id_map": {"_": [0], "a": [39]}},
+            id="map-max-plus-1",
+        ),
+    ],
+)
+def test_infer_streaming_cli_phoneme_id_outside_the_vocabulary(
+    exported, tmp_path, raw, config
+):
+    _, out_dir = exported("prosody0-single")
+    extra = _num_symbols_config(tmp_path, **config) if config else []
+    exc, samples = _run_infer_streaming_cli_capturing(
+        out_dir, f'{{"phoneme_ids": {raw}}}\n', extra
+    )
+    _assert_stream_refused(exc, samples, "piper-plus: phoneme_ids: out-of-range (")
+
+
+def test_infer_streaming_cli_phoneme_id_below_num_symbols_is_accepted(
+    exported, tmp_path
+):
+    _, out_dir = exported("prosody0-single")
+    samples = _run_infer_streaming_cli(
+        out_dir,
+        '{"phoneme_ids": [1, 39, 0, 2]}\n',
+        _num_symbols_config(tmp_path, num_symbols=40),
+    )
+    assert samples.size > 0
+
+
+@pytest.mark.parametrize("value", ["9223372036854775808", "-9223372036854775809"])
+def test_infer_streaming_cli_prosody_value_outside_int64(exported, value):
+    name = "prosody16-multilingual"
+    _, out_dir = exported(name)
+    utt = json.loads(_jsonl_line(_inputs(name)))
+    rows = utt.pop("prosody_features")
+    text = ", ".join(json.dumps(r) for r in rows[:-1]) + f", [{value}, 0, 0]"
+    line = json.dumps(utt)[:-1] + f', "prosody_features": [{text}]}}\n'
+    exc, samples = _run_infer_streaming_cli_capturing(out_dir, line)
+    _assert_stream_refused(exc, samples, "piper-plus: prosody_features: out-of-range (")
+
+
+def _assert_stream_flag_refused(exc, samples, expected):
+    assert exc is not None, "the run was accepted"
+    message = str(exc.code)
+    assert message.startswith(expected), message
+    assert "\n" not in message
+    assert samples.size == 0
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected"),
+    [
+        (
+            ["--noise-scale", "nan"],
+            "piper-plus: scales: noise-scale-out-of-range "
+            "(noise_scale=nan, expected [0, 5])",
+        ),
+        (
+            ["--length-scale", "0"],
+            "piper-plus: scales: length-scale-out-of-range "
+            "(length_scale=0.0, expected (0, 5])",
+        ),
+        (
+            ["--noise-scale-w", "inf"],
+            "piper-plus: scales: noise-w-out-of-range (noise_w=inf, expected [0, 5])",
+        ),
+        (
+            ["--sample-rate", "0"],
+            "piper-plus: sample-rate: out-of-range (--sample-rate 0; must be >= 1)",
+        ),
+        (
+            ["--chunk-size", "0"],
+            "piper-plus: chunk-size: out-of-range (--chunk-size 0; must be >= 1)",
+        ),
+        (
+            ["--chunk-size", "-1"],
+            "piper-plus: chunk-size: out-of-range (--chunk-size -1; must be >= 1)",
+        ),
+        (
+            ["--chunk-padding", "-1"],
+            "piper-plus: chunk-padding: out-of-range "
+            "(--chunk-padding -1; must be >= 0)",
+        ),
+    ],
+    ids=[
+        "noise-nan",
+        "length-0",
+        "noise-w-inf",
+        "sample-rate-0",
+        "chunk-size-0",
+        "chunk-size-neg",
+        "chunk-padding-neg",
+    ],
+)
+def test_infer_streaming_cli_flag_out_of_range(exported, argv, expected):
+    name = "prosody0-single"
+    _, out_dir = exported(name)
+    exc, samples = _run_infer_streaming_cli_capturing(
+        out_dir, _jsonl_line(_inputs(name)), argv
+    )
+    _assert_stream_flag_refused(exc, samples, expected)
+
+
+def test_infer_streaming_cli_encoder_missing(exported, tmp_path):
+    name = "prosody0-single"
+    _, out_dir = exported(name)
+    missing = tmp_path / "missing.onnx"
+    exc, samples = _run_infer_streaming_cli_capturing(
+        out_dir, _jsonl_line(_inputs(name)), encoder=missing
+    )
+    _assert_stream_flag_refused(exc, samples, f"piper-plus: model: missing ({missing}")
+
+
+def test_infer_streaming_cli_encoder_that_is_not_onnx(exported, tmp_path):
+    name = "prosody0-single"
+    _, out_dir = exported(name)
+    bad = tmp_path / "bad.onnx"
+    bad.write_bytes(b"not an onnx model")
+    exc, samples = _run_infer_streaming_cli_capturing(
+        out_dir, _jsonl_line(_inputs(name)), encoder=bad
+    )
+    _assert_stream_flag_refused(exc, samples, f"piper-plus: model: invalid-onnx ({bad}")
+
+
+def test_infer_streaming_cli_stdin_that_is_not_utf8(exported):
+    name = "prosody0-single"
+    _, out_dir = exported(name)
+    line = _jsonl_line(_inputs(name)).encode()
+    exc, _ = _run_infer_streaming_cli_capturing(
+        out_dir, "", stdin_bytes=line + b'{"phoneme_ids": [1], "x": "\xff"}\n'
+    )
+    assert exc is not None
+    message = str(exc.code)
+    assert message.startswith("piper-plus: jsonl: invalid-utf8 ("), message
+    assert message.endswith("[JSONL line 2]"), message
 
 
 # docs/spec/cli-flag-contract.toml [language_resolution], as infer_onnx and
@@ -718,7 +1113,11 @@ def test_infer_streaming_cli_jsonl_language_id_case(
         message = str(exc.code)
         assert exc.code != 0 and isinstance(exc.code, str), exc.code
         assert "\n" not in message
-        assert f"language_id {case['jsonl']['language_id']} " in message, message
+        assert message.startswith(expect["line_prefix"]), message
+        if case["jsonl"].get("language_id") is not None:
+            assert f"language_id {case['jsonl']['language_id']} " in message, message
+        else:
+            assert repr(case["jsonl"]["language"]) in message, message
         assert message.endswith("[JSONL line 1]"), message
         assert samples.size == 0
         assert lid_spy == []

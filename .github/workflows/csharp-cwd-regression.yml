@@ -48,7 +48,9 @@ jobs:
           pip install 'pytest>=9.1.1,<10' PyYAML
           python -m pytest tests/scripts/test_csharp_cwd_regression.py -q -o addopts=
       - name: Restore isolated hosted build
-        run: dotnet restore src/csharp/PiperPlus.sln
+        # --locked-mode: restore exactly the packages.lock.json entries
+        # (csharp-ci.yml restores the same solution the same way).
+        run: dotnet restore src/csharp/PiperPlus.sln --locked-mode
       # RED: put back the old default of --output_dir (a default-value
       # factory that reads the working directory, which System.CommandLine
       # runs during Parse(), --version / --help included) and the test that

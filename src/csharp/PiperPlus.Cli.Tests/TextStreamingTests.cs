@@ -216,14 +216,15 @@ public class TextStreamingTests
         string path = Path.Join(AppContext.BaseDirectory, "TestData", "short_text_contract.json");
         using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(path));
         var cases = new Dictionary<string, StreamCase>(StringComparer.Ordinal);
-        foreach (JsonElement c in doc.RootElement.GetProperty("stream_cases").EnumerateArray())
-        {
-            var sc = new StreamCase(
+        IEnumerable<StreamCase> parsed = doc.RootElement.GetProperty("stream_cases").EnumerateArray()
+            .Select(c => new StreamCase(
                 c.GetProperty("name").GetString()!,
                 c.GetProperty("text").GetString()!,
                 c.GetProperty("sentences").EnumerateArray().Select(e => e.GetString()!).ToArray(),
                 c.GetProperty("sentence_is_short").EnumerateArray().Select(e => e.GetBoolean()).ToArray(),
-                c.GetProperty("strategy_c").GetBoolean());
+                c.GetProperty("strategy_c").GetBoolean()));
+        foreach (StreamCase sc in parsed)
+        {
             cases.Add(sc.Name, sc);
         }
 

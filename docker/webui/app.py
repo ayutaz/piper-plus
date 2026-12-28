@@ -2,7 +2,6 @@
 """piper-plus WebUI - Gradio-based interface for text-to-speech synthesis."""
 
 import argparse
-import json
 import threading
 from pathlib import Path
 
@@ -14,6 +13,7 @@ from piper_plus_g2p.base import Phonemizer
 from piper_plus_g2p.ssml import SSMLParser
 from piper_train.infer_onnx import (
     LanguageNotInModelError,
+    check_text_language_without_map,
     ids_have_bos_eos,
     prepare_short_text_input,
     resolve_hop_size,
@@ -24,7 +24,12 @@ from piper_train.infer_onnx import (
 from piper_train.model_manager import print_model_notice
 from piper_train.ort_utils import (
     build_conditioning_feed,
+    check_scales,
+    check_speaker_id,
+    config_num_speakers,
     create_session_with_cache,
+    load_config_json,
+    load_onnx_session,
     parse_phoneme_type,
     resolve_scales,
     resolve_session_speaker_embedding_dim,
@@ -85,13 +90,17 @@ def _get_session(model_path: str) -> onnxruntime.InferenceSession:
     dynamic axis needs that key (no 192 / 256 is assumed). Raises
     ``ValueError`` (``piper-plus: speaker_embedding: dim-unknown`` /
     ``config-dim-mismatch`` / ``invalid-config-dim``) and caches nothing
-    then. The warmup feeds the resolved width.
+    then. The warmup feeds the resolved width. A file ONNX Runtime cannot
+    load raises ``ValueError`` ``piper-plus: model: invalid-onnx``.
     """
     config = _get_config(model_path)
     with _cache_lock:
         if model_path not in _session_cache:
-            session = create_session_with_cache(
-                model_path, device="cpu", intra_op_threads=1
+            session = load_onnx_session(
+                lambda: create_session_with_cache(
+                    model_path, device="cpu", intra_op_threads=1
+                ),
+                model_path,
             )
             dim = resolve_session_speaker_embedding_dim(session, config)
             warmup_onnx_session(session, speaker_embedding_dim=dim)
@@ -132,7 +141,12 @@ def model_scales(model_path: str | None) -> tuple[float, float, float]:
     (Issue #1071). The sliders always pass a value, so what the user sees is
     what the model gets.
     """
-    config = load_config(model_path) if model_path else None
+    try:
+        config = load_config(model_path) if model_path else None
+    except ValueError:
+        # A config.json that cannot be read: the fallback values here;
+        # synthesize() shows the "piper-plus: config: ..." line.
+        config = None
     return resolve_scales(config.get("inference") if config else None)
 
 
@@ -154,15 +168,19 @@ def find_models(model_dir: str) -> list[str]:
 
 
 def load_config(model_path: str) -> dict | None:
-    """Load config.json associated with a model."""
+    """Load config.json associated with a model (``None``: there is none).
+
+    A file that cannot be read or is not a JSON object raises ``ValueError``
+    ``piper-plus: config: unreadable / invalid-json (<path>: ...)``
+    (docs/spec/inference-input-contract.toml [config_file]).
+    """
     model_p = Path(model_path)
     for config_path in [
         model_p.with_suffix(".onnx.json"),
         model_p.parent / "config.json",
     ]:
         if config_path.exists():
-            with open(config_path, encoding="utf-8") as f:
-                return json.load(f)
+            return load_config_json(config_path)
     return None
 
 
@@ -414,16 +432,36 @@ def synthesize(
             "より長い文章をお試しください。"
         )
 
+    # Every error of the input, the model or its config is one
+    # "piper-plus: <field>: <code> (...)" line in a Gradio error, before the
+    # model runs (docs/spec/onnx-io-signature.toml [runtime_feed.cli]).
     try:
         config = _get_config(model_path)
     except ValueError as e:
         raise gr.Error(str(e)) from e
     if config is None:
-        raise gr.Error("config.json not found for selected model")
+        raise gr.Error(
+            f"piper-plus: config: missing ({model_path}: no config.json beside "
+            "the model)"
+        )
 
     phoneme_id_map = config.get("phoneme_id_map")
     if not phoneme_id_map:
-        raise gr.Error("phoneme_id_map not found in config.json")
+        raise gr.Error(
+            f"piper-plus: config: missing-field (phoneme_id_map; the config of "
+            f"{model_path} has none and text input needs it)"
+        )
+
+    # The speaker id: an empty field is speaker 0; negative, or >=
+    # num_speakers when the config gives more than one, is out-of-range
+    # (docs/spec/inference-input-contract.toml [speaker_id]): onnxruntime
+    # would read a negative id from the end of the speaker table.
+    try:
+        speaker_id = check_speaker_id(
+            0 if speaker_id is None else speaker_id, config_num_speakers(config)
+        )
+    except ValueError as e:
+        raise gr.Error(str(e)) from None
 
     audio_config = config.get("audio", {})
     sample_rate = int(audio_config.get("sample_rate", 22050))
@@ -431,9 +469,14 @@ def synthesize(
 
     language_id_map = config.get("language_id_map", {})
     # A language the model does not have stops here with the available codes
-    # instead of being read with the Japanese language id (Issue #1019).
+    # instead of being read with the Japanese language id (Issue #1019). A
+    # model without a map ({} included) still needs a G2P for the code: one
+    # no G2P reads is "unknown-language-code" too (docs/spec/
+    # cli-flag-contract.toml [language_resolution] no_map_unknown_text_code).
     try:
         resolve_language_id(language, language_id_map)
+        if not language_id_map and language:
+            check_text_language_without_map(language)
     except LanguageNotInModelError as e:
         raise gr.Error(str(e)) from None
 
@@ -446,6 +489,11 @@ def synthesize(
         length_scale=length_scale,
         noise_w=noise_scale_w,
     )
+    try:
+        # [scales] ranges; NaN and infinities are out of range.
+        check_scales(noise_scale, length_scale, noise_scale_w)
+    except ValueError as e:
+        raise gr.Error(str(e)) from None
     phoneme_type = parse_phoneme_type(config)
 
     # The speaker_embedding width is resolved when the model loads; a model
@@ -476,17 +524,24 @@ def synthesize(
             skip_empty=skip_empty,
         )
 
-    if segments is not None:
-        audio = _synthesize_ssml(
-            segments,
-            sample_rate=sample_rate,
-            length_scale=length_scale,
-            sentence_silence=_SSML_SENTENCE_SILENCE,
-            synthesize_utterance=synthesize_utterance,
-        )
-        return (sample_rate, audio)
-
-    return (sample_rate, synthesize_utterance(text, length_scale=length_scale))
+    # The model's own errors ("piper-plus: output: missing" / "piper-plus:
+    # output: wrong-dtype") are the same one-line Gradio error.
+    try:
+        if segments is not None:
+            audio = _synthesize_ssml(
+                segments,
+                sample_rate=sample_rate,
+                length_scale=length_scale,
+                sentence_silence=_SSML_SENTENCE_SILENCE,
+                synthesize_utterance=synthesize_utterance,
+            )
+        else:
+            audio = synthesize_utterance(text, length_scale=length_scale)
+    except ValueError as e:
+        if str(e).startswith("piper-plus: "):
+            raise gr.Error(str(e)) from None
+        raise
+    return (sample_rate, audio)
 
 
 def create_ui(model_dir: str, output_dir: str):

@@ -374,13 +374,12 @@ describe("noiseScale に負の値を渡した場合の挙動", { skip }, () => {
 // ===========================================================================
 
 describe("language に未知のコードを渡した場合", { skip }, () => {
-  it("未知の言語コードでも G2P.encode に委譲される", async () => {
-    // Arrange
-    const encodeFn = mock.fn((text, language) => ({
-      phonemeIds: [1, 7, 2],
-      prosodyFeatures: null,
-    }));
-    const instance = createMockedInstance({
+  // language_id_map の無いモデル。どの G2P も読まないコードは、G2P に渡さず
+  // unknown-language-code で止める (docs/spec/cli-flag-contract.toml
+  // [language_resolution] no_map_unknown_text_code)。以前は G2P.encode に
+  // そのまま渡していた。
+  function mapLessInstance(encodeFn) {
+    return createMockedInstance({
       phonemizer: {
         detectLanguage: () => "ja",
         encode: encodeFn,
@@ -388,12 +387,31 @@ describe("language に未知のコードを渡した場合", { skip }, () => {
         supportedLanguages: ["en", "zh", "es", "fr", "pt"],
       },
     });
+  }
+
+  it("どの G2P も読まないコードは G2P.encode に渡さず unknown-language-code で止める", async () => {
+    // Arrange
+    const encodeFn = mock.fn(() => ({ phonemeIds: [1, 7, 2], prosodyFeatures: null }));
+    const instance = mapLessInstance(encodeFn);
+
+    // Act / Assert
+    await assert.rejects(
+      instance.synthesize("test", { language: "xx" }),
+      /^Error: piper-plus: language_id: unknown-language-code \("xx"/
+    );
+    assert.strictEqual(encodeFn.mock.calls.length, 0);
+  });
+
+  it("G2P が読むコードは G2P.encode に委譲される", async () => {
+    // Arrange
+    const encodeFn = mock.fn(() => ({ phonemeIds: [1, 7, 2], prosodyFeatures: null }));
+    const instance = mapLessInstance(encodeFn);
 
     // Act — pass explicit language
-    await instance.synthesize("test", { language: "xx" });
+    await instance.synthesize("test", { language: "es" });
 
     // Assert — encode is called with (text, language)
-    assert.strictEqual(encodeFn.mock.calls[0].arguments[1], "xx");
+    assert.strictEqual(encodeFn.mock.calls[0].arguments[1], "es");
   });
 });
 

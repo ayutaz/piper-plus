@@ -55,6 +55,8 @@ on:
       # [language_resolution.jsonl_language_id] cases and their generator
       - 'tests/fixtures/onnx_io_kinds/jsonl_language_id_cases.json'
       - 'tests/fixtures/onnx_io_kinds/build_jsonl_language_id_cases.py'
+      # [speaker_resolution].fixture (the gate checks it exists)
+      - 'tests/fixtures/onnx_io_kinds/invalid_input_cases.json'
       # language-id-map runtime sources
       - 'src/**'
       # ort-session canonical
@@ -188,6 +190,8 @@ on:
       # [language_resolution.jsonl_language_id] cases and their generator
       - 'tests/fixtures/onnx_io_kinds/jsonl_language_id_cases.json'
       - 'tests/fixtures/onnx_io_kinds/build_jsonl_language_id_cases.py'
+      # [speaker_resolution].fixture (the gate checks it exists)
+      - 'tests/fixtures/onnx_io_kinds/invalid_input_cases.json'
       - 'src/**'
       - 'src/python/piper_train/ort_utils.py'
       - 'src/python/g2p/piper_plus_g2p/ssml.py'

@@ -90,7 +90,6 @@ concurrency:
 
 permissions:
   contents: read
-  security-events: write
 
 jobs:
   # A pull request runs the audit of each ecosystem whose dependency files
@@ -253,8 +252,14 @@ jobs:
           # protobuf 7.36.2: BSD-3-Clause + original Google protobuf notice.
           # regex 2026.9.29: Apache-2.0 AND CNRI-Python; both retained upstream.
           # These package-scoped entries do not permit GPL dependencies.
+          #
+          # pkg:pypi/distlib: PSF-2.0 (the scanner reports Python-2.0.1). It comes
+          # through virtualenv for pre-commit, a dev tool only, and is permissive
+          # with no copyleft terms. Detected when virtualenv was raised to 21.19.0
+          # for its security fixes; scoped to the package, as audioop-lts above.
           allow-dependencies-licenses: >-
             pkg:pypi/audioop-lts,
+            pkg:pypi/distlib,
             pkg:pypi/protobuf,
             pkg:pypi/regex,
             pkg:pypi/astroid,
@@ -462,7 +467,7 @@ jobs:
       # sha256. The dev-saved build cache missed on 4 of the last 6 runs,
       # and each miss built it from source in 126-181 s.
       - name: Install cargo-audit
-        uses: taiki-e/install-action@v2.91.1
+        uses: taiki-e/install-action@v2.91.8
         with:
           tool: cargo-audit@${{ env.CARGO_AUDIT_VERSION }}
       - name: Verify cargo-audit version
@@ -672,9 +677,10 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.docker == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    # trivy-action only fails the job (exit-code); no SARIF goes to code
+    # scanning, so the job needs no security-events permission.
     permissions:
       contents: read
-      security-events: write
     strategy:
       fail-fast: false
       matrix:

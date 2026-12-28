@@ -294,9 +294,8 @@ public class G2pGoldenParityTests
 
         int checkedWords = 0;
         var failures = new List<string>();
-        foreach (JsonElement w in list.RootElement.GetProperty("words").EnumerateArray())
+        foreach (string word in list.RootElement.GetProperty("words").EnumerateArray().Select(w => w.GetString()!))
         {
-            string word = w.GetString()!;
             List<string> tokens;
             try
             {

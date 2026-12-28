@@ -150,6 +150,13 @@ def test_dispatch_is_expanded_on_a_feature_branch() -> None:
 # `github.event_name == 'push'` makes a dispatch take the pull request's side
 # of a switch. Each use left in a branch workflow, with why a dispatch on a
 # feature branch must not take it (publishing, a dev-only baseline or cache).
+# GetMac is picked on a dev push (and a same-repository pull request) only; a
+# dispatch keeps the hosted label and runs the same jobs
+# (docs/ci/macos-runner-distribution.md). It selects a runner, not a job.
+# Groundbox is picked on a pull request only, so its workflows have no push
+# switch for it.
+_MACOS_RUNNER = "picks the GetMac runner on a dev push only; a dispatch runs the same jobs on the hosted label"
+
 PUSH_ONLY_SWITCHES = {
     "build-linux-armv7.yml": (1, "the concurrency group puts dev pushes in one group so a dev run is not cancelled; it selects no job"),
     "codeql.yml": (1, "the path filter runs on a pull request and a push; a schedule and a dispatch analyze every language"),
@@ -158,6 +165,7 @@ PUSH_ONLY_SWITCHES = {
     "python-tests.yml": (1, "saves the macOS WavLM cache on dev only"),
     "release-kotlin-g2p.yml": (1, "verifies the version on a tag push and a dispatch alike"),
     "rtf-regression.yml": (2, "writes the gh-pages baseline on dev only"),
+    "swift-g2p-ci.yml": (1, _MACOS_RUNNER),
 }
 _PUSH_SWITCH = re.compile(r"event_name\s*==\s*['\"]push['\"]|['\"]push['\"]\s*==\s*github\.event_name")
 

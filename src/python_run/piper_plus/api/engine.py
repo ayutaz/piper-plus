@@ -25,6 +25,7 @@ from ..config import (
     resolve_speaker_embedding_dim,
     session_speaker_embedding_dim,
 )
+from ..input_checks import config_num_speakers
 from ..util import audio_float_to_int16 as _voice_audio_float_to_int16
 
 # PiperVoice's session, warmup and short-text steps, so this engine (and the
@@ -394,6 +395,9 @@ def _synthesize_short_text_aware(
             if "speaker_embedding" in input_names
             else None
         ),
+        # The id is checked against config.json's num_speakers (when > 1)
+        # before the run (inference-input-contract.toml [speaker_id]).
+        num_speakers=config_num_speakers(config),
     )
 
     output_names = [o.name for o in session.get_outputs()]

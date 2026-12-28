@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 )
@@ -142,10 +143,17 @@ type LanguageConfig struct {
 }
 
 // LoadConfig reads a config.json file from path, applies defaults, and validates it.
+//
+// A path with no file is a *ConfigError with code ConfigErrMissing, one that
+// exists but cannot be read (a directory, no permission) ConfigErrUnreadable,
+// a file that is not a JSON object ConfigErrInvalidJSON and a config without
+// phoneme_id_map ConfigErrMissingField; their message is
+// "piper-plus: config: <code> (<path>: <reason>)"
+// (docs/spec/inference-input-contract.toml [config_file]).
 func LoadConfig(path string) (*VoiceConfig, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, &ConfigError{Path: path, Err: err}
+		return nil, &ConfigError{Path: path, Err: err, Code: configReadErrorCode(err)}
 	}
 
 	cfg := &VoiceConfig{
@@ -171,7 +179,7 @@ func LoadConfig(path string) (*VoiceConfig, error) {
 		PhonemeType json.RawMessage `json:"phoneme_type"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
-		return nil, &ConfigError{Path: path, Err: fmt.Errorf("invalid JSON: %w", err)}
+		return nil, &ConfigError{Path: path, Err: fmt.Errorf("invalid JSON: %w", err), Code: ConfigErrInvalidJSON}
 	}
 	if err := checkPhonemeTypeJSON(raw.PhonemeType); err != nil {
 		return nil, &ConfigError{Path: path, Err: err}
@@ -182,10 +190,28 @@ func LoadConfig(path string) (*VoiceConfig, error) {
 	}
 
 	if err := cfg.Validate(); err != nil {
-		return nil, &ConfigError{Path: path, Err: err}
+		ce := &ConfigError{Path: path, Err: err}
+		if errors.Is(err, errPhonemeIDMapMissing) {
+			ce.Code = ConfigErrMissingField
+		}
+		return nil, ce
 	}
 
 	return cfg, nil
+}
+
+// errPhonemeIDMapMissing is VoiceConfig.Validate's error for a config
+// without phoneme_id_map (or with an empty one).
+var errPhonemeIDMapMissing = errors.New("phoneme_id_map is empty")
+
+// configReadErrorCode is the ConfigError code of an error opening or
+// reading a config path: ConfigErrMissing when no file is there,
+// ConfigErrUnreadable otherwise.
+func configReadErrorCode(err error) string {
+	if errors.Is(err, fs.ErrNotExist) {
+		return ConfigErrMissing
+	}
+	return ConfigErrUnreadable
 }
 
 // checkPhonemeTypeJSON rejects a phoneme_type that is present but not a
@@ -213,7 +239,7 @@ func FindConfigPath(explicitPath, modelPath string) (string, error) {
 	// 1. Explicit path — must exist.
 	if explicitPath != "" {
 		if _, err := os.Stat(explicitPath); err != nil {
-			return "", &ConfigError{Path: explicitPath, Err: err}
+			return "", &ConfigError{Path: explicitPath, Err: err, Code: configReadErrorCode(err)}
 		}
 		return explicitPath, nil
 	}
@@ -224,6 +250,7 @@ func FindConfigPath(explicitPath, modelPath string) (string, error) {
 			return "", &ConfigError{
 				Path: envPath,
 				Err:  fmt.Errorf("PIPER_PLUS_DEFAULT_CONFIG set but file not found: %w", err),
+				Code: configReadErrorCode(err),
 			}
 		}
 		return envPath, nil
@@ -245,7 +272,8 @@ func FindConfigPath(explicitPath, modelPath string) (string, error) {
 
 	return "", &ConfigError{
 		Path: modelPath,
-		Err:  fmt.Errorf("no config found for model %q", modelPath),
+		Err:  fmt.Errorf("no config found for the model: no %s.json and no config.json beside it", filepath.Base(modelPath)),
+		Code: ConfigErrMissing,
 	}
 }
 
@@ -255,22 +283,19 @@ func FindConfigPath(explicitPath, modelPath string) (string, error) {
 // key is absent).
 func (c *VoiceConfig) Validate() error {
 	if len(c.PhonemeIDMap) == 0 {
-		return fmt.Errorf("phoneme_id_map is empty")
+		return errPhonemeIDMapMissing
 	}
 	if c.Audio.SampleRate <= 0 {
 		return fmt.Errorf("audio.sample_rate must be > 0, got %d", c.Audio.SampleRate)
 	}
-	if c.NumSpeakers <= 0 {
-		return fmt.Errorf("num_speakers must be > 0, got %d", c.NumSpeakers)
-	}
-	if c.NumLanguages <= 0 {
-		return fmt.Errorf("num_languages must be > 0, got %d", c.NumLanguages)
-	}
-	// num_languages > 1 without a language_id_map loads: such a model takes
-	// the numeric language IDs 0 to num_languages-1 and no language code
-	// (VoiceConfig.CheckLanguageID; the shared cases in
-	// tests/fixtures/onnx_io_kinds/jsonl_language_id_cases.json), as the
-	// other runtimes read it.
+	// num_speakers and num_languages never stop a config from loading
+	// (docs/spec/cli-flag-contract.toml [language_resolution] config_counts):
+	// 0, an absent key or a num_languages that disagrees with the
+	// language_id_map all load, as in the training-side piper_train.infer_onnx.
+	// The graph says which inputs the model takes (sid / lid), and the
+	// languages are the language set of VoiceConfig.CheckLanguageID (the
+	// map's values, else 0 to num_languages-1 when num_languages > 1); the
+	// shared cases are tests/fixtures/onnx_io_kinds/jsonl_language_id_cases.json.
 	switch c.PhonemeType {
 	case PhonemeTypeOpenJTalk, PhonemeTypeBilingual, PhonemeTypeMultilingual:
 	default:
@@ -288,16 +313,25 @@ func (c *VoiceConfig) IsMultiSpeaker() bool {
 	return c.NumSpeakers > 1
 }
 
-// IsMultilingual reports whether the model supports multiple languages.
+// IsMultilingual reports whether the model supports multiple languages: a
+// language_id_map that names two or more languages, or, without a map (an
+// empty one included), num_languages > 1. With a map, num_languages is not
+// read: the producer writes max(id) + 1, and a config may carry a stale
+// count (docs/spec/cli-flag-contract.toml [language_resolution]
+// language_set).
 func (c *VoiceConfig) IsMultilingual() bool {
+	if len(c.LanguageIDMap) > 0 {
+		return c.hasLanguageIDMap()
+	}
 	return c.NumLanguages > 1
 }
 
 // hasLanguageIDMap reports whether a multilingual model names its languages
-// in a language_id_map. A multilingual model without one (num_languages > 1
-// only) phonemizes like a single-language model.
+// in a language_id_map (two or more entries, whatever num_languages says).
+// A multilingual model without one (num_languages > 1 only) phonemizes like
+// a single-language model.
 func (c *VoiceConfig) hasLanguageIDMap() bool {
-	return c.IsMultilingual() && len(c.LanguageIDMap) > 0
+	return len(c.LanguageIDMap) >= 2
 }
 
 // NeedsSID reports whether speaker ID input is required for inference.

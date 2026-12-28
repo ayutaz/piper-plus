@@ -1063,6 +1063,33 @@ if(TARGET piper)
     )
     add_test(NAME test_cli_output_file COMMAND test_cli_output_file)
     set_tests_properties(test_cli_output_file PROPERTIES TIMEOUT 300)
+
+    # docs/spec/onnx-io-signature.toml [runtime_feed.invalid_input]: every case
+    # of tests/fixtures/onnx_io_kinds/invalid_input_cases.json that applies to
+    # cpp, one CLI start per case (warmup off; two cases start it again with
+    # --quiet). About 70 starts: split into GoogleTest shards like
+    # test_onnx_io_kinds_cli, so a parallel ctest runs them side by side and
+    # the TIMEOUT bounds a shard on the slow Windows Debug job. `ctest -R
+    # test_cli_input_rejection` selects every shard; a shard that selects no
+    # test fails rather than passing with 0 tests.
+    add_executable(test_cli_input_rejection test_cli_input_rejection.cpp)
+    target_link_libraries(test_cli_input_rejection gtest_main)
+    add_dependencies(test_cli_input_rejection piper)
+    target_compile_definitions(test_cli_input_rejection PRIVATE
+        PIPER_PLUS_CLI_PATH="$<TARGET_FILE:piper>"
+        PIPER_PLUS_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    )
+    set(PIPER_PLUS_CLI_INPUT_REJECTION_SHARDS 3 CACHE STRING
+        "Number of ctest entries test_cli_input_rejection is split into")
+    math(EXPR _cli_input_rejection_last_shard "${PIPER_PLUS_CLI_INPUT_REJECTION_SHARDS} - 1")
+    foreach(_shard RANGE 0 ${_cli_input_rejection_last_shard})
+        add_test(NAME test_cli_input_rejection_shard${_shard} COMMAND test_cli_input_rejection)
+        set_tests_properties(test_cli_input_rejection_shard${_shard} PROPERTIES
+            ENVIRONMENT "GTEST_TOTAL_SHARDS=${PIPER_PLUS_CLI_INPUT_REJECTION_SHARDS};GTEST_SHARD_INDEX=${_shard}"
+            FAIL_REGULAR_EXPRESSION "\\[  PASSED  \\] 0 tests"
+            TIMEOUT 300
+        )
+    endforeach()
 endif()
 
 # Add test_ssml - self-contained SSML parser unit tests + contract fixture parity.

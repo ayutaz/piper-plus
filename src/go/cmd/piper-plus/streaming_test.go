@@ -267,6 +267,8 @@ func (f *fakeJSONLStreamer) Config() *piperplus.VoiceConfig { return nil }
 
 func (f *fakeJSONLStreamer) ResolveInputLanguageID(id int64) (int64, error) { return id, nil }
 
+func (f *fakeJSONLStreamer) ResolveInputLanguageCode(string) (int64, error) { return 0, nil }
+
 // TestStreamLine_BlankTextWritesNothing (rule 8): blank text, as --text or
 // a {"text": "   "} JSONL entry, gives no chunk and no silence, and is not
 // an error. (A blank --batch line is skipped before it is streamed.)

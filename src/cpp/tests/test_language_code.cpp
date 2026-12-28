@@ -9,7 +9,9 @@
  *     tests/fixtures/g2p/pt_dialect_parity.json (fixture tʃ / dʒ -> PUA).
  *   - A code the language_id_map lacks, and an out-of-range id, throw
  *     LanguageCodeError naming the code and the model's codes.
- *   - A model without a language_id_map: a warning and no language id.
+ *   - A model without a language_id_map: a warning and no language id; for
+ *     text input a code no phonemizer reads is an error.
+ *   - With a map, the language ids are the map's values (a sparse map).
  *
  * The CLI binary itself is run by cli_language_code_test.cmake.
  */
@@ -138,6 +140,88 @@ TEST(LanguageCode, ModelWithoutMapWarnsAndPassesNoId) {
     }
     // The dialect is still the one the code names.
     EXPECT_TRUE(piper::resolveLanguageOption("pt-PT", config).europeanPortuguese);
+}
+
+// The language set (docs/spec/cli-flag-contract.toml [language_resolution]
+// language_set): with a map, its values, whatever num_languages says (the
+// producer writes max(id) + 1, so a map may skip ids); without one,
+// [0, numLanguages) when numLanguages >= 2.
+TEST(LanguageCode, MapValuesAreTheLanguageSet) {
+    piper::ModelConfig sparse;
+    sparse.numLanguages = 3;
+    sparse.languageIdMap = std::map<std::string, piper::LanguageId>{{"ja", 0}, {"en", 2}};
+    EXPECT_EQ(piper::resolveLanguageId(0, sparse).languageId, 0);
+    EXPECT_EQ(piper::resolveLanguageId(2, sparse).languageId, 2);
+    for (int64_t id : {1, 3, -1}) {
+        try {
+            piper::resolveLanguageId(id, sparse);
+            ADD_FAILURE() << id << " was accepted";
+        } catch (const piper::LanguageCodeError& e) {
+            const std::string what = e.what();
+            EXPECT_EQ(what.rfind("piper-plus: language_id: out-of-range (", 0), 0u) << what;
+            EXPECT_NE(what.find("0, 2"), std::string::npos) << what;
+        }
+    }
+
+    // A map of two with a stale num_languages (1, or none read as 1): both ids.
+    piper::ModelConfig stale;
+    stale.numLanguages = 1;
+    stale.languageIdMap = std::map<std::string, piper::LanguageId>{{"ja", 0}, {"en", 1}};
+    EXPECT_EQ(piper::resolveLanguageId(1, stale).languageId, 1);
+    EXPECT_TRUE(piper::resolveLanguageId(1, stale).warning.empty());
+    EXPECT_EQ(piper::resolveLanguageOption("1", stale).languageId, 1);
+    // A num_languages larger than the map does not widen it.
+    stale.numLanguages = 3;
+    EXPECT_THROW(piper::resolveLanguageId(2, stale), piper::LanguageCodeError);
+
+    // Without a map, num_languages 2: [0, 2).
+    piper::ModelConfig noMap;
+    noMap.numLanguages = 2;
+    EXPECT_EQ(piper::resolveLanguageId(1, noMap).languageId, 1);
+    EXPECT_THROW(piper::resolveLanguageId(2, noMap), piper::LanguageCodeError);
+
+    EXPECT_TRUE(piper::hasLanguageSet(sparse));
+    EXPECT_TRUE(piper::hasLanguageSet(noMap));
+    EXPECT_FALSE(piper::hasLanguageSet(piper::ModelConfig{}));
+}
+
+// Without a map, a code no phonemizer reads stops text input
+// ([language_resolution] no_map_unknown_text_code); the codes the C++
+// phonemizers read only warn, and a model with a map reads its map.
+TEST(LanguageCode, TextCodeNoPhonemizerReadsIsAnErrorWithoutAMap) {
+    piper::ModelConfig noMap;
+    for (const char* code : {"xx", "de", "PT-pt", "ja-en"}) {
+        EXPECT_FALSE(piper::g2pReadsLanguageCode(code)) << code;
+        try {
+            piper::resolveTextLanguageCode(code, noMap);
+            ADD_FAILURE() << code << " was accepted";
+        } catch (const piper::LanguageCodeError& e) {
+            const std::string what = e.what();
+            EXPECT_EQ(what.rfind("piper-plus: language_id: unknown-language-code ('" +
+                                     std::string(code) + "'",
+                                 0),
+                      0u)
+                << what;
+        }
+        EXPECT_THROW(piper::resolveLanguageOption(code, noMap, /*textInput=*/true),
+                     piper::LanguageCodeError);
+        // Not text (a JSONL phoneme_ids line): a warning, no id.
+        const auto selection = piper::resolveLanguageOption(code, noMap);
+        EXPECT_FALSE(selection.languageId.has_value()) << code;
+        EXPECT_FALSE(selection.warning.empty()) << code;
+    }
+    for (const char* code :
+         {"ja", "en", "zh", "ko", "es", "fr", "sv", "pt", "pt-BR", "pt-br", "pt-PT", "pt-pt"}) {
+        EXPECT_TRUE(piper::g2pReadsLanguageCode(code)) << code;
+        const auto selection = piper::resolveTextLanguageCode(code, noMap);
+        EXPECT_FALSE(selection.languageId.has_value()) << code;
+        EXPECT_NE(selection.warning.find("no language_id_map"), std::string::npos) << code;
+    }
+    // A numeric --language is no code: the id rules apply.
+    EXPECT_FALSE(piper::resolveLanguageOption("3", noMap, true).warning.empty());
+    // With a map, the map decides (ko is not in the 6lang map).
+    EXPECT_THROW(piper::resolveTextLanguageCode("ko", sixLangConfig()), piper::LanguageCodeError);
+    EXPECT_EQ(piper::resolveTextLanguageCode("en", sixLangConfig()).languageId, 1);
 }
 
 TEST(LanguageCode, ApplyKeepsTheIdWhenThereIsNone) {

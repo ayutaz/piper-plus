@@ -498,3 +498,56 @@ class TestScaleSliders:
         assert sliders["Speed (Length Scale)"] == pytest.approx(1.0)
         assert sliders["Noise Scale"] == pytest.approx(0.667)
         assert sliders["Noise Width"] == pytest.approx(0.8)
+
+
+_FIXTURE_DIR = Path(__file__).resolve().parents[3] / "tests/fixtures/onnx_io_kinds"
+
+
+def _no_map_model(tmp_path: Path) -> str:
+    """The shared lid-without-language-map graph (lid declared, no
+    language_id_map), copied so the voice cache and the ORT cache stay out of
+    the fixture directory."""
+    import shutil
+
+    model = tmp_path / "lid-without-language-map.onnx"
+    shutil.copyfile(_FIXTURE_DIR / model.name, model)
+    shutil.copyfile(
+        _FIXTURE_DIR / f"{model.name}.json", tmp_path / f"{model.name}.json"
+    )
+    return str(model)
+
+
+@pytest.mark.skipif(not WEBUI_AVAILABLE, reason="WebUI dependencies not installed")
+class TestSynthesizeLanguageWithoutMap:
+    """docs/spec/cli-flag-contract.toml [language_resolution]: a model without
+    a language_id_map warns once per voice for a code the G2P reads
+    (library_no_map_warning: the voice's line, not a second WebUI line) and
+    stops a code no G2P reads with the one ``unknown-language-code`` line
+    (no_map_unknown_text_code)."""
+
+    @pytest.fixture(autouse=True)
+    def _no_cache(self, monkeypatch):
+        monkeypatch.setenv("PIPER_PLUS_DISABLE_CACHE", "1")
+        monkeypatch.setenv("PIPER_PLUS_DISABLE_WARMUP", "1")
+
+    @pytest.mark.parametrize("code", ["xx", "ja-xx"])
+    def test_code_no_g2p_reads_is_one_line(self, code, tmp_path):
+        model = _no_map_model(tmp_path)
+        with pytest.raises(gr.Error) as excinfo:
+            synthesize_speech("hello world", model, 0, 1.0, 0.667, 0.8, code)
+        message = getattr(excinfo.value, "message", str(excinfo.value))
+        assert message.startswith("piper-plus: language_id: unknown-language-code")
+        assert "'xx'" in message
+
+    def test_code_g2p_reads_warns_once(self, tmp_path, caplog):
+        import logging
+
+        model = _no_map_model(tmp_path)
+        with caplog.at_level(logging.WARNING):
+            for _ in range(2):
+                rate, audio = synthesize_speech(
+                    "hello world", model, 0, 1.0, 0.667, 0.8, "en"
+                )
+                assert rate > 0 and audio.size > 0
+        warnings = [r for r in caplog.records if "language_id_map" in r.getMessage()]
+        assert len(warnings) == 1, [r.getMessage() for r in warnings]

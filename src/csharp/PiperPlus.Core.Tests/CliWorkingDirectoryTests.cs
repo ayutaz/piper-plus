@@ -36,7 +36,7 @@ public sealed class CliWorkingDirectoryTests
             Assert.Skip("Windows cannot remove a process's working directory.");
         }
 
-        string doomedDirectory = Path.Combine(Path.GetTempPath(), $"piper-cwd-{Guid.NewGuid():N}");
+        string doomedDirectory = Path.Join(Path.GetTempPath(), $"piper-cwd-{Guid.NewGuid():N}");
         Directory.CreateDirectory(doomedDirectory);
         (int ExitCode, string StdOut, string StdErr) result;
         try

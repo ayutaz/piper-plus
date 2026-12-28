@@ -251,7 +251,7 @@ jobs:
           python-version: '3.13'
 
       - name: Install twine
-        run: pip install twine
+        run: pip install twine==7.0.0
 
       - name: Check wheels
         run: |

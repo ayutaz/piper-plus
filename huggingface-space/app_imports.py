@@ -2,15 +2,10 @@
 
 # These imports are optional and loaded dynamically
 # to allow the app to work with fallback methods
-try:
-    import importlib.util
+import importlib.util
 
-    if importlib.util.find_spec("pyopenjtalk") is not None:
-        PYOPENJTALK_AVAILABLE = True
-    else:
-        PYOPENJTALK_AVAILABLE = False
-except ImportError:
-    PYOPENJTALK_AVAILABLE = False
+
+PYOPENJTALK_AVAILABLE = importlib.util.find_spec("pyopenjtalk") is not None
 
 try:
     import pypinyin  # noqa: F401

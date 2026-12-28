@@ -98,9 +98,8 @@ public sealed class TextSanitizerContractTests
     [Fact]
     public void StripControlChars_IsIdempotent()
     {
-        foreach (StripCase c in S_cases.Value.Strip)
+        foreach (string once in S_cases.Value.Strip.Select(c => TextSanitizer.StripControlChars(c.Input)))
         {
-            string once = TextSanitizer.StripControlChars(c.Input);
             Assert.Equal(once, TextSanitizer.StripControlChars(once));
         }
     }

@@ -31,7 +31,7 @@
 # ----------------------------------------------------------------------
 # Stage 1: builder (Debian-based, has apt/pip).
 # ----------------------------------------------------------------------
-FROM python:3.13-slim-trixie AS builder
+FROM python:3.13-slim-trixie@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f AS builder
 
 ENV PYTHONUNBUFFERED=1
 ENV DEBIAN_FRONTEND=noninteractive
@@ -132,7 +132,7 @@ RUN set -eux; \
 # ----------------------------------------------------------------------
 # Stage 2: distroless final.
 # ----------------------------------------------------------------------
-FROM gcr.io/distroless/python3-debian13
+FROM gcr.io/distroless/python3-debian13:latest@sha256:d8a7b1a5a8bacc87574b8e37fafaa834f87acfca20ee2cbeddda6f4c8fa4764d
 
 COPY --from=builder /opt/runtime-libs/ /usr/lib/
 COPY --from=builder /usr/local/lib/python3.13 /usr/local/lib/python3.13

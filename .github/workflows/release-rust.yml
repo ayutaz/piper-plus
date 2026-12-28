@@ -8,8 +8,10 @@ on:
         required: true
         type: string
 
+# Read-only by default. Each job that writes holds its own permission:
+# create_release (the draft), publish_crates and rust-cli.
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -66,6 +68,8 @@ jobs:
   create_release:
     needs: [validate, test]
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write  # gh release create --draft
     outputs:
       tag_name: ${{ steps.release.outputs.tag_name }}
     steps:

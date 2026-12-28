@@ -22,7 +22,13 @@ public record SynthesisResult(short[] Audio, float[]? Durations);
 /// Mirrors the VITS inference signature used by the C++ and Python runtimes.
 /// </summary>
 /// <param name="PhonemeIds">Phoneme ID sequence produced by the phonemizer.</param>
-/// <param name="SpeakerId">Speaker index for multi-speaker models (ignored when the model has no <c>sid</c> input).</param>
+/// <param name="SpeakerId">
+/// Speaker index for multi-speaker models (not fed when the model has no
+/// <c>sid</c> input). Checked before the run on every model
+/// (<see cref="PiperModel.ValidateSpeakerId"/>): a negative id, or one
+/// &gt;= config.json's <c>num_speakers</c> when that is greater than 1, is
+/// <c>piper-plus: speaker_id: out-of-range</c>.
+/// </param>
 /// <param name="ProsodyFeatures">
 /// Flat array of A1/A2/A3 values, length = <c>PhonemeIds.Length * 3</c>.
 /// Layout: <c>[a1_0, a2_0, a3_0, a1_1, a2_1, a3_1, ...]</c>.
@@ -51,6 +57,9 @@ public record SynthesisResult(short[] Audio, float[]? Durations);
 /// (<see cref="SpeakerId"/>, which may be non-zero), and a declared
 /// <c>speaker_embedding_mask</c> gets 1
 /// (<c>docs/spec/onnx-io-signature.toml</c> <c>[runtime_feed]</c>).
+/// <c>null</c> is no embedding; an empty array is an embedding of the wrong
+/// width (<c>piper-plus: speaker_embedding: wrong-dim</c>), and a NaN or
+/// infinite value is <c>piper-plus: speaker_embedding: wrong-dtype</c>.
 /// </param>
 public record SynthesisInput(
     long[] PhonemeIds,
@@ -485,6 +494,8 @@ public sealed class PiperSession
     private RawInference RunInferenceCore(
         SynthesisInput input, bool includeDurations)
     {
+        // Before the run, also on a graph without sid ([speaker_id], B-2 D5).
+        _model.ValidateSpeakerId(input.SpeakerId);
         InferenceObserver?.Invoke(input);
         long[] phonemeIds = input.PhonemeIds;
         long[]? prosodyFlat = input.ProsodyFeatures;

@@ -213,7 +213,9 @@ jobs:
       - name: npm pack (piper-plus + @piper-plus/g2p)
         working-directory: .
         run: |
-          (cd src/wasm/openjtalk-web && npm install --ignore-scripts && npm pack)
+          # openjtalk-web commits package-lock.json, so install exactly it;
+          # g2p is a library that keeps no lockfile (.gitignore).
+          (cd src/wasm/openjtalk-web && npm ci --ignore-scripts      && npm pack)
           (cd src/wasm/g2p          && npm install --ignore-scripts && npm pack)
 
       - name: dotnet pack (PiperPlus.Core + PiperPlus.Cli)

@@ -91,7 +91,11 @@ def test_cancelled_runner_without_steps_gets_hosted_runner_diagnosis(gate, monke
     verdict = gate._verdict(body, 1, ["Build All Platforms"], [], diagnosed)
 
     assert diagnosed == ["Build All Platforms"]
-    assert "Hosted runner was not acquired" in body
+    assert "Runner was not acquired" in body
+    assert "Hosted runner" not in body
+    # An external macOS runner that is offline leaves the same trace, and
+    # rerun-runner-cancels.yml re-runs only GitHub's own runner cancels.
+    assert "external macOS runner" in body
     assert "runner not acquired" in body
     assert "runner unavailable" in verdict.description
 
@@ -1074,4 +1078,4 @@ def test_runner_cancel_keeps_the_verdict_failed(gate, monkeypatch):
     assert "1 runner unavailable, rerun needed" in verdict.description
     assert "no automatic retry" not in body
     assert "rerun-runner-cancels.yml" in body
-    assert "Hosted runner was not acquired (1 workflow)" in body
+    assert "Runner was not acquired (1 workflow)" in body

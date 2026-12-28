@@ -226,9 +226,14 @@ def test_unknown_language_errors(
                 str(tmp_path / "o.wav"),
             ],
         )
-    assert excinfo.value.code == 2
+    # One line, exit 1 (B-2 D8 / D9: piper-plus: language_id:
+    # unknown-language-code / out-of-range (...); no argparse usage line).
+    assert excinfo.value.code == 1
     err = capsys.readouterr().err
     assert message in err
+    lines = [x for x in err.splitlines() if x.strip()]
+    assert len(lines) == 1, lines
+    assert lines[0].startswith("piper-plus: language_id: "), lines
     assert rec.phonemes == []
     assert not (tmp_path / "o.wav").exists()
 

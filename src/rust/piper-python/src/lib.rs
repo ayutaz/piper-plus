@@ -8,6 +8,7 @@ use std::path::Path;
 use numpy::{IntoPyArray, PyArray1};
 use pyo3::exceptions::{PyIOError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::types::{PyBool, PyByteArray, PyBytes, PyDict, PyString};
 
 // ---------------------------------------------------------------------------
 // Error conversion: PiperError -> PyErr
@@ -35,12 +36,15 @@ const CONTRACT_ERROR_PREFIX: &str = "piper-plus: ";
 /// `piper-plus: speaker_embedding: wrong-dim (...)` or
 /// `piper-plus: output: wrong-dtype (...)`) is passed on as it is, without
 /// the `invalid argument: ` / `inference failed: ` of the Rust `Display`,
-/// so the Python message starts with the code as in every other runtime:
-/// `InvalidArgument` -> `ValueError(reason)`, `Inference` ->
-/// `RuntimeError(reason)`, `ModelLoad` (the load-time `speaker_embedding`
+/// so the Python message starts with the code as in every other runtime.
+/// Every contract message is a `ValueError`, as in the Python runtime (B-2
+/// D16): `InvalidArgument` (`speaker_id: out-of-range`,
+/// `speaker_embedding: wrong-dim`, ...), `Inference` (`output: missing` /
+/// `output: wrong-dtype`), `ModelLoad` (the load-time `speaker_embedding`
 /// width errors `dim-unknown` / `config-dim-mismatch` /
-/// `invalid-config-dim`, ValueError in the Python runtime too) ->
-/// `ValueError(reason)`.
+/// `invalid-config-dim`, `model: invalid-onnx` / `model: missing`) and
+/// `UnsupportedLanguage` (`language_id: unknown-language-code`, whose
+/// Display is the line itself).
 fn py_error_parts(err: &piper_core::PiperError) -> (PyErrKind, String) {
     use piper_core::PiperError as E;
     match err {
@@ -48,7 +52,7 @@ fn py_error_parts(err: &piper_core::PiperError) -> (PyErrKind, String) {
             (PyErrKind::Value, reason.clone())
         }
         E::Inference(message) if message.starts_with(CONTRACT_ERROR_PREFIX) => {
-            (PyErrKind::Runtime, message.clone())
+            (PyErrKind::Value, message.clone())
         }
         E::ModelLoad(message) if message.starts_with(CONTRACT_ERROR_PREFIX) => {
             (PyErrKind::Value, message.clone())
@@ -90,6 +94,63 @@ fn check_scales(scales: piper_core::config::Scales) -> PyResult<()> {
             piper_core::PiperError::InvalidArgument { reason } => PyValueError::new_err(reason),
             other => piper_err_to_pyerr(other),
         })
+}
+
+/// `speaker_embedding` as the Python caller gave it
+/// (`docs/spec/inference-input-contract.toml` `[speaker_embedding.api]`,
+/// B-2 D1 / D16), checked before the GIL is released.
+///
+/// `None` is "not given". Anything else must be a flat sequence (a list, a
+/// tuple, a 1-D NumPy array) of numbers that are finite as float32, else
+/// `ValueError` `piper-plus: speaker_embedding: wrong-dtype`: a value that is
+/// not a sequence (`"abc"`, `123`, a dict), an element that is not a number
+/// (`"0.5"`, `True` / NumPy bool, `None`, a nested list) and a NaN / inf.
+/// An empty sequence has the right type and is the engine's `wrong-dim`.
+fn speaker_embedding_arg(value: Option<&Bound<'_, PyAny>>) -> PyResult<Option<Vec<f32>>> {
+    let Some(value) = value.filter(|v| !v.is_none()) else {
+        return Ok(None);
+    };
+    let wrong = |what: String| {
+        PyValueError::new_err(format!(
+            "piper-plus: speaker_embedding: wrong-dtype ({what}; expected a flat sequence of \
+             finite numbers)"
+        ))
+    };
+    let type_name = |v: &Bound<'_, PyAny>| {
+        v.get_type()
+            .name()
+            .map(|n| n.to_string())
+            .unwrap_or_else(|_| "object".to_string())
+    };
+    let not_a_sequence = value.is_instance_of::<PyString>()
+        || value.is_instance_of::<PyBytes>()
+        || value.is_instance_of::<PyByteArray>()
+        || value.is_instance_of::<PyDict>();
+    let items = match value.try_iter() {
+        Ok(items) if !not_a_sequence => items,
+        _ => return Err(wrong(format!("got {}", type_name(value)))),
+    };
+    let mut out = Vec::new();
+    for (index, item) in items.enumerate() {
+        let item = item?;
+        let name = type_name(&item);
+        let is_bool = item.is_instance_of::<PyBool>() || name == "bool" || name == "bool_";
+        let number = if is_bool || item.is_instance_of::<PyString>() {
+            None
+        } else {
+            item.extract::<f64>().ok()
+        };
+        match number {
+            Some(v) if (v as f32).is_finite() => out.push(v as f32),
+            Some(v) => {
+                return Err(wrong(format!(
+                    "element {index} is {v}, not finite as float32"
+                )));
+            }
+            None => return Err(wrong(format!("element {index} is {name}"))),
+        }
+    }
+    Ok(Some(out))
 }
 
 // ---------------------------------------------------------------------------
@@ -260,8 +321,10 @@ impl PiperVoice {
     ///         but falls back to CPU with a warning.
     ///
     /// Raises:
-    ///     ValueError: If the config is missing or invalid.
-    ///     RuntimeError: If the ONNX model fails to load.
+    ///     ValueError: If the config is missing or invalid, or the model file is
+    ///         missing or not an ONNX model (``piper-plus: model: missing`` /
+    ///         ``invalid-onnx``).
+    ///     RuntimeError: If the ONNX model fails to load otherwise.
     #[new]
     #[pyo3(signature = (model_path, config_path=None, device="cpu"))]
     fn new(model_path: &str, config_path: Option<&str>, device: &str) -> PyResult<Self> {
@@ -283,9 +346,13 @@ impl PiperVoice {
     ///
     /// Args:
     ///     text: Input text to synthesize.
-    ///     speaker_id: Speaker index for multi-speaker models (default: None).
-    ///     speaker_embedding: Speaker embedding for zero-shot TTS (default: None). Its length must
-    ///         equal the model's ``speaker_embedding`` width, else ``wrong-dim``.
+    ///     speaker_id: Speaker index for multi-speaker models (default: None). A negative
+    ///         id, or one >= the config's ``num_speakers`` when it is above 1, raises
+    ///         ValueError ``piper-plus: speaker_id: out-of-range`` before inference.
+    ///     speaker_embedding: Speaker embedding for zero-shot TTS (default: None): a flat
+    ///         sequence of finite numbers (else ValueError ``piper-plus: speaker_embedding:
+    ///         wrong-dtype``). Its length must equal the model's ``speaker_embedding``
+    ///         width, else ``wrong-dim``.
     ///         May be given together with speaker_id: a model that declares ``sid`` gets
     ///         both (``sid`` = speaker_id, else 0), the embedding and mask 1.
     ///     language: Language code override (e.g. ``"ja"``, ``"en"``).
@@ -293,8 +360,10 @@ impl PiperVoice {
     ///         ``"pt"`` / ``"pt-BR"`` / ``"pt-br"`` read Brazilian and
     ///         ``"pt-PT"`` / ``"pt-pt"`` European Portuguese (all use the
     ///         model's ``"pt"`` language ID). A code the model's
-    ///         ``language_id_map`` lacks raises ValueError. ``""`` is the
-    ///         same as omitting it.
+    ///         ``language_id_map`` lacks, or, for a model without one, a
+    ///         code no G2P reads (e.g. ``"xx"``), raises ValueError
+    ///         (``piper-plus: language_id: unknown-language-code (...)``).
+    ///         ``""`` is the same as omitting it.
     ///     noise_scale: Noise scale for VITS stochastic synthesis. ``None`` (default)
     ///         takes the config's ``inference`` section, else 0.4.
     ///     length_scale: Duration scale -- values > 1.0 produce slower speech.
@@ -306,10 +375,13 @@ impl PiperVoice {
     ///     SynthesisResult with audio samples and timing metadata.
     ///
     /// Raises:
-    ///     ValueError: If the text produces unknown phonemes, or a scale is out
+    ///     ValueError: If the text produces unknown phonemes, a scale is out
     ///         of range (noise_scale / noise_w in [0, 5], length_scale in (0, 5],
-    ///         NaN / inf rejected; message ``piper-plus: scales: <code>``).
-    ///     RuntimeError: If ONNX inference fails.
+    ///         NaN / inf rejected; message ``piper-plus: scales: <code>``), or
+    ///         another input or the model's output breaks the contract (a message
+    ///         ``piper-plus: <field>: <code> (...)``, e.g. ``speaker_id: out-of-range``,
+    ///         ``output: missing``).
+    ///     RuntimeError: If ONNX inference fails otherwise.
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature = (text, speaker_id=None, speaker_embedding=None, language=None, noise_scale=None, length_scale=None, noise_w=None))]
     fn synthesize(
@@ -317,12 +389,13 @@ impl PiperVoice {
         py: Python<'_>,
         text: &str,
         speaker_id: Option<i64>,
-        speaker_embedding: Option<Vec<f32>>,
+        speaker_embedding: Option<Bound<'_, PyAny>>,
         language: Option<&str>,
         noise_scale: Option<f32>,
         length_scale: Option<f32>,
         noise_w: Option<f32>,
     ) -> PyResult<SynthesisResult> {
+        let speaker_embedding = speaker_embedding_arg(speaker_embedding.as_ref())?;
         check_scales(
             self.inner
                 .config()
@@ -367,9 +440,13 @@ impl PiperVoice {
     ///
     /// Args:
     ///     texts: List of input texts to synthesize.
-    ///     speaker_id: Speaker index for multi-speaker models (default: None).
-    ///     speaker_embedding: Speaker embedding for zero-shot TTS (default: None). Its length must
-    ///         equal the model's ``speaker_embedding`` width, else ``wrong-dim``.
+    ///     speaker_id: Speaker index for multi-speaker models (default: None). A negative
+    ///         id, or one >= the config's ``num_speakers`` when it is above 1, raises
+    ///         ValueError ``piper-plus: speaker_id: out-of-range`` before inference.
+    ///     speaker_embedding: Speaker embedding for zero-shot TTS (default: None): a flat
+    ///         sequence of finite numbers (else ValueError ``piper-plus: speaker_embedding:
+    ///         wrong-dtype``). Its length must equal the model's ``speaker_embedding``
+    ///         width, else ``wrong-dim``.
     ///         May be given together with speaker_id: a model that declares ``sid`` gets
     ///         both (``sid`` = speaker_id, else 0), the embedding and mask 1.
     ///     language: Language code override (e.g. ``"ja"``, ``"en"``).
@@ -377,8 +454,10 @@ impl PiperVoice {
     ///         ``"pt"`` / ``"pt-BR"`` / ``"pt-br"`` read Brazilian and
     ///         ``"pt-PT"`` / ``"pt-pt"`` European Portuguese (all use the
     ///         model's ``"pt"`` language ID). A code the model's
-    ///         ``language_id_map`` lacks raises ValueError. ``""`` is the
-    ///         same as omitting it.
+    ///         ``language_id_map`` lacks, or, for a model without one, a
+    ///         code no G2P reads (e.g. ``"xx"``), raises ValueError
+    ///         (``piper-plus: language_id: unknown-language-code (...)``).
+    ///         ``""`` is the same as omitting it.
     ///     noise_scale: Noise scale for VITS stochastic synthesis. ``None`` (default)
     ///         takes the config's ``inference`` section, else 0.4.
     ///     length_scale: Duration scale -- values > 1.0 produce slower speech.
@@ -400,12 +479,13 @@ impl PiperVoice {
         py: Python<'_>,
         texts: Vec<String>,
         speaker_id: Option<i64>,
-        speaker_embedding: Option<Vec<f32>>,
+        speaker_embedding: Option<Bound<'_, PyAny>>,
         language: Option<String>,
         noise_scale: Option<f32>,
         length_scale: Option<f32>,
         noise_w: Option<f32>,
     ) -> PyResult<Vec<SynthesisResult>> {
+        let speaker_embedding = speaker_embedding_arg(speaker_embedding.as_ref())?;
         check_scales(
             self.inner
                 .config()
@@ -447,9 +527,13 @@ impl PiperVoice {
     /// Args:
     ///     text: Input text to synthesize.
     ///     output_path: Path for the output WAV file.
-    ///     speaker_id: Speaker index for multi-speaker models (default: None).
-    ///     speaker_embedding: Speaker embedding for zero-shot TTS (default: None). Its length must
-    ///         equal the model's ``speaker_embedding`` width, else ``wrong-dim``.
+    ///     speaker_id: Speaker index for multi-speaker models (default: None). A negative
+    ///         id, or one >= the config's ``num_speakers`` when it is above 1, raises
+    ///         ValueError ``piper-plus: speaker_id: out-of-range`` before inference.
+    ///     speaker_embedding: Speaker embedding for zero-shot TTS (default: None): a flat
+    ///         sequence of finite numbers (else ValueError ``piper-plus: speaker_embedding:
+    ///         wrong-dtype``). Its length must equal the model's ``speaker_embedding``
+    ///         width, else ``wrong-dim``.
     ///     noise_scale: Noise scale for VITS stochastic synthesis. ``None`` (default)
     ///         takes the config's ``inference`` section, else 0.4.
     ///     noise_w: Noise weight for duration predictor. ``None`` (default) takes the
@@ -470,10 +554,11 @@ impl PiperVoice {
         text: &str,
         output_path: &str,
         speaker_id: Option<i64>,
-        speaker_embedding: Option<Vec<f32>>,
+        speaker_embedding: Option<Bound<'_, PyAny>>,
         noise_scale: Option<f32>,
         noise_w: Option<f32>,
     ) -> PyResult<SynthesisResult> {
+        let speaker_embedding = speaker_embedding_arg(speaker_embedding.as_ref())?;
         // synthesize_to_file has no length_scale argument; it comes from the
         // config's `inference` section, else 1.0.
         check_scales(
@@ -979,8 +1064,8 @@ mod tests {
     }
 
     /// Contract messages reach Python as they are (no `invalid argument: ` /
-    /// `inference failed: ` in front): `InvalidArgument` -> ValueError,
-    /// `Inference` -> RuntimeError. Other messages keep the old mapping.
+    /// `inference failed: ` in front), all as ValueError (B-2 D16). Other
+    /// messages keep the old mapping.
     /// Pure function: runs without a Python interpreter.
     #[test]
     fn py_error_parts_passes_contract_messages_through() {
@@ -1004,11 +1089,44 @@ mod tests {
             "piper-plus: output: wrong-dtype (output \"output\" is f16, expected f32)",
             "piper-plus: output: missing (the model has no output named \"output\")",
         ] {
+            // ValueError, as the Python runtime (B-2 D16).
             assert_eq!(
                 py_error_parts(&piper_core::PiperError::Inference(message.to_string())),
-                (PyErrKind::Runtime, message.to_string())
+                (PyErrKind::Value, message.to_string())
             );
         }
+        // A speaker id outside the model's speakers (refused by the engine
+        // before the session runs) and a language code the map lacks: the
+        // coded line, ValueError.
+        let out_of_range = piper_core::config::check_speaker_id(2, 2).unwrap_err();
+        let (kind, message) = py_error_parts(&out_of_range);
+        assert_eq!(kind, PyErrKind::Value);
+        assert!(
+            message.starts_with("piper-plus: speaker_id: out-of-range"),
+            "{message}"
+        );
+        let config = piper_core::VoiceConfig::from_json_str(
+            r#"{"num_languages": 2, "language_id_map": {"ja": 0, "en": 1}}"#,
+        )
+        .unwrap();
+        let unknown = config.resolve_language_id("fr").unwrap_err();
+        let (kind, message) = py_error_parts(&unknown);
+        assert_eq!(kind, PyErrKind::Value);
+        assert!(
+            message.starts_with("piper-plus: language_id: unknown-language-code ('fr'"),
+            "{message}"
+        );
+        // A code no G2P reads, for a model without a map (the text entry
+        // points: `[language_resolution]` no_map_unknown_text_code):
+        // ValueError with the same coded line.
+        let map_less = piper_core::VoiceConfig::from_json_str("{}").unwrap();
+        let unknown = map_less.resolve_text_language_id("xx").unwrap_err();
+        let (kind, message) = py_error_parts(&unknown);
+        assert_eq!(kind, PyErrKind::Value);
+        assert!(
+            message.starts_with("piper-plus: language_id: unknown-language-code ('xx'"),
+            "{message}"
+        );
         // The load-time width errors: ValueError, as the Python runtime.
         let dim_unknown = "piper-plus: speaker_embedding: dim-unknown (the model's \
                            speaker_embedding input has a dynamic width; set \

@@ -62,7 +62,7 @@ jobs:
       - name: Install cargo-deny
         # A prebuilt binary (cargo install built the latest release from
         # source). Pinned to that release, 0.22.3.
-        uses: taiki-e/install-action@v2.91.1
+        uses: taiki-e/install-action@v2.91.8
         with:
           tool: cargo-deny@0.22.3
       - name: Run cargo-deny check licenses
@@ -88,7 +88,9 @@ jobs:
         with:
           mode: restore
       - name: Install go-licenses
-        run: go install github.com/google/go-licenses@latest
+        # Pinned to the v1.6.0 commit (the version @latest resolves to);
+        # the Go checksum database verifies the module content.
+        run: go install github.com/google/go-licenses@5348b744d0983d85713295ea08a20cca1654a45e # v1.6.0
       - name: Run go-licenses (report mode, warn-only)
         working-directory: src/go
         # report mode は report-only。 GPL/AGPL 検出時は fail させる別 step

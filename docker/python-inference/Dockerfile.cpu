@@ -35,7 +35,7 @@
 # that motivated the bookworm pin.
 # requires-python = ">=3.11" is unchanged; PyPI installs on Python 3.11/3.12
 # remain supported (Docker image default only).
-FROM python:3.13-slim-trixie
+FROM python:3.13-slim-trixie@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f
 
 ENV PYTHONUNBUFFERED=1
 ENV DEBIAN_FRONTEND=noninteractive

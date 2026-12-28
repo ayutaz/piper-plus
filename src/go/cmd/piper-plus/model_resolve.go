@@ -37,8 +37,14 @@ func resolveModelArg(ctx context.Context, mgr *piperplus.ModelManager, input str
 	if p, err := mgr.FindModel(input); err == nil {
 		return p, nil
 	}
-	return "", fmt.Errorf("model not found: %s (not a file, a cached model or a catalog name; catalog names: %s)",
-		input, strings.Join(piperplus.CatalogNames(), ", "))
+	// "piper-plus: model: missing" (docs/spec/inference-input-contract.toml
+	// [model_file]).
+	return "", &piperplus.ModelLoadError{
+		Path: input,
+		Code: piperplus.ModelErrMissing,
+		Err: fmt.Errorf("not a file, a cached model or a catalog name; catalog names: %s",
+			strings.Join(piperplus.CatalogNames(), ", ")),
+	}
 }
 
 // downloadModelArg handles --download-model: a catalog key or alias downloads

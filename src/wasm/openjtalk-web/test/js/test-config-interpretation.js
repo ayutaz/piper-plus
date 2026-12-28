@@ -631,12 +631,29 @@ describe("speaker_embedding width: PiperPlus.initialize() resolves it at load", 
         await piper.synthesize("hello world", { language: "en" });
         if (c.expected === null) {
           assert.equal(runs[0].speaker_embedding, undefined);
-          await assert.rejects(
-            piper.synthesize("hello world", {
-              language: "en",
-              speakerEmbedding: new Float32Array(192).fill(0.1),
-            }),
-            /speaker_embedding/
+          // A caller embedding for a graph without the input is not fed and
+          // is not an error; it is warned once (inference-input-contract.toml
+          // [speaker_embedding.api] undeclared_input, B-2 D13).
+          const warnings = [];
+          const savedWarn = console.warn;
+          console.warn = (...args) => warnings.push(args.map(String).join(" "));
+          try {
+            for (let i = 0; i < 2; i++) {
+              await piper.synthesize("hello world", {
+                language: "en",
+                speakerEmbedding: new Float32Array(192).fill(0.1),
+              });
+            }
+          } finally {
+            console.warn = savedWarn;
+          }
+          assert.equal(runs.length, 3);
+          assert.equal(runs[1].speaker_embedding, undefined);
+          assert.equal(runs[2].speaker_embedding, undefined);
+          assert.equal(
+            warnings.filter((w) => w.includes("speaker_embedding input")).length,
+            1,
+            `one warning per voice: ${warnings.join("\n")}`
           );
           return;
         }
@@ -675,7 +692,10 @@ function runCli({ config, flags = [], model, mockOrt = true, inputs, ids = LONG_
   const dir = mkdtempSync(join(tmpdir(), "piper-cli-config-"));
   const configPath = join(dir, "config.json");
   const feedsPath = join(dir, "feeds.jsonl");
-  writeFileSync(configPath, JSON.stringify(config));
+  // The CLI refuses a JSONL id the model has no symbol for (the largest
+  // phoneme_id_map id + 1 without num_symbols; B-2, inference-input-contract.toml
+  // [phoneme_ids.jsonl]): num_symbols covers the ids these cases feed.
+  writeFileSync(configPath, JSON.stringify({ num_symbols: Math.max(...ids) + 1, ...config }));
   const modelPath = model ?? join(dir, "model.onnx");
   if (!model) {
     writeFileSync(modelPath, "mock");

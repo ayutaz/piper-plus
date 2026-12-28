@@ -34,11 +34,20 @@ from .config import (
     session_speaker_embedding_dim,
 )
 from .const import BOS, DEFAULT_SENTENCE_SILENCE, EOS, PAD
-from .inference_config import resolve_language
+from .inference_config import (
+    NO_LANGUAGE_MAP_WARNING_ATTR,
+    check_text_language_without_map,
+    resolve_language,
+)
 from .inline_phonemes import (
     assemble_inline_phonemes,
     has_inline_phonemes,
     parse_inline_phonemes,
+)
+from .input_checks import (
+    check_language_id,
+    check_speaker_id,
+    parse_speaker_embedding_values,
 )
 from .phonemize.prosody import ProsodyPhonemes, ProsodyRow, prosody_of
 from .phonemize.ssml import SSMLParser, is_ssml_envelope
@@ -259,6 +268,7 @@ def fill_declared_inputs(
     speaker_embedding: np.ndarray | None = None,
     input_names: set[str] | None = None,
     speaker_embedding_dim: int | None = None,
+    num_speakers: int | None = None,
 ) -> None:
     """Add ``sid`` / ``lid`` / ``speaker_embedding`` / mask as the graph declares.
 
@@ -279,10 +289,24 @@ def fill_declared_inputs(
 
     A caller embedding whose size is not that width raises ``ValueError``
     starting with ``piper-plus:
-    speaker_embedding: wrong-dim`` before the session runs; a graph without
-    ``speaker_embedding`` ignores the embedding.
+    speaker_embedding: wrong-dim`` before the session runs (one that is not
+    a flat array of finite numbers, ``piper-plus: speaker_embedding:
+    wrong-dtype``); a graph without ``speaker_embedding`` ignores the
+    embedding.
+
+    The ids are checked before the session runs, whether or not the graph
+    declares ``sid`` / ``lid`` (``inference-input-contract.toml``
+    ``[speaker_id]``): a negative or past-int64 *speaker_id*, or one
+    ``>= num_speakers`` when *num_speakers* (config.json's) is > 1, raises
+    ``piper-plus: speaker_id: out-of-range``; a negative *language_id*
+    ``piper-plus: language_id: out-of-range`` (onnxruntime's Gather would
+    read a negative id from the end of the table).
     """
     names = input_names if input_names is not None else _graph_input_names(session)
+    if speaker_id is not None:
+        speaker_id = check_speaker_id(speaker_id, num_speakers)
+    if language_id is not None:
+        language_id = check_language_id(language_id)
     if "sid" in names:
         feed["sid"] = np.array(
             [speaker_id if speaker_id is not None else 0], dtype=np.int64
@@ -301,12 +325,14 @@ def fill_declared_inputs(
             feed["speaker_embedding"] = check_speaker_embedding_width(
                 speaker_embedding, dim
             ).reshape(1, -1)
-            mask = 1
         else:
             feed["speaker_embedding"] = np.zeros((1, dim), dtype=np.float32)
-            mask = 0
-        if "speaker_embedding_mask" in names:
-            feed["speaker_embedding_mask"] = np.array([[mask]], dtype=np.int64)
+    if "speaker_embedding_mask" in names:
+        # Its own check, as piper_train.ort_utils feeds it: a graph that
+        # declares the mask without speaker_embedding still gets it (1 only
+        # for a caller embedding the graph takes).
+        mask = int(speaker_embedding is not None and "speaker_embedding" in names)
+        feed["speaker_embedding_mask"] = np.array([[mask]], dtype=np.int64)
 
 
 def check_speaker_embedding_width(speaker_embedding: Any, width: int) -> np.ndarray:
@@ -317,9 +343,11 @@ def check_speaker_embedding_width(speaker_embedding: Any, width: int) -> np.ndar
     Raises ``ValueError`` starting with ``piper-plus: speaker_embedding:
     wrong-dim`` (``docs/spec/inference-input-contract.toml``
     ``[speaker_embedding.error_codes]``) instead of leaving the mismatch to
-    onnxruntime.
+    onnxruntime; values that are not finite numbers (a string, a bool,
+    ``None``, NaN, a nested list) raise ``piper-plus: speaker_embedding:
+    wrong-dtype`` first.
     """
-    emb = np.asarray(speaker_embedding, dtype=np.float32).reshape(-1)
+    emb = parse_speaker_embedding_values(speaker_embedding)
     if emb.size != width:
         raise ValueError(
             f"{SPEAKER_EMBEDDING_WRONG_DIM_ERROR} "
@@ -1162,6 +1190,11 @@ def _select_language(
     A function so the paths without a code do not touch the voice (tests
     drive the methods with a stand-in ``self``).
     """
+    if language_id is not None:
+        # The public entry points refuse a negative id (or one that is not an
+        # integer) before anything runs, with a map or without
+        # (``piper-plus: language_id: out-of-range`` / ``wrong-dtype``).
+        language_id = check_language_id(language_id)
     if not language:
         return language_id, None
     return voice._select_language(language_id, language)
@@ -1186,6 +1219,8 @@ class PiperVoice:
     """Width of the model's ``speaker_embedding`` input, resolved from the
     graph and the config's ``speaker_embedding_dim`` when the voice is built
     (``None`` when the model has no such input)."""
+    _warned_no_language_map: bool = field(default=False, init=False, repr=False)
+    """Whether the no_map warning was logged (once per voice)."""
 
     def __post_init__(self) -> None:
         # Resolved once, when the voice is built: a dynamic width without a
@@ -1487,15 +1522,42 @@ class PiperVoice:
         (:func:`~piper_plus.inference_config.resolve_language`). Raises
         :class:`~piper_plus.inference_config.LanguageNotInModelError` (a
         ``ValueError``) for a language the map does not have. A model without
-        a map gets no id; the code still selects the G2P rules. An explicit
+        a map gets no id and one warning per voice; the code still selects
+        the G2P rules, and a code no G2P reads (``xx``) raises
+        ``unknown-language-code`` too. An explicit
         ``language_id`` is kept. ``""`` is no language (Issue #1019 rule 8).
         """
         if not language:
             return language_id, None
-        selection = resolve_language(language, self.config.language_id_map)
+        selection = resolve_language(
+            language,
+            self.config.language_id_map,
+            getattr(self.config, "num_languages", None),
+        )
+        if selection.warning is not None:
+            # No map: the text still needs a G2P for the code
+            # ([language_resolution] no_map_unknown_text_code); a code no G2P
+            # reads raises unknown-language-code before the warning.
+            check_text_language_without_map(language)
+            self._warn_no_language_map(selection.warning)
         if language_id is None:
             language_id = selection.language_id
         return language_id, selection.phonemizer_language
+
+    def _warn_no_language_map(self, message: str) -> None:
+        """Log the no_map warning once per voice.
+
+        ``docs/spec/cli-flag-contract.toml`` ``[language_resolution]``
+        ``library_no_map_warning``: a language (a code, or an HTTP numeric
+        id) given to a model without a ``language_id_map`` selects no id; the
+        voice says so once, as the docker server, Go, npm and the C API do.
+        The record carries ``NO_LANGUAGE_MAP_WARNING_ATTR`` so the CLI, which
+        prints its own line, can drop it.
+        """
+        if getattr(self, "_warned_no_language_map", False):
+            return
+        self._warned_no_language_map = True
+        _LOGGER.warning("%s", message, extra={NO_LANGUAGE_MAP_WARNING_ATTR: True})
 
     def phonemize(
         self,
@@ -2126,6 +2188,7 @@ class PiperVoice:
             speaker_embedding=speaker_embedding,
             input_names=input_names,
             speaker_embedding_dim=emb_dim,
+            num_speakers=self.config.num_speakers,
         )
 
         # Synthesize through Onnx; outputs are read by name and the audio

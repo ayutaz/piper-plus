@@ -27,7 +27,7 @@
 
 [meta]
 spec_version = "1.0"
-last_updated = "2026-12-22"
+last_updated = "2026-12-27"
 canonical_source = "scripts/check_cli_flag_parity.py"
 applies_to = ["python_runtime", "python_train", "rust", "go", "csharp", "cpp"]
 forward_compat_policy = "strict"
@@ -88,10 +88,13 @@ model_catalog = ["python_runtime", "python_train", "rust", "go", "csharp", "cpp"
 # and Python stopped on a model without a language_id_map.
 #
 # - unknown_code: a code (after the pt dialect aliases below) that the
-#   model's language_id_map lacks is an error: the CLI prints the code and
-#   the codes the map has, and exits non-zero. A numeric id outside the
-#   model's languages (C++ / Python) is the same error. A JSON-input line
-#   with such a language ends the run the same way.
+#   model's language_id_map lacks is an error: one line
+#   "piper-plus: language_id: unknown-language-code (...)" naming the code
+#   and the codes the map has, and exit 1 (B-2 D8 / D9;
+#   inference-input-contract.toml [language_id.error_codes]). A numeric id
+#   outside the model's languages (C++ / Python) is the same error with the
+#   code out-of-range. A JSON-input line with such a language ends the run
+#   the same way.
 # - no_map: a model without a language_id_map (single-language) and an
 #   explicit --language: one warning on stderr, the run goes on with no
 #   language id (a graph that declares lid is fed 0:
@@ -99,9 +102,21 @@ model_catalog = ["python_runtime", "python_train", "rust", "go", "csharp", "cpp"
 #   lid-without-language-map); the phonemizer still uses the given code. No
 #   --language, no warning. A JSON-input line's integer `language_id` is
 #   read by [language_resolution.jsonl_language_id] below.
+# - no_map_openjtalk: the phonemizer follows phoneme_type alone
+#   (inference-input-contract.toml [phoneme_type]), so a phoneme_type
+#   "openjtalk" model without a map reads the whole text as Japanese
+#   whatever --language says. The no_map warning is the same one warning,
+#   and its wording must not say the language picks the phonemizer: for an
+#   openjtalk model it says the text is read as Japanese (Rust "the
+#   language only selects the phonemizer" and C# "only picks the
+#   phonemizer" said otherwise before B-2).
 # - pt_dialects: pt / pt-BR / pt-br read Brazilian, pt-PT / pt-pt European
 #   Portuguese; all five use the map's "pt" id
-#   (docs/spec/pt-dialect-contract.toml [language_codes]).
+#   (docs/spec/pt-dialect-contract.toml [language_codes]). With a
+#   phoneme_type "openjtalk" config whose map has "pt", the two rules
+#   combine: pt-PT sends the "pt" id and the text is still read by the
+#   Japanese phonemizer, so the dialect changes nothing and nothing fails
+#   (Go was checked for this; it holds in every runtime since #1082).
 # - quiet: with --quiet the no_map warning is not printed; errors still
 #   are (a CLI without --quiet always prints the warning).
 # - empty_code: an empty code (`--language ""`, a JSON-input line's
@@ -121,10 +136,65 @@ model_catalog = ["python_runtime", "python_train", "rust", "go", "csharp", "cpp"
 [language_resolution]
 unknown_code = "error"
 no_map = "warn-and-continue"
+no_map_openjtalk = "warn-and-read-japanese"
 quiet = "no-warning"
 empty_code = "unspecified"
 combined_codes = "error-if-any-unknown"
 numeric_id_over_http = "400"
+# B-3: the languages of a model, the same for every entry point (a code, a
+# numeric id, a JSONL line, an HTTP query):
+# - language_set: with a language_id_map, the map's values (num_languages
+#   is not read: the producer prepare_multilingual_dataset.py writes
+#   max(id) + 1, so a map may skip ids, and a config may carry a stale
+#   count); without one, [0, N) when num_languages N > 1; otherwise none
+#   (no_map). Taking max(num_languages, map size) or num_languages before
+#   the map gives a different set and is not used.
+# - empty_map: "language_id_map": {} is no map.
+# - config_counts: num_speakers (0 or absent) and num_languages (0, absent,
+#   or disagreeing with the map) never stop a config from loading; the graph
+#   says which inputs it takes (onnx-io-signature.toml).
+# - jsonl_language_code: a JSONL line's "language" is read like
+#   --language: with a map, a code it lacks (a combination such as "ja-en"
+#   included) is unknown_code; without one it is no_map (one warning, lid
+#   0). "language_id" wins when a line has both.
+# - jsonl_text_line: on a JSONL text line (a line with "text", where a CLI
+#   takes one) the line's "language" picks both the G2P and the lid, as
+#   --language does for the whole run; a line's "language_id" (checked
+#   against the language_set) gives the lid and, with a map, the G2P of the
+#   map's code for that id. With both, "language_id" wins for the lid and
+#   the G2P (a pt-PT dialect of the "language" is then lost). Without a
+#   map an id names no G2P; the line's "language" is not read then either,
+#   and the G2P follows --language. A line with neither follows --language. Before B-3 the Go CLI dropped a text line's
+#   "language_id", the C# CLI read the line's code for the lid but kept the
+#   run's G2P, and the Rust --streaming CLI dropped both.
+# - no_map_unknown_text_code: without a map, a language code that no G2P
+#   of the runtime reads (e.g. "xx") stops text input with one line
+#   "piper-plus: language_id: unknown-language-code (...)" before inference
+#   (exit 1 for a CLI, the runtime's error for a library or the C API, 400
+#   over HTTP). It holds for every entry point that sends text to the G2P:
+#   --language, a JSONL text line's "language", a library call, the C API
+#   (piper_plus_set_language / the synthesize language argument) and an
+#   HTTP language (the Python server's ?language=, the Go server's ?lang= and
+#   body "language"). The canonical stopped with a traceback, three CLIs went
+#   on. A JSONL phoneme_ids line's code needs no G2P and stays no_map.
+#   "Reads" is decided by the code, not by the model's phoneme_type: a
+#   map-less openjtalk model given --language xx stops too, and a
+#   combination stops when any of its codes is unknown (combined_codes).
+# - A numeric --language (the Python runtime and C++ CLIs take one; the
+#   canonical, Rust, Go and C# take codes only) is a numeric id under the
+#   JSONL rules: in the language_set, or [0, N) / warn-and-feed-0 without a
+#   map.
+# - library_no_map_warning: a library voice given a language code for a
+#   model without a map warns once per voice (as the docker server, Go,
+#   npm and the C API did); a CLI that prints its own warning shows one
+#   line, not two.
+language_set = "map-values-else-num-languages-range-else-none"
+empty_map = "no-map"
+config_counts = "never-reject"
+jsonl_language_code = "same-as-language-flag"
+jsonl_text_line = "line-picks-g2p-and-lid-language-id-wins"
+no_map_unknown_text_code = "error"
+library_no_map_warning = "once-per-voice"
 
 [[language_resolution.known_differences]]
 id = "wyoming-per-request-language"
@@ -141,21 +211,24 @@ reason = "Japanese is read by the Rust WASM G2P (multilingual build, about 30 MB
 # python -m piper_train.infer_onnx / infer_onnx_streaming with --config).
 # Its type and sign are checked first (inference-input-contract.toml
 # [language_id.error_codes]: wrong-dtype / out-of-range); then:
-# - with_map: an id the language_id_map lacks (outside [0, N)) is the
-#   unknown_code error: one line, non-zero exit, no audio written (an
-#   existing file is left as it was), no inference.
+# - with_map: an id the language_id_map lacks (outside [0, N)) is an error:
+#   one line "piper-plus: language_id: out-of-range (...)", exit 1, no audio
+#   written (an existing file is left as it was), no inference.
 # - no_map_single: no map and num_languages absent or <= 1: no_map, one
 #   warning per run (none with --quiet), the graph's lid gets 0.
 # - no_map_multi: no map and num_languages N > 1: an id in [0, N) is fed as
-#   given with no warning; one outside it is the unknown_code error, as for
-#   with_map ("a numeric id outside the model's languages").
+#   given with no warning; one outside it is the same out-of-range error, as
+#   for with_map ("a numeric id outside the model's languages").
 # The engine layer under the entry points (the tensor feed, the C API's
 # language_id, a library call given a numeric id) does not narrow the id it
 # is given (onnx-io-signature.toml [runtime_feed] lid). `fixture` holds the
 # cases, generated from the training-side Python by `generator`; each
 # `consumers` row is a test that runs every case through that CLI's JSONL
 # entry point (scripts/check_cli_flag_parity.py checks each file exists and
-# names the fixture). The error wording is each runtime's own.
+# names the fixture). The error line is the same in every runtime (B-2 D9):
+# it starts with the fixture's expect.line_prefix
+# ("piper-plus: language_id: out-of-range"); only the details in parentheses
+# are each runtime's own.
 [language_resolution.jsonl_language_id]
 with_map = "error-outside-the-map"
 no_map_single = "warn-and-feed-0"
@@ -173,12 +246,94 @@ consumers = [
     { runtime = "wasm_npm", path = "src/wasm/openjtalk-web/test/js/test-onnx-io-kinds.js" },
 ]
 
+# B-3: a numeric ?language_id= over HTTP (only the Python HTTP server takes
+# one; the Go server and the docker server take codes) follows the JSONL
+# rules above: with a map, an id outside the map's values is 400; without
+# one, num_languages N <= 1 (or absent) logs one warning and feeds 0, N > 1
+# feeds [0, N) and answers 400 outside it; a negative id is 400 in every
+# case (before B-3 a map-less server fed -1, which onnxruntime's Gather read
+# as the last row, and answered 500 for an id past the table). A value that
+# is not an integer (e.g. ?language_id=abc) is 400 "piper-plus: language_id:
+# wrong-dtype (...)", as a JSONL line's string id is; before B-3 it was read
+# as "not given". Only decimal digits with an optional leading "-" are an
+# id ("+1", "1.5", "1_0" and padded spaces are wrong-dtype); an empty value
+# (?language_id=) is "not given", as for empty_code. The body has the same shape as that server's other 400s:
+# {"error": "<the one line>"} in the Python HTTP server (http_server.py),
+# {"detail": "<the one line>"} in docker/python-inference (FastAPI).
+[language_resolution.http_language_id]
+with_map = "400-outside-the-map"
+no_map_single = "warn-and-feed-0"
+no_map_multi = "feed-in-range-else-400"
+negative = "400"
+not_an_integer = "400-wrong-dtype"
+
 [language_resolution.tests]
 python_runtime = "src/python_run/tests/test_cli_language.py"
 rust = "src/rust/piper-cli/tests/test_cli_smoke.rs"
 go = "src/go/cmd/piper-plus/language_test.go"
 csharp = "src/csharp/PiperPlus.Cli.Tests/LanguageCodeTests.cs"
 cpp = "src/cpp/tests/cli_language_code_test.cmake"
+
+# Flags only the canonical CLI has (training-side infer_onnx /
+# infer_onnx_streaming; B-2): a value outside the range is one line
+# "piper-plus: <flag without the leading -->: out-of-range (...)" and exit
+# 1, before inference (the form of B-4's "output-dir: not-a-directory").
+# Before B-2 --sample-rate 0 stopped with a ZeroDivisionError traceback.
+# - sample-rate: an integer >= 1 (case sample-rate-zero);
+# - chunk-size >= 1, chunk-padding >= 0 (infer_onnx_streaming). The shared
+#   fixture has no encoder / decoder pair, so the canonical's own tests pin
+#   them.
+# The scales are not here: --noise-scale / --length-scale / --noise-scale-w
+# follow inference-input-contract.toml [scales] (its ranges and
+# "piper-plus: scales: <code>" line) in every CLI, the canonical included
+# since B-2 (cases noise-scale-nan, length-scale-inf,
+# noise-scale-w-minus-inf; before B-2 the canonical synthesized NaN noise
+# and stopped inside onnxruntime on an infinite scale).
+[canonical_flag_ranges]
+applies_to = ["python-train"]
+error_code = "out-of-range"
+field = "flag name without the leading --"
+sample-rate = "integer >= 1"
+chunk-size = "integer >= 1"
+chunk-padding = "integer >= 0"
+fixture = "tests/fixtures/onnx_io_kinds/invalid_input_cases.json"
+
+# ---------------------------------------------------------------------------
+# Speaker resolution (B-2 D3 / D4 / D5)
+# ---------------------------------------------------------------------------
+# How every CLI with a speaker id flag (--speaker / -s; --speaker-id in
+# piper_train.infer_onnx and the docker CLI) and --speaker-embedding /
+# --reference-audio picks the speaker conditioning.
+# - speaker_with_embedding: --speaker together with --speaker-embedding (or
+#   --reference-audio) is accepted and both are fed: sid when the graph
+#   declares it, the embedding (and mask 1) when it declares
+#   speaker_embedding (onnx-io-signature.toml [runtime_feed] sid). Before
+#   B-2 the C#, Go and Rust CLIs refused the pair (Rust's message named a
+#   --speaker-id flag it does not have); Python, infer_onnx and C++ fed
+#   both. Shared case: invalid_input_cases.json sid-flag-with-embedding,
+#   cases.json expected_feed_combined.
+# - line_over_flag: a JSONL line's speaker_id / speaker_embedding wins over
+#   the flag; only null or a missing key takes the flag's value. An empty
+#   embedding [] on the line is wrong-dim even with the flag
+#   (onnx-io-signature.toml [runtime_feed.jsonl_speaker_embedding]).
+# - negative: --speaker -1 (and a JSONL / API / HTTP id < 0) is
+#   "piper-plus: speaker_id: out-of-range", exit 1, before inference, in
+#   every input mode (--text, JSONL, streaming). Rust's clap reads a negative
+#   value only as --speaker=-1; that argument syntax is clap's own.
+# - upper_bound: an id >= config num_speakers is out-of-range when
+#   num_speakers > 1, whether or not the graph declares sid (a zero-shot
+#   model with num_speakers 2 refuses --speaker 2 too); num_speakers 1 or
+#   absent sets no bound (inference-input-contract.toml [speaker_id]).
+# `fixture` holds the cases (generated from the training-side infer_onnx);
+# the ledger row invalid_input_rejection (docs/spec/feature-matrix.toml)
+# names the test per runtime. scripts/check_cli_flag_parity.py pins the rule
+# values.
+[speaker_resolution]
+speaker_with_embedding = "both-fed"
+line_over_flag = "line"
+negative = "out-of-range"
+upper_bound = "num-speakers-above-1"
+fixture = "tests/fixtures/onnx_io_kinds/invalid_input_cases.json"
 
 # ---------------------------------------------------------------------------
 # Flag matrix
@@ -266,9 +421,18 @@ runtimes = "voice_cloning"
 # (timing on stderr) as a deprecated alias; it cannot be combined with
 # `--output-timing`. Rust and Python reject `--output-timing` in the input
 # modes that write no timing instead of ignoring it.
+# The timing file names for several utterances are each runtime's own and are
+# left so on purpose: [[output_timing.known_differences]] below (the gate pins
+# its id).
 [[flags]]
 flag = "output-timing"
 runtimes = "common"
+
+[[output_timing.known_differences]]
+id = "per-runtime-timing-file-names"
+runtime = ["Python runtime", "Go CLI", "C# CLI", "Rust CLI", "C API"]
+what = "With several utterances (JSONL / --batch lines) and `--output-timing timing.json`, the Python runtime (__main__.py), Go (cmd/piper-plus/main.go) and C# (PiperPlus.Cli/TimingOutput.cs) write timing_001.json, timing_002.json, ... (the line number, 3 digits); Rust takes --output-timing with --text only (one utterance, the given name); C++ (main.cpp) writes the one given path. The WAV names differ the same way (Go line_001.wav, C# 0.wav)."
+reason = "Each name follows that CLI's existing output-file naming, which scripts already depend on; one scheme for all would rename files in every CLI but one for no gain in the timing itself. The timing content is pinned by docs/spec/phoneme-timing-contract.toml."
 
 [[flags]]
 flag = "timing-format"

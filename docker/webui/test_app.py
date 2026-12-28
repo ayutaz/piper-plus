@@ -81,6 +81,13 @@ def _extract_function(name: str) -> str:
 # The config.json helpers (parse_phoneme_type, resolve_scales, ...) come from
 # the same piper_train.ort_utils module loaded above.
 ort_utils = _ort_utils
+# The checks of the request that synthesize() makes before the model runs
+# (B-2: docs/spec/inference-input-contract.toml [speaker_id], [scales]).
+_REQUEST_CHECKS = {
+    "check_speaker_id": _ort_utils.check_speaker_id,
+    "check_scales": _ort_utils.check_scales,
+    "config_num_speakers": _ort_utils.config_num_speakers,
+}
 # ``resolve_language_id`` and ``resolve_hop_size`` (and what they use) come
 # from ``piper_train.infer_onnx``, which this environment does not install:
 # read them from the repository's source the same way.
@@ -93,6 +100,9 @@ _INFER_ONNX_NAMES = (
     "split_language_codes",
     "_available_languages",
     "resolve_language_id",
+    "LANGUAGE_ID_ERROR_PREFIX",
+    "UNKNOWN_LANGUAGE_CODE_ERROR",
+    "check_text_language_without_map",
     "DEFAULT_HOP_SIZE",
     "resolve_hop_size",
 )
@@ -153,6 +163,13 @@ _ns: dict = {
     "run_and_read_outputs": _ort_utils.run_and_read_outputs,
     "SSMLParser": _G2P_SSML.SSMLParser,
 }
+# check_text_language_without_map asks piper_plus_g2p (not installed here)
+# for the G2P languages through g2p_language_codes: the registry's languages
+# (ko with its extra) and the five Portuguese codes stand in for it.
+_ns["g2p_language_codes"] = lambda: sorted(
+    {"ja", "en", "zh", "ko", "es", "fr", "pt", "pt-PT", "sv"}
+    | {"pt-BR", "pt-br", "pt-pt"}
+)
 exec(_infer_onnx_language_source(), _ns)  # noqa: S102
 exec(_extract_function("_is_short_text"), _ns)  # noqa: S102
 _is_short_text = _ns["_is_short_text"]
@@ -635,6 +652,7 @@ def _load_synthesize(phoneme_ids, config, session, calls):
         "np": np,
         "run_and_read_outputs": _ort_utils.run_and_read_outputs,
         "resolve_language_id": _ns["resolve_language_id"],
+        "check_text_language_without_map": _ns["check_text_language_without_map"],
         "LanguageNotInModelError": _ns["LanguageNotInModelError"],
         "_build_session_inputs": _build_session_inputs,
         "_is_short_text": _is_short_text,
@@ -651,6 +669,7 @@ def _load_synthesize(phoneme_ids, config, session, calls):
             list(phoneme_ids),
             [None] * len(phoneme_ids),
         ),
+        **_REQUEST_CHECKS,
     }
 
     def ids_have_bos_eos(ids, id_map):
@@ -765,6 +784,33 @@ class TestSynthesizeLanguage:
             synthesize("Bonjour tout le monde.", "model.onnx", 0, "fr", 0.4, 1.0, 0.5)
         assert session.last_feed is None
 
+    @pytest.mark.parametrize("language_id_map", [{}, None, "absent"])
+    @pytest.mark.parametrize("code", ["xx", "ja-xx"])
+    def test_code_no_g2p_reads_without_map_is_a_gradio_error(
+        self, code, language_id_map
+    ):
+        """[language_resolution] no_map_unknown_text_code: a model without a
+        map ({} is no map) still needs a G2P for the code."""
+        config = {**self.CONFIG, "language_id_map": language_id_map}
+        if language_id_map == "absent":
+            del config["language_id_map"]
+        session = _SynthSession()
+        synthesize = _load_synthesize([9, 5, 10], config, session, [])
+        with pytest.raises(
+            RuntimeError,
+            match=r"^piper-plus: language_id: unknown-language-code .*'xx'",
+        ):
+            synthesize("Hello there friend.", "model.onnx", 0, code, 0.4, 1.0, 0.5)
+        assert session.last_feed is None
+
+    @pytest.mark.parametrize("code", ["en", "ja-en", "pt-PT"])
+    def test_code_g2p_reads_without_map_synthesizes(self, code):
+        config = {**self.CONFIG, "language_id_map": {}}
+        session = _SynthSession()
+        synthesize = _load_synthesize([9, 5, 10], config, session, [])
+        synthesize("Hello there friend.", "model.onnx", 0, code, 0.4, 1.0, 0.5)
+        assert session.last_feed is not None
+
     @pytest.mark.parametrize("code", ["pt", "pt-BR", "pt-br", "pt-PT", "pt-pt"])
     def test_ssml_segments_read_the_code_with_the_pt_id(self, code):
         """SSML (#1080) passes the code to the G2P of every segment and feeds
@@ -863,7 +909,9 @@ class _RecordingSession:
         return self._session.run(output_names, feed, *args, **kwargs)
 
 
-def _synthesize_for_kind(case: dict, tmp_path: Path, config: dict | None = None):
+def _synthesize_for_kind(
+    case: dict, tmp_path: Path, config: dict | None = None, *, no_config: bool = False
+):
     """synthesize() of app.py on the fixture model, through the real load.
 
     ``_get_session`` / ``_get_speaker_embedding_dim`` are app.py's: the
@@ -871,7 +919,8 @@ def _synthesize_for_kind(case: dict, tmp_path: Path, config: dict | None = None)
     speaker_embedding width resolved from the graph and the config, and the
     real warmup run with that width. Only the file reads (model path, the
     config) and text -> IDs / the short-text helpers (piper_train, not
-    installed here) are stand-ins. ``config`` replaces the fixture config.
+    installed here) are stand-ins. ``config`` replaces the fixture config;
+    ``no_config`` makes the model one without a config.json.
 
     Returns ``(synthesize, sessions, config, trims)``; ``sessions`` gets the
     session once app.py makes it.
@@ -900,6 +949,8 @@ def _synthesize_for_kind(case: dict, tmp_path: Path, config: dict | None = None)
         "_session_cache": {},
         "_speaker_embedding_dim_cache": {},
         "create_session_with_cache": create_session_with_cache,
+        "load_onnx_session": _ort_utils.load_onnx_session,
+        **_REQUEST_CHECKS,
         "warmup_onnx_session": _ort_utils.warmup_onnx_session,
         "resolve_session_speaker_embedding_dim": (
             _ort_utils.resolve_session_speaker_embedding_dim
@@ -912,11 +963,12 @@ def _synthesize_for_kind(case: dict, tmp_path: Path, config: dict | None = None)
         # #1399), read from the source tree.
         "resolve_hop_size": _ns["resolve_hop_size"],
         "resolve_language_id": _ns["resolve_language_id"],
+        "check_text_language_without_map": _ns["check_text_language_without_map"],
         "LanguageNotInModelError": _ns["LanguageNotInModelError"],
         "print_model_notice": lambda *_a, **_kw: None,
         "_is_short_text": _is_short_text,
         "gr": SimpleNamespace(Warning=lambda *_a, **_kw: None, Error=_GrError),
-        "_get_config": lambda _path: config,
+        "_get_config": lambda _path: None if no_config else config,
         "text_to_phoneme_ids_and_prosody": lambda *_a, **_kw: (
             list(_KIND_IDS),
             [None] * len(_KIND_IDS),
@@ -1062,12 +1114,15 @@ class TestSynthesizeEveryOnnxKind:
     def test_output_error(self, case, ssml, tmp_path):
         """fp16-output: piper-plus: output: wrong-dtype; missing-output:
         piper-plus: output: missing (no other output is read as the audio),
-        for plain text and for an SSML segment."""
+        for plain text and for an SSML segment. The line is the Gradio
+        error (B-2: one line, as the CLIs print it), not a ValueError that
+        Gradio would show as a generic error."""
         synthesize, sessions, _config, _trims = _synthesize_for_kind(case, tmp_path)
         prefix = _KIND_ERRORS[case["error"]]
         text = _TWO_SEGMENT_SSML if ssml else "a longer sentence"
-        with pytest.raises(ValueError, match=f"^{prefix}"):
+        with pytest.raises(_GrError, match=f"^{prefix}") as excinfo:
             synthesize(text, "model.onnx", 0, _language(case), 0.667, 1.0, 0.8)
+        assert "\n" not in str(excinfo.value)
         if case["error"] == "output-missing":
             # Refused before any run, the warmup's included.
             assert not sessions[0].feeds
@@ -1178,6 +1233,141 @@ class TestSpeakerEmbeddingWidthAtLoad:
 
 
 # ---------------------------------------------------------------------------
+# Invalid input, refused before the model runs (B-2)
+# ---------------------------------------------------------------------------
+# The shared cases tests/fixtures/onnx_io_kinds/invalid_input_cases.json
+# (generated from the training-side canonical infer_onnx). The WebUI is the
+# docker image's UI: the docker CLI cases whose input it has too (the speaker
+# id field, the language radio, the model's config.json and ONNX file) are
+# run through synthesize() and must be the same one line, as a Gradio error,
+# before the session runs.
+_INVALID_FIXTURE = json.loads(
+    (_REPO_ROOT / "tests/fixtures/onnx_io_kinds/invalid_input_cases.json").read_text(
+        encoding="utf-8"
+    )
+)
+_INVALID_BY_ID = {c["id"]: c for c in _INVALID_FIXTURE["cases"]}
+_WEBUI_REQUEST_CASES = [
+    c
+    for c in _INVALID_FIXTURE["cases"]
+    if "docker" in c["applies_to"]
+    and c["entry"] == "text"
+    and not {"config", "config_drop", "config_text", "model_file"} & set(c)
+]
+_NOT_ONNX = b"this file is not an ONNX model\n"
+
+
+def _assert_line(excinfo, case: dict) -> None:
+    line = str(excinfo.value)
+    assert line.startswith(case["expect"]["line_prefix"]), line
+    assert "\n" not in line, line
+
+
+@pytest.mark.usefixtures("_warmup_enabled")
+class TestInvalidInputCases:
+    def test_fixture_has_webui_cases(self):
+        ids = {c["id"] for c in _WEBUI_REQUEST_CASES}
+        assert {"sid-flag-negative-text", "sid-flag-at-num-speakers-text"} <= ids
+
+    @pytest.mark.parametrize(
+        "case", _WEBUI_REQUEST_CASES, ids=[c["id"] for c in _WEBUI_REQUEST_CASES]
+    )
+    def test_request_case(self, case, tmp_path):
+        """The speaker id field (negative, or >= num_speakers of a
+        two-speaker model) and the language: one line, before the model
+        loads (onnxruntime would read a negative id from the end of the
+        speaker table: the last speaker's voice with no error)."""
+        synthesize, sessions, _config, _trims = _synthesize_for_kind(
+            _KINDS_BY_NAME[case["model"]], tmp_path
+        )
+        speaker = case.get("flags", {}).get("speaker", 0)
+        with pytest.raises(_GrError) as excinfo:
+            synthesize(
+                case["text"], "model.onnx", speaker, case["language"], 0.667, 1.0, 0.8
+            )
+        _assert_line(excinfo, case)
+        assert not any(s.feeds for s in sessions), "the session ran"
+
+    def test_empty_speaker_field_is_speaker_0(self, tmp_path):
+        """A cleared Speaker ID field (None) is speaker 0, as before."""
+        case = _KINDS_BY_NAME["legacy-upstream-multispeaker"]
+        synthesize, sessions, _config, _trims = _synthesize_for_kind(case, tmp_path)
+        synthesize("a longer sentence", "model.onnx", None, "en", 0.667, 1.0, 0.8)
+        assert sessions[0].feeds[-1]["sid"].tolist() == [0]
+
+    def test_config_missing_field(self, tmp_path):
+        case = _INVALID_BY_ID["config-missing-field"]
+        config = _kind_config(case["model"])
+        for key in case["config_drop"]:
+            config.pop(key)
+        synthesize, sessions, _config, _trims = _synthesize_for_kind(
+            _KINDS_BY_NAME[case["model"]], tmp_path, config
+        )
+        with pytest.raises(_GrError) as excinfo:
+            synthesize(case["text"], "model.onnx", 0, case["language"], 0.667, 1.0, 0.8)
+        _assert_line(excinfo, case)
+        assert not sessions
+
+    def test_config_missing(self, tmp_path):
+        case = _INVALID_BY_ID["config-missing-text"]
+        synthesize, sessions, _config, _trims = _synthesize_for_kind(
+            _KINDS_BY_NAME[case["model"]], tmp_path, no_config=True
+        )
+        with pytest.raises(_GrError) as excinfo:
+            synthesize(case["text"], "model.onnx", 0, case["language"], 0.667, 1.0, 0.8)
+        _assert_line(excinfo, case)
+        assert not sessions
+
+    @pytest.mark.parametrize("case_id", ["config-invalid-json", "config-unreadable"])
+    def test_config_file(self, case_id, tmp_path):
+        """A config.json that is not JSON or cannot be read is the line
+        (synthesize() shows what _get_config raises as a Gradio error); the
+        sliders keep their fallback values instead of failing the UI."""
+        case = _INVALID_BY_ID[case_id]
+        model = tmp_path / "model.onnx"
+        model.write_bytes(b"\x00")
+        config_path = tmp_path / "model.onnx.json"
+        if case.get("config") == "directory":
+            config_path.mkdir()
+        else:
+            config_path.write_text(case["config_text"], encoding="utf-8")
+        ns = _load_app_functions("_get_config", "model_scales")
+        with pytest.raises(ValueError) as excinfo:
+            ns["_get_config"](str(model))
+        _assert_line(excinfo, case)
+        assert ns["model_scales"](str(model)) == ort_utils.resolve_scales(None)
+
+    def test_model_invalid_onnx(self, tmp_path):
+        case = _INVALID_BY_ID["model-invalid-onnx"]
+        kind = _KINDS_BY_NAME[case["model"]]
+        synthesize, _sessions, _config, _trims = _synthesize_for_kind(kind, tmp_path)
+        (tmp_path / Path(kind["model"]).name).write_bytes(_NOT_ONNX)
+        with pytest.raises(_GrError) as excinfo:
+            synthesize("a longer sentence", "model.onnx", 0, "en", 0.667, 1.0, 0.8)
+        _assert_line(excinfo, case)
+
+    @pytest.mark.parametrize(
+        ("case_id", "scales"),
+        [
+            ("noise-scale-nan", (float("nan"), 1.0, 0.8)),
+            ("length-scale-inf", (0.667, float("inf"), 0.8)),
+            ("noise-scale-w-minus-inf", (0.667, 1.0, float("-inf"))),
+        ],
+    )
+    def test_scale_out_of_range(self, case_id, scales, tmp_path):
+        """The canonical's scale cases ([scales] ranges; the sliders cannot
+        give them, a direct call can)."""
+        case = _INVALID_BY_ID[case_id]
+        synthesize, sessions, _config, _trims = _synthesize_for_kind(
+            _KINDS_BY_NAME[case["model"]], tmp_path
+        )
+        with pytest.raises(_GrError) as excinfo:
+            synthesize("a longer sentence", "model.onnx", 0, "en", *scales)
+        _assert_line(excinfo, case)
+        assert not sessions
+
+
+# ---------------------------------------------------------------------------
 # config.json interpretation (Issues #1071, #1082)
 # ---------------------------------------------------------------------------
 # Shared fixture tests/fixtures/config/config_interpretation_cases.json:
@@ -1230,6 +1420,9 @@ def _load_app_functions(*names, **extra):
             ort_utils.resolve_session_speaker_embedding_dim
         ),
         "print_model_notice": lambda *_a, **_kw: None,
+        "load_config_json": ort_utils.load_config_json,
+        "load_onnx_session": ort_utils.load_onnx_session,
+        **_REQUEST_CHECKS,
         **extra,
     }
     for name in ("load_config", *names):
@@ -1460,6 +1653,7 @@ def _load_app_synthesize(
         "run_and_read_outputs": _ort_utils.run_and_read_outputs,
         # app.py imports these from piper_train.infer_onnx (Issue #1399).
         "resolve_language_id": _ns["resolve_language_id"],
+        "check_text_language_without_map": _ns["check_text_language_without_map"],
         "LanguageNotInModelError": _ns["LanguageNotInModelError"],
     }
     for node in _tree.body:
@@ -1512,6 +1706,7 @@ def _load_app_synthesize(
             "resolve_hop_size": _ns["resolve_hop_size"],
             "prepare_short_text_input": prepare_short_text_input,
             "trim_short_text_output": lambda audio, *_a, **_kw: audio,
+            **_REQUEST_CHECKS,
         }
     )
     if sentence_silence is not None:

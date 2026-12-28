@@ -15,7 +15,11 @@ pub enum PiperError {
     #[error("model load failed: {0}")]
     ModelLoad(String),
 
-    #[error("unsupported language: {code}")]
+    /// `code` is the language code, or a whole contract line
+    /// (`piper-plus: language_id: unknown-language-code (...)`, from
+    /// [`crate::config::VoiceConfig::resolve_language_id`]), which is then
+    /// the message as it is.
+    #[error("{}", unsupported_language_message(code))]
     UnsupportedLanguage { code: String },
 
     #[error("unknown phoneme: {phoneme}")]
@@ -72,6 +76,15 @@ pub enum PiperError {
 
     #[error("WASM error: {0}")]
     Wasm(String),
+}
+
+/// The message of [`PiperError::UnsupportedLanguage`].
+fn unsupported_language_message(code: &str) -> String {
+    if code.starts_with("piper-plus: ") {
+        code.to_string()
+    } else {
+        format!("unsupported language: {code}")
+    }
 }
 
 impl From<G2pError> for PiperError {

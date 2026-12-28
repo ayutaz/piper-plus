@@ -131,7 +131,8 @@ export interface SynthesizeOptions {
    * Target language. Omit, or pass `''`, for auto-detection. A code the
    * model's language_id_map lacks, or a combined code such as `ja-en`, is
    * rejected (`piper-plus: language_id: unknown-language-code`); a model
-   * without the map warns once.
+   * without the map (or with an empty `{}`) rejects a code no G2P of the
+   * package reads the same way, and warns once for any other code.
    */
   language?: LanguageCode | '';
   /**
@@ -167,8 +168,10 @@ export interface SynthesizeOptions {
    * config.json `speaker_embedding_dim` for a dynamic one) and mask 0. A
    * length other than that width is refused before inference with an Error
    * whose message starts with `piper-plus: speaker_embedding: wrong-dim`, and
-   * a value that is not a Float32Array with a TypeError starting with
-   * `piper-plus: speaker_embedding: wrong-dtype`.
+   * a value that is not a Float32Array, or that holds NaN or an infinity,
+   * with a TypeError starting with `piper-plus: speaker_embedding:
+   * wrong-dtype`. A model without a `speaker_embedding` input does not use
+   * the embedding (a console warning, once per instance; not an error).
    * Mirrors the `--speaker-embedding` flag in Python / Rust / Go / C# /
    * C++ runtimes.
    */

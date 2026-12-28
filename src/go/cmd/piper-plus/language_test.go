@@ -58,12 +58,40 @@ func TestCheckLanguageFlag_NotInMap(t *testing.T) {
 
 func TestCheckLanguageFlag_NoMapGoesOn(t *testing.T) {
 	cfg := &piperplus.VoiceConfig{NumLanguages: 1, Language: &piperplus.LanguageConfig{Code: "ja"}}
-	for _, code := range []string{"", "ja", "de", "pt-PT"} {
+	for _, code := range []string{"", "ja", "en", "sv", "pt-PT"} {
 		if err := checkLanguageFlag(cfg, code); err != nil {
 			t.Errorf("%q: %v", code, err)
 		}
 		if _, ok, err := cfg.ResolveLanguageID(code); ok || err != nil {
 			t.Errorf("ResolveLanguageID(%q) = _, %v, %v; want no ID and no error", code, ok, err)
+		}
+	}
+}
+
+// TestCheckLanguageFlag_NoMapUnknownCode: without a language_id_map (an
+// empty map is none), a --language code that no phonemizer of the Go
+// runtime reads stops the CLI before inference with one
+// "piper-plus: language_id: unknown-language-code" line
+// (docs/spec/cli-flag-contract.toml [language_resolution]
+// no_map_unknown_text_code). Before B-3 it warned and went on.
+func TestCheckLanguageFlag_NoMapUnknownCode(t *testing.T) {
+	for name, cfg := range map[string]*piperplus.VoiceConfig{
+		"no-map":           {NumLanguages: 1, Language: &piperplus.LanguageConfig{Code: "ja"}},
+		"no-map-two":       {NumLanguages: 2},
+		"empty-map":        {NumLanguages: 1, LanguageIDMap: map[string]int64{}},
+		"openjtalk-no-map": {NumLanguages: 1, PhonemeType: piperplus.PhonemeTypeOpenJTalk},
+	} {
+		for _, code := range []string{"xx", "de", "ja-en", "PT-pt"} {
+			err := checkLanguageFlag(cfg, code)
+			if !errors.Is(err, piperplus.ErrUnsupportedLang) {
+				t.Errorf("%s: %q: got %v, want ErrUnsupportedLang", name, code, err)
+				continue
+			}
+			line := formatCLIError(err)
+			if !strings.HasPrefix(line, "piper-plus: language_id: unknown-language-code (") ||
+				!strings.Contains(line, `"`+code+`"`) || strings.Contains(line, "\n") {
+				t.Errorf("%s: %q: line %q, want one unknown-language-code line naming the code", name, code, line)
+			}
 		}
 	}
 }
@@ -212,6 +240,11 @@ func (f fakeLanguageIDRequester) ResolveInputLanguageID(id int64) (int64, error)
 	return id, nil
 }
 
+func (f fakeLanguageIDRequester) ResolveInputLanguageCode(code string) (int64, error) {
+	id, _, err := f.cfg.ResolveLanguageID(code)
+	return id, err
+}
+
 // TestBuildJSONLRequest_LanguageID: a phoneme_ids JSONL entry's language_id
 // goes through the language rules (docs/spec/cli-flag-contract.toml
 // [language_resolution]) before it reaches SynthesizeFromIDs.
@@ -224,18 +257,25 @@ func TestBuildJSONLRequest_LanguageID(t *testing.T) {
 		name    string
 		cfg     *piperplus.VoiceConfig
 		lid     *int64
+		code    string
 		want    int64
 		wantErr string
 	}{
-		{"map/1", two, id(1), 1, ""},
-		{"map/absent", two, nil, 0, ""},
-		{"map/4", two, id(4), 0, "piper-plus: language_id: out-of-range"},
-		{"no-map/1", noMap, id(1), 0, ""},
-		{"no-map-two/1", noMapTwo, id(1), 1, ""},
-		{"no-map-two/5", noMapTwo, id(5), 0, "piper-plus: language_id: out-of-range"},
+		{"map/1", two, id(1), "", 1, ""},
+		{"map/absent", two, nil, "", 0, ""},
+		{"map/4", two, id(4), "", 0, "piper-plus: language_id: out-of-range"},
+		{"no-map/1", noMap, id(1), "", 0, ""},
+		{"no-map-two/1", noMapTwo, id(1), "", 1, ""},
+		{"no-map-two/5", noMapTwo, id(5), "", 0, "piper-plus: language_id: out-of-range"},
+		// A line's "language" is read like --language; "language_id" wins.
+		{"map/code-en", two, nil, "en", 1, ""},
+		{"map/code-xx", two, nil, "xx", 0, "piper-plus: language_id: unknown-language-code"},
+		{"map/code-ja-en", two, nil, "ja-en", 0, "piper-plus: language_id: unknown-language-code"},
+		{"map/code-ja-id-1", two, id(1), "ja", 1, ""},
+		{"no-map/code-xx", noMap, nil, "xx", 0, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			in := &jsonlInput{PhonemeIDs: []int64{1, 4, 2}, LanguageID: tc.lid}
+			in := &jsonlInput{PhonemeIDs: []int64{1, 4, 2}, LanguageID: tc.lid, Language: tc.code}
 			req, err := buildJSONLRequest(fakeLanguageIDRequester{tc.cfg}, in)
 			if tc.wantErr != "" {
 				if err == nil || !strings.HasPrefix(err.Error(), tc.wantErr) {

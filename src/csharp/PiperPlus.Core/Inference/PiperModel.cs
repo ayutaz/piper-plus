@@ -66,6 +66,7 @@ public sealed class PiperModel : IDisposable
         HasDurationOutput = _session.OutputMetadata.ContainsKey("durations");
 
         SampleRate = config.Audio.SampleRate;
+        NumSpeakers = config.NumSpeakers;
 
         // Hop size needed for durations-based Strategy A trim (issue #356).
         // Falls back to ShortTextProcessor.DefaultHopSize when the config
@@ -84,6 +85,12 @@ public sealed class PiperModel : IDisposable
     public bool HasSpeakerId { get; }
 
     /// <summary>
+    /// config.json's <c>num_speakers</c> (0 when the key is absent). When it is
+    /// greater than 1 it bounds the speaker id (<see cref="ValidateSpeakerId"/>).
+    /// </summary>
+    public int NumSpeakers { get; }
+
+    /// <summary>
     /// <c>true</c> when the model accepts a <c>speaker_embedding</c> tensor
     /// (float32 <c>[1, <see cref="SpeakerEmbeddingDim"/>]</c>, the width
     /// resolved when the model is loaded). When the model also declares
@@ -99,6 +106,21 @@ public sealed class PiperModel : IDisposable
     /// the model has no <c>speaker_embedding</c> input.
     /// </summary>
     public int? SpeakerEmbeddingDim { get; }
+
+    /// <summary>
+    /// Checks a speaker id against the model before any run
+    /// (<c>docs/spec/inference-input-contract.toml</c> <c>[speaker_id]</c>):
+    /// a negative id, and an id &gt;= <see cref="NumSpeakers"/> when that is
+    /// greater than 1, are refused, whether or not the graph declares
+    /// <c>sid</c>. Every <see cref="PiperSession"/> synthesis checks the
+    /// input's id this way; a caller can check one before it synthesizes.
+    /// </summary>
+    /// <param name="speakerId">The speaker id.</param>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// The id is out of range. The message is
+    /// <c>piper-plus: speaker_id: out-of-range (got N; ...)</c>.
+    /// </exception>
+    public void ValidateSpeakerId(int speakerId) => SpeakerIdRange.Validate(speakerId, NumSpeakers);
 
     /// <summary>
     /// <c>true</c> when the model accepts a <c>speaker_embedding_mask</c>
