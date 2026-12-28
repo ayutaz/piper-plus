@@ -151,6 +151,19 @@ jobs:
       ci-config-go: ${{ steps.filter.outputs.ci-config-go }}
       docs: ${{ steps.filter.outputs.docs }}
       macos-cpp: ${{ github.event_name != 'pull_request' || steps.filter.outputs.macos-cpp == 'true' }}
+      # The external macOS runner for the macOS entries of
+      # `cpp-tests`, or '' for the GitHub-hosted
+      # label (docs/ci/macos-runner-distribution.md): Groundbox while the
+      # repository variable MACOS_GROUNDBOX_ENABLED is `true`, on a
+      # same-repository pull request to dev or a push to dev only. Read here,
+      # not in a job `if:` (the fork-PR comment guard gate).
+      macos-runner: >-
+        ${{ vars.MACOS_GROUNDBOX_ENABLED == 'true'
+        && ((github.event_name == 'pull_request'
+        && github.event.pull_request.base.ref == 'dev'
+        && github.event.pull_request.head.repo.full_name == github.repository)
+        || (github.event_name == 'push' && github.ref == 'refs/heads/dev'))
+        && 'groundbox-macos-6vcpu' || '' }}
     steps:
       - uses: actions/checkout@v6.1.0
       - uses: dorny/paths-filter@v4.0.3
@@ -384,6 +397,10 @@ jobs:
       # Revisit (back to windows-latest) once fmt is bumped to a VS18-compatible
       # release.
       os-matrix: '["ubuntu-24.04", "macos-latest", "windows-2022"]'
+      # The macOS entries on Groundbox while MACOS_GROUNDBOX_ENABLED is
+      # `true` (`changes` above); their `os`, and so the names and the
+      # exclude-matrix below, stay macos-latest.
+      macos-runner: ${{ needs.changes.outputs.macos-runner }}
       build-type-matrix: '["Release", "Debug"]'
       # A pull request builds both types on Ubuntu, Release on macOS (what the
       # release ships) and Debug on Windows (MSVC's debug STL breaks only

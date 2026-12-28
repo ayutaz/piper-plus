@@ -663,6 +663,15 @@ SPLIT_JOBS = [
 ]
 
 
+# What the macOS / Windows job adds to pick the external macOS runner
+# (tests/scripts/test_macos_external_runner_routing.py checks the routing).
+ROUTING_KEYS = {
+    ("go-ci.yml", "unit-test-macos-windows"): {"env": ("MACOS_RUNNER",)},
+    ("g2p-python-ci.yml", "test-macos"): {"env": ("MACOS_RUNNER",)},
+    ("test-japanese-tts.yml", "build-macos-windows"): {"with": ("runner",)},
+}
+
+
 @pytest.mark.parametrize(("workflow", "linux", "other", "moved"), SPLIT_JOBS)
 def test_linux_entries_do_not_wait_for_the_filter_job(
     workflow: str, linux: str, other: str, moved: tuple[str, ...]
@@ -673,12 +682,25 @@ def test_linux_entries_do_not_wait_for_the_filter_job(
     assert [os for os in moved if os in matrix] == []
     assert jobs[other]["needs"] == "changes"
     assert jobs[other]["name"] == jobs[linux]["name"], "the check names must not change"
+    # The macOS job may also pick the external macOS runner, and nothing else
+    # (docs/ci/macos-runner-distribution.md): the `runner` input of
+    # build-piper.yml and the MACOS_RUNNER env its cache keys read.
+    routing = ROUTING_KEYS.get((workflow, other), {})
     if "uses" in jobs[linux]:
-        assert (jobs[other]["uses"], jobs[other]["with"]) == (jobs[linux]["uses"], jobs[linux]["with"])
+        other_with = dict(jobs[other]["with"])
+        for key in routing.get("with", ()):
+            assert "needs.changes.outputs.macos-runner" in other_with.pop(key), key
+        assert (jobs[other]["uses"], other_with) == (jobs[linux]["uses"], jobs[linux]["with"])
     else:
         assert jobs[other]["steps"] == jobs[linux]["steps"]
         for key in ("timeout-minutes", "permissions", "defaults", "env"):
-            assert jobs[other].get(key) == jobs[linux].get(key), key
+            other_value = jobs[other].get(key)
+            if key == "env" and routing.get("env"):
+                other_value = dict(other_value)
+                for name in routing["env"]:
+                    assert "needs.changes.outputs.macos-runner" in other_value.pop(name), name
+                other_value = other_value or None
+            assert other_value == jobs[linux].get(key), key
 
 
 @pytest.mark.parametrize(("workflow", "linux", "other", "moved"), SPLIT_JOBS)

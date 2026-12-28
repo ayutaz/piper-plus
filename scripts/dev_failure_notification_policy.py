@@ -368,7 +368,8 @@ def issue_body(state: dict[str, dict[str, Any]]) -> str:
             if row.get("no_runner"):
                 attempt += (
                     " (no runner was assigned to this attempt:"
-                    " GitHub's runner capacity, not a test failure)"
+                    " GitHub's runner capacity or an external macOS runner,"
+                    " not a test failure)"
                 )
             lines.append(
                 f"| {_cell(name)} | {link} | {attempt} | "

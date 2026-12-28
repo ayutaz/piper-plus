@@ -48,6 +48,18 @@ jobs:
       pull-requests: read
     outputs:
       macos: ${{ github.event_name != 'pull_request' || steps.filter.outputs.macos == 'true' }}
+      # The external macOS runner for `scripts-tests-macos`, or '' for the
+      # GitHub-hosted label (docs/ci/macos-runner-distribution.md): Groundbox
+      # while the repository variable MACOS_GROUNDBOX_ENABLED is `true`, on a
+      # same-repository pull request to dev or a push to dev only. Read here,
+      # not in a job `if:` (the fork-PR comment guard gate).
+      macos-runner: >-
+        ${{ vars.MACOS_GROUNDBOX_ENABLED == 'true'
+        && ((github.event_name == 'pull_request'
+        && github.event.pull_request.base.ref == 'dev'
+        && github.event.pull_request.head.repo.full_name == github.repository)
+        || (github.event_name == 'push' && github.ref == 'refs/heads/dev'))
+        && 'groundbox-macos-6vcpu' || '' }}
     steps:
       - uses: actions/checkout@v6.1.0
         if: github.event_name == 'pull_request'
@@ -189,10 +201,13 @@ jobs:
     name: tests/scripts (macos-latest)
     needs: changes
     if: needs.changes.outputs.macos == 'true'
-    runs-on: macos-latest
+    # The name stays `tests/scripts (macos-latest)` on Groundbox too.
+    runs-on: ${{ needs.changes.outputs.macos-runner || 'macos-latest' }}
     timeout-minutes: 30
     env:
       PYTHONUTF8: '1'
+      # Keeps an external runner's cache entries apart from the hosted ones.
+      MACOS_RUNNER: ${{ needs.changes.outputs.macos-runner || '' }}
     steps:
       - uses: actions/checkout@v6.1.0
 
@@ -213,9 +228,9 @@ jobs:
         uses: actions/cache/restore@v5.1.0
         with:
           path: ${{ steps.pip-dir.outputs.dir }}
-          key: pip-${{ runner.os }}-py3.13-${{ hashFiles('src/python/pyproject.toml', 'src/python/g2p/pyproject.toml', 'src/python_run/pyproject.toml', 'scripts/requirements_scripts_tests.txt') }}
+          key: ${{ env.MACOS_RUNNER && format('{0}-', env.MACOS_RUNNER) || '' }}pip-${{ runner.os }}-py3.13-${{ hashFiles('src/python/pyproject.toml', 'src/python/g2p/pyproject.toml', 'src/python_run/pyproject.toml', 'scripts/requirements_scripts_tests.txt') }}
           restore-keys: |
-            pip-${{ runner.os }}-py3.13-
+            ${{ env.MACOS_RUNNER && format('{0}-', env.MACOS_RUNNER) || '' }}pip-${{ runner.os }}-py3.13-
 
       - name: Install dependencies
         # The training extras (torch) are not needed: the tests that use

@@ -40,11 +40,21 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import importlib.util
+import sys
+
 import pytest
 import yaml
 
 
 ROOT = Path(__file__).resolve().parents[2]
+
+_SPEC = importlib.util.spec_from_file_location("ci_job_matrix", ROOT / "scripts" / "ci_job_matrix.py")
+assert _SPEC and _SPEC.loader
+ci_job_matrix = sys.modules.get("ci_job_matrix") or importlib.util.module_from_spec(_SPEC)
+if "ci_job_matrix" not in sys.modules:
+    sys.modules["ci_job_matrix"] = ci_job_matrix
+    _SPEC.loader.exec_module(ci_job_matrix)
 WORKFLOWS = ROOT / ".github" / "workflows"
 ACTIONS = ROOT / ".github" / "actions"
 
@@ -961,12 +971,52 @@ def _expand(value: Any, env: dict[str, Any], combo: dict[str, Any]) -> str:
     return re.sub(r"\s+", " ", text.strip())
 
 
+# The external macOS runners' labels (docs/ci/macos-runner-distribution.md).
+_EXTERNAL_FAMILY = {
+    label: dict(OS_FAMILIES)[os_name.replace("linux", "ubuntu")]
+    for label, os_name in ci_job_matrix.EXTERNAL_RUNNER_OS.items()
+}
+
+
+def _label_family(label: str) -> str | None:
+    if label in _EXTERNAL_FAMILY:
+        return _EXTERNAL_FAMILY[label]
+    for prefix, family in OS_FAMILIES:
+        if label.startswith(prefix):
+            return family
+    return None
+
+
 def _os_family(job: dict[str, Any], env: dict[str, Any], combo: dict[str, Any]) -> str:
     runs_on = _expand(job.get("runs-on", ""), env, combo).lower()
-    for prefix, family in OS_FAMILIES:
-        if runs_on.startswith(prefix):
-            return family
-    return "*"
+    if not runs_on.startswith("${{"):
+        return _label_family(runs_on) or "*"
+    # An expression that picks between quoted labels of one OS (a hosted
+    # label or the external runner that replaces it) runs on that OS; one
+    # that can also yield a value it does not spell out (`matrix.os`) is "*".
+    if re.search(r"\|\|\s*(?:matrix|inputs|needs|env)\.[\w.-]+\s*\}\}$", runs_on):
+        return "*"
+    families = {_label_family(label) for label in re.findall(r"'([^']+)'", runs_on)}
+    families.discard(None)
+    return families.pop() if len(families) == 1 else "*"
+
+
+@pytest.mark.parametrize(
+    ("runs_on", "family"),
+    [
+        ("macos-15", "macOS"),
+        ("getmac-sequoia", "macOS"),
+        ("groundbox-macos-6vcpu", "macOS"),
+        ("${{ needs.changes.outputs.macos-runner || 'macos-latest' }}", "macOS"),
+        ("${{ matrix.runner || 'macos-15' }}", "macOS"),
+        ("${{ startsWith(matrix.os, 'macos') && inputs.macos-runner || matrix.os }}", "*"),
+        ("ubuntu-24.04", "Linux"),
+        ("self-hosted", "*"),
+    ],
+)
+def test_os_family_knows_the_external_macos_runners(runs_on, family):
+    """docs/ci/macos-runner-distribution.md: their entries are macOS ones."""
+    assert _os_family({"runs-on": runs_on}, {}, {}) == family
 
 
 def _cache_entries() -> Iterator[tuple[str, str, str, tuple[str, ...], str]]:

@@ -89,8 +89,16 @@ permissions:
 jobs:
   swift-test:
     name: swift test (PiperPlusG2PTests, macOS, Xcode ${{ matrix.xcode }})
-    runs-on: macos-15
+    # The 16.4 entry runs on GetMac (macOS 15, Xcode 16.4) while the
+    # repository variable MACOS_GETMAC_ENABLED is `true`, on a same-repository
+    # pull request to dev or a push to dev only (`runner` below,
+    # docs/ci/macos-runner-distribution.md). GetMac has no other Xcode, so
+    # the 16.0 / 26.3 entries stay on macos-15.
+    runs-on: ${{ matrix.runner || 'macos-15' }}
     timeout-minutes: 40
+    env:
+      # Keeps an external runner's cargo cache apart from the hosted one.
+      MACOS_RUNNER: ${{ matrix.runner || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -104,8 +112,16 @@ jobs:
           - xcode: ${{ github.event_name == 'pull_request' && '26.3' || '' }}
         include:
           # The entry that saves the cargo cache and runs the iOS simulator.
+          # `runner`: GetMac or '' (macos-15); see runs-on above.
           - xcode: '16.4'
             release: true
+            runner: >-
+              ${{ vars.MACOS_GETMAC_ENABLED == 'true'
+              && ((github.event_name == 'pull_request'
+              && github.event.pull_request.base.ref == 'dev'
+              && github.event.pull_request.head.repo.full_name == github.repository)
+              || (github.event_name == 'push' && github.ref == 'refs/heads/dev'))
+              && 'getmac-sequoia' || '' }}
     steps:
       - uses: actions/checkout@v6.1.0
 
@@ -117,15 +133,17 @@ jobs:
           sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
           xcodebuild -version
 
+      # Rust comes from rust-toolchain: the GetMac image has none, so the
+      # versions are logged after it.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
       - name: Toolchain versions
         run: |
           swift --version
           xcodebuild -version
           rustc --version
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       # Restored everywhere, saved on dev only: a PR-scoped entry is usable by
       # that PR alone and evicts the dev caches (Issue #1099).
@@ -137,9 +155,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             src/rust/target
-          key: swift-g2p-mac-${{ hashFiles('src/rust/Cargo.lock', 'src/rust/piper-plus-g2p/Cargo.toml') }}
+          key: ${{ env.MACOS_RUNNER && format('{0}-', env.MACOS_RUNNER) || '' }}swift-g2p-mac-${{ hashFiles('src/rust/Cargo.lock', 'src/rust/piper-plus-g2p/Cargo.toml') }}
           restore-keys: |
-            swift-g2p-mac-
+            ${{ env.MACOS_RUNNER && format('{0}-', env.MACOS_RUNNER) || '' }}swift-g2p-mac-
 
       # cbindgen publishes no macOS binary and install-action has no manifest
       # for it, so cargo-binstall fetches the QuickInstall build (signature

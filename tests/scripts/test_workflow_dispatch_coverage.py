@@ -150,14 +150,26 @@ def test_dispatch_is_expanded_on_a_feature_branch() -> None:
 # `github.event_name == 'push'` makes a dispatch take the pull request's side
 # of a switch. Each use left in a branch workflow, with why a dispatch on a
 # feature branch must not take it (publishing, a dev-only baseline or cache).
+# The external macOS runner is picked on a dev push (and a same-repository
+# pull request) only; a dispatch keeps the hosted label and runs the same jobs
+# (docs/ci/macos-runner-distribution.md). It selects a runner, not a job.
+_MACOS_RUNNER = "picks the external macOS runner on a dev push only; a dispatch runs the same jobs on the hosted label"
+
 PUSH_ONLY_SWITCHES = {
     "build-linux-armv7.yml": (1, "the concurrency group puts dev pushes in one group so a dev run is not cancelled; it selects no job"),
+    "ci.yml": (1, _MACOS_RUNNER),
     "codeql.yml": (1, "the path filter runs on a pull request and a push; a schedule and a dispatch analyze every language"),
     "docker-build.yml": (1, "the path filter runs on a pull request and a dev push; a tag and a dispatch build every image"),
+    "g2p-python-ci.yml": (1, _MACOS_RUNNER),
+    "g2p-rust-ci.yml": (1, _MACOS_RUNNER),
+    "go-ci.yml": (1, _MACOS_RUNNER),
     "multi-runtime-rtf.yml": (2, "stores the dev measurements; a branch has no baseline to write"),
     "python-tests.yml": (1, "saves the macOS WavLM cache on dev only"),
     "release-kotlin-g2p.yml": (1, "verifies the version on a tag push and a dispatch alike"),
     "rtf-regression.yml": (2, "writes the gh-pages baseline on dev only"),
+    "scripts-tests.yml": (1, _MACOS_RUNNER),
+    "swift-g2p-ci.yml": (1, _MACOS_RUNNER),
+    "test-japanese-tts.yml": (1, _MACOS_RUNNER),
 }
 _PUSH_SWITCH = re.compile(r"event_name\s*==\s*['\"]push['\"]|['\"]push['\"]\s*==\s*github\.event_name")
 
