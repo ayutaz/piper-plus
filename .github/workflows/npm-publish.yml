@@ -95,7 +95,8 @@ jobs:
       - name: Upgrade npm for OIDC trusted publishing (>= 11.5.1)
         # setup-node が入れる npm は OIDC trusted publishing に対応した
         # 11.5.1 より古いことがある。g2p-wasm-ci.yml と同じ手当て。
-        run: npm install -g npm@latest
+        # Dependabot はこの版を更新しない。手で上げる (npm view npm version)。
+        run: npm install -g npm@12.2.3
 
       - name: Install locked verification dependencies
         run: |

@@ -43,7 +43,7 @@ jobs:
           python-version: '3.13'
 
       - name: Install build tools
-        run: pip install build twine
+        run: pip install build==1.6.1 twine==7.0.0
 
       - name: Build stub package
         working-directory: src/python_stub
