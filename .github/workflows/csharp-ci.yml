@@ -352,7 +352,7 @@ jobs:
         # 失敗時にも結果を表示するため if: always()。dotnet test が non-zero
         # で抜けても、TRX を読んで Checks UI に変換する。
         if: always()
-        uses: dorny/test-reporter@v3.3.1
+        uses: dorny/test-reporter@v3.3.3
         with:
           name: csharp-tests (${{ matrix.os }})
           # vstest は LogFileName の通りに直接 TRX を書く場合もあれば、

@@ -836,7 +836,7 @@ jobs:
 
       # cbindgen: the QuickInstall build through cargo-binstall, as in
       # swift-g2p-ci.yml (no macOS release binary, no install-action manifest).
-      - uses: taiki-e/install-action@v2.91.1
+      - uses: taiki-e/install-action@v2.91.8
         with:
           tool: cargo-binstall@1.29.0
 
@@ -1437,7 +1437,7 @@ jobs:
             artifacts/**/*.zip
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v3.0.5
+        uses: softprops/action-gh-release@v3.1.0
         with:
           files: |
             artifacts/**/*.tar.gz

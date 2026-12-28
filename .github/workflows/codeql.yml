@@ -234,7 +234,7 @@ jobs:
 
       - name: Initialize CodeQL
         if: steps.should-skip.outputs.skip != 'true'
-        uses: github/codeql-action/init@v4.39.6
+        uses: github/codeql-action/init@v4.39.7
         with:
           # CodeQL は Kotlin を `java-kotlin` 言語として識別する。matrix の
           # 表示用 `kotlin` を init 渡し用にここでマップする。
@@ -248,7 +248,7 @@ jobs:
 
       - name: Build (autobuild for Go)
         if: steps.should-skip.outputs.skip != 'true' && fromJSON(env.CODEQL_BUILD_MODES)[matrix.language] == 'autobuild'
-        uses: github/codeql-action/autobuild@v4.39.6
+        uses: github/codeql-action/autobuild@v4.39.7
 
       - name: Save Go cache (dev only)
         if: steps.should-skip.outputs.skip != 'true' && matrix.language == 'go'
@@ -349,7 +349,7 @@ jobs:
 
       - name: Perform CodeQL Analysis
         if: steps.should-skip.outputs.skip != 'true'
-        uses: github/codeql-action/analyze@v4.39.6
+        uses: github/codeql-action/analyze@v4.39.7
         with:
           category: "/language:${{ matrix.language == 'kotlin' && 'java-kotlin' || matrix.language }}"
           output: ${{ runner.temp }}/codeql-sarif

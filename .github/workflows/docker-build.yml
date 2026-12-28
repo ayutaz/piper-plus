@@ -2201,14 +2201,14 @@ jobs:
 
       - name: Upload the python-inference SARIF to GitHub Security tab
         if: ${{ !cancelled() && hashFiles('trivy-python-inference.sarif') != '' }}
-        uses: github/codeql-action/upload-sarif@v4.39.6
+        uses: github/codeql-action/upload-sarif@v4.39.7
         with:
           sarif_file: trivy-python-inference.sarif
           category: trivy-python-inference
 
       - name: Upload the cpp-dev SARIF to GitHub Security tab
         if: ${{ !cancelled() && hashFiles('trivy-cpp-dev.sarif') != '' }}
-        uses: github/codeql-action/upload-sarif@v4.39.6
+        uses: github/codeql-action/upload-sarif@v4.39.7
         with:
           sarif_file: trivy-cpp-dev.sarif
           category: trivy-cpp-dev
