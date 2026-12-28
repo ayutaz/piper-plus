@@ -313,6 +313,10 @@ Once you have a `config.json`, `dataset.jsonl`, and audio files (`.pt`) from pre
 
 For most cases, you should fine-tune from an existing piper-plus checkpoint, such as the public [`zs-v1` base](https://huggingface.co/ayousanz/piper-plus-base/tree/3620ed788667cb76f08bd6cf2db8152c1f4c8bd1/releases/zs-v1). The dataset must use the same quality preset, sample rate, and phoneme inventory as the base checkpoint, but does not necessarily need to be in the same language. Checkpoints from upstream rhasspy/piper (`rhasspy/piper-checkpoints`, e.g. lessac) use the removed HiFi-GAN decoder and an older torch; v2.0 cannot resume or fine-tune from them.
 
+The Colab notebook [`notebooks/finetune.ipynb`](../../../notebooks/finetune.ipynb) fine-tunes the public `zs-v1` base on one speaker. It fetches the training source at a fixed dev commit that contains the native G2P preprocessing (PR #1001), because no release tag contains it yet, and accepts `PRIMARY_LANGUAGE` `ja`, `en`, `zh`, `es`, `fr` or `pt` without eSpeak NG. `sv` stops in the settings cell: the `zs-v1` base has no Swedish language or Swedish-only phonemes. The notebook aligns the preprocessed dataset to the base's 173-symbol `phoneme_id_map` and `language_id_map` with `scripts/prepare_single_speaker_finetune.py` from that commit, which stops instead of remapping a phoneme or language the base does not have.
+
+> **Inference note for notebook models:** the fine-tuned model keeps the base's six-language `language_id_map`, so pass the dataset's language at inference: `piper_train.infer_onnx --language es`, `piper-plus --language es` (Issue #1006), or the language's id from `language_id_map` as `language_id` in the `piper_plus` API. Without it, `piper_train.infer_onnx` reads the text as `ja`, and the `piper-plus` CLI and API read Latin-script `en`, `es`, `fr` and `pt` text with English rules.
+
 ### Multi-GPU Training
 
 Piper supports multi-GPU training using PyTorch Lightning's DDP (Distributed Data Parallel) strategy:
