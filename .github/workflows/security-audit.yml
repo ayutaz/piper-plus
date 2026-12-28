@@ -90,7 +90,6 @@ concurrency:
 
 permissions:
   contents: read
-  security-events: write
 
 jobs:
   # A pull request runs the audit of each ecosystem whose dependency files
@@ -672,9 +671,10 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.docker == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    # trivy-action only fails the job (exit-code); no SARIF goes to code
+    # scanning, so the job needs no security-events permission.
     permissions:
       contents: read
-      security-events: write
     strategy:
       fail-fast: false
       matrix:

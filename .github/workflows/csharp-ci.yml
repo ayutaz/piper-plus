@@ -271,13 +271,10 @@ jobs:
             cross-rid: linux-arm64
 
     permissions:
+      # dorny/test-reporter は use-actions-summary の既定 'true' で
+      # job summary に書くだけで Checks API を呼ばないため checks: write
+      # は要らない (check run を作る設定に変えるときは足す)。
       contents: read
-      # dorny/test-reporter は GitHub Checks API に annotation を書く
-      # ため checks: write が必須。fork からの pull_request など
-      # GITHUB_TOKEN が read-only に縮退されるトリガーでは Check 生成
-      # に失敗するが、本 workflow は同 repo の PR / push トリガーから
-      # 起動するため通常は問題ない。
-      checks: write
     steps: &csharp-build-and-test-steps
       - uses: actions/checkout@v6.1.0
 
@@ -577,11 +574,8 @@ jobs:
           && '{"os": "macos-15", "rid": "osx-arm64", "cross-rid": "osx-x64"}' || '')) }}
 
     permissions:
+      # dorny/test-reporter は use-actions-summary の既定 'true' で
+      # job summary に書くだけで Checks API を呼ばないため checks: write
+      # は要らない (check run を作る設定に変えるときは足す)。
       contents: read
-      # dorny/test-reporter は GitHub Checks API に annotation を書く
-      # ため checks: write が必須。fork からの pull_request など
-      # GITHUB_TOKEN が read-only に縮退されるトリガーでは Check 生成
-      # に失敗するが、本 workflow は同 repo の PR / push トリガーから
-      # 起動するため通常は問題ない。
-      checks: write
     steps: *csharp-build-and-test-steps

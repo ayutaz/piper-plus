@@ -229,9 +229,14 @@ def test_a_skipped_firing_cannot_publish_success(gate_doc):
 
 
 def test_gate_can_publish_a_commit_status(gate_doc):
-    assert gate_doc["permissions"].get("statuses") == "write"
-    assert gate_doc["permissions"].get("actions") == "read"
-    assert gate_doc["permissions"].get("pull-requests") == "read"
+    # The workflow grants nothing at the top level (Scorecard
+    # TokenPermissionsID); the one job that publishes the status holds the
+    # permissions.
+    assert gate_doc["permissions"] == {}
+    job_permissions = gate_doc["jobs"]["gate"]["permissions"]
+    assert job_permissions.get("statuses") == "write"
+    assert job_permissions.get("actions") == "read"
+    assert job_permissions.get("pull-requests") == "read"
 
 
 def test_firings_for_one_head_never_cancel_a_running_evaluation(gate_doc):
