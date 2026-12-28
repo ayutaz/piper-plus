@@ -43,7 +43,7 @@ internal static class JsonlInput
     /// <returns>(physical line, text or <c>null</c>, the invalid-utf8 error or <c>null</c>).</returns>
     internal static IEnumerable<(int Line, string? Text, string? Error)> ReadLines(Stream stdin)
     {
-        var buffer = new MemoryStream();
+        using var buffer = new MemoryStream();
         int number = 0;
         int b;
         bool first = true;
@@ -238,7 +238,7 @@ internal static class JsonlInput
     private static (int Line, string? Text, string? Error) Decode(MemoryStream buffer, int number, bool first)
     {
         ReadOnlySpan<byte> bytes = buffer.GetBuffer().AsSpan(0, (int)buffer.Length);
-        if (first && bytes.StartsWith((ReadOnlySpan<byte>)[0xEF, 0xBB, 0xBF]))
+        if (first && bytes.StartsWith("\uFEFF"u8))
         {
             bytes = bytes[3..];
         }
