@@ -326,6 +326,8 @@ jobs:
               - 'src/python/tests/test_wavlm_discriminator.py'
               - 'src/python/tests/test_speaker_encoder_golden.py'
               - 'src/python/tests/test_checkpoint_film_migration.py'
+              # ru_maxrss is in bytes on macOS (#1451).
+              - 'src/python/piper_train/tools/measure_variant_cost.py'
             windows:
               - 'pyproject.toml'
               - 'uv.lock'
@@ -354,6 +356,8 @@ jobs:
               # The ORT optimized-model cache: a second open is denied on Windows.
               - 'src/python/piper_train/ort_utils.py'
               - 'src/python/tests/test_ort_utils.py'
+              # Peak memory through GetProcessMemoryInfo on Windows (#1451).
+              - 'src/python/piper_train/tools/measure_variant_cost.py'
               - 'src/python/tests/test_ort_session_contract.py'
               - 'src/python_run/piper_plus/voice.py'
               - 'src/python_run/tests/test_piper_plus_engine.py'
