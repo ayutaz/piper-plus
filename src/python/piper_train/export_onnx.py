@@ -919,8 +919,8 @@ def main() -> None:
 
     # The onnx-io-signature.toml kind this export must be (Issue #1442).
     kind = export_kind(
-        zero_shot=include_speaker_embedding,
-        multilingual=include_lid,
+        zero_shot=use_zero_shot,
+        multilingual=num_languages > 1,
         prosody=has_prosody,
     )
 
