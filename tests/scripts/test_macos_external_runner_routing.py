@@ -3,16 +3,21 @@
 docs/ci/macos-runner-distribution.md. GetMac (``getmac-sequoia``: macOS 15,
 Xcode 16.4) and Groundbox (``groundbox-macos-6vcpu``: macOS 26) give the
 project macOS minutes. A job moves to one only while the repository variable
-``MACOS_GETMAC_ENABLED`` / ``MACOS_GROUNDBOX_ENABLED`` is ``true``, and only
-on a same-repository pull request to dev or a push to dev. A forked pull
-request, a pull request to another branch, a tag, a release, a dispatch and
-a schedule keep the GitHub-hosted label, whatever the variables say.
+``MACOS_GETMAC_ENABLED`` / ``MACOS_GROUNDBOX_ENABLED`` is ``true``: GetMac on
+a same-repository pull request to dev or a push to dev, Groundbox on a
+same-repository pull request to dev only (its monthly credit covers the pull
+requests alone; a dev push keeps the hosted label). A forked pull request, a
+pull request to another branch, a tag, a release, a dispatch and a schedule
+keep the GitHub-hosted label, whatever the variables say. The C++ tests of
+ci.yml (``cpp-tests``) stay hosted: their macOS Release entry alone would
+use more than the Groundbox budget.
 
 The job keeps its name and its ``matrix.os`` value: the PR / dev job lists,
 the matrix excludes and the CircleCI route find jobs by them. Only
-``runs-on`` changes. A job that saves a cache keeps the external runner's
-entries apart from the hosted ones (``env.MACOS_RUNNER`` in the key): a
-macOS 26 / Xcode 27 build cache is not a macOS 15 one.
+``runs-on`` changes. A GetMac job, which saves its cache on a dev push,
+keeps its entries apart from the hosted ones (``env.MACOS_RUNNER`` in the
+key). A Groundbox job runs on pull requests only and saves nothing: it
+restores the hosted entries dev saved.
 
 The tests expand every workflow with ``scripts/ci_job_matrix.py`` (as the
 PR / dev job lists do) under each setting of the variables, so a typo in a
@@ -59,7 +64,6 @@ ROUTES: dict[tuple[str, str], str] = {
     ("g2p-rust-ci.yml", "test-macos-windows"): GROUNDBOX,
     ("go-ci.yml", "unit-test-macos-windows"): GROUNDBOX,
     ("test-japanese-tts.yml", "build-macos-windows / build"): GROUNDBOX,
-    ("ci.yml", "cpp-tests / build-and-test"): GROUNDBOX,
     ("scripts-tests.yml", "scripts-tests-macos"): GROUNDBOX,
 }
 
@@ -68,6 +72,12 @@ ROUTES: dict[tuple[str, str], str] = {
 GETMAC_ONLY_NAMES = {"swift test (PiperPlusG2PTests, macOS, Xcode 16.4)"}
 
 VAR_OF = {GETMAC: GETMAC_VAR, GROUNDBOX: GROUNDBOX_VAR}
+
+# The events on which each external runner takes its jobs.
+EVENTS_OF = {GETMAC: ("pull_request", "push"), GROUNDBOX: ("pull_request",)}
+
+# macOS jobs that stay on the GitHub-hosted label whatever the variables say.
+NEVER_ROUTED = {("ci.yml", "cpp-tests / build-and-test")}
 
 
 class _Vars(dict):
@@ -87,9 +97,13 @@ SETTINGS = {
 }
 
 
-def _enabled(setting: str) -> set[str]:
+def _enabled(setting: str, event: str) -> set[str]:
     values = SETTINGS[setting]
-    return {label for label, var in VAR_OF.items() if values.get(var) == "true"}
+    return {
+        label
+        for label, var in VAR_OF.items()
+        if values.get(var) == "true" and event in EVENTS_OF[label]
+    }
 
 
 # github context changes for the events that must never move a job.
@@ -230,7 +244,7 @@ def test_the_variables_move_only_the_routed_macos_jobs(event, setting):
     moved = _expand(event, setting)
     # Names (and so the job lists, excludes and the CircleCI route) never change.
     assert [j.key for j in moved] == [j.key for j in base]
-    enabled = _enabled(setting) if event in ("pull_request", "push") else set()
+    enabled = _enabled(setting, event)
     checked = 0
     for before, after in zip(base, moved, strict=True):
         assert after.os == before.os, f"{after.key}: {before.os} -> {after.os}"
@@ -245,6 +259,40 @@ def test_the_variables_move_only_the_routed_macos_jobs(event, setting):
             assert not str(_runs_on(after)).startswith(("getmac", "groundbox"))
     if enabled:
         assert checked, f"{event} / {setting}: no job moved"
+
+
+@pytest.mark.parametrize("setting", ["groundbox", "both"])
+def test_a_dev_push_keeps_the_groundbox_jobs_hosted(setting):
+    """Groundbox's credit covers the pull requests only."""
+    base = _expand("push", "unset")
+    moved = _expand("push", setting)
+    groundbox = [j for j in base if j.os == "macos" and _route(j) == GROUNDBOX]
+    assert {(j.workflow, j.job) for j in groundbox} == {
+        k for k, label in ROUTES.items() if label == GROUNDBOX
+    }
+    hosted = {j.key: j.runs_on for j in groundbox}
+    for job in moved:
+        if job.key in hosted:
+            assert job.runs_on == hosted[job.key], f"{job.key}: {job.runs_on}"
+            assert not str(_runs_on(job)).startswith("groundbox")
+
+
+@pytest.mark.parametrize("setting", list(SETTINGS))
+@pytest.mark.parametrize("event", ["pull_request", "push"])
+def test_the_cpp_tests_stay_hosted(event, setting):
+    """ci.yml's C++ macOS entries are not moved, the variables set or not."""
+    cpp = [j for j in _expand(event, setting) if (j.workflow, j.job) in NEVER_ROUTED]
+    assert any(j.os == "macos" for j in cpp), f"{event}: no C++ macOS entry"
+    for job in cpp:
+        assert not str(_runs_on(job)).startswith(("getmac", "groundbox")), job.key
+        if job.os == "macos":
+            assert _runs_on(job) == "macos-latest", f"{job.key}: {job.runs_on}"
+
+
+def test_ci_yml_picks_no_external_runner():
+    text = (WORKFLOWS / "ci.yml").read_text("utf-8")
+    assert "macos-runner" not in text
+    assert GROUNDBOX_VAR not in text and GETMAC_VAR not in text
 
 
 @pytest.mark.parametrize("context", list(HOSTED_CONTEXTS))
@@ -276,10 +324,6 @@ def test_the_hosted_labels_are_the_ones_before_the_routing():
 
 REUSABLE_INPUT = {
     "build-piper.yml": ("runner", "${{ inputs.runner || inputs.os }}"),
-    "_build-test-cpp.yml": (
-        "macos-runner",
-        "${{ startsWith(matrix.os, 'macos') && inputs.macos-runner || matrix.os }}",
-    ),
 }
 
 
@@ -300,7 +344,7 @@ def test_reusable_workflows_take_an_optional_runner(workflow):
 
 
 def test_only_the_routed_callers_pass_a_runner():
-    """Release callers (dev-build-all, build-all-platforms, cpp-tests.yml) do not."""
+    """Release callers (dev-build-all, build-all-platforms) and ci.yml do not."""
     passing = set()
     for path in sorted(WORKFLOWS.glob("*.yml")):
         for job_id, job in (_load(path.name).get("jobs") or {}).items():
@@ -310,10 +354,7 @@ def test_only_the_routed_callers_pass_a_runner():
                 job.get("with") or {}
             ):
                 passing.add((path.name, job_id))
-    assert passing == {
-        ("test-japanese-tts.yml", "build-macos-windows"),
-        ("ci.yml", "cpp-tests"),
-    }
+    assert passing == {("test-japanese-tts.yml", "build-macos-windows")}
 
 
 @pytest.mark.parametrize(
@@ -330,70 +371,113 @@ def test_build_piper_runs_on_the_runner_input(inputs, matrix, want):
     assert ci_job_matrix.evaluate(runs_on, ctx) == want
 
 
-@pytest.mark.parametrize(
-    ("os", "runner", "want"),
-    [
-        ("macos-latest", "", "macos-latest"),
-        ("macos-latest", GROUNDBOX, GROUNDBOX),
-        ("ubuntu-24.04", GROUNDBOX, "ubuntu-24.04"),
-        ("windows-2022", GROUNDBOX, "windows-2022"),
-    ],
-)
-def test_cpp_build_moves_only_its_macos_entries(os, runner, want):
-    ctx = ci_job_matrix._context(
-        "pull_request", {"macos-runner": runner}, {"os": os, "build-type": "Release"}
-    )
-    runs_on = _load("_build-test-cpp.yml")["jobs"]["build-and-test"]["runs-on"]
-    assert ci_job_matrix.evaluate(runs_on, ctx) == want
+def test_the_cpp_build_takes_no_runner_input():
+    """_build-test-cpp.yml runs on ``matrix.os``, as before the routing."""
+    doc = _load("_build-test-cpp.yml")
+    assert "macos-runner" not in doc[True]["workflow_call"]["inputs"]
+    assert doc["jobs"]["build-and-test"]["runs-on"] == "${{ matrix.os }}"
+    text = (WORKFLOWS / "_build-test-cpp.yml").read_text("utf-8")
+    assert "MACOS_RUNNER" not in text
 
 
 # -- Caches ------------------------------------------------------------------
+#
+# A job moved on a dev push (GetMac) saves the cache there, so it keeps its
+# entries apart from the hosted ones: ``env.MACOS_RUNNER`` (the external
+# label, '' on a hosted runner) heads the key. A Groundbox job moves on a pull
+# request only and every cache a routed job writes is saved on dev only, so a
+# Groundbox run never saves: it restores the entries the hosted dev run saved,
+# under the hosted key (a key no one saves would always miss).
 
 KEY_PREFIX = "${{ env.MACOS_RUNNER && format('{0}-', env.MACOS_RUNNER) || '' }}"
 CACHE_SAVE = "actions/cache/save@"
 CACHE_RESTORE = "actions/cache/restore@"
+DEV_ONLY = "github.ref == 'refs/heads/dev'"
 # Entries that hold downloads, the same on any macOS: verified ONNX Runtime
 # releases and the pinned nltk_data. Swatinem/rust-cache saves on Ubuntu only
 # in the routed jobs (a reader cannot write a hosted entry).
 SHARED_OK = ("./.github/actions/ort-cache", "./.github/actions/nltk-data")
 
 
-def _routed_job_bodies() -> dict[tuple[str, str], dict]:
+def _routed_job_bodies() -> dict[tuple[str, str], tuple[str, dict]]:
+    """(workflow, job id) of the job body -> (its external label, the body)."""
     out = {}
-    for (workflow, job_id), _label in ROUTES.items():
+    for (workflow, job_id), label in ROUTES.items():
         if " / " in job_id:
             caller, callee_job = job_id.split(" / ")
             uses = _load(workflow)["jobs"][caller]["uses"]
-            out[(Path(uses).name, callee_job)] = _load(Path(uses).name)["jobs"][
-                callee_job
-            ]
+            out[(Path(uses).name, callee_job)] = (
+                label,
+                _load(Path(uses).name)["jobs"][callee_job],
+            )
         else:
-            out[(workflow, job_id)] = _load(workflow)["jobs"][job_id]
+            out[(workflow, job_id)] = (label, _load(workflow)["jobs"][job_id])
+    return out
+
+
+def _cache_steps(job: dict) -> list[dict]:
+    """The steps that restore or save an Actions cache."""
+    out = []
+    for step in job.get("steps") or []:
+        uses = str(step.get("uses", ""))
+        with_ = step.get("with") or {}
+        if (
+            uses.startswith(("actions/cache@", CACHE_SAVE, CACHE_RESTORE))
+            or uses.startswith("astral-sh/setup-uv@")
+            or uses == "./.github/actions/go-cache"
+            or (uses.startswith(("actions/setup-python@", "actions/setup-go@")) and with_.get("cache"))
+        ):
+            out.append(step)
     return out
 
 
 def _writes_cache(job: dict) -> bool:
-    for step in job.get("steps") or []:
+    for step in _cache_steps(job):
         uses = str(step.get("uses", ""))
-        if uses.startswith(CACHE_SAVE) or uses.startswith("astral-sh/setup-uv@"):
-            return True
-        if uses == "./.github/actions/go-cache":
+        if not uses.startswith(CACHE_RESTORE):
             return True
     return False
 
 
-def test_routed_jobs_that_save_a_cache_name_their_runner():
-    bodies = _routed_job_bodies()
-    writers = {k for k, job in bodies.items() if _writes_cache(job)}
+def _saves_on_dev_only(step: dict) -> bool:
+    uses = str(step.get("uses", ""))
+    with_ = step.get("with") or {}
+    if uses.startswith(CACHE_SAVE):
+        return DEV_ONLY in str(step.get("if", ""))
+    if uses.startswith(CACHE_RESTORE):
+        return True
+    if uses.startswith("astral-sh/setup-uv@"):
+        return with_.get("save-cache") == f"${{{{ {DEV_ONLY} }}}}"
+    if uses == "./.github/actions/go-cache":
+        if with_.get("mode") == "restore":
+            return True
+        action = yaml.safe_load(
+            (ROOT / ".github" / "actions" / "go-cache" / "action.yml").read_text("utf-8")
+        )
+        saves = [
+            s for s in action["runs"]["steps"] if str(s.get("uses", "")).startswith(CACHE_SAVE)
+        ]
+        return bool(saves) and all(DEV_ONLY in str(s.get("if", "")) for s in saves)
+    return False  # actions/cache@ and a setup-* `cache:` save on every ref
+
+
+def test_the_routed_jobs_that_write_a_cache():
+    writers = {k: label for k, (label, job) in _routed_job_bodies().items() if _writes_cache(job)}
     assert writers == {
-        ("swift-g2p-ci.yml", "swift-test"),
-        ("scripts-tests.yml", "scripts-tests-macos"),
-        ("g2p-python-ci.yml", "test-macos"),
-        ("go-ci.yml", "unit-test-macos-windows"),
-        ("_build-test-cpp.yml", "build-and-test"),
+        ("swift-g2p-ci.yml", "swift-test"): GETMAC,
+        ("scripts-tests.yml", "scripts-tests-macos"): GROUNDBOX,
+        ("g2p-python-ci.yml", "test-macos"): GROUNDBOX,
+        ("go-ci.yml", "unit-test-macos-windows"): GROUNDBOX,
     }
-    for key in sorted(writers):
-        job = bodies[key]
+
+
+def test_jobs_moved_on_a_dev_push_name_their_runner():
+    """GetMac saves on dev, so env.MACOS_RUNNER follows its runs-on."""
+    checked = 0
+    for key, (label, job) in sorted(_routed_job_bodies().items()):
+        if "push" not in EVENTS_OF[label] or not _writes_cache(job):
+            continue
+        checked += 1
         runs_on = str(job["runs-on"])
         match = re.fullmatch(r"\$\{\{ (?P<sel>.+) \|\| (?P<hosted>\S+) \}\}", runs_on)
         assert match, f"{key}: runs-on {runs_on!r} is not `<runner> || <hosted>`"
@@ -401,12 +485,29 @@ def test_routed_jobs_that_save_a_cache_name_their_runner():
         assert (job.get("env") or {}).get("MACOS_RUNNER") == (
             f"${{{{ {match.group('sel')} || '' }}}}"
         ), f"{key}: env.MACOS_RUNNER does not follow runs-on"
+    assert checked
 
 
-def test_routed_cache_keys_keep_the_external_entries_apart():
+def test_groundbox_jobs_save_no_cache_and_keep_the_hosted_keys():
+    """A Groundbox run (pull requests only) restores what the hosted dev run saved."""
+    assert EVENTS_OF[GROUNDBOX] == ("pull_request",)
     checked = 0
-    for key, job in sorted(_routed_job_bodies().items()):
-        if not _writes_cache(job):
+    for key, (label, job) in sorted(_routed_job_bodies().items()):
+        if label != GROUNDBOX:
+            continue
+        assert "MACOS_RUNNER" not in (job.get("env") or {}), key
+        for step in _cache_steps(job):
+            checked += 1
+            where = f"{key[0]}:{key[1]}: {step.get('name') or step.get('uses')}"
+            assert _saves_on_dev_only(step), f"{where}: saves off dev"
+            assert "MACOS_RUNNER" not in str(step.get("with") or {}), f"{where}: key names a runner"
+    assert checked >= 4
+
+
+def test_getmac_cache_keys_keep_the_external_entries_apart():
+    checked = 0
+    for key, (label, job) in sorted(_routed_job_bodies().items()):
+        if label != GETMAC or not _writes_cache(job):
             continue
         for step in job.get("steps") or []:
             uses = str(step.get("uses", ""))
@@ -420,20 +521,16 @@ def test_routed_cache_keys_keep_the_external_entries_apart():
                 for line in str(with_.get("restore-keys", "")).split("\n"):
                     if line.strip():
                         assert line.strip().startswith(KEY_PREFIX), f"{where}: {line!r}"
-            elif uses.startswith("astral-sh/setup-uv@"):
-                checked += 1
-                assert with_.get("cache-suffix") == "${{ env.MACOS_RUNNER }}", where
-            elif uses == "./.github/actions/go-cache":
-                checked += 1
-                assert with_.get("key-prefix") == (
-                    "${{ env.MACOS_RUNNER && format('{0}-go', env.MACOS_RUNNER) || 'go' }}"
-                ), where
             elif uses.startswith("./.github/actions/"):
                 assert uses in SHARED_OK or "cache" not in uses, where
-    assert checked >= 8
+    # The job set shrank, the check did not: the Groundbox jobs run on pull
+    # requests only and save nothing (test_groundbox_jobs_save_no_cache_and_
+    # keep_the_hosted_keys), and the C++ macOS jobs are no longer routed.
+    # threshold-relaxed: only swift-g2p-ci swift-test (GetMac) has an external prefix: 1 cache/restore + 1 cache/save = 2
+    assert checked >= 2
 
 
-@pytest.mark.parametrize(("runner", "want"), [("", "pip-"), (GROUNDBOX, f"{GROUNDBOX}-pip-")])
+@pytest.mark.parametrize(("runner", "want"), [("", "pip-"), (GETMAC, f"{GETMAC}-pip-")])
 def test_the_key_prefix_is_empty_on_a_hosted_runner(runner, want):
     """A hosted job keeps the key it had, so its dev entries stay valid."""
     ctx = ci_job_matrix._context("push", {})

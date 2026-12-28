@@ -189,17 +189,17 @@ jobs:
     outputs:
       macos: ${{ github.event_name != 'pull_request' || steps.filter.outputs.macos == 'true' }}
       # The external macOS runner for the macOS entry of
-      # `unit-test-macos-windows`, or '' for the GitHub-hosted
-      # label (docs/ci/macos-runner-distribution.md): Groundbox while the
-      # repository variable MACOS_GROUNDBOX_ENABLED is `true`, on a
-      # same-repository pull request to dev or a push to dev only. Read here,
-      # not in a job `if:` (the fork-PR comment guard gate).
+      # `unit-test-macos-windows`, or '' for the GitHub-hosted label
+      # (docs/ci/macos-runner-distribution.md): Groundbox while the repository
+      # variable MACOS_GROUNDBOX_ENABLED is `true`, on a same-repository pull
+      # request to dev only (a dev push stays hosted: the Groundbox credit
+      # covers the pull requests alone). Read here, not in a job `if:` (the
+      # fork-PR comment guard gate).
       macos-runner: >-
         ${{ vars.MACOS_GROUNDBOX_ENABLED == 'true'
-        && ((github.event_name == 'pull_request'
+        && github.event_name == 'pull_request'
         && github.event.pull_request.base.ref == 'dev'
-        && github.event.pull_request.head.repo.full_name == github.repository)
-        || (github.event_name == 'push' && github.ref == 'refs/heads/dev'))
+        && github.event.pull_request.head.repo.full_name == github.repository
         && 'groundbox-macos-6vcpu' || '' }}
       windows: ${{ github.event_name != 'pull_request' || steps.filter.outputs.windows == 'true' }}
     steps:
@@ -310,12 +310,9 @@ jobs:
           go-version-file: src/go/.go-version
           # setup-go saves on every ref; go-cache saves on dev only (#1099).
           cache: false
-      # The key prefix is `go` except on an external macOS runner
-      # (`unit-test-macos-windows`).
       - uses: ./.github/actions/go-cache
         with:
           mode: restore
-          key-prefix: ${{ env.MACOS_RUNNER && format('{0}-go', env.MACOS_RUNNER) || 'go' }}
       # src/go/go.work points src/go at the in-tree phonemize, but go.mod
       # requires a released phonemize, which is what `go install` users get.
       # Build without the workspace so an API that only the unreleased
@@ -343,7 +340,6 @@ jobs:
       - uses: ./.github/actions/go-cache
         with:
           mode: save
-          key-prefix: ${{ env.MACOS_RUNNER && format('{0}-go', env.MACOS_RUNNER) || 'go' }}
       - name: Fail on tests skipped without an allowlist entry
         uses: ./.github/actions/check-test-skips
         with:
@@ -370,12 +366,11 @@ jobs:
     # The job is skipped when neither does (an empty matrix fails the run).
     if: needs.changes.outputs.macos == 'true' || needs.changes.outputs.windows == 'true'
     # macOS on Groundbox while MACOS_GROUNDBOX_ENABLED is `true` (`changes`
-    # above); `matrix.os` and so the name stay macos-latest.
+    # above); `matrix.os` and so the name stay macos-latest. Groundbox runs
+    # pull requests only and go-cache saves on dev only, so it restores the
+    # hosted entry dev saved.
     runs-on: ${{ matrix.os == 'macos-latest' && needs.changes.outputs.macos-runner || matrix.os }}
     timeout-minutes: 15
-    env:
-      # Keeps an external runner's Go cache apart from the hosted one.
-      MACOS_RUNNER: ${{ matrix.os == 'macos-latest' && needs.changes.outputs.macos-runner || '' }}
     strategy:
       fail-fast: false
       matrix:

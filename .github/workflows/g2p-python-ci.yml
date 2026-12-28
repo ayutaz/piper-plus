@@ -209,14 +209,14 @@ jobs:
       # The external macOS runner for `test-macos`, or '' for the GitHub-hosted
       # label (docs/ci/macos-runner-distribution.md): Groundbox while the
       # repository variable MACOS_GROUNDBOX_ENABLED is `true`, on a
-      # same-repository pull request to dev or a push to dev only. Read here,
-      # not in a job `if:` (the fork-PR comment guard gate).
+      # same-repository pull request to dev only (a dev push stays hosted: the
+      # Groundbox credit covers the pull requests alone). Read here, not in a
+      # job `if:` (the fork-PR comment guard gate).
       macos-runner: >-
         ${{ vars.MACOS_GROUNDBOX_ENABLED == 'true'
-        && ((github.event_name == 'pull_request'
+        && github.event_name == 'pull_request'
         && github.event.pull_request.base.ref == 'dev'
-        && github.event.pull_request.head.repo.full_name == github.repository)
-        || (github.event_name == 'push' && github.ref == 'refs/heads/dev'))
+        && github.event.pull_request.head.repo.full_name == github.repository
         && 'groundbox-macos-6vcpu' || '' }}
     steps:
       - uses: actions/checkout@v6.1.0
@@ -271,8 +271,6 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           save-cache: ${{ github.ref == 'refs/heads/dev' }}
-          # '' except on an external macOS runner (`test-macos`).
-          cache-suffix: ${{ env.MACOS_RUNNER }}
 
       - name: Install dependencies
         working-directory: src/python/g2p
@@ -305,12 +303,11 @@ jobs:
     needs: changes
     if: needs.changes.outputs.macos == 'true'
     # Groundbox while MACOS_GROUNDBOX_ENABLED is `true` (`changes` above);
-    # `matrix.os` and so the name stay macos-latest.
+    # `matrix.os` and so the name stay macos-latest. Groundbox runs pull
+    # requests only and the uv cache is saved on dev only, so it restores
+    # the hosted entry dev saved.
     runs-on: ${{ needs.changes.outputs.macos-runner || matrix.os }}
     timeout-minutes: 15
-    env:
-      # Keeps an external runner's uv cache apart from the hosted one.
-      MACOS_RUNNER: ${{ needs.changes.outputs.macos-runner || '' }}
     strategy:
       fail-fast: false
       matrix:

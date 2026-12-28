@@ -1009,7 +1009,7 @@ def _os_family(job: dict[str, Any], env: dict[str, Any], combo: dict[str, Any]) 
         ("groundbox-macos-6vcpu", "macOS"),
         ("${{ needs.changes.outputs.macos-runner || 'macos-latest' }}", "macOS"),
         ("${{ matrix.runner || 'macos-15' }}", "macOS"),
-        ("${{ startsWith(matrix.os, 'macos') && inputs.macos-runner || matrix.os }}", "*"),
+        ("${{ matrix.os == 'macos-latest' && needs.changes.outputs.macos-runner || matrix.os }}", "*"),
         ("ubuntu-24.04", "Linux"),
         ("self-hosted", "*"),
     ],

@@ -31,13 +31,6 @@ on:
         description: 'Sanitizer to enable: none, asan, ubsan, asan-ubsan'
         type: string
         default: 'none'
-      macos-runner:
-        # An external macOS runner label (docs/ci/macos-runner-distribution.md)
-        # for the macOS entries; `matrix.os` still names them. '' (the
-        # default) runs them on their `os-matrix` label.
-        description: "Runner label for the macOS entries (default: their os-matrix label)"
-        type: string
-        default: ""
       coverage:
         description: "Build the ubuntu-24.04 Debug entry with -DENABLE_COVERAGE=ON; the lcov / Codecov steps below report it"
         type: boolean
@@ -49,12 +42,9 @@ permissions:
 jobs:
   build-and-test:
     name: C++ ${{ matrix.build-type }} on ${{ matrix.os }}
-    runs-on: ${{ startsWith(matrix.os, 'macos') && inputs.macos-runner || matrix.os }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     env:
-      # Keeps an external runner's ccache apart from the hosted one
-      # (macOS 26 / Xcode 27 objects are not macOS 15 ones).
-      MACOS_RUNNER: ${{ startsWith(matrix.os, 'macos') && inputs.macos-runner || '' }}
       # Read by scripts/check_ort_versions.py (ORT pin sync) and by
       # cache-warm.yml's matrix through test_ci_cache_write_policy.py.
       ONNXRUNTIME_VERSION: "1.20.0"
@@ -179,10 +169,10 @@ jobs:
           path: |
             ~/.cache/ccache
             ~/Library/Caches/ccache
-          key: ${{ env.MACOS_RUNNER && format('{0}-', env.MACOS_RUNNER) || '' }}${{ runner.os }}-ccache-${{ matrix.build-type }}-${{ hashFiles('**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-ccache-${{ matrix.build-type }}-${{ hashFiles('**/CMakeLists.txt') }}
           restore-keys: |
-            ${{ env.MACOS_RUNNER && format('{0}-', env.MACOS_RUNNER) || '' }}${{ runner.os }}-ccache-${{ matrix.build-type }}-
-            ${{ env.MACOS_RUNNER && format('{0}-', env.MACOS_RUNNER) || '' }}${{ runner.os }}-ccache-
+            ${{ runner.os }}-ccache-${{ matrix.build-type }}-
+            ${{ runner.os }}-ccache-
 
       # ── Configure & Build ─────────────────────────────────────
       - name: Configure CMake
