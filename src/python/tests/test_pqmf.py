@@ -140,3 +140,123 @@ def test_pqmf_batch_processing():
     subbands = pqmf.analysis(x)
     x_hat = pqmf.synthesis(subbands)
     assert x_hat.shape == (4, 1, 4096)
+
+
+_PQMF_BUFFERS = ("analysis_filter", "synthesis_filter", "updown_filter")
+
+
+def _legacy_source_checkpoint(tmp_path, make_vits_model):
+    """A tiny Lightning checkpoint whose shared PQMF holds the legacy bank.
+
+    It stands in for the published zs-v1 ``base.ckpt`` / ``tsukuyomi.ckpt``
+    (issue #1444): both store the bank under ``model_g.dec.pqmf.*`` and
+    ``pqmf.*``, bit-identical to ``legacy_pqmf_coefficients()``, so CI needs
+    no download.
+    """
+    import pytorch_lightning as pl
+
+    torch.manual_seed(0)
+    source = make_vits_model(num_speakers=2)
+    ana, syn, ud = _legacy_buggy_coefficients()
+    source.pqmf.load_state_dict(
+        {"analysis_filter": ana, "synthesis_filter": syn, "updown_filter": ud}
+    )
+    sd = source.state_dict()
+    assert all(
+        f"{p}{n}" in sd for p in ("model_g.dec.pqmf.", "pqmf.") for n in _PQMF_BUFFERS
+    )
+    path = tmp_path / "legacy.ckpt"
+    torch.save(
+        {
+            "state_dict": sd,
+            "hyper_parameters": dict(source.hparams),
+            "pytorch-lightning_version": pl.__version__,
+        },
+        path,
+    )
+    return path, sd
+
+
+def _load_by_multispeaker_finetune(path, sd, make_vits_model):
+    """``--resume-from-multispeaker-checkpoint`` (Template B fine-tune)."""
+    from piper_train import __main__ as train_main
+
+    model = make_vits_model(num_speakers=1)
+    _assert_bank(model, "canonical")  # the load, not the constructor, sets it
+    train_main.load_multispeaker_checkpoint(str(path), model)
+    return model
+
+
+def _load_by_load_from_checkpoint(path, sd, make_vits_model):
+    """``VitsModel.load_from_checkpoint`` (export_onnx / infer)."""
+    from piper_train.vits.lightning import VitsModel
+
+    return VitsModel.load_from_checkpoint(str(path), dataset=None, strict=False)
+
+
+def _load_by_single_speaker_transfer(path, sd, make_vits_model):
+    """``--resume_from_single_speaker_checkpoint``: only ``model_g`` is copied."""
+    from piper_train import __main__ as train_main
+
+    model = make_vits_model(num_speakers=2)
+    _assert_bank(model, "canonical")
+    g_dict = {
+        k[len("model_g.") :]: v for k, v in sd.items() if k.startswith("model_g.")
+    }
+    train_main.load_state_dict(model.model_g, g_dict)
+    return model
+
+
+def _assert_bank(model, variant):
+    from piper_train.vits.mb_istft import PQMF
+
+    if variant == "legacy":
+        expected = dict(zip(_PQMF_BUFFERS, _legacy_buggy_coefficients(), strict=True))
+    else:
+        expected = PQMF(subbands=4).state_dict()
+    assert model.model_g.dec.pqmf is model.pqmf, "decoder and loss PQMF diverged"
+    state = model.state_dict()
+    for prefix in ("model_g.dec.pqmf.", "pqmf."):
+        for name in _PQMF_BUFFERS:
+            assert torch.equal(state[prefix + name], expected[name]), (
+                f"{prefix}{name} is not the {variant} bank"
+            )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "load",
+    [
+        _load_by_multispeaker_finetune,
+        _load_by_load_from_checkpoint,
+        _load_by_single_speaker_transfer,
+    ],
+    ids=["multispeaker-finetune", "load_from_checkpoint", "single-speaker-transfer"],
+)
+def test_legacy_bank_survives_every_checkpoint_load_path(
+    tmp_path, make_vits_model, load
+):
+    """Each entry that loads a checkpoint keeps its legacy bank (issue #1444).
+
+    The published MB-iSTFT checkpoints were all trained against the legacy
+    bank. The fine-tune and export paths load with ``strict=False``, so if the
+    PQMF buffers stopped being restored (for example ``persistent=False``),
+    the keys would be dropped as "unexpected" without an error and the model
+    would silently get the canonical bank its decoder was never trained for.
+    The decoder (synthesis) and the sub-band loss target (analysis) share one
+    module and must both carry the checkpoint's bank.
+    """
+    path, sd = _legacy_source_checkpoint(tmp_path, make_vits_model)
+    model = load(path, sd, make_vits_model)
+    _assert_bank(model, "legacy")
+
+    from piper_train.vits.mb_istft import PQMF
+
+    reference = PQMF(subbands=4)
+    reference.load_state_dict(
+        dict(zip(_PQMF_BUFFERS, _legacy_buggy_coefficients(), strict=True))
+    )
+    torch.manual_seed(1)
+    y = torch.randn(1, 1, 4096)
+    with torch.no_grad():
+        assert torch.equal(model.pqmf.analysis(y), reference.analysis(y))
