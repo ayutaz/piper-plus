@@ -719,6 +719,19 @@ forbid = [
 # language.code as the model's only language from #1418 to #1442 and failed
 # to load test/models/zero-shot-test.onnx.json and the upstream voices
 # ("en_US", "en_GB").
+#
+# A code "sv" given with the text (--language sv, an API's or a C API's
+# language) on such a "multilingual" config adds sv to the set and reads
+# Latin-script text with the Swedish rules (Python
+# PiperVoice._multilingual_languages(phonemizer_language="sv") and
+# _latin_language). Without the code sv is not added (the per-word Swedish
+# detection would re-read words such as "och" on the 6-language models), and
+# "bilingual" never adds it (Latin text stays English). Cases:
+# tests/fixtures/config/config_interpretation_cases.json default_languages
+# (language / latin_language / swedish_text). Before #1442 Rust and Go read
+# sv as English there, C++ read every map-less config over ja / en, the C#
+# CLI read it as Japanese only, and the npm package always included sv and
+# read "bilingual" over every language.
 [phoneme_type]
 config_key = "phoneme_type"
 default = "multilingual"

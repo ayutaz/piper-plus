@@ -121,14 +121,19 @@
     ]
   },
   "default_languages": {
-    "description": "The languages a config without a language_id_map (absent or {}) is phonemized over (#1442): phoneme_type 'multilingual' (or absent) reads ja, en, zh, es, fr, pt; 'bilingual' reads ja, en. The config's 'language' block (language.code, which piper_train.preprocess writes and upstream Piper voices fill with region codes such as en_US / en_GB) does not change the set and must not stop the voice from loading. 'config' lists the keys written into a minimal config (no phoneme_type key unless listed). 'expected_languages' is sorted. Readers: Python PiperVoice._multilingual_languages (no language code given), Rust VoiceConfig::phonemizer_languages, Go dictionaryLanguages after LoadConfig / LoadVoice.",
+    "description": "The languages a config without a language_id_map (absent or {}) is phonemized over (#1442): phoneme_type 'multilingual' (or absent) reads ja, en, zh, es, fr, pt; 'bilingual' reads ja, en. The config's 'language' block (language.code, which piper_train.preprocess writes and upstream Piper voices fill with region codes such as en_US / en_GB) does not change the set and must not stop the voice from loading. 'config' lists the keys written into a minimal config (no phoneme_type key unless listed). 'expected_languages' is sorted. 'language' (optional) is the language code given with the text (--language, an API's language); without it no code is given. A 'multilingual' config (phoneme_type absent included) given the code 'sv' adds sv to the set and reads Latin-script text with the Swedish rules ('latin_language'); without the code sv is not added (the per-word Swedish detection would re-read words such as 'och' on the 6-language models), and 'bilingual' never adds it. 'swedish_text' is a word and its phonemes (PUA tokens) under the Swedish rules: with 'latin_language' sv a runtime reads it as these phonemes. Expected values come from the Python runtime: PiperVoice._multilingual_languages(phonemizer_language) after _select_language(None, language), _latin_language, and PiperVoice.phonemize(text, language='sv').",
     "cases": [
       {"name": "upstream_en_gb", "config": {"language": {"code": "en_GB", "family": "en", "region": "GB"}, "num_languages": 1}, "expected_languages": ["en", "es", "fr", "ja", "pt", "zh"]},
       {"name": "upstream_en_us_no_language_count", "config": {"language": {"code": "en_US"}}, "expected_languages": ["en", "es", "fr", "ja", "pt", "zh"]},
       {"name": "multilingual_en_us", "config": {"phoneme_type": "multilingual", "language": {"code": "en_US"}, "num_languages": 1}, "expected_languages": ["en", "es", "fr", "ja", "pt", "zh"]},
       {"name": "multilingual_pt_pt", "config": {"phoneme_type": "multilingual", "language": {"code": "pt-PT"}, "num_languages": 1}, "expected_languages": ["en", "es", "fr", "ja", "pt", "zh"]},
       {"name": "multilingual_zh_empty_map", "config": {"phoneme_type": "multilingual", "language": {"code": "zh"}, "language_id_map": {}, "num_languages": 1}, "expected_languages": ["en", "es", "fr", "ja", "pt", "zh"]},
-      {"name": "bilingual_en_us", "config": {"phoneme_type": "bilingual", "language": {"code": "en_US"}, "num_languages": 1}, "expected_languages": ["en", "ja"]}
-    ]
+      {"name": "bilingual_en_us", "config": {"phoneme_type": "bilingual", "language": {"code": "en_US"}, "num_languages": 1}, "expected_languages": ["en", "ja"]},
+      {"name": "multilingual_code_sv", "config": {"phoneme_type": "multilingual", "num_languages": 1}, "language": "sv", "expected_languages": ["en", "es", "fr", "ja", "pt", "sv", "zh"], "latin_language": "sv"},
+      {"name": "upstream_en_gb_code_sv", "config": {"language": {"code": "en_GB", "family": "en", "region": "GB"}, "num_languages": 1}, "language": "sv", "expected_languages": ["en", "es", "fr", "ja", "pt", "sv", "zh"], "latin_language": "sv"},
+      {"name": "multilingual_empty_map_code_sv", "config": {"phoneme_type": "multilingual", "language_id_map": {}, "num_languages": 1}, "language": "sv", "expected_languages": ["en", "es", "fr", "ja", "pt", "sv", "zh"], "latin_language": "sv"},
+      {"name": "bilingual_code_sv", "config": {"phoneme_type": "bilingual", "language": {"code": "en_US"}, "num_languages": 1}, "language": "sv", "expected_languages": ["en", "ja"], "latin_language": "en"}
+    ],
+    "swedish_text": {"text": "sjuk", "phonemes": ["\u02c8", "\u0267", "\ue061", "k"]}
   }
 }

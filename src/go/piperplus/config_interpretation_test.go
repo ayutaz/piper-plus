@@ -10,11 +10,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"log/slog"
 	"math"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -67,10 +70,17 @@ type configInterpretationCases struct {
 	} `json:"speaker_embedding_dim"`
 	DefaultLanguages struct {
 		Cases []struct {
-			Name              string         `json:"name"`
-			Config            map[string]any `json:"config"`
-			ExpectedLanguages []string       `json:"expected_languages"`
+			Name   string         `json:"name"`
+			Config map[string]any `json:"config"`
+			// Language is the code given with the text ("" = none).
+			Language          string   `json:"language"`
+			ExpectedLanguages []string `json:"expected_languages"`
+			LatinLanguage     string   `json:"latin_language"`
 		} `json:"cases"`
+		SwedishText struct {
+			Text     string   `json:"text"`
+			Phonemes []string `json:"phonemes"`
+		} `json:"swedish_text"`
 	} `json:"default_languages"`
 }
 
@@ -453,28 +463,72 @@ func TestDictionaryLanguages_OpenJTalkMultiLanguage(t *testing.T) {
 // language_id_map is phonemized over the fixture's default languages
 // (default_languages), the same set as Python
 // PiperVoice._multilingual_languages and Rust
-// VoiceConfig::phonemizer_languages, whatever its language block says. An
-// upstream voice's "en_GB" / "en_US" stopped LoadVoice with
-// `unsupported language` from #1418 to #1442.
+// VoiceConfig::phonemizer_languages, whatever its language block says; the
+// code "sv" adds Swedish on a "multilingual" config and reads the fixture's
+// swedish_text with the Swedish rules. An upstream voice's "en_GB" /
+// "en_US" stopped LoadVoice with `unsupported language` from #1418 to #1442.
 func TestConfigInterpretation_DefaultLanguages(t *testing.T) {
 	cases := loadConfigInterpretationCases(t)
+	swedish := cases.DefaultLanguages.SwedishText
 	for _, tc := range cases.DefaultLanguages.Cases {
 		t.Run(tc.Name, func(t *testing.T) {
 			cfg, err := LoadConfig(writeInterpretationConfig(t, tc.Config))
 			if err != nil {
 				t.Fatalf("LoadConfig: %v", err)
 			}
-			if _, _, err := createPhonemizers(cfg, &dictData{}); err != nil {
-				t.Fatalf("createPhonemizers: %v", err)
+			idMap := map[string][]int64{"_": {0}, "^": {1}, "$": {2}, " ": {3}}
+			for _, tok := range swedish.Phonemes {
+				idMap[tok] = []int64{int64(len(idMap))}
 			}
-			got := make([]string, 0)
-			for code := range dictionaryLanguages(cfg) {
-				got = append(got, code)
-			}
-			sort.Strings(got)
-			if !reflect.DeepEqual(got, tc.ExpectedLanguages) {
-				t.Errorf("languages %v, want %v", got, tc.ExpectedLanguages)
-			}
+			cfg.PhonemeIDMap = idMap
+			v := newCodeTestVoice(t, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			checkDefaultLanguagesCase(t, v, tc.Language, tc.ExpectedLanguages, tc.LatinLanguage, swedish.Text, swedish.Phonemes)
 		})
+	}
+}
+
+// checkDefaultLanguagesCase compares the languages v reads text given
+// language in with expected, and the tokens of the fixture's Swedish text
+// with its phonemes when the case reads Latin text as Swedish.
+func checkDefaultLanguagesCase(t *testing.T, v *Voice, language string, expected []string, latin, text string, phonemes []string) {
+	t.Helper()
+	ph := v.phonemizerFor(language)
+	var got []string
+	if lp, ok := ph.(interface{ LanguageCode() string }); ok {
+		got = strings.Split(lp.LanguageCode(), "-")
+	}
+	if !slices.Contains(got, "ja") {
+		// A Japanese phonemizer that cannot be built here (no CGo OpenJTalk
+		// engine, or no dictionary under the openjtalk tag) is skipped
+		// (languagePhonemizers); dictionaryLanguages below still has "ja".
+		got = append(got, "ja")
+	}
+	sort.Strings(got)
+	if !reflect.DeepEqual(got, expected) {
+		t.Errorf("languages %v, want %v", got, expected)
+	}
+	if language == "" {
+		dict := make([]string, 0)
+		for code := range dictionaryLanguages(v.config) {
+			dict = append(dict, code)
+		}
+		sort.Strings(dict)
+		if !reflect.DeepEqual(dict, expected) {
+			t.Errorf("dictionary languages %v, want %v", dict, expected)
+		}
+	}
+	so := defaultSynthesisOptions()
+	so.Language = language
+	req, _, err := v.prepareSynthesisRequest(text, so)
+	if err != nil {
+		t.Fatalf("%q with language %q: %v", text, language, err)
+	}
+	tokens := requestTokens(t, req.PhonemeIDs, v.config.PhonemeIDMap)
+	if latin == "sv" {
+		if !reflect.DeepEqual(tokens, phonemes) {
+			t.Errorf("%q with language %q: %q, want the Swedish %q", text, language, tokens, phonemes)
+		}
+	} else if reflect.DeepEqual(tokens, phonemes) {
+		t.Errorf("%q with language %q: read as Swedish %q", text, language, tokens)
 	}
 }

@@ -674,7 +674,10 @@ mod entry_points {
 
 /// A config without a language_id_map is phonemized over the fixture's
 /// languages whatever its `language` block says (an upstream voice's
-/// `en_GB`). Python and Go read the same cases.
+/// `en_GB`); the case's `language` (the code given with the text) adds `sv`
+/// to a multilingual config only for the code `sv`. Python and Go read the
+/// same cases. The Latin-script reading (`latin_language`) is checked through
+/// the phonemizer in `voice::default_language_tests` and the CLI.
 #[test]
 fn default_languages_ignore_the_language_block() {
     let fx = fixture();
@@ -694,6 +697,10 @@ fn default_languages_ignore_the_language_block() {
             .iter()
             .map(|v| v.as_str().unwrap().to_string())
             .collect();
-        assert_eq!(config.phonemizer_languages(), expected, "{name}");
+        let code = case.get("language").and_then(Value::as_str);
+        assert_eq!(config.phonemizer_languages_for(code), expected, "{name}");
+        if code.is_none() {
+            assert_eq!(config.phonemizer_languages(), expected, "{name}");
+        }
     }
 }

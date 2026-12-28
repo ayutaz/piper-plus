@@ -291,7 +291,8 @@ internal static partial class Program
                           "pt-PT / pt-pt (European), sv, or combined (e.g. ja-en-zh-ko-es-fr-pt-sv). " +
                           "A code the model's language_id_map does not have is an error. " +
                           "A multilingual or bilingual model gets the phoneme ID layout it was trained on whatever the language " +
-                          "(default: from the config: all the languages of its language_id_map, ja when it has none)",
+                          "(default: from the config: all the languages of its language_id_map; without one, ja-en-zh-es-fr-pt " +
+                          "for multilingual, ja-en for bilingual, ja for openjtalk)",
         };
 
         // --json-input

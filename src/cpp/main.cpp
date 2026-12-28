@@ -1162,6 +1162,7 @@ void processLine(string line, RunConfig& runConfig, piper::PiperConfig& piperCon
     auto speakerId = voice.synthesisConfig.speakerId;
     auto languageId = voice.synthesisConfig.languageId;
     auto europeanPortuguese = voice.synthesisConfig.europeanPortuguese;
+    auto swedish = voice.synthesisConfig.swedish;
     auto speakerEmbedding = voice.synthesisConfig.speakerEmbedding;
     std::optional<filesystem::path> maybeOutputPath = runConfig.outputPath;
     // The output path as the user wrote it (-f, or the JSONL line's
@@ -1775,6 +1776,7 @@ void processLine(string line, RunConfig& runConfig, piper::PiperConfig& piperCon
   voice.synthesisConfig.speakerId = speakerId;
   voice.synthesisConfig.languageId = languageId;
   voice.synthesisConfig.europeanPortuguese = europeanPortuguese;
+  voice.synthesisConfig.swedish = swedish;
   voice.synthesisConfig.speakerEmbedding = speakerEmbedding;
 
 }  // processLine

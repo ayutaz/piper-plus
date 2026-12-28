@@ -55,6 +55,10 @@ inline bool phonemizerWritesBosEos(PhonemeType type) { return type == OpenJTalkP
 
 struct PhonemizeConfig {
   PhonemeType phonemeType = MultilingualPhonemes;
+  // phoneme_type "bilingual" (phonemized as multilingual): without a
+  // language_id_map its text is segmented into ja and en only
+  // (multilingualLanguages, #1442).
+  bool bilingual = false;
   std::optional<std::map<Phoneme, std::vector<Phoneme>>> phonemeMap;
   std::map<Phoneme, std::vector<PhonemeId>> phonemeIdMap;
 
@@ -113,6 +117,11 @@ struct SynthesisConfig {
     // pt-pt) instead of the Brazilian one. The language id stays the one of
     // "pt" (docs/spec/pt-dialect-contract.toml, language_code.hpp).
     bool europeanPortuguese = false;
+
+    // The language code "sv" was given. A multilingual model without a
+    // language_id_map then adds sv to its default languages and reads
+    // Latin-script text with the Swedish rules (multilingualLanguages, #1442).
+    bool swedish = false;
 
     // Extra silence
     float sentenceSilenceSeconds = 0.2f;
@@ -523,6 +532,29 @@ struct PhonemizeResult {
 std::vector<int64_t> prosodyForIds(const std::vector<std::ptrdiff_t>& idSource,
                                    const std::vector<ProsodyFeature>& prosody,
                                    std::size_t phraseStart = 0);
+
+/// The languages a multilingual voice segments text into and the language
+/// that reads Latin-script text (#1442), as the Python runtime's
+/// PiperVoice._multilingual_languages / _latin_language:
+///   * with a language_id_map: the map's codes; Latin text is read by the
+///     Latin-script language of synthesisConfig.languageId, else the first of
+///     en, es, fr, pt, sv the map has.
+///   * without one, "bilingual": ja and en, Latin text read as en.
+///   * without one, "multilingual" (phoneme_type absent included): ja, en,
+///     zh, es, fr, pt, and sv when the code "sv" was given
+///     (SynthesisConfig::swedish), which then reads Latin text. Without the
+///     code sv is not added: the per-word Swedish detection would re-read
+///     words such as "och" on the 6-language models. The config's `language`
+///     block (language.code) is not read.
+/// Case fixture: tests/fixtures/config/config_interpretation_cases.json
+/// ("default_languages"). `languages` keeps the map's order (sorted codes).
+struct MultilingualLanguages {
+    std::vector<std::string> languages;
+    std::string latin = "en";
+};
+MultilingualLanguages multilingualLanguages(const PhonemizeConfig& phonemizeConfig,
+                                            const ModelConfig& modelConfig,
+                                            const SynthesisConfig& synthesisConfig);
 
 /// Phonemize text into per-sentence phoneme sequences.
 /// Pure: does not modify voice.  Auto-detected language is returned

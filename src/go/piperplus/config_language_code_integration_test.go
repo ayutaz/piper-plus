@@ -18,7 +18,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
+	"strings"
 	"testing"
 )
 
@@ -121,14 +123,25 @@ func TestLoadVoice_DefaultLanguagesFixture(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = v.Close() })
 			got := make([]string, 0)
-			for code := range dictionaryLanguages(v.config) {
-				got = append(got, code)
+			if tc.Language == "" {
+				for code := range dictionaryLanguages(v.config) {
+					got = append(got, code)
+				}
+			} else if lp, ok := v.phonemizerFor(tc.Language).(interface{ LanguageCode() string }); ok {
+				// The code "sv" adds Swedish to the phonemizer, not to the
+				// dictionaries (Swedish needs none).
+				got = strings.Split(lp.LanguageCode(), "-")
+				if !slices.Contains(got, "ja") {
+					got = append(got, "ja") // skipped without the OpenJTalk engine
+				}
 			}
 			sort.Strings(got)
 			if !reflect.DeepEqual(got, tc.ExpectedLanguages) {
 				t.Errorf("languages %v, want %v", got, tc.ExpectedLanguages)
 			}
-			if _, _, err := v.prepareSynthesisRequest("hello", defaultSynthesisOptions()); err != nil {
+			so := defaultSynthesisOptions()
+			so.Language = tc.Language
+			if _, _, err := v.prepareSynthesisRequest("hello", so); err != nil {
 				t.Errorf("text: %v", err)
 			}
 		})

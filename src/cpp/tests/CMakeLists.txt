@@ -501,6 +501,11 @@ foreach(test_source ${TEST_SOURCES})
             ../ssml.cpp
             ../ssml_synth.cpp
         )
+        # test_config_interpretation resolves a language code as the CLI and
+        # the C API do (default_languages, #1442).
+        if(${test_name} STREQUAL "test_config_interpretation")
+            target_sources(${test_name} PRIVATE ../language_code.cpp)
+        endif()
 
         # Include directories
         target_include_directories(${test_name} PRIVATE

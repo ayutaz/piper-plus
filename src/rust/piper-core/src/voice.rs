@@ -399,13 +399,21 @@ impl PiperVoice {
                     &mut languages,
                     &mut g2p_phonemizers,
                 );
-                Ok(Box::new(G2pAdapter::new(Box::new(
-                    piper_plus_g2p::multilingual::MultilingualPhonemizer::new(
-                        languages,
-                        default_latin,
-                        g2p_phonemizers,
-                    ),
-                ))))
+                let mut multilingual = piper_plus_g2p::multilingual::MultilingualPhonemizer::new(
+                    languages,
+                    default_latin,
+                    g2p_phonemizers,
+                );
+                // `sv` on a multilingual config without language_id_map is
+                // read only for the code `sv` (#1442,
+                // `VoiceConfig::code_only_languages`).
+                for lang in config.code_only_languages() {
+                    multilingual.add_named_language(
+                        lang,
+                        Self::create_language_g2p_phonemizer(lang, model_dir)?,
+                    );
+                }
+                Ok(Box::new(G2pAdapter::new(Box::new(multilingual))))
             }
             // The deprecated `Espeak` / `Text` (never read from a config: the
             // load fails with `unsupported-phoneme-type`), when a caller builds
@@ -2303,5 +2311,89 @@ mod language_code_tests {
         if let Err(e) = voice.synthesize_with_params("こんにちは", &params) {
             panic!("an empty language_override must auto-detect: {e}");
         }
+    }
+}
+
+/// The languages of a config without a `language_id_map` and the language
+/// code given with the text (#1442,
+/// `tests/fixtures/config/config_interpretation_cases.json` `default_languages`).
+///
+/// A `multilingual` config (or one without `phoneme_type`) given the code
+/// `sv` reads Latin-script text with the Swedish rules; without the code, or
+/// on a `bilingual` config, the text is not read as Swedish. The tests go
+/// through [`PiperVoice::create_phonemizer`] and [`text_to_ids_and_prosody`],
+/// the two functions [`PiperVoice::load`] and
+/// [`PiperVoice::phonemize_to_ids_with_language`] /
+/// [`PiperVoice::synthesize_with_params`] use.
+#[cfg(test)]
+mod default_language_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    use serde_json::{Value, json};
+
+    fn repo_root() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(3)
+            .expect("repository root")
+            .to_path_buf()
+    }
+
+    fn section() -> Value {
+        let path = repo_root().join("tests/fixtures/config/config_interpretation_cases.json");
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+        let fixture: Value = serde_json::from_str(&text)
+            .unwrap_or_else(|e| panic!("cannot parse {}: {e}", path.display()));
+        fixture["default_languages"].clone()
+    }
+
+    #[test]
+    fn swedish_code_reads_latin_text_with_the_swedish_rules() {
+        let section = section();
+        let text = section["swedish_text"]["text"].as_str().unwrap();
+        let swedish: Vec<&str> = section["swedish_text"]["phonemes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        // BOS / PAD / EOS, then one ID per Swedish phoneme: the IDs of a
+        // reading are its phonemes the map knows.
+        let mut id_map = json!({"_": [0], "^": [1], "$": [2]});
+        for (i, phoneme) in swedish.iter().enumerate() {
+            id_map[*phoneme] = json!([3 + i as i64]);
+        }
+        let swedish_ids: Vec<i64> = (0..swedish.len() as i64).map(|i| 3 + i).collect();
+
+        let cases = section["cases"].as_array().unwrap();
+        let mut swedish_cases = 0;
+        for case in cases {
+            let name = case["name"].as_str().unwrap();
+            let mut config = json!({"phoneme_id_map": id_map.clone()});
+            for (key, value) in case["config"].as_object().unwrap() {
+                config[key] = value.clone();
+            }
+            let config = VoiceConfig::from_json_str(&config.to_string())
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            let code = case.get("language").and_then(Value::as_str);
+            let phonemizer = PiperVoice::create_phonemizer(&config, None)
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            let (ids, _) = text_to_ids_and_prosody(phonemizer.as_ref(), &config, text, code)
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            let read: Vec<i64> = ids.into_iter().filter(|id| *id > 2).collect();
+            let latin = case
+                .get("latin_language")
+                .and_then(Value::as_str)
+                .unwrap_or("en");
+            if latin == "sv" {
+                swedish_cases += 1;
+                assert_eq!(read, swedish_ids, "{name}: {text:?} with {code:?}");
+            } else {
+                assert_ne!(read, swedish_ids, "{name}: {text:?} with {code:?}");
+            }
+        }
+        assert_eq!(swedish_cases, 3, "the fixture's latin sv cases");
     }
 }
