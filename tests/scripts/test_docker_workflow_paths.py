@@ -185,12 +185,22 @@ def test_python_test_trees_stay_out_of_the_pull_request_trigger():
 
 
 def test_cpp_distroless_trial_pins_matching_debian13_base_indexes():
-    """The trial builder/runtime must share the supported Debian 13 baseline."""
+    """The trial builder/runtime must share the supported Debian 13 baseline.
+
+    Both are pinned by digest. The digests themselves are not asserted:
+    Dependabot (docker, /docker/cpp-inference) moves them.
+    """
     text = (
         REPO_ROOT / "docker/cpp-inference/Dockerfile.distroless"
     ).read_text(encoding="utf-8")
-    assert "FROM debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS builder" in text
-    assert "FROM gcr.io/distroless/cc-debian13@sha256:d3060f1f46d2e4b2e11b5dfc1244df4402ec9f3e3cc2ecca5eae6bd1ee76890a" in text
+    assert re.search(
+        r"^FROM debian:13-slim@sha256:[0-9a-f]{64} AS builder$", text, re.M
+    )
+    assert re.search(
+        r"^FROM gcr\.io/distroless/cc-debian13(?::latest)?@sha256:[0-9a-f]{64}$",
+        text,
+        re.M,
+    )
     assert "debian:12" not in text
     assert "cc-debian12" not in text
 

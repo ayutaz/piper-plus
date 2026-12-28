@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Text;
 
 namespace PiperPlus.Cli.Tests;
@@ -31,14 +32,8 @@ internal static class CliRunner
     {
         // Each line as UTF-8 and "\n", the stdin encoding the CLI reads
         // (docs/spec/inference-input-contract.toml [jsonl] not_utf8_error).
-        var stdin = new MemoryStream();
-        foreach (string line in stdinLines)
-        {
-            byte[] bytes = Encoding.UTF8.GetBytes(line + "\n");
-            stdin.Write(bytes, 0, bytes.Length);
-        }
-
-        return RunWithStdinBytes(stdin.ToArray(), args);
+        byte[] stdin = [.. stdinLines.SelectMany(line => Encoding.UTF8.GetBytes(line + "\n"))];
+        return RunWithStdinBytes(stdin, args);
     }
 
     /// <summary>

@@ -245,7 +245,7 @@ Invalid input stops before inference with one
 `tests/fixtures/onnx_io_kinds/invalid_input_cases.json`):
 
 - a JSONL line that is not UTF-8 / JSON / an object: `jsonl: invalid-utf8` /
-  `invalid-json` / `wrong-dtype`, with ` [JSONL line N]` (N counts blank lines);
+  `invalid-json` / `wrong-dtype`, with `[JSONL line N]` after a space (N counts blank lines);
 - `phoneme_ids` missing (and no `text`) or `null`: `phoneme_ids: missing`; not
   an array of JSON integers: `wrong-dtype`; `[]`: `empty`; outside int64,
   negative or >= the model's symbol count (`num_symbols`, else the largest

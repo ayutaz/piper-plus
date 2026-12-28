@@ -1,14 +1,21 @@
 # Multi-stage build for C++ Inference Environment
+#
+# Base images are pinned by digest. .github/dependabot.yml (docker,
+# /docker/cpp-inference) opens the pull requests that move the digests.
 
 # Stage 1: Builder
-FROM ubuntu:24.04 AS builder
+FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 AS builder
 
 ENV DEBIAN_FRONTEND=noninteractive
 
 # Install build dependencies
 # C++ libraries (fmt, spdlog, OpenJTalk)
 # are built automatically via CMake ExternalProject
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# `apt-get upgrade` also takes the fixes published after the base image was
+# built (e.g. shadow-utils login / passwd for CVE-2026-150246). The weekly
+# Trivy scan of this stage (trivy-container-scan.yml scan-heavy) uses
+# `ignore-unfixed: true`, so it only reports CVEs with a fix the image lacks.
+RUN apt-get update && apt-get upgrade -y --no-install-recommends && apt-get install -y --no-install-recommends \
     build-essential \
     cmake \
     git \
@@ -65,13 +72,14 @@ RUN if [ ! -s /install/share/open_jtalk/dic/sys.dic ]; then \
     fi
 
 # Stage 2: Runtime (CPU only)
-FROM ubuntu:24.04
+FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV LD_LIBRARY_PATH=/usr/local/lib:$LD_LIBRARY_PATH
 
-# Install minimal runtime dependencies
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# Install minimal runtime dependencies (with `apt-get upgrade`, as in the
+# builder stage: this is the stage that is published).
+RUN apt-get update && apt-get upgrade -y --no-install-recommends && apt-get install -y --no-install-recommends \
     libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 

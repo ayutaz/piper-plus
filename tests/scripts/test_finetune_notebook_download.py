@@ -29,15 +29,13 @@ def test_helper_path_matches_published_bundle():
         and isinstance(call.func, ast.Name)
         and call.func.id == "download_verified"
     ]
-    assert filenames == [
-        "base.ckpt",
-        "config.json",
-        "examples/prepare_single_speaker_finetune.py",
-    ]
+    # The alignment helper comes from the pinned source clone, not the HF
+    # bundle's older examples/ copy (Issue #1007).
+    assert filenames == ["base.ckpt", "config.json"]
 
 
 def run_downloader(tmp_path):
-    file = tmp_path / "helper.py"
+    file = tmp_path / "config.json"
     file.write_bytes(b"public example fixture")
     calls = []
 
@@ -73,7 +71,7 @@ def run_downloader(tmp_path):
 def test_download_is_pinned_and_explicitly_anonymous(tmp_path):
     download, file, calls = run_downloader(tmp_path)
     result = download(
-        "examples/prepare_single_speaker_finetune.py",
+        "config.json",
         hashlib.sha256(file.read_bytes()).hexdigest(),
     )
     assert result == str(file)
@@ -81,7 +79,7 @@ def test_download_is_pinned_and_explicitly_anonymous(tmp_path):
         {
             "repo_id": "ayousanz/piper-plus-base",
             "revision": "3620ed788667cb76f08bd6cf2db8152c1f4c8bd1",
-            "filename": "releases/zs-v1/examples/prepare_single_speaker_finetune.py",
+            "filename": "releases/zs-v1/config.json",
             "local_dir": str(tmp_path),
             "token": False,
         }
@@ -91,4 +89,4 @@ def test_download_is_pinned_and_explicitly_anonymous(tmp_path):
 def test_hash_mismatch_cannot_proceed_to_execution(tmp_path):
     download, _, _ = run_downloader(tmp_path)
     with pytest.raises(ValueError, match="SHA256 mismatch"):
-        download("examples/prepare_single_speaker_finetune.py", "wrong-hash")
+        download("config.json", "wrong-hash")

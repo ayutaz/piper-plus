@@ -68,10 +68,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/dev' }}
 
+# The SARIF upload needs security-events: write; only `analyze` holds it
+# (with actions: read), at job level. `filter` only checks out and diffs.
 permissions:
-  actions: read
   contents: read
-  security-events: write
 
 env:
   # CodeQL build mode per language (the matrix is only the language list).

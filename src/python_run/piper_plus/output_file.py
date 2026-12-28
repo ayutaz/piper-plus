@@ -62,11 +62,19 @@ class InferenceRunError(ErrorLine):
         super().__init__(f"piper-plus: inference: run-failed ({reason})")
 
 
+def _is_windows() -> bool:
+    """Whether this is Windows. Tests replace this function, not ``os.name``:
+    replacing the shared ``os.name`` makes pathlib build WindowsPath objects
+    on Python 3.11 for everything else in the process until it is restored.
+    """
+    return os.name == "nt"
+
+
 def std_stream(path: str) -> int | None:
     """1 or 2 when *path* names the process's stdout / stderr, else None."""
     if path == "-":
         return 1
-    if os.name == "nt":
+    if _is_windows():
         return None
     if path in STDOUT_NAMES_POSIX:
         return 1
@@ -119,7 +127,7 @@ def _write_std(fd: int, data: bytes) -> None:
     except BrokenPipeError:
         raise
     except OSError as e:
-        if os.name == "nt" and e.errno == errno.EINVAL:
+        if _is_windows() and e.errno == errno.EINVAL:
             raise BrokenPipeError(errno.EPIPE, e.strerror) from None
         raise
 

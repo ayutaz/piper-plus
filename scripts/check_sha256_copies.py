@@ -89,12 +89,7 @@ COPY_SITES: dict[str, dict[str, str]] = {
     "docs/spec/audio-parity-contract.toml": {},
     "docs/spec/checkpoint-compat-contract.toml": {},
     "huggingface-space/zero_shot.py": {},
-    "notebooks/finetune.ipynb": {
-        "4444f67b4f24e430a495c4c25c162fca0cda3a28829a031cb77d49c912dd0480": (
-            "examples/prepare_single_speaker_finetune.py at the pinned repo "
-            "commit; a script, not a model"
-        ),
-    },
+    "notebooks/finetune.ipynb": {},
     "scripts/public_base_runtime.py": {
         "b934863e39a6053e638784b516e859c047df55b4186b0bdf48019a1e4f6bf7fa": (
             "reference audio archive of the public base runtime check; not "

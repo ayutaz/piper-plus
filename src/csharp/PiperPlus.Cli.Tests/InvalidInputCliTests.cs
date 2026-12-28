@@ -55,6 +55,10 @@ public sealed class InvalidInputCliTests
     /// <summary>The run of every case, started together on first use.</summary>
     private static readonly Lazy<Dictionary<string, Task<CaseRun>>> S_runs = new(StartAll);
 
+    // A few runs at a time: each is a dotnet process that loads a model. A
+    // static field and not a local, as the runs outlive StartAll.
+    private static readonly SemaphoreSlim S_gate = new(Math.Clamp(Environment.ProcessorCount, 2, 6));
+
     /// <summary>The ids of the CLI cases whose <c>applies_to</c> names <c>csharp</c>.</summary>
     public static TheoryData<string> CsharpCases() =>
         new(S_invalid.Value.RootElement.GetProperty("cases").EnumerateArray()
@@ -171,22 +175,20 @@ public sealed class InvalidInputCliTests
 
     private static Dictionary<string, Task<CaseRun>> StartAll()
     {
-        // A few runs at a time: each is a dotnet process that loads a model.
-        var gate = new SemaphoreSlim(Math.Clamp(Environment.ProcessorCount, 2, 6));
         var runs = new Dictionary<string, Task<CaseRun>>(StringComparer.Ordinal);
         foreach (JsonElement c in S_invalid.Value.RootElement.GetProperty("cases").EnumerateArray().Where(AppliesToCsharp))
         {
             JsonElement theCase = c;
             runs[c.GetProperty("id").GetString()!] = Task.Run(async () =>
             {
-                await gate.WaitAsync();
+                await S_gate.WaitAsync();
                 try
                 {
                     return RunCase(theCase);
                 }
                 finally
                 {
-                    gate.Release();
+                    S_gate.Release();
                 }
             });
         }

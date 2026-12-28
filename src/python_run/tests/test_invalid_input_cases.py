@@ -308,6 +308,13 @@ def process_results(tmp_path_factory):
     env = dict(os.environ)
     env["PIPER_PLUS_DISABLE_CACHE"] = "1"
     env["PIPER_PLUS_DISABLE_WARMUP"] = "1"
+    # Some CI jobs import piper_plus from src/python_run instead of an
+    # installed package; the child runs in a temporary directory, so put the
+    # package's parent on its import path.
+    package_parent = str(Path(__file__).resolve().parents[1])
+    env["PYTHONPATH"] = os.pathsep.join(
+        p for p in (package_parent, env.get("PYTHONPATH", "")) if p
+    )
 
     def run(case: dict):
         work = tmp_path_factory.mktemp(case["id"])
