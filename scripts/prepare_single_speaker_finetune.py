@@ -73,6 +73,21 @@ def _check_pads(ids, pad, number):
             )
 
 
+def source_language_id_map(config: dict) -> dict[str, int]:
+    """``language_id_map`` of a preprocessed dataset's ``config.json``.
+
+    ``piper_train.preprocess --language ja`` writes no ``language_id_map``
+    (#987); such a dataset is the single language of ``language.code`` (the
+    preprocess ``--language``), with ID 0. Older configs without
+    ``language.code`` are Japanese, as before.
+    """
+    language_id_map = config.get("language_id_map")
+    if language_id_map:
+        return language_id_map
+    code = (config.get("language") or {}).get("code") or "ja"
+    return {code: 0}
+
+
 def prepare(source: Path, base_config: Path, output: Path) -> int:
     source, base_config, output = map(Path, (source, base_config, output))
     if output.exists():
@@ -97,9 +112,9 @@ def prepare(source: Path, base_config: Path, output: Path) -> int:
         if len(ids) != 1 or ids[0] in inverse:
             raise ValueError("Source vocabulary must assign a unique ID to each token")
         inverse[ids[0]] = token
-    # An openjtalk (--language ja) config has no language map: it is Japanese.
-    old_languages = {v: k for k, v in old.get("language_id_map", {"ja": 0}).items()}
-    new_languages = base.get("language_id_map", {"ja": 0})
+    old_languages = {v: k for k, v in source_language_id_map(old).items()}
+    # An openjtalk (--language ja) base has no language map: it is Japanese.
+    new_languages = base.get("language_id_map") or {"ja": 0}
     padded = _phoneme_type(base) not in UNPADDED_PHONEME_TYPES
     pad = old["phoneme_id_map"].get("_", [0])[0]
     entries = []
@@ -123,10 +138,16 @@ def prepare(source: Path, base_config: Path, output: Path) -> int:
         prosody = entry.get("prosody_features")
         if prosody is not None and len(prosody) != len(remapped):
             raise ValueError(f"Line {number}: prosody length differs from phoneme IDs")
-        # Training reads a null language_id as 0, and preprocess writes null
-        # for a single-language dataset.
         language_id = entry.get("language_id")
-        language = old_languages.get(0 if language_id is None else language_id)
+        if language_id is None:
+            # The training loader reads a null or absent language_id as 0.
+            language_id = 0
+        language = old_languages.get(language_id)
+        if language is None:
+            raise ValueError(
+                f"Line {number}: language ID {language_id!r} is not in the input "
+                f"dataset's language_id_map {sorted(old_languages.items())}"
+            )
         if language not in new_languages:
             raise ValueError(
                 f"Line {number}: language {language!r} is absent from the base"

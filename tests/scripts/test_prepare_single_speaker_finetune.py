@@ -235,3 +235,52 @@ def test_aligns_openjtalk_dataset_to_an_openjtalk_base(tmp_path):
     result = json.loads((output / "dataset.jsonl").read_text(encoding="utf-8"))
     assert result["phoneme_ids"] == [1, 4, 3, 2]
     assert result["language_id"] == 0
+
+
+def _as_japanese_preprocess_output(source, *, language_id_value):
+    """Make *source* look like ``piper_train.preprocess --language ja``.
+
+    The ``ja`` plan writes no ``language_id_map`` (only ``language.code``) and
+    every row carries ``"language_id": null`` (#987). ``language_id_value`` is
+    ``None`` for that null, or ``"missing"`` to drop the key from the row.
+    """
+    config = json.loads((source / "config.json").read_text(encoding="utf-8"))
+    config.pop("language_id_map")
+    config["language"] = {"code": "ja"}
+    (source / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    entry = json.loads((source / "dataset.jsonl").read_text(encoding="utf-8"))
+    if language_id_value == "missing":
+        entry.pop("language_id")
+    else:
+        entry["language_id"] = language_id_value
+    (source / "dataset.jsonl").write_text(json.dumps(entry) + "\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("language_id_value", [None, "missing"])
+def test_japanese_preprocess_output_without_language_map_maps_to_base_ja(
+    tmp_path, monkeypatch, capsys, language_id_value
+):
+    """A null or absent ``language_id`` is language 0, as the training loader
+    reads it, and a dataset with no ``language_id_map`` is the single language
+    of its ``language.code`` (#987). Runs the CLI as the guide does."""
+    source, base, output = inputs(tmp_path)
+    _as_japanese_preprocess_output(source, language_id_value=language_id_value)
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "prepare_single_speaker_finetune.py",
+            "--input-dir",
+            str(source),
+            "--base-config",
+            str(base),
+            "--output-dir",
+            str(output),
+        ],
+    )
+    module.main()
+    assert json.loads(capsys.readouterr().out) == {"utterances": 1}
+    result = json.loads((output / "dataset.jsonl").read_text(encoding="utf-8"))
+    # base language_id_map is {"en": 0, "ja": 1}
+    assert result["language_id"] == 1
+    # The fixture's IDs have the pad layout the multilingual base expects.
+    assert result["phoneme_ids"] == [1, 0, 4, 0, 2]

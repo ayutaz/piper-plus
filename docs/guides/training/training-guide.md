@@ -5,6 +5,7 @@
 `scripts/prepare_single_speaker_finetune.py --input-dir PREPARED --base-config BASE_CONFIG --output-dir ALIGNED`
 でbaseの音素・言語IDへ合わせてから使用します。このスクリプトは既存出力を上書きせず、学習に必要なaudio cacheの所在も確認します。
 `zs-v1` (`phoneme_type` `multilingual`) は音素の間に pad を入れた ID 列で学習されているため、日本語のデータセットは `--language ja` (`openjtalk`、pad なし) ではなく base と同じ `--language ja-en-zh-es-fr-pt` で前処理します。pad の並びが base と違うデータセットは、このスクリプトが合わせる `--language` を示して止めます。
+各行の `language_id` が `null` のときは学習時と同じく言語 0 として読み、`language_id_map` の無いデータセットは `config.json` の `language.code` (前処理の `--language`) の 1 言語としてbaseのIDへ合わせます (#987)。
 
 Check out a [video training guide by Thorsten Müller](https://www.youtube.com/watch?v=b_we_jma220)
 
