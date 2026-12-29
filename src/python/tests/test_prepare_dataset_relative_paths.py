@@ -82,6 +82,7 @@ def _write_source_dataset(
             "audio_spec_path": f"cache/22050/u{i}.spec.pt",
             "f0_path": f"f0/u{i}.f0.pt",
             "speaker_embedding_path": f"spk/u{i}.npy",
+            "audio_path": f"wavs/u{i}.wav",
         }
         for value in rel.values():
             _touch(dataset_dir / value)
@@ -108,7 +109,8 @@ def _load_written(dataset_path: Path) -> list:
 
 
 def _assert_trainable(dataset_path: Path, *, optional: bool = False) -> None:
-    """Every utterance's files are found the way training finds them."""
+    """Every utterance's files are found the way training finds them, and the
+    source wav (``audio_path``) is written as an absolute path that exists."""
     utts = _load_written(dataset_path)
     for utt in utts:
         assert PiperDataset._validate_cache_files(utt), utt
@@ -122,6 +124,8 @@ def _assert_trainable(dataset_path: Path, *, optional: bool = False) -> None:
         for key in keys:
             if entry.get(key):
                 assert Path(entry[key]).is_absolute(), (key, entry[key])
+        audio_path = Path(entry["audio_path"])
+        assert audio_path.is_absolute() and audio_path.is_file(), entry
 
 
 def _run_main(module, monkeypatch, argv: list[str]) -> None:
@@ -259,6 +263,56 @@ def test_bilingual_main_copies_bilingual_ja_paths_resolvable(
     for line in dataset_path.read_text("utf-8").splitlines():
         f0_path = json.loads(line)["f0_path"]
         assert Path(f0_path).is_absolute() and Path(f0_path).is_file(), f0_path
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        pytest.param("", id="dataset-relative"),
+        pytest.param("src/", id="cwd-relative-legacy"),
+    ],
+)
+def test_bilingual_main_finds_relative_ja_wav(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prefix: str
+) -> None:
+    """The JA path without ``--ja-already-bilingual`` reads the source wavs.
+    A relative ``audio_path`` is looked up next to the source dataset.jsonl
+    first and in the working directory second, like the copied caches."""
+    ja_map = bilingual.get_japanese_id_map()
+    ids = [ja_map["^"][0], ja_map["a"][0], ja_map["i"][0], ja_map["$"][0]]
+    _write_sine_wav(tmp_path / "src" / "wavs" / "ja0.wav")
+    (tmp_path / "src" / "dataset.jsonl").write_text(
+        json.dumps(
+            {
+                "text": "あい",
+                "audio_path": f"{prefix}wavs/ja0.wav",
+                "speaker": "ja_a",
+                "phoneme_ids": ids,
+                "prosody_features": [None] * len(ids),
+            }
+        )
+        + "\n",
+        "utf-8",
+    )
+    (tmp_path / "libritts").mkdir()
+    monkeypatch.chdir(tmp_path)
+
+    _run_main(
+        bilingual,
+        monkeypatch,
+        [
+            "--ja-dataset",
+            "src/dataset.jsonl",
+            "--en-libritts",
+            "libritts",
+            "--output-dir",
+            "out",
+        ],
+    )
+
+    dataset_path = tmp_path / "out" / "dataset.jsonl"
+    assert len(_load_written(dataset_path)) == 1
+    _assert_trainable(dataset_path)
 
 
 def test_bilingual_main_relative_output_dir_writes_absolute_cache(

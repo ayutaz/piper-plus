@@ -59,6 +59,9 @@ _GPU_SPEC_BATCH_SIZE = 64
 # PiperDataset.load_utterance, so the copies written here must keep resolving.
 SOURCE_CACHE_KEYS = ("audio_norm_path", "audio_spec_path")
 SOURCE_OPTIONAL_PATH_KEYS = ("f0_path", "speaker_embedding_path")
+# The source wav. Training reads the caches, not the wav, so a missing wav is
+# neither an error nor worth a warning (datasets often keep only the caches).
+SOURCE_WAV_KEY = "audio_path"
 
 
 def find_source_path(value: str | None, dataset_dir: Path) -> Path | None:
@@ -90,7 +93,8 @@ def absolutize_source_paths(utt: dict, dataset_dir: Path) -> bool:
     path would resolve elsewhere. Returns False when an audio cache is missing
     (the utterance cannot be trained on). A missing optional file (F0 cache,
     speaker embedding) is written as its dataset-relative path made absolute,
-    which is where training would have looked for it.
+    which is where training would have looked for it; a missing source wav
+    (``audio_path``) is written the same way, without a warning.
     """
     dataset_dir = dataset_dir.absolute()
     for key in SOURCE_CACHE_KEYS:
@@ -107,6 +111,10 @@ def absolutize_source_paths(utt: dict, dataset_dir: Path) -> bool:
             _LOGGER.warning("%s not found: %s", key, value)
             found = dataset_dir / value
         utt[key] = str(found)
+    wav = utt.get(SOURCE_WAV_KEY)
+    if wav:
+        found = find_source_path(wav, dataset_dir)
+        utt[SOURCE_WAV_KEY] = str(found if found is not None else dataset_dir / wav)
     return True
 
 

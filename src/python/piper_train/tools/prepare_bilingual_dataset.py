@@ -23,7 +23,10 @@ from pathlib import Path
 from piper_plus_g2p.encode.id_maps import get_phoneme_id_map
 from piper_plus_g2p.multilingual import MultilingualPhonemizer
 from piper_train.norm_audio import cache_norm_audio, make_silence_detector
-from piper_train.tools.prepare_multilingual_dataset import absolutize_source_paths
+from piper_train.tools.prepare_multilingual_dataset import (
+    absolutize_source_paths,
+    find_source_path,
+)
 
 
 _LOGGER = logging.getLogger("prepare_bilingual")
@@ -146,6 +149,7 @@ def process_ja_dataset(
         return _process_ja_from_bilingual_dataset(ja_jsonl_path, ja_speaker_offset)
 
     ja_id_map = get_japanese_id_map()
+    ja_dataset_dir = ja_jsonl_path.absolute().parent
 
     # ===== Phase 1: Phoneme remapping =====
     phonemized: list[dict] = []
@@ -194,11 +198,19 @@ def process_ja_dataset(
             if speaker not in speaker_ids_seen:
                 speaker_ids_seen[speaker] = len(speaker_ids_seen) + ja_speaker_offset
 
+            # A relative wav path is found the way training resolves paths
+            # (next to dataset.jsonl first, the working directory second) and
+            # carried as absolute; an unfound one stays as-is for the warning.
+            wav_path = utt.get("audio_path", "")
+            found_wav = find_source_path(wav_path, ja_dataset_dir)
+            if found_wav is not None:
+                wav_path = str(found_wav)
+
             # Store intermediate result
             phonemized.append(
                 {
                     "text": utt.get("text", ""),
-                    "wav_path": utt.get("audio_path", ""),
+                    "wav_path": wav_path,
                     "speaker": speaker,
                     "speaker_id": speaker_ids_seen[speaker],
                     "phoneme_ids": new_ids,
