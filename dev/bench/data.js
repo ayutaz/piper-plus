@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798567898866,
+  "lastUpdate": 1798568247569,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -6420,6 +6420,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 216.2,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "926ebe1635f478042a4c72e76c56d4a03fd54466",
+          "message": "fix(train): save the generator as a state_dict so infer_generator loads it (#1532)\n\ntorch 2.6 以降の torch.load の既定 weights_only=True が、export_generator の書く\nnn.Module 全体の pickle を拒み、infer_generator が読めなかった (#1512)。\n\n- export_generator は generator の state_dict と SynthesizerTrn を組み立てる引数\n  (tensor と基本の型だけ) を書く。infer_generator は weights_only=True のまま組み立て直す\n- 組み立ての引数は vits/lightning.py の synthesizer_kwargs に切り出し、学習のモデルと共有する\n- 旧形式のファイルは pickle を解かずに見分け、export_generator での書き直しを案内して止める\n\nCloses #1512",
+          "timestamp": "2026-12-30T02:51:56+09:00",
+          "tree_id": "7c744f09d00424f6616eb47f30fcacf4464eda98",
+          "url": "https://github.com/ayutaz/piper-plus/commit/926ebe1635f478042a4c72e76c56d4a03fd54466"
+        },
+        "date": 1798568245341,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0464,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 11.7,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 13.6,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 332.7,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 215.9,
             "unit": "MB"
           },
           {
