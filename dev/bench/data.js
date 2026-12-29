@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798526510463,
+  "lastUpdate": 1798527587408,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -5983,6 +5983,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Cold Start (en)",
             "value": 478.4,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 227.7,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "9fa60dd2f77a8d62763c50246f1df018317f390e",
+          "message": "feat: map unmapped punctuation and phonemes to existing symbols (#1520)\n\n* feat: map unmapped punctuation and phonemes to existing symbols\n\nja 以外の 5 言語で、多言語の表に無い字句 (語の境界の空白、, . ! ; : —、\npt の ã、es の ʝ、fr の ɥ) は前処理で黙って落ちていた。新しく学習する\nモデルだけ、既にある記号 (# / _ / ɐ̃ / j / y) に割り当てる opt-in を足す。\n別名のキーは phoneme_id_map に canonical と同じ ID で入るので、配布済みの\n版のランタイムも学習と同じ ID を出す。公開済みのモデルは変わらない。\n\n学習側\n- piper_train.tools.phoneme_aliases: 別名のキーを phoneme_id_map に足し、\n  config に phoneme_id_aliases を書く (num_symbols は変えない)。作った\n  データセットを直す remap も持つ\n- preprocess / prepare_multilingual_dataset: --phoneme-aliases\n- add_prosody_features: 表を作り直すので phoneme_id_aliases を消す\n- update_model_config: PUA への書き換えを phoneme_id_aliases にも当てる\n- prepare_single_speaker_finetune: 別名のキーを逆引きから外し、base の\n  キーを PUA 表記で引く (zs-v1 の base で pt の ɐ̃ / en の ɔɪ が止まっていた)\n\n全ランタイム (Python runtime / Rust / Go / C# / C++ / WASM)\n- phoneme_id_aliases を読み込み時に検査する (形、表に無いキー、ID の\n  不一致、canonical が別名になっている連鎖)\n- timing の逆引きで別名のキーを候補から外し、canonical の名前を出す\n- --phoneme-silence に別名のキーを渡したら合成の前に止める\n- Rust G2P の encode_ipa: PAD の ID のトークンの後に PAD を足さない\n\n契約 docs/spec/phoneme-alias-contract.toml、共通 fixture\ntests/fixtures/phoneme_aliases/cases.json (学習側から生成)、台帳の行、\nfixture を読む workflow の paths、Rust の onnx テストのステップを足す。\n.gitignore の test_phoneme*.py に src/python/tests の例外を足す。\n\n* ci: run the phoneme alias tests when their inputs change\n\nWASM の test-webassembly、Rust G2P の g2p-rust-ci、python-tests の paths に、\nテストが開く fixture と zs-v1 の config を足す (check_helper_fixture_triggers)。\n\n* fix(train): write the alias fixture base path with forward slashes\n\nWindows で fixture を作り直すと base_config が `\\` 区切りになり、\ncommit 済みの fixture と一致しなかった (python-tests windows)。",
+          "timestamp": "2026-12-29T15:49:18+09:00",
+          "tree_id": "5e46ec1babcef8f76098b69e4fe5c5a935aac5df",
+          "url": "https://github.com/ayutaz/piper-plus/commit/9fa60dd2f77a8d62763c50246f1df018317f390e"
+        },
+        "date": 1798527585716,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0416,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 10.6,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 11,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 300.7,
             "unit": "ms"
           },
           {
