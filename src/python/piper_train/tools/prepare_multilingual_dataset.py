@@ -1403,6 +1403,24 @@ def main():
         lang_stats["pt"] = len(pt_utts)
         lang_speaker_counts["pt"] = len(pt_speakers)
 
+    if not any(lang_stats.values()):
+        given = ", ".join(
+            f"--{flag} {path}"
+            for flag, path in (
+                ("zh-aishell3", args.zh_aishell3),
+                ("es-cml-tts", args.es_cml_tts),
+                ("fr-cml-tts", args.fr_cml_tts),
+                ("pt-cml-tts", args.pt_cml_tts),
+            )
+            if path
+        )
+        parser.error(
+            f"no utterance to write: --ja-en-dataset {args.ja_en_dataset} gave 0 "
+            "usable JA/EN utterances (each needs phoneme_ids and existing "
+            "audio_norm_path / audio_spec_path) and "
+            + (f"{given} gave 0 utterances" if given else "no new language was given")
+        )
+
     # ===================================================================
     # Phase 3: Write merged dataset
     # ===================================================================

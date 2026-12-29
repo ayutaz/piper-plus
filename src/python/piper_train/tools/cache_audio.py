@@ -13,11 +13,17 @@ uv run python -m piper_train.tools.cache_audio \
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import logging
 import multiprocessing as mp
+import os
+import shutil
+import tempfile
+from collections.abc import Iterator
 from hashlib import sha256
 from pathlib import Path
+from typing import TextIO
 
 import soundfile as sf
 import soxr
@@ -96,6 +102,28 @@ def _process_one(audio_path: str) -> tuple[str, str | None, str | None]:
         return (audio_path, str(norm_path), None)
     except Exception as exc:
         return (audio_path, None, f"{type(exc).__name__}: {exc}")
+
+
+@contextlib.contextmanager
+def _replace_text_file(path: Path) -> Iterator[TextIO]:
+    """Write *path* through a temp file in the same directory, then os.replace.
+
+    A crash while writing leaves the original file as it was (and no temp file).
+    """
+    fd, tmp_name = tempfile.mkstemp(
+        dir=path.parent, prefix=f".{path.name}.", suffix=".tmp"
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            yield f
+            f.flush()
+            os.fsync(f.fileno())
+        shutil.copymode(path, tmp_path)
+        os.replace(tmp_path, path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def main() -> None:
@@ -179,7 +207,7 @@ def main() -> None:
     # Update dataset.jsonl with audio_norm_path and audio_spec_path
     logger.info("Updating %s ...", dataset_path)
     updated_count = 0
-    with open(dataset_path, "w", encoding="utf-8") as f:
+    with _replace_text_file(dataset_path) as f:
         for item in items:
             ap = item.get("audio_path")
             if ap and ap in norm_map:
