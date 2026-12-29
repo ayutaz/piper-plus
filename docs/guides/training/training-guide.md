@@ -359,6 +359,8 @@ uv run python -m piper_train.tools.apply_audit \
 
 大規模データセット（数万発話）では、従来の一体型前処理（~12 utt/s）を3段階に分離することで約5-8倍高速化できます（合計 10-15 分 vs 従来 ~80 分）。
 
+> worker を 2 つ以上使うとき (`preprocess --max-workers`、`cache_audio` / `add_prosody_features` / `prepare_multilingual_dataset` / `prepare_bilingual_dataset` の `--workers`、`audit_dataset` の `--jobs`)、各 worker の torch・BLAS・OpenMP・numexpr・onnxruntime は既定で 1 スレッドで動きます (以前は worker ごとに全コア分のスレッドを作り、96 コアで load average が 3,200 になっていました)。worker あたりのスレッド数を変えるときは `OMP_NUM_THREADS` (torch と OpenMP) / `OPENBLAS_NUM_THREADS` / `MKL_NUM_THREADS` / `VECLIB_MAXIMUM_THREADS` / `NUMEXPR_NUM_THREADS` / `PIPER_PLUS_INTRA_THREADS` (onnxruntime) を指定すると、その値を使います。worker が 1 つのときは変わりません。
+
 ### Stage 1: 音素化（--skip-audio）
 
 ```bash

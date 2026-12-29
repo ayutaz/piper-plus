@@ -15,6 +15,7 @@ from tqdm import tqdm
 from piper_plus_g2p.encode.id_maps import get_phoneme_id_map
 from piper_plus_g2p.encode.pua import map_token
 from piper_plus_g2p.japanese import JapanesePhonemizer
+from piper_train import worker_threads
 
 
 def process_utterance(item: dict) -> dict | None:
@@ -91,7 +92,14 @@ def main():
 
     # 並列処理
     print(f"Processing with {args.workers} workers...")
-    with Pool(args.workers) as pool:
+    with (
+        worker_threads.worker_thread_env(args.workers),
+        Pool(
+            args.workers,
+            # One thread per numerical library in each worker (worker_threads).
+            initializer=worker_threads.pool_initializer(args.workers),
+        ) as pool,
+    ):
         results = list(
             tqdm(
                 pool.imap(process_utterance, items, chunksize=100),

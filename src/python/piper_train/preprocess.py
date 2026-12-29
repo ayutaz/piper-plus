@@ -27,7 +27,7 @@ from piper_plus_g2p.japanese import JapanesePhonemizer
 from piper_plus_g2p.multilingual import MultilingualPhonemizer, UnicodeLanguageDetector
 from piper_plus_g2p.registry import resolve_language_alias
 
-from . import f0_extraction
+from . import f0_extraction, worker_threads
 from .f0_extraction import cache_f0
 from .norm_audio import cache_norm_audio, cache_norm_audio_fast, make_silence_detector
 from .tools.phoneme_aliases import (
@@ -743,8 +743,12 @@ def main() -> None:
         Process(target=target, args=(args, queue_in, queue_out))
         for _ in range(args.max_workers)
     ]
-    for proc in processes:
-        proc.start()
+    # With several workers each one uses one thread per numerical library
+    # (unless the user set OMP_NUM_THREADS etc.): otherwise every worker's
+    # torch / BLAS / onnxruntime starts one thread per core.
+    with worker_threads.worker_thread_env(args.max_workers):
+        for proc in processes:
+            proc.start()
 
     _LOGGER.info(
         "Processing %s utterance(s) with %s worker(s)", num_utterances, args.max_workers
@@ -1023,6 +1027,7 @@ def _cache_f0(args: argparse.Namespace, utt: "Utterance") -> Path | None:
 def phonemize_batch_openjtalk(
     args: argparse.Namespace, queue_in: JoinableQueue, queue_out: Queue
 ):
+    worker_threads.limit_worker_threads(getattr(args, "max_workers", None))
     try:
         if not getattr(args, "debug", False):
             devnull_fd = os.open(os.devnull, os.O_RDWR)
@@ -1293,6 +1298,7 @@ def phonemize_batch_multilingual(
 ):
     """Multilingual (N languages, or one native language) phonemization
     using piper_plus_g2p MultilingualPhonemizer."""
+    worker_threads.limit_worker_threads(getattr(args, "max_workers", None))
     if getattr(args, "phonemizer_languages", None):
         # Single native language: segment like the runtime does and read
         # Latin-script text with this language's rules.
@@ -1315,6 +1321,7 @@ def phonemize_batch_bilingual(
 
     Uses MultilingualPhonemizer with ["ja", "en"] language list.
     """
+    worker_threads.limit_worker_threads(getattr(args, "max_workers", None))
     phonemizer = MultilingualPhonemizer(["ja", "en"])
     _phonemize_batch_multilingual_impl(
         args, queue_in, queue_out, phonemizer, "bilingual"

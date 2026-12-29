@@ -30,6 +30,7 @@ import soxr
 import torch
 from tqdm import tqdm
 
+from piper_train import worker_threads
 from piper_train.norm_audio import _atomic_torch_save, energy_vad_numpy
 
 
@@ -212,11 +213,18 @@ def main() -> None:
     norm_map: dict[str, str] = {}
     fail_count = 0
 
-    with mp.Pool(
-        processes=args.workers,
-        initializer=_worker_init,
-        initargs=(str(cache_dir), args.sample_rate, args.vad_threshold),
-    ) as pool:
+    with (
+        worker_threads.worker_thread_env(args.workers),
+        mp.Pool(
+            processes=args.workers,
+            # One thread per numerical library in each worker (worker_threads).
+            initializer=worker_threads.pool_initializer(
+                args.workers,
+                _worker_init,
+                (str(cache_dir), args.sample_rate, args.vad_threshold),
+            ),
+        ) as pool,
+    ):
         for audio_path, norm_path, err in tqdm(
             pool.imap_unordered(_process_one, audio_paths, chunksize=64),
             total=len(audio_paths),

@@ -30,11 +30,12 @@ import json
 import logging
 import time
 from collections import Counter
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import as_completed
 from hashlib import sha256 as _sha256
 from pathlib import Path
 
 from piper_plus_g2p.encode.pua import map_token as _map_token
+from piper_train import worker_threads
 
 
 _LOGGER = logging.getLogger("prepare_multilingual")
@@ -820,10 +821,8 @@ def phonemize_new_language(
         ]
 
         if workers > 1:
-            with ProcessPoolExecutor(
-                max_workers=workers,
-                initializer=_init_zh_pinyin_worker,
-                initargs=(ALL_LANGUAGES, ml_id_map),
+            with worker_threads.process_pool(
+                workers, _init_zh_pinyin_worker, (ALL_LANGUAGES, ml_id_map)
             ) as executor:
                 futures = {
                     executor.submit(_phonemize_zh_pinyin_batch_worker, b): i
@@ -865,10 +864,8 @@ def phonemize_new_language(
         ]
 
         if workers > 1:
-            with ProcessPoolExecutor(
-                max_workers=workers,
-                initializer=_init_phonemize_worker,
-                initargs=(ALL_LANGUAGES, ml_id_map),
+            with worker_threads.process_pool(
+                workers, _init_phonemize_worker, (ALL_LANGUAGES, ml_id_map)
             ) as executor:
                 futures = {
                     executor.submit(_phonemize_batch_worker, b): i
@@ -1007,7 +1004,7 @@ def cache_audio_parallel(
         ]
 
         resample_results: list[tuple[str, str, str]] = []  # (wav, norm, spec)
-        with ProcessPoolExecutor(max_workers=workers) as executor:
+        with worker_threads.process_pool(workers) as executor:
             futures = {
                 executor.submit(_resample_batch_worker_no_vad, a): i
                 for i, a in enumerate(batch_args)
@@ -1094,7 +1091,7 @@ def cache_audio_parallel(
         ]
 
         if workers > 1:
-            with ProcessPoolExecutor(max_workers=workers) as executor:
+            with worker_threads.process_pool(workers) as executor:
                 futures = {
                     executor.submit(_cache_audio_batch_worker_no_vad, a): i
                     for i, a in enumerate(batch_args)
