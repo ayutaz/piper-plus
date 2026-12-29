@@ -607,8 +607,20 @@ def _jsonl_items(
 
 
 def _ljspeech_items(
-    manifest: Path, split: str, default_language: str, default_corpus: str
+    manifest: Path,
+    split: str,
+    default_language: str,
+    default_corpus: str,
+    *,
+    single_speaker: bool = False,
 ) -> tuple[list[Item], int]:
+    """The rows of an LJSpeech ``metadata.csv``, read as preprocess reads them.
+
+    ``id|text`` or ``id|speaker|text``; with *single_speaker* a third column
+    is LJSpeech's ``id|text|normalized_text`` (the last column is the text,
+    the second is not read). A row preprocess stops on (fewer than 2 or more
+    than 3 columns, an empty id, text or read speaker) counts as invalid.
+    """
     import csv  # noqa: PLC0415
 
     wav_dirs = [manifest.parent / "wav", manifest.parent / "wavs"]
@@ -617,11 +629,16 @@ def _ljspeech_items(
     with open(manifest, encoding="utf-8", newline="") as f:
         # Split on "|" only: a " in the text is literal, not a csv quote.
         for row in csv.reader(f, delimiter="|", quoting=csv.QUOTE_NONE):
-            if len(row) < 2:
+            if not 2 <= len(row) <= 3:
                 invalid += 1
                 continue
             filename, text = row[0], row[-1]
-            speaker = row[1] if len(row) > 2 else "unknown"
+            reads_speaker = len(row) == 3 and not single_speaker
+            speaker = row[1] if reads_speaker else "unknown"
+            read = [filename, text, speaker] if reads_speaker else [filename, text]
+            if any(not value.strip() for value in read):
+                invalid += 1
+                continue
             items.append(
                 Item(
                     id=filename,
@@ -638,10 +655,21 @@ def _ljspeech_items(
 
 
 def read_items(
-    manifest: Path, split: str, default_language: str, default_corpus: str
+    manifest: Path,
+    split: str,
+    default_language: str,
+    default_corpus: str,
+    *,
+    single_speaker: bool = False,
 ) -> tuple[list[Item], int]:
     if manifest.suffix.lower() == ".csv":
-        return _ljspeech_items(manifest, split, default_language, default_corpus)
+        return _ljspeech_items(
+            manifest,
+            split,
+            default_language,
+            default_corpus,
+            single_speaker=single_speaker,
+        )
     return _jsonl_items(manifest, split, default_language, default_corpus)
 
 
@@ -1076,6 +1104,13 @@ def _parser() -> argparse.ArgumentParser:
         "--summary", type=Path, help="summary JSON (default: <output>.summary.json)"
     )
     p.add_argument("--default-language", default="unknown")
+    p.add_argument(
+        "--single-speaker",
+        action="store_true",
+        help="LJSpeech metadata.csv: a 3rd column is the normalized text "
+        "(id|text|normalized_text), not id|speaker|text, as with "
+        "piper_train.preprocess --single-speaker",
+    )
     p.add_argument("--default-corpus", default="unknown")
     p.add_argument("--jobs", type=int, default=1, help="worker processes")
     p.add_argument("--no-f0", action="store_true", help="skip F0 (pyworld)")
@@ -1235,7 +1270,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     inputs_info: list[dict[str, Any]] = []
     for split, path in sources:
         rows, invalid = read_items(
-            path, split, args.default_language, args.default_corpus
+            path,
+            split,
+            args.default_language,
+            args.default_corpus,
+            single_speaker=args.single_speaker,
         )
         items.extend(rows)
         inputs_info.append(

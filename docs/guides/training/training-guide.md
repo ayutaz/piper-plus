@@ -193,6 +193,9 @@ The `metadata.csv` file uses `|` as a delimiter, and has 2 or 3 columns dependin
 There is no header row.
 Lines are split on `|` only: `"` is an ordinary character of the text, not a CSV quote, so a text may start with `"` or leave one unclosed, and it cannot contain `|`.
 A line with fewer than 2 columns (an empty line included) stops preprocessing before any utterance is processed, with status 1 and an error naming the file and line (`<path>:<line>: expected at least 2 columns separated by '|' ...`); fix the line and rerun. It is not skipped, and `--allow-failed-utterances` does not change this: that flag covers utterances the workers could not process, not mistakes in the metadata. The same holds for the `*-metadata.txt` files of `--dataset-format mycroft` (`filename|text|length`). A missing `metadata.csv`, or a dataset in which no utterance is left (for example, every audio file it lists is missing), also exits with status 1. These checks do not depend on `assert`, so they hold under `python -O` too.
+A line with more than 3 columns stops preprocessing the same way (`<path>:<line>: expected at most 3 columns separated by '|' ...`), since a text cannot contain `|`; earlier versions kept the second column as the speaker and the last as the text and dropped the columns between them. The mycroft files have the same limit.
+An empty column that preprocessing reads also stops it with the file and line (`<path>:<line>: empty text (column 2) ...`): the id, the text, and in a multi-speaker dataset the speaker (for mycroft, the filename and the text). A column of only spaces counts as empty.
+When preprocessing stops on any of these errors, it has not created `--output-dir`, the audio cache directory or `config.json`: they are created only after the whole metadata has been read and checked.
 
 For single speaker datasets:
 
@@ -201,6 +204,7 @@ id|text
 ```
 
 where `id` is the name of the WAV file in the `wav` directory. For example, an `id` of `1234` means that `wav/1234.wav` should exist.
+With `--single-speaker`, a line may have a third column, as in the original LJSpeech `id|text|normalized_text`: the last column is the text, and the second is not read.
 
 For multi-speaker datasets:
 
@@ -209,6 +213,7 @@ id|speaker|text
 ```
 
 where `speaker` is the name of the utterance's speaker. Speaker ids will automatically be assigned based on the number of utterances per speaker (speaker id 0 has the most utterances).
+If every line names the same speaker, the dataset is a single-speaker one (no speaker ids, `num_speakers` 1), as with `--single-speaker`.
 
 
 ### Pre-processing
@@ -334,7 +339,7 @@ uv run python -m piper_train.tools.audit_dataset \
   --jobs 8
 ```
 
-- Input: `--dataset-dir` reads `dataset.jsonl` (or an LJSpeech `metadata.csv`) as split `train`; `--manifest SPLIT=PATH` adds more splits. `language` / `corpus` come from the row (`language_id` through `config.json`), else `--default-language` / `--default-corpus`.
+- Input: `--dataset-dir` reads `dataset.jsonl` (or an LJSpeech `metadata.csv`) as split `train`; `--manifest SPLIT=PATH` adds more splits. `language` / `corpus` come from the row (`language_id` through `config.json`), else `--default-language` / `--default-corpus`. A `metadata.csv` is read as `preprocess` reads it: a row `preprocess` stops on (fewer than 2 or more than 3 columns, an empty id, text or speaker) is counted as invalid and not audited, and `--single-speaker` reads a third column as the normalized text (`id|text|normalized_text`) instead of the speaker.
 - Output: `audit.jsonl` has one JSON object per row with `decision`, `reasons`, `metrics`, `missing` (measurements that could not be taken, such as F0 without pyworld), `not_applicable` (checks that do not apply to the file, such as the SNR of an utterance without a pause), `not_run` (ASR, phoneme recognition and forced alignment are not run yet), `duplicates` and `tool` (git commit and threshold version). `missing` and `not_applicable` decide nothing. `audit.summary.json` has the retention rate per split, language, corpus and speaker, the counts of `missing` / `not_applicable`, and the audio / text / speaker overlap between splits.
 - `reject` reasons: missing or unreadable audio, too short, silent, a band-limited recording (`band_cutoff60_low`), a transcript with nothing but punctuation or symbols (`text_empty`, such as `-`, `—` or `.`), and the same audio twice in one split. `review` reasons (provisional thresholds): clipping, low SNR, F0 anomalies, a transcript of one character (`text_too_short`), and the same audio in two splits. The module docstring lists every measurement and where each default comes from.
 - Band: `cutoff60_hz` is the highest frequency within 60 dB of the spectral peak, measured over the active frames only, and a row is rejected below `--cutoff60-min` (8000 Hz). It measures the shape of the recording's band (a low-pass, audio resampled from a lower rate), not how much high-frequency energy the voice has. The 8 kHz default comes from the audit of the train splits in issue #1450 and has not been checked by listening; listen to `reason_examples` in the summary before relying on it. The per-utterance `hi_ratio` and `fmax999` are still recorded, but decide nothing by default: in that audit 98-99 % of the ja / en / zh rows they rejected were normal full-band recordings of short utterances, humming, or low or breathy voices. `--hi-ratio-min 0.0005 --fmax999-min 6000` (the v9 corpus gate) turns them into `review` reasons.
