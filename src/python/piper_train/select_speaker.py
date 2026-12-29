@@ -13,8 +13,11 @@ def main():
 
     assert (args.speaker_number is not None) or (args.speaker_name is not None)
 
-    reader = csv.reader(sys.stdin, delimiter="|")
-    writer = csv.writer(sys.stdout, delimiter="|")
+    # Split and join on "|" only: a " in the text is literal, not a csv quote.
+    reader = csv.reader(sys.stdin, delimiter="|", quoting=csv.QUOTE_NONE)
+    writer = csv.writer(
+        sys.stdout, delimiter="|", quoting=csv.QUOTE_NONE, quotechar=None
+    )
 
     if args.speaker_name is not None:
         for row in reader:
@@ -29,7 +32,9 @@ def main():
             utterances[speaker_id].append((audio, text))
             counts[speaker_id] += 1
 
-        writer = csv.writer(sys.stdout, delimiter="|")
+        writer = csv.writer(
+            sys.stdout, delimiter="|", quoting=csv.QUOTE_NONE, quotechar=None
+        )
         for i, (speaker_id, _count) in enumerate(counts.most_common()):
             if i == args.speaker_number:
                 for row in utterances[speaker_id]:

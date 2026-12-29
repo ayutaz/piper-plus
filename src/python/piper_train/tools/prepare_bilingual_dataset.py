@@ -550,6 +550,13 @@ def process_en_dataset(
         _LOGGER.error("metadata.csv not found at %s", metadata_path)
         return [], {}
 
+    # LJSpeech metadata has no header row: phase 0 counts the same rows that
+    # phase 1 turns into utterances, the first line included.
+    with open(metadata_path, encoding="utf-8") as f:
+        # Split on "|" only: a " in the text is literal, not a csv quote.
+        reader = csv.reader(f, delimiter="|", quoting=csv.QUOTE_NONE)
+        rows = list(reader)
+
     # ===== Phase 0: Speaker analysis (multi_speaker mode) =====
     speaker_counts: dict[str, int] = {}
     selected_speakers: set[str] = set()
@@ -557,16 +564,13 @@ def process_en_dataset(
 
     if multi_speaker:
         _LOGGER.info("Analyzing speakers in LibriTTS-R...")
-        with open(metadata_path, encoding="utf-8") as f:
-            f.readline()  # Skip header
-            for line in f:
-                parts = line.strip().split("|")
-                if len(parts) < 2:
-                    continue
-                audio_filename = parts[0]
-                # Extract speaker ID from filename: "{speaker_id}_{utterance_id}_...wav"
-                speaker_id = audio_filename.split("_")[0]
-                speaker_counts[speaker_id] = speaker_counts.get(speaker_id, 0) + 1
+        for row in rows:
+            if len(row) < 2:
+                continue
+            audio_filename = row[0]
+            # Extract speaker ID from filename: "{speaker_id}_{utterance_id}_...wav"
+            speaker_id = audio_filename.split("_")[0]
+            speaker_counts[speaker_id] = speaker_counts.get(speaker_id, 0) + 1
 
         # Sort speakers by utterance count (descending)
         sorted_speakers = sorted(
@@ -586,6 +590,12 @@ def process_en_dataset(
                 min_utterances_per_speaker,
                 before_filter,
                 len(sorted_speakers),
+            )
+
+        if not sorted_speakers:
+            raise ValueError(
+                f"{metadata_path}: no speaker has at least "
+                f"{max(min_utterances_per_speaker, 1)} utterances"
             )
 
         # Select top N speakers
@@ -618,10 +628,6 @@ def process_en_dataset(
     phonemized: list[dict] = []
     skipped_parse = 0
     skipped_speaker = 0  # NEW
-
-    with open(metadata_path, encoding="utf-8") as f:
-        reader = csv.reader(f, delimiter="|")
-        rows = list(reader)
 
     # Parse rows and filter by speaker + missing wavs
     tasks: list[

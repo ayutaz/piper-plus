@@ -190,6 +190,7 @@ The pre-processing script expects data to be a directory with:
 
 The `metadata.csv` file uses `|` as a delimiter, and has 2 or 3 columns depending on if the dataset has a single or multiple speakers.
 There is no header row.
+Lines are split on `|` only: `"` is an ordinary character of the text, not a CSV quote, so a text may start with `"` or leave one unclosed, and it cannot contain `|`.
 
 For single speaker datasets:
 

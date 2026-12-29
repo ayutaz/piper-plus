@@ -568,6 +568,28 @@ def test_dataset_dir_reads_ljspeech_metadata(tmp_path):
     assert record["decision"] == "keep", record["reasons"]
 
 
+def test_ljspeech_metadata_quotes_are_literal_text(tmp_path):
+    """``"`` is part of the text: no row is merged into another, none loses it."""
+    texts = [
+        '"Hello," she said.',
+        'He said "hi" to me.',
+        '"Never closed, this must not swallow the next lines.',
+        "A plain line after it.",
+    ]
+    root = tmp_path / "lj"
+    lines = []
+    for i, text in enumerate(texts):
+        _write(root / "wavs" / f"u{i}.wav", _speech_like(seed=i + 1))
+        lines.append(f"u{i}|spk|{text}\n")
+    (root / "metadata.csv").write_text("".join(lines), encoding="utf-8")
+    out = tmp_path / "audit.jsonl"
+    assert audit.main(["--dataset-dir", str(root), "--output", str(out)]) == 0
+    records = [json.loads(x) for x in out.read_text("utf-8").splitlines()]
+    assert {r["id"]: r["text"] for r in records} == {
+        f"u{i}": text for i, text in enumerate(texts)
+    }
+
+
 def test_no_input_is_an_error(tmp_path):
     assert audit.main(["--output", str(tmp_path / "x.jsonl")]) == 2
 
