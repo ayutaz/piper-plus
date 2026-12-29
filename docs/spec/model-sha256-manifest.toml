@@ -136,8 +136,8 @@ bytes = 0  # <computed-on-publish>
 # v1.12.0-era 6lang base model. It remains as a compatibility fixture; the
 # current public v2 experimental base is the pinned releases/zs-v1 entry below.
 # MB-iSTFT Decoder で学習され、
-# CPU Decoder 単体で約 2.21x の高速化を達成 (HiFi-GAN 168.2ms → MB-iSTFT
-# 76.2ms / 100 phoneme p50)。これは当時の測定・学習系の記録であり、
+# モデル全体の CPU 推論で約 2.21x の高速化を達成 (100 phoneme の平均で
+# HiFi-GAN 168.2ms → MB-iSTFT 76.2ms)。これは当時の測定・学習系の記録であり、
 # 現行 v2 の新規 FT は下記の pinned releases/zs-v1 を参照してください。
 # ---------------------------------------------------------------------------
 [[models]]
