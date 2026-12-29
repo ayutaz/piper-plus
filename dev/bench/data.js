@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798556135759,
+  "lastUpdate": 1798561373449,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -6258,6 +6258,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 214.6,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "54218ebef715a36b042c7d022d05d5b6c569098e",
+          "message": "fix(train): retry failed utterances and stop preprocess on dropped ones (#1530)\n\nworker の中で例外になった発話は None として捨てられ、1 件でも残れば WARNING だけで\n終了コード 0 で終わっていた (vast.ai の en で 36,070 発話のうち 1 つが黙って欠けた)。\n\n- 例外になった発話は 1 回だけやり直す (タイムアウトはやり直さない)\n- それでも落ちた発話は <output-dir>/failed_utterances.txt に理由と書き、ERROR を出して\n  終了コード 1 にする。--allow-failed-utterances なら WARNING で 0 (全件の失敗は 1 のまま)\n- 例外で抜けた発話の SIGALRM が解除されずに残り、待機中の worker を落としうる不具合を直す",
+          "timestamp": "2026-12-30T01:17:32+09:00",
+          "tree_id": "7bdeb71f3e696c2d9a16311b88881fd8c834399d",
+          "url": "https://github.com/ayutaz/piper-plus/commit/54218ebef715a36b042c7d022d05d5b6c569098e"
+        },
+        "date": 1798561371290,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0569,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 14.5,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 14.9,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 480.2,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 213.9,
             "unit": "MB"
           },
           {
