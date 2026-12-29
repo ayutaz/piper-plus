@@ -226,6 +226,20 @@ void parsePhonemizeConfig(json &configRoot, PhonemizeConfig &phonemizeConfig) {
     }
   }
 
+  // phoneme_id_aliases: {alias key: canonical key}, both phoneme_id_map keys
+  // with the same ids (checkConfigDtypes() refused anything else). An alias
+  // key that names the canonical key's own codepoint (ɐ̃ written both ways)
+  // is not an alias here: skipping it would hide the canonical key.
+  if (const auto* aliases = config_detail::presentMember(configRoot, PHONEME_ID_ALIASES_KEY)) {
+      for (const auto& item : aliases->items()) {
+          const Phoneme alias = configPhonemeCodepoint(item.key());
+          const std::string canonical = item.value().get<std::string>();
+          if (alias != configPhonemeCodepoint(canonical)) {
+              phonemizeConfig.phonemeIdAliases[alias] = canonical;
+          }
+      }
+  }
+
   // phoneme to [phoneme] map
   // Maps phonemes to one or more other phonemes (not normally used).
   if (configRoot.contains("phoneme_map")) {
@@ -1350,15 +1364,14 @@ void synthesize(std::vector<PhonemeId> &phonemeIds,
   // pre-padding ids let "callers see indices aligned with their input", but
   // an index that points at the wrong duration is not alignment.
   if (haveDurations && voice != nullptr) {
-    result.phonemeTimings = extractTimingsFromDurations(
-        paddedDurations, phonemeIds,
-        voice->phonemizeConfig.phonemeIdMap,
-        hopSize,
-        voice->synthesisConfig.sampleRate,
-        voice->phonemizeConfig.phonemeType);
-    result.hasTimingInfo = true;
-    spdlog::debug("Extracted timing for {} phonemes",
-                  result.phonemeTimings.size());
+      // The names skip the phoneme_id_aliases keys (withoutAliasKeys).
+      result.phonemeTimings = extractTimingsFromDurations(
+          paddedDurations, phonemeIds,
+          withoutAliasKeys(voice->phonemizeConfig.phonemeIdMap,
+                           voice->phonemizeConfig.phonemeIdAliases),
+          hopSize, voice->synthesisConfig.sampleRate, voice->phonemizeConfig.phonemeType);
+      result.hasTimingInfo = true;
+      spdlog::debug("Extracted timing for {} phonemes", result.phonemeTimings.size());
   }
 
   // Clean up
@@ -1526,9 +1539,12 @@ void synthesizeFloat(std::vector<PhonemeId> &phonemeIds,
       // here would shadow it (CodeQL cpp/declaration-hides-variable) and
       // recompute the identical value.
       // Padded ids, for the same reason as the int16 path above (#689).
+      // The names skip the phoneme_id_aliases keys (withoutAliasKeys).
       result.phonemeTimings = extractTimingsFromDurations(
-          paddedDurations, phonemeIds, voice->phonemizeConfig.phonemeIdMap, hopSize,
-          voice->synthesisConfig.sampleRate, voice->phonemizeConfig.phonemeType);
+          paddedDurations, phonemeIds,
+          withoutAliasKeys(voice->phonemizeConfig.phonemeIdMap,
+                           voice->phonemizeConfig.phonemeIdAliases),
+          hopSize, voice->synthesisConfig.sampleRate, voice->phonemizeConfig.phonemeType);
       result.hasTimingInfo = true;
 
       spdlog::debug("Extracted timing for {} phonemes", result.phonemeTimings.size());

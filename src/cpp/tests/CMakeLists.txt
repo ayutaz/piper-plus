@@ -2157,6 +2157,85 @@ foreach(_shard RANGE 0 ${_c_api_config_last_shard})
     )
 endforeach()
 
+# ---- test_phoneme_alias_contract: phoneme_id_aliases (#1440) ----
+# docs/spec/phoneme-alias-contract.toml over tests/fixtures/phoneme_aliases/cases.json:
+# token / text ids, the timing names and the [config] load errors through
+# loadVoice and piper_plus_create, and the CLI's --phoneme-silence and load
+# errors through the built piper-plus binary. Same link configuration as
+# test_c_api_config_interpretation.
+add_executable(test_phoneme_alias_contract
+    test_phoneme_alias_contract.cpp
+    ../piper_plus_c_api.cpp
+)
+target_link_libraries(test_phoneme_alias_contract PRIVATE
+    piper_common
+    gtest
+    gtest_main
+)
+target_compile_definitions(test_phoneme_alias_contract PRIVATE
+    PIPER_PLUS_BUILDING_DLL
+    _PIPER_VERSION=${piper_version}
+    PIPER_PLUS_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    PIPER_PLUS_CLI_PATH="$<TARGET_FILE:piper>"
+)
+target_include_directories(test_phoneme_alias_contract PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/..
+    ${CMAKE_BINARY_DIR}/fi/include
+    ${CMAKE_BINARY_DIR}/si/include
+    ${ORT_INCLUDE_DIR}
+    ${CMAKE_BINARY_DIR}/oj/include
+    ${CMAKE_BINARY_DIR}/oj/include/openjtalk
+)
+target_link_directories(test_phoneme_alias_contract PRIVATE
+    ${CMAKE_BINARY_DIR}/fi/lib
+    ${CMAKE_BINARY_DIR}/si/lib
+    ${ORT_LIB_DIR}
+)
+if(WIN32)
+    target_link_libraries(test_phoneme_alias_contract PRIVATE
+        optimized ${CMAKE_BINARY_DIR}/fi/lib/fmt.lib
+        debug ${CMAKE_BINARY_DIR}/fi/lib/fmtd.lib
+        optimized ${CMAKE_BINARY_DIR}/si/lib/spdlog.lib
+        debug ${CMAKE_BINARY_DIR}/si/lib/spdlogd.lib
+        ${ORT_LIB_DIR}/onnxruntime.lib
+    )
+    target_link_libraries(test_phoneme_alias_contract PRIVATE
+        ${CMAKE_BINARY_DIR}/oj/lib/openjtalk.lib)
+else()
+    target_link_libraries(test_phoneme_alias_contract PRIVATE
+        fmt
+        spdlog
+        onnxruntime
+    )
+    target_link_libraries(test_phoneme_alias_contract PRIVATE
+        ${CMAKE_BINARY_DIR}/oj/lib/libopenjtalk.a)
+endif()
+if(TARGET hts_engine_stub)
+    target_link_libraries(test_phoneme_alias_contract PRIVATE hts_engine_stub)
+endif()
+if(UNIX)
+    find_package(Threads REQUIRED)
+    target_link_libraries(test_phoneme_alias_contract PRIVATE Threads::Threads)
+    if(NOT APPLE)
+        target_link_libraries(test_phoneme_alias_contract PRIVATE dl)
+    endif()
+endif()
+if(TARGET fmt_external)
+    add_dependencies(test_phoneme_alias_contract fmt_external)
+endif()
+if(TARGET spdlog_external)
+    add_dependencies(test_phoneme_alias_contract spdlog_external)
+endif()
+if(TARGET openjtalk_external)
+    add_dependencies(test_phoneme_alias_contract openjtalk_external)
+endif()
+add_dependencies(test_phoneme_alias_contract piper)
+add_test(NAME test_phoneme_alias_contract COMMAND test_phoneme_alias_contract)
+set_tests_properties(test_phoneme_alias_contract PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    TIMEOUT 300
+)
+
 # ---- test_cli_config_interpretation: config.json rules through the CLI ----
 # Issues #1071 / #1082: runs the built piper-plus binary (target `piper`)
 # with configs written per case. Needs only gtest and json.hpp itself.

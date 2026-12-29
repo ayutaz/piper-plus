@@ -403,7 +403,7 @@ func TestSynthesizePhonemeSilence_SplitsAndInsertsZeros(t *testing.T) {
 		ProsodyFeatures: make([][3]int64, 8),
 	}
 	out, err := synthesizePhonemeSilence(context.Background(), req,
-		map[string]float64{"a": 0.25}, splitIDMap, 1000, fakePhraseSynth(&calls))
+		map[string]float64{"a": 0.25}, splitIDMap, nil, 1000, fakePhraseSynth(&calls))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -442,7 +442,7 @@ func TestSynthesizePhonemeSilence_PassThrough(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var calls [][]int64
 			req := &SynthesisRequest{PhonemeIDs: []int64{1, 10, 0, 2}}
-			out, err := synthesizePhonemeSilence(context.Background(), req, silence, splitIDMap, 1000, fakePhraseSynth(&calls))
+			out, err := synthesizePhonemeSilence(context.Background(), req, silence, splitIDMap, nil, 1000, fakePhraseSynth(&calls))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -466,7 +466,7 @@ func TestSynthesizePhonemeSilence_Errors(t *testing.T) {
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
-			if _, err := synthesizePhonemeSilence(context.Background(), c.req, c.silence, splitIDMap, 1000, synth); err == nil {
+			if _, err := synthesizePhonemeSilence(context.Background(), c.req, c.silence, splitIDMap, nil, 1000, synth); err == nil {
 				t.Fatal("expected an error")
 			}
 		})

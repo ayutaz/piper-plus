@@ -1,0 +1,1 @@
+- Rust G2P (`piper-plus-g2p`): `PiperEncoder::encode_ipa` no longer adds a pad after a token whose ids are all the pad id (`_`, or an alias key of it such as `,` in a phoneme-alias model), matching the training layout; before, such a token was followed by an extra pad.

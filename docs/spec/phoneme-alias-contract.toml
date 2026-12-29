@@ -1,0 +1,147 @@
+# Phoneme alias contract
+#
+# Models trained with phoneme aliases (opt-in at data preparation:
+# `python -m piper_train.preprocess --phoneme-aliases`, or
+# `python -m piper_train.tools.phoneme_aliases remap` for a prepared dataset)
+# map tokens their phoneme table lacks onto symbols it already has: the
+# word-boundary space of en/es/fr/pt/zh -> `#`, the punctuation `, . ! ; : —`
+# -> `_` (the pause), pt `ã` -> `ɐ̃`, es `ʝ` -> `j`, fr `ɥ` -> `y`. Before this,
+# data preparation dropped those tokens, so such a model never saw a word
+# boundary or a pause outside Japanese. New symbols would change num_symbols
+# (a fine-tune must keep its base's table) and grow the embedding.
+#
+# Canonical implementation: src/python/piper_train/tools/phoneme_aliases.py.
+# Fixture: tests/fixtures/phoneme_aliases/cases.json, generated from the
+# training side by scripts/build_phoneme_alias_fixture.py (`--check` compares).
+#
+# Published models are unchanged: their configs have no phoneme_id_aliases.
+
+[meta]
+spec_version = 1
+issue = "#1440 (Q-series audio quality: punctuation and word boundaries outside Japanese)"
+forward_compat_policy = "strict"
+
+# ---------------------------------------------------------------------------
+# Config
+# ---------------------------------------------------------------------------
+[config]
+# The alias keys are ordinary phoneme_id_map keys pointing at the ids of their
+# canonical key, so every runtime that looks tokens up in the config map
+# encodes them the way training did -- including runtimes released before
+# this contract. num_symbols does not change (it counts ids, not keys).
+map_key = "phoneme_id_map"
+# phoneme_id_aliases: {alias key: canonical key}. Both are phoneme_id_map keys
+# as written in the map (the built-in table stores ɐ̃ as its PUA code point,
+# the zs-v1 config as two code points), with identical id lists.
+aliases_key = "phoneme_id_aliases"
+# A config without phoneme_id_aliases (every published model), or with
+# `phoneme_id_aliases: null`, behaves as before. A present value that is not an object of string -> string, names a
+# key missing from phoneme_id_map, gives an alias other ids than its
+# canonical key, or names a canonical key that is itself an alias (a chain,
+# or an alias pointing at itself: the id would lose its name in the reverse
+# map), is a load error.
+invalid = "load error (piper-plus: config: phoneme_id_aliases: <what is wrong>)"
+
+# ---------------------------------------------------------------------------
+# Encoding
+# ---------------------------------------------------------------------------
+[encoding]
+# Unchanged rule, stated because the aliases rely on it: multilingual layout
+# BOS, PAD, (id, PAD)..., EOS, where an id that is itself PAD gets no extra
+# PAD. A comma (alias of `_`) therefore becomes two PADs in a row. `?` keeps
+# its own id. fixture: token_cases (tokens -> ids) and text_cases
+# (language + text -> ids, through the G2P).
+pad_after_pad = false
+
+# ---------------------------------------------------------------------------
+# Reverse map (phoneme timing names)
+# ---------------------------------------------------------------------------
+[reverse_map]
+# docs/spec/phoneme-timing-contract.toml [reverse_map]: sorted keys, first
+# wins. Keys listed in phoneme_id_aliases are skipped, so an id shows its
+# canonical key: without this, id 0 showed `!`, the `#` id a space and the ɐ̃
+# id `ã` (they sort first). fixture: reverse_map_collisions.
+skip_alias_keys = true
+
+# ---------------------------------------------------------------------------
+# --phoneme-silence
+# ---------------------------------------------------------------------------
+[phoneme_silence]
+# A silence after an alias key would follow every occurrence of its canonical
+# id (`,` is the PAD id, so every PAD), so a --phoneme-silence key listed in
+# phoneme_id_aliases is refused before synthesis with one line that names the
+# key and its canonical key. fixture: phoneme_silence_aliases.
+alias_key = "error (piper-plus: phoneme-silence: '<key>' is an alias of '<canonical>' in this model)"
+# Scope: the --phoneme-silence flag and the phoneme-silence argument of the
+# synthesis APIs. The C++ config's inference.phoneme_silence is written by
+# hand, not by the alias tool, and is not checked.
+
+# ---------------------------------------------------------------------------
+# Consumers
+# ---------------------------------------------------------------------------
+[consumer_defaults]
+fixture = "tests/fixtures/phoneme_aliases/cases.json"
+
+[[consumers]]
+runtime = "Python runtime"
+status = "covered"
+test = "src/python_run/tests/test_phoneme_alias_contract.py"
+entry_points = ["load", "synthesize_with_timing", "build_phoneme_id_reverse_map"]
+
+[[consumers]]
+runtime = ["Rust core", "Rust CLI"]
+status = "covered"
+test = ["src/rust/piper-core/tests/test_phoneme_alias_contract.rs", "src/rust/piper-cli/tests/test_phoneme_alias_contract.rs"]
+entry_points = ["load", "synthesize_with_timing", "synthesize_with_params"]
+
+[[consumers]]
+runtime = ["Go runtime", "Go CLI"]
+status = "covered"
+test = ["src/go/piperplus/phoneme_alias_contract_test.go", "src/go/cmd/piper-plus/phoneme_alias_integration_test.go"]
+entry_points = ["LoadVoice", "Synthesize", "CanonicalPhonemeIDMap"]
+
+[[consumers]]
+runtime = ["C# Core", "C# CLI"]
+status = "covered"
+test = "src/csharp/PiperPlus.Core.Tests/PhonemeAliasContractTests.cs"
+entry_points = ["LoadFromFile", "SynthesizeWithDurations", "CalculateTimingFromConfig", "ThrowIfAliasKey"]
+
+[[consumers]]
+runtime = ["C API", "iOS SPM"]
+status = "covered"
+test = "src/cpp/tests/test_phoneme_alias_contract.cpp"
+entry_points = ["piper_plus_create", "piper_plus_get_phoneme_timing", "loadVoice"]
+
+[[consumers]]
+# PiperPlus encodes es/fr/pt/zh through the Rust WASM WasmPhonemizer, built
+# from the config's phoneme_id_map (src/rust/piper-wasm/src/lib.rs); the
+# text_cases of this test run through it with the real WASM build.
+runtime = ["WASM npm (TTS)", "Rust WASM"]
+status = "covered"
+test = "src/wasm/openjtalk-web/test/js/test-phoneme-alias-contract.js"
+entry_points = ["initialize", "synthesize", "buildPhonemeIdToTokenMap"]
+
+[[consumers]]
+# PiperEncoder::encode_ipa encodes an IPA string with a model's
+# phoneme_id_map (a public API of the piper-plus-g2p crate); it must give the
+# training layout for a map with alias keys (no PAD after a PAD-id token).
+runtime = "Rust G2P"
+status = "covered"
+test = "src/rust/piper-plus-g2p/tests/test_phoneme_alias_encode.rs"
+entry_points = ["encode_ipa"]
+
+[[consumers]]
+runtime = "Go G2P"
+status = "covered"
+test = "src/go/phonemize/phoneme_alias_contract_test.go"
+entry_points = ["PostProcessMultilingualIDs", "PostProcessIDs"]
+
+[[consumers]]
+runtime = ["Python G2P", "WASM npm (G2P)", "Swift G2P", "Kotlin Android"]
+status = "n/a"
+reason = "Read no model config. The encoders that take a phoneme_id_map (Python G2P PiperEncoder is the canonical one the fixture is generated with; the npm Encoder, exercised by the WASM npm (TTS) test) look alias keys up as ordinary keys; Swift G2P and Kotlin return tokens only."
+
+[[consumers]]
+runtime = ["Docker python-inference", "Docker webui"]
+status = "n/a"
+reason = "Encode through piper_train.infer_onnx with the config map (the alias keys are ordinary keys) and name timing entries from the G2P tokens, not from a reverse map; neither has --phoneme-silence."

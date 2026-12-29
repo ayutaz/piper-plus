@@ -1110,7 +1110,9 @@ func sentenceTiming(span piperplus.SentenceSpan, sampleRate, hopLength int, cfg 
 	tokens, resolved := piperplus.ResolveTimingTokens(
 		span.PhonemeIDs,
 		len(span.Durations),
-		cfg.PhonemeIDMap,
+		// Without the phoneme_id_aliases keys, so an id is named by its
+		// canonical key (docs/spec/phoneme-alias-contract.toml [reverse_map]).
+		cfg.CanonicalPhonemeIDMap(),
 		nil,
 	)
 	if !resolved {

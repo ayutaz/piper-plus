@@ -229,6 +229,67 @@ public static class PhonemeSilenceProcessor
         return phrases;
     }
 
+    /// <summary>
+    /// <see cref="SplitAtPhonemeSilence(long[], long[], Dictionary{string, float}, Dictionary{string, int[]}, int)"/>
+    /// with the map of <paramref name="config"/>, after refusing a silence key
+    /// its <c>phoneme_id_aliases</c> lists (<see cref="ThrowIfAliasKey"/>).
+    /// </summary>
+    /// <param name="phonemeIds">Complete phoneme-ID sequence.</param>
+    /// <param name="prosodyFlat">Flat prosody array, or <c>null</c>.</param>
+    /// <param name="phonemeSilence">Phoneme strings to seconds of silence.</param>
+    /// <param name="config">The model's config (<see cref="Config.PiperConfig.PhonemeIdMap"/> and <see cref="Config.PiperConfig.PhonemeIdAliases"/>).</param>
+    /// <param name="sampleRate">Audio sample rate in Hz.</param>
+    /// <returns>An ordered list of <see cref="Phrase"/> segments.</returns>
+    /// <exception cref="ArgumentException">A key of <paramref name="phonemeSilence"/> is an alias key.</exception>
+    public static List<Phrase> SplitAtPhonemeSilenceFromConfig(
+        long[] phonemeIds,
+        long[]? prosodyFlat,
+        Dictionary<string, float> phonemeSilence,
+        Config.PiperConfig config,
+        int sampleRate)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        ThrowIfAliasKey(phonemeSilence, config.PhonemeIdAliases);
+        return SplitAtPhonemeSilence(phonemeIds, prosodyFlat, phonemeSilence, config.PhonemeIdMap, sampleRate);
+    }
+
+    /// <summary>
+    /// Refuses a <c>--phoneme-silence</c> key that the model's
+    /// <c>phoneme_id_aliases</c> lists: its id is its canonical key's id
+    /// (<c>,</c> is the pad id), so a silence after it would follow every
+    /// occurrence of that id (<c>docs/spec/phoneme-alias-contract.toml</c>
+    /// <c>[phoneme_silence]</c>).
+    /// </summary>
+    /// <param name="phonemeSilence">Phoneme strings to seconds of silence.</param>
+    /// <param name="phonemeIdAliases">
+    /// The config's <c>phoneme_id_aliases</c>, or <c>null</c> when it has none.
+    /// </param>
+    /// <exception cref="ArgumentException">
+    /// A key is an alias key; the message is the one line
+    /// <c>piper-plus: phoneme-silence: '&lt;key&gt;' is an alias of '&lt;canonical&gt;' in this model</c>.
+    /// </exception>
+    public static void ThrowIfAliasKey(
+        IReadOnlyDictionary<string, float> phonemeSilence,
+        IReadOnlyDictionary<string, string>? phonemeIdAliases)
+    {
+        ArgumentNullException.ThrowIfNull(phonemeSilence);
+        if (phonemeIdAliases is null || phonemeIdAliases.Count == 0)
+        {
+            return;
+        }
+
+        var aliases = new Dictionary<string, string>(phonemeIdAliases, StringComparer.Ordinal);
+        foreach (string key in phonemeSilence.Keys)
+        {
+            if (aliases.TryGetValue(key, out string? canonical))
+            {
+                // No paramName: the message is the contract line as is.
+                throw new ArgumentException(
+                    $"piper-plus: phoneme-silence: '{key}' is an alias of '{canonical}' in this model");
+            }
+        }
+    }
+
     // ------------------------------------------------------------------
     // Private helpers
     // ------------------------------------------------------------------

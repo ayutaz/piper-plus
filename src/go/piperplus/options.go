@@ -213,7 +213,9 @@ func WithSentenceSilence(seconds float64) SynthesisOption {
 //
 // A non-nil map overrides the [WithPhonemeSilenceLoad] default; an empty
 // non-nil map disables it. A phoneme missing from phoneme_id_map, or a
-// negative or non-finite duration, is an error. Split output carries no
+// negative or non-finite duration, is an error, and so is a key the
+// model's phoneme_id_aliases lists ([PhonemeSilenceAliasError], before any
+// inference; docs/spec/phoneme-alias-contract.toml). Split output carries no
 // single duration tensor, so SynthesisResult.Durations is nil and phoneme
 // timing is unavailable for it.
 func WithPhonemeSilence(m map[string]float64) SynthesisOption {
@@ -376,7 +378,9 @@ func WithoutDurationsWarning() LoadOption {
 // WithPhonemeSilenceLoad sets a default phoneme silence map at model-load time.
 // The map specifies phoneme -> seconds of silence to insert after that phoneme,
 // and applies to Synthesize, SynthesizeStream and SynthesizeFromIDs.
-// This can be overridden per-request via [WithPhonemeSilence].
+// This can be overridden per-request via [WithPhonemeSilence]. A key the
+// model's phoneme_id_aliases lists makes LoadVoice fail with a
+// [PhonemeSilenceAliasError].
 func WithPhonemeSilenceLoad(m map[string]float64) LoadOption {
 	return func(o *LoadOptions) { o.PhonemeSilence = m }
 }

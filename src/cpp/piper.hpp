@@ -61,6 +61,9 @@ struct PhonemizeConfig {
   bool bilingual = false;
   std::optional<std::map<Phoneme, std::vector<Phoneme>>> phonemeMap;
   std::map<Phoneme, std::vector<PhonemeId>> phonemeIdMap;
+  // config.json phoneme_id_aliases (docs/spec/phoneme-alias-contract.toml),
+  // checked by checkConfigDtypes(). Empty for every published model.
+  PhonemeIdAliases phonemeIdAliases;
 
   PhonemeId idPad = 0; // padding (optionally interspersed)
   PhonemeId idBos = 1; // beginning of sentence

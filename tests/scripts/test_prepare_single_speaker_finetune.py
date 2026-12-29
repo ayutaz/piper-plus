@@ -284,3 +284,227 @@ def test_japanese_preprocess_output_without_language_map_maps_to_base_ja(
     assert result["language_id"] == 1
     # The fixture's IDs have the pad layout the multilingual base expects.
     assert result["phoneme_ids"] == [1, 0, 4, 0, 2]
+
+
+# ---------------------------------------------------------------------------
+# Phoneme aliases (docs/spec/phoneme-alias-contract.toml) and the PUA spelling
+# of multi-codepoint keys.
+# ---------------------------------------------------------------------------
+
+ROOT = Path(__file__).resolve().parents[2]
+ZS_V1_CONFIG = ROOT / "huggingface-space/zs-v1/base.onnx.json"
+ALIAS_FIXTURE = ROOT / "tests/fixtures/phoneme_aliases/cases.json"
+PUA_JSON = ROOT / "src/python/g2p/piper_plus_g2p/data/pua.json"
+
+
+def _pua():
+    data = json.loads(PUA_JSON.read_text(encoding="utf-8"))
+    return {e["token"]: chr(int(e["codepoint"], 16)) for e in data["entries"]}
+
+
+def _preprocess_spelling(id_map):
+    """The keys as preprocess's built-in tables write them (PUA code points)."""
+    pua = _pua()
+    return {pua.get(key, key): ids for key, ids in id_map.items()}
+
+
+def _fixture():
+    return json.loads(ALIAS_FIXTURE.read_text(encoding="utf-8"))
+
+
+def _write_dataset(source, config, rows):
+    source.mkdir()
+    (source / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    lines = []
+    for ids, phonemes in rows:
+        lines.append(
+            json.dumps(
+                {
+                    "phoneme_ids": list(ids),
+                    "phonemes": phonemes,
+                    "prosody_features": [None] * len(ids),
+                    "language_id": 0,
+                    "audio_norm_path": "audio.pt",
+                    "audio_spec_path": "audio.spec.pt",
+                }
+            )
+        )
+    (source / "dataset.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    for name in ["audio.pt", "audio.spec.pt"]:
+        (source / name).write_bytes(b"cached audio")
+
+
+def _zs_v1_source_config(*, aliases):
+    """A single-speaker pt dataset config as preprocess writes it for zs-v1."""
+    fixture = _fixture()
+    zs = json.loads(ZS_V1_CONFIG.read_text(encoding="utf-8"))
+    pua = _pua()
+    if aliases:
+        id_map = _preprocess_spelling(fixture["phoneme_id_map"])
+        table = {k: pua.get(v, v) for k, v in fixture["phoneme_id_aliases"].items()}
+    else:
+        id_map = _preprocess_spelling(zs["phoneme_id_map"])
+        table = None
+    config = {
+        "num_speakers": 1,
+        "phoneme_type": "multilingual",
+        "language_id_map": {"pt": 0},
+        "phoneme_id_map": id_map,
+        "num_symbols": 173,
+    }
+    if table is not None:
+        config["phoneme_id_aliases"] = table
+    return config
+
+
+def test_pua_keys_find_the_multi_codepoint_keys_of_the_zs_v1_config(tmp_path):
+    """preprocess spells ``ɐ̃`` / ``ɔɪ`` as PUA; the zs-v1 config as 2 code points.
+
+    The ids are the same, so the alignment must find them (it reported the
+    token absent from the base vocabulary).
+    """
+    zs = json.loads(ZS_V1_CONFIG.read_text(encoding="utf-8"))["phoneme_id_map"]
+    nasal, diphthong = zs["\u0250\u0303"][0], zs["\u0254\u026a"][0]
+    ids = (1, 0, nasal, 0, diphthong, 0, 2)
+    source = tmp_path / "prepared"
+    _write_dataset(source, _zs_v1_source_config(aliases=False), [(ids, None)])
+    module.prepare(source, ZS_V1_CONFIG, tmp_path / "result")
+    result = json.loads((tmp_path / "result/dataset.jsonl").read_text(encoding="utf-8"))
+    assert result["phoneme_ids"] == list(ids)
+
+
+def test_aliased_dataset_on_the_zs_v1_base_gets_the_fixture_aliases(tmp_path):
+    """The base has no aliases: the output config gets them, written as the
+    base spells its keys, exactly as the canonical ``apply_to_config`` does
+    (the fixture is zs-v1 with the aliases applied)."""
+    fixture = _fixture()
+    id_map = fixture["phoneme_id_map"]
+    token = fixture["token_cases"]
+    case = next(c for c in token if c["name"] == "pause_after_pause")
+    source = tmp_path / "prepared"
+    _write_dataset(
+        source,
+        _zs_v1_source_config(aliases=True),
+        [(case["phoneme_ids"], case["tokens"])],
+    )
+    module.prepare(source, ZS_V1_CONFIG, tmp_path / "result")
+    config = json.loads((tmp_path / "result/config.json").read_text(encoding="utf-8"))
+    assert config["phoneme_id_map"] == id_map
+    assert config["phoneme_id_aliases"] == fixture["phoneme_id_aliases"]
+    assert config["num_symbols"] == fixture["num_symbols"]
+    result = json.loads((tmp_path / "result/dataset.jsonl").read_text(encoding="utf-8"))
+    assert result["phoneme_ids"] == case["phoneme_ids"]
+
+
+def _aliased_inputs(tmp_path, *, base_aliases):
+    """Source and base disagree on every id but the pad; the source has aliases."""
+    source_map = {"_": [0], "^": [1], "$": [2], "#": [3], "a": [4]}
+    source_map.update({" ": [3], ",": [0]})
+    source = tmp_path / "prepared"
+    # ^ _ a _ ␠ _ a _ , $   (`,` is the pad: no extra pad after it)
+    _write_dataset(
+        source,
+        {
+            "num_speakers": 1,
+            "language_id_map": {"en": 0},
+            "phoneme_id_map": source_map,
+            "phoneme_id_aliases": {" ": "#", ",": "_"},
+        },
+        [((1, 0, 4, 0, 3, 0, 4, 0, 0, 2), ["a", " ", "a", ","])],
+    )
+    base_map = {"_": [0], "^": [4], "$": [3], "#": [2], "a": [1]}
+    base = {
+        "num_speakers": 3,
+        "num_symbols": 5,
+        "language_id_map": {"en": 0},
+        "phoneme_id_map": base_map,
+        "speaker_id_map": {},
+    }
+    if base_aliases:
+        base["phoneme_id_map"] = {**base_map, " ": [2], ",": [0]}
+        base["phoneme_id_aliases"] = base_aliases
+    (tmp_path / "base.json").write_text(json.dumps(base), encoding="utf-8")
+    return source, tmp_path / "base.json", tmp_path / "result"
+
+
+def test_aliased_dataset_maps_alias_ids_onto_the_base(tmp_path):
+    source, base, output = _aliased_inputs(tmp_path, base_aliases=None)
+    module.prepare(source, base, output)
+    result = json.loads((output / "dataset.jsonl").read_text(encoding="utf-8"))
+    # the boundary is the base's `#` (2); the comma stays two pads in a row
+    assert result["phoneme_ids"] == [4, 0, 1, 0, 2, 0, 1, 0, 0, 3]
+    config = json.loads((output / "config.json").read_text(encoding="utf-8"))
+    assert config["phoneme_id_aliases"] == {" ": "#", ",": "_"}
+    assert config["phoneme_id_map"][" "] == [2]
+    assert config["phoneme_id_map"][","] == [0]
+    assert config["num_symbols"] == 5
+
+
+def test_aliased_base_keeps_its_aliases(tmp_path):
+    source, base, output = _aliased_inputs(tmp_path, base_aliases={" ": "#", ",": "_"})
+    module.prepare(source, base, output)
+    config = json.loads((output / "config.json").read_text(encoding="utf-8"))
+    assert config["phoneme_id_aliases"] == {" ": "#", ",": "_"}
+    assert config["phoneme_id_map"][" "] == [2]
+
+
+def test_rejects_an_alias_the_base_reads_otherwise(tmp_path):
+    source, base, output = _aliased_inputs(tmp_path, base_aliases={" ": "_", ",": "_"})
+    _edit(
+        base,
+        phoneme_id_map={
+            "_": [0],
+            "^": [4],
+            "$": [3],
+            "#": [2],
+            "a": [1],
+            " ": [0],
+            ",": [0],
+        },
+    )
+    with pytest.raises(ValueError, match="alias"):
+        module.prepare(source, base, output)
+    assert not output.exists()
+
+
+def test_rejects_an_alias_whose_canonical_key_the_base_lacks(tmp_path):
+    source, base, output = _aliased_inputs(tmp_path, base_aliases=None)
+    _edit(base, phoneme_id_map={"_": [0], "^": [4], "$": [3], "a": [1], "x": [2]})
+    with pytest.raises(ValueError, match="#"):
+        module.prepare(source, base, output)
+    assert not output.exists()
+
+
+def test_rejects_a_dataset_without_aliases_for_an_aliased_base(tmp_path):
+    """The base was trained with word boundaries; rows whose ``phonemes`` have
+    a space the dataset's table dropped would teach the opposite."""
+    source, base, output = _aliased_inputs(tmp_path, base_aliases={" ": "#", ",": "_"})
+    _edit(
+        source / "config.json",
+        phoneme_id_aliases=None,
+        phoneme_id_map={"_": [0], "^": [1], "$": [2], "#": [3], "a": [4]},
+    )
+    entry = json.loads((source / "dataset.jsonl").read_text(encoding="utf-8"))
+    entry["phoneme_ids"] = [1, 0, 4, 0, 4, 0, 2]  # the space and comma dropped
+    entry["prosody_features"] = [None] * 7
+    (source / "dataset.jsonl").write_text(json.dumps(entry) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"Line 1: .*--phoneme-aliases"):
+        module.prepare(source, base, output)
+    assert not output.exists()
+
+
+def test_dataset_without_alias_tokens_is_accepted_for_an_aliased_base(tmp_path):
+    source, base, output = _aliased_inputs(tmp_path, base_aliases={" ": "#", ",": "_"})
+    _edit(
+        source / "config.json",
+        phoneme_id_aliases=None,
+        phoneme_id_map={"_": [0], "^": [1], "$": [2], "#": [3], "a": [4]},
+    )
+    entry = json.loads((source / "dataset.jsonl").read_text(encoding="utf-8"))
+    entry.update(
+        phoneme_ids=[1, 0, 4, 0, 2], phonemes=["a"], prosody_features=[None] * 5
+    )
+    (source / "dataset.jsonl").write_text(json.dumps(entry) + "\n", encoding="utf-8")
+    module.prepare(source, base, output)
+    config = json.loads((output / "config.json").read_text(encoding="utf-8"))
+    assert config["phoneme_id_aliases"] == {" ": "#", ",": "_"}

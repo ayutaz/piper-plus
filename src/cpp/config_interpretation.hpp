@@ -225,6 +225,65 @@ inline const nlohmann::json* checkedObject(const nlohmann::json& object, const c
 
 }  // namespace config_detail
 
+// ---------------------------------------------------------------------------
+// phoneme_id_aliases (docs/spec/phoneme-alias-contract.toml [config])
+// ---------------------------------------------------------------------------
+
+constexpr const char* PHONEME_ID_ALIASES_KEY = "phoneme_id_aliases";
+
+// {alias key: canonical key}: both keys of phoneme_id_map as written there,
+// with identical id lists, and no canonical key is itself an alias key (no
+// chain, no alias pointing at itself). Absent (or null, the absent key as for the other
+// checked keys) is no aliases, which every published model has. Anything
+// else throws "piper-plus: config: phoneme_id_aliases: <what is wrong>".
+// Run after phoneme_id_map is checked (checkConfigDtypes).
+inline void checkPhonemeIdAliases(const nlohmann::json& configRoot) {
+    const nlohmann::json* aliases =
+        config_detail::presentMember(configRoot, PHONEME_ID_ALIASES_KEY);
+    if (!aliases) return;
+    const std::string prefix = std::string("piper-plus: config: ") + PHONEME_ID_ALIASES_KEY + ": ";
+    if (!aliases->is_object()) {
+        throw std::runtime_error(prefix + "is " + config_detail::jsonTypeName(*aliases) +
+                                 ", expected an object of string -> string");
+    }
+    const nlohmann::json* idMap = config_detail::presentMember(configRoot, "phoneme_id_map");
+    const auto idsOf = [&](const std::string& key) -> const nlohmann::json* {
+        if (!idMap || !idMap->is_object()) return nullptr;
+        const auto it = idMap->find(key);
+        return it == idMap->end() ? nullptr : &*it;
+    };
+    for (const auto& item : aliases->items()) {
+        const std::string& alias = item.key();
+        if (!item.value().is_string()) {
+            throw std::runtime_error(prefix + "'" + alias + "' maps to " +
+                                     config_detail::jsonTypeName(item.value()) +
+                                     ", expected a string");
+        }
+        const std::string canonical = item.value().get<std::string>();
+        const nlohmann::json* aliasIds = idsOf(alias);
+        if (!aliasIds) {
+            throw std::runtime_error(prefix + "alias '" + alias + "' is not a phoneme_id_map key");
+        }
+        const nlohmann::json* canonicalIds = idsOf(canonical);
+        if (!canonicalIds) {
+            throw std::runtime_error(prefix + "canonical key '" + canonical + "' of '" + alias +
+                                     "' is not a phoneme_id_map key");
+        }
+        if (*aliasIds != *canonicalIds) {
+            throw std::runtime_error(prefix + "'" + alias + "' has ids " + aliasIds->dump() +
+                                     ", its canonical key '" + canonical + "' has " +
+                                     canonicalIds->dump());
+        }
+        // The reverse map leaves alias keys out, so a canonical key that is
+        // itself an alias (a chain, or an alias pointing at itself) would
+        // leave its id without a name.
+        if (aliases->contains(canonical)) {
+            throw std::runtime_error(prefix + "canonical key '" + canonical + "' of '" + alias +
+                                     "' is itself an alias");
+        }
+    }
+}
+
 // Refuses a config.json value of the wrong JSON type or range
 // (docs/spec/inference-input-contract.toml [config_file.wrong_dtype]; the
 // canonical is src/python/piper_train/ort_utils.py check_config_dtypes).
@@ -293,6 +352,7 @@ inline void checkConfigDtypes(const nlohmann::json& configRoot) {
             }
         }
     }
+    checkPhonemeIdAliases(configRoot);
 }
 
 // ---------------------------------------------------------------------------

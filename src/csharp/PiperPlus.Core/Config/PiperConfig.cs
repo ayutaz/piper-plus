@@ -39,6 +39,29 @@ public sealed class PiperConfig
     public Dictionary<string, int[]> PhonemeIdMap { get; set; } = null!;
 
     /// <summary>
+    /// config.json's <c>phoneme_id_aliases</c>: alias key to canonical key,
+    /// both <see cref="PhonemeIdMap"/> keys with the same ids
+    /// (<c>docs/spec/phoneme-alias-contract.toml</c>). <c>null</c> when the
+    /// key is absent or null (every published model). The alias keys encode
+    /// like any other key; phoneme timing names an id by its canonical key
+    /// (<see cref="TimingWriter.CalculateTimingFromConfig"/>)
+    /// and <c>--phoneme-silence</c> refuses an alias key
+    /// (<see cref="PhonemeSilenceProcessor.ThrowIfAliasKey"/>).
+    /// </summary>
+    [JsonIgnore]
+    public Dictionary<string, string>? PhonemeIdAliases { get; set; }
+
+    /// <summary>
+    /// config.json's <c>phoneme_id_aliases</c> as written (the default when
+    /// absent), checked and read into <see cref="PhonemeIdAliases"/> by
+    /// <see cref="LoadFromFile"/>.
+    /// </summary>
+    [JsonInclude]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    [JsonPropertyName("phoneme_id_aliases")]
+    internal JsonElement PhonemeIdAliasesJson { get; set; }
+
+    /// <summary>
     /// The <c>audio</c> section. Optional: a config without it, or with
     /// <c>"audio": null</c>, reads as an empty section (sample rate 22050,
     /// the default hop size).
@@ -337,7 +360,87 @@ public sealed class PiperConfig
         config.Inference ??= new InferenceConfig();
 
         ResolvePhonemeType(config.PhonemeType);
+        config.PhonemeIdAliases = ReadPhonemeIdAliases(config.PhonemeIdAliasesJson, config.PhonemeIdMap, path);
     }
+
+    /// <summary>
+    /// config.json's <c>phoneme_id_aliases</c>
+    /// (<c>docs/spec/phoneme-alias-contract.toml</c> <c>[config]</c>):
+    /// <c>null</c> when absent or null; otherwise an object whose keys and
+    /// string values are both <paramref name="idMap"/> keys with the same ids,
+    /// and whose values are not keys of the object (no chain, no alias
+    /// pointing at itself).
+    /// </summary>
+    /// <param name="raw">The raw value (the default when the key is absent).</param>
+    /// <param name="idMap">The config's <c>phoneme_id_map</c>.</param>
+    /// <param name="path">The config path, for the error.</param>
+    /// <returns>Alias key to canonical key (ordinal), or <c>null</c>.</returns>
+    /// <exception cref="InvalidOperationException">
+    /// Any other value, as the line
+    /// <c>piper-plus: config: phoneme_id_aliases: &lt;what is wrong&gt; [&lt;path&gt;]</c>.
+    /// </exception>
+    private static Dictionary<string, string>? ReadPhonemeIdAliases(
+        JsonElement raw, Dictionary<string, int[]> idMap, string path)
+    {
+        if (raw.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null)
+        {
+            return null;
+        }
+
+        if (raw.ValueKind != JsonValueKind.Object)
+        {
+            throw AliasError($"is {ConfigDtypeCheck.JsonTypeName(raw)}, expected an object of strings", path);
+        }
+
+        var aliases = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (JsonProperty entry in raw.EnumerateObject())
+        {
+            string name = QuoteKey(entry.Name);
+            if (entry.Value.ValueKind != JsonValueKind.String)
+            {
+                throw AliasError($"{name} is {ConfigDtypeCheck.JsonTypeName(entry.Value)}, expected a string", path);
+            }
+
+            string canonical = entry.Value.GetString()!;
+            if (!idMap.TryGetValue(entry.Name, out int[]? aliasIds))
+            {
+                throw AliasError($"alias {name} is not a phoneme_id_map key", path);
+            }
+
+            if (!idMap.TryGetValue(canonical, out int[]? canonicalIds))
+            {
+                throw AliasError($"canonical key {QuoteKey(canonical)} of {name} is not a phoneme_id_map key", path);
+            }
+
+            if (!aliasIds.AsSpan().SequenceEqual(canonicalIds))
+            {
+                throw AliasError(
+                    $"{name} has ids {FormatIds(aliasIds)}, its canonical key {QuoteKey(canonical)} has {FormatIds(canonicalIds)}",
+                    path);
+            }
+
+            // The reverse map leaves alias keys out, so a canonical key that
+            // is itself an alias (a chain, or an alias pointing at itself)
+            // would leave its id without a name.
+            if (raw.TryGetProperty(canonical, out _))
+            {
+                throw AliasError($"canonical key {QuoteKey(canonical)} of {name} is itself an alias", path);
+            }
+
+            aliases[entry.Name] = canonical;
+        }
+
+        return aliases;
+    }
+
+    private static InvalidOperationException AliasError(string detail, string path) =>
+        new($"{ErrorPrefix}phoneme_id_aliases: {detail} [{path}]");
+
+    /// <summary>A key as a JSON string (see <see cref="ConfigDtypeCheck.MapKeyPath"/>).</summary>
+    private static string QuoteKey(string key) => ConfigDtypeCheck.MapKeyPath(string.Empty, key)[1..^1];
+
+    private static string FormatIds(int[] ids) =>
+        "[" + string.Join(", ", ids.Select(id => id.ToString(CultureInfo.InvariantCulture))) + "]";
 
     /// <summary>Error prefix of a config.json value the runtime cannot use.</summary>
     internal const string ErrorPrefix = "piper-plus: config: ";

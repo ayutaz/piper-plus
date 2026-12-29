@@ -30,6 +30,7 @@ import {
   DEFAULT_LENGTH_SCALE,
   DEFAULT_NOISE_SCALE,
   DEFAULT_NOISE_W,
+  checkPhonemeIdAliases,
   configSampleRate,
   readConfigResponse,
   resolvePhonemeType,
@@ -1325,9 +1326,12 @@ export class PiperPlus {
    */
   _getPhonemeIdToTokenMap() {
     if (this._phonemeIdToTokenMap === undefined) {
+      // The alias keys of a model trained with phoneme aliases name no id
+      // (phoneme-alias-contract.toml [reverse_map]).
       this._phonemeIdToTokenMap = buildPhonemeIdToTokenMap(
         this._config?.phoneme_id_map ?? null,
-        puaDisplayNames()
+        puaDisplayNames(),
+        checkPhonemeIdAliases(this._config)
       );
     }
     return this._phonemeIdToTokenMap;

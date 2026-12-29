@@ -121,6 +121,10 @@ def main():
         id_map = get_phoneme_id_map("ja")
         config["num_symbols"] = len(id_map)  # 65 (10 special + 55 phonemes)
         config["phoneme_id_map"] = id_map
+        # Every row was re-encoded with this map, which has no alias keys
+        # (docs/spec/phoneme-alias-contract.toml): a phoneme_id_aliases kept
+        # from the input would name keys the map no longer has.
+        config.pop("phoneme_id_aliases", None)
 
         # prosody設定
         config["prosody_num_symbols"] = 11

@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import logging
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 
 
@@ -259,6 +259,7 @@ def _format_srt_timestamp(ms: float) -> str:
 def build_phoneme_id_reverse_map(
     phoneme_id_map: dict[str, list[int]],
     pua_to_multi_char: dict[str, str] | None = None,
+    phoneme_id_aliases: Mapping[str, str] | None = None,
 ) -> dict[int, str]:
     """Build a reverse map from phoneme ID to display name.
 
@@ -271,6 +272,11 @@ def build_phoneme_id_reverse_map(
     pua_to_multi_char:
         Optional mapping from PUA single characters to human-readable
         multi-character names (e.g. ``{"\\uE019": "N_m"}``).
+    phoneme_id_aliases:
+        config.json's ``phoneme_id_aliases`` (alias key -> canonical key).
+        Alias keys are skipped, so an id shows its canonical key
+        (docs/spec/phoneme-alias-contract.toml ``[reverse_map]``): the
+        alias ``" "`` of ``#`` and ``!`` of ``_`` sort before them.
 
     Returns
     -------
@@ -289,6 +295,8 @@ def build_phoneme_id_reverse_map(
     {42: 'U+E019'}
     >>> build_phoneme_id_reverse_map({"\\ue019": [42]}, {"\\ue019": "N_m"})
     {42: 'N_m'}
+    >>> build_phoneme_id_reverse_map({"#": [7], " ": [7]}, None, {" ": "#"})
+    {7: '#'}
     """
     if pua_to_multi_char is None:
         pua_to_multi_char = {}
@@ -301,7 +309,10 @@ def build_phoneme_id_reverse_map(
     # Python str comparison is by code point, which agrees with the UTF-8 byte
     # order Rust/Go sort by and the UTF-16 ordinal order JS/C# sort by for
     # every key that can occur (ASCII .. PUA, all inside the BMP).
+    aliases = phoneme_id_aliases or {}
     for char, ids in sorted(phoneme_id_map.items()):
+        if char in aliases:
+            continue
         # Determine the display name for this character.
         if char in pua_to_multi_char:
             display = pua_to_multi_char[char]

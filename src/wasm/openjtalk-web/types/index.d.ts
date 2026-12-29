@@ -45,6 +45,13 @@ export interface ModelConfig {
   inference?: ModelConfigInference;
   phoneme_id_map: Record<string, number[]>;
   /**
+   * Models trained with phoneme aliases: alias key → canonical key, both
+   * phoneme_id_map keys with the same ids. Absent in published models. A
+   * value that breaks these rules fails PiperPlus.initialize() with
+   * `piper-plus: config: phoneme_id_aliases: ...`.
+   */
+  phoneme_id_aliases?: Record<string, string>;
+  /**
    * Absent = "multilingual". Only "openjtalk", "bilingual" (read as
    * multilingual) and "multilingual" load; any other value fails
    * PiperPlus.initialize() with `piper-plus: config: unsupported-phoneme-type`.
@@ -597,8 +604,13 @@ export const DEFAULT_HOP_LENGTH: number;
  * PUA characters (U+E000–U+F8FF) without an explicit `puaToMultiChar`
  * mapping are rendered as `U+XXXX`.
  *
+ * Keys listed in `phonemeIdAliases` (config.json `phoneme_id_aliases`) are
+ * skipped, so an id shows its canonical key
+ * (docs/spec/phoneme-alias-contract.toml [reverse_map]).
+ *
  * @param phonemeIdMap - Model config's phoneme_id_map
  * @param puaToMultiChar - Optional PUA char → multi-char name mapping
+ * @param phonemeIdAliases - Optional config phoneme_id_aliases (alias key → canonical key)
  * @returns Flat ID → display name map
  *
  * @example
@@ -608,6 +620,7 @@ export const DEFAULT_HOP_LENGTH: number;
 export function buildPhonemeIdToTokenMap(
   phonemeIdMap: Record<string, number[]> | null | undefined,
   puaToMultiChar?: Record<string, string> | null,
+  phonemeIdAliases?: Record<string, string> | null,
 ): Record<number, string>;
 
 // ---------------------------------------------------------------------------

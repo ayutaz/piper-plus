@@ -3472,6 +3472,28 @@
       "placeholders_detected": [],
       "directives_detected": [],
       "env_dependencies": [],
+      "hash_sha1": "30c9419f0139424ef2b1819777786eb186c178ce"
+    },
+    {
+      "file": "docs/guides/training/training-guide.md",
+      "language_raw": "sh",
+      "language": "bash",
+      "category": "executable",
+      "suggested_action": "execution_gate_candidate",
+      "placeholders_detected": [],
+      "directives_detected": [],
+      "env_dependencies": [],
+      "hash_sha1": "da039454cbdc3a1a1b9d015f67140ed5d7db13bd"
+    },
+    {
+      "file": "docs/guides/training/training-guide.md",
+      "language_raw": "sh",
+      "language": "bash",
+      "category": "executable",
+      "suggested_action": "execution_gate_candidate",
+      "placeholders_detected": [],
+      "directives_detected": [],
+      "env_dependencies": [],
       "hash_sha1": "88aa86e83a0e98f72b83731da3cb122cbe8a6d55"
     },
     {

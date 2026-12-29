@@ -48,6 +48,8 @@ on:
       - 'tests/fixtures/g2p/english_normalize_cases.json'
       - 'src/python/g2p/piper_plus_g2p/data/pua.json'
       - 'tests/fixtures/phoneme_timing/**'
+      # Read by the phoneme alias contract tests (docs/spec/phoneme-alias-contract.toml).
+      - 'tests/fixtures/phoneme_aliases/**'
       - 'tests/fixtures/cli/phoneme_silence_args.json'
       # Read by InlinePhonemeContractTests (#1087).
       - 'tests/fixtures/phoneme_input/inline_cases.json'
@@ -130,6 +132,8 @@ on:
       - 'tests/fixtures/g2p/english_normalize_cases.json'
       - 'src/python/g2p/piper_plus_g2p/data/pua.json'
       - 'tests/fixtures/phoneme_timing/**'
+      # Read by the phoneme alias contract tests (docs/spec/phoneme-alias-contract.toml).
+      - 'tests/fixtures/phoneme_aliases/**'
       - 'tests/fixtures/cli/phoneme_silence_args.json'
       # Read by InlinePhonemeContractTests (#1087).
       - 'tests/fixtures/phoneme_input/inline_cases.json'

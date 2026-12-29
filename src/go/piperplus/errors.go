@@ -71,6 +71,9 @@ const (
 	ConfigErrMissingField = "missing-field" // a required field (phoneme_id_map) is absent or empty
 	ConfigErrWrongDtype   = "wrong-dtype"   // a checked key's value has the wrong JSON type
 	ConfigErrOutOfRange   = "out-of-range"  // a checked key's integer is outside its range
+	// ConfigErrPhonemeIDAliases is an invalid phoneme_id_aliases
+	// (docs/spec/phoneme-alias-contract.toml [config]).
+	ConfigErrPhonemeIDAliases = "phoneme_id_aliases"
 )
 
 // ErrConfigWrongDtype and ErrConfigOutOfRange match (errors.Is) a
@@ -99,6 +102,8 @@ func (e *ConfigError) Error() string {
 		return fmt.Sprintf("piperplus: config error %q: %v", e.Path, e.Err)
 	case ConfigErrWrongDtype, ConfigErrOutOfRange:
 		return fmt.Sprintf("piper-plus: config: %s (%v) [%s]", e.Code, e.Err, e.Path)
+	case ConfigErrPhonemeIDAliases:
+		return fmt.Sprintf("piper-plus: config: %s: %v [%s]", e.Code, e.Err, e.Path)
 	}
 	return fmt.Sprintf("piper-plus: config: %s (%s: %v)", e.Code, e.Path, e.Err)
 }

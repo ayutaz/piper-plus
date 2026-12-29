@@ -180,6 +180,33 @@ def load_ja_en_dataset(
     return utterances, speaker_id_map, max_speaker_id
 
 
+def _warn_ja_en_without_aliases(jsonl_path: Path) -> None:
+    """Warn when the reused JA+EN rows were encoded without phoneme aliases.
+
+    The JA+EN rows are copied as they are; ``--phoneme-aliases`` only changes
+    the languages phonemized here. Rows from a dataset prepared without the
+    aliases have no word boundary or pause in English.
+    """
+    config_path = jsonl_path.parent / "config.json"
+    try:
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        config = None
+    if isinstance(config, dict) and config.get("phoneme_id_aliases"):
+        return
+    _LOGGER.warning(
+        "--phoneme-aliases: %s has no phoneme_id_aliases (%s), so its English "
+        "rows are copied with the word-boundary spaces and punctuation dropped. "
+        "Prepare the JA+EN dataset with `python -m piper_train.preprocess "
+        "--phoneme-aliases`, or re-encode it with `python -m "
+        "piper_train.tools.phoneme_aliases remap`, and pass that dataset.",
+        jsonl_path,
+        f"{config_path} is missing or unreadable"
+        if config is None
+        else f"not in {config_path}",
+    )
+
+
 # ---------------------------------------------------------------------------
 # 2. Parse AISHELL-3 data (with pre-computed pinyin extraction)
 # ---------------------------------------------------------------------------
@@ -1288,6 +1315,17 @@ def main():
         action="store_true",
         help="Disable AISHELL-3 pinyin shortcut (use pypinyin instead)",
     )
+    parser.add_argument(
+        "--phoneme-aliases",
+        action="store_true",
+        help="Encode the word-boundary space, the punctuation and pt/es/fr "
+        "tokens the phoneme table lacks with the ids of symbols it has "
+        "(space -> '#', ', . ! ; : \u2014' -> '_', \u00e3 -> \u0250\u0303, "
+        "\u029d -> j, \u0265 -> y) instead of dropping them, and write the "
+        "aliases to config.json (phoneme_id_aliases). num_symbols is "
+        "unchanged. Only for models trained with them; see "
+        "docs/spec/phoneme-alias-contract.toml.",
+    )
     args = parser.parse_args()
 
     # Check that at least one new language is provided
@@ -1314,7 +1352,19 @@ def main():
     from piper_plus_g2p.encode.id_maps import get_phoneme_id_map  # noqa: PLC0415
 
     ml_id_map = get_phoneme_id_map("-".join(sorted(ALL_LANGUAGES)))
-    _LOGGER.info("Multilingual ID map: %d symbols", len(ml_id_map))
+    # Symbols are counted without the alias keys: they share their canonical
+    # key's ids, so num_symbols (the embedding size) does not change.
+    num_symbols = len(ml_id_map)
+    phoneme_id_aliases: dict[str, str] = {}
+    if args.phoneme_aliases:
+        from piper_train.tools.phoneme_aliases import extend_id_map  # noqa: PLC0415
+
+        ml_id_map, phoneme_id_aliases = extend_id_map(ml_id_map)
+        _LOGGER.info(
+            "Phoneme aliases: %s",
+            ", ".join(f"{k!r} -> {v!r}" for k, v in phoneme_id_aliases.items()),
+        )
+    _LOGGER.info("Multilingual ID map: %d symbols", num_symbols)
 
     # Log optimization settings
     _LOGGER.info("=" * 60)
@@ -1340,6 +1390,8 @@ def main():
     ja_en_utts, ja_en_speakers, max_ja_en_speaker_id = load_ja_en_dataset(
         Path(args.ja_en_dataset)
     )
+    if args.phoneme_aliases:
+        _warn_ja_en_without_aliases(Path(args.ja_en_dataset))
 
     all_utterances = list(ja_en_utts)
     all_speaker_map: dict[str, int] = dict(ja_en_speakers)
@@ -1507,7 +1559,7 @@ def main():
         "phoneme_type": "multilingual",
         "phoneme_map": {},
         "phoneme_id_map": ml_id_map,
-        "num_symbols": len(ml_id_map),
+        "num_symbols": num_symbols,
         "num_speakers": num_speakers,
         "speaker_id_map": config_speaker_map,
         # emb_lang の embedding テーブルサイズ。「言語数」ではなく
@@ -1520,6 +1572,8 @@ def main():
         "prosody_num_symbols": 11,
         "prosody_id_map": {str(i): [i] for i in range(11)},
     }
+    if args.phoneme_aliases:
+        config["phoneme_id_aliases"] = phoneme_id_aliases
 
     config_path = output_dir / "config.json"
     with open(config_path, "w", encoding="utf-8") as f:
@@ -1535,7 +1589,7 @@ def main():
     _LOGGER.info("Output: %s", output_dir)
     _LOGGER.info("Total utterances: %d", len(all_utterances))
     _LOGGER.info("Total speakers: %d", num_speakers)
-    _LOGGER.info("Total symbols: %d", len(ml_id_map))
+    _LOGGER.info("Total symbols: %d", num_symbols)
     _LOGGER.info(
         "Languages: %d (%s)", len(active_languages), ", ".join(active_languages)
     )
@@ -1553,7 +1607,7 @@ def main():
         "Config: %s (speakers=%d, symbols=%d, languages=%d)",
         config_path,
         num_speakers,
-        len(ml_id_map),
+        num_symbols,
         len(active_languages),
     )
     _LOGGER.info("Total processing time: %.1f minutes", total_elapsed / 60)

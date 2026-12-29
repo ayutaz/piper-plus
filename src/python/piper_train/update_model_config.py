@@ -85,6 +85,19 @@ def update_phoneme_id_map(config: dict[str, Any], *, strict: bool = True) -> boo
     # Replace the phoneme_id_map
     config["phoneme_id_map"] = new_phoneme_id_map
 
+    # phoneme_id_aliases names phoneme_id_map keys as written in the map
+    # (docs/spec/phoneme-alias-contract.toml [config]): rename them the same
+    # way, or an alias would name a canonical key the map no longer has.
+    aliases = config.get("phoneme_id_aliases")
+    if isinstance(aliases, dict):
+        renamed = {
+            TOKEN2CHAR.get(alias, alias): TOKEN2CHAR.get(canonical, canonical)
+            for alias, canonical in aliases.items()
+        }
+        if renamed != aliases:
+            config["phoneme_id_aliases"] = renamed
+            changes_made = True
+
     return changes_made
 
 

@@ -339,6 +339,28 @@ class TestTrainingStartOptions:
         )
         assert check_start_options("finetune", str(checkpoint), str(aligned)) is None
 
+    def test_finetune_accepts_phoneme_aliases_on_the_base_table(self, tmp_path):
+        """docs/spec/phoneme-alias-contract.toml: alias keys point at ids of
+        the base's table, so the dataset's map without them is the base's."""
+        base = _preprocessed(tmp_path / "base")
+        checkpoint = base / "base.ckpt"
+        checkpoint.touch()
+        dataset = _preprocessed(
+            tmp_path / "data", phoneme_id_map={**PHONEMES, ",": [0], "ã": [3]}
+        )
+        config_path = dataset / "config.json"
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+        config["phoneme_id_aliases"] = {",": "_", "ã": "a"}
+        config_path.write_text(json.dumps(config), encoding="utf-8")
+
+        assert check_start_options("finetune", str(checkpoint), str(dataset)) is None
+
+        # The canonical keys still have to match the base.
+        config["phoneme_id_map"] = {**PHONEMES, "a": [4], ",": [0], "ã": [4]}
+        config_path.write_text(json.dumps(config), encoding="utf-8")
+        error = check_start_options("finetune", str(checkpoint), str(dataset))
+        assert "prepare_single_speaker_finetune.py" in error
+
     def test_find_checkpoints_lists_newest_first(self, tmp_path):
         old = tmp_path / "lightning_logs" / "version_0" / "checkpoints" / "a.ckpt"
         new = tmp_path / "lightning_logs" / "version_1" / "checkpoints" / "b.ckpt"

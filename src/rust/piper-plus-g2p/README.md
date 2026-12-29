@@ -130,7 +130,8 @@ is required; `default-features = false` is sufficient for this API.
   one PUA token in a piper-plus model, or to `t` and `ʃ` in a character-based
   model. Direct multi-character keys are supported as well.
 - Add `BOS, PAD, token IDs, PAD, ..., EOS`. A token may expand to multiple IDs;
-  the PAD is inserted after the whole ID list.
+  the PAD is inserted after the whole ID list. A token whose IDs are the PAD
+  ID (a phoneme alias of `_` such as `,`) gets no extra PAD, as in training.
 - Reject unknown symbols with their UTF-8 byte offset, even when the encoder
   was constructed with `UnknownTokenMode::Skip`.
 - Preserve spaces as word-boundary tokens **only if the model supports them**.

@@ -754,6 +754,11 @@ impl PiperVoice {
         // ストリームなら入力全体の判定 (Issue #1421)。SSML の segment は
         // false (#1080)。
 
+        // --phoneme-silence のキーが別名なら、音素化・推論の前にエラー
+        // (`docs/spec/phoneme-alias-contract.toml` `[phoneme_silence]`)。
+        // 文ごと・SSML の segment ごとに通るが、最初の文で止まる。
+        self.config.check_phoneme_silence(&params.phoneme_silence)?;
+
         // 指定された言語が language_id_map に無ければ音素化の前にエラー
         // (Issue #1019)。pt-BR / pt-PT などは map の "pt" の ID (Issue #1399)。
         // map の無いモデルは None (ID を渡さない)。
@@ -1162,10 +1167,13 @@ pub fn synthesis_timing(
     let Some(ref durations) = result.durations else {
         return Ok(None);
     };
+    // 別名のキーは逆引きの候補にしない (`docs/spec/phoneme-alias-contract.toml`
+    // `[reverse_map]`)。キーを並べて最初を採るため、飛ばさないと PAD が `!`、
+    // `#` の ID が空白、ɐ̃ の ID が `ã` になる。
     let (tokens, resolved) = crate::timing::resolve_timing_tokens(
         result.phoneme_ids.as_deref(),
         durations.len(),
-        &config.phoneme_id_map,
+        &config.phoneme_id_map_without_aliases(),
         None,
     );
     if !resolved {

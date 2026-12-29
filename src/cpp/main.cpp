@@ -896,6 +896,15 @@ int main(int argc, char *argv[]) {
   }
 
   if (runConfig.phonemeSilenceSeconds) {
+      // A key the config lists in phoneme_id_aliases stops the run before
+      // synthesis (docs/spec/phoneme-alias-contract.toml [phoneme_silence]).
+      try {
+          piper::checkPhonemeSilenceAliases(*runConfig.phonemeSilenceSeconds,
+                                            voice.phonemizeConfig.phonemeIdAliases);
+      } catch (const std::invalid_argument& e) {
+          cerr << e.what() << endl;
+          return EXIT_FAILURE;
+      }
     if (!voice.synthesisConfig.phonemeSilenceSeconds) {
       // Overwrite
       voice.synthesisConfig.phonemeSilenceSeconds =
