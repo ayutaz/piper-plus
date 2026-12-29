@@ -8,18 +8,25 @@ from pathlib import Path
 
 import torch
 
+from .generator_file import GeneratorFileError, load_generator
 from .vits.utils import audio_float_to_int16
 from .vits.wavfile import write as write_wav
 
 
 _LOGGER = logging.getLogger("piper_train.infer_generator")
 
+__all__ = ["GeneratorFileError", "load_generator", "main"]
+
 
 def main():
     """Main entry point"""
     logging.basicConfig(level=logging.DEBUG)
     parser = argparse.ArgumentParser(prog="piper_train.infer_generator")
-    parser.add_argument("--model", required=True, help="Path to generator (.pt)")
+    parser.add_argument(
+        "--model",
+        required=True,
+        help="Path to a generator file written by piper_train.export_generator",
+    )
     parser.add_argument("--output-dir", required=True, help="Path to write WAV files")
     parser.add_argument("--sample-rate", type=int, default=22050)
     args = parser.parse_args()
@@ -27,10 +34,12 @@ def main():
     args.output_dir = Path(args.output_dir)
     args.output_dir.mkdir(parents=True, exist_ok=True)
 
-    model = torch.load(args.model)
-
-    # Inference only
-    model.eval()
+    # weights_only=True; a file of the old format (the whole pickled module,
+    # before #1512) is refused with the command that writes it again.
+    try:
+        model = load_generator(args.model)
+    except GeneratorFileError as exc:
+        sys.exit(f"piper_train.infer_generator: {exc}")
 
     for i, line in enumerate(sys.stdin):
         line = line.strip()
@@ -48,7 +57,7 @@ def main():
 
         start_time = time.perf_counter()
         audio = (
-            model(
+            model.infer(
                 text,
                 text_lengths,
                 sid,

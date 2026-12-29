@@ -226,9 +226,10 @@ def test_export_generator_cli_saves_cpu_generator(
     output = tmp_path / "generator.pt"
     _run(monkeypatch, export_generator, [str(gpu_saved_checkpoint()), str(output)])
     loaded_models.assert_on_cpu()
-    # The saved generator is read on the CPU by infer_generator.
-    generator = torch.load(output, map_location="cpu", weights_only=False)
-    assert {p.device.type for p in generator.parameters()} == {"cpu"}
+    # The saved weights are CPU tensors; infer_generator reads them with
+    # weights_only=True (#1512).
+    data = torch.load(output, map_location=None, weights_only=True)
+    assert {t.device.type for t in data["state_dict"].values()} == {"cpu"}
 
 
 def test_infer_cli_synthesizes_from_gpu_saved_checkpoint(

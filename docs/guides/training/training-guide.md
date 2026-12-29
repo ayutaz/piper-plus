@@ -1262,7 +1262,8 @@ It prints a JSON array with one `variant` per file: `legacy`, `canonical`,
 cannot be read (it gets an `error` entry instead of a `variant`). Checkpoints,
 raw state dicts, `export_generator` / TorchScript files and ONNX models
 (including FP16, `--simplify` and the streaming `decoder.onnx`) are accepted. A checkpoint that pickles objects other than tensors and paths
-needs `--trust-checkpoint` (only for files you trust). The tool never replaces
+needs `--trust-checkpoint` (only for files you trust); so does an
+`export_generator` file written before #1512, which pickles the whole module. The tool never replaces
 a legacy bank: the decoder was trained against it, and swapping only the
 synthesis filter makes the audio worse. The rules are in the `[pqmf_variant]`
 table of `docs/spec/checkpoint-compat-contract.toml` (issue #1444).

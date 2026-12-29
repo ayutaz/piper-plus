@@ -5,7 +5,8 @@ from pathlib import Path
 
 import torch
 
-from .vits.lightning import VitsModel
+from .generator_file import save_generator
+from .vits.lightning import VitsModel, synthesizer_kwargs
 
 
 _LOGGER = logging.getLogger("piper_train.export_generator")
@@ -13,9 +14,16 @@ _LOGGER = logging.getLogger("piper_train.export_generator")
 
 def main():
     """Main entry point"""
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(
+        prog="piper_train.export_generator",
+        description=(
+            "Save the generator of a checkpoint for piper_train.infer_generator: "
+            "its state_dict and the arguments that rebuild it, tensors and basic "
+            "types only (read with torch.load(weights_only=True))."
+        ),
+    )
     parser.add_argument("checkpoint", help="Path to model checkpoint (.ckpt)")
-    parser.add_argument("output", help="Path to output model (.pt)")
+    parser.add_argument("output", help="Path to output generator file (.pt)")
 
     parser.add_argument(
         "--debug", action="store_true", help="Print DEBUG messages to the console"
@@ -48,9 +56,9 @@ def main():
     with torch.no_grad():
         model_g.dec.remove_weight_norm()
 
-    model_g.forward = model_g.infer
-
-    torch.save(model_g, args.output)
+    # State dict and constructor arguments only, not the pickled module:
+    # torch 2.6+ loads with weights_only=True and refuses a module (#1512).
+    save_generator(model_g, synthesizer_kwargs(model.hparams), args.output)
 
     _LOGGER.info("Exported model to %s", args.output)
 

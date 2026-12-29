@@ -198,6 +198,38 @@ class CamPPSpeakerEncoder:
         return emb_tensor
 
 
+def synthesizer_kwargs(hparams) -> dict:
+    """Arguments that build the generator (``SynthesizerTrn``) from hparams.
+
+    ``VitsModel`` builds ``model_g`` with these, and ``export_generator``
+    stores them next to the generator state_dict so that ``infer_generator``
+    rebuilds the same module without unpickling Python objects (#1512).
+    """
+    return {
+        "n_vocab": hparams["num_symbols"],
+        "spec_channels": hparams["filter_length"] // 2 + 1,
+        "segment_size": hparams["segment_size"] // hparams["hop_length"],
+        "inter_channels": hparams["inter_channels"],
+        "hidden_channels": hparams["hidden_channels"],
+        "filter_channels": hparams["filter_channels"],
+        "n_heads": hparams["n_heads"],
+        "n_layers": hparams["n_layers"],
+        "kernel_size": hparams["kernel_size"],
+        "p_dropout": hparams["p_dropout"],
+        "resblock": hparams["resblock"],
+        "resblock_kernel_sizes": hparams["resblock_kernel_sizes"],
+        "resblock_dilation_sizes": hparams["resblock_dilation_sizes"],
+        "upsample_rates": hparams["upsample_rates"],
+        "upsample_initial_channel": hparams["upsample_initial_channel"],
+        "upsample_kernel_sizes": hparams["upsample_kernel_sizes"],
+        "n_speakers": hparams["num_speakers"],
+        "n_languages": hparams["num_languages"],
+        "gin_channels": hparams["gin_channels"],
+        "use_sdp": hparams["use_sdp"],
+        "prosody_dim": hparams["prosody_dim"],
+    }
+
+
 class VitsModel(pl.LightningModule):
     def __init__(
         self,
@@ -310,29 +342,7 @@ class VitsModel(pl.LightningModule):
         self.save_hyperparameters()
 
         # Set up models
-        self.model_g = SynthesizerTrn(
-            n_vocab=self.hparams.num_symbols,
-            spec_channels=self.hparams.filter_length // 2 + 1,
-            segment_size=self.hparams.segment_size // self.hparams.hop_length,
-            inter_channels=self.hparams.inter_channels,
-            hidden_channels=self.hparams.hidden_channels,
-            filter_channels=self.hparams.filter_channels,
-            n_heads=self.hparams.n_heads,
-            n_layers=self.hparams.n_layers,
-            kernel_size=self.hparams.kernel_size,
-            p_dropout=self.hparams.p_dropout,
-            resblock=self.hparams.resblock,
-            resblock_kernel_sizes=self.hparams.resblock_kernel_sizes,
-            resblock_dilation_sizes=self.hparams.resblock_dilation_sizes,
-            upsample_rates=self.hparams.upsample_rates,
-            upsample_initial_channel=self.hparams.upsample_initial_channel,
-            upsample_kernel_sizes=self.hparams.upsample_kernel_sizes,
-            n_speakers=self.hparams.num_speakers,
-            n_languages=self.hparams.num_languages,
-            gin_channels=self.hparams.gin_channels,
-            use_sdp=self.hparams.use_sdp,
-            prosody_dim=self.hparams.prosody_dim,
-        )
+        self.model_g = SynthesizerTrn(**synthesizer_kwargs(self.hparams))
         # Tells forward whether the duration loss may train prosody_proj
         # (Issue #1445). configure_optimizers sets it again.
         self.model_g.freeze_dp = bool(getattr(self.hparams, "freeze_dp", False))

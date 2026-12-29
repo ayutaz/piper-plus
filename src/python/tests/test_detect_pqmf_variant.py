@@ -451,7 +451,7 @@ def test_windows_path_metadata(tmp_path):
 
 @pytest.mark.unit
 def test_pickled_module_from_export_generator(tmp_path):
-    """export_generator.py saves the whole generator with torch.save."""
+    """A whole pickled generator (export_generator before #1512)."""
     path = _save(tmp_path, _tiny_generator("legacy"), "generator.pt")
     with pytest.raises(det.DetectionError, match="--trust-checkpoint"):
         det.detect(path)
