@@ -69,7 +69,8 @@ def main():
     if not wav_dir.is_dir():
         wav_dir = dataset_dir / "wavs"
 
-    reader = csv.reader(sys.stdin, delimiter="|")
+    # Split and join on "|" only: a " in the text is literal, not a csv quote.
+    reader = csv.reader(sys.stdin, delimiter="|", quoting=csv.QUOTE_NONE)
 
     text_and_audio = []
     for row in reader:
@@ -101,7 +102,9 @@ def main():
             utts_by_speaker[utt.speaker].append(utt)
 
     is_multispeaker = len(utts_by_speaker) > 1
-    writer = csv.writer(sys.stdout, delimiter="|")
+    writer = csv.writer(
+        sys.stdout, delimiter="|", quoting=csv.QUOTE_NONE, quotechar=None
+    )
 
     speaker_details = {}
     for speaker, utts in utts_by_speaker.items():

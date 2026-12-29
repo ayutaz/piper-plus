@@ -744,6 +744,14 @@ reason = "Windows CI does not install the train extra (torch required to import 
 
 [[entry]]
 runtime = "python"
+test = "src/python/tests/test_ljspeech_metadata_quoting.py*"
+reason_pattern = "^torch required to import preprocess$"
+kind = "harmless"
+platforms = ["windows"]
+reason = "Windows CI does not install the train extra (torch required to import preprocess)."
+
+[[entry]]
+runtime = "python"
 test = "src/python/tests/test_preprocess_failures.py*"
 reason_pattern = "^(?:torch required to import preprocess|pytorch_lightning required)$"
 kind = "harmless"

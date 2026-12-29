@@ -468,7 +468,8 @@ def _ljspeech_items(
     items: list[Item] = []
     invalid = 0
     with open(manifest, encoding="utf-8", newline="") as f:
-        for row in csv.reader(f, delimiter="|"):
+        # Split on "|" only: a " in the text is literal, not a csv quote.
+        for row in csv.reader(f, delimiter="|", quoting=csv.QUOTE_NONE):
             if len(row) < 2:
                 invalid += 1
                 continue

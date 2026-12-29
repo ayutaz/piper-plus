@@ -609,7 +609,8 @@ def process_en_dataset(
     skipped_speaker = 0  # NEW
 
     with open(metadata_path, encoding="utf-8") as f:
-        reader = csv.reader(f, delimiter="|")
+        # Split on "|" only: a " in the text is literal, not a csv quote.
+        reader = csv.reader(f, delimiter="|", quoting=csv.QUOTE_NONE)
         rows = list(reader)
 
     # Parse rows and filter by speaker + missing wavs
