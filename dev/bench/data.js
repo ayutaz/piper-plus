@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798561373449,
+  "lastUpdate": 1798566709155,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -6312,6 +6312,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 213.9,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "63d44a77575f390a22e99bd241d791efb3991cc1",
+          "message": "feat(train): let --init-from-checkpoint start EMA from the loaded weights (#1531)\n\n公開 base に新しい言語を学ばせる比較で、EMA を読み込んだ重みから作り直す設定が要ったが、\n--init-from-checkpoint は ckpt に EMA の状態があれば必ず読むため、EMA の key を消した\nckpt を別に作って回避していた。\n\n- --init-reset-ema: ckpt の EMA の状態を読まず、EMA の影を読み込んだ後の重みから作る\n  (num_updates は 0)。既定は今までどおり EMA を読む\n- --init-from-checkpoint なし、または --no-ema との併用はエラー",
+          "timestamp": "2026-12-30T02:31:06+09:00",
+          "tree_id": "5fe6920605790b05bbe6a07bda773f09b2db956b",
+          "url": "https://github.com/ayutaz/piper-plus/commit/63d44a77575f390a22e99bd241d791efb3991cc1"
+        },
+        "date": 1798566707185,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0549,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 13.8,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 21.5,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 293.1,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 216.1,
             "unit": "MB"
           },
           {
