@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798518665878,
+  "lastUpdate": 1798522969642,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -5826,6 +5826,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 228.8,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "599650b1a1254966750b7c107df4abec413c891b",
+          "message": "fix(train): write absolute dataset paths from relative output dirs (#1518)\n\n* fix(train): write absolute dataset paths from relative output dirs\n\n- preprocess に相対の --output-dir / --cache-dir を渡すと、dataset.jsonl に作業\n  ディレクトリ基準の相対パスが書かれ、学習 (dataset.jsonl 基準で解決) が\n  out/out/cache/... を探して全発話を落としていた。書く側を絶対パスにした\n- cache_audio、prepare_multilingual_dataset、prepare_bilingual_dataset も同じ規則\n  にし、既存データセットのコピーは元の dataset 基準 → 作業ディレクトリ基準の順で\n  探して絶対パスで書く\n- extract_speaker_embedding の話者平均モードは相対の audio_norm_path を dataset\n  基準で読む (--per-utterance と同じ)\n- absolute() を使い resolve() は使わない (キャッシュ id を変えない)\n\n* docs(train): explain how dataset.jsonl paths are resolved in Stage 2\n\n* fix(train): find relative source wavs in the bilingual and copy paths\n\n- prepare_bilingual_dataset の JA 通常経路は audio_path を作業ディレクトリ基準で\n  調べていたため、相対パスでは全発話が Missing wav file で落ちた。dataset 基準\n  → 作業ディレクトリ基準の順で探し、絶対パスで持つ\n- absolutize_source_paths が写す audio_path も絶対パスにする (load_ja_en_dataset と\n  bilingual の --ja-already-bilingual 経路)",
+          "timestamp": "2026-12-29T13:17:35+09:00",
+          "tree_id": "d911708cb609b7b8b16760cdeab1974fcfc77da6",
+          "url": "https://github.com/ayutaz/piper-plus/commit/599650b1a1254966750b7c107df4abec413c891b"
+        },
+        "date": 1798522967882,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0622,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 15.8,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 17.3,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 484.1,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 227.7,
             "unit": "MB"
           },
           {
