@@ -1276,6 +1276,16 @@ per phoneme id). A multilingual generator always gets a language id: absent or
 of another length, stop before that line is synthesized with
 `piper-plus: language_id: ...` / `piper-plus: prosody_features: ...`.
 
+### TorchScript file (`export_torchscript`)
+
+`python -m piper_train.export_torchscript CHECKPOINT.ckpt OUTPUT.ts` traces the
+generator's `infer` with `torch.jit.trace`. Like `export_onnx` and
+`export_generator`, it applies the checkpoint's EMA weights (decoder and
+`spk_proj`) when the checkpoint has them; `--no-ema` keeps the raw weights. The
+PQMF bank is the one `export_onnx` exports (a checkpoint of a
+`--pqmf-bank canonical` run gets the canonical bank). The trace passes no
+speaker embedding, so only single-speaker checkpoints can be traced.
+
 ### Checking the PQMF bank (legacy or canonical)
 
 The MB-iSTFT PQMF filter bank was fixed in 2026-08, but a checkpoint trained
