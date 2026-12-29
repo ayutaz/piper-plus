@@ -167,3 +167,12 @@ inference evidence であり、公開 bundle の品質承認ではない。
 source/runtime CI の成功を、released package `2.0.0`/`2.0.1` の全 runtime/platform
 対応や新しい model alias の存在へ拡張しない。公開 base は引き続き experimental、
 reference-conditioned、quality approval 未承認として扱う。
+
+## 2026-12-29: SHA256SUMS の改行
+
+公開 revision `3620ed788667cb76f08bd6cf2db8152c1f4c8bd1` の `releases/zs-v1/SHA256SUMS` は改行が CRLF で、
+Linux の `sha256sum -c SHA256SUMS` がそのままでは失敗する (ファイル名の後ろに `\r` が付く)。
+改行だけを LF にした版を HF commit `8edf97ff68697619547dc5c657480c38a133ee70` で上げた。
+列挙するハッシュは変えておらず、`manifest.json` も SHA256SUMS のハッシュを持たないので、ほかのファイルは変えていない。
+文書と配布のコードは引き続き `3620ed78` を固定しているので、その revision で照合するときは
+`tr -d '\r' < SHA256SUMS | sha256sum -c` を使う。
