@@ -1,4 +1,5 @@
 use serde::{Deserialize, Deserializer};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -118,6 +119,16 @@ pub struct VoiceConfig {
     #[serde(default)]
     pub phoneme_id_map: PhonemeIdMap,
 
+    /// config.json の任意キー `phoneme_id_aliases` (別名のキー -> 正規のキー、
+    /// 無ければ空)。どちらも `phoneme_id_map` のキーで、ID 列は同じ
+    /// (`docs/spec/phoneme-alias-contract.toml` `[config]`)。読み込み時に
+    /// [`check_phoneme_id_aliases`] が検査する。逆引き (timing の表示名) は
+    /// 別名のキーを飛ばし ([`VoiceConfig::phoneme_id_map_without_aliases`])、
+    /// `--phoneme-silence` は別名のキーを拒む
+    /// ([`VoiceConfig::check_phoneme_silence`])。
+    #[serde(default)]
+    pub phoneme_id_aliases: HashMap<String, String>,
+
     #[serde(default = "default_num_languages")]
     pub num_languages: usize,
 
@@ -191,6 +202,7 @@ impl Default for VoiceConfig {
             num_symbols: 0,
             phoneme_type: PhonemeType::default(),
             phoneme_id_map: PhonemeIdMap::new(),
+            phoneme_id_aliases: HashMap::new(),
             num_languages: default_num_languages(),
             language_id_map: HashMap::new(),
             speaker_id_map: HashMap::new(),
@@ -662,6 +674,78 @@ pub fn check_config_dtypes(
     Ok(())
 }
 
+/// Prefix of the `phoneme_id_aliases` load errors
+/// (`docs/spec/phoneme-alias-contract.toml` `[config]` `invalid`).
+pub const PHONEME_ID_ALIASES_ERROR_PREFIX: &str = "piper-plus: config: phoneme_id_aliases: ";
+
+/// Check config.json's `phoneme_id_aliases`
+/// (`docs/spec/phoneme-alias-contract.toml` `[config]`): absent or null is no
+/// aliases; otherwise it is an object of string -> string whose keys (alias
+/// keys) and values (canonical keys) are `phoneme_id_map` keys, each alias
+/// key has the same id list as its canonical key, and no canonical key is
+/// itself an alias (a chain, or an alias pointing at itself, would leave the
+/// id without a name in the reverse map). The first wrong entry is
+/// the error, `piper-plus: config: phoneme_id_aliases: <what is wrong>`.
+pub fn check_phoneme_id_aliases(
+    config: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(), String> {
+    use serde_json::Value;
+    let aliases = match config.get("phoneme_id_aliases") {
+        None | Some(Value::Null) => return Ok(()),
+        Some(Value::Object(aliases)) => aliases,
+        Some(other) => {
+            return Err(format!(
+                "{PHONEME_ID_ALIASES_ERROR_PREFIX}the value is {}, expected an object of \
+                 string -> string",
+                config_json_type(other)
+            ));
+        }
+    };
+    let id_map = config.get("phoneme_id_map").and_then(Value::as_object);
+    let ids = |key: &str| id_map.and_then(|map| map.get(key));
+    for (alias, canonical) in aliases {
+        let Value::String(canonical) = canonical else {
+            return Err(format!(
+                "{PHONEME_ID_ALIASES_ERROR_PREFIX}{} is {}, expected a string",
+                config_map_key_path("phoneme_id_aliases", alias),
+                config_json_type(canonical)
+            ));
+        };
+        let quoted =
+            |key: &str| serde_json::to_string(key).unwrap_or_else(|_| format!("\"{key}\""));
+        if aliases.contains_key(canonical.as_str()) {
+            return Err(format!(
+                "{PHONEME_ID_ALIASES_ERROR_PREFIX}the canonical key {} (of {}) is itself an alias",
+                quoted(canonical),
+                quoted(alias)
+            ));
+        }
+        let Some(alias_ids) = ids(alias) else {
+            return Err(format!(
+                "{PHONEME_ID_ALIASES_ERROR_PREFIX}the alias key {} is not a phoneme_id_map key",
+                quoted(alias)
+            ));
+        };
+        let Some(canonical_ids) = ids(canonical) else {
+            return Err(format!(
+                "{PHONEME_ID_ALIASES_ERROR_PREFIX}the canonical key {} (of {}) is not a \
+                 phoneme_id_map key",
+                quoted(canonical),
+                quoted(alias)
+            ));
+        };
+        if alias_ids != canonical_ids {
+            return Err(format!(
+                "{PHONEME_ID_ALIASES_ERROR_PREFIX}{} has the ids {alias_ids}, its canonical key \
+                 {} has {canonical_ids}",
+                quoted(alias),
+                quoted(canonical)
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Drop the checked keys whose value is null (a null checked key is the
 /// absent key, D5), so serde gives them their default. `phoneme_type` and
 /// `speaker_embedding_dim` are not touched (their own rules read null).
@@ -741,13 +825,21 @@ impl VoiceConfig {
                 config_json_type(&value)
             )));
         };
-        check_config_dtypes(&map).map_err(|line| PiperError::InvalidConfig {
-            reason: match path {
-                Some(p) => format!("{line} [{}]", p.display()),
-                None => line,
-            },
-        })?;
+        check_config_dtypes(&map)
+            .and_then(|()| check_phoneme_id_aliases(&map))
+            .map_err(|line| PiperError::InvalidConfig {
+                reason: match path {
+                    Some(p) => format!("{line} [{}]", p.display()),
+                    None => line,
+                },
+            })?;
         drop_null_checked_keys(&mut map);
+        if map
+            .get("phoneme_id_aliases")
+            .is_some_and(serde_json::Value::is_null)
+        {
+            map.remove("phoneme_id_aliases");
+        }
         serde_json::from_value(serde_json::Value::Object(map)).map_err(|e| {
             let message = e.to_string();
             if message.contains(CONFIG_ERROR_PREFIX) {
@@ -1022,6 +1114,47 @@ impl VoiceConfig {
         check_speaker_id(id, self.num_speakers)
     }
 
+    /// `phoneme_id_map` without the keys listed in `phoneme_id_aliases`: the
+    /// map the phoneme id reverse map (timing names) is built from, so an id
+    /// shows its canonical key (`docs/spec/phoneme-alias-contract.toml`
+    /// `[reverse_map]`). Borrowed when the config has no aliases.
+    pub fn phoneme_id_map_without_aliases(&self) -> Cow<'_, PhonemeIdMap> {
+        if self.phoneme_id_aliases.is_empty() {
+            return Cow::Borrowed(&self.phoneme_id_map);
+        }
+        Cow::Owned(
+            self.phoneme_id_map
+                .iter()
+                .filter(|(key, _)| !self.phoneme_id_aliases.contains_key(*key))
+                .map(|(key, ids)| (key.clone(), ids.clone()))
+                .collect(),
+        )
+    }
+
+    /// `--phoneme-silence` keys against this model
+    /// (`docs/spec/phoneme-alias-contract.toml` `[phoneme_silence]`): a key
+    /// listed in `phoneme_id_aliases` would put the silence after every
+    /// occurrence of its canonical id (`,` is the PAD id), so it is
+    /// `piper-plus: phoneme-silence: '<key>' is an alias of '<canonical>' in
+    /// this model` before synthesis. With several, the first key in sorted
+    /// order is named.
+    pub fn check_phoneme_silence(&self, silence: &HashMap<String, f32>) -> Result<(), PiperError> {
+        let mut keys: Vec<&String> = silence
+            .keys()
+            .filter(|key| self.phoneme_id_aliases.contains_key(*key))
+            .collect();
+        keys.sort();
+        match keys.first() {
+            Some(key) => Err(PiperError::InvalidArgument {
+                reason: format!(
+                    "piper-plus: phoneme-silence: '{key}' is an alias of '{}' in this model",
+                    self.phoneme_id_aliases[*key]
+                ),
+            }),
+            None => Ok(()),
+        }
+    }
+
     /// The bound a phoneme id must be below
     /// (`docs/spec/inference-input-contract.toml` `[phoneme_ids.jsonl]`
     /// `upper_bound`): `num_symbols` when it is > 0, else the largest id in
@@ -1244,6 +1377,42 @@ mod tests {
         }"#;
         let config: VoiceConfig = serde_json::from_str(json).unwrap();
         assert!(config.validate().is_ok());
+    }
+
+    /// `phoneme_id_aliases` absent or null is no aliases
+    /// (`docs/spec/phoneme-alias-contract.toml` `[config]`); a valid table is
+    /// kept, and the reverse-map input drops its keys.
+    #[test]
+    fn phoneme_id_aliases_absent_null_and_kept() {
+        let base = r#""phoneme_id_map": {"_": [0], "^": [1], "$": [2], ",": [0], "a": [10]}"#;
+        for extra in ["", r#", "phoneme_id_aliases": null"#] {
+            let config = VoiceConfig::from_json_str(&format!("{{{base}{extra}}}")).unwrap();
+            assert!(config.phoneme_id_aliases.is_empty(), "{extra}");
+            assert!(matches!(
+                config.phoneme_id_map_without_aliases(),
+                Cow::Borrowed(_)
+            ));
+        }
+        let config = VoiceConfig::from_json_str(&format!(
+            r#"{{{base}, "phoneme_id_aliases": {{",": "_"}}}}"#
+        ))
+        .unwrap();
+        assert_eq!(config.phoneme_id_aliases[","], "_");
+        let map = config.phoneme_id_map_without_aliases();
+        assert!(!map.contains_key(",") && map.contains_key("_"));
+        let silence = HashMap::from([(",".to_string(), 0.3)]);
+        assert_eq!(
+            config
+                .check_phoneme_silence(&silence)
+                .unwrap_err()
+                .to_string(),
+            "invalid argument: piper-plus: phoneme-silence: ',' is an alias of '_' in this model"
+        );
+        assert!(
+            config
+                .check_phoneme_silence(&HashMap::from([("_".to_string(), 0.3)]))
+                .is_ok()
+        );
     }
 
     #[test]

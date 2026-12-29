@@ -733,6 +733,20 @@ internal static partial class Program
                         Environment.ExitCode = 1;
                         return Environment.ExitCode;
                     }
+
+                    // A key the model's phoneme_id_aliases lists is refused
+                    // before the model is read, with one contract line
+                    // (docs/spec/phoneme-alias-contract.toml [phoneme_silence]).
+                    try
+                    {
+                        PhonemeSilenceProcessor.ThrowIfAliasKey(phonemeSilenceMap, config?.PhonemeIdAliases);
+                    }
+                    catch (ArgumentException ex)
+                    {
+                        Console.Error.WriteLine(ex.Message);
+                        Environment.ExitCode = 1;
+                        return Environment.ExitCode;
+                    }
                 }
 
                 // ============================================================
@@ -1442,7 +1456,7 @@ internal static partial class Program
                             (ids, prosody) => SynthesizeWithPhonemeSilence(
                                 piperSession, ids, prosody,
                                 speaker, languageId, noiseScale, lengthScale, noiseW,
-                                phonemeSilenceMap, config.PhonemeIdMap, sampleRate,
+                                phonemeSilenceMap, config, sampleRate,
                                 speakerEmbedding, timingSink: null, model.HopSize),
                             sampleRate,
                             sentenceSilence);
@@ -1487,7 +1501,7 @@ internal static partial class Program
                                 model, textInput,
                                 segment => InlinePhonemeAssembler.EncodeText(segment, phonemizer, phonemeIdMap),
                                 speaker, languageId, effectiveNoiseScale, effectiveLengthScale, effectiveNoiseW,
-                                phonemeSilenceMap, config.PhonemeIdMap, sentenceSilence,
+                                phonemeSilenceMap, config, sentenceSilence,
                                 speakerEmbedding, coreLogger);
                         }
                         catch (Exception ex)
@@ -1550,7 +1564,7 @@ internal static partial class Program
                                 return SynthesizeWithPhonemeSilence(
                                     piperSession, ids, prosody,
                                     speaker, languageId, noiseScale, lengthScale, noiseW,
-                                    phonemeSilenceMap, config.PhonemeIdMap, sampleRate,
+                                    phonemeSilenceMap, config, sampleRate,
                                     speakerEmbedding, sentenceTiming, model.HopSize, () => timingUnavailable = true);
                             },
                             sampleRate,
@@ -1635,7 +1649,7 @@ internal static partial class Program
                                     SynthesizeWithPhonemeSilence(
                                         piperSession, phonemeIdsLong, null,
                                         speaker, languageId, noiseScale, lengthScale, noiseW,
-                                        phonemeSilenceMap, config.PhonemeIdMap, sampleRate,
+                                        phonemeSilenceMap, config, sampleRate,
                                         speakerEmbedding, string.IsNullOrEmpty(outputTimingPath) ? null : timingEntries.AddRange, model.HopSize, () => timingUnavailable = true),
                                     sentenceSilence,
                                     sampleRate);
@@ -1928,7 +1942,7 @@ internal static partial class Program
                                         (ids, prosody) => SynthesizeWithPhonemeSilence(
                                             piperSession, ids, prosody,
                                             entrySpeaker, uttLanguageId, noiseScale, lengthScale, noiseW,
-                                            phonemeSilenceMap, config.PhonemeIdMap, sampleRate,
+                                            phonemeSilenceMap, config, sampleRate,
                                             uttSpeakerEmbedding, timingSink: null, model.HopSize),
                                         sampleRate,
                                         sentenceSilence);
@@ -2005,7 +2019,7 @@ internal static partial class Program
                                             uttPhonemizer!, segment,
                                             uttPhonemizer!.GetPhonemeIdMap() ?? config.PhonemeIdMap),
                                         uttSpeaker, uttLanguageId, effectiveNoiseScale, effectiveLengthScale, effectiveNoiseW,
-                                        phonemeSilenceMap, config.PhonemeIdMap, sentenceSilence,
+                                        phonemeSilenceMap, config, sentenceSilence,
                                         uttSpeakerEmbedding, coreLogger);
 
                                     // Segmented: no aligned durations for this line's timing file.
@@ -2032,7 +2046,7 @@ internal static partial class Program
                                         (ids, prosody, sentenceTiming) => SynthesizeWithPhonemeSilence(
                                             piperSession, ids, prosody,
                                             textSpeaker, uttLanguageId, noiseScale, lengthScale, noiseW,
-                                            phonemeSilenceMap, config.PhonemeIdMap, sampleRate,
+                                            phonemeSilenceMap, config, sampleRate,
                                             textEmbedding, sentenceTiming, model.HopSize, () => timingUnavailable = true),
                                         sampleRate,
                                         sentenceSilence,
@@ -2046,7 +2060,7 @@ internal static partial class Program
                                         SynthesizeWithPhonemeSilence(
                                             piperSession, phonemeIdsLong, prosodyFlat,
                                             uttSpeaker, uttLanguageId, noiseScale, lengthScale, noiseW,
-                                            phonemeSilenceMap, config.PhonemeIdMap, sampleRate,
+                                            phonemeSilenceMap, config, sampleRate,
                                             uttSpeakerEmbedding, string.IsNullOrEmpty(outputTimingPath) ? null : timingEntries.AddRange, model.HopSize, () => timingUnavailable = true),
                                         sentenceSilence,
                                         sampleRate);
@@ -2153,7 +2167,7 @@ internal static partial class Program
         float lengthScale,
         float noiseW,
         Dictionary<string, float>? phonemeSilenceMap,
-        Dictionary<string, int[]> phonemeIdMap,
+        PiperConfig config,
         float sentenceSilence,
         float[]? speakerEmbedding,
         ILogger logger)
@@ -2171,7 +2185,7 @@ internal static partial class Program
                 return SynthesizeWithPhonemeSilence(
                     segmentSession, ids, model.HasProsody ? prosody : null,
                     speaker, languageId, noiseScale, lengthScale * rate, noiseW,
-                    phonemeSilenceMap, phonemeIdMap, model.SampleRate,
+                    phonemeSilenceMap, config, model.SampleRate,
                     speakerEmbedding, timingSink: null, model.HopSize);
             });
     }
@@ -2202,7 +2216,7 @@ internal static partial class Program
         float? lengthScale,
         float? noiseW,
         Dictionary<string, float>? phonemeSilenceMap,
-        Dictionary<string, int[]> phonemeIdMap,
+        PiperConfig config,
         int sampleRate,
         float[]? speakerEmbedding,
         Action<List<TimingWriter.PhonemeTimingEntry>>? timingSink,
@@ -2242,14 +2256,14 @@ internal static partial class Program
                 return synthesis.Audio;
             }
 
-            timingSink(TimingWriter.CalculateTiming(phonemeIdsLong, synthesis.Durations, phonemeIdMap, sampleRate, hopSize));
+            timingSink(TimingWriter.CalculateTimingFromConfig(phonemeIdsLong, synthesis.Durations, config, sampleRate, hopSize));
             return synthesis.Audio;
         }
 
         // Split at phoneme silence boundaries
-        List<PhonemeSilenceProcessor.Phrase> phrases = PhonemeSilenceProcessor.SplitAtPhonemeSilence(
+        List<PhonemeSilenceProcessor.Phrase> phrases = PhonemeSilenceProcessor.SplitAtPhonemeSilenceFromConfig(
             phonemeIdsLong, prosodyFlat,
-            phonemeSilenceMap, phonemeIdMap, sampleRate);
+            phonemeSilenceMap, config, sampleRate);
 
         var segments = new List<(short[] Audio, int SilenceSamples)>();
         int totalLength = 0;
@@ -2289,7 +2303,7 @@ internal static partial class Program
                 else
                 {
                     float offsetMs = (float)totalLength / sampleRate * 1000;
-                    var entries = TimingWriter.CalculateTiming(phraseIds, synthesis.Durations, phonemeIdMap, sampleRate, hopSize);
+                    var entries = TimingWriter.CalculateTimingFromConfig(phraseIds, synthesis.Durations, config, sampleRate, hopSize);
                     timingSink(entries.Select(e => e with { StartMs = e.StartMs + offsetMs, EndMs = e.EndMs + offsetMs }).ToList());
                 }
 

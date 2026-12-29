@@ -247,7 +247,9 @@ function own(object, key) {
  * - `num_speakers` / `num_languages` / `num_symbols`: integers >= 0;
  * - `speaker_id_map` / `language_id_map`: objects of integers >= 0;
  * - `phoneme_id_map`: an object of arrays of integers >= 0;
- * - `phoneme_map`: an object of arrays of strings.
+ * - `phoneme_map`: an object of arrays of strings;
+ * - `phoneme_id_aliases`: checkPhonemeIdAliases() (its own
+ *   `piper-plus: config: phoneme_id_aliases:` line).
  *
  * Every integer is at most 2^31 - 1. A boolean is never a number, and a
  * number written with a fraction or an exponent (`2.0`, known from the
@@ -322,6 +324,73 @@ export function checkConfigDtypes(config, sources = configNumberSources) {
       });
     }
   }
+  checkPhonemeIdAliases(config);
+}
+
+/** The config key of the phoneme aliases (docs/spec/phoneme-alias-contract.toml). */
+export const PHONEME_ID_ALIASES_KEY = "phoneme_id_aliases";
+const PHONEME_ID_ALIASES_ERROR_PREFIX = `${CONFIG_ERROR_PREFIX}${PHONEME_ID_ALIASES_KEY}: `;
+
+function phonemeIdAliasesError(detail) {
+  const error = new Error(`${PHONEME_ID_ALIASES_ERROR_PREFIX}${detail}`);
+  error.code = PHONEME_ID_ALIASES_KEY;
+  return error;
+}
+
+/**
+ * config.json's `phoneme_id_aliases` (alias key -> canonical key) of a model
+ * trained with phoneme aliases (docs/spec/phoneme-alias-contract.toml
+ * [config]): both keys are phoneme_id_map keys as written in the map, with
+ * the same id list. An absent or null value is `{}` (every published model).
+ * A value that is not an object of string -> string, names a key missing
+ * from phoneme_id_map, gives an alias other ids than its canonical key, or
+ * names a canonical key that is itself an alias (a chain, or an alias of
+ * itself: the reverse map skips alias keys, so the id would lose its name)
+ * throws `piper-plus: config: phoneme_id_aliases: <what is wrong>` (the
+ * lines of the Python runtime's check_phoneme_id_aliases). checkConfigDtypes()
+ * calls it after phoneme_id_map is checked, so every loader refuses it
+ * before the model is read.
+ * @param {object|null|undefined} config
+ * @returns {Record<string, string>} The aliases.
+ * @throws {Error} `piper-plus: config: phoneme_id_aliases: ...`.
+ */
+export function checkPhonemeIdAliases(config) {
+  const aliases =
+    config === null || config === undefined ? undefined : own(config, PHONEME_ID_ALIASES_KEY);
+  if (aliases === null || aliases === undefined) {
+    return {};
+  }
+  if (typeof aliases !== "object" || Array.isArray(aliases)) {
+    throw phonemeIdAliasesError(`is ${configJsonType(aliases)}, expected an object of strings`);
+  }
+  const idMap = own(config, "phoneme_id_map") ?? {};
+  for (const [alias, canonical] of Object.entries(aliases)) {
+    const name = jsonStringLiteral(alias);
+    if (typeof canonical !== "string") {
+      throw phonemeIdAliasesError(`${name} is ${configJsonType(canonical)}, expected a string`);
+    }
+    const target = jsonStringLiteral(canonical);
+    if (!Object.hasOwn(idMap, alias)) {
+      throw phonemeIdAliasesError(`alias ${name} is not a phoneme_id_map key`);
+    }
+    if (!Object.hasOwn(idMap, canonical)) {
+      throw phonemeIdAliasesError(`canonical key ${target} of ${name} is not a phoneme_id_map key`);
+    }
+    const ids = idMap[alias];
+    const canonicalIds = idMap[canonical];
+    if (ids.length !== canonicalIds.length || ids.some((id, i) => id !== canonicalIds[i])) {
+      throw phonemeIdAliasesError(
+        `${name} has ids [${ids.join(", ")}], its canonical key ${target} has ` +
+          `[${canonicalIds.join(", ")}]`
+      );
+    }
+    if (Object.hasOwn(aliases, canonical)) {
+      // The reverse map skips alias keys: a canonical key that is an alias
+      // (a chain, or an alias of itself) would leave the id without a name.
+      throw phonemeIdAliasesError(`canonical key ${target} of ${name} is itself an alias`);
+    }
+  }
+  return { ...aliases };
 }
 
 /**

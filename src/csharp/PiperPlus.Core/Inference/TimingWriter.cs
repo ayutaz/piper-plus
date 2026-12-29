@@ -75,7 +75,40 @@ public static class TimingWriter
         float[] durations,
         Dictionary<string, int[]> phonemeIdMap,
         int sampleRate,
-        int hopSize = ShortTextProcessor.DefaultHopSize)
+        int hopSize = ShortTextProcessor.DefaultHopSize) =>
+        CalculateTimingCore(phonemeIds, durations, phonemeIdMap, phonemeIdAliases: null, sampleRate, hopSize);
+
+    /// <summary>
+    /// <see cref="CalculateTiming(long[], float[], Dictionary{string, int[]}, int, int)"/>
+    /// with the map and the <c>phoneme_id_aliases</c> of
+    /// <paramref name="config"/>: an id is named by its canonical key, never by
+    /// an alias key that sorts before it
+    /// (<c>docs/spec/phoneme-alias-contract.toml</c> <c>[reverse_map]</c>).
+    /// </summary>
+    /// <param name="phonemeIds">Phoneme ID sequence that was fed to the model.</param>
+    /// <param name="durations">Frame counts from the model's <c>durations</c> output.</param>
+    /// <param name="config">The model's config (<see cref="Config.PiperConfig.PhonemeIdMap"/> and <see cref="Config.PiperConfig.PhonemeIdAliases"/>).</param>
+    /// <param name="sampleRate">Audio sample rate in Hz.</param>
+    /// <param name="hopSize">Spectrogram hop size in samples.</param>
+    /// <returns>Ordered list of <see cref="PhonemeTimingEntry"/> for non-special phonemes.</returns>
+    public static List<PhonemeTimingEntry> CalculateTimingFromConfig(
+        long[] phonemeIds,
+        float[] durations,
+        Config.PiperConfig config,
+        int sampleRate,
+        int hopSize)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        return CalculateTimingCore(phonemeIds, durations, config.PhonemeIdMap, config.PhonemeIdAliases, sampleRate, hopSize);
+    }
+
+    private static List<PhonemeTimingEntry> CalculateTimingCore(
+        long[] phonemeIds,
+        float[] durations,
+        Dictionary<string, int[]> phonemeIdMap,
+        IReadOnlyDictionary<string, string>? phonemeIdAliases,
+        int sampleRate,
+        int hopSize)
     {
         ArgumentNullException.ThrowIfNull(phonemeIds);
         ArgumentNullException.ThrowIfNull(durations);
@@ -105,7 +138,7 @@ public static class TimingWriter
         }
 
         // Build reverse map: phoneme ID -> human-readable string.
-        Dictionary<long, string> idToString = BuildReverseIdMap(phonemeIdMap);
+        Dictionary<long, string> idToString = BuildReverseIdMap(phonemeIdMap, phonemeIdAliases);
 
         // frame_time_ms = (hop_size / sample_rate) * 1000
         // — see docs/spec/phoneme-timing-contract.toml [calculation].
@@ -312,9 +345,17 @@ public static class TimingWriter
     /// so the public API surface is unchanged.
     /// </remarks>
     internal static Dictionary<long, string> BuildReverseIdMap(
-        Dictionary<string, int[]> phonemeIdMap)
+        Dictionary<string, int[]> phonemeIdMap,
+        IReadOnlyDictionary<string, string>? phonemeIdAliases = null)
     {
         var reverse = new Dictionary<long, string>(phonemeIdMap.Count);
+
+        // Keys listed in phoneme_id_aliases are skipped, so an id shows its
+        // canonical key (docs/spec/phoneme-alias-contract.toml [reverse_map]):
+        // the alias keys `!`, ` ` and `ã` sort before `_`, `#` and `ɐ̃`.
+        HashSet<string>? aliasKeys = phonemeIdAliases is { Count: > 0 }
+            ? new HashSet<string>(phonemeIdAliases.Keys, StringComparer.Ordinal)
+            : null;
 
         // Keys are SORTED, not taken in insertion order, so that "first" in
         // first-wins means the same thing in all six runtimes
@@ -327,7 +368,7 @@ public static class TimingWriter
         foreach ((string? phonemeStr, int[]? ids) in
                  phonemeIdMap.OrderBy(kv => kv.Key, StringComparer.Ordinal))
         {
-            if (ids is { Length: > 0 })
+            if (ids is { Length: > 0 } && aliasKeys?.Contains(phonemeStr) != true)
             {
                 // Resolve PUA single-char keys to human-readable multi-char tokens.
                 string display = phonemeStr;

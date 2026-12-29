@@ -82,3 +82,8 @@ static PiperPlus.Core.Inference.SsmlSynthesizer.Synthesize(string! ssml, int sam
 PiperPlus.Core.Inference.PiperModel.NumSpeakers.get -> int
 PiperPlus.Core.Inference.PiperModel.ValidateSpeakerId(int speakerId) -> void
 PiperPlus.Core.Config.PiperConfig.PhonemeIdUpperBound.get -> long?
+PiperPlus.Core.Config.PiperConfig.PhonemeIdAliases.get -> System.Collections.Generic.Dictionary<string!, string!>?
+PiperPlus.Core.Config.PiperConfig.PhonemeIdAliases.set -> void
+static PiperPlus.Core.Inference.PhonemeSilenceProcessor.SplitAtPhonemeSilenceFromConfig(long[]! phonemeIds, long[]? prosodyFlat, System.Collections.Generic.Dictionary<string!, float>! phonemeSilence, PiperPlus.Core.Config.PiperConfig! config, int sampleRate) -> System.Collections.Generic.List<PiperPlus.Core.Inference.PhonemeSilenceProcessor.Phrase>!
+static PiperPlus.Core.Inference.PhonemeSilenceProcessor.ThrowIfAliasKey(System.Collections.Generic.IReadOnlyDictionary<string!, float>! phonemeSilence, System.Collections.Generic.IReadOnlyDictionary<string!, string!>? phonemeIdAliases) -> void
+static PiperPlus.Core.Inference.TimingWriter.CalculateTimingFromConfig(long[]! phonemeIds, float[]! durations, PiperPlus.Core.Config.PiperConfig! config, int sampleRate, int hopSize) -> System.Collections.Generic.List<PiperPlus.Core.Inference.TimingWriter.PhonemeTimingEntry!>!

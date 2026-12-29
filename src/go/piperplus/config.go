@@ -59,6 +59,7 @@ type VoiceConfig struct {
 	PhonemeType       PhonemeType         `json:"phoneme_type,omitempty"`
 	PhonemeMap        map[string][]string `json:"phoneme_map,omitempty"`
 	PhonemeIDMap      map[string][]int64  `json:"phoneme_id_map"`
+	PhonemeIDAliases  map[string]string   `json:"phoneme_id_aliases,omitempty"` // alias key -> canonical key (docs/spec/phoneme-alias-contract.toml); nil when absent
 	NumSymbols        int                 `json:"num_symbols"`
 	NumSpeakers       int                 `json:"num_speakers"`
 	SpeakerIDMap      map[string]int64    `json:"speaker_id_map,omitempty"` // optional display names
@@ -163,6 +164,12 @@ type LanguageConfig struct {
 // the keys the contract does not check (dataset, espeak, language,
 // piper_version, prosody_*, audio.quality, unknown keys) never stop the
 // config, whatever their type.
+//
+// A "phoneme_id_aliases" value that is not an object of string -> string,
+// names a key missing from phoneme_id_map or gives an alias other ids than
+// its canonical key is ConfigErrPhonemeIDAliases, with the message
+// "piper-plus: config: phoneme_id_aliases: <what is wrong> [<path>]"
+// (docs/spec/phoneme-alias-contract.toml [config]); null is the absent key.
 func LoadConfig(path string) (*VoiceConfig, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -225,6 +232,14 @@ func LoadConfig(path string) (*VoiceConfig, error) {
 		}
 		return nil, ce
 	}
+
+	// After phoneme_id_map is known (docs/spec/phoneme-alias-contract.toml
+	// [config]).
+	aliases, err := parsePhonemeIDAliases(top["phoneme_id_aliases"], cfg.PhonemeIDMap)
+	if err != nil {
+		return nil, &ConfigError{Path: path, Err: err, Code: ConfigErrPhonemeIDAliases}
+	}
+	cfg.PhonemeIDAliases = aliases
 
 	return cfg, nil
 }

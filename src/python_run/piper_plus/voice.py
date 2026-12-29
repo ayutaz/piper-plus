@@ -2423,7 +2423,9 @@ class PiperVoice:
             # Build reverse map for phoneme display names
             pua_reverse = {chr(v): k for k, v in FIXED_PUA_MAPPING.items()}
             reverse_map = build_phoneme_id_reverse_map(
-                self.config.phoneme_id_map, pua_reverse
+                self.config.phoneme_id_map,
+                pua_reverse,
+                self.config.phoneme_id_aliases,
             )
 
             sentence_phonemes = (

@@ -30,6 +30,11 @@ from piper_plus_g2p.registry import resolve_language_alias
 from . import f0_extraction
 from .f0_extraction import cache_f0
 from .norm_audio import cache_norm_audio, cache_norm_audio_fast, make_silence_detector
+from .tools.phoneme_aliases import (
+    CONFIG_KEY as _ALIASES_KEY,
+    apply_to_config as _apply_phoneme_aliases,
+    canonical_keys as _canonical_keys,
+)
 
 
 _DIR = Path(__file__).parent
@@ -305,13 +310,20 @@ def build_config(
     sample_rate: int,
     num_speakers: int,
     speaker_id_map: dict[str, int],
+    phoneme_aliases: bool = False,
 ) -> dict:
-    """``config.json`` for *plan* (same keys and order as before #995)."""
+    """``config.json`` for *plan* (same keys and order as before #995).
+
+    With *phoneme_aliases*, the alias keys of
+    :mod:`piper_train.tools.phoneme_aliases` are added to ``phoneme_id_map``
+    and listed in ``phoneme_id_aliases`` (appended last); ``num_symbols`` is
+    unchanged. Without it the config is what it was.
+    """
     has_japanese = plan.phoneme_type in (
         PhonemeType.OPENJTALK,
         PhonemeType.BILINGUAL,
     ) or (plan.lang_parts is not None and "ja" in plan.lang_parts)
-    return {
+    config = {
         "dataset": dataset_name,
         "audio": {
             "sample_rate": sample_rate,
@@ -329,7 +341,7 @@ def build_config(
         "phoneme_type": plan.phoneme_type.value,
         "phoneme_map": {},
         "phoneme_id_map": plan.phoneme_id_map,
-        "num_symbols": len(plan.phoneme_id_map),
+        "num_symbols": _num_symbols(plan.phoneme_id_map, {}),
         "num_speakers": num_speakers,
         "speaker_id_map": speaker_id_map,
         "piper_version": _VERSION,
@@ -351,6 +363,14 @@ def build_config(
             else {}
         ),
     }
+    if phoneme_aliases:
+        _apply_phoneme_aliases(config)
+    return config
+
+
+def _num_symbols(id_map: dict[str, list[int]], aliases: dict[str, str]) -> int:
+    """Number of symbols of *id_map*: its keys less the alias keys."""
+    return len(_canonical_keys(id_map, aliases))
 
 
 def check_output_dir(output_dir: Path, config: dict) -> None:
@@ -377,10 +397,20 @@ def check_output_dir(output_dir: Path, config: dict) -> None:
         existing_type != config["phoneme_type"]
         or existing.get("phoneme_id_map") != config["phoneme_id_map"]
     ):
+        existing_symbols = _num_symbols(
+            existing.get("phoneme_id_map") or {},
+            existing.get(_ALIASES_KEY) or {},
+        )
+        existing_aliases = (
+            f", phoneme aliases {'on' if existing.get(_ALIASES_KEY) else 'off'}"
+            if bool(existing.get(_ALIASES_KEY)) != bool(config.get(_ALIASES_KEY))
+            else ""
+        )
         raise LanguageError(
             f"{existing_path} was preprocessed with another phoneme set "
-            f"(phoneme_type {existing_type!r}, {len(existing.get('phoneme_id_map') or {})}"
-            f" symbols); dataset.jsonl is appended to, so use a new --output-dir."
+            f"(phoneme_type {existing_type!r}, {existing_symbols} symbols"
+            f"{existing_aliases}); dataset.jsonl is appended to, so use a new "
+            "--output-dir."
         )
 
 
@@ -491,6 +521,17 @@ def main() -> None:
         "(~50x faster, default: enabled). Use --no-energy-vad to "
         "fall back to Silero VAD.",
     )
+    parser.add_argument(
+        "--phoneme-aliases",
+        action="store_true",
+        help="Encode tokens the phoneme table lacks as symbols it already "
+        "has: the word-boundary space -> '#', the punctuation , . ! ; : and "
+        "em dash -> '_' (pause), pt 'ã' -> 'ɐ̃', es 'ʝ' -> 'j', fr 'ɥ' -> 'y'. "
+        "Without it they are dropped. num_symbols does not change; the alias "
+        "keys go into config.json (phoneme_id_map, phoneme_id_aliases). For "
+        "newly trained models only: published models were trained without "
+        "them. Contract: docs/spec/phoneme-alias-contract.toml",
+    )
     args = parser.parse_args()
 
     if args.tashkeel:
@@ -557,10 +598,11 @@ def main() -> None:
     args.phonemizer_languages = plan.phonemizer_languages
     args.default_latin_language = plan.default_latin_language
     _LOGGER.info(
-        "Using %s phonemization for %s (%s symbols)",
+        "Using %s phonemization for %s (%s symbols%s)",
         plan.phoneme_type.value,
         plan.language_code,
-        len(plan.phoneme_id_map),
+        _num_symbols(plan.phoneme_id_map, {}),
+        ", phoneme aliases" if args.phoneme_aliases else "",
     )
 
     # Convert to paths and create output directories
@@ -616,11 +658,15 @@ def main() -> None:
         sample_rate=args.sample_rate,
         num_speakers=len(speaker_counts),
         speaker_id_map=speaker_ids,
+        phoneme_aliases=args.phoneme_aliases,
     )
     try:
         check_output_dir(args.output_dir, config)
     except LanguageError as exc:
         parser.error(str(exc))
+    # The workers encode with the config's map (alias keys included), so the
+    # dataset's ids are the ones the runtimes produce from this config.
+    args.phoneme_id_map = config["phoneme_id_map"]
 
     with open(args.output_dir / "config.json", "w", encoding="utf-8") as config_file:
         json.dump(config, config_file, ensure_ascii=True, indent=4)

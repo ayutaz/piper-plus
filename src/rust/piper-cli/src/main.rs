@@ -1500,6 +1500,16 @@ fn run() -> Result<()> {
         voice_config.check_speaker_id(sid)?;
     }
 
+    // --phoneme-silence のキーが別名 (`phoneme_id_aliases`) なら、モデルを読む前に
+    // `piper-plus: phoneme-silence: '<key>' is an alias of '<canonical>' in this model`
+    // で止める (`docs/spec/phoneme-alias-contract.toml` `[phoneme_silence]`、全入力モード)。
+    voice_config
+        .check_phoneme_silence(&parse_phoneme_silence(&cli.phoneme_silence)?)
+        .map_err(|e| match e {
+            piper_plus::PiperError::InvalidArgument { reason } => anyhow::anyhow!(reason),
+            other => anyhow::anyhow!(other),
+        })?;
+
     // --text / --batch はテキストを phoneme_id_map で ID にする: 無ければ
     // モデルを読む前に `piper-plus: config: missing-field` で止める。
     if (cli.text.is_some() || cli.batch.is_some())

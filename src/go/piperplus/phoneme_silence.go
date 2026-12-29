@@ -148,6 +148,10 @@ func effectivePhonemeSilence(perRequest, loadDefault map[string]float64) map[str
 // It mirrors the Rust runtime (piper-core/src/segments.rs) and the phrase
 // rule of docs/spec/phoneme-timing-contract.toml [concatenation.silence].
 //
+// A silence key that aliases (the config's phoneme_id_aliases) lists is a
+// *PhonemeSilenceAliasError before any inference
+// (docs/spec/phoneme-alias-contract.toml [phoneme_silence]).
+//
 // Splitting works with models without a duration output. The joined audio
 // has no single model duration tensor, so Durations and PhonemeIDs are left
 // nil rather than fabricated (timing output is unavailable for it).
@@ -156,6 +160,7 @@ func synthesizePhonemeSilence(
 	req *SynthesisRequest,
 	silence map[string]float64,
 	idMap map[string][]int64,
+	aliases map[string]string,
 	sampleRate int,
 	synthesize func(context.Context, *SynthesisRequest) (*SynthesisResult, error),
 ) (*SynthesisResult, error) {
@@ -165,6 +170,9 @@ func synthesizePhonemeSilence(
 	}
 	if len(silence) == 0 {
 		return synthesize(ctx, req)
+	}
+	if err := checkPhonemeSilenceAliases(silence, aliases); err != nil {
+		return nil, err
 	}
 
 	type boundary struct {

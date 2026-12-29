@@ -123,10 +123,13 @@ impl PiperEncoder {
     /// learned the requested sounds; this method adds no phonemes to it.
     pub fn encode_ipa(&self, ipa: &str) -> Result<Vec<i64>, G2pError> {
         let tokens = crate::IpaTokenizer::new(&self.id_map).tokenize(ipa)?;
-        // The tokenizer rejects `_`, so no token here is PAD. A token that
-        // expands to several IDs gets one PAD after the whole list (README);
-        // every model this repository trains has one ID per symbol, where
-        // this is the training layout of `encode`.
+        // The tokenizer rejects `_`, but another key can still have the PAD
+        // id: a phoneme alias (`,` -> `_`, `docs/spec/phoneme-alias-contract.toml`)
+        // is an ordinary key with its canonical key's ids. As in the training
+        // layout of `encode`, such a token gets no extra PAD. Any other token
+        // that expands to several IDs gets one PAD after the whole list
+        // (README); every model this repository trains has one ID per symbol,
+        // where this is the training layout of `encode`.
         let pad_id = self.pad_ids[0];
         let mut ids = vec![self.bos_id, pad_id];
         for token in tokens {
@@ -143,7 +146,9 @@ impl PiperEncoder {
                     phoneme: token.clone(),
                 })?;
             ids.extend(id_list.iter().copied());
-            ids.push(pad_id);
+            if !id_list.iter().all(|id| self.pad_ids.contains(id)) {
+                ids.push(pad_id);
+            }
         }
         ids.push(self.eos_id);
         Ok(ids)

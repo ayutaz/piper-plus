@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "phoneme_parser.hpp" // piper::Phoneme = char32_t
@@ -17,6 +18,13 @@
 namespace piper {
 
 // PhonemeId and PhonemeIdMap are defined in phoneme_parser.hpp.
+
+// config.json phoneme_id_aliases (docs/spec/phoneme-alias-contract.toml):
+// the codepoint of an alias key -> its canonical key as written in the
+// config. The alias keys are ordinary phoneme_id_map keys (they encode like
+// any other); this only lets the reverse map skip them and --phoneme-silence
+// refuse them.
+using PhonemeIdAliases = std::map<Phoneme, std::string>;
 
 struct PhonemeIdConfig {
   Phoneme pad = U'_';

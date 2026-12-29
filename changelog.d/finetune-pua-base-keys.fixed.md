@@ -1,0 +1,1 @@
+- `scripts/prepare_single_speaker_finetune.py`: aligning a dataset with Portuguese `ɐ̃` or English `ɔɪ` to the zs-v1 base no longer stops with "token ... is absent from the base vocabulary". The base config keeps these phonemes as two-codepoint keys while preprocessing writes them as one PUA codepoint; the script now looks the base keys up in their PUA form (same ids).

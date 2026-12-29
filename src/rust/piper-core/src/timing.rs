@@ -117,6 +117,10 @@ fn format_srt_timestamp(ms: f64) -> String {
 /// マップでは順序が結果に影響しないため canonical と完全に一致する
 /// (出荷されている全モデルがこれに該当: fixture の 173 キーで衝突 0 件)。
 /// 衝突のあるマップでは canonical と異なる勝者を選び得る。
+///
+/// config の `phoneme_id_aliases` に載る別名のキーは、呼び出し側が
+/// [`crate::config::VoiceConfig::phoneme_id_map_without_aliases`] で外してから
+/// 渡す (`docs/spec/phoneme-alias-contract.toml` `[reverse_map]`)。
 pub fn build_phoneme_id_reverse_map(
     phoneme_id_map: &HashMap<String, Vec<i64>>,
     pua_to_multi_char: Option<&HashMap<String, String>>,

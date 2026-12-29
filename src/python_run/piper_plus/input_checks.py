@@ -416,7 +416,9 @@ def check_config_dtypes(config: Mapping[str, Any]) -> None:
     * ``num_speakers`` / ``num_languages`` / ``num_symbols``: integers >= 0;
     * ``speaker_id_map`` / ``language_id_map``: objects of integers >= 0;
     * ``phoneme_id_map``: an object of arrays of integers >= 0;
-    * ``phoneme_map``: an object of arrays of strings.
+    * ``phoneme_map``: an object of arrays of strings;
+    * ``phoneme_id_aliases``: :func:`check_phoneme_id_aliases` (its own
+      ``piper-plus: config: phoneme_id_aliases:`` line).
 
     Every integer is at most 2^31 - 1. A bool is never a number, and a
     number written with a fraction or an exponent (``2.0``) is not an
@@ -467,6 +469,69 @@ def check_config_dtypes(config: Mapping[str, Any]) -> None:
                     _check_config_int(f"{path}[{i}]", value, 0)
                 elif not isinstance(value, str):
                     raise _config_wrong_dtype(f"{path}[{i}]", value, "string")
+    check_phoneme_id_aliases(config)
+
+
+PHONEME_ID_ALIASES_KEY = "phoneme_id_aliases"
+PHONEME_ID_ALIASES_ERROR_PREFIX = f"{CONFIG_ERROR_PREFIX}{PHONEME_ID_ALIASES_KEY}: "
+
+
+def check_phoneme_id_aliases(config: Mapping[str, Any]) -> dict[str, str]:
+    """config.json's ``phoneme_id_aliases`` (alias key -> canonical key).
+
+    docs/spec/phoneme-alias-contract.toml ``[config]``: both keys are
+    ``phoneme_id_map`` keys as written in the map, with the same id list.
+    An absent or null value is ``{}`` (every published model). A value that
+    is not an object of string -> string, names a key missing from
+    ``phoneme_id_map``, gives an alias other ids than its canonical key, or
+    names a canonical key that is itself an alias (a chain, or an alias of
+    itself: the reverse map skips alias keys, so the id would lose its name)
+    raises ``ValueError`` ``piper-plus: config: phoneme_id_aliases: <what is
+    wrong>``. Called by :func:`check_config_dtypes` after ``phoneme_id_map``
+    is checked, so every loader refuses it before the model is read.
+    """
+    aliases = config.get(PHONEME_ID_ALIASES_KEY)
+    if aliases is None:
+        return {}
+    if not isinstance(aliases, dict):
+        raise ValueError(
+            f"{PHONEME_ID_ALIASES_ERROR_PREFIX}is {config_json_type(aliases)}, "
+            "expected an object of strings"
+        )
+    id_map = config.get("phoneme_id_map") or {}
+    for alias, canonical in aliases.items():
+        name = json.dumps(alias, ensure_ascii=False)
+        if not isinstance(canonical, str):
+            raise ValueError(
+                f"{PHONEME_ID_ALIASES_ERROR_PREFIX}{name} is "
+                f"{config_json_type(canonical)}, expected a string"
+            )
+        target = json.dumps(canonical, ensure_ascii=False)
+        if alias not in id_map:
+            raise ValueError(
+                f"{PHONEME_ID_ALIASES_ERROR_PREFIX}alias {name} is not a "
+                "phoneme_id_map key"
+            )
+        if canonical not in id_map:
+            raise ValueError(
+                f"{PHONEME_ID_ALIASES_ERROR_PREFIX}canonical key {target} of "
+                f"{name} is not a phoneme_id_map key"
+            )
+        if list(id_map[alias]) != list(id_map[canonical]):
+            raise ValueError(
+                f"{PHONEME_ID_ALIASES_ERROR_PREFIX}{name} has ids "
+                f"{list(id_map[alias])}, its canonical key {target} has "
+                f"{list(id_map[canonical])}"
+            )
+        if canonical in aliases:
+            # The reverse map skips alias keys: a canonical key that is an
+            # alias (a chain, or an alias of itself) would leave the id
+            # without a name.
+            raise ValueError(
+                f"{PHONEME_ID_ALIASES_ERROR_PREFIX}canonical key {target} of "
+                f"{name} is itself an alias"
+            )
+    return dict(aliases)
 
 
 def check_loaded_config(config: Any, path: str | Path) -> dict:

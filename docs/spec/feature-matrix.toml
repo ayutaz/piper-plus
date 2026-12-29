@@ -1868,6 +1868,131 @@ refs = ["tests/fixtures/config/config_interpretation_cases.json"]
 note = "読み込み時に検査し、結果を G2P の選択と layout に渡す (openjtalk は言語数によらず日本語 G2P)"
 
 # ---------------------------------------------------------------------------
+# phoneme_id_aliases: ja 以外の句読点・空白などの別名のキー (#1440)
+# ---------------------------------------------------------------------------
+[[feature]]
+key = "phoneme_id_aliases"
+label = "config の phoneme_id_aliases (別名のキーを canonical と同じ ID にし、逆引きと --phoneme-silence では canonical を使う)"
+contract = "docs/spec/phoneme-alias-contract.toml"
+gates = ["check_contract_consumers.py"]
+test_pattern = "phoneme_?alias|PhonemeAlias"
+env = []
+cli_flags = []
+
+[feature.cells."Python G2P"]
+status = "n/a"
+reason = "G2P だけのパッケージで、モデルの config.json を読む入口が無い (別名は学習側の piper_train.tools.phoneme_aliases が config に書く)"
+
+[feature.cells."Python runtime"]
+status = "implemented"
+files = ["src/python_run/piper_plus/input_checks.py", "src/python_run/piper_plus/config.py", "src/python_run/piper_plus/timing.py", "src/python_run/piper_plus/voice.py", "src/python_run/piper_plus/webui.py"]
+tests = ["src/python_run/tests/test_phoneme_alias_contract.py"]
+refs = ["tests/fixtures/phoneme_aliases/cases.json", "phoneme_id_aliases"]
+note = "check_config_dtypes が phoneme_id_aliases を検査し、build_phoneme_id_reverse_map が別名のキーを候補から外す (CLI の --output-timing と HTTP の /api/phoneme-timing は synthesize_with_timing を通る)。Python runtime に --phoneme-silence は無い。WebUI の fine-tune 前の表の比較は別名のキーを除いて行う"
+
+[feature.cells."C# Core"]
+status = "implemented"
+files = ["src/csharp/PiperPlus.Core/Config/PiperConfig.cs", "src/csharp/PiperPlus.Core/Inference/TimingWriter.cs", "src/csharp/PiperPlus.Core/Inference/PhonemeSilenceProcessor.cs"]
+tests = ["src/csharp/PiperPlus.Core.Tests/PhonemeAliasContractTests.cs"]
+refs = ["tests/fixtures/phoneme_aliases/cases.json", "phoneme_id_aliases"]
+note = "LoadFromFile が検査し、CalculateTimingFromConfig / SplitAtPhonemeSilenceFromConfig が別名を扱う。旧 API (CalculateTiming / SplitAtPhonemeSilence に map を渡す形) は互換のため動作を変えていない"
+
+[feature.cells."C# CLI"]
+status = "implemented"
+files = ["src/csharp/PiperPlus.Cli/Program.cs"]
+tests = ["src/csharp/PiperPlus.Core.Tests/PhonemeAliasContractTests.cs"]
+refs = ["tests/fixtures/phoneme_aliases/cases.json", "phoneme_id_aliases"]
+note = "--phoneme-silence の別名のキーをモデルを読む前に拒否し (exit 1)、timing と分割は FromConfig 版で行う"
+
+[feature.cells."Rust core"]
+status = "implemented"
+files = ["src/rust/piper-core/src/config.rs", "src/rust/piper-core/src/voice.rs"]
+tests = ["src/rust/piper-core/tests/test_phoneme_alias_contract.rs"]
+refs = ["tests/fixtures/phoneme_aliases/cases.json", "phoneme_id_aliases"]
+note = "from_json_str_at が検査し、synthesis_timing が phoneme_id_map_without_aliases で逆引きする。synthesize_plain が音素化の前に check_phoneme_silence を呼ぶ。テストは onnx feature (rust-tests の専用ステップ)"
+
+[feature.cells."Rust CLI"]
+status = "implemented"
+files = ["src/rust/piper-cli/src/main.rs"]
+tests = ["src/rust/piper-cli/tests/test_phoneme_alias_contract.rs"]
+refs = ["tests/fixtures/phoneme_aliases/cases.json", "phoneme_id_aliases"]
+note = "--phoneme-silence の別名のキーをモデルを読む前に拒否する (--text / --streaming / JSONL のどれでも)"
+
+[feature.cells."Rust G2P"]
+status = "implemented"
+files = ["src/rust/piper-plus-g2p/src/encode.rs"]
+tests = ["src/rust/piper-plus-g2p/tests/test_phoneme_alias_encode.rs"]
+refs = ["encode_ipa"]
+note = "公開 API の PiperEncoder::encode_ipa がモデルの表で ID を作る。ID が PAD だけのトークン (`_` の別名) の後に PAD を足さない (学習側と同じ)。以前は `,` の後に PAD が 3 つ並んでいた"
+
+[feature.cells."Rust WASM"]
+status = "implemented"
+via = "Rust core"
+files = ["src/rust/piper-wasm/src/lib.rs"]
+note = "WasmPhonemizer::new が VoiceConfig::from_json_str で config を読むので、Rust core の検査がそのまま効き、別名のキーは普通のキーとして ID に届く。WASM npm (TTS) の test-phoneme-alias-contract.js が実物の WASM でこの経路を通す"
+
+[feature.cells."Go runtime"]
+status = "implemented"
+files = ["src/go/piperplus/phoneme_aliases.go", "src/go/piperplus/config.go", "src/go/piperplus/voice.go", "src/go/piperplus/phoneme_silence.go"]
+tests = ["src/go/piperplus/phoneme_alias_contract_test.go"]
+refs = ["tests/fixtures/phoneme_aliases/cases.json", "phoneme_id_aliases"]
+note = "LoadConfig が検査し、VoiceConfig.CanonicalPhonemeIDMap が別名を除いた表を返す。WithPhonemeSilenceLoad と要求ごとの silence の別名のキーを推論の前に拒否する。公開関数 BuildIDToPhonemeMap / ApplyPhonemeSilence は互換のため変えていない。テストは integration タグ (go-ci の integration-test job)"
+
+[feature.cells."Go CLI"]
+status = "implemented"
+files = ["src/go/cmd/piper-plus/main.go"]
+tests = ["src/go/cmd/piper-plus/phoneme_alias_integration_test.go"]
+refs = ["tests/fixtures/phoneme_aliases/cases.json", "phoneme_id_aliases"]
+note = "timing の名前を CanonicalPhonemeIDMap から引き、--phoneme-silence の別名のキーは LoadVoice が拒否する"
+
+[feature.cells."Go G2P"]
+status = "implemented"
+files = ["src/go/phonemize/phonemizer.go"]
+tests = ["src/go/phonemize/phoneme_alias_contract_test.go"]
+refs = ["PostProcessIDs", "PostProcessMultilingualIDs"]
+note = "PostProcessIDs が PAD の ID のトークンの後に PAD を足さない規則を前から持ち、別名のキーは普通のキーとして引く (コードは変えていない)。テストは fixture の token_cases を公開の入口で符号化する"
+
+[feature.cells."WASM npm (TTS)"]
+status = "implemented"
+files = ["src/wasm/openjtalk-web/src/config-contract.js", "src/wasm/openjtalk-web/src/timing.js", "src/wasm/openjtalk-web/src/index.js"]
+tests = ["src/wasm/openjtalk-web/test/js/test-phoneme-alias-contract.js"]
+refs = ["tests/fixtures/phoneme_aliases/cases.json", "phoneme_id_aliases"]
+note = "checkConfigDtypes が検査し (initialize / ModelManager.loadModel / Node CLI)、buildPhonemeIdToTokenMap が別名のキーを候補から外す。phoneme silence の API は無い。テストは実物の Rust WASM を使うので test:g2p-golden (ci.yml の npm-package-tests) で回る"
+
+[feature.cells."WASM npm (G2P)"]
+status = "n/a"
+reason = "G2P だけのパッケージで、モデルの config.json を読む入口が無い (Encoder は渡された表を引くだけで、別名のキーは普通のキーとして ID に届く)"
+
+[feature.cells."C API"]
+status = "implemented"
+files = ["src/cpp/config_interpretation.hpp", "src/cpp/piper.cpp", "src/cpp/timing_helpers.hpp", "src/cpp/phoneme_silence.hpp", "src/cpp/main.cpp"]
+tests = ["src/cpp/tests/test_phoneme_alias_contract.cpp"]
+refs = ["tests/fixtures/phoneme_aliases/cases.json", "phoneme_id_aliases"]
+note = "checkConfigDtypes が検査し (C API は PIPER_PLUS_ERR_CONFIG)、timing は withoutAliasKeys を通した表で逆引きする。CLI の --phoneme-silence の別名のキーは合成の前に exit 1。C API に phoneme silence の指定口は無い。config の inference.phoneme_silence は検査しない (契約の [phoneme_silence])"
+
+[feature.cells."iOS SPM"]
+status = "implemented"
+via = "C API"
+files = ["Sources/PiperPlus/PiperPlus.swift"]
+note = "C API の piper_plus_create がそのまま検査する。timing と phoneme silence は公開していない"
+
+[feature.cells."Swift G2P"]
+status = "n/a"
+reason = "Rust G2P の FFI ラッパーで、モデルの config.json を読む入口が無い"
+
+[feature.cells."Kotlin Android"]
+status = "n/a"
+reason = "G2P だけのパッケージ (C API の JNI) で、モデルの config.json を読む入口が無い"
+
+[feature.cells."Docker python-inference"]
+status = "n/a"
+reason = "piper_train.infer_onnx が config の表で ID を作り (別名のキーは普通のキー)、timing の名前は逆引きではなく G2P の字句から付ける。phoneme_id_aliases を読む入口も --phoneme-silence も無い"
+
+[feature.cells."Docker webui"]
+status = "n/a"
+reason = "piper_train.infer_onnx が config の表で ID を作り (別名のキーは普通のキー)、timing も phoneme silence も持たない"
+
+# ---------------------------------------------------------------------------
 # speaker_embedding_width: speaker_embedding 入力の幅を読み込み時に決める
 # ---------------------------------------------------------------------------
 [[feature]]

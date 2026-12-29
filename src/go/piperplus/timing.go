@@ -162,7 +162,10 @@ func DropSpecialIDEntries(result *TimingResult, phonemeIDs []int64) {
 // and its fallback previously lived inline in cmd/piper-plus and no test or CI
 // step executed either branch (issue #656).
 //
-// A nil puaToMultiChar uses BuiltinPUANames.
+// A nil puaToMultiChar uses BuiltinPUANames. For a model's config pass
+// [VoiceConfig.CanonicalPhonemeIDMap] as phonemeIDMap, so that the keys of
+// phoneme_id_aliases do not name ids (docs/spec/phoneme-alias-contract.toml
+// [reverse_map]).
 func ResolveTimingTokens(
 	phonemeIDs []int64,
 	durationCount int,

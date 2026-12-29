@@ -281,6 +281,18 @@ buildPhonemeIdToStringMap(const PhonemeIdMap &idMap) {
   return out;
 }
 
+// The phoneme_id_map without the keys of the config's phoneme_id_aliases
+// (docs/spec/phoneme-alias-contract.toml [reverse_map]): the map the reverse
+// map is built from, so an id shows its canonical key. The alias keys sort
+// first for id 0 (`!` before `_`), the `#` id (a space) and the ɐ̃ id (`ã`).
+inline PhonemeIdMap withoutAliasKeys(const PhonemeIdMap& idMap, const PhonemeIdAliases& aliases) {
+    PhonemeIdMap out;
+    for (const auto& entry : idMap) {
+        if (aliases.count(entry.first) == 0) out.insert(entry);
+    }
+    return out;
+}
+
 // PUA display rename + geminate overlap. Split out so a test can drive it
 // directly instead of having to construct an OpenJTalk voice.
 inline void applyJapanesePhonemeAdjustments(std::vector<TimingEntry> &timings) {

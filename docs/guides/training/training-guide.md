@@ -262,6 +262,51 @@ A worker that fails on an utterance (an exception, or longer than `--timeout-sec
 
 `--extract-f0` caches F0 for each utterance (`f0_path`) with pyworld, using the same VAD-trimmed waveform and exact frame count as the spectrogram cache (256 samples, the model's `hop_length`). The cache file is `<sha256 of the absolute audio path>.f0.pt` in `--cache-dir` (default `<output-dir>/cache/<sample-rate>`), the same key as the `.pt` / `.spec.pt` caches, so equal file names in different directories do not collide. An entry whose extraction parameters, waveform or frame count no longer match is extracted again. Files named `<stem>_f0.pt` from earlier versions are neither read nor deleted; remove them to free space. Preprocessing alone does not change training: the training loader reads `f0_path` only when an F0 auxiliary head is switched on (`--aux-f0` / `--aux-vuv`, see [Auxiliary prosody heads](#auxiliary-prosody-heads---aux-f0----aux-vuv----aux-energy)). A `null` `f0_path` (extraction failed) marks the utterance as having no F0; it stays in training and is left out of the F0 / V-UV losses. If pyworld cannot be imported, it stops with an error (exit status 2) before preprocessing. pyworld 0.3.5, the last release with a Linux / macOS distribution, imports `pkg_resources`, which setuptools 81 removed, so install it with `pip install pyworld "setuptools<81"`.
 
+#### Phoneme aliases (`--phoneme-aliases`)
+
+The multilingual G2P emits tokens that the built-in phoneme tables (and the `zs-v1` base) have no symbol for: the word-boundary space of en / es / fr / pt / zh, the punctuation `, . ! ; : —`, pt `ã`, es `ʝ` and fr `ɥ`. Preprocessing drops them by default, so a model never learns a word boundary or a pause outside Japanese. `--phoneme-aliases` (opt-in) maps each of them onto a symbol the table already has instead:
+
+| Token | Mapped to |
+|-------|-----------|
+| word-boundary space | `#` (the Japanese accent-phrase boundary) |
+| `,` `.` `!` `;` `:` `—` | `_` (the pause; it gets no extra pad, so it becomes two pads in a row) |
+| `ã` (pt) | `ɐ̃` |
+| `ʝ` (es) | `j` |
+| `ɥ` (fr) | `y` |
+
+``` sh
+uv run python -m piper_train.preprocess \
+  --language en \
+  --input-dir /path/to/dataset_dir/ \
+  --output-dir /path/to/training_dir/ \
+  --dataset-format ljspeech \
+  --single-speaker \
+  --sample-rate 22050 \
+  --phoneme-aliases
+```
+
+`python -m piper_train.tools.prepare_multilingual_dataset` takes the same flag. It reuses the rows of `--ja-en-dataset` as they are, so prepare that dataset with `--phoneme-aliases` too (or convert it with `remap`, below); it logs a warning when that dataset's `config.json` has no `phoneme_id_aliases`.
+
+- `config.json` gets the alias keys as ordinary `phoneme_id_map` entries pointing at the ids of their canonical key, plus `phoneme_id_aliases` (alias key -> canonical key). `num_symbols` and the embedding size do not change. An alias is skipped when the table already has its own id for the token (the legacy 173-symbol tables) or has no canonical key for it (`ã` with `--language ja`).
+- Without the flag the output is byte-for-byte the same as before.
+- The aliases are only for models trained with them. Published models are unchanged: their configs have no `phoneme_id_aliases`. Every runtime looks tokens up in the config's `phoneme_id_map`, so a config with aliases works as it is. Phoneme timing names an id by its canonical key, and passing an alias key to `--phoneme-silence` is an error (`,` shares the pad id, so a silence after it would follow every pad).
+- The sequences get longer: in the research runs the mean length of en / es utterances went from 128 to 148 ids. Check `--max-phoneme-ids` (the `remap` report shows how many rows exceed it before and after).
+- `python -m piper_train.update_model_config` (which rewrites multi-codepoint keys to PUA characters) rewrites the keys in `phoneme_id_aliases` the same way.
+
+An already prepared dataset can be re-encoded from the `phonemes` stored in each row, without running the G2P again. The tool refuses a config that already has `phoneme_id_aliases`:
+
+``` sh
+uv run python -m piper_train.tools.phoneme_aliases remap \
+  --jsonl /path/to/training_dir/dataset.jsonl \
+  --config /path/to/training_dir/config.json \
+  --out-jsonl /path/to/aliased_dir/dataset.jsonl \
+  --out-config /path/to/aliased_dir/config.json \
+  --report /path/to/aliased_dir/remap-report.json \
+  --max-phoneme-ids 400
+```
+
+Fine-tuning from a base works even when the base's table has no aliases. `scripts/prepare_single_speaker_finetune.py` adds the aliases to the output `config.json` (the base's config) when the input dataset has them, and stops, naming the line, when the base has aliases but a row's `phonemes` hold an alias token the dataset's table dropped (the fine-tuning data would lack the boundaries and pauses the runtime gives the model). Contract: [`docs/spec/phoneme-alias-contract.toml`](../../spec/phoneme-alias-contract.toml).
+
 #### Migrating from eSpeak preprocessing
 
 `piper_train.preprocess` no longer has the eSpeak path (`--phoneme-type espeak`, formerly the default) or the codepoint path (`--phoneme-type text`), and `--tashkeel` (Arabic diacritization for the eSpeak path; Arabic is not supported) is removed. These options now stop with an error message. No piper-plus runtime loads a config whose `phoneme_type` is `espeak` or `text`.
@@ -333,7 +378,7 @@ Once you have a `config.json`, `dataset.jsonl`, and audio files (`.pt`) from pre
 
 For most cases, you should fine-tune from an existing piper-plus checkpoint, such as the public [`zs-v1` base](https://huggingface.co/ayousanz/piper-plus-base/tree/3620ed788667cb76f08bd6cf2db8152c1f4c8bd1/releases/zs-v1). The dataset must use the same quality preset, sample rate, and phoneme inventory as the base checkpoint, but does not necessarily need to be in the same language. Checkpoints from upstream rhasspy/piper (`rhasspy/piper-checkpoints`, e.g. lessac) use the removed HiFi-GAN decoder and an older torch; v2.0 cannot resume or fine-tune from them.
 
-The dataset must also have the base's phoneme ID layout. `zs-v1` has `phoneme_type` `multilingual`: it was trained with a pad between phonemes, and the runtimes build its input the same way. `--language ja` (`openjtalk`) puts no pad between phonemes, so preprocess Japanese data for `zs-v1` with the base's languages, `--language ja-en-zh-es-fr-pt`; `en`, `zh`, `es`, `fr` and `pt` alone already use the padded layout. Then align the dataset to the base with `scripts/prepare_single_speaker_finetune.py --input-dir PREPARED --base-config BASE_CONFIG --output-dir ALIGNED`. It stops, naming the `--language` to use, when the dataset's `phoneme_type` has the other layout or an utterance has two phonemes without a pad between them (Issue #1216: the `zs-v1` base read unpadded Japanese at a CER of 143%, padded at 16.6%). The six-language path picks each utterance's language from its characters, so a Japanese sentence with no kana (kanji only) is phonemized as Chinese; check that every row of `dataset.jsonl` has `language_id` 0 (`ja`) and rewrite or drop the others.
+The dataset must also have the base's phoneme ID layout. `zs-v1` has `phoneme_type` `multilingual`: it was trained with a pad between phonemes, and the runtimes build its input the same way. `--language ja` (`openjtalk`) puts no pad between phonemes, so preprocess Japanese data for `zs-v1` with the base's languages, `--language ja-en-zh-es-fr-pt`; `en`, `zh`, `es`, `fr` and `pt` alone already use the padded layout. Then align the dataset to the base with `scripts/prepare_single_speaker_finetune.py --input-dir PREPARED --base-config BASE_CONFIG --output-dir ALIGNED`. It matches the base's keys in their PUA spelling (`src/python/g2p/piper_plus_g2p/data/pua.json`): preprocess writes `ɐ̃`, `ɔɪ` and the other multi-codepoint phonemes as one PUA character and the `zs-v1` config as the plain code points, with the same ids (before this, a dataset with such a phoneme stopped as "absent from the base vocabulary"). It stops, naming the `--language` to use, when the dataset's `phoneme_type` has the other layout or an utterance has two phonemes without a pad between them (Issue #1216: the `zs-v1` base read unpadded Japanese at a CER of 143%, padded at 16.6%). The six-language path picks each utterance's language from its characters, so a Japanese sentence with no kana (kanji only) is phonemized as Chinese; check that every row of `dataset.jsonl` has `language_id` 0 (`ja`) and rewrite or drop the others.
 
 The Colab notebook [`notebooks/finetune.ipynb`](../../../notebooks/finetune.ipynb) fine-tunes the public `zs-v1` base on one speaker. It fetches the training source at a fixed dev commit that contains the native G2P preprocessing (PR #1001), because no release tag contains it yet, and accepts `PRIMARY_LANGUAGE` `ja`, `en`, `zh`, `es`, `fr` or `pt` without eSpeak NG. It preprocesses `ja` with `--language ja-en-zh-es-fr-pt` for the padded layout above and the other languages alone. `sv` stops in the settings cell: the `zs-v1` base has no Swedish language or Swedish-only phonemes. The notebook aligns the preprocessed dataset to the base's 173-symbol `phoneme_id_map` and `language_id_map` with `scripts/prepare_single_speaker_finetune.py` from that commit, which stops instead of remapping a phoneme or language the base does not have.
 

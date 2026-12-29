@@ -72,6 +72,12 @@ func LoadVoice(ctx context.Context, modelPath string, opts ...LoadOption) (*Voic
 	if err != nil {
 		return nil, err
 	}
+	// A load-time phoneme silence key that is an alias key is refused
+	// before the model is loaded (docs/spec/phoneme-alias-contract.toml
+	// [phoneme_silence]).
+	if err := checkPhonemeSilenceAliases(loadOpts.PhonemeSilence, config.PhonemeIDAliases); err != nil {
+		return nil, err
+	}
 
 	// Configure ONNX session options for the target device.
 	sessOpts, err := configureSessionOptions(loadOpts.Device, logger)
@@ -229,7 +235,7 @@ func (v *Voice) synthesizeRequest(ctx context.Context, req *SynthesisRequest) (*
 		return infer(ctx, req)
 	}
 	return synthesizePhonemeSilence(ctx, req, silence, v.config.PhonemeIDMap,
-		v.config.Audio.SampleRate, infer)
+		v.config.PhonemeIDAliases, v.config.Audio.SampleRate, infer)
 }
 
 func copySilenceMap(m map[string]float64) map[string]float64 {

@@ -9,11 +9,15 @@ How config.json is read is shared by every runtime
 """
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
-from .input_checks import check_config_dtypes, config_num_symbols
+from .input_checks import (
+    check_config_dtypes,
+    check_phoneme_id_aliases,
+    config_num_symbols,
+)
 from .timing import DEFAULT_HOP_LENGTH
 
 
@@ -215,6 +219,13 @@ class PiperConfig:
     """config.json's optional ``speaker_embedding_dim`` (``None`` when absent);
     checked against the model by :func:`resolve_speaker_embedding_dim`."""
 
+    phoneme_id_aliases: Mapping[str, str] = field(default_factory=dict)
+    """config.json's ``phoneme_id_aliases`` (alias key -> canonical key,
+    ``{}`` when absent; docs/spec/phoneme-alias-contract.toml). The alias
+    keys are ordinary ``phoneme_id_map`` keys, so encoding needs nothing
+    else; the phoneme timing names skip them
+    (:func:`piper_plus.timing.build_phoneme_id_reverse_map`)."""
+
     @staticmethod
     def from_dict(config: dict[str, Any]) -> "PiperConfig":
         """The config of a parsed config.json.
@@ -253,4 +264,5 @@ class PiperConfig:
             num_languages=1 if num_languages is None else num_languages,
             language_id_map=config.get("language_id_map"),
             speaker_embedding_dim=config.get(SPEAKER_EMBEDDING_DIM_KEY),
+            phoneme_id_aliases=check_phoneme_id_aliases(config),
         )

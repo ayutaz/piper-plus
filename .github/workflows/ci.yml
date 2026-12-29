@@ -188,6 +188,8 @@ jobs:
               - 'tests/fixtures/int16_conversion/**'
               - 'tests/fixtures/ssml/**'
               - 'tests/fixtures/phoneme_timing/**'
+              # Read by the phoneme alias contract tests (docs/spec/phoneme-alias-contract.toml).
+              - 'tests/fixtures/phoneme_aliases/**'
               - 'tests/fixtures/audio-corpus/parity/deterministic_phoneme_ids.jsonl'
               - 'tests/fixtures/preprocess/legacy_paths_golden.json'
               # Read by test_openjtalk_runtime_ids (the openjtalk text path
@@ -255,6 +257,8 @@ jobs:
               - 'tests/fixtures/short_text/**'
               - 'tests/fixtures/int16_conversion/**'
               - 'tests/fixtures/phoneme_timing/**'
+              # Read by the phoneme alias contract tests (docs/spec/phoneme-alias-contract.toml).
+              - 'tests/fixtures/phoneme_aliases/**'
               - 'tests/fixtures/g2p/audio-regression-baseline.json'
               - 'test/models/multilingual-test-medium.onnx.json'
               # Read by the per-sentence language test of synthesizeStreaming (#1422).

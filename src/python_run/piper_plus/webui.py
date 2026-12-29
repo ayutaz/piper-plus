@@ -555,7 +555,9 @@ def check_start_options(
     if base_config_path.is_file():
         with open(base_config_path, encoding="utf-8") as f:
             base_config = json.load(f)
-        if dataset_config.get("phoneme_id_map") != base_config.get("phoneme_id_map"):
+        if _canonical_phoneme_id_map(dataset_config) != _canonical_phoneme_id_map(
+            base_config
+        ):
             return (
                 "The dataset's phoneme IDs differ from the base model's "
                 f"{base_config_path}. Align them first: python "
@@ -564,6 +566,20 @@ def check_start_options(
                 "--output-dir <aligned dataset>"
             )
     return None
+
+
+def _canonical_phoneme_id_map(config: dict) -> dict | None:
+    """``phoneme_id_map`` without the keys listed in ``phoneme_id_aliases``.
+
+    A dataset prepared with phoneme aliases has extra keys pointing at ids of
+    the table it was aligned to (docs/spec/phoneme-alias-contract.toml), so
+    the base's table is its map without them.
+    """
+    id_map = config.get("phoneme_id_map")
+    aliases = config.get("phoneme_id_aliases")
+    if not isinstance(id_map, dict) or not isinstance(aliases, dict):
+        return id_map
+    return {k: v for k, v in id_map.items() if k not in aliases}
 
 
 def refresh_checkpoints(start_mode: str, output_dir: str):

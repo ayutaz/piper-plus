@@ -20,6 +20,8 @@ on:
       - 'tests/fixtures/phoneme_input/scale_range_cases.json'
       - 'tests/fixtures/audio-corpus/parity/prosody_phoneme_ids.jsonl'
       - 'tests/fixtures/phoneme_timing/**'
+      # Read by the phoneme alias contract tests (docs/spec/phoneme-alias-contract.toml).
+      - 'tests/fixtures/phoneme_aliases/**'
       - 'tests/fixtures/dictionary/apply_cases.json'
       - 'tests/fixtures/cli/phoneme_silence_args.json'
       - 'tests/fixtures/short_text/**'
@@ -95,6 +97,8 @@ on:
       - 'tests/fixtures/phoneme_input/scale_range_cases.json'
       - 'tests/fixtures/audio-corpus/parity/prosody_phoneme_ids.jsonl'
       - 'tests/fixtures/phoneme_timing/**'
+      # Read by the phoneme alias contract tests (docs/spec/phoneme-alias-contract.toml).
+      - 'tests/fixtures/phoneme_aliases/**'
       - 'tests/fixtures/dictionary/apply_cases.json'
       - 'tests/fixtures/cli/phoneme_silence_args.json'
       - 'tests/fixtures/short_text/**'

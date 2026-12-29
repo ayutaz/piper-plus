@@ -273,14 +273,26 @@ function formatSrtTimestamp(ms) {
  * PUA (Private Use Area, U+E000–U+F8FF) characters without an explicit
  * `puaToMultiChar` mapping are rendered as `U+XXXX` for readability.
  *
+ * Keys listed in `phonemeIdAliases` (config.json `phoneme_id_aliases` of a
+ * model trained with phoneme aliases) are skipped, so an id shows its
+ * canonical key: without this the PAD id showed `!`, the `#` id a space and
+ * the ɐ̃ id `ã`, which sort first (docs/spec/phoneme-alias-contract.toml
+ * [reverse_map]).
+ *
  * This matches the Python `build_phoneme_id_reverse_map()` behavior.
  *
  * @param {Record<string, number[]>} phonemeIdMap - Config's phoneme_id_map
  * @param {Record<string, string> | null} [puaToMultiChar=null] - Optional
  *   PUA char → multi-char name mapping (e.g. `{"\uE019": "N_m"}`)
+ * @param {Record<string, string> | null} [phonemeIdAliases=null] - Config's
+ *   phoneme_id_aliases (alias key → canonical key); its keys name no id.
  * @returns {Record<number, string>} ID → display name
  */
-export function buildPhonemeIdToTokenMap(phonemeIdMap, puaToMultiChar = null) {
+export function buildPhonemeIdToTokenMap(
+  phonemeIdMap,
+  puaToMultiChar = null,
+  phonemeIdAliases = null
+) {
   const reverse = {};
   if (!phonemeIdMap) {
     return reverse;
@@ -298,6 +310,9 @@ export function buildPhonemeIdToTokenMap(phonemeIdMap, puaToMultiChar = null) {
 
   for (const [char, ids] of sortedEntries) {
     if (!Array.isArray(ids)) {
+      continue;
+    }
+    if (phonemeIdAliases && Object.hasOwn(phonemeIdAliases, char)) {
       continue;
     }
 
