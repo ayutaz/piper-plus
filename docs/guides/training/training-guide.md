@@ -1199,6 +1199,17 @@ CUDA_VISIBLE_DEVICES="" uv run python -m piper_train.export_onnx \
 uv run python -m piper_train.tools.detect_pqmf_variant decoder-canonical-s0.onnx
 ```
 
+The tool reads no speaker IDs and no phoneme IDs: a multi-speaker base (such as
+`zs-v1`) is conditioned on each utterance's CAM++ embedding through `spk_proj`,
+as it was trained and as it synthesizes, so a dataset preprocessed with
+`--single-speaker` works as is, and its `num_symbols` does not have to match
+the base (no `prepare_single_speaker_finetune.py` step; that script also drops
+`speaker_embedding_path`). The embeddings are required: add them with
+`python -m piper_train.extract_speaker_embedding --encoder campplus.onnx
+--dataset-dir /path/to/dataset --per-utterance`, otherwise `train` stops before
+the first step. A single-speaker base takes its condition from `emb_lang` alone
+and needs no embeddings.
+
 `train` resumes from `<out>/last.pt` when it exists (the same base checkpoint
 and settings are required) and writes `log.jsonl`, `run.json`, `last.pt` every
 `--save-every` steps and `stepNNNNNNN.pt` every `--keep-every` steps.
