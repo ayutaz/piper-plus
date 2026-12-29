@@ -526,3 +526,469 @@ class TestSpeakerBalancedSamplerDDP:
             f"rank=0 batches ({n_r0}) != expected ({expected_per_rank}) "
             f"derived from world_size=1 baseline ({n_full})"
         )
+
+
+# ---------------------------------------------------------------------------
+# Epoch length with uneven per-speaker utterance counts
+# ---------------------------------------------------------------------------
+
+
+class MockCountsDataset:
+    """Mock dataset whose speakers have the given utterance counts."""
+
+    def __init__(self, counts: list[int], languages: list[int] | None = None):
+        self.utterances = []
+        for speaker_id, count in enumerate(counts):
+            language_id = languages[speaker_id] if languages is not None else 0
+            for _ in range(count):
+                self.utterances.append(
+                    MockUtterance(speaker_id=speaker_id, language_id=language_id)
+                )
+
+    def __len__(self) -> int:
+        return len(self.utterances)
+
+
+def _uneven_counts(num_speakers: int, low: int, high: int, seed: int) -> list[int]:
+    import random
+
+    rng = random.Random(seed)
+    return [rng.randint(low, high) for _ in range(num_speakers)]
+
+
+def _check_batches(sampler, batches, speaker_of):
+    """Every batch: speakers_per_batch distinct speakers x samples_per_speaker."""
+    for batch in batches:
+        counts = Counter(speaker_of(idx) for idx in batch)
+        assert len(counts) == sampler.speakers_per_batch
+        assert set(counts.values()) == {sampler.samples_per_speaker}
+    used = [idx for batch in batches for idx in batch]
+    assert len(used) == len(set(used)), "an utterance was used twice in one epoch"
+
+
+@pytest.mark.training
+class TestSpeakerBalancedEpochLength:
+    """One small speaker must not cut the epoch short, and ``__len__`` must
+    equal the number of batches ``__iter__`` yields.
+
+    PyTorch Lightning ends a training epoch after ``len(dataloader)``
+    batches, which is ``len(batch_sampler)``. ``__len__`` used to size the
+    epoch from the smallest speaker (speakers x (min_utts // samples_per_speaker)
+    // speakers_per_batch): with 94 speakers, one of them with 2 utterances
+    and batch_size 16 / samples_per_speaker 2, that is 11 batches although
+    ``__iter__`` could yield several hundred.
+    """
+
+    @pytest.mark.unit
+    def test_one_small_speaker_does_not_shorten_epoch(self):
+        counts = [2] + [100] * 93
+        dataset = MockCountsDataset(counts)
+        sampler = SpeakerBalancedBatchSampler(
+            dataset, batch_size=16, samples_per_speaker=2
+        )
+        # 2 // 2 + 93 * (100 // 2) = 4651 speaker slots, 8 per batch
+        assert len(sampler) == 4651 // 8
+        for epoch in range(3):
+            sampler.set_epoch(epoch)
+            batches = list(sampler)
+            assert len(batches) == len(sampler)
+            _check_batches(
+                sampler, batches, lambda i: dataset.utterances[i].speaker_id
+            )
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize("seed", range(6))
+    def test_len_matches_iter_for_uneven_speakers(self, seed):
+        counts = _uneven_counts(40, 1, 180, seed)
+        dataset = MockCountsDataset(counts)
+        sampler = SpeakerBalancedBatchSampler(
+            dataset, batch_size=16, samples_per_speaker=2
+        )
+        usable = sum(c // 2 for c in counts)
+        # Close to "every usable utterance once per epoch"
+        assert len(sampler) >= usable // 8 - max(counts) // 2
+        for epoch in range(2):
+            sampler.set_epoch(epoch)
+            batches = list(sampler)
+            assert len(batches) == len(sampler)
+            _check_batches(
+                sampler, batches, lambda i: dataset.utterances[i].speaker_id
+            )
+
+    @pytest.mark.unit
+    def test_equal_counts_keep_epoch_length(self):
+        """Equal per-speaker counts: the epoch length stays
+        speakers x (count // samples_per_speaker) // speakers_per_batch."""
+        dataset = MockDataset(num_speakers=20, samples_per_speaker=100)
+        sampler = SpeakerBalancedBatchSampler(
+            dataset, batch_size=32, samples_per_speaker=4
+        )
+        assert len(sampler) == 20 * (100 // 4) // 8
+        batches = list(sampler)
+        assert len(batches) == len(sampler)
+        _check_batches(sampler, batches, lambda i: dataset.utterances[i].speaker_id)
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize(
+        ("counts", "languages", "expected_len"),
+        [
+            # lang 0: one 2-utt speaker, three 300-utt speakers, sixteen 50-utt
+            # speakers; lang 1: 310 x 50. 5 slots per language. Lang 0 can fill
+            # at most 170 batches with 5 distinct speakers each.
+            ([2] + [300] * 3 + [50] * 326, [0] * 20 + [1] * 310, 170),
+            # lang 0 has one big speaker and seven 4-utt speakers: only 3
+            # batches can hold 5 distinct lang-0 speakers.
+            ([400] + [4] * 7 + [50] * 40, [0] * 8 + [1] * 40, 3),
+        ],
+    )
+    def test_language_balanced_len_matches_iter(self, counts, languages, expected_len):
+        dataset = MockCountsDataset(counts, languages)
+        sampler = SpeakerBalancedBatchSampler(
+            dataset,
+            batch_size=20,
+            samples_per_speaker=2,
+            language_group_balance=True,
+        )
+        assert len(sampler) == expected_len
+        for epoch in range(2):
+            sampler.set_epoch(epoch)
+            batches = list(sampler)
+            assert len(batches) == len(sampler)
+            _check_batches(
+                sampler, batches, lambda i: dataset.utterances[i].speaker_id
+            )
+            for batch in batches:
+                langs = Counter(
+                    dataset.utterances[i].language_id for i in batch[::2]
+                )
+                assert langs == Counter(sampler.lang_slots)
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize("world_size", [2, 3])
+    def test_ddp_len_matches_iter_for_uneven_speakers(self, world_size):
+        counts = [2] + _uneven_counts(60, 8, 179, 7)
+        dataset = MockCountsDataset(counts)
+        seen = set()
+        for rank in range(world_size):
+            sampler = SpeakerBalancedBatchSampler(
+                dataset, batch_size=16, samples_per_speaker=2
+            )
+            sampler.rank = rank
+            sampler.world_size = world_size
+            sampler.set_epoch(4)
+            batches = [tuple(b) for b in sampler]
+            assert len(batches) == len(sampler)
+            idx = {i for b in batches for i in b}
+            assert not idx & seen
+            seen |= idx
+
+    @pytest.mark.unit
+    def test_train_dataloader_epoch_length_with_uneven_speakers(self):
+        """Through ``VitsModel.train_dataloader()`` with the random_split
+        Subset that training uses: ``len(loader)`` (what Lightning runs per
+        epoch) equals the batches the sampler yields and covers the data."""
+        pytest.importorskip("pytorch_lightning")
+        from torch.utils.data import random_split
+
+        try:
+            from piper_train.vits.lightning import VitsModel
+        except ImportError as e:
+            pytest.skip(f"Training dependencies not available: {e}")
+
+        counts = _uneven_counts(94, 8, 179, 3)
+        full = MockCountsDataset(counts)
+        valid = int(len(full.utterances) * 0.1)
+        train_set, _ = random_split(
+            full,
+            [len(full.utterances) - valid, valid],
+            generator=torch.Generator().manual_seed(1234),
+        )
+
+        model = VitsModel(
+            num_symbols=97,
+            num_speakers=94,
+            num_languages=1,
+            dataset=None,
+            batch_size=16,
+            learning_rate=2e-4,
+            use_wavlm_discriminator=False,
+        )
+        model._train_dataset = train_set
+        model.hparams["samples_per_speaker"] = 2
+        model.hparams["num_workers"] = 0
+
+        loader = model.train_dataloader()
+        sampler = loader.batch_sampler
+        assert isinstance(sampler, SpeakerBalancedBatchSampler)
+
+        train_counts = Counter(
+            full.utterances[i].speaker_id for i in train_set.indices
+        )
+        usable = sum(c // 2 for c in train_counts.values())
+        assert len(loader) >= usable // 8 - max(train_counts.values()) // 2
+        for epoch in range(2):
+            sampler.set_epoch(epoch)
+            batches = list(sampler)
+            assert len(batches) == len(loader)
+            _check_batches(
+                sampler,
+                batches,
+                lambda i: full.utterances[train_set.indices[i]].speaker_id,
+            )
+
+
+# ---------------------------------------------------------------------------
+# Language-balanced sampling gives every language slots
+# ---------------------------------------------------------------------------
+
+# Speakers per language of the public zs-v1 (v7) training data:
+# ja=0, en=1, zh=2, es=3, fr=4, pt=5
+V7_SPEAKERS = [20, 310, 142, 63, 28, 8]
+
+
+def _language_counts(speakers_per_lang, low, high, seed):
+    counts, languages = [], []
+    for lang, n in enumerate(speakers_per_lang):
+        counts += _uneven_counts(n, low, high, seed * 10 + lang)
+        languages += [lang] * n
+    return counts, languages
+
+
+def _language_appearances(sampler, batches, utterance_of):
+    """Speakers each language contributed over one epoch (one per
+    samples_per_speaker utterances)."""
+    per_lang = Counter(utterance_of(i).language_id for b in batches for i in b)
+    return {
+        lang: n // sampler.samples_per_speaker for lang, n in sorted(per_lang.items())
+    }
+
+
+@pytest.mark.training
+class TestLanguageBalancedSlots:
+    """With language-group balance on, every language whose speakers have
+    samples_per_speaker utterances gets into the epoch, with the same weight.
+
+    The slots used to be ``speakers_per_batch // n_lang_groups`` per language
+    with the remainder given to the lowest language IDs. The zs-v1 (v7)
+    training ran batch_size 20 / samples_per_speaker 4 (5 speakers per batch)
+    over 6 languages: slots {ja:1, en:1, zh:1, es:1, fr:1, pt:0}, so no pt
+    utterance ever reached a batch.
+    """
+
+    def _run(self, counts, languages, batch_size, sps, epochs=(0, 1, 2)):
+        dataset = MockCountsDataset(counts, languages)
+        sampler = SpeakerBalancedBatchSampler(
+            dataset, batch_size=batch_size, samples_per_speaker=sps
+        )
+        assert sampler.language_group_balance is True
+        assert len(sampler) > 0
+        results = []
+        for epoch in epochs:
+            sampler.set_epoch(epoch)
+            batches = list(sampler)
+            assert len(batches) == len(sampler)
+            _check_batches(
+                sampler, batches, lambda i: dataset.utterances[i].speaker_id
+            )
+            results.append(
+                _language_appearances(sampler, batches, dataset.utterances.__getitem__)
+            )
+        return sampler, results
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize(
+        ("batch_size", "sps"),
+        [
+            (20, 4),  # zs-v1 (v7): 5 speakers per batch, 6 languages
+            (20, 2),  # Template A: 10 speakers per batch
+            (6, 2),  # 3 speakers per batch, fewer than the 6 languages
+        ],
+    )
+    def test_every_language_gets_equal_slots(self, batch_size, sps):
+        counts, languages = _language_counts(V7_SPEAKERS, 8, 60, seed=1)
+        sampler, results = self._run(counts, languages, batch_size, sps)
+        for appearances in results:
+            assert sorted(appearances) == list(range(6)), appearances
+            # Every language contributes the same number of speakers, give
+            # or take the one extra slot a batch hands out
+            assert max(appearances.values()) - min(appearances.values()) <= 1, (
+                appearances
+            )
+            assert sum(appearances.values()) == len(sampler) * sampler.speakers_per_batch
+
+    @pytest.mark.unit
+    def test_remainder_rotates_between_epochs(self):
+        """Which languages get the extra slot is shuffled per epoch, not
+        fixed to the lowest language IDs."""
+        counts, languages = _language_counts(V7_SPEAKERS, 8, 60, seed=2)
+        sampler, results = self._run(
+            counts, languages, 20, 4, epochs=range(12)
+        )
+        assert (len(sampler) * sampler.speakers_per_batch) % 6 != 0
+        favoured = set()
+        for appearances in results:
+            top = max(appearances.values())
+            favoured |= {lang for lang, n in appearances.items() if n == top}
+        assert favoured == set(range(6))
+
+    @pytest.mark.unit
+    def test_same_epoch_same_batches(self):
+        counts, languages = _language_counts(V7_SPEAKERS, 8, 60, seed=3)
+        dataset = MockCountsDataset(counts, languages)
+        a = SpeakerBalancedBatchSampler(dataset, batch_size=20, samples_per_speaker=4)
+        b = SpeakerBalancedBatchSampler(dataset, batch_size=20, samples_per_speaker=4)
+        a.set_epoch(5)
+        b.set_epoch(5)
+        assert list(a) == list(b)
+        b.set_epoch(6)
+        assert list(a) != list(b)
+
+    @pytest.mark.unit
+    def test_divisible_slots_keep_epoch_length(self):
+        """speakers_per_batch divisible by the language count: one slot per
+        language, the epoch length is the largest number of batches every
+        language can fill with distinct speakers (unchanged)."""
+        speakers = [20, 310, 142, 63, 28, 8]
+        counts, languages = _language_counts(speakers, 8, 60, seed=4)
+        dataset = MockCountsDataset(counts, languages)
+        sampler = SpeakerBalancedBatchSampler(
+            dataset, batch_size=24, samples_per_speaker=4
+        )
+        expected = min(
+            sum(c // 4 for c, lang in zip(counts, languages) if lang == target)
+            for target in range(6)
+        )
+        assert len(sampler) == expected
+        batches = list(sampler)
+        assert len(batches) == expected
+        appearances = _language_appearances(
+            sampler, batches, dataset.utterances.__getitem__
+        )
+        assert set(appearances.values()) == {expected}
+
+    @pytest.mark.unit
+    def test_language_with_fewer_speakers_than_its_share(self, caplog):
+        """A language with fewer usable speakers than its equal share puts all
+        of them in every batch instead of leaving the epoch empty."""
+        # 1 ja speaker, 300 en speakers, 8 speakers per batch
+        counts = [400] + [40] * 300
+        languages = [0] + [1] * 300
+        dataset = MockCountsDataset(counts, languages)
+        with caplog.at_level("WARNING"):
+            sampler = SpeakerBalancedBatchSampler(
+                dataset, batch_size=32, samples_per_speaker=4
+            )
+        assert sampler.language_group_balance is True
+        assert len(sampler) == 100  # the ja speaker has 400 // 4 chunks
+        batches = list(sampler)
+        assert len(batches) == len(sampler)
+        _check_batches(sampler, batches, lambda i: dataset.utterances[i].speaker_id)
+        for batch in batches:
+            langs = Counter(dataset.utterances[i].language_id for i in batch[::4])
+            assert langs == {0: 1, 1: 7}
+        assert "language 0" in caplog.text
+
+    @pytest.mark.unit
+    def test_language_without_usable_speakers_warns(self, caplog):
+        """Languages whose speakers all have fewer than samples_per_speaker
+        utterances get no slots and are reported; the rest still train."""
+        counts = [3] * 4 + [40] * 30 + [40] * 30
+        languages = [0] * 4 + [1] * 30 + [2] * 30
+        dataset = MockCountsDataset(counts, languages)
+        with caplog.at_level("WARNING"):
+            sampler = SpeakerBalancedBatchSampler(
+                dataset,
+                batch_size=16,
+                samples_per_speaker=4,
+                language_group_balance=True,
+            )
+        assert len(sampler) > 0
+        assert "language 0" in caplog.text
+        batches = list(sampler)
+        appearances = _language_appearances(
+            sampler, batches, dataset.utterances.__getitem__
+        )
+        assert sorted(appearances) == [1, 2]
+        assert appearances[1] == appearances[2]
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize("world_size", [2, 3])
+    def test_ddp_ranks_cover_every_language(self, world_size):
+        counts, languages = _language_counts(V7_SPEAKERS, 8, 60, seed=5)
+        dataset = MockCountsDataset(counts, languages)
+        seen = set()
+        langs = set()
+        for rank in range(world_size):
+            sampler = SpeakerBalancedBatchSampler(
+                dataset, batch_size=20, samples_per_speaker=4
+            )
+            sampler.rank = rank
+            sampler.world_size = world_size
+            sampler.set_epoch(3)
+            batches = [tuple(b) for b in sampler]
+            assert len(batches) == len(sampler)
+            idx = {i for b in batches for i in b}
+            assert not idx & seen
+            seen |= idx
+            langs |= {dataset.utterances[i].language_id for i in idx}
+        assert langs == set(range(6))
+
+    @pytest.mark.unit
+    def test_logs_per_language_epoch_slots(self, caplog):
+        counts, languages = _language_counts(V7_SPEAKERS, 8, 60, seed=6)
+        dataset = MockCountsDataset(counts, languages)
+        with caplog.at_level("INFO"):
+            SpeakerBalancedBatchSampler(dataset, batch_size=20, samples_per_speaker=4)
+        assert "speakers per epoch" in caplog.text
+
+    @pytest.mark.unit
+    def test_train_dataloader_feeds_every_language(self):
+        """Through ``VitsModel.train_dataloader()`` with the zs-v1 (v7)
+        settings: 6 languages, batch_size 20, samples_per_speaker 4. Every
+        language, pt included, reaches the batches of an epoch."""
+        pytest.importorskip("pytorch_lightning")
+        from torch.utils.data import random_split
+
+        try:
+            from piper_train.vits.lightning import VitsModel
+        except ImportError as e:
+            pytest.skip(f"Training dependencies not available: {e}")
+
+        counts, languages = _language_counts(V7_SPEAKERS, 8, 60, seed=7)
+        full = MockCountsDataset(counts, languages)
+        valid = int(len(full.utterances) * 0.1)
+        train_set, _ = random_split(
+            full,
+            [len(full.utterances) - valid, valid],
+            generator=torch.Generator().manual_seed(1234),
+        )
+
+        model = VitsModel(
+            num_symbols=97,
+            num_speakers=len(counts),
+            num_languages=6,
+            dataset=None,
+            batch_size=20,
+            learning_rate=2e-4,
+            use_wavlm_discriminator=False,
+        )
+        model._train_dataset = train_set
+        model.hparams["samples_per_speaker"] = 4
+        model.hparams["num_workers"] = 0
+
+        loader = model.train_dataloader()
+        sampler = loader.batch_sampler
+        assert isinstance(sampler, SpeakerBalancedBatchSampler)
+        assert sampler.language_group_balance is True
+
+        def utterance_of(i):
+            return full.utterances[train_set.indices[i]]
+
+        for epoch in range(2):
+            sampler.set_epoch(epoch)
+            batches = list(sampler)
+            assert len(batches) == len(loader)
+            _check_batches(sampler, batches, lambda i: utterance_of(i).speaker_id)
+            appearances = _language_appearances(sampler, batches, utterance_of)
+            assert sorted(appearances) == list(range(6)), appearances
+            assert max(appearances.values()) - min(appearances.values()) <= 1

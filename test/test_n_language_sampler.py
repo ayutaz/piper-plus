@@ -83,7 +83,8 @@ class TestNLanguageSampler:
         assert sampler.lang_slots == {0: 3, 1: 3, 2: 3}
 
     def test_three_language_remainder(self):
-        """3 languages with 10 speakers per batch → 4+3+3 (remainder to first)."""
+        """3 languages with 10 speakers per batch → 3+3+3, the remaining slot
+        rotates over the languages batch by batch."""
         try:
             from piper_train.vits.dataset import SpeakerBalancedBatchSampler
         except ImportError:
@@ -105,13 +106,10 @@ class TestNLanguageSampler:
             language_group_balance=True,
         )
 
-        # 10 speakers, 3 groups: 10//3=3 base, remainder 1 → first group gets 4
-        total_slots = sum(sampler.lang_slots.values())
-        assert total_slots == 10
-        # Remainder goes to first group
-        assert sampler.lang_slots[0] == 4
-        assert sampler.lang_slots[1] == 3
-        assert sampler.lang_slots[2] == 3
+        # 10 speakers, 3 groups: 10//3=3 base, the 1 remaining slot rotates
+        assert sampler.lang_slots == {0: 3, 1: 3, 2: 3}
+        assert sampler.extra_slots == 1
+        assert sampler.rotating_langs == [0, 1, 2]
 
     def test_auto_enable_three_languages(self):
         """Auto-enable should work with 3+ languages too."""
