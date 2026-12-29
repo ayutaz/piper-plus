@@ -135,6 +135,20 @@ def dataset_dir(tmp_path):
     return root
 
 
+def _without_speaker_ids(dataset_dir):
+    """The dataset as ``preprocess --single-speaker`` writes it: no speaker ID.
+
+    ``extract_speaker_embedding --per-utterance`` still adds the CAM++
+    embeddings the multi-speaker base is conditioned on.
+    """
+    path = dataset_dir / "dataset.jsonl"
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    for row in rows:
+        row["speaker_id"] = None
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    return dataset_dir
+
+
 def _batches(model, dataset_dir, n, batch_size=2):
     from piper_train.tools import train_decoder_only as tdo
 
@@ -328,6 +342,108 @@ def test_cli_requires_an_explicit_bank(base_checkpoint, dataset_dir, tmp_path):
         tdo.main(argv)
     with pytest.raises(SystemExit):
         tdo.main([*argv, "--pqmf-bank", "legacy"])
+
+
+def _train_argv(base_checkpoint, dataset_dir, out, steps=1):
+    return [
+        "train",
+        "--base-checkpoint",
+        str(base_checkpoint),
+        "--dataset-dir",
+        str(dataset_dir),
+        "--out",
+        str(out),
+        "--pqmf-bank",
+        "canonical",
+        "--batch-size",
+        "2",
+        "--device",
+        "cpu",
+        "--num-workers",
+        "0",
+        "--steps",
+        str(steps),
+    ]
+
+
+@pytest.mark.unit
+def test_cli_trains_a_multispeaker_base_on_a_single_speaker_dataset(
+    base_checkpoint, dataset_dir, tmp_path
+):
+    """The decoder never reads speaker IDs: the condition comes from the
+    speaker embeddings through ``spk_proj`` (as the multi-speaker base was
+    trained and is synthesized), so a single-speaker dataset trains it."""
+    from piper_train.tools import train_decoder_only as tdo
+
+    _without_speaker_ids(dataset_dir)
+    run_dir = tmp_path / "run"
+    assert tdo.main(_train_argv(base_checkpoint, dataset_dir, run_dir)) == 0
+    run = torch.load(run_dir / "last.pt", map_location="cpu", weights_only=True)
+    assert run["global_step"] == 1
+
+
+@pytest.mark.unit
+def test_speaker_ids_do_not_change_the_condition(base_checkpoint, dataset_dir):
+    """The same batch with and without speaker IDs gives the same ``g``."""
+    trainer, _ckpt = _trainer(base_checkpoint)
+    with_ids = _batches(trainer.model, dataset_dir, 1)[0]
+    without_ids = _batches(trainer.model, _without_speaker_ids(dataset_dir), 1)[0]
+    assert without_ids.speaker_ids is None
+    torch.manual_seed(1)
+    _z, g_with, _y, _mel = trainer._inputs(with_ids)
+    torch.manual_seed(1)
+    _z, g_without, _y, _mel = trainer._inputs(without_ids)
+    assert torch.equal(g_with, g_without)
+
+
+@pytest.mark.unit
+def test_cli_trains_a_single_speaker_base_without_embeddings(dataset_dir, tmp_path):
+    """A single-speaker (fine-tuned) base has no spk_proj: emb_lang alone is
+    the condition, so neither speaker IDs nor embeddings are needed."""
+    import pytorch_lightning as pl
+
+    from piper_train.tools import train_decoder_only as tdo
+
+    torch.manual_seed(0)
+    model = _tiny_model(num_speakers=1)
+    base = tmp_path / "single.ckpt"
+    torch.save(
+        {
+            "state_dict": model.state_dict(),
+            "hyper_parameters": dict(model.hparams),
+            "pytorch-lightning_version": pl.__version__,
+            "global_step": 1,
+        },
+        base,
+    )
+    path = dataset_dir / "dataset.jsonl"
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    for row in rows:
+        row.pop("speaker_embedding_path")
+        row.pop("speaker_id")
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    run_dir = tmp_path / "run"
+    assert tdo.main(_train_argv(base, dataset_dir, run_dir)) == 0
+    run = torch.load(run_dir / "last.pt", map_location="cpu", weights_only=True)
+    assert run["global_step"] == 1
+
+
+@pytest.mark.unit
+def test_cli_names_the_missing_speaker_embeddings(
+    base_checkpoint, dataset_dir, tmp_path
+):
+    """A multi-speaker base without embeddings in the dataset stops with the
+    command that adds them, not with a speaker-ID assertion."""
+    from piper_train.tools import train_decoder_only as tdo
+
+    path = dataset_dir / "dataset.jsonl"
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    for row in rows:
+        row.pop("speaker_embedding_path")
+        row.pop("speaker_id")
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    with pytest.raises(ValueError, match="extract_speaker_embedding"):
+        tdo.main(_train_argv(base_checkpoint, dataset_dir, tmp_path / "run"))
 
 
 # ---------------------------------------------------------------------------

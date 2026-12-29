@@ -198,10 +198,7 @@ class DecoderOnlyTrainer:
         lid = None if batch.language_ids is None else batch.language_ids.to(self.device)
         emb = batch.speaker_embeddings
         if emb is None and getattr(model_g, "spk_proj", None) is not None:
-            raise ValueError(
-                "this checkpoint is conditioned on speaker embeddings; the "
-                "dataset has none (speaker_embedding_path in dataset.jsonl)"
-            )
+            raise ValueError(_MISSING_EMBEDDINGS)
         if emb is not None:
             emb = emb.to(self.device).float()
             # Same perturbation as VitsModel.training_step_g.
@@ -359,6 +356,13 @@ class DecoderOnlyTrainer:
 # Data
 # ---------------------------------------------------------------------------
 
+_MISSING_EMBEDDINGS = (
+    "this checkpoint is conditioned on speaker embeddings; the dataset has "
+    "none (speaker_embedding_path in dataset.jsonl). Add them with "
+    "python -m piper_train.extract_speaker_embedding --encoder <CAM++ ONNX> "
+    "--dataset-dir <dataset> --per-utterance"
+)
+
 
 def make_loader(model, dataset_dir, *, batch_size, seed, step, num_workers):
     """The training dataset of ``dataset_dir``, shuffled with ``seed + step``.
@@ -378,6 +382,10 @@ def make_loader(model, dataset_dir, *, batch_size, seed, step, num_workers):
             f"{dataset_dir}: {len(dataset)} utterance(s), fewer than one batch "
             f"of {batch_size}"
         )
+    if getattr(model.model_g, "spk_proj", None) is not None and not any(
+        utt.speaker_embedding_path is not None for utt in dataset.utterances
+    ):
+        raise ValueError(f"{dataset_dir}: {_MISSING_EMBEDDINGS}")
     return torch.utils.data.DataLoader(
         dataset,
         batch_size=batch_size,
@@ -386,7 +394,12 @@ def make_loader(model, dataset_dir, *, batch_size, seed, step, num_workers):
         num_workers=num_workers,
         persistent_workers=num_workers > 0,
         collate_fn=UtteranceCollate(
-            is_multispeaker=hp.num_speakers > 1,
+            # Speaker IDs are never read: a multi-speaker checkpoint is
+            # conditioned on the speaker embeddings through spk_proj (as it
+            # was trained and as it synthesizes), a single-speaker one on
+            # emb_lang alone. Requiring IDs only refused single-speaker
+            # datasets (preprocess --single-speaker writes none).
+            is_multispeaker=False,
             segment_size=hp.segment_size,
             is_multilanguage=hp.num_languages > 1,
         ),
