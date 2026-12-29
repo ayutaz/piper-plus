@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798574690713,
+  "lastUpdate": 1798579393696,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -6631,6 +6631,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Cold Start (en)",
             "value": 529.3,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 216,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "3ef2ac6e50b4f32ebf1dc50b92936da55835230c",
+          "message": "fix(train): turn cuDNN kernel search off by default (#1537)\n\nVITS batches change sequence length every step, so with\ntorch.backends.cudnn.benchmark on, cuDNN reran its CPU-side kernel\nsearch for almost every step. On an RTX 4090 with torch 2.11 a\nfine-tune ran at 0.13-0.14 it/s with the search and 3.5-3.6 it/s\nwithout, and it was no faster once every shape had been seen. The\nGPU sat at 0-2% between log lines, which is what looked like a hang.\n\n- default is now off; --cudnn-benchmark opts in\n- --no-cudnn-benchmark is still accepted and means the default\n- the two flags are mutually exclusive\n- training guide, v2.0 migration note and changelog fragment updated\n\nCloses #1521",
+          "timestamp": "2026-12-30T06:18:35+09:00",
+          "tree_id": "b54c7b560abb606e799194c9e1452155a93ac466",
+          "url": "https://github.com/ayutaz/piper-plus/commit/3ef2ac6e50b4f32ebf1dc50b92936da55835230c"
+        },
+        "date": 1798579392466,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0514,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 12.5,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 16.6,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 382.5,
             "unit": "ms"
           },
           {
