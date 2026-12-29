@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798527587408,
+  "lastUpdate": 1798531381131,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -6042,6 +6042,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 227.7,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "0bd7b8ef44faf5fe7b83e38ad098c7ab3af8f052",
+          "message": "fix(train): stop dataset tools on empty sources and unsafe rewrites (#1519)\n\n* fix(train): stop dataset tools on empty sources and unsafe rewrites\n\n- prepare_bilingual_dataset / prepare_multilingual_dataset: 英語のソースが 0 件、\n  または JA/EN も新しい言語も 0 件のとき、max() の ValueError や IndexError で\n  落ちていた (--en-libritts は JA だけのデータを黙って書いていた)。どのソースが\n  空かを言って終了コード 2 で止める\n- extract_speaker_embedding: --per-utterance と --output-dir の組み合わせを拒否する\n  (黙って無視していた)。話者平均モードで --workers を使い、1 未満を拒否する\n- cache_audio: dataset.jsonl を一時ファイルに書いて os.replace で置き換える\n\n* test(train): allow the Windows skip of the dataset tool tests\n\n* test(train): give the bilingual path tests one English utterance\n\ndev から入った相対パスのテスト (#1518) は、中身の無い --en-libritts を置き場所の\n代わりに使っていたが、この PR で EN の発話が 0 件のソースは止めるようにしたため、\n発話 1 件の英語ソースを置く (音素化だけ偽物、音声のキャッシュは本物)。",
+          "timestamp": "2026-12-29T16:34:55+09:00",
+          "tree_id": "1ed6dfc155e555c8b5df3b553cc14eee5c048e5e",
+          "url": "https://github.com/ayutaz/piper-plus/commit/0bd7b8ef44faf5fe7b83e38ad098c7ab3af8f052"
+        },
+        "date": 1798531379879,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0567,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 14.4,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 16.2,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 482.2,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 229.1,
             "unit": "MB"
           },
           {
