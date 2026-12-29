@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798583371909,
+  "lastUpdate": 1798586922334,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -6739,6 +6739,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Cold Start (en)",
             "value": 412.1,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 229,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "ff533a307834be7ce24e33ca4e8fa0df09c28b1d",
+          "message": "fix(train): reject extra and empty metadata columns before writing output (#1540)\n\n- ljspeech: a row of 4 or more columns took row[1] as the speaker and\n  row[-1] as the text and dropped the columns between them; it is now an\n  error naming the file and line (a text cannot contain '|')\n- mycroft: the same limit; a text with '|' was cut and its rest read as\n  the unread length column\n- an empty or blank id, text or read speaker (mycroft: filename, text) is\n  an error naming the file and line\n- --output-dir, the audio cache dir and config.json are created only after\n  the metadata has been read and checked, still in one read\n- a multi-speaker layout naming one speaker only stopped with a KeyError;\n  it is now a single-speaker dataset (no speaker ids)\n- audit_dataset reads metadata.csv by the same rules and gains\n  --single-speaker for id|text|normalized_text",
+          "timestamp": "2026-12-30T08:04:07+09:00",
+          "tree_id": "d7c2ae0e22c753dc9f8946b33902077730c36e02",
+          "url": "https://github.com/ayutaz/piper-plus/commit/ff533a307834be7ce24e33ca4e8fa0df09c28b1d"
+        },
+        "date": 1798586919726,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0703,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 17.6,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 19.4,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 509.9,
             "unit": "ms"
           },
           {
