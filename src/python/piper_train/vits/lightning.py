@@ -1209,12 +1209,20 @@ class VitsModel(pl.LightningModule):
             else:
                 batch_size = self._y.size(0) if hasattr(self, "_y") else None
 
-        if not isinstance(value, torch.Tensor):
-            # self.log turns a Python number into a CUDA tensor with a pageable
-            # host-to-device copy, which waits for all queued GPU work (once per
-            # batch right after the D step). A CPU tensor of the same default
-            # dtype logs the same value without the wait.
-            value = torch.tensor(value, dtype=torch.get_default_dtype())
+        # With sync_dist=True, self.log hands the tensor as-is to the strategy's
+        # all_reduce, and NCCL rejects CPU tensors ("No backend type associated
+        # with device type cpu"), so the value has to live on self.device.
+        if isinstance(value, torch.Tensor):
+            value = value.detach().to(self.device)
+        else:
+            # self.log would turn a Python number into a CUDA tensor with a
+            # pageable host-to-device copy, which waits for all queued GPU work
+            # (once per batch right after the D step). torch.full writes the
+            # number with a fill kernel instead, so there is no copy to wait
+            # for, and the value and default dtype match what self.log makes.
+            value = torch.full(
+                (), value, dtype=torch.get_default_dtype(), device=self.device
+            )
         sync_dist = self.trainer.world_size > 1
         self.log(key, value, batch_size=batch_size, sync_dist=sync_dist)
 
