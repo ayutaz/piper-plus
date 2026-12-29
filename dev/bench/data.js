@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798543178465,
+  "lastUpdate": 1798547932313,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -6150,6 +6150,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 228.4,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "97cc520ba2177f268feee0a95680b8b2ba3f5366",
+          "message": "fix(train): log batch values on the model device under DDP (#1528)\n\n_log_with_batch_info が Python の数を device 指定なしの CPU のテンソルにして\nsync_dist=True で記録していたため、NCCL の DDP では最初の batch の all_reduce が\n\"No backend type associated with device type cpu\" で止まっていた (gloo では起きない)。\n記録する値をモデルの device に置く。損失の計算は変えない。",
+          "timestamp": "2026-12-29T21:33:24+09:00",
+          "tree_id": "fc159ec0a59d2bf4fd457ca18cab9fb3096a102e",
+          "url": "https://github.com/ayutaz/piper-plus/commit/97cc520ba2177f268feee0a95680b8b2ba3f5366"
+        },
+        "date": 1798547930227,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0517,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 13.2,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 13.3,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 468.4,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 216.1,
             "unit": "MB"
           },
           {
