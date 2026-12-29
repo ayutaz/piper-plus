@@ -260,3 +260,18 @@ def test_apply_windows_pathlib_aliases_is_noop_on_posix() -> None:
 
     assert pathlib.PosixPath is before
     assert pathlib.PosixPath is not pathlib.WindowsPath
+
+
+@pytest.mark.unit
+def test_posix_targets_build_a_windows_path_saved_on_windows() -> None:
+    """A WindowsPath pickled on Windows must unpickle on POSIX too.
+
+    ``pathlib.WindowsPath(...)`` raises ``UnsupportedOperation`` on POSIX, so
+    ``torch.load(weights_only=True)`` of a checkpoint written on Windows
+    needs a class POSIX can build (``pathlib.Path``).
+    """
+    posix_targets = _compat.build_safe_global_targets(is_windows=False)
+
+    for spelling in PICKLE_SPELLINGS:
+        cls = posix_targets[f"{spelling}.WindowsPath"]
+        assert cls("C:/training/dataset").name == "dataset"

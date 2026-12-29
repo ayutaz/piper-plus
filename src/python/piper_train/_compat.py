@@ -76,15 +76,17 @@ def build_safe_global_targets(is_windows: bool) -> dict[str, type]:
 
     ``PosixPath.__new__`` raises ``UnsupportedOperation`` when
     ``os.name == "nt"``, so on Windows the ``PosixPath`` keys must resolve
-    to ``WindowsPath`` — that is the whole point of the shim. On POSIX the
-    classes stay as they are.
+    to ``WindowsPath`` — that is the whole point of the shim. On POSIX
+    ``PosixPath`` stays as it is, and ``WindowsPath`` (whose ``__new__``
+    raises there) resolves to ``pathlib.Path``, so a checkpoint written on
+    Windows still loads with ``weights_only=True``.
 
     Kept as a pure function of *is_windows* so the Windows mapping can be
     asserted from a POSIX test run without reloading this module (a reload
     would re-apply the aliases below to the live interpreter).
     """
     posix_target: type = pathlib.WindowsPath if is_windows else pathlib.PosixPath
-    windows_target: type = pathlib.WindowsPath
+    windows_target: type = pathlib.WindowsPath if is_windows else pathlib.Path
     return {
         f"{module}.{name}": target
         for module in _PICKLE_MODULES
