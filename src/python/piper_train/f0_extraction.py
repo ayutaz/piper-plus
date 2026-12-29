@@ -15,9 +15,11 @@ from .cache_paths import audio_cache_id
 
 _LOGGER = logging.getLogger("piper_train.f0_extraction")
 
-# Try to import pyworld, but make it optional. pyworld 0.3.5 (the last
-# release with a Linux / macOS distribution) imports pkg_resources, which
-# setuptools 81 removed: it then fails to import although it is installed.
+# Try to import pyworld, but make it optional. The `train` extra installs it
+# from pyworld-prebuilt (same WORLD wrapper, wheels for Linux / macOS /
+# Windows). Upstream pyworld 0.3.5 (sdist only on Linux / macOS) imports
+# pkg_resources, which setuptools 81 removed: it then fails to import
+# although it is installed.
 PYWORLD_IMPORT_ERROR: str | None = None
 try:
     import pyworld as pw

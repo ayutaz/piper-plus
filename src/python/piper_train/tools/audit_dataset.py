@@ -3,13 +3,18 @@
 Measures every utterance of one or more manifests and writes, per utterance,
 a decision candidate (``keep`` / ``review`` / ``reject``), the reasons, the
 measurements, the measurements that could not be taken (``missing``), the
-checks this tool does not run (``not_run``) and the tool revision. A summary
+checks that do not apply to the file (``not_applicable``, for example the SNR
+of an utterance without a pause), the checks this tool does not run
+(``not_run``) and the tool revision. Neither ``missing`` nor
+``not_applicable`` decides anything: a check that cannot be made is not a
+failed check. A summary
 gives retention per language / speaker / corpus / split and the split overlap
 of audio, text and speakers.
 
 The tool never writes to its inputs: manifests and audio are only read, and it
-refuses an output path that is one of its inputs. Applying the decisions (for
-example dropping rows from ``dataset.jsonl``) is a separate, explicit step.
+refuses an output path that is one of its inputs. Applying the decisions
+(dropping rows from ``dataset.jsonl``) is a separate, explicit step:
+``python -m piper_train.tools.apply_audit``.
 
 Inputs
 ------
@@ -37,25 +42,47 @@ reason whose threshold comes from earlier measurements on this project's data
 marks a ``reject`` candidate; a reason whose threshold is provisional marks a
 ``review`` candidate only, so an unproven threshold does not exclude data.
 
-Effective band (``reject``: ``band_hi_ratio_low`` / ``band_fmax999_low``)
-    ``hi_ratio``: energy in 5.5-9 kHz divided by the total energy of the
-    long-term power spectrum (Hann, 2048-point FFT, hop 512, at the file's own
-    sample rate, DC removed). ``fmax99`` / ``fmax999``: the lowest frequency
-    below which 99 % / 99.9 % of that energy lies. Defaults ``hi_ratio >=
-    0.0005`` and ``fmax999 >= 6000 Hz`` are the v9 data gate ("案 Z") of the
-    zero-shot research branch (``docs/design/zero-shot-noise-root-cause-pqmf.md``
-    §5.6 and ``zero-shot-decoder-p1-train-spec-2026-10-29.json`` on
-    ``feat/zero-shot-speaker-identity``), which removed band-limited corpora
-    such as Zeroth-Korean (fmax99 median 3.0 kHz). The research measurement
-    script was never committed; the definitions above are rebuilt from those
-    documents. The native sample rate follows the recorded ja ``fmax999``
-    median of 12.3 kHz, above the 11.025 kHz Nyquist of 22.05 kHz audio.
+Effective band (``reject``: ``band_cutoff60_low``)
+    ``cutoff60_hz``: the highest frequency within 60 dB of the peak of the
+    power spectrum averaged over the active frames only (Hann, 2048-point
+    FFT, hop 512, at the file's own sample rate, DC removed; active as
+    defined under Silence). ``reject`` below 8000 Hz. It measures the shape of
+    the recording's band (a low-pass, audio resampled from a lower rate, a
+    narrow-band channel), not how much high-frequency energy the voice has.
+    The 8 kHz default comes from the #1450 audit of the train splits only:
+    of the utterances the old per-utterance gate rejected, 98-99 % in ja / en
+    / zh were not low-pass shaped (cutoff60 medians 12-15 kHz, most read
+    correctly by ASR) while the recordings judged truly band-limited stopped
+    at 4.8-6.8 kHz. It has not been checked by listening. The cutoff cannot
+    exceed Nyquist: 16 kHz audio passes only when its spectrum reaches 8 kHz.
+    ``hi_ratio`` (energy in 5.5-9 kHz over the total energy of the long-term
+    spectrum of the whole file) and ``fmax99`` / ``fmax999`` (the lowest
+    frequency below which 99 % / 99.9 % of that energy lies) are recorded as
+    measurements. They decide nothing by default: per utterance they follow
+    the voice (short utterances, humming, low or breathy voices fall below
+    them in full-band recordings). ``--hi-ratio-min`` / ``--fmax999-min``
+    turn them into ``review`` reasons (``band_hi_ratio_low`` /
+    ``band_fmax999_low``). Their old defaults ``hi_ratio >= 0.0005`` and
+    ``fmax999 >= 6000 Hz`` are the v9 data gate ("案 Z") of the zero-shot
+    research branch (``docs/design/zero-shot-noise-root-cause-pqmf.md`` §5.6
+    and ``zero-shot-decoder-p1-train-spec-2026-10-29.json`` on
+    ``feat/zero-shot-speaker-identity``), made to remove band-limited corpora
+    such as Zeroth-Korean (fmax99 median 3.0 kHz), not single utterances.
 Silence (``reject``: ``silent``)
-    30 ms frames below RMS 0.02 (-34 dBFS) are silent, the threshold of
-    ``piper_train.norm_audio.energy_vad_numpy`` used by preprocessing. A file
-    with no non-silent frame is ``silent``. Leading / trailing silence is
-    measured; ``--max-edge-silence`` (off by default, preprocessing trims
-    edges) turns it into ``review``.
+    A 30 ms frame is active when its RMS is at least -34 dB relative to the
+    file's peak sample: the RMS 0.02 (-34 dBFS) of
+    ``piper_train.norm_audio.energy_vad_numpy`` applied after peak
+    normalisation, so a quiet recording (AISHELL-3 peaks of 0.03-0.08) is not
+    silence. A file is ``silent`` when its peak is below 0.01 (-40 dBFS,
+    ``--min-peak``) or no frame is active. Every such file was also silent
+    under the earlier absolute -34 dBFS rule. Preprocessing differs:
+    ``preprocess`` uses the absolute -34 dBFS only to trim leading / trailing
+    silence and keeps a file in which no frame reaches it untrimmed, and
+    ``prepare_multilingual_dataset`` runs no VAD at all for AISHELL-3 and
+    CML-TTS; neither drops a file as silent nor normalises its level.
+    Leading / trailing silence (relative to the peak) is measured;
+    ``--max-edge-silence`` (off by default, preprocessing trims edges) turns
+    it into ``review``.
 Clipping (``review``: ``clipping``, provisional)
     Fraction of samples in runs of >= 3 consecutive samples at ``|x| >=
     0.999`` (a single full-scale peak of a normalised file is not clipping);
@@ -63,8 +90,23 @@ Clipping (``review``: ``clipping``, provisional)
 Background noise (``review``: ``low_snr``, provisional)
     Frame-energy percentile SNR: 95th minus 10th percentile of 30 ms frame
     power in dB; ``review`` below 15 dB. The 10th percentile is the noise
-    floor estimate (``noise_floor_dbfs``); a file trimmed to speech with no
-    pause underestimates the SNR.
+    floor estimate (``noise_floor_dbfs``). It is only an estimate of the
+    noise when the quietest frames are noise, so the SNR is not judged
+    (``not_applicable``, ``snr_db`` ``null``) in two cases.
+    ``digital_silence``: the noise floor is below -100 dBFS (pauses of digital
+    silence: nothing to measure; over 10 % of the ja files).
+    ``no_pauses``: more than 90 % of the frames are active
+    (``--snr-max-active-fraction``) and the spectral flatness of the quietest 10 % of
+    frames (200 Hz up to 8 kHz or 0.8 x cutoff60, ``noise_flatness``) is
+    below 0.3 (``--min-noise-flatness``; white noise is about 0.56, a voiced
+    frame near 0), so those frames are voice. On the ja corpus all 25 old
+    ``low_snr`` files were such utterances (active fraction 0.91-0.97,
+    flatness 0.001-0.28, median 0.06; 21 of them read correctly by ASR).
+    Broadband noise loud enough to fill the pauses makes every frame active
+    but keeps a high flatness, and is still judged. Strongly coloured noise
+    (brown, rumble) that fills the pauses has a low flatness like voice and
+    is not judged (``no_pauses``): a missed check, never a wrong exclusion.
+    Files with pauses are judged whatever their flatness.
 F0 (``review``: ``f0_unvoiced`` / ``f0_octave_jumps``, provisional)
     pyworld DIO + StoneMask through ``piper_train.f0_extraction`` (80-880 Hz,
     hop 256). ``f0_unvoiced``: fewer than 1 % voiced frames in a non-silent
@@ -81,6 +123,13 @@ Duplicates
     are reported per record and in the summary and change no decision:
     whether they are leakage depends on the evaluation (seen- vs
     unseen-speaker, text-dependent metrics).
+Transcript (``reject``: ``text_empty``; ``review``: ``text_too_short``)
+    The text after NFKC, case folding and removing punctuation, symbols and
+    spaces (as for text duplicates). ``text_empty``: nothing is left (CML-TTS
+    segments whose transcript is ``-``, ``—`` or ``.``): there is nothing to
+    phonemise. ``text_too_short``: fewer than 2 characters are left
+    (``--min-text-chars``). A manifest row without a ``text`` field is
+    ``missing`` ``text: no_text_field`` and not judged.
 Missing data
     ``audio_missing`` / ``audio_unreadable`` / ``too_short`` (fewer samples
     than one 2048-point frame) are ``reject`` candidates: such a row cannot be
@@ -132,7 +181,7 @@ _LOGGER = logging.getLogger("piper_train.tools.audit_dataset")
 TOOL_NAME = "piper_train.tools.audit_dataset"
 # Bump when a measurement definition or a default threshold changes, so
 # records made with different rules are not compared as if they were equal.
-THRESHOLDS_VERSION = "1"
+THRESHOLDS_VERSION = "2"
 
 # pyworld settings for F0 (piper_train.f0_extraction.extract_f0_pyworld
 # defaults and the model hop length).
@@ -147,9 +196,9 @@ REJECT_REASONS = frozenset(
         "audio_unreadable",
         "too_short",
         "silent",
-        "band_hi_ratio_low",
-        "band_fmax999_low",
+        "band_cutoff60_low",
         "duplicate_audio",
+        "text_empty",
     }
 )
 REVIEW_REASONS = frozenset(
@@ -161,6 +210,9 @@ REVIEW_REASONS = frozenset(
         "f0_unvoiced",
         "f0_octave_jumps",
         "audio_shared_across_splits",
+        "band_hi_ratio_low",
+        "band_fmax999_low",
+        "text_too_short",
     }
 )
 
@@ -178,18 +230,27 @@ F0Extractor = Callable[[np.ndarray, int], tuple[np.ndarray, np.ndarray]]
 
 @dataclass(frozen=True)
 class Thresholds:
-    hi_ratio_min: float = 0.0005
-    fmax999_min_hz: float = 6000.0
+    cutoff60_min_hz: float = 8000.0
+    cutoff_range_db: float = 60.0
+    hi_ratio_min: float | None = None
+    fmax999_min_hz: float | None = None
     hi_band_low_hz: float = 5500.0
     hi_band_high_hz: float = 9000.0
     band_n_fft: int = 2048
     band_hop: int = 512
     frame_sec: float = 0.03
-    silence_dbfs: float = round(20.0 * math.log10(0.02), 2)  # -33.98
+    # dB relative to the file's peak: the -34 dBFS of energy_vad_numpy applied
+    # after peak normalisation, so the recording level does not matter.
+    silence_rel_db: float = round(20.0 * math.log10(0.02), 2)  # -33.98
+    min_peak: float = 0.01
     clip_level: float = 0.999
     clip_min_run: int = 3
     max_clip_fraction: float = 0.001
     min_snr_db: float = 15.0
+    snr_max_active_fraction: float = 0.9
+    min_noise_flatness: float = 0.3
+    digital_silence_dbfs: float = -100.0
+    min_text_chars: int = 2
     max_edge_silence_sec: float | None = None
     min_f0_voiced_fraction: float = 0.01
     max_f0_octave_jump_fraction: float = 0.05
@@ -249,6 +310,42 @@ def band_metrics(
     }
 
 
+def band_cutoff(
+    audio: np.ndarray,
+    sample_rate: int,
+    active_rel_db: float = -33.98,
+    range_db: float = 60.0,
+    n_fft: int = 2048,
+    hop: int = 512,
+) -> float | None:
+    """Highest frequency within ``range_db`` of the spectral peak (``cutoff60``).
+
+    The power spectrum is averaged over the active frames only (frame RMS at
+    or above ``active_rel_db`` relative to the file's peak sample), so pauses,
+    the recording level and the length of the utterance do not move it. A
+    recording that lost the top of its band (low-pass, resampled from a lower
+    rate, a narrow-band channel) stops well below Nyquist; a full-band
+    recording of a voice with little high-frequency energy (humming, a low or
+    breathy voice) still reaches it, because breath and room noise stay within
+    60 dB. Returns None when no frame is active. The caller checks that the
+    signal holds at least ``n_fft`` samples.
+    """
+    x = np.asarray(audio, dtype=np.float64)
+    x = x - x.mean()
+    peak = float(np.max(np.abs(x)))
+    if not math.isfinite(peak) or peak <= 0.0:
+        return None
+    frames = _frames(x, n_fft, hop)
+    rms_db = 10.0 * np.log10(np.mean(frames**2, axis=1) / peak**2 + 1e-30)
+    active = frames[rms_db >= active_rel_db]
+    if len(active) == 0:
+        return None
+    power = (np.abs(np.fft.rfft(active * np.hanning(n_fft), axis=1)) ** 2).mean(axis=0)
+    db = 10.0 * np.log10(power + 1e-30)
+    freqs = np.fft.rfftfreq(n_fft, 1.0 / sample_rate)
+    return float(freqs[np.flatnonzero(db >= db.max() - range_db)[-1]])
+
+
 def clip_fraction(audio: np.ndarray, level: float = 0.999, min_run: int = 3) -> float:
     """Fraction of samples in runs of >= ``min_run`` samples at ``|x| >= level``.
 
@@ -272,10 +369,49 @@ def clip_fraction(audio: np.ndarray, level: float = 0.999, min_run: int = 3) -> 
     return worst / x.shape[0]
 
 
+def spectral_flatness(
+    frames: np.ndarray, sample_rate: int, band: tuple[float, float] = (200.0, 8000.0)
+) -> float | None:
+    """Median over frames of the spectral flatness in ``band``.
+
+    Flatness is the geometric over the arithmetic mean of the power, measured
+    in ``band`` (capped at Nyquist) to ignore mains hum and the roll-off above
+    8 kHz: about 0.56 for white noise, near 0 for a voiced frame. Over the
+    whole band it mostly measures the spectral tilt, so strongly coloured
+    noise (brown, rumble) also scores low; flatness within narrow bands did
+    not separate quiet voice from noise on the ja corpus (#1450).
+    """
+    if len(frames) == 0:
+        return None
+    length = frames.shape[1]
+    power = np.abs(np.fft.rfft(frames * np.hanning(length), axis=1)) ** 2 + 1e-30
+    freqs = np.fft.rfftfreq(length, 1.0 / sample_rate)
+    keep = (freqs >= band[0]) & (freqs <= min(band[1], sample_rate / 2))
+    if not keep.any():
+        return None
+    p = power[:, keep]
+    flatness = np.exp(np.mean(np.log(p), axis=1)) / np.mean(p, axis=1)
+    return float(np.median(flatness))
+
+
 def frame_metrics(
-    audio: np.ndarray, sample_rate: int, frame_sec: float, silence_dbfs: float
-) -> dict[str, float] | None:
-    """Silence and percentile-SNR measurements over non-overlapping frames."""
+    audio: np.ndarray,
+    sample_rate: int,
+    frame_sec: float,
+    silence_rel_db: float,
+    digital_silence_dbfs: float = -100.0,
+    flatness_high_hz: float = 8000.0,
+) -> dict[str, float | None] | None:
+    """Silence and percentile-SNR measurements over non-overlapping frames.
+
+    A frame is active when its RMS is at or above ``silence_rel_db`` relative
+    to the file's peak sample. ``noise_flatness`` is the spectral flatness of
+    the quietest 10 % of frames (those above ``digital_silence_dbfs``) between
+    200 Hz and ``flatness_high_hz`` (give a frequency below the recording's
+    cutoff, so the empty top of a band-limited file does not count): high when they are noise
+    (pauses, or noise loud enough to fill them), low when they are voice (an
+    utterance without a pause).
+    """
     frame_len = max(1, round(frame_sec * sample_rate))
     n = len(audio) // frame_len
     if n < 2:
@@ -283,7 +419,11 @@ def frame_metrics(
     frames = np.asarray(audio[: n * frame_len], dtype=np.float64).reshape(n, frame_len)
     power = np.mean(frames**2, axis=1)
     db = 10.0 * np.log10(power + 1e-12)
-    active = db >= silence_dbfs
+    peak = float(np.max(np.abs(audio))) if len(audio) else 0.0
+    if peak > 0.0:
+        active = db - 20.0 * math.log10(peak) >= silence_rel_db
+    else:
+        active = np.zeros(n, dtype=bool)
     frame_dur = frame_len / sample_rate
     if active.any():
         idx = np.flatnonzero(active)
@@ -293,12 +433,16 @@ def frame_metrics(
         leading = trailing = float(n * frame_dur)
     noise = float(np.percentile(db, 10))
     speech = float(np.percentile(db, 95))
+    quiet = frames[(db <= noise) & (db > digital_silence_dbfs)]
     return {
         "active_fraction": float(active.mean()),
         "leading_silence_sec": leading,
         "trailing_silence_sec": trailing,
         "noise_floor_dbfs": noise,
         "snr_db": speech - noise,
+        "noise_flatness": spectral_flatness(
+            quiet, sample_rate, (200.0, flatness_high_hz)
+        ),
     }
 
 
@@ -382,6 +526,7 @@ class Item:
     text: str
     audio_path: str  # as written in the manifest
     resolved_path: str | None  # None when no file was found
+    has_text: bool = True  # False when the manifest row has no text field
 
 
 def _language_map(manifest: Path) -> dict[int, str]:
@@ -454,6 +599,7 @@ def _jsonl_items(
                     text=str(row.get("text") or ""),
                     audio_path=raw,
                     resolved_path=_resolve(raw, manifest.parent) if raw else None,
+                    has_text=row.get("text") is not None,
                 )
             )
     return items, invalid
@@ -521,6 +667,8 @@ _METRIC_KEYS = (
     "trailing_silence_sec",
     "noise_floor_dbfs",
     "snr_db",
+    "noise_flatness",
+    "cutoff60_hz",
     "hi_ratio",
     "fmax99_hz",
     "fmax999_hz",
@@ -533,14 +681,56 @@ _METRIC_KEYS = (
 )
 
 
+def text_check(item: Item, thresholds: Thresholds) -> tuple[list[str], str | None]:
+    """Reasons from the transcript, or ``([], "no_text_field")``.
+
+    ``text_empty``: nothing is left after removing punctuation, symbols and
+    spaces (``-``, ``—``, ``.``): there is nothing to phonemise.
+    ``text_too_short``: fewer than ``min_text_chars`` characters are left.
+    """
+    if not item.has_text:
+        return [], "no_text_field"
+    length = len(normalize_text(item.text))
+    if length == 0:
+        return ["text_empty"], None
+    if length < thresholds.min_text_chars:
+        return ["text_too_short"], None
+    return [], None
+
+
 def measure(
     item: Item, thresholds: Thresholds, f0_extractor: F0Extractor | None
 ) -> dict[str, Any]:
-    """Measurements, missing measurements and per-file reasons of one row."""
+    """Measurements, missing measurements and per-file reasons of one row.
+
+    ``not_applicable`` holds the checks that do not apply to this file (a
+    measurement that exists but cannot answer the question, for example the
+    noise of an utterance without a pause); they decide nothing.
+    """
+    res = _measure_audio(item, thresholds, f0_extractor)
+    text_reasons, text_missing = text_check(item, thresholds)
+    res["reasons"].extend(text_reasons)
+    if text_missing is not None:
+        res["missing"]["text"] = text_missing
+    return res
+
+
+def _measure_audio(
+    item: Item, thresholds: Thresholds, f0_extractor: F0Extractor | None
+) -> dict[str, Any]:
     metrics: dict[str, Any] = dict.fromkeys(_METRIC_KEYS)
     missing: dict[str, str] = {}
+    not_applicable: dict[str, str] = {}
     reasons: list[str] = []
     t = thresholds
+
+    def _result(reasons: list[str]) -> dict[str, Any]:
+        return {
+            "metrics": metrics,
+            "missing": missing,
+            "not_applicable": not_applicable,
+            "reasons": reasons,
+        }
 
     def _skip_all(reason: str) -> None:
         for group in ("silence", "snr", "band", "f0"):
@@ -549,7 +739,7 @@ def measure(
     if item.resolved_path is None:
         missing["audio"] = "audio_missing"
         _skip_all("audio_missing")
-        return {"metrics": metrics, "missing": missing, "reasons": ["audio_missing"]}
+        return _result(["audio_missing"])
 
     import soundfile as sf  # noqa: PLC0415
 
@@ -560,11 +750,7 @@ def measure(
     except Exception as exc:  # noqa: BLE001 — any decode failure is "unreadable"
         missing["audio"] = f"audio_unreadable: {type(exc).__name__}"
         _skip_all("audio_unreadable")
-        return {
-            "metrics": metrics,
-            "missing": missing,
-            "reasons": ["audio_unreadable"],
-        }
+        return _result(["audio_unreadable"])
 
     sample_rate = int(sample_rate)
     mono = samples.mean(axis=1) if samples.shape[1] > 1 else samples[:, 0]
@@ -577,25 +763,50 @@ def measure(
 
     if len(mono) < t.band_n_fft:
         _skip_all("too_short")
-        return {"metrics": metrics, "missing": missing, "reasons": ["too_short"]}
+        return _result(["too_short"])
 
     if metrics["clip_fraction"] > t.max_clip_fraction:
         reasons.append("clipping")
 
-    frames = frame_metrics(mono, sample_rate, t.frame_sec, t.silence_dbfs)
+    cutoff = band_cutoff(
+        mono, sample_rate, t.silence_rel_db, t.cutoff_range_db, t.band_n_fft, t.band_hop
+    )
+    frames = frame_metrics(
+        mono,
+        sample_rate,
+        t.frame_sec,
+        t.silence_rel_db,
+        t.digital_silence_dbfs,
+        # Stay below the transition band of a band-limited recording.
+        min(8000.0, 0.8 * cutoff) if cutoff else 8000.0,
+    )
+    mono_peak = float(np.max(np.abs(mono)))
     if frames is None:
         missing["silence"] = missing["snr"] = "too_short"
     else:
         metrics.update(frames)
-        if frames["active_fraction"] == 0.0:
-            # Nothing to judge: band, noise and F0 of silence mean nothing.
-            for group in ("snr", "band", "f0"):
-                missing[group] = "silent"
-            for key in ("noise_floor_dbfs", "snr_db"):
-                metrics[key] = None
-            return {"metrics": metrics, "missing": missing, "reasons": ["silent"]}
-        if frames["snr_db"] < t.min_snr_db:
+    if mono_peak < t.min_peak or (frames is not None and not frames["active_fraction"]):
+        # Nothing to judge: band, noise and F0 of silence mean nothing.
+        for group in ("snr", "band", "f0"):
+            missing[group] = "silent"
+        for key in ("noise_floor_dbfs", "snr_db", "noise_flatness"):
+            metrics[key] = None
+        return _result(["silent"])
+    if frames is not None:
+        if frames["noise_floor_dbfs"] < t.digital_silence_dbfs:
+            # Pauses of digital silence: there is no noise to measure.
+            not_applicable["snr"] = "digital_silence"
+        elif frames["active_fraction"] > t.snr_max_active_fraction and (
+            frames["noise_flatness"] is None
+            or frames["noise_flatness"] < t.min_noise_flatness
+        ):
+            # No pause, and the quietest frames are voice, not noise that
+            # fills the pauses: the percentile has no noise to measure.
+            not_applicable["snr"] = "no_pauses"
+        elif frames["snr_db"] < t.min_snr_db:
             reasons.append("low_snr")
+        if "snr" in not_applicable:
+            metrics["snr_db"] = None
         if t.max_edge_silence_sec is not None:
             if frames["leading_silence_sec"] > t.max_edge_silence_sec:
                 reasons.append("long_leading_silence")
@@ -613,10 +824,16 @@ def measure(
         missing["band"] = "no_energy"
     else:
         metrics.update(band)
-        if band["hi_ratio"] < t.hi_ratio_min:
+        if t.hi_ratio_min is not None and band["hi_ratio"] < t.hi_ratio_min:
             reasons.append("band_hi_ratio_low")
-        if band["fmax999_hz"] < t.fmax999_min_hz:
+        if t.fmax999_min_hz is not None and band["fmax999_hz"] < t.fmax999_min_hz:
             reasons.append("band_fmax999_low")
+    if cutoff is None:
+        missing.setdefault("band", "no_active_frames")
+    else:
+        metrics["cutoff60_hz"] = cutoff
+        if cutoff < t.cutoff60_min_hz:
+            reasons.append("band_cutoff60_low")
 
     if f0_extractor is None:
         missing["f0"] = "disabled"
@@ -634,7 +851,7 @@ def measure(
             if jumps is not None and jumps > t.max_f0_octave_jump_fraction:
                 reasons.append("f0_octave_jumps")
 
-    return {"metrics": metrics, "missing": missing, "reasons": reasons}
+    return _result(reasons)
 
 
 def _measure_job(
@@ -860,14 +1077,89 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--default-corpus", default="unknown")
     p.add_argument("--jobs", type=int, default=1, help="worker processes")
     p.add_argument("--no-f0", action="store_true", help="skip F0 (pyworld)")
-    p.add_argument("--hi-ratio-min", type=float, default=d.hi_ratio_min)
-    p.add_argument("--fmax999-min", type=float, default=d.fmax999_min_hz)
+    p.add_argument(
+        "--cutoff60-min",
+        type=float,
+        default=d.cutoff60_min_hz,
+        help=(
+            "reject (band_cutoff60_low) below this cutoff60 in Hz: the highest "
+            "frequency within 60 dB of the spectral peak of the active frames. "
+            "The default 8000 comes from measurements of the #1450 train "
+            "splits only (band rejects that were low-pass shaped vs not) and "
+            "has not been checked by listening (default: %(default)s)"
+        ),
+    )
+    p.add_argument(
+        "--hi-ratio-min",
+        type=float,
+        default=d.hi_ratio_min,
+        help=(
+            "review (band_hi_ratio_low) below this 5.5-9 kHz energy share; off "
+            "by default: per utterance it follows the voice (short, humming, "
+            "low or breathy), not the recording. The v9 corpus gate used 0.0005"
+        ),
+    )
+    p.add_argument(
+        "--fmax999-min",
+        type=float,
+        default=d.fmax999_min_hz,
+        help=(
+            "review (band_fmax999_low) below this 99.9 %% energy edge in Hz; off "
+            "by default for the same reason. The v9 corpus gate used 6000"
+        ),
+    )
     p.add_argument("--hi-band-low", type=float, default=d.hi_band_low_hz)
     p.add_argument("--hi-band-high", type=float, default=d.hi_band_high_hz)
-    p.add_argument("--silence-dbfs", type=float, default=d.silence_dbfs)
+    p.add_argument(
+        "--silence-rel-db",
+        type=float,
+        default=d.silence_rel_db,
+        help=(
+            "a 30 ms frame is active at or above this RMS in dB relative to "
+            "the file's peak sample (default: %(default)s)"
+        ),
+    )
+    p.add_argument(
+        "--min-peak",
+        type=float,
+        default=d.min_peak,
+        help=(
+            "reject as silent when the peak sample is below this (default: "
+            "%(default)s, -40 dBFS)"
+        ),
+    )
     p.add_argument("--clip-level", type=float, default=d.clip_level)
     p.add_argument("--max-clip-fraction", type=float, default=d.max_clip_fraction)
     p.add_argument("--min-snr-db", type=float, default=d.min_snr_db)
+    p.add_argument(
+        "--snr-max-active-fraction",
+        type=float,
+        default=d.snr_max_active_fraction,
+        help=(
+            "above this active fraction a file has no pause; its SNR is "
+            "not_applicable (no_pauses) unless the quietest frames are noise "
+            "(see --min-noise-flatness) (default: %(default)s)"
+        ),
+    )
+    p.add_argument(
+        "--min-noise-flatness",
+        type=float,
+        default=d.min_noise_flatness,
+        help=(
+            "in a file without a pause, the quietest 10 %% of frames count as "
+            "noise (and the SNR is judged) at this spectral flatness or more; "
+            "below it they are voice (default: %(default)s)"
+        ),
+    )
+    p.add_argument(
+        "--min-text-chars",
+        type=int,
+        default=d.min_text_chars,
+        help=(
+            "review (text_too_short) a transcript with fewer characters after "
+            "removing punctuation, symbols and spaces (default: %(default)s)"
+        ),
+    )
     p.add_argument("--max-edge-silence", type=float, default=d.max_edge_silence_sec)
     p.add_argument(
         "--min-f0-voiced-fraction", type=float, default=d.min_f0_voiced_fraction
@@ -882,14 +1174,19 @@ def _parser() -> argparse.ArgumentParser:
 
 def _thresholds(args: argparse.Namespace) -> Thresholds:
     return Thresholds(
+        cutoff60_min_hz=args.cutoff60_min,
         hi_ratio_min=args.hi_ratio_min,
         fmax999_min_hz=args.fmax999_min,
         hi_band_low_hz=args.hi_band_low,
         hi_band_high_hz=args.hi_band_high,
-        silence_dbfs=args.silence_dbfs,
+        silence_rel_db=args.silence_rel_db,
+        min_peak=args.min_peak,
         clip_level=args.clip_level,
         max_clip_fraction=args.max_clip_fraction,
         min_snr_db=args.min_snr_db,
+        snr_max_active_fraction=args.snr_max_active_fraction,
+        min_noise_flatness=args.min_noise_flatness,
+        min_text_chars=args.min_text_chars,
         max_edge_silence_sec=args.max_edge_silence,
         min_f0_voiced_fraction=args.min_f0_voiced_fraction,
         max_f0_octave_jump_fraction=args.max_f0_octave_jump_fraction,
@@ -1000,6 +1297,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "reasons": reasons,
                 "metrics": {k: _round(v) for k, v in res["metrics"].items()},
                 "missing": dict(sorted(res["missing"].items())),
+                "not_applicable": dict(sorted(res["not_applicable"].items())),
                 "not_run": dict(NOT_RUN),
                 "duplicates": res["duplicates"],
                 "tool": tool,
@@ -1008,9 +1306,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     id_counts = Counter((r["split"], r["id"]) for r in records)
     missing_summary: dict[str, Counter] = defaultdict(Counter)
+    not_applicable_summary: dict[str, Counter] = defaultdict(Counter)
     for r in records:
         for group, reason in r["missing"].items():
             missing_summary[group][reason] += 1
+        for group, reason in r["not_applicable"].items():
+            not_applicable_summary[group][reason] += 1
     summary = {
         "tool": tool,
         "thresholds": thresholds.as_dict(),
@@ -1022,6 +1323,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         "by_speaker": _group_stats(records, "speaker"),
         "missing": {
             g: dict(sorted(c.items())) for g, c in sorted(missing_summary.items())
+        },
+        "not_applicable": {
+            g: dict(sorted(c.items()))
+            for g, c in sorted(not_applicable_summary.items())
         },
         "not_run": {check: len(records) for check in NOT_RUN},
         "duplicate_ids": sorted(f"{s}:{i}" for (s, i), n in id_counts.items() if n > 1),
