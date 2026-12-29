@@ -22,6 +22,7 @@ For Windows, see [ssamjh's guide using WSL](https://ssamjh.nz/create-custom-pipe
 - [Zero-Shot TTS Training](#zero-shot-tts-training)
 - [Multilingual Training (6言語ベース)](#multilingual-training-6言語ベース)
 - [Transfer Learning (転移学習)](#transfer-learning-転移学習)
+- [Continuing a published base (`--init-from-checkpoint`)](#continuing-a-published-base---init-from-checkpoint)
 - [WavLM Discriminator](#wavlm-discriminator)
 - [Band-split MRD (帯域分割の識別器)](#band-split-mrd-帯域分割の識別器)
 - [Testing](#testing)
@@ -305,6 +306,8 @@ uv run python -m piper_train.tools.phoneme_aliases remap \
   --report /path/to/aliased_dir/remap-report.json \
   --max-phoneme-ids 400
 ```
+
+To add only some of the aliases, list their tokens with `--phoneme-alias-keys KEY [...]` (it implies `--phoneme-aliases`; `prepare_multilingual_dataset` takes the same flag and `remap` takes `--keys`). For example, `--phoneme-alias-keys ã` encodes pt `ã` as `ɐ̃` while the space and the punctuation stay dropped, so the id sequences of the other languages are the ones a base trained without aliases saw (the setting for [continuing the zs-v1 base](#continuing-a-published-base---init-from-checkpoint)). `phoneme_id_aliases` then lists only the chosen keys, which every runtime accepts as it is. An unknown key, or a key the table cannot take (it has its own id for the token, or no canonical key for it), is an error.
 
 Fine-tuning from a base works even when the base's table has no aliases. `scripts/prepare_single_speaker_finetune.py` adds the aliases to the output `config.json` (the base's config) when the input dataset has them, and stops, naming the line, when the base has aliases but a row's `phonemes` hold an alias token the dataset's table dropped (the fine-tuning data would lack the boundaries and pauses the runtime gives the model). Contract: [`docs/spec/phoneme-alias-contract.toml`](../../spec/phoneme-alias-contract.toml).
 
@@ -808,6 +811,45 @@ For single-speaker multilingual models, `emb_lang` embeddings are automatically 
 
 1. **Training**: `--resume-from-multispeaker-checkpoint` preserves all `emb_lang` embeddings so the frozen DP receives correct conditioning
 2. **ONNX export**: `export_onnx` automatically copies `emb_lang[0]` → `emb_lang[1:N]` (use `--no-unify-emb-lang` to disable, `--unify-emb-lang-source N` to change source)
+
+### Continuing a published base (`--init-from-checkpoint`)
+
+The public Zero-Shot base (`releases/zs-v1/base.ckpt`) holds the weights and the EMA state but no optimizer or scheduler state. `--resume_from_checkpoint` is for continuing a run. Given a checkpoint without `optimizer_states` / `lr_schedulers`, it does not try the Lightning restore: it logs a warning with the reason and loads the weights only (`strict=False`, missing and unexpected keys are tolerated and listed) at epoch 0. It does the same, with the error in the warning, when Lightning cannot restore a complete checkpoint (a `load_state_dict` mismatch or an unpickling error). Any other error of a resumed run (out of memory, NCCL, a failing step) stops the run instead of restarting it from the checkpoint's weights, as it used to. To start a new run from a checkpoint's weights, use `--init-from-checkpoint PATH` instead:
+
+- It loads the whole model state: generator, discriminators, and the DINO teacher and center (`spk_proj_teacher`, `dino_center`). Every model key must be in the checkpoint and the other way round, with the same shape; otherwise training stops before the first step and lists the keys. Keys that differ on purpose can be named with `--init-allow-missing PATTERN [...]` (model keys that keep their initial values, e.g. `aux_head` when `--aux-energy` is new) and `--init-allow-unexpected PATTERN [...]` (checkpoint keys that are ignored). A pattern is a glob or a module prefix. A shape mismatch cannot be allowed.
+- When the checkpoint has an EMA state (`ema_generator_state`, `ema_spk_proj_state`), the EMA continues from it, so a decoder the run keeps frozen exports the same averaged weights as the base. Without one, the EMA starts from the loaded weights; the log says which.
+- Training starts at epoch 0 with a new optimizer. The KL weight and the LR schedule follow the epoch, so set `--kl-annealing-epochs 0` and fix the epoch length with `--limit-train-batches` when continuing a converged base.
+- It cannot be combined with `--resume_from_checkpoint`, `--resume_from_single_speaker_checkpoint` or `--resume-from-multispeaker-checkpoint`. A run started this way is continued later with `--resume_from_checkpoint` on its own checkpoints.
+- The model options must match the base: the zs-v1 base was trained with `--no-wavlm` and the dataset config must have its `num_symbols` (173), `num_languages` (6) and a multi-speaker `num_speakers`.
+
+**Restricting what the run trains.** These options are off by default; off, the optimizer and the checkpoints are the same as before. They are training-only: the state_dict keys and the exported ONNX do not change.
+
+| Option | Effect |
+|--------|--------|
+| `--train-only PATTERN [...]` | Trains only the generator parameters whose name matches (glob or module prefix, e.g. `model_g.emb_lang.weight`, `model_g.enc_p`); the other generator parameters get `requires_grad=False`. The discriminators are not restricted. `--freeze-dp` still applies. |
+| `--train-embedding-rows NAME=ROWS` | Trains only the listed rows of a 2-D generator parameter, e.g. `model_g.emb_lang.weight=5` or `model_g.enc_p.emb.weight=3,10-12` (repeatable). The other rows get a zero gradient, and the parameter is put in a parameter group with `weight_decay=0`: AdamW's decoupled weight decay (0.01 by default) would otherwise shrink the rows that get no gradient at every step. |
+| `--train-phoneme-rows SYMBOL [...]` | Rows of `model_g.enc_p.emb.weight` by phoneme symbol, looked up in the dataset config's `phoneme_id_map` (a multi-codepoint symbol such as `dʒ` may be written as it is or as its PUA character). |
+
+A parameter named by `--train-embedding-rows` / `--train-phoneme-rows` is trained even when `--train-only` does not name it. To train nothing but the chosen rows, name the same parameters in `--train-only`. The chosen scope is saved in the checkpoint's hyperparameters, and `--resume_from_checkpoint` keeps it when the command line gives none (the optimizer's parameter groups depend on it).
+
+Example: teach the zs-v1 base Portuguese by training only the pt language row (language id 5) and the rows of the phonemes only pt uses. Every other weight stays bit-identical, so the other five languages synthesize exactly as before:
+
+```sh
+uv run python -m piper_train \
+  --dataset-dir /path/to/6lang-dataset \
+  --accelerator gpu --devices 1 --precision bf16-mixed \
+  --batch-size 20 --samples-per-speaker 4 --language-balanced-sampling \
+  --max_epochs 30 --limit-train-batches 1000 --checkpoint-epochs 5 \
+  --base_lr 1e-4 --disable_auto_lr_scaling --kl-annealing-epochs 0 \
+  --no-wavlm --max-phoneme-ids 400 --c-dino 0 \
+  --init-from-checkpoint /path/to/releases/zs-v1/base.ckpt \
+  --train-only model_g.emb_lang.weight model_g.enc_p.emb.weight \
+  --train-embedding-rows model_g.emb_lang.weight=5 \
+  --train-phoneme-rows ẽ ĩ õ ũ ʎ dʒ ɐ ɐ̃ \
+  --default_root_dir /path/to/output
+```
+
+`--c-dino 0` because `spk_proj` is frozen here, so the DINO loss would only move its teacher. The dataset is prepared against the base's `config.json` with `ã` mapped to `ɐ̃` and no other alias, so the other languages' id sequences stay as the base saw them (see [Phoneme aliases](#phoneme-aliases---phoneme-aliases)).
 
 
 ### WavLM Discriminator
@@ -1377,6 +1419,10 @@ Summary of key CLI options for `piper_train`:
 |--------|---------|-------------|
 | `--freeze-dp` | off (auto-enabled with `--resume-from-multispeaker-checkpoint`) | Freeze Duration Predictor parameters to prevent catastrophic forgetting during fine-tuning. The prosody projection (`prosody_proj`) is kept fixed too: it stays in the optimizer (so existing fine-tune checkpoints resume with their optimizer state) but gets no gradient. Automatically enabled when using `--resume-from-multispeaker-checkpoint`. |
 | `--resume-from-multispeaker-checkpoint <path>` | - | Transfer learning from a multi-speaker model to single-speaker. Automatically removes `emb_g`, corrects `emb_lang`, and enables `--freeze-dp`. |
+| `--init-from-checkpoint <path>` | - | Start a new run from a checkpoint's weights (generator, discriminators, DINO teacher/center) and its EMA state: epoch 0, new optimizer, every key and shape must match. Not combinable with the resume options. See [Continuing a published base](#continuing-a-published-base---init-from-checkpoint). |
+| `--init-allow-missing` / `--init-allow-unexpected PATTERN [...]` | - | With `--init-from-checkpoint`: model keys that may be missing from the checkpoint / checkpoint keys the model does not have (glob or module prefix). |
+| `--train-only PATTERN [...]` | off (train everything) | Train only the matching generator parameters; the rest of the generator is frozen. The discriminators are not restricted. |
+| `--train-embedding-rows NAME=ROWS` / `--train-phoneme-rows SYMBOL [...]` | off | Train only the chosen rows of an embedding (by row id, or by phoneme symbol for `model_g.enc_p.emb.weight`). Other rows get a zero gradient and no weight decay, so they stay bit-identical. |
 | `--language-balanced-sampling` | auto (enabled when speaker ratio >= 3:1) | Force language-balanced batch sampling. Ensures equal representation across language groups. Automatically enabled when speaker count ratio between languages exceeds 3:1. |
 | `--no-wavlm` | WavLM ON | Disable WavLM discriminator. T4 (VRAM 16GB) で推奨 (~1-2GB 節約)、 Ada 6000 / RTX 5090 (32-48GB) では WavLM 有効が canonical。 |
 | `--audio-log-epochs N` | 1 | Interval (in epochs) for logging audio samples to WandB. Set to 0 to disable. For DDP, `5` is recommended. For fine-tuning, match `--val-every-n-epochs`. |

@@ -19,11 +19,13 @@ from piper_plus_g2p.encode.pua import map_token
 from piper_train.tools.phoneme_aliases import (
     ALIASES,
     CONFIG_KEY,
+    AliasSelectionError,
     alias_table,
     apply_to_config,
     extend_id_map,
     main,
     remap_row,
+    select_aliases,
 )
 
 
@@ -394,5 +396,175 @@ def test_remap_cli_refuses_config_that_already_has_aliases(tmp_path, capsys):
     )
     assert rc == 2
     assert CONFIG_KEY in capsys.readouterr().err
+    assert not out_jsonl.exists()
+    assert not out_cfg.exists()
+
+
+# ---------------------------------------------------------------------------
+# Selecting a subset of the aliases (keys=...)
+# ---------------------------------------------------------------------------
+#
+# A fine-tune of the public zs-v1 base that adds Portuguese wants ``ã`` -> ``ɐ̃``
+# only: the space and punctuation aliases would change the ids of the other
+# five languages' rows. keys=None keeps the whole table (the default above).
+
+
+def test_select_aliases_returns_the_chosen_raw_keys_in_table_order():
+    assert select_aliases(["ɥ", "ã"]) == {"ã": NASAL_A, "ɥ": "y"}
+    assert select_aliases([" "]) == {" ": "#"}
+    assert select_aliases(None) == ALIASES
+
+
+def test_select_aliases_accepts_the_decomposed_spelling():
+    # macOS terminals and some editors hand over 'a' + combining tilde.
+    assert select_aliases(["a\u0303"]) == {"ã": NASAL_A}
+
+
+def test_select_aliases_accepts_the_mapped_key():
+    assert select_aliases([map_token("ã")]) == {"ã": NASAL_A}
+
+
+@pytest.mark.parametrize("keys", [["x"], ["ã", "?"], [NASAL_A]])
+def test_select_aliases_refuses_an_unknown_key_and_lists_the_known_ones(keys):
+    with pytest.raises(AliasSelectionError) as exc:
+        select_aliases(keys)
+    message = str(exc.value)
+    for raw in ALIASES:
+        assert repr(raw) in message
+
+
+def test_select_aliases_refuses_an_empty_selection():
+    with pytest.raises(AliasSelectionError):
+        select_aliases([])
+
+
+def test_alias_table_with_keys_has_only_the_chosen_aliases():
+    assert alias_table(ID_MAP, keys=["ã"]) == {"ã": map_token(NASAL_A)}
+    ext, table = extend_id_map(ID_MAP, keys=["ã", ","])
+    assert table == {",": "_", "ã": map_token(NASAL_A)}
+    assert set(ext) == set(ID_MAP) | {",", "ã"}
+    assert ext["ã"] == ID_MAP[map_token(NASAL_A)]
+    assert _distinct_ids(ext) == _distinct_ids(ID_MAP)
+
+
+def test_alias_table_with_keys_refuses_a_key_the_table_already_has():
+    # The legacy 173-key table gives ' ' its own id: the default skips it,
+    # an explicit choice must not be dropped silently.
+    id_map = _load(LEGACY_CONFIG)["phoneme_id_map"]
+    with pytest.raises(AliasSelectionError, match="already"):
+        alias_table(id_map, keys=[" "])
+
+
+def test_alias_table_with_keys_refuses_a_missing_canonical_key():
+    # The Japanese table has no ɐ̃.
+    with pytest.raises(AliasSelectionError, match="ɐ̃"):
+        alias_table(get_phoneme_id_map("ja"), keys=["ã"])
+    # The default still skips it, as before.
+    assert "ã" not in alias_table(get_phoneme_id_map("ja"))
+
+
+def test_apply_to_config_with_keys_on_zs_v1_adds_nasal_a_only():
+    config = _load(ZS_V1_CONFIG)
+    before = copy.deepcopy(config)
+    table = apply_to_config(config, keys=["ã"])
+    assert table == {"ã": NASAL_A}
+    assert config[CONFIG_KEY] == {"ã": NASAL_A}
+    assert config["num_symbols"] == before["num_symbols"]
+    assert config["phoneme_id_map"] == {
+        **before["phoneme_id_map"],
+        "ã": before["phoneme_id_map"][NASAL_A],
+    }
+    # Applying the same selection again is a no-op.
+    once = copy.deepcopy(config)
+    assert apply_to_config(config, keys=["ã"]) == table
+    assert config == once
+
+
+def _check_contract_config(config):
+    """The [config] rules of docs/spec/phoneme-alias-contract.toml."""
+    id_map, aliases = config["phoneme_id_map"], config[CONFIG_KEY]
+    for key, canonical in aliases.items():
+        assert isinstance(key, str) and isinstance(canonical, str)
+        assert key in id_map and canonical in id_map
+        assert id_map[key] == id_map[canonical]
+        assert canonical not in aliases
+
+
+@pytest.mark.parametrize("keys", [["ã"], [" ", "ɥ"], None])
+def test_selected_config_meets_the_contract(keys):
+    config = {"phoneme_id_map": copy.deepcopy(ID_MAP), "num_symbols": len(ID_MAP)}
+    apply_to_config(config, keys=keys)
+    _check_contract_config(config)
+
+
+def test_remap_cli_keys_adds_only_the_chosen_aliases(tmp_path, capsys):
+    config = {"phoneme_id_map": copy.deepcopy(ID_MAP), "num_symbols": len(ID_MAP)}
+    jsonl, cfg, rows = _write_dataset(tmp_path, config)
+    out_jsonl = tmp_path / "out.jsonl"
+    out_cfg = tmp_path / "out.json"
+    rc = main(
+        [
+            "remap",
+            "--jsonl",
+            str(jsonl),
+            "--config",
+            str(cfg),
+            "--out-jsonl",
+            str(out_jsonl),
+            "--out-config",
+            str(out_cfg),
+            "--keys",
+            ",",
+        ]
+    )
+    assert rc == 0
+    new_config = json.loads(out_cfg.read_text(encoding="utf-8"))
+    assert new_config[CONFIG_KEY] == {",": "_"}
+    _check_contract_config(new_config)
+    out_rows = [
+        json.loads(line)
+        for line in out_jsonl.read_text(encoding="utf-8").splitlines()
+        if line
+    ]
+    # ' ' stays dropped, ',' becomes the pause: ... b PAD PAD(,) EOS
+    bos, pad, eos = _ids("^", "_", "$")
+    a, b = _ids("ə", "b")
+    assert out_rows[0]["phoneme_ids"] == [bos, pad, a, pad, b, pad, pad, eos]
+    assert out_rows[1] == rows[1]
+    assert json.loads(capsys.readouterr().out)["aliases"] == {",": "_"}
+
+
+@pytest.mark.parametrize(
+    ("keys", "fragment"),
+    [(["x"], "'x'"), (["ã"], "ɐ̃")],
+    ids=["unknown", "no-canonical"],
+)
+def test_remap_cli_keys_refuses_bad_keys_without_writing(
+    tmp_path, capsys, keys, fragment
+):
+    config = {
+        "phoneme_id_map": get_phoneme_id_map("ja"),
+        "num_symbols": len(get_phoneme_id_map("ja")),
+    }
+    jsonl, cfg, _ = _write_dataset(tmp_path, config)
+    out_jsonl = tmp_path / "out.jsonl"
+    out_cfg = tmp_path / "out.json"
+    rc = main(
+        [
+            "remap",
+            "--jsonl",
+            str(jsonl),
+            "--config",
+            str(cfg),
+            "--out-jsonl",
+            str(out_jsonl),
+            "--out-config",
+            str(out_cfg),
+            "--keys",
+            *keys,
+        ]
+    )
+    assert rc == 2
+    assert fragment in capsys.readouterr().err
     assert not out_jsonl.exists()
     assert not out_cfg.exists()

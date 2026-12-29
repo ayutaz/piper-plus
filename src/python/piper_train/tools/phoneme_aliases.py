@@ -22,9 +22,15 @@ ids back into names (phoneme timing) shows the canonical key, and refuses an
 alias in ``--phoneme-silence`` (``,`` is the pad id there, so a silence after it
 would follow every pad).  Contract: ``docs/spec/phoneme-alias-contract.toml``.
 
+A subset can be chosen (``keys``; ``--phoneme-alias-keys`` of the data
+preparation tools, ``--keys`` of ``remap``), e.g. ``ã`` alone to teach a base
+Portuguese without changing the ids of its other languages' rows (the space
+and punctuation aliases would).  A chosen alias the table cannot take is an
+error, where the default (every alias) skips it.
+
 usage (re-encode an already prepared dataset from its stored ``phonemes``):
   python -m piper_train.tools.phoneme_aliases remap --jsonl IN --config IN \
-      --out-jsonl OUT --out-config OUT [--report OUT.json]
+      --out-jsonl OUT --out-config OUT [--report OUT.json] [--keys KEY ...]
 """
 
 from __future__ import annotations
@@ -34,6 +40,8 @@ import collections
 import gzip
 import json
 import sys
+import unicodedata
+from collections.abc import Iterable
 from pathlib import Path
 
 from piper_plus_g2p.encode.pua import map_token
@@ -59,6 +67,48 @@ ALIASES: dict[str, str] = {
 CONFIG_KEY = "phoneme_id_aliases"
 
 
+class AliasSelectionError(ValueError):
+    """A chosen alias key is unknown, or the phoneme table cannot take it."""
+
+
+def _known_keys() -> str:
+    return ", ".join(f"{raw!r} -> {target!r}" for raw, target in ALIASES.items())
+
+
+def select_aliases(keys: Iterable[str] | None) -> dict[str, str]:
+    """Return the part of :data:`ALIASES` named by *keys* (all of it for None).
+
+    A key is written as the raw token (``ã``; its NFD spelling is accepted) or
+    as the key ``map_token`` gives it.  The result keeps the order of
+    :data:`ALIASES`.  An unknown key or an empty selection raises
+    :class:`AliasSelectionError` listing the keys that can be chosen.
+    """
+    if keys is None:
+        return dict(ALIASES)
+    by_key: dict[str, str] = {}
+    for raw in ALIASES:
+        by_key[raw] = raw
+        by_key.setdefault(map_token(raw), raw)
+    chosen: set[str] = set()
+    unknown: list[str] = []
+    for key in keys:
+        raw = by_key.get(key, by_key.get(unicodedata.normalize("NFC", key)))
+        if raw is None:
+            unknown.append(key)
+        else:
+            chosen.add(raw)
+    if unknown:
+        raise AliasSelectionError(
+            f"unknown phoneme alias key(s) {', '.join(map(repr, unknown))}; "
+            f"choose from: {_known_keys()}"
+        )
+    if not chosen:
+        raise AliasSelectionError(
+            f"no phoneme alias key chosen; choose from: {_known_keys()}"
+        )
+    return {raw: target for raw, target in ALIASES.items() if raw in chosen}
+
+
 def _canonical_key(target: str, id_map: dict[str, list[int]]) -> str | None:
     for key in (map_token(target), target):
         if key in id_map:
@@ -66,50 +116,69 @@ def _canonical_key(target: str, id_map: dict[str, list[int]]) -> str | None:
     return None
 
 
-def alias_table(id_map: dict[str, list[int]]) -> dict[str, str]:
+def alias_table(
+    id_map: dict[str, list[int]], keys: Iterable[str] | None = None
+) -> dict[str, str]:
     """Return ``{alias key: canonical key}`` for the aliases *id_map* can take.
 
-    An alias is skipped when its key is already in the table (the token has its
-    own id, as in the legacy 173-key maps) or when its canonical key is not
-    (a single-language table without ``ɐ̃``).
+    With *keys* None (every alias), an alias is skipped when its key is
+    already in the table (the token has its own id, as in the legacy 173-key
+    maps) or when its canonical key is not (a single-language table without
+    ``ɐ̃``).  With *keys* (see :func:`select_aliases`), only those aliases are
+    taken, and one the table cannot take raises :class:`AliasSelectionError`
+    instead of being dropped.
     """
+    strict = keys is not None
     table: dict[str, str] = {}
-    for raw, target in ALIASES.items():
+    for raw, target in select_aliases(keys).items():
         key = map_token(raw)
         if key in id_map:
+            if strict:
+                raise AliasSelectionError(
+                    f"phoneme alias {raw!r} -> {target!r}: {key!r} is already "
+                    "in phoneme_id_map with its own id; leave it out of the keys"
+                )
             continue
         canonical = _canonical_key(target, id_map)
         if canonical is None:
+            if strict:
+                raise AliasSelectionError(
+                    f"phoneme alias {raw!r} -> {target!r}: phoneme_id_map has "
+                    f"no {target!r}; leave it out of the keys"
+                )
             continue
         table[key] = canonical
     return table
 
 
 def extend_id_map(
-    id_map: dict[str, list[int]],
+    id_map: dict[str, list[int]], keys: Iterable[str] | None = None
 ) -> tuple[dict[str, list[int]], dict[str, str]]:
     """Return *id_map* plus the alias keys, and the alias table.
 
     Every alias key points at the ids of its canonical key, so the set of ids
-    (and ``num_symbols``) does not change.
+    (and ``num_symbols``) does not change.  *keys* chooses a subset (see
+    :func:`alias_table`).
     """
-    table = alias_table(id_map)
+    table = alias_table(id_map, keys)
     out = dict(id_map)
     for key, canonical in table.items():
         out[key] = list(id_map[canonical])
     return out, table
 
 
-def apply_to_config(config: dict) -> dict[str, str]:
+def apply_to_config(config: dict, keys: Iterable[str] | None = None) -> dict[str, str]:
     """Add the aliases to *config* in place and return the alias table.
 
     ``num_symbols`` is kept (written from the original table when missing).
     Applying twice is a no-op: keys already listed as aliases are kept.
+    *keys* chooses a subset (see :func:`alias_table`); on an error *config*
+    is left as it was.
     """
     id_map = config["phoneme_id_map"]
     existing = dict(config.get(CONFIG_KEY) or {})
     base = {k: v for k, v in id_map.items() if k not in existing}
-    new_map, table = extend_id_map(base)
+    new_map, table = extend_id_map(base, keys)
     table = {**existing, **table}
     for key, canonical in existing.items():
         new_map[key] = list(base[canonical])
@@ -205,7 +274,11 @@ def cmd_remap(a: argparse.Namespace) -> int:
         print(f"{a.config} already has {CONFIG_KEY}", file=sys.stderr)
         return 2
     old_map = dict(config["phoneme_id_map"])
-    table = apply_to_config(config)
+    try:
+        table = apply_to_config(config, a.keys)
+    except AliasSelectionError as exc:
+        print(f"--keys: {exc}", file=sys.stderr)
+        return 2
     new_map = config["phoneme_id_map"]
     max_ids = a.max_phoneme_ids
     rows = collections.Counter()
@@ -261,6 +334,14 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--out-config", type=Path, required=True)
     r.add_argument("--report", type=Path)
     r.add_argument("--max-phoneme-ids", type=int, default=400)
+    r.add_argument(
+        "--keys",
+        nargs="+",
+        metavar="KEY",
+        help="add only these aliases (raw tokens, e.g. --keys ã); default: "
+        "every alias the table can take. A chosen alias the table cannot "
+        "take is an error.",
+    )
     a = ap.parse_args(argv)
     return cmd_remap(a)
 

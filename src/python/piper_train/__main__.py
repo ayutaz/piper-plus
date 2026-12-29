@@ -20,8 +20,10 @@ from .vits.commons import (
     remap_weight_norm_keys,
 )
 from .vits.ema import EMACallback
+from .vits.init_checkpoint import load_init_checkpoint
 from .vits.lightning import VitsModel
 from .vits.mb_istft import PQMF_BANK_OPTIONS
+from .vits.train_scope import PHONEME_EMBEDDING, parse_embedding_rows
 
 
 # NOTE: the pathlib safe-globals registration and the Windows PosixPath
@@ -442,6 +444,68 @@ def create_parser():
         default=None,
         help="Path to checkpoint to resume from",
     )
+    # Start a new run from a checkpoint's weights (no optimizer state needed,
+    # e.g. the public zs-v1 base.ckpt) and restrict what it trains.
+    parser.add_argument(
+        "--init-from-checkpoint",
+        default=None,
+        metavar="PATH",
+        help="Start a new run from the weights of PATH: generator, "
+        "discriminators, DINO teacher/center and, when the checkpoint has it, "
+        "the EMA state. Training starts at epoch 0 with a new optimizer. "
+        "Every key and shape must match the model (see --init-allow-missing / "
+        "--init-allow-unexpected). Cannot be combined with "
+        "--resume_from_checkpoint, --resume_from_single_speaker_checkpoint or "
+        "--resume-from-multispeaker-checkpoint.",
+    )
+    parser.add_argument(
+        "--init-allow-missing",
+        nargs="+",
+        default=None,
+        metavar="PATTERN",
+        help="With --init-from-checkpoint: model keys (glob or module prefix, "
+        "e.g. 'aux_head') that may be missing from the checkpoint; they keep "
+        "their initial values.",
+    )
+    parser.add_argument(
+        "--init-allow-unexpected",
+        nargs="+",
+        default=None,
+        metavar="PATTERN",
+        help="With --init-from-checkpoint: checkpoint keys (glob or module "
+        "prefix) the model does not have; they are ignored.",
+    )
+    parser.add_argument(
+        "--train-only",
+        nargs="+",
+        default=None,
+        metavar="PATTERN",
+        help="Train only the generator parameters whose name matches a "
+        "pattern (glob or module prefix, e.g. model_g.emb_lang.weight or "
+        "model_g.enc_p); the other generator parameters are frozen. The "
+        "discriminators are not restricted. --freeze-dp still applies.",
+    )
+    parser.add_argument(
+        "--train-embedding-rows",
+        action="append",
+        default=None,
+        metavar="NAME=ROWS",
+        help="Train only the given rows of a 2-D generator parameter, e.g. "
+        "model_g.emb_lang.weight=5 or model_g.enc_p.emb.weight=3,10-12 "
+        "(repeatable). The other rows get a zero gradient and the parameter "
+        "gets a parameter group with weight_decay=0, so those rows stay "
+        "bit-identical. Also trains the parameter when --train-only does not "
+        "name it.",
+    )
+    parser.add_argument(
+        "--train-phoneme-rows",
+        nargs="+",
+        default=None,
+        metavar="SYMBOL",
+        help=f"Like --train-embedding-rows {PHONEME_EMBEDDING}=ROWS, with the "
+        "rows named by phoneme symbol (looked up in the dataset config's "
+        "phoneme_id_map, e.g. ẽ õ dʒ).",
+    )
     VitsModel.add_model_specific_args(parser)
     # Zero-shot speaker conditioning arguments
     parser.add_argument(
@@ -682,6 +746,112 @@ def compile_submodules(model) -> None:
             submodule.compile(mode="reduce-overhead", dynamic=True)
 
 
+# What Lightning needs in a checkpoint to continue a run (besides the weights).
+RESUME_STATE_KEYS = ("optimizer_states", "lr_schedulers")
+
+
+def resume_state_gap(checkpoint) -> list[str]:
+    """Keys of :data:`RESUME_STATE_KEYS` the checkpoint lacks (or has empty)."""
+    return [k for k in RESUME_STATE_KEYS if not checkpoint.get(k)]
+
+
+def is_restore_error(exc: BaseException) -> bool:
+    """Whether *exc* can only come from restoring a checkpoint.
+
+    A strict ``load_state_dict`` mismatch (missing / unexpected keys, shapes)
+    and an unpickling failure happen before the first training step. Any
+    other error (OOM, NCCL, a bug in a step) must not restart the run.
+    """
+    if isinstance(exc, UnpicklingError):
+        return True
+    return isinstance(exc, RuntimeError) and str(exc).startswith(
+        "Error(s) in loading state_dict"
+    )
+
+
+RESUME_OPTIONS = (
+    ("resume_from_checkpoint", "--resume_from_checkpoint"),
+    (
+        "resume_from_single_speaker_checkpoint",
+        "--resume_from_single_speaker_checkpoint",
+    ),
+    (
+        "resume_from_multispeaker_checkpoint",
+        "--resume-from-multispeaker-checkpoint",
+    ),
+)
+
+
+def check_init_options(
+    parser: argparse.ArgumentParser, args: argparse.Namespace
+) -> None:
+    """Refuse option combinations --init-from-checkpoint does not support."""
+    if getattr(args, "init_from_checkpoint", None):
+        given = [flag for attr, flag in RESUME_OPTIONS if getattr(args, attr, None)]
+        if given:
+            parser.error(
+                f"--init-from-checkpoint cannot be combined with {', '.join(given)}: "
+                "it starts a new run from the weights only"
+            )
+    elif getattr(args, "init_allow_missing", None) or getattr(
+        args, "init_allow_unexpected", None
+    ):
+        parser.error(
+            "--init-allow-missing / --init-allow-unexpected need --init-from-checkpoint"
+        )
+
+
+def _phoneme_rows(symbols, phoneme_id_map: dict) -> list[int]:
+    """Rows of the phoneme embedding for *symbols* (``map_token`` spelling too)."""
+    try:
+        from piper_plus_g2p.encode.pua import map_token  # noqa: PLC0415
+    except ImportError:  # pragma: no cover - the g2p package ships with training
+
+        def map_token(token):
+            return token
+
+    rows: set[int] = set()
+    unknown = []
+    for symbol in symbols:
+        for key in (symbol, map_token(symbol)):
+            if key in phoneme_id_map:
+                rows.update(int(i) for i in phoneme_id_map[key])
+                break
+        else:
+            unknown.append(symbol)
+    if unknown:
+        raise ValueError(
+            f"--train-phoneme-rows: {unknown} not in the dataset config's phoneme_id_map"
+        )
+    return sorted(rows)
+
+
+def resolve_train_scope_args(
+    parser: argparse.ArgumentParser, args: argparse.Namespace, config: dict
+) -> None:
+    """Turn --train-embedding-rows / --train-phoneme-rows into one mapping.
+
+    ``args.train_embedding_rows`` becomes ``{name: [row, ...]}`` (or None),
+    which is what VitsModel saves in its hparams.
+    """
+    try:
+        rows = parse_embedding_rows(getattr(args, "train_embedding_rows", None) or [])
+        symbols = getattr(args, "train_phoneme_rows", None)
+        if symbols:
+            id_map = config.get("phoneme_id_map")
+            if not isinstance(id_map, dict) or not id_map:
+                raise ValueError(
+                    "--train-phoneme-rows needs a phoneme_id_map in the dataset config"
+                )
+            merged = set(rows.get(PHONEME_EMBEDDING, [])) | set(
+                _phoneme_rows(symbols, id_map)
+            )
+            rows[PHONEME_EMBEDDING] = sorted(merged)
+    except ValueError as exc:
+        parser.error(str(exc))
+    args.train_embedding_rows = rows or None
+
+
 def apply_transfer_defaults(
     args: argparse.Namespace,
     num_speakers: int,
@@ -751,6 +921,26 @@ def apply_transfer_defaults(
                 )
             if c_bmrd is None and saved.get("c_band_split_mrd") is not None:
                 args.c_band_split_mrd = float(saved["c_band_split_mrd"])
+    # --train-only / --train-embedding-rows を再開元から引き継ぐ。optimizer の
+    # parameter group の並びが学習範囲で決まるため、付け忘れると Lightning の
+    # optimizer の復元が失敗する。どちらかを指定したときは指定を使う。
+    if (
+        resume_from
+        and not getattr(args, "train_only", None)
+        and not getattr(args, "train_embedding_rows", None)
+    ):
+        if saved is None:
+            saved = load_checkpoint(resume_from).get("hyper_parameters", {})
+        if saved.get("train_only") or saved.get("train_embedding_rows"):
+            args.train_only = saved.get("train_only") or None
+            args.train_embedding_rows = saved.get("train_embedding_rows") or None
+            _LOGGER.info(
+                "Kept the training scope of the checkpoint being resumed: "
+                "--train-only %s, --train-embedding-rows %s",
+                args.train_only,
+                args.train_embedding_rows,
+            )
+
     if getattr(args, "c_band_split_mrd", None) is None:
         args.c_band_split_mrd = DEFAULT_C_BAND_SPLIT_MRD
     if getattr(args, "use_band_split_mrd", False):
@@ -767,6 +957,7 @@ def main():
     parser = create_parser()
     args = parser.parse_args()
     _LOGGER.debug(args)
+    check_init_options(parser, args)
 
     args.dataset_dir = Path(args.dataset_dir)
 
@@ -916,6 +1107,7 @@ def main():
         )
         dict_args["upsample_initial_channel"] = 512
 
+    resolve_train_scope_args(parser, args, config)
     apply_transfer_defaults(args, num_speakers, num_languages)
 
     # num_workers自動調整機能を削除
@@ -957,40 +1149,81 @@ def main():
         # the inline copy remapped weight_norm keys). One implementation now.
         load_multispeaker_checkpoint(args.resume_from_multispeaker_checkpoint, model)
 
+    if args.init_from_checkpoint:
+        ema_callback = next(
+            (cb for cb in trainer.callbacks if isinstance(cb, EMACallback)), None
+        )
+        load_init_checkpoint(
+            args.init_from_checkpoint,
+            model,
+            allow_missing=args.init_allow_missing or (),
+            allow_unexpected=args.init_allow_unexpected or (),
+            ema_callback=ema_callback,
+        )
+
     # After every weight transfer above, never before (issue #1030).
     if getattr(args, "no_compile", False):
         args.compile = False
     if args.compile:
         compile_submodules(model)
 
-    # チェックポイントからの再開処理を修正
     if args.resume_from_checkpoint:
-        _LOGGER.debug(
-            "Loading weights from checkpoint: %s", args.resume_from_checkpoint
-        )
-        try:
-            # まずは通常のResumeを試みる
-            trainer.fit(model, ckpt_path=args.resume_from_checkpoint)
-        except (RuntimeError, KeyError, NotImplementedError, UnpicklingError) as e:
-            # RuntimeError (size mismatchなど) や KeyError (optimizer stateなし) が発生した場合
-            _LOGGER.warning("Graceful resume failed with error: %s", e)
-            _LOGGER.info("Attempting to load weights only (strict=False)...")
+        resume_path = args.resume_from_checkpoint
+        _LOGGER.debug("Resuming from checkpoint: %s", resume_path)
+        # Decide from the checkpoint itself whether Lightning can continue the
+        # run. The fallback below used to catch any RuntimeError from the
+        # whole fit(), so an OOM or NCCL error in the middle of a resumed run
+        # restarted it silently from the checkpoint's weights at epoch 0.
+        gap = resume_state_gap(load_checkpoint(resume_path))
+        fallback_reason = None
+        if gap:
+            fallback_reason = (
+                f"the checkpoint has no {' / '.join(gap)}, so Lightning cannot "
+                "continue the run"
+            )
+        else:
+            try:
+                trainer.fit(model, ckpt_path=resume_path)
+            except (RuntimeError, UnpicklingError) as exc:
+                # Only errors that come from restoring the checkpoint (before
+                # the first step) fall back; everything else propagates.
+                if not is_restore_error(exc):
+                    raise
+                fallback_reason = f"Lightning could not restore it: {exc}"
+        if fallback_reason is not None:
+            _LOGGER.warning(
+                "--resume_from_checkpoint %s: %s. Loading its weights only "
+                "(strict=False) and starting at epoch 0 with a new optimizer; "
+                "the epoch counter, optimizer and LR schedule are NOT restored. "
+                "To start a new run from a checkpoint's weights, use "
+                "--init-from-checkpoint (it checks every key and keeps the EMA).",
+                resume_path,
+                fallback_reason,
+            )
 
-            # モデルの重みだけをロードする (不一致は許容)
             # Trusted checkpoints only (weights_only=False). checkpoint_io maps
             # the PosixPath / WindowsPath in hparams to pathlib.Path: a ckpt
             # saved on the other OS cannot be unpickled by a plain torch.load.
-            checkpoint = load_checkpoint(args.resume_from_checkpoint, mmap=False)
+            checkpoint = load_checkpoint(resume_path, mmap=False)
             normalized_sd, _ = normalize_checkpoint_state_dict(
                 checkpoint["state_dict"],
                 canonical_state_dict(model.state_dict()),
-                checkpoint_path=args.resume_from_checkpoint,
+                checkpoint_path=resume_path,
             )
-            load_state_dict_checked(
+            missing, unexpected = load_state_dict_checked(
                 model,
                 normalized_sd,
                 strict=False,
-                source=args.resume_from_checkpoint,
+                source=resume_path,
+            )
+            _LOGGER.warning(
+                "Weights-only load of %s: %d missing key(s) %s, %d unexpected "
+                "key(s) %s.",
+                resume_path,
+                len(missing),
+                list(missing)[:20],
+                len(unexpected),
+                list(unexpected)[:20],
             )
             # The hook did not run on this path (issue #1444).
             model.restore_pqmf_record(checkpoint)
@@ -998,22 +1231,9 @@ def main():
                 source_global_step=checkpoint.get("global_step")
             )
 
-            _LOGGER.warning(
-                "Weights were loaded with strict=False, but optimizer state and "
-                "epoch counter are NOT restored: training restarts from epoch 0. "
-                "If this checkpoint was meant to continue a run, stop here and "
-                "investigate the error above instead of letting it retrain."
-            )
-
-            # argsからresume_from_checkpointを削除
-            args_dict = vars(args)
-            if "resume_from_checkpoint" in args_dict:
-                del args_dict["resume_from_checkpoint"]
-
-            # 新しいTrainerインスタンスを作成（ckpt_pathをクリアするため）
+            # A new Trainer clears the stale ckpt_path.
+            del vars(args)["resume_from_checkpoint"]
             trainer = _build_trainer(args, loggers, num_gpus, num_speakers)
-
-            # 新しいTrainerで学習を開始
             trainer.fit(model)
     else:
         # チェックポイントが指定されていない場合は、通常通り学習を開始
