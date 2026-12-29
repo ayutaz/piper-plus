@@ -19,15 +19,12 @@ exported ONNX are the same.
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 
 import torch
 
-
-_LOGGER = logging.getLogger(__name__)
 
 PHONEME_EMBEDDING = "model_g.enc_p.emb.weight"
 GENERATOR_PREFIXES = ("model_g.", "aux_head.")
