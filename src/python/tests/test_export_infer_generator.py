@@ -246,3 +246,431 @@ def test_detect_pqmf_variant_reads_generator_without_trust(
     generator = _export(monkeypatch, ckpt, tmp_path / "generator.pt")
     report = det.detect(generator)
     assert report["variant"] in {"legacy", "canonical"}, report
+
+
+# -----------------------------------------------------------------------------
+# Speakers, EMA and the sample rate (found after #1532).
+#
+# * A multi-speaker generator conditions on a 192-dim speaker embedding
+#   (``spk_proj``; ``emb_g`` was removed, ``sid`` is ignored). infer_generator
+#   passed only ``sid``, so ``SynthesizerTrn.infer`` stopped with
+#   ``Missing speaker_embeddings``. It now resolves the embedding as
+#   infer_onnx does (--speaker-embedding / --speaker-id lookup of
+#   speaker_{id}.npy / JSONL speaker_embedding, else zeros with a warning).
+# * export_generator did not apply the checkpoint's EMA weights, which
+#   export_onnx applies whenever the checkpoint has them; it now does,
+#   with --no-ema to keep the raw weights.
+# * infer_generator wrote every WAV at 22050 Hz; the generator file now
+#   records the checkpoint's sample_rate and the WAV uses it.
+
+
+def _save_ckpt(model, path, **extra):
+    torch.save(
+        {
+            "state_dict": model.state_dict(),
+            "hyper_parameters": dict(model.hparams),
+            "pytorch-lightning_version": "2.5.0",
+            **extra,
+        },
+        path,
+    )
+    return path
+
+
+@pytest.fixture
+def infer_calls(monkeypatch):
+    """Record the ``speaker_embeddings`` of every ``SynthesizerTrn.infer`` call."""
+    from piper_train.vits.models import SynthesizerTrn
+
+    calls = []
+    original = SynthesizerTrn.infer
+
+    def spy(self, *args, **kwargs):
+        emb = kwargs.get("speaker_embeddings")
+        calls.append(None if emb is None else emb.detach().clone())
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(SynthesizerTrn, "infer", spy)
+    return calls
+
+
+def _infer(monkeypatch, generator, out_dir, lines, *extra):
+    from piper_train import infer_generator
+
+    stdin = "".join(json.dumps(line) + "\n" for line in lines)
+    _run(
+        monkeypatch,
+        infer_generator,
+        ["--model", str(generator), "--output-dir", str(out_dir), *extra],
+        stdin=stdin,
+    )
+
+
+def _wav_rate(path):
+    import wave
+
+    with wave.open(str(path), "rb") as wav:
+        return wav.getframerate()
+
+
+def test_multi_speaker_without_speaker_uses_zero_embedding_with_warning(
+    tiny_checkpoint, monkeypatch, tmp_path, infer_calls, caplog
+):
+    """infer_onnx's default: zeros of the model's width, and a warning."""
+    ckpt, _model = tiny_checkpoint(4)
+    generator = _export(monkeypatch, ckpt, tmp_path / "generator.pt")
+    out_dir = tmp_path / "wav"
+    caplog.set_level("WARNING")
+
+    _infer(monkeypatch, generator, out_dir, [{"phoneme_ids": [1, 5, 7, 2]}])
+
+    assert (out_dir / "0.wav").stat().st_size > 44
+    assert len(infer_calls) == 1
+    torch.testing.assert_close(infer_calls[0], torch.zeros(1, 192))
+    assert "no speaker embedding" in caplog.text
+
+
+def test_multi_speaker_speaker_embedding_file_is_used(
+    tiny_checkpoint, monkeypatch, tmp_path, infer_calls
+):
+    import numpy as np
+
+    ckpt, _model = tiny_checkpoint(4)
+    generator = _export(monkeypatch, ckpt, tmp_path / "generator.pt")
+    emb = np.linspace(-1.0, 1.0, 192, dtype=np.float32)
+    emb_path = tmp_path / "spk.npy"
+    np.save(emb_path, emb)
+    other = np.full(192, 0.25, dtype=np.float32)
+
+    _infer(
+        monkeypatch,
+        generator,
+        tmp_path / "wav",
+        [
+            {"phoneme_ids": [1, 5, 7, 2]},
+            # The line's own embedding wins over the CLI one, as in infer_onnx.
+            {"phoneme_ids": [1, 3, 2], "speaker_embedding": other.tolist()},
+        ],
+        "--speaker-embedding",
+        str(emb_path),
+    )
+
+    assert len(infer_calls) == 2
+    torch.testing.assert_close(infer_calls[0], torch.from_numpy(emb).unsqueeze(0))
+    torch.testing.assert_close(infer_calls[1], torch.from_numpy(other).unsqueeze(0))
+
+
+def test_multi_speaker_speaker_id_looks_up_per_speaker_embedding(
+    tiny_checkpoint, monkeypatch, tmp_path, infer_calls
+):
+    """--speaker-id N reads speaker_N.npy from --dataset-dir (infer_onnx)."""
+    import numpy as np
+
+    ckpt, _model = tiny_checkpoint(4)
+    generator = _export(monkeypatch, ckpt, tmp_path / "generator.pt")
+    dataset_dir = tmp_path / "dataset"
+    dataset_dir.mkdir()
+    emb = np.arange(192, dtype=np.float32) / 192.0
+    np.save(dataset_dir / "speaker_2.npy", emb)
+
+    _infer(
+        monkeypatch,
+        generator,
+        tmp_path / "wav",
+        [{"phoneme_ids": [1, 5, 7, 2]}],
+        "--speaker-id",
+        "2",
+        "--dataset-dir",
+        str(dataset_dir),
+    )
+
+    assert len(infer_calls) == 1
+    torch.testing.assert_close(infer_calls[0], torch.from_numpy(emb).unsqueeze(0))
+
+
+def test_multi_speaker_wrong_width_embedding_stops_before_synthesis(
+    tiny_checkpoint, monkeypatch, tmp_path, infer_calls
+):
+    import numpy as np
+
+    ckpt, _model = tiny_checkpoint(4)
+    generator = _export(monkeypatch, ckpt, tmp_path / "generator.pt")
+    emb_path = tmp_path / "spk.npy"
+    np.save(emb_path, np.zeros(10, dtype=np.float32))
+
+    with pytest.raises(SystemExit) as excinfo:
+        _infer(
+            monkeypatch,
+            generator,
+            tmp_path / "wav",
+            [{"phoneme_ids": [1, 5, 2]}],
+            "--speaker-embedding",
+            str(emb_path),
+        )
+
+    assert "piper-plus: speaker_embedding: wrong-dim" in str(excinfo.value.code)
+    assert infer_calls == []
+    assert not (tmp_path / "wav" / "0.wav").exists()
+
+
+def test_single_speaker_ignores_speaker_embedding_with_warning(
+    tiny_checkpoint, monkeypatch, tmp_path, infer_calls, caplog
+):
+    import numpy as np
+
+    ckpt, _model = tiny_checkpoint()
+    generator = _export(monkeypatch, ckpt, tmp_path / "generator.pt")
+    emb_path = tmp_path / "spk.npy"
+    np.save(emb_path, np.ones(192, dtype=np.float32))
+    caplog.set_level("WARNING")
+
+    _infer(
+        monkeypatch,
+        generator,
+        tmp_path / "wav",
+        [{"phoneme_ids": [1, 5, 2]}],
+        "--speaker-embedding",
+        str(emb_path),
+    )
+
+    assert infer_calls == [None]
+    assert "will be ignored" in caplog.text
+    assert (tmp_path / "wav" / "0.wav").stat().st_size > 44
+
+
+@pytest.fixture
+def ema_checkpoint(tmp_path):
+    """A multi-speaker checkpoint whose EMA state differs from its weights."""
+    from piper_train.vits.lightning import VitsModel
+
+    torch.manual_seed(1)
+    model = VitsModel(**_TINY_CONFIG, num_speakers=4, gin_channels=32)
+    dec_shadow = {
+        name: (param.detach() + 0.5).clone()
+        for name, param in model.model_g.dec.named_parameters()
+    }
+    spk_shadow = {
+        name: (param.detach() - 0.25).clone()
+        for name, param in model.model_g.spk_proj.named_parameters()
+    }
+    path = _save_ckpt(
+        model,
+        tmp_path / "ema.ckpt",
+        ema_generator_state={
+            "decay": 0.9995,
+            "num_updates": 10,
+            "shadow_params": dec_shadow,
+        },
+        ema_spk_proj_state={
+            "decay": 0.9995,
+            "num_updates": 10,
+            "shadow_params": spk_shadow,
+        },
+    )
+    return path, model, dec_shadow, spk_shadow
+
+
+def _expected_generator_state(ckpt, dec_shadow=None, spk_shadow=None):
+    from piper_train.vits.lightning import VitsModel
+
+    # A fresh copy (a weight-normed module cannot be deep-copied).
+    model_g = VitsModel.load_from_checkpoint(
+        ckpt, dataset=None, map_location="cpu"
+    ).model_g
+    with torch.no_grad():
+        if dec_shadow is not None:
+            params = dict(model_g.dec.named_parameters())
+            for name, value in dec_shadow.items():
+                params[name].copy_(value)
+        if spk_shadow is not None:
+            params = dict(model_g.spk_proj.named_parameters())
+            for name, value in spk_shadow.items():
+                params[name].copy_(value)
+        model_g.dec.remove_weight_norm()
+    return model_g.state_dict()
+
+
+def _assert_state_equal(actual, expected):
+    assert actual.keys() == expected.keys()
+    for key, value in actual.items():
+        torch.testing.assert_close(value, expected[key], rtol=0, atol=0, msg=key)
+
+
+def test_export_generator_applies_checkpoint_ema(ema_checkpoint, monkeypatch, tmp_path):
+    """As export_onnx: the decoder and spk_proj EMA weights, when present."""
+    ckpt, _model, dec_shadow, spk_shadow = ema_checkpoint
+    generator = _export(monkeypatch, ckpt, tmp_path / "generator.pt")
+
+    data = torch.load(generator, map_location="cpu", weights_only=True)
+    _assert_state_equal(
+        data["state_dict"], _expected_generator_state(ckpt, dec_shadow, spk_shadow)
+    )
+
+
+def test_export_generator_no_ema_keeps_raw_weights(
+    ema_checkpoint, monkeypatch, tmp_path
+):
+    from piper_train import export_generator
+
+    ckpt, _model, _dec_shadow, _spk_shadow = ema_checkpoint
+    output = tmp_path / "generator.pt"
+    _run(monkeypatch, export_generator, [str(ckpt), str(output), "--no-ema"])
+
+    data = torch.load(output, map_location="cpu", weights_only=True)
+    _assert_state_equal(data["state_dict"], _expected_generator_state(ckpt))
+
+
+@pytest.fixture
+def checkpoint_16k(tmp_path):
+    from piper_train.vits.lightning import VitsModel
+
+    torch.manual_seed(0)
+    model = VitsModel(**_TINY_CONFIG, num_speakers=1, sample_rate=16000)
+    return _save_ckpt(model, tmp_path / "model16k.ckpt")
+
+
+def test_infer_generator_writes_the_checkpoint_sample_rate(
+    checkpoint_16k, monkeypatch, tmp_path
+):
+    generator = _export(monkeypatch, checkpoint_16k, tmp_path / "generator.pt")
+    data = torch.load(generator, map_location="cpu", weights_only=True)
+    assert data["sample_rate"] == 16000
+
+    out_dir = tmp_path / "wav"
+    _infer(monkeypatch, generator, out_dir, [{"phoneme_ids": [1, 5, 7, 2]}])
+    assert _wav_rate(out_dir / "0.wav") == 16000
+
+
+def test_infer_generator_sample_rate_flag_overrides_the_file(
+    checkpoint_16k, monkeypatch, tmp_path
+):
+    generator = _export(monkeypatch, checkpoint_16k, tmp_path / "generator.pt")
+    out_dir = tmp_path / "wav"
+    _infer(
+        monkeypatch,
+        generator,
+        out_dir,
+        [{"phoneme_ids": [1, 5, 7, 2]}],
+        "--sample-rate",
+        "24000",
+    )
+    assert _wav_rate(out_dir / "0.wav") == 24000
+
+
+def test_infer_generator_file_without_sample_rate_falls_back_with_warning(
+    checkpoint_16k, monkeypatch, tmp_path, caplog
+):
+    """A file of #1532 (no sample_rate entry) is still read, at 22050 Hz."""
+    generator = _export(monkeypatch, checkpoint_16k, tmp_path / "generator.pt")
+    data = torch.load(generator, map_location="cpu", weights_only=True)
+    data.pop("sample_rate", None)
+    old = tmp_path / "old-v1.pt"
+    torch.save(data, old)
+    caplog.set_level("WARNING")
+
+    out_dir = tmp_path / "wav"
+    _infer(monkeypatch, old, out_dir, [{"phoneme_ids": [1, 5, 7, 2]}])
+    assert _wav_rate(out_dir / "0.wav") == 22050
+    assert "--sample-rate" in caplog.text
+
+
+# --- language_id / prosody_features of the JSONL line -------------------------
+
+
+@pytest.fixture(scope="module")
+def multilingual_generator(tmp_path_factory):
+    """A 3-language single-speaker generator file (prosody_dim 16)."""
+    from piper_train import export_generator
+    from piper_train.vits.lightning import VitsModel
+
+    torch.manual_seed(0)
+    model = VitsModel(**_TINY_CONFIG, num_speakers=1, num_languages=3, gin_channels=32)
+    root = tmp_path_factory.mktemp("lang3")
+    ckpt = _save_ckpt(model, root / "model.ckpt")
+    output = root / "generator.pt"
+    mp = pytest.MonkeyPatch()
+    try:
+        _run(mp, export_generator, [str(ckpt), str(output)])
+    finally:
+        mp.undo()
+    return output
+
+
+@pytest.fixture
+def infer_kwargs(monkeypatch):
+    """Record ``lid`` and ``prosody_features`` of every ``infer`` call."""
+    from piper_train.vits.models import SynthesizerTrn
+
+    calls = []
+    original = SynthesizerTrn.infer
+
+    def spy(self, *args, **kwargs):
+        calls.append(
+            {
+                key: None if kwargs.get(key) is None else kwargs[key].clone()
+                for key in ("lid", "prosody_features")
+            }
+        )
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(SynthesizerTrn, "infer", spy)
+    return calls
+
+
+def test_multilingual_language_id_of_the_line_conditions_the_model(
+    multilingual_generator, monkeypatch, tmp_path, infer_kwargs
+):
+    """The line's language_id reaches emb_lang, as in infer_onnx."""
+    lines = [
+        {"phoneme_ids": [1, 5, 7, 2], "language_id": 2},
+        {"phoneme_ids": [1, 5, 7, 2]},
+    ]
+    _infer(monkeypatch, multilingual_generator, tmp_path / "wav", lines)
+
+    assert len(infer_kwargs) == 2
+    torch.testing.assert_close(infer_kwargs[0]["lid"], torch.LongTensor([2]))
+    # Absent: language 0, the id the ONNX feed gets when none is given.
+    torch.testing.assert_close(infer_kwargs[1]["lid"], torch.LongTensor([0]))
+
+
+@pytest.mark.parametrize(
+    ("language_id", "code"),
+    [(3, "out-of-range"), (-1, "out-of-range"), ("1", "wrong-dtype")],
+)
+def test_multilingual_bad_language_id_stops_before_synthesis(
+    multilingual_generator, monkeypatch, tmp_path, infer_kwargs, language_id, code
+):
+    lines = [{"phoneme_ids": [1, 5, 7, 2], "language_id": language_id}]
+    with pytest.raises(SystemExit) as exc:
+        _infer(monkeypatch, multilingual_generator, tmp_path / "wav", lines)
+
+    assert f"piper-plus: language_id: {code}" in str(exc.value)
+    assert "line 1" in str(exc.value)
+    assert infer_kwargs == []
+
+
+def test_prosody_features_of_the_line_reach_the_duration_predictor(
+    multilingual_generator, monkeypatch, tmp_path, infer_kwargs
+):
+    lines = [
+        {
+            "phoneme_ids": [1, 5, 7],
+            "language_id": 0,
+            "prosody_features": [{"a1": -2, "a2": 1, "a3": 3}, None, [0, 2, 1]],
+        }
+    ]
+    _infer(monkeypatch, multilingual_generator, tmp_path / "wav", lines)
+
+    expected = torch.LongTensor([[[-2, 1, 3], [0, 0, 0], [0, 2, 1]]])
+    torch.testing.assert_close(infer_kwargs[0]["prosody_features"], expected)
+
+
+def test_prosody_features_of_the_wrong_length_stop_before_synthesis(
+    multilingual_generator, monkeypatch, tmp_path, infer_kwargs
+):
+    lines = [{"phoneme_ids": [1, 5, 7], "prosody_features": [None, None]}]
+    with pytest.raises(SystemExit) as exc:
+        _infer(monkeypatch, multilingual_generator, tmp_path / "wav", lines)
+
+    assert "piper-plus: prosody_features:" in str(exc.value)
+    assert infer_kwargs == []

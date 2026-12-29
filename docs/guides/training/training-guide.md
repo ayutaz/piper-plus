@@ -192,6 +192,7 @@ The pre-processing script expects data to be a directory with:
 The `metadata.csv` file uses `|` as a delimiter, and has 2 or 3 columns depending on if the dataset has a single or multiple speakers.
 There is no header row.
 Lines are split on `|` only: `"` is an ordinary character of the text, not a CSV quote, so a text may start with `"` or leave one unclosed, and it cannot contain `|`.
+A line with fewer than 2 columns (an empty line included) stops preprocessing before any utterance is processed, with status 1 and an error naming the file and line (`<path>:<line>: expected at least 2 columns separated by '|' ...`); fix the line and rerun. It is not skipped, and `--allow-failed-utterances` does not change this: that flag covers utterances the workers could not process, not mistakes in the metadata. The same holds for the `*-metadata.txt` files of `--dataset-format mycroft` (`filename|text|length`). A missing `metadata.csv`, or a dataset in which no utterance is left (for example, every audio file it lists is missing), also exits with status 1. These checks do not depend on `assert`, so they hold under `python -O` too.
 
 For single speaker datasets:
 
@@ -543,12 +544,15 @@ uv run python -m piper_train \
 > ではそのまま使えます。T4 は `--no-wavlm` と `16-mixed` を開始点にし、
 > V100 (sm_70) は `32-true --no-wavlm` を開始点にしてください。
 
-> **cuDNN のカーネル探索:** 既定では `torch.backends.cudnn.benchmark` が有効です。
-> VITS の学習は batch ごとに系列長が変わるため、新しい形状のたびに探索が走り、
-> 学習が止まったように遅くなることがあります。`--no-cudnn-benchmark` で探索を止められます。
-> RTX 5090・batch 24 の学習では、1.22 秒/batch が約 0.6 秒/batch になり、
+> **cuDNN のカーネル探索:** 既定では `torch.backends.cudnn.benchmark` を無効にします
+> (`--cudnn-benchmark` で有効)。VITS の学習は batch ごとに系列長が変わるため、有効にすると
+> conv の形が初めて出るたびに CPU で数秒の探索が走り、ほぼ毎 step 探索になります (#1521)。
+> RTX 4090・torch 2.11 の FT では、有効で 0.13〜0.14 it/s、無効で 3.5〜3.6 it/s でした。
+> 有効の間は GPU 使用率が 0〜2% で、学習のログが 50 step ごとにしか出ないため、
+> 止まったように見えます。形が全部出そろった後も、有効のほうが速くはなりませんでした。
+> RTX 5090・batch 24 の学習でも、無効で 1.22 秒/batch が約 0.6 秒/batch になり、
 > GPU 電力は約 120 W から約 400 W に上がりました。
-> 学習が遅いときは、まず GPU 電力と、このフラグを付けているかを確認してください。
+> `--no-cudnn-benchmark` は既存の手順のために受け付け、既定と同じく無効にします。
 
 #### Auxiliary prosody heads (`--aux-f0` / `--aux-vuv` / `--aux-energy`)
 
@@ -1240,6 +1244,37 @@ CUDA_VISIBLE_DEVICES="" uv run python -m piper_train.export_onnx \
     /path/to/model.ckpt \
     /path/to/model.onnx
 ```
+
+### PyTorch generator file (`export_generator` / `infer_generator`)
+
+`python -m piper_train.export_generator CHECKPOINT.ckpt OUTPUT.pt` saves the
+generator for PyTorch inference without ONNX: its state_dict, the arguments
+that rebuild `SynthesizerTrn` and the checkpoint's `sample_rate` (tensors and
+basic types only, read with `torch.load(weights_only=True)`). Like
+`export_onnx`, it applies the checkpoint's EMA weights (decoder and
+`spk_proj`) when the checkpoint has them; `--no-ema` keeps the raw weights.
+
+`python -m piper_train.infer_generator --model OUTPUT.pt --output-dir DIR`
+reads JSONL lines on stdin (`phoneme_ids`, and for multi-speaker models an
+optional `speaker_embedding` of 192 numbers) and writes `DIR/<line>.wav` at the
+recorded sample rate (`--sample-rate` overrides it; a file written before the
+sample rate was recorded falls back to 22050 Hz with a warning). A
+multi-speaker generator is conditioned on a speaker embedding, not on a speaker
+id, and the embedding is resolved as in `piper_train.infer_onnx`: the line's
+`speaker_embedding`, else `--speaker-embedding FILE.npy`, else
+`--speaker-audio WAV` (with `--speaker-encoder`, default `campplus.onnx` next
+to the model), else `speaker_<id>.npy` for `--speaker-id` in `--dataset-dir`
+and next to `--model`. Without any of them it uses a zero embedding and warns
+(the audio is then poor). An embedding of another width stops with
+`piper-plus: speaker_embedding: wrong-dim`. A single-speaker generator ignores
+the speaker options with a warning.
+
+A line's `language_id` and `prosody_features` are read by the same rules as
+`piper_train.infer_onnx` (an integer >= 0; one `[a1, a2, a3]`, object or `null`
+per phoneme id). A multilingual generator always gets a language id: absent or
+`null` is language 0. An id outside the model's languages, or prosody features
+of another length, stop before that line is synthesized with
+`piper-plus: language_id: ...` / `piper-plus: prosody_features: ...`.
 
 ### Checking the PQMF bank (legacy or canonical)
 

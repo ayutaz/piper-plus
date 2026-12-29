@@ -170,8 +170,13 @@ def _build_trainer(args, loggers, num_gpus, num_speakers):
 
 
 def configure_cudnn_benchmark(args) -> None:
-    """cuDNN kernel search: on by default, off with --no-cudnn-benchmark."""
-    torch.backends.cudnn.benchmark = not args.no_cudnn_benchmark
+    """cuDNN kernel search: off by default, on with --cudnn-benchmark (#1521).
+
+    VITS batches change sequence length every step, so with the search on cuDNN
+    reruns it on the CPU for almost every step; --no-cudnn-benchmark is kept for
+    existing scripts and means the default.
+    """
+    torch.backends.cudnn.benchmark = bool(args.cudnn_benchmark)
 
 
 def _positive_int(value: str) -> int:
@@ -589,12 +594,22 @@ def create_parser():
         "frames (read from the spec cache; at 22050 Hz and hop 256, 700 frames "
         "is about 8.1 s). Default: no limit. The excluded count is logged.",
     )
-    parser.add_argument(
-        "--no-cudnn-benchmark",
+    cudnn_benchmark = parser.add_mutually_exclusive_group()
+    cudnn_benchmark.add_argument(
+        "--cudnn-benchmark",
+        dest="cudnn_benchmark",
         action="store_true",
         default=False,
-        help="Disable cuDNN kernel search. With per-batch sequence lengths the search reruns for "
-        "every new shape (RTX 5090, batch 24: 1.81 -> 0.61 s/step when disabled).",
+        help="Turn on cuDNN kernel search (off by default). VITS batches change sequence "
+        "length every step, so the search reruns on the CPU for almost every new shape: "
+        "a fine-tune on an RTX 4090 ran at 0.13 it/s with it and 3.5 it/s without, and it "
+        "was no faster once every shape had been seen (#1521).",
+    )
+    cudnn_benchmark.add_argument(
+        "--no-cudnn-benchmark",
+        dest="cudnn_benchmark",
+        action="store_false",
+        help="Keep cuDNN kernel search off (the default; accepted for existing scripts).",
     )
     parser.add_argument(
         "--compile",
