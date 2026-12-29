@@ -268,7 +268,8 @@ def test_extract_f0_without_pyworld_is_refused(tmp_path, monkeypatch, capsys):
     err = capsys.readouterr().err
     assert "requires pyworld" in err
     assert "No module named 'pkg_resources'" in err
-    assert "setuptools<81" in err
+    assert "pyworld-prebuilt" in err
+    assert "piper-train[train]" in err
     assert not (out_dir / "dataset.jsonl").exists()
 
 

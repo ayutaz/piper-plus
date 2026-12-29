@@ -260,7 +260,7 @@ Verify the number of speakers in the generated `config.json` file before proceed
 
 A worker that fails on an utterance (an exception, or longer than `--timeout-seconds`) skips it, as preprocessing skips missing or empty audio files. At the end, preprocessing logs how many utterances produced no result; if none did, it exits with status 1 instead of finishing with nothing added to `dataset.jsonl`. If a worker process exits before every utterance is processed (killed by the OOM killer, a crash in a native extension, or an error while it starts), preprocessing stops the other workers and exits with status 1, naming the worker's exit code; rows written before the stop stay in `dataset.jsonl`, which is appended to, so remove it or use a new `--output-dir` before rerunning. Workers log the reason only with `--debug`.
 
-`--extract-f0` caches F0 for each utterance (`f0_path`) with pyworld, using the same VAD-trimmed waveform and exact frame count as the spectrogram cache (256 samples, the model's `hop_length`). The cache file is `<sha256 of the absolute audio path>.f0.pt` in `--cache-dir` (default `<output-dir>/cache/<sample-rate>`), the same key as the `.pt` / `.spec.pt` caches, so equal file names in different directories do not collide. An entry whose extraction parameters, waveform or frame count no longer match is extracted again. Files named `<stem>_f0.pt` from earlier versions are neither read nor deleted; remove them to free space. Preprocessing alone does not change training: the training loader reads `f0_path` only when an F0 auxiliary head is switched on (`--aux-f0` / `--aux-vuv`, see [Auxiliary prosody heads](#auxiliary-prosody-heads---aux-f0----aux-vuv----aux-energy)). A `null` `f0_path` (extraction failed) marks the utterance as having no F0; it stays in training and is left out of the F0 / V-UV losses. If pyworld cannot be imported, it stops with an error (exit status 2) before preprocessing. pyworld 0.3.5, the last release with a Linux / macOS distribution, imports `pkg_resources`, which setuptools 81 removed, so install it with `pip install pyworld "setuptools<81"`.
+`--extract-f0` caches F0 for each utterance (`f0_path`) with pyworld, using the same VAD-trimmed waveform and exact frame count as the spectrogram cache (256 samples, the model's `hop_length`). The cache file is `<sha256 of the absolute audio path>.f0.pt` in `--cache-dir` (default `<output-dir>/cache/<sample-rate>`), the same key as the `.pt` / `.spec.pt` caches, so equal file names in different directories do not collide. An entry whose extraction parameters, waveform or frame count no longer match is extracted again. Files named `<stem>_f0.pt` from earlier versions are neither read nor deleted; remove them to free space. Preprocessing alone does not change training: the training loader reads `f0_path` only when an F0 auxiliary head is switched on (`--aux-f0` / `--aux-vuv`, see [Auxiliary prosody heads](#auxiliary-prosody-heads---aux-f0----aux-vuv----aux-energy)). A `null` `f0_path` (extraction failed) marks the utterance as having no F0; it stays in training and is left out of the F0 / V-UV losses. If pyworld cannot be imported, it stops with an error (exit status 2) before preprocessing. pyworld comes with the `train` extra as `pyworld-prebuilt` (the same `pyworld` module, with wheels for Linux, macOS and Windows); upstream `pyworld` 0.3.5 imports `pkg_resources`, which setuptools 81 removed, so uninstall it first if it is installed.
 
 #### Migrating from eSpeak preprocessing
 
@@ -272,7 +272,7 @@ A worker that fails on an utterance (an exception, or longer than `--timeout-sec
 
 ### Auditing a Dataset (read-only)
 
-`piper_train.tools.audit_dataset` measures every utterance and writes a decision candidate per row (`keep` / `review` / `reject`) without touching the manifest or the audio (issue #1450). Dropping rows is a separate step that you do yourself.
+`piper_train.tools.audit_dataset` measures every utterance and writes a decision candidate per row (`keep` / `review` / `reject`) without touching the manifest or the audio (issue #1450). Dropping rows is a separate step (see below).
 
 ``` sh
 uv run python -m piper_train.tools.audit_dataset \
@@ -283,9 +283,26 @@ uv run python -m piper_train.tools.audit_dataset \
 ```
 
 - Input: `--dataset-dir` reads `dataset.jsonl` (or an LJSpeech `metadata.csv`) as split `train`; `--manifest SPLIT=PATH` adds more splits. `language` / `corpus` come from the row (`language_id` through `config.json`), else `--default-language` / `--default-corpus`.
-- Output: `audit.jsonl` has one JSON object per row with `decision`, `reasons`, `metrics`, `missing` (measurements that could not be taken, such as F0 without pyworld), `not_run` (ASR, phoneme recognition and forced alignment are not run yet), `duplicates` and `tool` (git commit and threshold version). `audit.summary.json` has the retention rate per split, language, corpus and speaker, and the audio / text / speaker overlap between splits.
-- `reject` reasons: missing or unreadable audio, too short, silent, the v9 band gate (`hi_ratio` < `--hi-ratio-min` 0.0005 or `fmax999` < `--fmax999-min` 6000 Hz), and the same audio twice in one split. `review` reasons (provisional thresholds): clipping, low SNR, F0 anomalies, and the same audio in two splits. The module docstring lists every measurement and where each default comes from.
+- Output: `audit.jsonl` has one JSON object per row with `decision`, `reasons`, `metrics`, `missing` (measurements that could not be taken, such as F0 without pyworld), `not_applicable` (checks that do not apply to the file, such as the SNR of an utterance without a pause), `not_run` (ASR, phoneme recognition and forced alignment are not run yet), `duplicates` and `tool` (git commit and threshold version). `missing` and `not_applicable` decide nothing. `audit.summary.json` has the retention rate per split, language, corpus and speaker, the counts of `missing` / `not_applicable`, and the audio / text / speaker overlap between splits.
+- `reject` reasons: missing or unreadable audio, too short, silent, a band-limited recording (`band_cutoff60_low`), a transcript with nothing but punctuation or symbols (`text_empty`, such as `-`, `—` or `.`), and the same audio twice in one split. `review` reasons (provisional thresholds): clipping, low SNR, F0 anomalies, a transcript of one character (`text_too_short`), and the same audio in two splits. The module docstring lists every measurement and where each default comes from.
+- Band: `cutoff60_hz` is the highest frequency within 60 dB of the spectral peak, measured over the active frames only, and a row is rejected below `--cutoff60-min` (8000 Hz). It measures the shape of the recording's band (a low-pass, audio resampled from a lower rate), not how much high-frequency energy the voice has. The 8 kHz default comes from the audit of the train splits in issue #1450 and has not been checked by listening; listen to `reason_examples` in the summary before relying on it. The per-utterance `hi_ratio` and `fmax999` are still recorded, but decide nothing by default: in that audit 98-99 % of the ja / en / zh rows they rejected were normal full-band recordings of short utterances, humming, or low or breathy voices. `--hi-ratio-min 0.0005 --fmax999-min 6000` (the v9 corpus gate) turns them into `review` reasons.
+- Silence: a frame is active at -34 dB or more relative to the file's peak, so a quiet recording (AISHELL-3 peaks of 0.03-0.08) is not silent. A row is `silent` when its peak is below `--min-peak` (0.01) or no frame is active. Preprocessing does not drop silent files: `preprocess` uses an absolute -34 dBFS only to trim the edges (a file in which no frame reaches it stays untrimmed), and `prepare_multilingual_dataset` runs no VAD for AISHELL-3 and CML-TTS.
+- SNR: the 95th minus the 10th percentile of frame energy. It is not judged (`not_applicable`, `snr_db` `null`) when the pauses are digital silence (below -100 dBFS, `digital_silence`) or when the file has no pause: more than 90 % of its frames are active and its quietest frames look like voice, not noise (spectral flatness below `--min-noise-flatness` 0.3, `no_pauses`). Broadband noise loud enough to fill the pauses is still judged; strongly coloured noise (rumble) that fills them is not judged, because its spectrum falls off like a voice's.
 - Set thresholds on the training data. Do not tune them on an evaluation split.
+
+To train on the filtered data, write a new dataset directory from the decisions. `apply_audit` reads the source `dataset.jsonl` and the `audit.jsonl` of an audit run with `--dataset-dir` on it, and writes `dataset.jsonl` without the excluded rows, the same `config.json` and `apply_audit.json` (the dropped rows with their reasons, the counts, and the audit's commit and thresholds hash). The source is never changed.
+
+``` sh
+uv run python -m piper_train.tools.apply_audit \
+  --dataset-dir /path/to/training_dir/ \
+  --audit /path/to/audit/audit.jsonl \
+  --output-dir /path/to/training_dir_filtered/ \
+  --exclude reject
+```
+
+- `--exclude reject` (default) drops the `reject` rows; `--exclude reject,review` also drops the `review` rows.
+- Relative paths in the rows (`audio_path`, `audio_norm_path`, `audio_spec_path`, `f0_path`, `speaker_embedding_path`) become absolute, because training reads them relative to the directory of `dataset.jsonl`. `config.json` is copied unchanged: speaker ids are not renumbered even when a speaker loses every row.
+- Rows and audit records are matched by split and id. A row without a record, a record without a row, a duplicated id, or a different `audio_path` stops with exit status 2 (the audit is stale or of other data); `--allow-unaudited` keeps unaudited rows instead and lists them in `apply_audit.json`. The output directory must be new or empty and outside the source directory.
 
 
 ## 3段階前処理パイプライン
@@ -492,7 +509,7 @@ All three are off by default; off, training is exactly as before (same losses, o
 `--c-aux-f0`, `--c-aux-vuv` and `--c-aux-energy` (default `1.0` each) weight the losses, which are logged as `loss_aux_f0`, `loss_aux_vuv` and `loss_aux_energy`. An unvoiced frame (V/UV target 0) and a frame without F0 (no cache, or padding) are kept apart: unvoiced frames train the V/UV head, frames without F0 train neither F0 head. Training stops at startup if `--aux-f0` / `--aux-vuv` is set and no training utterance has an `f0_path`, and an F0 cache whose frame count differs from its spectrogram is an error (re-run `--extract-f0`).
 
 ```sh
-# Preprocess with F0 caches (pyworld: pip install pyworld "setuptools<81")
+# Preprocess with F0 caches (pyworld comes with the train extra as pyworld-prebuilt)
 uv run python -m piper_train.preprocess \
   --language ja --input-dir /path/to/dataset_dir/ \
   --output-dir /path/to/training_dir/ --dataset-format ljspeech \

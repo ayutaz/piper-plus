@@ -508,9 +508,11 @@ def main() -> None:
         # cache_f0 would return None for every utterance: all f0_path null.
         parser.error(
             "--extract-f0 requires pyworld, which could not be imported "
-            f"({f0_extraction.PYWORLD_IMPORT_ERROR}). Install it with "
-            "'pip install pyworld \"setuptools<81\"' (pyworld 0.3.5 imports "
-            "pkg_resources, which setuptools 81 removed)."
+            f"({f0_extraction.PYWORLD_IMPORT_ERROR}). Install the training "
+            "extra ('pip install \"piper-train[train]\"') or "
+            "'pip install pyworld-prebuilt'. Upstream pyworld 0.3.5 imports "
+            "pkg_resources, which setuptools 81 removed; uninstall it first "
+            "('pip uninstall pyworld'), as both install the pyworld module."
         )
 
     if args.single_speaker and (args.speaker_id is not None):
