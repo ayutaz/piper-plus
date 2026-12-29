@@ -133,6 +133,26 @@ def _run_main(module, monkeypatch, argv: list[str]) -> None:
     module.main()
 
 
+class _FakeEnPhonemizer:
+    def __init__(self, *_args, **_kwargs):
+        pass
+
+    def phonemize_with_prosody(self, _text):
+        return ["a"], [None]
+
+
+def _write_en_source(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """One English LJSpeech-style utterance.
+
+    prepare_bilingual_dataset stops when an EN source loads no utterance, so the
+    JA-path tests give it one real utterance (its audio is cached for real; only
+    the phonemizer is faked).
+    """
+    _write_sine_wav(root / "wavs" / "100_a.wav")
+    (root / "metadata.csv").write_text("100_a|Hi.|Hi.\n", "utf-8")
+    monkeypatch.setattr(bilingual, "MultilingualPhonemizer", _FakeEnPhonemizer)
+
+
 # ---------------------------------------------------------------------------
 # prepare_multilingual_dataset
 # ---------------------------------------------------------------------------
@@ -241,7 +261,7 @@ def test_bilingual_main_copies_bilingual_ja_paths_resolvable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prefix: str
 ) -> None:
     _write_source_dataset(tmp_path / "src", prefix)
-    (tmp_path / "libritts").mkdir()  # no metadata.csv: no EN utterance
+    _write_en_source(tmp_path / "libritts", monkeypatch)
     monkeypatch.chdir(tmp_path)
 
     _run_main(
@@ -260,8 +280,14 @@ def test_bilingual_main_copies_bilingual_ja_paths_resolvable(
 
     dataset_path = tmp_path / "out" / "dataset.jsonl"
     _assert_trainable(dataset_path)
-    for line in dataset_path.read_text("utf-8").splitlines():
-        f0_path = json.loads(line)["f0_path"]
+    ja_entries = [
+        json.loads(line)
+        for line in dataset_path.read_text("utf-8").splitlines()
+        if json.loads(line).get("f0_path")  # the EN utterance has no F0
+    ]
+    assert len(ja_entries) == 2  # both source utterances
+    for entry in ja_entries:
+        f0_path = entry["f0_path"]
         assert Path(f0_path).is_absolute() and Path(f0_path).is_file(), f0_path
 
 
@@ -294,7 +320,7 @@ def test_bilingual_main_finds_relative_ja_wav(
         + "\n",
         "utf-8",
     )
-    (tmp_path / "libritts").mkdir()
+    _write_en_source(tmp_path / "libritts", monkeypatch)
     monkeypatch.chdir(tmp_path)
 
     _run_main(
@@ -311,7 +337,7 @@ def test_bilingual_main_finds_relative_ja_wav(
     )
 
     dataset_path = tmp_path / "out" / "dataset.jsonl"
-    assert len(_load_written(dataset_path)) == 1
+    assert len(_load_written(dataset_path)) == 2  # 1 JA + 1 EN
     _assert_trainable(dataset_path)
 
 
@@ -336,7 +362,7 @@ def test_bilingual_main_relative_output_dir_writes_absolute_cache(
         + "\n",
         "utf-8",
     )
-    (tmp_path / "libritts").mkdir()
+    _write_en_source(tmp_path / "libritts", monkeypatch)
     monkeypatch.chdir(tmp_path)
 
     _run_main(
@@ -353,5 +379,5 @@ def test_bilingual_main_relative_output_dir_writes_absolute_cache(
     )
 
     dataset_path = tmp_path / "out" / "dataset.jsonl"
-    assert len(_load_written(dataset_path)) == 1
+    assert len(_load_written(dataset_path)) == 2  # 1 JA + 1 EN
     _assert_trainable(dataset_path)
