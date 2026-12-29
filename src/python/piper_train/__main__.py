@@ -476,6 +476,13 @@ def create_parser():
         "prefix) the model does not have; they are ignored.",
     )
     parser.add_argument(
+        "--init-reset-ema",
+        action="store_true",
+        help="With --init-from-checkpoint: do not load the checkpoint's EMA "
+        "state; the EMA starts from the loaded weights (num_updates 0). "
+        "Cannot be combined with --no-ema.",
+    )
+    parser.add_argument(
         "--train-only",
         nargs="+",
         default=None,
@@ -793,12 +800,21 @@ def check_init_options(
                 f"--init-from-checkpoint cannot be combined with {', '.join(given)}: "
                 "it starts a new run from the weights only"
             )
-    elif getattr(args, "init_allow_missing", None) or getattr(
-        args, "init_allow_unexpected", None
-    ):
-        parser.error(
-            "--init-allow-missing / --init-allow-unexpected need --init-from-checkpoint"
-        )
+        if getattr(args, "init_reset_ema", False) and getattr(args, "no_ema", False):
+            parser.error(
+                "--init-reset-ema cannot be combined with --no-ema: there is no "
+                "EMA to start from the loaded weights"
+            )
+    else:
+        if getattr(args, "init_allow_missing", None) or getattr(
+            args, "init_allow_unexpected", None
+        ):
+            parser.error(
+                "--init-allow-missing / --init-allow-unexpected need "
+                "--init-from-checkpoint"
+            )
+        if getattr(args, "init_reset_ema", False):
+            parser.error("--init-reset-ema needs --init-from-checkpoint")
 
 
 def _phoneme_rows(symbols, phoneme_id_map: dict) -> list[int]:
@@ -1159,6 +1175,7 @@ def main():
             allow_missing=args.init_allow_missing or (),
             allow_unexpected=args.init_allow_unexpected or (),
             ema_callback=ema_callback,
+            reset_ema=args.init_reset_ema,
         )
 
     # After every weight transfer above, never before (issue #1030).

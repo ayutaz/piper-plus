@@ -368,6 +368,49 @@ def test_init_without_ema_state_logs_that_ema_starts_from_the_weights(tmp_path, 
     assert "no EMA state" in caplog.text
 
 
+def _disc_ema_state(model, offset: float = 2.0, num_updates: int = 100) -> dict:
+    """An EMA state for the discriminators that differs from their weights."""
+    return {
+        "decay": 0.9995,
+        "num_updates": num_updates,
+        "shadow_params": {
+            name: param.detach().clone() + offset
+            for name, param in model.model_d.named_parameters()
+        },
+    }
+
+
+def test_init_reset_ema_starts_the_ema_from_the_loaded_weights(tmp_path, caplog):
+    from piper_train.vits.ema import EMACallback
+    from piper_train.vits.init_checkpoint import load_init_checkpoint
+
+    torch.manual_seed(1)
+    src = VitsModel(**{**TINY, "dataset": None})
+    ema = _ema_state(src)
+    path = _save_ckpt(
+        src,
+        tmp_path / "base.ckpt",
+        ema_generator_state=ema,
+        ema_discriminator_state=_disc_ema_state(src),
+    )
+    dst = _make_model()
+    callback = EMACallback()
+    with caplog.at_level(logging.INFO):
+        load_init_checkpoint(path, dst, ema_callback=callback, reset_ema=True)
+    assert "not used" in caplog.text
+    # Nothing is restored: the shadows are built when the fit starts, from the
+    # weights the model holds then (the loaded ones).
+    assert callback.ema_generator is None
+    assert callback.ema_discriminator is None
+    callback.on_fit_start(None, dst)
+    assert callback.ema_generator.num_updates == 0
+    loaded = dict(src.model_g.dec.named_parameters())
+    for name, shadow in callback.ema_generator.shadow_params.items():
+        assert torch.equal(shadow, loaded[name]), name
+        assert not torch.equal(shadow, ema["shadow_params"][name]), name
+    assert callback.ema_discriminator is None
+
+
 @pytest.mark.parametrize(
     ("src_overrides", "dst_overrides", "message"),
     [
@@ -693,6 +736,104 @@ def test_main_refuses_an_unknown_phoneme_symbol(monkeypatch, tmp_path, capsys):
             _cli(dataset, tmp_path / "out", "--train-phoneme-rows", "\u0169"),
         )
     assert "phoneme_id_map" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("reset", [False, True], ids=["default", "init-reset-ema"])
+def test_main_init_ema_start_follows_init_reset_ema(monkeypatch, tmp_path, reset):
+    """The EMA when the fit starts: the checkpoint's, or the loaded weights."""
+    from piper_train.vits.ema import EMACallback
+
+    seen = {}
+
+    class _RecordingEMA(EMACallback):
+        def on_fit_start(self, trainer, model):
+            super().on_fit_start(trainer, model)
+            seen["num_updates"] = self.ema_generator.num_updates
+            seen["shadow"] = {
+                k: v.detach().clone()
+                for k, v in self.ema_generator.shadow_params.items()
+            }
+            seen["weights"] = {
+                k: p.detach().clone() for k, p in model.model_g.dec.named_parameters()
+            }
+            seen["disc"] = self.ema_discriminator
+
+    monkeypatch.setattr(train_main, "EMACallback", _RecordingEMA)
+    dataset = _write_dataset(tmp_path / "data")
+    base = _make_model()
+    ema = _ema_state(base)
+    init = _save_ckpt(
+        base,
+        tmp_path / "base.ckpt",
+        ema_generator_state=ema,
+        ema_spk_proj_state=None,
+        ema_discriminator_state=_disc_ema_state(base),
+    )
+    out = tmp_path / "out"
+    extra = ["--init-reset-ema"] if reset else []
+    _run_main(
+        monkeypatch,
+        _cli(
+            dataset,
+            out,
+            "--init-from-checkpoint",
+            str(init),
+            "--limit-train-batches",
+            "1",
+            *extra,
+        ),
+    )
+
+    loaded = {k: p.detach() for k, p in base.model_g.dec.named_parameters()}
+    assert set(seen["shadow"]) == set(loaded)
+    for name, weight in seen["weights"].items():
+        assert torch.equal(weight, loaded[name]), name
+    if reset:
+        assert seen["num_updates"] == 0
+        assert seen["disc"] is None
+        for name, shadow in seen["shadow"].items():
+            assert torch.equal(shadow, loaded[name]), name
+    else:
+        assert seen["num_updates"] == ema["num_updates"]
+        assert seen["disc"] is not None
+        for name, shadow in seen["shadow"].items():
+            assert torch.equal(shadow, ema["shadow_params"][name]), name
+
+    saved = torch.load(
+        out / "checkpoints" / "last.ckpt", map_location="cpu", weights_only=False
+    )
+    batches = saved["global_step"] // 2  # one G + one D step per batch
+    start = 0 if reset else ema["num_updates"]
+    assert saved["ema_generator_state"]["num_updates"] == start + batches
+
+
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        (["--init-reset-ema"], "--init-reset-ema needs --init-from-checkpoint"),
+        (
+            ["--init-reset-ema", "--resume_from_checkpoint", "{init}"],
+            "--init-reset-ema needs --init-from-checkpoint",
+        ),
+        (
+            ["--init-from-checkpoint", "{init}", "--init-reset-ema", "--no-ema"],
+            "--init-reset-ema cannot be combined with --no-ema",
+        ),
+    ],
+    ids=["alone", "with-resume", "with-no-ema"],
+)
+def test_main_refuses_init_reset_ema_combinations(
+    monkeypatch, tmp_path, capsys, extra, message
+):
+    dataset = _write_dataset(tmp_path / "data")
+    init = _save_ckpt(_make_model(), tmp_path / "base.ckpt")
+    argv = _cli(
+        dataset, tmp_path / "out", *[a.replace("{init}", str(init)) for a in extra]
+    )
+    with pytest.raises(SystemExit) as exc:
+        _run_main(monkeypatch, argv)
+    assert exc.value.code == 2
+    assert message in capsys.readouterr().err
 
 
 # ---------------------------------------------------------------------------
