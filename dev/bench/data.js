@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798566709155,
+  "lastUpdate": 1798567898866,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -6366,6 +6366,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 216.1,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "3a0b5064715f36758cd1e36ec746f07641098516",
+          "message": "fix(train): reject conflicting preprocess flags and read the dataset once (#1533)\n\n- --single-speaker と --speaker-id の併用は、ログを出して終了コード 0 で終わっていた。\n  引数の誤りとして終了コード 2 で止める\n- mycroft 形式の読み込みが、欠けた音声・空の音声を黙って飛ばしていた。ljspeech と同じ\n  WARNING を出す\n- 親がデータセットを 2 回読み、そのあいだに音声が消えると件数がずれて終わらなかった。\n  1 回だけ読んだ list を使い、worker の起動は gc.freeze で挟む",
+          "timestamp": "2026-12-30T02:31:25+09:00",
+          "tree_id": "8b983f438187b12a8ae5bc3f8fcd802c148916bf",
+          "url": "https://github.com/ayutaz/piper-plus/commit/3a0b5064715f36758cd1e36ec746f07641098516"
+        },
+        "date": 1798567897551,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0541,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 13,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 21.2,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 480.2,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 216.2,
             "unit": "MB"
           },
           {
