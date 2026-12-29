@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798579393696,
+  "lastUpdate": 1798583371909,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -6690,6 +6690,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 216,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "8550189288fd7bd97689a1b09c2061e208c84ada",
+          "message": "fix(train): apply the checkpoint's EMA weights in export_torchscript (#1539)\n\nexport_torchscript traced the raw generator weights, while export_onnx\nand export_generator apply the checkpoint's EMA shadow (decoder and\nspk_proj) before remove_weight_norm(). The TorchScript file therefore\ndid not match the ONNX model from the same checkpoint.\n\n- apply_checkpoint_ema before remove_weight_norm(), reading the\n  checkpoint with weights_only=True\n- --no-ema keeps the raw weights\n- fix the output help text (.ts, not .onnx)\n- tests go through main() and compare the traced state_dict; the PQMF\n  bank matches export_onnx for legacy and canonical checkpoints",
+          "timestamp": "2026-12-30T07:28:30+09:00",
+          "tree_id": "b1c8048a169ba11b0d44b9ec7f0ab741289c9ee4",
+          "url": "https://github.com/ayutaz/piper-plus/commit/8550189288fd7bd97689a1b09c2061e208c84ada"
+        },
+        "date": 1798583369868,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0755,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 19,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 21.1,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 412.1,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 229,
             "unit": "MB"
           },
           {
