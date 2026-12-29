@@ -612,13 +612,14 @@ def process_en_dataset(
             len(selected_speakers),
             len(speaker_counts),
         )
-        _LOGGER.info(
-            "Speaker utterance range: %d-%d",
-            sorted_speakers[n_speakers - 1][1]
-            if n_speakers <= len(sorted_speakers)
-            else 0,
-            sorted_speakers[0][1],
-        )
+        if sorted_speakers:
+            _LOGGER.info(
+                "Speaker utterance range: %d-%d",
+                sorted_speakers[n_speakers - 1][1]
+                if n_speakers <= len(sorted_speakers)
+                else 0,
+                sorted_speakers[0][1],
+            )
     else:
         # Single speaker mode (backward compatibility)
         speaker_id_map["ljspeech"] = en_speaker_id_offset
@@ -987,6 +988,12 @@ def main():
             multi_speaker=not args.en_single_speaker,
             min_utterances_per_speaker=args.min_en_utterances_per_speaker,
         )
+        if not ljspeech_utts:
+            parser.error(
+                f"--en-input-dir {args.en_input_dir}: no EN utterances were loaded "
+                "(missing or empty metadata.csv, missing wavs, or every speaker "
+                "filtered out)"
+            )
         en_utts.extend(ljspeech_utts)
         en_speaker_id_map.update(ljspeech_speakers)
         en_speaker_id_offset = max(en_speaker_id_map.values()) + 1  # Update offset
@@ -1009,6 +1016,12 @@ def main():
             multi_speaker=multi_speaker_mode,
             min_utterances_per_speaker=args.min_en_utterances_per_speaker,
         )
+        if not libritts_utts:
+            parser.error(
+                f"--en-libritts {args.en_libritts}: no EN utterances were loaded "
+                "(missing or empty metadata.csv, missing wavs, or every speaker "
+                "filtered out)"
+            )
         en_utts.extend(libritts_utts)
         en_speaker_id_map.update(libritts_speakers)
 

@@ -31,6 +31,7 @@ import os
 import shutil
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -173,6 +174,14 @@ def extract_from_files(
     return avg_embedding
 
 
+def _map_in_threads(fn, items: list, workers: int) -> list:
+    """items に fn をかけた結果を items の順で返す。workers 本のスレッドで並列に呼ぶ。"""
+    if workers <= 1 or len(items) <= 1:
+        return [fn(item) for item in items]
+    with ThreadPoolExecutor(max_workers=min(workers, len(items))) as pool:
+        return list(pool.map(fn, items))
+
+
 def extract_from_dataset(
     session: onnxruntime.InferenceSession,
     dataset_dir: str | Path,
@@ -184,9 +193,15 @@ def extract_from_dataset(
 ) -> None:
     """dataset.jsonl から話者ごとにembeddingを一括抽出する（平均化モード）。
 
+    workers 本のスレッドで .pt を読み (長さの確認と fbank の計算)、ONNX 推論は
+    読んだ順に 1 本で行う。結果は workers によらず同じ。
+
     相対の audio_norm_path は、学習 (PiperDataset.load_utterance) や
     extract_per_utterance と同じく dataset.jsonl のディレクトリから解決する。
     """
+    if workers < 1:
+        msg = f"workers must be >= 1, got {workers}"
+        raise ValueError(msg)
     dataset_dir = Path(dataset_dir)
     jsonl_path = dataset_dir / "dataset.jsonl"
     if not jsonl_path.exists():
@@ -212,20 +227,25 @@ def extract_from_dataset(
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
+    def _duration(pt_path: str) -> float | None:
+        try:
+            audio_tensor = torch.load(pt_path, weights_only=True, map_location="cpu")
+        except Exception:
+            _LOGGER.warning("Failed to load, skipping: %s", pt_path)
+            return None
+        return audio_tensor.shape[-1] / source_sr
+
+    def _fbank(pt_path: str) -> np.ndarray:
+        return _load_audio_from_pt(pt_path, source_sr=source_sr)
+
     for speaker_id, audio_paths in sorted(speaker_utterances.items()):
         # Filter by duration
-        valid_paths = []
-        for pt_path in audio_paths:
-            try:
-                audio_tensor = torch.load(
-                    pt_path, weights_only=True, map_location="cpu"
-                )
-                num_samples = audio_tensor.shape[-1]
-                duration = num_samples / source_sr
-                if duration >= min_duration:
-                    valid_paths.append(pt_path)
-            except Exception:
-                _LOGGER.warning("Failed to load, skipping: %s", pt_path)
+        durations = _map_in_threads(_duration, audio_paths, workers)
+        valid_paths = [
+            pt_path
+            for pt_path, duration in zip(audio_paths, durations, strict=True)
+            if duration is not None and duration >= min_duration
+        ]
 
         if not valid_paths:
             _LOGGER.warning(
@@ -247,8 +267,7 @@ def extract_from_dataset(
 
         # Extract embeddings
         embeddings = []
-        for pt_path in selected:
-            fbank = _load_audio_from_pt(pt_path, source_sr=source_sr)
+        for fbank in _map_in_threads(_fbank, selected, workers):
             emb = extract_embedding(session, fbank)
             embeddings.append(emb)
 
@@ -452,7 +471,10 @@ def extract_per_utterance(
     Args:
         session: ONNX Runtime session.
         dataset_dir: Dataset directory containing dataset.jsonl.
-        output_dir: Output directory for speaker embedding .npy files.
+        output_dir: 受け付けない (None 以外は ValueError)。埋め込みは常に
+            dataset_dir/speaker_embeddings に置き、dataset.jsonl には
+            dataset 基準の相対パスを書く (学習の loader・既存 .npy の再利用・
+            shard の最後の実行が、この場所を前提にしている)。
         source_sr: Sample rate of .pt audio files in the dataset.
         batch_size: Batch size for DataLoader CPU preprocessing.
         num_workers: Number of DataLoader workers for CPU preprocessing.
@@ -462,7 +484,14 @@ def extract_per_utterance(
 
     Raises:
         SpeakerEmbeddingExtractionError: 埋め込みを持つ発話が 1 件も無いとき。
+        ValueError: output_dir を渡したとき。
     """
+    if output_dir is not None:
+        msg = (
+            "output_dir is not supported for per-utterance extraction; "
+            "embeddings are always written to <dataset_dir>/speaker_embeddings"
+        )
+        raise ValueError(msg)
     dataset_dir = Path(dataset_dir)
     jsonl_path = dataset_dir / "dataset.jsonl"
     if not jsonl_path.exists():
@@ -633,9 +662,18 @@ def main() -> None:
     parser.add_argument(
         "--output", help="Output .npy file path (for --audio / --audio-dir)"
     )
-    parser.add_argument("--output-dir", help="Output directory (for --dataset-dir)")
     parser.add_argument(
-        "--workers", type=int, default=4, help="Number of parallel workers"
+        "--output-dir",
+        help="Output directory for per-speaker speaker_<id>.npy (--dataset-dir "
+        "without --per-utterance). Not accepted with --per-utterance, which always "
+        "writes to <dataset-dir>/speaker_embeddings",
+    )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=4,
+        help="Number of threads that load .pt audio in the per-speaker "
+        "--dataset-dir mode (default: 4). --per-utterance uses --num-workers",
     )
     parser.add_argument(
         "--max-utterances",
@@ -714,6 +752,14 @@ def main() -> None:
         parser.error(
             "--output-dir is required with --dataset-dir (unless --per-utterance)"
         )
+    if args.per_utterance and args.output_dir:
+        parser.error(
+            "--output-dir cannot be used with --per-utterance: per-utterance "
+            "embeddings are always written to <dataset-dir>/speaker_embeddings "
+            "(dataset.jsonl stores paths relative to the dataset)"
+        )
+    if args.workers < 1:
+        parser.error(f"--workers must be >= 1, got {args.workers}")
 
     # Create ONNX session
     sess_options = onnxruntime.SessionOptions()
@@ -796,6 +842,7 @@ def main() -> None:
                 max_utterances=args.max_utterances,
                 min_duration=args.min_duration,
                 source_sr=args.source_sample_rate,
+                workers=args.workers,
             )
 
 

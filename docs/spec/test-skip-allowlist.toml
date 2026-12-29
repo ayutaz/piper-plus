@@ -606,6 +606,15 @@ kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (could not import 'torchaudio': No module named 'torchaudio')."
 
+
+[[entry]]
+runtime = "python"
+test = "src/python/tests/test_prepare_tools_robustness.py*"
+reason_pattern = "^could not import '(?:torch|torchaudio|soundfile|onnx)': "
+kind = "harmless"
+platforms = ["windows"]
+reason = "Windows CI does not install the train extra (could not import 'torch': No module named 'torch')."
+
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_flip_host_sync.py*"
