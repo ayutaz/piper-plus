@@ -621,6 +621,14 @@ class SpeakerBalancedBatchSampler:
         EN 話者数 >> JA 話者数の場合に JA 音質が劣化するのを防ぐ。
         例: 20 JA話者 + 310 EN話者 → 各バッチで JA 5話者 + EN 5話者 を保証
 
+    エポックの長さ:
+        別々の話者を speakers_per_batch 人 (言語グループ均等なら言語ごとの枠の数) ずつ
+        入れて作れるバッチの最大数。発話数が偏っていてもおおむね「使える発話を 1 回ずつ」
+        で、発話の少ない話者が 1 人いてもエポックは短くならない。入り切らない話者は
+        エポックごとに別の部分集合を使う。samples_per_speaker 未満の発話しか無い話者は
+        使わない。__len__ と __iter__ のバッチ数は一致する (Lightning は __len__ の数で
+        エポックを打ち切るため)。
+
     DDP (Distributed Data Parallel) 対応:
     - torch.distributedが初期化されている場合、各GPUが異なるバッチを取得
     - 全GPUで同じseedを使用してバッチ生成順序を揃え、
@@ -756,14 +764,126 @@ class SpeakerBalancedBatchSampler:
                 self.effective_batch_size,
             )
 
+        # 1 エポックのバッチ数。__len__ と __iter__ が同じ値を使う
+        self._total_batches = min(
+            (
+                self._max_batches(
+                    [
+                        len(self.speaker_to_indices[spk]) // samples_per_speaker
+                        for spk in group_speakers
+                    ],
+                    slots,
+                )
+                for group_speakers, slots in self._slot_groups()
+            ),
+            default=0,
+        )
+        too_few = [
+            spk
+            for spk, indices in self.speaker_to_indices.items()
+            if len(indices) < samples_per_speaker
+        ]
+        if too_few:
+            _LOGGER.warning(
+                "%d speaker(s) have fewer than samples_per_speaker (%d) training "
+                "utterances and are never sampled: %s",
+                len(too_few),
+                samples_per_speaker,
+                sorted(too_few)[:20],
+            )
+        if self._total_batches == 0:
+            _LOGGER.warning(
+                "SpeakerBalancedBatchSampler cannot build a single batch of %d "
+                "distinct speakers x %d utterances from this dataset.",
+                self.speakers_per_batch,
+                samples_per_speaker,
+            )
+
     def set_epoch(self, epoch: int):
         """エポック番号を設定（DDP時のシャッフル制御用）"""
         self.epoch = epoch
+
+    def _slot_groups(self) -> list[tuple[list[int], int]]:
+        """(話者のリスト, 1 バッチの中の枠の数) の組。
+
+        言語グループ均等なら言語ごとに 1 組、そうでなければ全話者で 1 組。
+        """
+        if self.language_group_balance:
+            return [
+                (self.lang_groups[lang_id], slots)
+                for lang_id, slots in sorted(self.lang_slots.items())
+                if slots > 0
+            ]
+        return [(self.speakers, self.speakers_per_batch)]
+
+    @staticmethod
+    def _max_batches(chunk_counts: list[int], slots: int) -> int:
+        """各バッチに別々の話者を ``slots`` 人ずつ入れて作れるバッチの最大数。
+
+        ``chunk_counts`` は話者ごとの「samples_per_speaker 個の組」の数。
+        1 人は 1 バッチに 1 回までなので、t バッチ作れるのは
+        ``sum(min(c, t)) >= t * slots`` のときで、そのときに限る
+        (十分なことは ``_group_schedule`` の割り当てが示す)。
+        """
+        lo, hi = 0, sum(chunk_counts) // slots
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if sum(min(c, mid) for c in chunk_counts) >= mid * slots:
+                lo = mid
+            else:
+                hi = mid - 1
+        return lo
+
+    def _group_schedule(
+        self,
+        group_speakers: list[int],
+        slots: int,
+        num_batches: int,
+        rng: np.random.Generator,
+    ) -> list[list[int]]:
+        """1 グループの話者を ``num_batches`` 個のバッチに割り当てる。
+
+        各バッチに別々の話者が ``slots`` 人。話者 s の参加回数は
+        ``min(組の数, num_batches)`` を上限に、合計が枠の数ちょうどになるまで
+        ランダムに減らす (発話の多い話者はエポックごとに別の部分集合を使う)。
+        残りのバッチ数と残りの参加回数が等しい話者を必ず入れ、残りの枠は
+        残りの参加回数に比例した重みで選ぶので、途中で行き詰まらない。
+        """
+        speakers = np.asarray(group_speakers, dtype=np.int64)
+        remaining = np.minimum(
+            [
+                len(self.speaker_to_indices[spk]) // self.samples_per_speaker
+                for spk in group_speakers
+            ],
+            num_batches,
+        ).astype(np.int64)
+        excess = int(remaining.sum()) - num_batches * slots
+        if excess > 0:
+            pool = np.repeat(np.arange(speakers.size), remaining)
+            drop = rng.choice(pool.size, size=excess, replace=False)
+            np.subtract.at(remaining, pool[drop], 1)
+
+        schedule = []
+        for left in range(num_batches, 0, -1):
+            forced = np.flatnonzero(remaining == left)
+            need = slots - forced.size
+            if need > 0:
+                others = np.flatnonzero((remaining > 0) & (remaining < left))
+                # 重み付きの非復元抽出 (Efraimidis-Spirakis)
+                keys = np.log(1.0 - rng.random(others.size)) / remaining[others]
+                chosen = others[np.argpartition(-keys, need - 1)[:need]]
+                picked = np.concatenate([forced, chosen])
+            else:
+                picked = forced
+            remaining[picked] -= 1
+            schedule.append(speakers[rng.permutation(picked)].tolist())
+        return schedule
 
     def __iter__(self):
         # DDP対応: エポックに基づいた固定シードを使用して全GPUで同じバッチ順序を生成
         # 各GPUは rank 番目のバッチのみを取得
         rng = random.Random(self.epoch)
+        np_rng = np.random.default_rng(self.epoch)
 
         # 各話者のインデックスをシャッフル
         speaker_indices = {
@@ -772,51 +892,23 @@ class SpeakerBalancedBatchSampler:
         }
         speaker_pointers = dict.fromkeys(self.speakers, 0)
 
-        # 全バッチを先に生成してから world_size の倍数に切り詰める
-        # これにより全 DDP rank が同じバッチ数を受け取ることを保証する
+        # グループ (言語、または全話者) ごとに同じ数のバッチへ話者を割り当て、
+        # バッチ番号ごとにつなぐ。数は __len__ と同じ self._total_batches
+        schedules = [
+            self._group_schedule(group_speakers, slots, self._total_batches, np_rng)
+            for group_speakers, slots in self._slot_groups()
+        ]
         all_batches = []
-        while True:
-            if self.language_group_balance:
-                # N言語グループ均等サンプリング
-                lang_available: dict[int, list[int]] = {}
-                for lang_id, speakers_in_lang in self.lang_groups.items():
-                    lang_available[lang_id] = [
-                        spk
-                        for spk in speakers_in_lang
-                        if speaker_pointers[spk] + self.samples_per_speaker
-                        <= len(speaker_indices[spk])
-                    ]
-                # 全言語グループがスロット数を満たせるか確認
-                if any(
-                    len(lang_available.get(lang_id, []))
-                    < self.lang_slots.get(lang_id, 0)
-                    for lang_id in self.lang_slots
-                ):
-                    break
-                batch_speakers = []
-                for lang_id in sorted(self.lang_slots.keys()):
-                    n_slots = self.lang_slots[lang_id]
-                    batch_speakers.extend(rng.sample(lang_available[lang_id], n_slots))
-            else:
-                # 従来の全話者均等サンプリング
-                available_speakers = [
-                    spk
-                    for spk in self.speakers
-                    if speaker_pointers[spk] + self.samples_per_speaker
-                    <= len(speaker_indices[spk])
-                ]
-                if len(available_speakers) < self.speakers_per_batch:
-                    break
-                batch_speakers = rng.sample(available_speakers, self.speakers_per_batch)
-
+        for batch_idx in range(self._total_batches):
             batch = []
-            for spk in batch_speakers:
-                start = speaker_pointers[spk]
-                end = start + self.samples_per_speaker
-                batch.extend(speaker_indices[spk][start:end])
-                speaker_pointers[spk] = end
-
+            for schedule in schedules:
+                for spk in schedule[batch_idx]:
+                    start = speaker_pointers[spk]
+                    end = start + self.samples_per_speaker
+                    batch.extend(speaker_indices[spk][start:end])
+                    speaker_pointers[spk] = end
             all_batches.append(batch)
+        rng.shuffle(all_batches)
 
         # DDP: world_size の倍数に切り詰めて全 rank が同じバッチ数を受け取る
         usable = (len(all_batches) // self.world_size) * self.world_size
@@ -825,35 +917,6 @@ class SpeakerBalancedBatchSampler:
                 yield all_batches[batch_idx]
 
     def __len__(self) -> int:
-        if self.language_group_balance:
-            # N言語グループ均等サンプリング: 各言語の総利用可能バッチ数で推定
-            # __iter__ は話者が使い切られても他の話者が残っていれば継続するため、
-            # 各言語の「全話者の合計利用可能サンプル数 / slots」で推定する
-            lang_batches_list = []
-            for lang_id, slots in self.lang_slots.items():
-                speakers_in_lang = self.lang_groups.get(lang_id, [])
-                if not speakers_in_lang or slots == 0:
-                    continue
-                total_usable = sum(
-                    (len(self.speaker_to_indices[s]) // self.samples_per_speaker)
-                    for s in speakers_in_lang
-                )
-                batches = total_usable // slots
-                lang_batches_list.append(batches)
-            if lang_batches_list:
-                total_batches = min(lang_batches_list)
-                return max(1, total_batches // self.world_size)
-
-        # より正確な計算: 各話者から取れるバッチ数を計算
-        # 話者間でサンプル消費のタイミングがずれるため、最小話者のサンプル数で制限
-        min_samples = min(len(indices) for indices in self.speaker_to_indices.values())
-        # 各話者から取れるバッチ参加回数
-        batches_per_speaker = min_samples // self.samples_per_speaker
-        # 全バッチ数 = 話者数 × 各話者の参加回数 ÷ バッチあたり話者数
-        # 保守的に見積もるため、切り捨てを使用
-        total_batches = (
-            len(self.speakers) * batches_per_speaker
-        ) // self.speakers_per_batch
-        # DDP: 各GPUが担当するバッチ数を返す
-        batches_per_gpu = total_batches // self.world_size
-        return max(1, batches_per_gpu)
+        # PyTorch Lightning は len(DataLoader) (= この値) のバッチで 1 エポックを
+        # 打ち切るので、__iter__ が出す数と一致させる。DDP: 各GPUが担当する数
+        return self._total_batches // self.world_size

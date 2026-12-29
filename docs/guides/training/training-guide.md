@@ -512,6 +512,8 @@ If you're training a multi-speaker model, use `--resume_from_single_speaker_chec
 
 For multi-speaker models, use `--samples-per-speaker <N>` to activate the `SpeakerBalancedBatchSampler`, which ensures each batch contains balanced speaker representation and prevents Duration Predictor collapse. For example, `--batch-size 20 --samples-per-speaker 2` with 10 speakers gives an effective batch of 20.
 
+An epoch has as many batches as can be filled with distinct speakers (per language group when language-balanced sampling is on), which is about one use of every training utterance even when speakers have very different utterance counts. A speaker whose utterances do not all fit uses a different subset each epoch. Speakers with fewer training utterances than `--samples-per-speaker` (after the validation split) are never sampled; the sampler logs them.
+
 
 ## Zero-Shot TTS Training
 
