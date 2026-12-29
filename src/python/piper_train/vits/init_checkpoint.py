@@ -16,7 +16,9 @@ also tolerates every missing or unexpected key. This is the explicit path:
   restored into the ``EMACallback`` when the checkpoint has it, so the EMA
   continues from the checkpoint's averages (a decoder that the run keeps
   frozen exports the same averaged weights as the checkpoint); without it,
-  the EMA starts from the loaded weights, as before;
+  or with ``reset_ema`` (``--init-reset-ema``), the EMA starts from the
+  loaded weights: ``EMACallback.on_fit_start`` builds the shadows from the
+  model's parameters when the fit starts, with ``num_updates`` 0;
 * the epoch counter starts at 0 and the optimizer is new (built by
   ``configure_optimizers`` when the fit starts).
 """
@@ -61,8 +63,12 @@ def load_init_checkpoint(
     allow_missing: Sequence[str] = (),
     allow_unexpected: Sequence[str] = (),
     ema_callback=None,
+    reset_ema: bool = False,
 ) -> dict:
     """Load *path*'s weights (and EMA state) into *model*; return the checkpoint.
+
+    With *reset_ema* the checkpoint's EMA state is not used: the EMA starts
+    from the loaded weights when the fit starts.
 
     Raises ``RuntimeError`` for a missing / unexpected key that the allow
     lists do not name, for a shape mismatch, and for an EMA state that does
@@ -154,7 +160,7 @@ def load_init_checkpoint(
         model.restore_pqmf_record(checkpoint)
         model.apply_pqmf_bank_option(source_global_step=checkpoint.get("global_step"))
 
-    _restore_ema(checkpoint, model, ema_callback, source)
+    _restore_ema(checkpoint, model, ema_callback, source, reset=reset_ema)
     return checkpoint
 
 
@@ -185,7 +191,9 @@ def _check_shadow(name: str, shadow: Mapping, module) -> None:
         )
 
 
-def _restore_ema(checkpoint: Mapping, model, ema_callback, source: str) -> None:
+def _restore_ema(
+    checkpoint: Mapping, model, ema_callback, source: str, *, reset: bool = False
+) -> None:
     states = {k: checkpoint.get(k) for k in EMA_KEYS if checkpoint.get(k)}
     if ema_callback is None:
         if states:
@@ -193,6 +201,21 @@ def _restore_ema(checkpoint: Mapping, model, ema_callback, source: str) -> None:
                 "--init-from-checkpoint: EMA is disabled (--no-ema); the "
                 "checkpoint's EMA state is not used"
             )
+        return
+    if reset:
+        # Drop any shadow built before the load, so on_fit_start builds every
+        # shadow from the loaded weights (num_updates 0). The discriminator
+        # EMA is only built from a checkpoint state, so it stays off.
+        ema_callback.ema_generator = None
+        ema_callback.ema_spk_proj = None
+        ema_callback.ema_discriminator = None
+        _LOGGER.info(
+            "--init-from-checkpoint %s: --init-reset-ema, the checkpoint's EMA "
+            "state (%s) is not used; the EMA starts from the loaded weights "
+            "(num_updates=0)",
+            source,
+            ", ".join(states) or "none",
+        )
         return
     if not states.get("ema_generator_state"):
         _LOGGER.info(
