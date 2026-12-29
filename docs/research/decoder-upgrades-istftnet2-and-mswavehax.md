@@ -58,7 +58,7 @@ from torch.nn import Conv1d, ConvTranspose1d, functional as F
 
 | メトリック | 値 |
 |-----------|----|
-| Decoder 単体 CPU 推論 (100 phoneme p50) | **76.2ms** (vs HiFi-GAN 168.2ms = **2.21x 高速**) |
+| モデル全体の CPU 推論 (100 phoneme、平均) | **76.2ms** (vs HiFi-GAN 168.2ms = **2.21x 高速**。p50 は 73.3ms vs 167.7ms。decoder 単体の約 3.6x は計算量の比からの推定) |
 | ONNX-only inference Latency P50 (historical canonical: Xeon E5-2650 v4 / 22 dummy phoneme IDs / warmup 5 + 30 runs; excludes G2P, model loading, and I/O) | **27ms** |
 | 7 ランタイム互換 | 出力 shape `[B, 1, T]` 維持で C# / Rust / Go / WASM / C++ 変更不要 |
 
@@ -85,16 +85,16 @@ MB-iSTFT-VITS が piper-plus に提供しているもの:
 | 観点 | 既存 MB-iSTFT-VITS | iSTFTNet2-MB |
 |------|-------------------|--------------|
 | **Backbone** | **1D CNN のみ** (Conv1d) | **1D + 2D ハイブリッド** (1D→2D 変換を前倒し、 2D CNN で**スペクトログラム時間×周波数構造**をモデル化) |
-| **神経 upsampling rate** | 16x (`(4, 4)`) | **8x (`(2, 2)`)** ← **半減** |
-| **iSTFT hop** | 4x | 4x (同じ) |
+| **1D の神経 upsampling** | 16x (`(4, 4)`) | **4x** (1 段目の ×4 だけ。2 段目の ×4 を 2D の ShuffleBlock に置き換える、論文 §4.4) |
+| **iSTFT hop** | 4x | 論文に数値なし (2D の部分の時間方向の倍率も書かれていない) |
 | **PQMF sub-band 数** | 4 | 4 (同じ) |
-| **合計 upsampling** | 256x | **128x** (16x×8x 削減) |
+| **合計 upsampling** | 256x | 256x (mel の hop 256 に合わせる必要がある。論文の比較元 iSTFTNet-MB は C4C4I4B4) |
 | **論文** | Kawamura et al., ICASSP 2023 | Kaneko et al., **iSTFTNet 原著者**, Interspeech 2023 |
 
 ### 2.2 なぜ 2D CNN で速くなるのか (直感)
 
 - 1D CNN は時間軸のみで上下に層を重ねて up を稼ぐ → 神経 upsampling 16x が必要
-- 2D CNN は**スペクトログラム上の時間 × 周波数の局所相関**を直接モデル化できる → 周波数軸の構造をネットワークが学習するので、 神経 upsampling は **8x** で済む
+- 2D CNN は**スペクトログラム上の時間 × 周波数の局所相関**を直接モデル化できる → 周波数軸の構造をネットワークが学習するので、 1D の神経 upsampling を減らせる (論文 §1 の単一帯域の比較では ×64 → ×8、 §4.4 の MB 版では 1D は ×4 の 1 段だけ)
 - 結果: 2D conv の計算コスト < 削減された 1D up のコスト → **正味で速くなる**
 
 ### 2.3 数値 (論文値、 LJSpeech / Intel i7-12700H シングルスレッド CPU 実測)
@@ -117,10 +117,10 @@ MB-iSTFT-VITS が piper-plus に提供しているもの:
 | 作業項目 | 流用度 | 内容 |
 |---------|-------|------|
 | **PQMF (4 sub-band)** | 100% 流用 | `mb_istft.py:25` の `PQMF` クラスはそのまま |
-| **iSTFT (4x hop)** | 100% 流用 | `stft_onnx.py:19` の `OnnxISTFT` はそのまま |
+| **iSTFT** | 流用 | `stft_onnx.py:19` の `OnnxISTFT` を使う。 hop は、 2D の部分の時間方向の倍率と合わせて合計 256x になるように決める |
 | **CLI / 学習統合** | 100% 流用 | `--c-sub-stft` 他のハイパーパラメータはそのまま |
 | **MBiSTFTGenerator backbone** | **書き換え** | `Conv1d` / `ConvTranspose1d` を 1D-2D ハイブリッドに置換 |
-| `upsample_rates` | **変更** | `(4, 4)` → `(2, 2)` |
+| `upsample_rates` | **変更** | `(4, 4)` → `(4,)` (2 段目を 2D の部分に置き換える) |
 | **ONNX export** | 検証必要 | Conv2d が opset / 7 ランタイムで op gap なく動くか |
 | **6lang base 再学習** | 必要 | backbone が変わるため weights 再学習必須 |
 
