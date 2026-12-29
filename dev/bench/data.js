@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798507802363,
+  "lastUpdate": 1798518665878,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -5772,6 +5772,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 228.4,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "f1da1e512128b362ba5625708c4a10f8aa611d54",
+          "message": "feat(train): judge audits by band limit, peak level and text (#1517)\n\n* feat(train): judge audits by band limit, peak level and text, and apply them\n\n- audit_dataset の帯域の判定を、有音フレームのスペクトルの cutoff60_hz\n  (ピークから 60 dB 以内の最高周波数) にした。発話ごとの hi_ratio / fmax999 は\n  声の中身で発火し、ja / en / zh の帯域 reject の 98〜99% が正常な音声だった\n- 無音はファイルのピーク基準で測り、ピークが極端に小さいときだけ silent にする\n  (録音レベルの小さい AISHELL-3 を外さない)\n- ポーズがデジタル無音のとき、ポーズが無いときは SNR を判定せず not_applicable\n- 記号だけの本文は text_empty (reject)、1 文字は text_too_short (review)\n- 判定を反映した dataset.jsonl を別のディレクトリに書き出す apply_audit を足した\n- train extra に pyworld-prebuilt を入れる (upstream pyworld 0.3.5 は\n  setuptools 81 以降で import できず、0.3.6 は Linux / macOS の配布が無い)\n- data-sources.yml の MOE-Speech を移転先の URL と revision に直し、元の\n  metadata.csv の 60,233 行を学習に使った 60,148 件と分けて記録した\n\n* docs(train): note the apply_audit re-audit pitfall and the data-source fix\n\n- 書き出したデータは audio_path が絶対パスになるので、id の無い行は\n  再監査で元の監査と id が合わない。監査は元のディレクトリに当てると書いた\n- data-sources.yml の MOE-Speech の修正を CHANGELOG の断片に書いた",
+          "timestamp": "2026-12-29T13:17:18+09:00",
+          "tree_id": "41dcb3824e5995b530852bff624851cf4f409804",
+          "url": "https://github.com/ayutaz/piper-plus/commit/f1da1e512128b362ba5625708c4a10f8aa611d54"
+        },
+        "date": 1798518663804,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0737,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 18.5,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 20.7,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 396.7,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 228.8,
             "unit": "MB"
           },
           {
