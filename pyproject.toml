@@ -108,6 +108,15 @@ train = [
     "seaborn>=0.13",
     "pyyaml>=6.0.3",
     "onnxsim-prebuilt",
+    # F0 for `preprocess --extract-f0` and `piper_train.tools.audit_dataset`
+    # (piper_train/f0_extraction.py, `import pyworld`). pyworld-prebuilt is
+    # the same WORLD wrapper (MIT, bundled WORLD is BSD-3-Clause) with wheels
+    # for Linux / macOS / Windows on CPython 3.9-3.15, and it reads its
+    # version with importlib.metadata. Upstream `pyworld` is not used: 0.3.6
+    # has only Windows wheels for CPython 3.6-3.8 and no sdist, and 0.3.5
+    # (sdist only on Linux / macOS) imports pkg_resources, which setuptools
+    # 81 removed. Both install the `pyworld` module, so do not install both.
+    "pyworld-prebuilt>=0.3.6.post1",
 ]
 
 dev = [

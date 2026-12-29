@@ -1,0 +1,1 @@
+- Data sources: the MOE-Speech 20-speaker entry in `data-sources.yml` now points to `tts-dataset/moe-speech-20speakers-ljspeech` (moved from `ayousanz/`, which redirects; gated) at revision `6cd2b0902884d7da31e93cd7ee3444baf8fafb64`, and records the source `metadata.csv` count (60,233 rows) as `source_utterances` next to the 60,148 utterances used for training.

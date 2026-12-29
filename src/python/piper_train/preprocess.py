@@ -508,9 +508,11 @@ def main() -> None:
         # cache_f0 would return None for every utterance: all f0_path null.
         parser.error(
             "--extract-f0 requires pyworld, which could not be imported "
-            f"({f0_extraction.PYWORLD_IMPORT_ERROR}). Install it with "
-            "'pip install pyworld \"setuptools<81\"' (pyworld 0.3.5 imports "
-            "pkg_resources, which setuptools 81 removed)."
+            f"({f0_extraction.PYWORLD_IMPORT_ERROR}). Install the training "
+            "extra ('pip install \"piper-train[train]\"') or "
+            "'pip install pyworld-prebuilt'. Upstream pyworld 0.3.5 imports "
+            "pkg_resources, which setuptools 81 removed; uninstall it first "
+            "('pip uninstall pyworld'), as both install the pyworld module."
         )
 
     if args.single_speaker and (args.speaker_id is not None):
@@ -563,13 +565,19 @@ def main() -> None:
         len(plan.phoneme_id_map),
     )
 
-    # Convert to paths and create output directories
-    args.input_dir = Path(args.input_dir)
-    args.output_dir = Path(args.output_dir)
+    # Convert to absolute paths and create output directories. dataset.jsonl
+    # stores these paths, and training resolves a relative path against the
+    # directory of dataset.jsonl, not against this working directory: with
+    # ``--output-dir out`` a relative cache path ``out/cache/...`` would be
+    # looked up as ``out/out/cache/...``. absolute() rather than resolve(): the
+    # audio cache id hashes ``Path(audio_path).absolute()``, and resolving
+    # symlinks would change the id of caches made from an absolute input path.
+    args.input_dir = Path(args.input_dir).absolute()
+    args.output_dir = Path(args.output_dir).absolute()
     args.output_dir.mkdir(parents=True, exist_ok=True)
 
     args.cache_dir = (
-        Path(args.cache_dir)
+        Path(args.cache_dir).absolute()
         if args.cache_dir
         else args.output_dir / "cache" / str(args.sample_rate)
     )
@@ -1268,7 +1276,9 @@ def ljspeech_dataset(args: argparse.Namespace) -> Iterable[Utterance]:
         wav_dir = dataset_dir / "wavs"
 
     with open(metadata_path, encoding="utf-8") as csv_file:
-        reader = csv.reader(csv_file, delimiter="|")
+        # Split on "|" only: a " in the text is a literal character, not a
+        # csv quote (a text starting with " used to swallow the next lines).
+        reader = csv.reader(csv_file, delimiter="|", quoting=csv.QUOTE_NONE)
         for row in reader:
             assert len(row) >= 2, "Not enough columns"
 
@@ -1317,7 +1327,7 @@ def mycroft_dataset(args: argparse.Namespace) -> Iterable[Utterance]:
         speaker = metadata_path.parent.name if not is_single_speaker else None
         with open(metadata_path, encoding="utf-8") as csv_file:
             # filename|text|length
-            reader = csv.reader(csv_file, delimiter="|")
+            reader = csv.reader(csv_file, delimiter="|", quoting=csv.QUOTE_NONE)
             for row in reader:
                 filename, text = row[0], row[1]
                 wav_path = metadata_path.parent / filename

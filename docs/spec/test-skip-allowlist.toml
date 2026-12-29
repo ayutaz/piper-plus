@@ -745,7 +745,39 @@ reason = "Windows CI does not install the train extra (could not import 'torch':
 
 [[entry]]
 runtime = "python"
+test = "src/python/tests/test_prepare_dataset_relative_paths.py*"
+reason_pattern = "^could not import '(?:torch|soxr)': "
+kind = "harmless"
+platforms = ["windows"]
+reason = "Windows CI does not install the train extra (could not import 'torch': No module named 'torch')."
+
+[[entry]]
+runtime = "python"
+test = "src/python/tests/test_cache_audio_relative_paths.py*"
+reason_pattern = "^could not import '(?:torch|soundfile|soxr)': "
+kind = "harmless"
+platforms = ["windows"]
+reason = "Windows CI does not install the train extra (could not import 'torch': No module named 'torch')."
+
+[[entry]]
+runtime = "python"
 test = "src/python/tests/test_preprocess_native_g2p.py*"
+reason_pattern = "^torch required to import preprocess$"
+kind = "harmless"
+platforms = ["windows"]
+reason = "Windows CI does not install the train extra (torch required to import preprocess)."
+
+[[entry]]
+runtime = "python"
+test = "src/python/tests/test_ljspeech_metadata_quoting.py*"
+reason_pattern = "^torch required to import preprocess$"
+kind = "harmless"
+platforms = ["windows"]
+reason = "Windows CI does not install the train extra (torch required to import preprocess)."
+
+[[entry]]
+runtime = "python"
+test = "src/python/tests/test_preprocess_tool_fixes.py*"
 reason_pattern = "^torch required to import preprocess$"
 kind = "harmless"
 platforms = ["windows"]
@@ -755,6 +787,14 @@ reason = "Windows CI does not install the train extra (torch required to import 
 runtime = "python"
 test = "src/python/tests/test_preprocess_failures.py*"
 reason_pattern = "^(?:torch required to import preprocess|pytorch_lightning required)$"
+kind = "harmless"
+platforms = ["windows"]
+reason = "Windows CI does not install the train extra (torch required to import preprocess)."
+
+[[entry]]
+runtime = "python"
+test = "src/python/tests/test_preprocess_relative_paths.py*"
+reason_pattern = "^torch required to import preprocess$"
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (torch required to import preprocess)."

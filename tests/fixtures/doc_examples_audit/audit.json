@@ -3476,6 +3476,17 @@
     },
     {
       "file": "docs/guides/training/training-guide.md",
+      "language_raw": "sh",
+      "language": "bash",
+      "category": "executable",
+      "suggested_action": "execution_gate_candidate",
+      "placeholders_detected": [],
+      "directives_detected": [],
+      "env_dependencies": [],
+      "hash_sha1": "ae1bb2135516a7735a678fc87bdeb3af9bf39384"
+    },
+    {
+      "file": "docs/guides/training/training-guide.md",
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -3562,7 +3573,7 @@
       "placeholders_detected": [],
       "directives_detected": [],
       "env_dependencies": [],
-      "hash_sha1": "0d7d9abbffab4fce8972cc2e7456c958ed3784b9"
+      "hash_sha1": "ad1a12df3cb96fbe84e99b28a3d2a13d7cd887a4"
     },
     {
       "file": "docs/guides/training/training-guide.md",

@@ -20,14 +20,25 @@ datasets:
     languages: [ja]
     title: "MOE-Speech (20 speakers, LJSpeech format)"
     speakers: 20
+    # `utterances` is the count that went into training: the JA part of the
+    # bilingual v2-v4 datasets, reused as-is in
+    # dataset-multilingual-6lang-filtered (PR #218). Preprocessing dropped
+    # some lines of the source metadata.csv, which has 60,233 rows at the
+    # revision below (`source_utterances`; also the count recorded when the
+    # dataset was uploaded, PR #195).
     utterances: 60148
+    source_utterances: 60233
     license:
       spdx: "CC-BY-SA-4.0"
       verified: false
       url: "https://creativecommons.org/licenses/by-sa/4.0/"
     source:
-      url: "https://huggingface.co/datasets/ayousanz/moe-speech-20speakers-ljspeech"
-      commit_or_version: "HF Hub revision @ 2026-03-16"
+      # Moved from ayousanz/moe-speech-20speakers-ljspeech (the old name
+      # redirects). Gated: access is approved by hand.
+      url: "https://huggingface.co/datasets/tts-dataset/moe-speech-20speakers-ljspeech"
+      # The revision checked in the 2026-12 audit (metadata.csv read in
+      # full). The revision used for training was not recorded.
+      commit_or_version: "6cd2b0902884d7da31e93cd7ee3444baf8fafb64"
     attribution_required: true
     attribution_text: |
       MOE-Speech 20 speakers corpus, distributed under CC BY-SA 4.0 by ayousanz.

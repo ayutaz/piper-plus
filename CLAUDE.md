@@ -31,7 +31,7 @@ VITS ベースの高品質ニューラル TTS。**6言語マルチリンガル�
 |-------|--------|------|------|
 | **6lang base (HiFi-GAN)** | 75 epoch (v1.11 系) | 完了 (2026-03-16) | `/data/piper/output-multilingual-6lang/` |
 | **6lang base MB-iSTFT** | 75 epoch スクラッチ | 完了 (2026-04-16) | `/data/piper/output-multilingual-6lang-mb-istft/multilingual-6lang-mb-istft-scratch-75epoch.onnx` |
-| **Zero-Shot base zs-v1** | v7 ep32 / step216326、6言語・173音素・571話者・CAM++ 192次元 | revision `3620ed788667cb76f08bd6cf2db8152c1f4c8bd1` で一般公開。公開 PyPI 2.0.0 consumer の推論・短いFTを機能確認済み。後続 source 6-runtime public-base CI (run `38189966578`) も成功 | [HF releases/zs-v1](https://huggingface.co/ayousanz/piper-plus-base/tree/3620ed788667cb76f08bd6cf2db8152c1f4c8bd1/releases/zs-v1)。品質改善・人手試聴合格とは別 |
+| **Zero-Shot base zs-v1** | v7 ep32 / step216326、6言語・173音素・571話者・CAM++ 192次元 | revision `3620ed788667cb76f08bd6cf2db8152c1f4c8bd1` で一般公開。公開 PyPI 2.0.0 consumer の推論・短いFTを機能確認済み。後続 source 6-runtime public-base CI (run `38189966578`) も成功。pt は v7 の学習でサンプラーが枠を回さず未学習 (pt は FT が必要、PR #1523) | [HF releases/zs-v1](https://huggingface.co/ayousanz/piper-plus-base/tree/3620ed788667cb76f08bd6cf2db8152c1f4c8bd1/releases/zs-v1)。品質改善・人手試聴合格とは別 |
 | **つくよみちゃん 6lang-v2** | 6lang ベースから FT 500 epoch | 完了 (2026-03-16) | `/data/piper/output-tsukuyomi-finetune-6lang-v2/tsukuyomi-6lang-v2-fixed.onnx` |
 | **つくよみちゃん MB-iSTFT** | 6lang MB-iSTFT ベースから FT 500 epoch | 完了 (2026-05-02) | `/data/piper/output-tsukuyomi-mb-istft-finetune/tsukuyomi-mb-istft-500epoch.onnx` |
 | **つくよみちゃん Zero-Shot FT** | v7 ep32 zero-shot ベースから FT 500 epoch | public `releases/zs-v1` を機能確認済み。実験公開であり全言語・品質承認ではない (2026-10-15) | `/data/piper/eval-tsukuyomi-zs-ft/tsukuyomi-ft-epoch499-zs.onnx` (研究時 SECS 0.7749)。公開先は [publication record](docs/design/tsukuyomi-publication-ready-2026-10-12.md) |
@@ -45,7 +45,7 @@ VITS ベースの高品質ニューラル TTS。**6言語マルチリンガル�
 | `dataset-multilingual-6lang-filtered-new` (v7 research) | **497,519** | 571 | 173 | `/data/piper/dataset-multilingual-6lang-filtered-new/` |
 | `dataset-tsukuyomi-finetune-6lang` | 100 | 1 | 173 | `/data/piper/dataset-tsukuyomi-finetune-6lang/` |
 
-**6lang 内訳:** ja 60,148 (20話者, MOE-Speech) / en 74,912 (310, LibriTTS-R) / zh 63,223 (142, AISHELL-3) / es 168,374 (63, CML-TTS) / fr 107,464 (28, CML-TTS) / pt 34,066 (8, CML-TTS)。言語コード: ja=0, en=1, zh=2, es=3, fr=4, pt=5。
+**6lang 内訳:** ja 60,148 (20話者, MOE-Speech。前処理後の件数で、元の metadata.csv は 60,233 行) / en 74,912 (310, LibriTTS-R) / zh 63,223 (142, AISHELL-3) / es 168,374 (63, CML-TTS) / fr 107,464 (28, CML-TTS) / pt 34,066 (8, CML-TTS)。言語コード: ja=0, en=1, zh=2, es=3, fr=4, pt=5。
 
 **前処理:** `src/python/piper_train/tools/prepare_multilingual_dataset.py`
 
@@ -379,7 +379,7 @@ cat test.jsonl | uv run python -m piper_train.infer_onnx --model <model.onnx> --
 | つくよみちゃん `zs-v1` (public, 実験公開) | [`releases/zs-v1/tsukuyomi.onnx`](https://huggingface.co/ayousanz/piper-plus-tsukuyomi-chan/resolve/93c1fb6d67c29accc9ddf52326bb4582b1b52a3d/releases/zs-v1/tsukuyomi.onnx) + [publication record](docs/design/tsukuyomi-publication-ready-2026-10-12.md) |
 | つくよみちゃん legacy ONNX | `ayousanz/piper-plus-tsukuyomi-chan` (HF root files; package aliases remain legacy) |
 | CSS10 JA ONNX | `ayousanz/piper-plus-css10-ja-6lang` (HF) |
-| 20話者データセット | `ayousanz/moe-speech-20speakers-ljspeech` (HF) |
+| 20話者データセット | `tts-dataset/moe-speech-20speakers-ljspeech` (HF、gated で手動承認。旧名 `ayousanz/moe-speech-20speakers-ljspeech` はリダイレクトされる) |
 | パッケージレジストリ | PyPI / NuGet / crates.io / npm — それぞれ `piper-plus` または `PiperPlus.*` で検索。Kotlin G2P は Maven Central (`io.github.ayutaz:piper-plus-g2p-android`)、Swift は SwiftPM (本リポジトリの `Package.swift`) |
 
 ---

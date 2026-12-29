@@ -57,6 +57,48 @@ def _speech_like(seed: int = 0, seconds: float = 1.6, f0: float = 150.0) -> np.n
     return signal.astype(np.float32)
 
 
+def _voice(
+    f0: float,
+    seconds: float,
+    slope: float,
+    shape: str,
+    breath: float = 0.0,
+    seed: int = 0,
+    floor: float = 1e-4,
+) -> np.ndarray:
+    """Voiced sound whose harmonics fall off as ``1/k**slope``.
+
+    ``breath`` adds broadband noise inside the voiced parts (air through the
+    glottis), as in a real recording made with a full-band microphone.
+    ``shape``: ``"syllables"`` (three syllables with pauses), ``"short"`` (one
+    0.3 s syllable) or ``"continuous"`` (voiced from start to end, no pause).
+    """
+    rng = np.random.default_rng(seed)
+    n = int(SR * seconds)
+    t = np.arange(n) / SR
+    pitch = f0 * (1.0 + 0.03 * np.sin(2 * np.pi * 3.0 * t))
+    phase = 2 * np.pi * np.cumsum(pitch) / SR
+    voiced = np.zeros(n)
+    for k in range(1, int((SR / 2) / (f0 * 1.05))):
+        voiced += np.sin(k * phase) / k**slope
+    voiced /= np.max(np.abs(voiced))
+    env = np.zeros(n)
+    if shape == "syllables":
+        spans = ((0.15, 0.55), (0.65, 1.05), (1.15, 1.45))
+    elif shape == "short":
+        spans = ((0.1, 0.4),)
+    else:
+        spans = ()
+        env = np.hanning(n) ** 0.3
+    for start, end in spans:
+        a, b = int(start * SR), int(end * SR)
+        env[a:b] = np.hanning(b - a)
+    signal = (voiced + breath * rng.normal(0.0, 1.0, n)) * env
+    signal = 0.5 * signal / np.max(np.abs(signal))
+    signal += rng.normal(0.0, floor, n)
+    return signal.astype(np.float32)
+
+
 def _lowpass(x: np.ndarray, cutoff_hz: float) -> np.ndarray:
     spec = np.fft.rfft(x)
     freqs = np.fft.rfftfreq(len(x), 1.0 / SR)
@@ -234,8 +276,10 @@ def test_decisions_and_reasons(dataset, tmp_path):
     assert r["eval_new"]["decision"] == "keep", r["eval_new"]["reasons"]
 
     assert r["lowpass"]["decision"] == "reject"
-    assert "band_hi_ratio_low" in r["lowpass"]["reasons"]
-    assert "band_fmax999_low" in r["lowpass"]["reasons"]
+    assert r["lowpass"]["reasons"] == ["band_cutoff60_low"]
+    # The per-utterance energy measurements decide nothing by default.
+    assert r["lowpass"]["metrics"]["hi_ratio"] < 0.0005
+    assert r["lowpass"]["metrics"]["fmax999_hz"] < 6000.0
 
     assert r["silent"]["decision"] == "reject"
     assert r["silent"]["reasons"] == ["silent"]
@@ -306,12 +350,15 @@ def test_records_carry_metrics_missing_not_run_and_revision(dataset, tmp_path):
         "trailing_silence_sec",
         "snr_db",
         "noise_floor_dbfs",
+        "noise_flatness",
+        "cutoff60_hz",
         "hi_ratio",
         "fmax99_hz",
         "fmax999_hz",
         "audio_sha256",
     ):
         assert r["metrics"][key] is not None, key
+    assert r["not_applicable"] == {}
     assert r["split"] == "train"
     assert r["language"] == "ja"
     assert r["speaker"] == "spk_b"
@@ -331,8 +378,9 @@ def test_records_carry_metrics_missing_not_run_and_revision(dataset, tmp_path):
     assert len(tool["thresholds_sha256"]) == 64
     assert tool["git_commit"]
     assert summary["tool"] == tool
-    assert summary["thresholds"]["hi_ratio_min"] == 0.0005
-    assert summary["thresholds"]["fmax999_min_hz"] == 6000.0
+    assert summary["thresholds"]["cutoff60_min_hz"] == 8000.0
+    assert summary["thresholds"]["hi_ratio_min"] is None
+    assert summary["thresholds"]["fmax999_min_hz"] is None
 
 
 def test_summary_retention_by_language_speaker_corpus(dataset, tmp_path):
@@ -353,17 +401,15 @@ def test_summary_retention_by_language_speaker_corpus(dataset, tmp_path):
     assert ja["reasons"]["audio_missing"] == 1
     assert summary["by_corpus"]["corpus_x"]["utterances"] == 7
     assert summary["not_run"]["asr"] == 12
-    assert summary["reason_examples"]["band_hi_ratio_low"] == ["train:lowpass"]
+    assert summary["reason_examples"]["band_cutoff60_low"] == ["train:lowpass"]
     assert summary["reason_examples"]["audio_missing"] == ["train:missing"]
     assert summary["missing"]["f0"]
 
 
 def test_thresholds_are_cli_arguments(dataset, tmp_path):
-    records, summary = _run(
-        dataset, tmp_path / "out", "--hi-ratio-min", "0", "--fmax999-min", "3000"
-    )
+    records, summary = _run(dataset, tmp_path / "out", "--cutoff60-min", "3000")
     assert _by_id(records)["lowpass"]["decision"] == "keep"
-    assert summary["thresholds"]["fmax999_min_hz"] == 3000.0
+    assert summary["thresholds"]["cutoff60_min_hz"] == 3000.0
     default_records, _ = _run(dataset, tmp_path / "default")
     assert (
         _by_id(records)["lowpass"]["tool"]["thresholds_sha256"]
@@ -522,5 +568,218 @@ def test_dataset_dir_reads_ljspeech_metadata(tmp_path):
     assert record["decision"] == "keep", record["reasons"]
 
 
+def test_ljspeech_metadata_quotes_are_literal_text(tmp_path):
+    """``"`` is part of the text: no row is merged into another, none loses it."""
+    texts = [
+        '"Hello," she said.',
+        'He said "hi" to me.',
+        '"Never closed, this must not swallow the next lines.',
+        "A plain line after it.",
+    ]
+    root = tmp_path / "lj"
+    lines = []
+    for i, text in enumerate(texts):
+        _write(root / "wavs" / f"u{i}.wav", _speech_like(seed=i + 1))
+        lines.append(f"u{i}|spk|{text}\n")
+    (root / "metadata.csv").write_text("".join(lines), encoding="utf-8")
+    out = tmp_path / "audit.jsonl"
+    assert audit.main(["--dataset-dir", str(root), "--output", str(out)]) == 0
+    records = [json.loads(x) for x in out.read_text("utf-8").splitlines()]
+    assert {r["id"]: r["text"] for r in records} == {
+        f"u{i}": text for i, text in enumerate(texts)
+    }
+
+
 def test_no_input_is_an_error(tmp_path):
     assert audit.main(["--output", str(tmp_path / "x.jsonl")]) == 2
+
+
+# ---------------------------------------------------------------------------
+# Decisions that must not depend on the voice, the level or a missing pause
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def content(tmp_path: Path) -> Path:
+    """Recordings whose content, not their recording, is unusual.
+
+    The audit of the real corpora (#1450) found band, silence and SNR rejects
+    that were normal speech: short utterances, humming, low or breathy voices
+    (little energy above 5.5 kHz, but a full-band recording), quiet recordings
+    (AISHELL-3 peaks of 0.03-0.08), utterances without a pause and pauses of
+    digital silence. Next to them: real band-limited recordings, near-silence
+    and transcripts made only of punctuation.
+    """
+    root = tmp_path / "content"
+    wav = root / "wav"
+    audio = {
+        "full": _speech_like(seed=11),
+        # Full-band recordings of voices with steep harmonic roll-off: the
+        # 5.5-9 kHz energy share and the 99.9 % energy edge are low, the
+        # spectrum still reaches Nyquist within 60 dB (breath noise).
+        "hum": _voice(110.0, 1.6, 2.0, "continuous", breath=0.02, seed=12),
+        "low_voice": _voice(85.0, 1.6, 1.8, "syllables", breath=0.02, seed=13),
+        "short_utt": _voice(150.0, 0.5, 1.6, "short", breath=0.02, seed=14),
+        # Speech from start to end: the quietest frames are voice, not noise.
+        "no_pause": _voice(150.0, 1.6, 1.0, "continuous", seed=15),
+        # Pauses of exact digital silence: no noise to measure.
+        "digital_pauses": _voice(170.0, 1.6, 1.0, "syllables", seed=16, floor=0.0),
+        # Normal speech recorded at a low level (peak 0.03).
+        "quiet": _speech_like(seed=17) * (0.03 / 0.5),
+        # Recordings that really lack the top of the band.
+        "lowpass_7k": _lowpass(_speech_like(seed=18), 7000.0),
+        "lowpass_4k": _lowpass(_speech_like(seed=19), 4000.0),
+        # A segment with nothing in it but a faint hiss (peak 0.003).
+        "faint": (np.random.default_rng(20).normal(0.0, 1e-3, SR) * 1.0).clip(
+            -0.003, 0.003
+        ),
+        "symbols": _speech_like(seed=21),
+        "dashes": _speech_like(seed=22),
+        "one_char": _speech_like(seed=23),
+        "no_text": _speech_like(seed=24),
+    }
+    for name, x in audio.items():
+        _write(wav / f"{name}.wav", np.asarray(x, dtype=np.float32))
+    texts = {name: "A normal sentence here." for name in audio}
+    texts.update({"symbols": "—", "dashes": " - . ", "one_char": "a"})
+    rows = []
+    for name in audio:
+        row = _row(name, texts[name], "spk", "en", "c")
+        if name == "no_text":
+            del row["text"]
+        rows.append(row)
+    manifest = root / "train.jsonl"
+    manifest.write_text(
+        "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows),
+        encoding="utf-8",
+    )
+    return manifest
+
+
+def _run_content(manifest: Path, out_dir: Path, *extra: str) -> dict[str, dict]:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    output = out_dir / "audit.jsonl"
+    code = audit.main(
+        ["--manifest", f"train={manifest}", "--output", str(output), *extra]
+    )
+    assert code == 0
+    return _by_id([json.loads(x) for x in output.read_text("utf-8").splitlines()])
+
+
+def test_band_judges_the_recording_not_the_voice(content, tmp_path):
+    r = _run_content(content, tmp_path / "out")
+    for utt in ("full", "hum", "low_voice", "short_utt"):
+        reasons = r[utt]["reasons"]
+        assert not [x for x in reasons if x.startswith("band_")], (utt, reasons)
+        assert r[utt]["metrics"]["cutoff60_hz"] >= 8000.0, utt
+        # The old per-utterance measurements are still recorded.
+        assert r[utt]["metrics"]["hi_ratio"] is not None, utt
+        assert r[utt]["metrics"]["fmax999_hz"] is not None, utt
+    # These voices are what the old gate rejected.
+    assert r["hum"]["metrics"]["fmax999_hz"] < 6000.0
+    assert r["low_voice"]["metrics"]["hi_ratio"] < 0.0005
+    for utt in ("lowpass_7k", "lowpass_4k"):
+        assert r[utt]["decision"] == "reject", utt
+        assert "band_cutoff60_low" in r[utt]["reasons"], utt
+        assert r[utt]["metrics"]["cutoff60_hz"] < 8000.0, utt
+    # A 7 kHz low-pass passes both old measurements: only the shape finds it.
+    assert r["lowpass_7k"]["metrics"]["fmax999_hz"] >= 6000.0
+    assert r["lowpass_7k"]["metrics"]["hi_ratio"] >= 0.0005
+
+
+def test_old_band_measurements_are_opt_in_review(content, tmp_path):
+    r = _run_content(
+        content, tmp_path / "out", "--hi-ratio-min", "0.0005", "--fmax999-min", "6000"
+    )
+    assert "band_fmax999_low" in r["hum"]["reasons"]
+    assert "band_hi_ratio_low" in r["low_voice"]["reasons"]
+    for utt in ("hum", "low_voice", "short_utt"):
+        assert r[utt]["decision"] == "review", (utt, r[utt]["reasons"])
+
+
+def test_silence_does_not_depend_on_the_recording_level(content, tmp_path):
+    r = _run_content(content, tmp_path / "out")
+    quiet = r["quiet"]
+    assert quiet["metrics"]["peak"] < 0.05
+    assert "silent" not in quiet["reasons"], quiet["reasons"]
+    assert quiet["decision"] == "keep", quiet["reasons"]
+    assert quiet["metrics"]["active_fraction"] > 0.2
+    assert quiet["metrics"]["cutoff60_hz"] >= 8000.0
+    # A gain change does not move the activity measurement.
+    full = r["full"]["metrics"]["active_fraction"]
+    assert quiet["metrics"]["active_fraction"] == pytest.approx(full, abs=0.05)
+
+    assert r["faint"]["decision"] == "reject"
+    assert r["faint"]["reasons"] == ["silent"]
+
+
+def test_snr_is_not_judged_when_noise_cannot_be_measured(content, tmp_path):
+    r = _run_content(content, tmp_path / "out")
+    for utt, why in (
+        ("no_pause", "no_pauses"),
+        ("hum", "no_pauses"),
+        ("digital_pauses", "digital_silence"),
+    ):
+        rec = r[utt]
+        assert "low_snr" not in rec["reasons"], (utt, rec["reasons"])
+        assert rec["not_applicable"]["snr"].startswith(why), (utt, rec)
+        assert rec["metrics"]["snr_db"] is None, utt
+        # Not measurable is not a missing measurement and not a failure.
+        assert "snr" not in rec["missing"], utt
+        assert rec["decision"] == "keep", (utt, rec["reasons"])
+    assert "snr" not in r["full"]["not_applicable"]
+    assert r["full"]["metrics"]["snr_db"] > 40.0
+
+
+def test_snr_still_finds_noise_that_fills_the_pauses(dataset, tmp_path):
+    records, summary = _run(dataset, tmp_path / "out")
+    noisy = _by_id(records)["noisy"]
+    # Loud noise makes the pauses "active"; their spectrum is still noise.
+    assert noisy["metrics"]["active_fraction"] > 0.9
+    assert "low_snr" in noisy["reasons"]
+    assert noisy["not_applicable"] == {}
+    assert summary["not_applicable"] == {}
+
+
+def test_snr_of_coloured_noise_that_fills_the_pauses_is_not_judged(tmp_path):
+    """A known limit: brown (1/f^2) noise filling the pauses looks like voice.
+
+    The whole-band flatness mostly measures the spectral tilt, and both voice
+    and brown noise fall off with frequency. Such a file is not judged
+    (``no_pauses``) rather than judged wrongly; with pauses it is judged.
+    """
+    rng = np.random.default_rng(31)
+    speech = _speech_like(seed=31)
+    brown = np.cumsum(rng.normal(0.0, 1.0, len(speech)))
+    brown = _lowpass(brown - np.linspace(brown[0], brown[-1], len(brown)), 8000.0)
+    brown = brown - brown.mean()
+    noisy = speech + 0.1 * brown / np.std(brown)
+    _write(tmp_path / "data" / "wav" / "brown.wav", noisy / np.max(np.abs(noisy)) * 0.9)
+    manifest = tmp_path / "data" / "train.jsonl"
+    manifest.write_text(
+        json.dumps(_row("brown", "Noisy room.", "s", "en", "c")) + "\n",
+        encoding="utf-8",
+    )
+    rec = _run_content(manifest, tmp_path / "out")["brown"]
+    assert rec["metrics"]["active_fraction"] > 0.9
+    assert rec["metrics"]["noise_flatness"] < 0.3
+    assert rec["not_applicable"] == {"snr": "no_pauses"}
+    assert "low_snr" not in rec["reasons"]
+    assert rec["decision"] == "keep"
+
+
+def test_transcript_checks(content, tmp_path):
+    out = tmp_path / "out"
+    r = _run_content(content, out)
+    for utt in ("symbols", "dashes"):
+        assert r[utt]["decision"] == "reject", utt
+        assert r[utt]["reasons"] == ["text_empty"], (utt, r[utt]["reasons"])
+    assert r["one_char"]["decision"] == "review"
+    assert r["one_char"]["reasons"] == ["text_too_short"]
+    # No text field (for example a phoneme-only manifest): not judged.
+    assert r["no_text"]["missing"]["text"] == "no_text_field"
+    assert r["no_text"]["decision"] == "keep", r["no_text"]["reasons"]
+    assert r["full"]["reasons"] == []
+    summary = json.loads((out / "audit.summary.json").read_text("utf-8"))
+    assert summary["totals"]["reasons"]["text_empty"] == 2
+    assert summary["not_applicable"]["snr"]

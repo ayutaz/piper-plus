@@ -531,13 +531,10 @@ jobs:
         cd src/python
         # Keep the implicit OpenJTalk dependency aligned with the frozen post9 locks.
         uv pip install --system "pyopenjtalk-plus==${OPENJTALK_VERSION}" -e "g2p[all]" -e ".[test,train]"
-        # pyworld for the `preprocess --extract-f0` test
-        # (test_preprocess_failures.py), which the skip gate would otherwise
-        # fail on. pyworld 0.3.5, the last release with a Linux / macOS
-        # distribution (sdist only), imports pkg_resources, which setuptools 81
-        # removed.
-        uv pip install --system pyworld "setuptools<81"
-        python -W ignore -c "import pyworld"
+        # The `train` extra installs pyworld (from pyworld-prebuilt) for the
+        # `preprocess --extract-f0` test (test_preprocess_failures.py), which
+        # the skip gate would otherwise fail on. Fail here, not at the skip.
+        python -c "import pyworld"
 
     - name: Cache pinned WavLM model (macOS)
       if: runner.os == 'macOS'

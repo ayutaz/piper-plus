@@ -126,6 +126,24 @@ def _replace_text_file(path: Path) -> Iterator[TextIO]:
         raise
 
 
+def _resolve_audio_path(audio_path: str, dataset_dir: Path) -> str:
+    """Return the absolute path cache_audio reads for a dataset.jsonl audio_path.
+
+    A relative audio_path is read against the directory of dataset.jsonl, the
+    rule training uses for the paths in dataset.jsonl. When no file is there,
+    it falls back to the working directory: older preprocess runs
+    (``--skip-audio`` with a relative ``--input-dir``) wrote audio_path
+    relative to their working directory. ``absolute()`` (not ``resolve()``)
+    keeps the cache id that the old code computed for those paths.
+    """
+    path = Path(audio_path)
+    if not path.is_absolute():
+        dataset_relative = dataset_dir / path
+        if dataset_relative.exists():
+            return str(dataset_relative.absolute())
+    return str(path.absolute())
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Cache normalised audio (.pt) in parallel. Spectrograms are NOT computed (left for GPU batch)."
@@ -161,7 +179,9 @@ def main() -> None:
     args = parser.parse_args()
 
     dataset_path = Path(args.dataset)
-    cache_dir = Path(args.cache_dir)
+    # dataset.jsonl gets absolute cache paths: training reads a relative path
+    # against the directory of dataset.jsonl, not this working directory.
+    cache_dir = Path(args.cache_dir).absolute()
     cache_dir.mkdir(parents=True, exist_ok=True)
 
     logging.basicConfig(
@@ -174,7 +194,13 @@ def main() -> None:
         lines = [line.strip() for line in f]
 
     items = [json.loads(line) for line in lines if line]
-    audio_paths = [item["audio_path"] for item in items if item.get("audio_path")]
+    dataset_dir = dataset_path.absolute().parent
+    resolved_paths = {
+        item["audio_path"]: _resolve_audio_path(item["audio_path"], dataset_dir)
+        for item in items
+        if item.get("audio_path")
+    }
+    audio_paths = list(resolved_paths.values())
 
     logger.info("Found %d utterances", len(audio_paths))
     logger.info(
@@ -210,12 +236,11 @@ def main() -> None:
     with _replace_text_file(dataset_path) as f:
         for item in items:
             ap = item.get("audio_path")
-            if ap and ap in norm_map:
-                item["audio_norm_path"] = norm_map[ap]
-                # Derive spec path
-                abs_ap = str(Path(ap).absolute())
-                cache_id = sha256(abs_ap.encode()).hexdigest()
-                item["audio_spec_path"] = str(cache_dir / f"{cache_id}.spec.pt")
+            norm_path = norm_map.get(resolved_paths[ap]) if ap else None
+            if norm_path is not None:
+                item["audio_norm_path"] = norm_path
+                # batch_spectrograms writes <id>.spec.pt next to <id>.pt
+                item["audio_spec_path"] = str(Path(norm_path).with_suffix(".spec.pt"))
                 updated_count += 1
             f.write(json.dumps(item, ensure_ascii=False) + "\n")
 

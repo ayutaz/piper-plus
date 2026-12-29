@@ -142,6 +142,10 @@ nohup /data/piper/.venv/bin/python -u -m piper_train \
 - `num_workers=2`: cgroup 100GB 制約 (DataLoader worker × devices × 13GB)
 - `gradient-clip-val=0`: 過去成功事例 (v9, 6lang-mb) いずれも grad_clip=null
 - `samples-per-speaker=4`: SCL/DINO のため同一話者 4 サンプル
+  - 2026-12-29の追記: batch 20 と組み合わせると1バッチ5話者で、言語グループ均等のサンプラーが
+    6言語に枠を配れず、pt (言語ID 5) の発話は学習に一度も入らなかった
+    ([zs-v1 配布記録](zero-shot-base-zs-v1-release-2026-10-10.md)の「機能検証と制約」、
+    [PR #1523](https://github.com/ayutaz/piper-plus/pull/1523))。
 
 ---
 
