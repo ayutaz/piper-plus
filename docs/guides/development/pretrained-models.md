@@ -80,6 +80,16 @@ echo "こんにちは。今日は良い天気ですね。" | piper-plus --model 
 > これは機能確認であり品質承認ではありません。公開 bundle は revision
 > `3620ed788667cb76f08bd6cf2db8152c1f4c8bd1` に固定されています。
 
+> **公開 zs-v1 のポルトガル語は未学習**: v7 の学習 (`--batch-size 20 --samples-per-speaker 4`、
+> 1 バッチ 5 話者) では、言語グループ均等のサンプラーが 6 言語に 5 つの枠を言語 ID の若い順に配り、
+> pt (言語 ID 5) に枠が回らなかったため、pt の発話は一度も学習に使われていません。`base.ckpt` の
+> `emb_lang` の pt の行と、pt だけが使う音素の埋め込みは初期値のままです (同じ seed で作り直した
+> 初期値との相関 1.000)。base で pt を指定すると、学習に無い pt 話者 3 人・20 文の書き起こしの
+> CER の中央値は 0.88 で、es の文でも言語 ID を pt にすると 0.24 から 0.87 に崩れます。
+> pt を使うときは単一話者へ追加学習してください (FT した ONNX は `emb_lang` を全言語で
+> そろえるため、この行を使いません)。サンプラーの不具合は
+> [PR #1523](https://github.com/ayutaz/piper-plus/pull/1523) で直しています。
+
 > **音素表の世代差**: 本 ckpt は `num_symbols=173` (6 言語時代の inventory) で学習されています。 現行の `get_phoneme_id_map("ja-en-zh-es-fr-pt")` は KO/SV を含む 8 言語統合マップ (185 symbol) を 返すので、 これを使って FT すると `model_g.enc_p.emb.weight` が 173 vs 185 で size mismatch に なります。 FT 時は `get_phoneme_id_map()` ではなく HF `config.json` の `phoneme_id_map` / `num_symbols` をそのまま使ってください (`get_phoneme_id_map` の docstring が案内している経路。 `notebooks/finetune.ipynb` は対応済み)。
 
 **Zero-Shot TTS Models (PR #222, v7 multi-6lang scratch + Tsukuyomi FT):**
