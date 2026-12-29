@@ -192,6 +192,7 @@ The pre-processing script expects data to be a directory with:
 The `metadata.csv` file uses `|` as a delimiter, and has 2 or 3 columns depending on if the dataset has a single or multiple speakers.
 There is no header row.
 Lines are split on `|` only: `"` is an ordinary character of the text, not a CSV quote, so a text may start with `"` or leave one unclosed, and it cannot contain `|`.
+A line with fewer than 2 columns (an empty line included) stops preprocessing before any utterance is processed, with status 1 and an error naming the file and line (`<path>:<line>: expected at least 2 columns separated by '|' ...`); fix the line and rerun. It is not skipped, and `--allow-failed-utterances` does not change this: that flag covers utterances the workers could not process, not mistakes in the metadata. The same holds for the `*-metadata.txt` files of `--dataset-format mycroft` (`filename|text|length`). A missing `metadata.csv`, or a dataset in which no utterance is left (for example, every audio file it lists is missing), also exits with status 1. These checks do not depend on `assert`, so they hold under `python -O` too.
 
 For single speaker datasets:
 

@@ -694,11 +694,21 @@ def main() -> None:
     # About 0.7 KB per utterance (~350 MB for 500k); the queue held all of
     # them before as well, until the workers took them.
     _LOGGER.debug("Reading the dataset")
-    utterances = list(make_dataset(args))
+    try:
+        utterances = list(make_dataset(args))
+    except DatasetError as exc:
+        # A mistake in the user's metadata: stop before any work, with the
+        # file and line, and without a traceback.
+        _LOGGER.error("%s", exc)
+        sys.exit(1)
     speaker_counts: Counter[str] = Counter(utt.speaker or "" for utt in utterances)
     num_utterances = len(utterances)
 
-    assert num_utterances > 0, "No utterances found"
+    if num_utterances == 0:
+        # Not an assert: ``python -O`` would finish with status 0 and an
+        # empty dataset.jsonl.
+        _LOGGER.error("%s", _no_utterances_message(args))
+        sys.exit(1)
 
     is_multispeaker = len(speaker_counts) > 1
     speaker_ids: dict[str, int] = {}
@@ -741,9 +751,8 @@ def main() -> None:
     _LOGGER.info("Wrote dataset config")
 
     if (args.max_workers is None) or (args.max_workers < 1):
-        args.max_workers = os.cpu_count()
-
-    assert args.max_workers is not None
+        # os.cpu_count() is None when the number of CPUs is unknown.
+        args.max_workers = os.cpu_count() or 1
 
     batch_size = max(1, num_utterances // (args.max_workers * 2))
     queue_in: Queue[Iterable[Utterance]] = JoinableQueue()
@@ -1464,6 +1473,66 @@ class FailedUtterance:
     reason: str
 
 
+class DatasetError(ValueError):
+    """The dataset's metadata is missing or malformed (the user's input).
+
+    ``main`` logs it and exits 1 before any utterance is processed. Raised
+    instead of ``assert``, which ``python -O`` removes.
+    """
+
+
+# Columns of each --dataset-format, for the error messages.
+_LJSPEECH_LAYOUT = "id|text, or id|speaker|text"
+_MYCROFT_LAYOUT = "filename|text|length"
+_MYCROFT_METADATA_GLOB = "**/*-metadata.txt"
+
+
+def _metadata_rows(metadata_path: Path, layout: str) -> Iterable[list[str]]:
+    """The rows of a ``|``-separated metadata file, each at least 2 columns.
+
+    A row with fewer (an empty line included) is a :class:`DatasetError`
+    naming the file and line: preprocessing stops instead of skipping it,
+    since it is a mistake in the metadata, and a dataset missing its
+    utterances must not look complete (as with ``--allow-failed-utterances``,
+    which covers utterances the workers could not process, not this).
+    """
+    with open(metadata_path, encoding="utf-8") as csv_file:
+        # Split on "|" only: a " in the text is a literal character, not a
+        # csv quote (a text starting with " used to swallow the next lines).
+        # Without quoting each row is one line, so line_num is its line.
+        reader = csv.reader(csv_file, delimiter="|", quoting=csv.QUOTE_NONE)
+        for row in reader:
+            if len(row) < 2:
+                found = f"got {len(row)}" + (" (empty line)" if not row else "")
+                raise DatasetError(
+                    f"{metadata_path}:{reader.line_num}: expected at least 2 "
+                    f"columns separated by '|' ({layout}), {found}"
+                )
+            yield row
+
+
+def _no_utterances_message(args: argparse.Namespace) -> str:
+    """Why ``main`` stops: the dataset it read has no utterance."""
+    if args.dataset_format != "mycroft":
+        message = f"No utterances found in {args.input_dir / 'metadata.csv'}"
+    elif not any(args.input_dir.glob(_MYCROFT_METADATA_GLOB)):
+        return (
+            f"No utterances found: no file matches {_MYCROFT_METADATA_GLOB} "
+            f"under {args.input_dir} (--dataset-format mycroft)"
+        )
+    else:
+        message = (
+            f"No utterances found in the {_MYCROFT_METADATA_GLOB} files under "
+            f"{args.input_dir}"
+        )
+    if not args.skip_audio:
+        message += (
+            "; utterances whose audio file is missing or empty are skipped "
+            "(see the warnings above)"
+        )
+    return message
+
+
 class PathEncoder(json.JSONEncoder):
     def default(self, o):
         if isinstance(o, Path):
@@ -1480,41 +1549,67 @@ def ljspeech_dataset(args: argparse.Namespace) -> Iterable[Utterance]:
     # filename|speaker|text
     # speaker is optional
     metadata_path = dataset_dir / "metadata.csv"
-    assert metadata_path.exists(), f"Missing {metadata_path}"
+    if not metadata_path.exists():
+        raise DatasetError(
+            f"{metadata_path} does not exist (--dataset-format ljspeech reads "
+            "metadata.csv in --input-dir)"
+        )
+    if not metadata_path.is_file():
+        raise DatasetError(f"{metadata_path} is not a file")
 
     wav_dir = dataset_dir / "wav"
     if not wav_dir.is_dir():
         wav_dir = dataset_dir / "wavs"
 
-    with open(metadata_path, encoding="utf-8") as csv_file:
-        # Split on "|" only: a " in the text is a literal character, not a
-        # csv quote (a text starting with " used to swallow the next lines).
-        reader = csv.reader(csv_file, delimiter="|", quoting=csv.QUOTE_NONE)
-        for row in reader:
-            assert len(row) >= 2, "Not enough columns"
+    for row in _metadata_rows(metadata_path, _LJSPEECH_LAYOUT):
+        speaker: str | None = None
+        if is_single_speaker or (len(row) == 2):
+            filename, text = row[0], row[-1]
+        else:
+            filename, speaker, text = row[0], row[1], row[-1]
 
-            speaker: str | None = None
-            if is_single_speaker or (len(row) == 2):
-                filename, text = row[0], row[-1]
-            else:
-                filename, speaker, text = row[0], row[1], row[-1]
+        # Try file name relative to metadata
+        wav_path = metadata_path.parent / filename
 
-            # Try file name relative to metadata
+        if not wav_path.exists():
+            # Try with .wav
+            wav_path = metadata_path.parent / f"{filename}.wav"
+
+        if not wav_path.exists():
+            # Try wav/ or wavs/
+            wav_path = wav_dir / filename
+
+        if not wav_path.exists():
+            # Try with .wav
+            wav_path = wav_dir / f"{filename}.wav"
+
+        if not skip_audio:
+            if not wav_path.exists():
+                _LOGGER.warning("Missing %s", filename)
+                continue
+
+            if wav_path.stat().st_size == 0:
+                _LOGGER.warning("Empty file: %s", wav_path)
+                continue
+
+        yield Utterance(
+            text=text, audio_path=wav_path, speaker=speaker, speaker_id=speaker_id
+        )
+
+
+def mycroft_dataset(args: argparse.Namespace) -> Iterable[Utterance]:
+    dataset_dir = args.input_dir
+    is_single_speaker = args.single_speaker
+    skip_audio = args.skip_audio
+
+    speaker_id = 0
+    for metadata_path in dataset_dir.glob(_MYCROFT_METADATA_GLOB):
+        speaker = metadata_path.parent.name if not is_single_speaker else None
+        for row in _metadata_rows(metadata_path, _MYCROFT_LAYOUT):
+            filename, text = row[0], row[1]
             wav_path = metadata_path.parent / filename
-
-            if not wav_path.exists():
-                # Try with .wav
-                wav_path = metadata_path.parent / f"{filename}.wav"
-
-            if not wav_path.exists():
-                # Try wav/ or wavs/
-                wav_path = wav_dir / filename
-
-            if not wav_path.exists():
-                # Try with .wav
-                wav_path = wav_dir / f"{filename}.wav"
-
             if not skip_audio:
+                # The same warnings as ljspeech_dataset.
                 if not wav_path.exists():
                     _LOGGER.warning("Missing %s", filename)
                     continue
@@ -1524,40 +1619,11 @@ def ljspeech_dataset(args: argparse.Namespace) -> Iterable[Utterance]:
                     continue
 
             yield Utterance(
-                text=text, audio_path=wav_path, speaker=speaker, speaker_id=speaker_id
+                text=text,
+                audio_path=wav_path,
+                speaker=speaker,
+                speaker_id=speaker_id if not is_single_speaker else None,
             )
-
-
-def mycroft_dataset(args: argparse.Namespace) -> Iterable[Utterance]:
-    dataset_dir = args.input_dir
-    is_single_speaker = args.single_speaker
-    skip_audio = args.skip_audio
-
-    speaker_id = 0
-    for metadata_path in dataset_dir.glob("**/*-metadata.txt"):
-        speaker = metadata_path.parent.name if not is_single_speaker else None
-        with open(metadata_path, encoding="utf-8") as csv_file:
-            # filename|text|length
-            reader = csv.reader(csv_file, delimiter="|", quoting=csv.QUOTE_NONE)
-            for row in reader:
-                filename, text = row[0], row[1]
-                wav_path = metadata_path.parent / filename
-                if not skip_audio:
-                    # The same warnings as ljspeech_dataset.
-                    if not wav_path.exists():
-                        _LOGGER.warning("Missing %s", filename)
-                        continue
-
-                    if wav_path.stat().st_size == 0:
-                        _LOGGER.warning("Empty file: %s", wav_path)
-                        continue
-
-                yield Utterance(
-                    text=text,
-                    audio_path=wav_path,
-                    speaker=speaker,
-                    speaker_id=speaker_id if not is_single_speaker else None,
-                )
         speaker_id += 1
 
 
