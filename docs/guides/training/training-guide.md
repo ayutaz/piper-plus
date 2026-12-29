@@ -303,6 +303,7 @@ uv run python -m piper_train.tools.apply_audit \
 - `--exclude reject` (default) drops the `reject` rows; `--exclude reject,review` also drops the `review` rows.
 - Relative paths in the rows (`audio_path`, `audio_norm_path`, `audio_spec_path`, `f0_path`, `speaker_embedding_path`) become absolute, because training reads them relative to the directory of `dataset.jsonl`. `config.json` is copied unchanged: speaker ids are not renumbered even when a speaker loses every row.
 - Rows and audit records are matched by split and id. A row without a record, a record without a row, a duplicated id, or a different `audio_path` stops with exit status 2 (the audit is stale or of other data); `--allow-unaudited` keeps unaudited rows instead and lists them in `apply_audit.json`. The output directory must be new or empty and outside the source directory.
+- Audit the source directory, not the written one: its `audio_path` values are absolute, so a row without an `id` gets a different id there and no longer matches the first audit.
 
 
 ## 3段階前処理パイプライン
