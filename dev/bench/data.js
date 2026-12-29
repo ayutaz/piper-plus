@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798502273550,
+  "lastUpdate": 1798507802363,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -5718,6 +5718,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 227.9,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "823a9e231df372049e781f5bfebb6ee835cba8de",
+          "message": "fix(train): train the decoder alone on single-speaker datasets (#1515)\n\n- train_decoder_only の loader が、話者 ID の要否を base の話者数で決めていたため、\n  --single-speaker で前処理したデータを multi-speaker の base (zs-v1) に渡すと\n  最初の batch で \"Missing speaker id\" で止まっていた\n- 学習の step は話者 ID を読まない (multi-speaker の base は spk_proj を通した\n  CAM++ 埋め込み、single-speaker の base は emb_lang だけが条件) ので、collate は\n  話者 ID を求めない\n- multi-speaker の base で埋め込みが 1 つも無い dataset は、学習の前に\n  extract_speaker_embedding --per-utterance のコマンドを示して止める",
+          "timestamp": "2026-12-29T10:29:19+09:00",
+          "tree_id": "bff19a89fa3b2d3fd0261a16e9287b17935d03eb",
+          "url": "https://github.com/ayutaz/piper-plus/commit/823a9e231df372049e781f5bfebb6ee835cba8de"
+        },
+        "date": 1798507800285,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0866,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 22,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 23.2,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 611.5,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 228.4,
             "unit": "MB"
           },
           {
