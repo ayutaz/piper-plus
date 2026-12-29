@@ -16,12 +16,13 @@ import csv
 import json
 import logging
 from collections import Counter
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import as_completed
 from hashlib import sha256 as _sha256
 from pathlib import Path
 
 from piper_plus_g2p.encode.id_maps import get_phoneme_id_map
 from piper_plus_g2p.multilingual import MultilingualPhonemizer
+from piper_train import worker_threads
 from piper_train.norm_audio import cache_norm_audio, make_silence_detector
 from piper_train.tools.prepare_multilingual_dataset import (
     absolutize_source_paths,
@@ -259,7 +260,7 @@ def process_ja_dataset(
             workers,
         )
         if workers > 1:
-            with ProcessPoolExecutor(max_workers=workers) as executor:
+            with worker_threads.process_pool(workers) as executor:
                 futures = {
                     executor.submit(_cache_audio_worker, a): i
                     for i, a in enumerate(need_caching)
@@ -671,10 +672,8 @@ def process_en_dataset(
     _LOGGER.info("Phonemizing %d EN utterances with %d workers...", len(tasks), workers)
 
     if workers > 1:
-        with ProcessPoolExecutor(
-            max_workers=workers,
-            initializer=_init_phonemize_worker,
-            initargs=(bilingual_id_map,),
+        with worker_threads.process_pool(
+            workers, _init_phonemize_worker, (bilingual_id_map,)
         ) as executor:
             futures = {executor.submit(_phonemize_en_worker, t): t[0] for t in tasks}
             done = 0
@@ -807,7 +806,7 @@ def process_en_dataset(
                 ([item[0] for item in batch], batch[0][1], batch[0][2])
                 for batch in batches
             ]
-            with ProcessPoolExecutor(max_workers=workers) as executor:
+            with worker_threads.process_pool(workers) as executor:
                 futures = {
                     executor.submit(_cache_audio_batch_worker_fast, a): i
                     for i, a in enumerate(batch_args)

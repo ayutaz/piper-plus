@@ -167,13 +167,14 @@ import sys
 import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Sequence
-from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+
+from piper_train import worker_threads
 
 
 _LOGGER = logging.getLogger("piper_train.tools.audit_dataset")
@@ -1267,7 +1268,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.jobs == 1:
         results = [job(item) for item in items]
     else:
-        with ProcessPoolExecutor(max_workers=args.jobs) as pool:
+        # One thread per numerical library in each worker (worker_threads).
+        with worker_threads.process_pool(args.jobs) as pool:
             results = list(pool.map(job, items, chunksize=16))
     if f0_extractor is None:
         for res in results:

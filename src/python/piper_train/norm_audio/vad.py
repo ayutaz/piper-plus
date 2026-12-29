@@ -3,6 +3,8 @@ from pathlib import Path
 import numpy as np
 import onnxruntime
 
+from ..worker_threads import ort_intra_op_threads
+
 
 class SileroVoiceActivityDetector:
     """Detects speech/silence using Silero VAD.
@@ -13,9 +15,16 @@ class SileroVoiceActivityDetector:
     def __init__(self, onnx_path: str | Path):
         onnx_path = str(onnx_path)
 
-        self.session = onnxruntime.InferenceSession(onnx_path)
-        self.session.intra_op_num_threads = 1
-        self.session.inter_op_num_threads = 1
+        # Thread counts are SessionOptions; setting them on the session (as
+        # this used to) changes nothing. In a preprocessing worker with
+        # siblings the session uses one thread (worker_threads); elsewhere
+        # it keeps onnxruntime's default.
+        options = onnxruntime.SessionOptions()
+        intra_op_threads = ort_intra_op_threads()
+        if intra_op_threads is not None:
+            options.intra_op_num_threads = intra_op_threads
+            options.inter_op_num_threads = 1
+        self.session = onnxruntime.InferenceSession(onnx_path, sess_options=options)
 
         self._h = np.zeros((2, 1, 64)).astype("float32")
         self._c = np.zeros((2, 1, 64)).astype("float32")

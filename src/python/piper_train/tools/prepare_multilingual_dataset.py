@@ -30,7 +30,7 @@ import json
 import logging
 import time
 from collections import Counter
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import as_completed
 from hashlib import sha256 as _sha256
 from pathlib import Path
 
@@ -795,6 +795,10 @@ def phonemize_new_language(
     Returns:
         (phonemized, missing_phonemes)
     """
+    # Imported here: scripts/regenerate_encode_training_layout.py loads this
+    # file without the piper_train package.
+    from piper_train import worker_threads  # noqa: PLC0415
+
     _LOGGER.info(
         "Phonemizing %d %s utterances with %d workers%s...",
         len(entries),
@@ -820,10 +824,8 @@ def phonemize_new_language(
         ]
 
         if workers > 1:
-            with ProcessPoolExecutor(
-                max_workers=workers,
-                initializer=_init_zh_pinyin_worker,
-                initargs=(ALL_LANGUAGES, ml_id_map),
+            with worker_threads.process_pool(
+                workers, _init_zh_pinyin_worker, (ALL_LANGUAGES, ml_id_map)
             ) as executor:
                 futures = {
                     executor.submit(_phonemize_zh_pinyin_batch_worker, b): i
@@ -865,10 +867,8 @@ def phonemize_new_language(
         ]
 
         if workers > 1:
-            with ProcessPoolExecutor(
-                max_workers=workers,
-                initializer=_init_phonemize_worker,
-                initargs=(ALL_LANGUAGES, ml_id_map),
+            with worker_threads.process_pool(
+                workers, _init_phonemize_worker, (ALL_LANGUAGES, ml_id_map)
             ) as executor:
                 futures = {
                     executor.submit(_phonemize_batch_worker, b): i
@@ -949,6 +949,8 @@ def cache_audio_parallel(
     Returns:
         audio_map: {wav_path: (norm_path, spec_path)}
     """
+    from piper_train import worker_threads  # noqa: PLC0415 — see phonemize_new_language
+
     # Build set of already-cached spec files for O(1) lookup
     existing_specs: set[str] = set()
     if cache_dir.exists():
@@ -1007,7 +1009,7 @@ def cache_audio_parallel(
         ]
 
         resample_results: list[tuple[str, str, str]] = []  # (wav, norm, spec)
-        with ProcessPoolExecutor(max_workers=workers) as executor:
+        with worker_threads.process_pool(workers) as executor:
             futures = {
                 executor.submit(_resample_batch_worker_no_vad, a): i
                 for i, a in enumerate(batch_args)
@@ -1094,7 +1096,7 @@ def cache_audio_parallel(
         ]
 
         if workers > 1:
-            with ProcessPoolExecutor(max_workers=workers) as executor:
+            with worker_threads.process_pool(workers) as executor:
                 futures = {
                     executor.submit(_cache_audio_batch_worker_no_vad, a): i
                     for i, a in enumerate(batch_args)
