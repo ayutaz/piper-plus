@@ -1241,6 +1241,37 @@ CUDA_VISIBLE_DEVICES="" uv run python -m piper_train.export_onnx \
     /path/to/model.onnx
 ```
 
+### PyTorch generator file (`export_generator` / `infer_generator`)
+
+`python -m piper_train.export_generator CHECKPOINT.ckpt OUTPUT.pt` saves the
+generator for PyTorch inference without ONNX: its state_dict, the arguments
+that rebuild `SynthesizerTrn` and the checkpoint's `sample_rate` (tensors and
+basic types only, read with `torch.load(weights_only=True)`). Like
+`export_onnx`, it applies the checkpoint's EMA weights (decoder and
+`spk_proj`) when the checkpoint has them; `--no-ema` keeps the raw weights.
+
+`python -m piper_train.infer_generator --model OUTPUT.pt --output-dir DIR`
+reads JSONL lines on stdin (`phoneme_ids`, and for multi-speaker models an
+optional `speaker_embedding` of 192 numbers) and writes `DIR/<line>.wav` at the
+recorded sample rate (`--sample-rate` overrides it; a file written before the
+sample rate was recorded falls back to 22050 Hz with a warning). A
+multi-speaker generator is conditioned on a speaker embedding, not on a speaker
+id, and the embedding is resolved as in `piper_train.infer_onnx`: the line's
+`speaker_embedding`, else `--speaker-embedding FILE.npy`, else
+`--speaker-audio WAV` (with `--speaker-encoder`, default `campplus.onnx` next
+to the model), else `speaker_<id>.npy` for `--speaker-id` in `--dataset-dir`
+and next to `--model`. Without any of them it uses a zero embedding and warns
+(the audio is then poor). An embedding of another width stops with
+`piper-plus: speaker_embedding: wrong-dim`. A single-speaker generator ignores
+the speaker options with a warning.
+
+A line's `language_id` and `prosody_features` are read by the same rules as
+`piper_train.infer_onnx` (an integer >= 0; one `[a1, a2, a3]`, object or `null`
+per phoneme id). A multilingual generator always gets a language id: absent or
+`null` is language 0. An id outside the model's languages, or prosody features
+of another length, stop before that line is synthesized with
+`piper-plus: language_id: ...` / `piper-plus: prosody_features: ...`.
+
 ### Checking the PQMF bank (legacy or canonical)
 
 The MB-iSTFT PQMF filter bank was fixed in 2026-08, but a checkpoint trained
