@@ -19,6 +19,10 @@
 * The parent read the dataset twice (to count it and to queue it): a file
   that appeared or went away in between made the two disagree, and a
   missing result left the parent waiting forever. It now reads it once.
+* The metadata was checked with ``assert``, which ``python -O`` removes, and
+  the mycroft reader did not check the number of columns at all. A missing
+  metadata.csv, a row with too few columns and a dataset with no utterance
+  now exit 1 with an error naming the file (and line), under ``-O`` too.
 
 The end-to-end tests run preprocess in a subprocess (real worker processes)
 with a time limit, so a regression to the hang fails instead of hanging the
@@ -623,3 +627,146 @@ def test_audio_added_after_reading_is_not_queued(tmp_path):
     ]
     assert _failed(out_dir) == []
     assert "Processing 2 utterance(s)" in proc.stderr
+
+
+# ---------------------------------------------------------------------------
+# Input checks that ``python -O`` removed, and metadata rows with too few
+# columns
+# ---------------------------------------------------------------------------
+#
+# The readers checked the metadata with ``assert``: under ``python -O`` a
+# missing metadata.csv was a FileNotFoundError traceback, a dataset with no
+# utterance finished with status 0 and an empty dataset.jsonl, and a row with
+# too few columns was an IndexError traceback (mycroft: always). They now stop
+# with status 1 and an error naming the file (and line) at fault, under -O too.
+
+# Run once as is and once under ``python -O`` (asserts removed).
+_OPTIMIZE = pytest.mark.parametrize("optimize", [(), ("-O",)], ids=["plain", "O"])
+
+
+def _run_preprocess(argv: list[str], optimize: tuple[str, ...]):
+    return _run([sys.executable, *optimize, "-m", "piper_train.preprocess", *argv])
+
+
+def _assert_input_error(proc, *expected: str) -> None:
+    """Status 1, the expected text in the log, no traceback."""
+    assert proc.returncode == 1, proc.stderr[-4000:]
+    assert "Traceback" not in proc.stderr, proc.stderr[-4000:]
+    for text in expected:
+        assert text in proc.stderr, proc.stderr[-4000:]
+
+
+def _mycroft_argv(in_dir: Path, out_dir: Path, *extra: str) -> list[str]:
+    argv = _preprocess_argv(in_dir, out_dir, *extra)
+    argv[argv.index("ljspeech")] = "mycroft"
+    return argv
+
+
+@pytest.mark.integration
+@_OPTIMIZE
+def test_missing_metadata_csv_is_an_error(tmp_path, optimize):
+    in_dir, out_dir = tmp_path / "in", tmp_path / "out"
+    in_dir.mkdir()
+    proc = _run_preprocess(_preprocess_argv(in_dir, out_dir), optimize)
+    _assert_input_error(proc, f"{in_dir / 'metadata.csv'} does not exist")
+    assert _rows(out_dir) == []
+
+
+@pytest.mark.integration
+@_OPTIMIZE
+@pytest.mark.parametrize(
+    "row, columns",
+    [("utt01", 1), ("", 0)],
+    ids=["one-column", "empty-line"],
+)
+def test_ljspeech_row_with_too_few_columns_names_file_and_line(
+    tmp_path, optimize, row, columns
+):
+    in_dir, out_dir = tmp_path / "in", tmp_path / "out"
+    in_dir.mkdir()
+    metadata = in_dir / "metadata.csv"
+    metadata.write_text(
+        f"utt00|{TEXTS[0]}\n{row}\nutt02|{TEXTS[2]}\n", encoding="utf-8"
+    )
+    proc = _run_preprocess(_preprocess_argv(in_dir, out_dir, "--skip-audio"), optimize)
+    _assert_input_error(
+        proc,
+        f"{metadata}:2: expected at least 2 columns separated by '|'",
+        f"got {columns}",
+    )
+    # Stopped before any utterance was processed.
+    assert _rows(out_dir) == []
+
+
+@pytest.mark.integration
+@_OPTIMIZE
+def test_mycroft_row_with_too_few_columns_names_file_and_line(tmp_path, optimize):
+    """The mycroft reader indexed row[1] unchecked: IndexError traceback."""
+    in_dir, out_dir = tmp_path / "in", tmp_path / "out"
+    speaker_dir = in_dir / "speaker_a"
+    speaker_dir.mkdir(parents=True)
+    metadata = speaker_dir / "voice-metadata.txt"
+    metadata.write_text(f"good.wav|{TEXTS[0]}|1.0\nno-text.wav\n", encoding="utf-8")
+    proc = _run_preprocess(_mycroft_argv(in_dir, out_dir, "--skip-audio"), optimize)
+    _assert_input_error(
+        proc,
+        f"{metadata}:2: expected at least 2 columns separated by '|'",
+        "got 1",
+    )
+    assert _rows(out_dir) == []
+
+
+@pytest.mark.integration
+@_OPTIMIZE
+def test_ljspeech_without_any_utterance_is_an_error(tmp_path, optimize):
+    """Every listed audio file missing: -O used to finish with status 0."""
+    in_dir, out_dir = tmp_path / "in", tmp_path / "out"
+    _write_dataset(in_dir, TEXTS[:2])  # no audio files
+    proc = _run_preprocess(_preprocess_argv(in_dir, out_dir), optimize)
+    _assert_input_error(proc, "No utterances found", str(in_dir / "metadata.csv"))
+    assert "Missing utt00" in proc.stderr
+    assert _rows(out_dir) == []
+
+
+@pytest.mark.integration
+@_OPTIMIZE
+def test_mycroft_without_metadata_files_is_an_error(tmp_path, optimize):
+    in_dir, out_dir = tmp_path / "in", tmp_path / "out"
+    (in_dir / "speaker_a").mkdir(parents=True)
+    proc = _run_preprocess(_mycroft_argv(in_dir, out_dir), optimize)
+    _assert_input_error(proc, "No utterances found", "*-metadata.txt", str(in_dir))
+    assert _rows(out_dir) == []
+
+
+# os.cpu_count() returns None when the number of CPUs cannot be determined.
+_NO_CPU_COUNT_DRIVER = textwrap.dedent(
+    """
+    import os
+    import sys
+
+    os.cpu_count = lambda: None
+
+    from piper_train import preprocess
+
+    if __name__ == "__main__":
+        sys.argv = ["preprocess", *sys.argv[1:]]
+        preprocess.main()
+    """
+)
+
+
+@pytest.mark.integration
+@_OPTIMIZE
+def test_unknown_cpu_count_uses_one_worker(tmp_path, optimize):
+    """Without --max-workers: an assert stopped the run; -O hit a TypeError."""
+    driver = tmp_path / "driver" / "no_cpu_count_preprocess.py"
+    driver.parent.mkdir(parents=True, exist_ok=True)
+    driver.write_text(_NO_CPU_COUNT_DRIVER, encoding="utf-8")
+    in_dir, out_dir = tmp_path / "in", tmp_path / "out"
+    _write_dataset(in_dir, TEXTS[:2])
+    argv = _preprocess_argv(in_dir, out_dir, "--skip-audio")
+    del argv[argv.index("--max-workers") : argv.index("--max-workers") + 2]
+    proc = _run([sys.executable, *optimize, str(driver), *argv])
+    assert proc.returncode == 0, proc.stderr[-4000:]
+    assert "Processing 2 utterance(s) with 1 worker(s)" in proc.stderr
+    assert len(_rows(out_dir)) == 2
