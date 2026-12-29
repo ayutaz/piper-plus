@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798574009221,
+  "lastUpdate": 1798574690713,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -6582,6 +6582,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 227.7,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "15e78b4c76c583e1dfba30ecaccb21e0438d96ce",
+          "message": "fix(train): condition generator inference on speaker, language and EMA (#1535)\n\n- infer_generator: pass the speaker embedding (as infer_onnx resolves it),\n  the JSONL language_id and prosody_features; multi-speaker generators no\n  longer stop with \"Missing speaker_embeddings\"\n- export_generator: apply the checkpoint's EMA weights (--no-ema keeps the\n  raw ones) and record the checkpoint sample_rate in the generator file\n- infer_generator writes WAV at the recorded sample rate",
+          "timestamp": "2026-12-30T05:02:55+09:00",
+          "tree_id": "be2c3514dcae3c72149e7998eb3722bc4a1211cd",
+          "url": "https://github.com/ayutaz/piper-plus/commit/15e78b4c76c583e1dfba30ecaccb21e0438d96ce"
+        },
+        "date": 1798574688879,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.051,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 12.5,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 16.3,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 529.3,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 216,
             "unit": "MB"
           },
           {
