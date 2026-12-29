@@ -15,6 +15,7 @@ user would, so the worker processes are real.
 
 from __future__ import annotations
 
+import itertools
 import json
 import subprocess
 import sys
@@ -184,4 +185,124 @@ def test_aliases_are_refused_on_a_dataset_made_without_them(tmp_path):
     assert "another phoneme set" in proc.stderr
     # The count is of symbols (ids), not of alias keys.
     assert "185 symbols" in proc.stderr
+    assert (out_dir / "dataset.jsonl").read_bytes() == before
+
+
+# ---------------------------------------------------------------------------
+# --phoneme-alias-keys: a subset of the aliases
+# ---------------------------------------------------------------------------
+#
+# Teaching the public zs-v1 base Portuguese wants pt ``ã`` -> ``ɐ̃`` without
+# the space / punctuation aliases, which would change the ids of the other
+# five languages' rows. ``--phoneme-alias-keys`` alone turns the aliases on.
+
+NASAL_A = "\u0250\u0303"  # ɐ̃
+
+
+def _without_boundaries_and_pauses(ids: list[int], hash_id: int, pad_id: int):
+    """*ids* (encoded with every alias) less the space and punctuation aliases.
+
+    A space is '#' then a PAD; a punctuation mark is a second PAD in a row.
+    The pt text has no '#' of its own (it is the Japanese phrase boundary).
+    """
+    out: list[int] = []
+    skip_pad = False
+    for i in ids:
+        if i == hash_id:
+            skip_pad = True
+            continue
+        if i == pad_id and (skip_pad or (out and out[-1] == pad_id)):
+            skip_pad = False
+            continue
+        skip_pad = False
+        out.append(i)
+    return out
+
+
+def test_alias_keys_nasal_a_only_keeps_boundaries_and_pauses_dropped(tmp_path):
+    case = TEXT_CASES["pt"]
+    config, rows = _preprocess(
+        tmp_path, "pt", [case["text"]], "--phoneme-alias-keys", "ã"
+    )
+    table = get_phoneme_id_map("multilingual")
+    nasal_key = map_token(NASAL_A)
+    assert config["phoneme_id_aliases"] == {"ã": nasal_key}
+    assert config["phoneme_id_map"] == {**table, "ã": table[nasal_key]}
+    assert config["num_symbols"] == len(table) == 185
+    ids = rows[0]["phoneme_ids"]
+    hash_id, pad_id = _id(config, "#"), _id(config, "_")
+    (nasal_id,) = table[nasal_key]
+    # mãe, irmã: the ã reaches the dataset as the id of ɐ̃ ...
+    assert ids.count(nasal_id) == 2
+    # ... and the space and the punctuation are still dropped.
+    assert hash_id not in ids
+    assert all(not (a == b == pad_id) for a, b in itertools.pairwise(ids))
+    # Same as the fixture (every alias) less the space and punctuation ones,
+    # with the fixture's ɐ̃ id translated to the built-in table's.
+    fixture_map = FIXTURE["phoneme_id_map"]
+    expected = _without_boundaries_and_pauses(
+        case["phoneme_ids"], fixture_map["#"][0], fixture_map["_"][0]
+    )
+    (fixture_nasal,) = fixture_map[NASAL_A]
+    assert fixture_nasal == nasal_id
+    assert ids == expected
+    assert len(rows[0]["prosody_features"]) == len(ids)
+
+
+def test_alias_keys_without_nasal_a_drop_it_as_before(tmp_path):
+    # Selecting only ',' leaves ã out: mãe / irmã lose their nasal vowel as
+    # without the flag.
+    case = TEXT_CASES["pt"]
+    config, rows = _preprocess(
+        tmp_path, "pt", [case["text"]], "--phoneme-alias-keys", ","
+    )
+    assert config["phoneme_id_aliases"] == {",": "_"}
+    (nasal_id,) = get_phoneme_id_map("multilingual")[map_token(NASAL_A)]
+    assert nasal_id not in rows[0]["phoneme_ids"]
+
+
+def test_alias_keys_unknown_key_is_refused(tmp_path):
+    in_dir, out_dir = tmp_path / "in", tmp_path / "out"
+    _write_metadata(in_dir, [TEXT_CASES["pt"]["text"]])
+    proc = _run(in_dir, out_dir, "pt", "--phoneme-alias-keys", "x", check=False)
+    assert proc.returncode == 2
+    assert "'x'" in proc.stderr
+    # The message lists what can be chosen.
+    assert "'ã'" in proc.stderr and "' '" in proc.stderr
+    assert not (out_dir / "config.json").exists()
+
+
+def test_alias_keys_without_a_canonical_key_is_refused(tmp_path):
+    # The Japanese table has no ɐ̃: the default skips ã, a chosen ã is an error.
+    in_dir, out_dir = tmp_path / "in", tmp_path / "out"
+    _write_metadata(in_dir, ["こんにちは。"])
+    proc = _run(in_dir, out_dir, "ja", "--phoneme-alias-keys", "ã", check=False)
+    assert proc.returncode == 2
+    assert "ɐ̃" in proc.stderr
+    assert not (out_dir / "config.json").exists()
+
+
+def test_alias_keys_rerun_with_the_same_keys_appends(tmp_path):
+    in_dir, out_dir = tmp_path / "in", tmp_path / "out"
+    _write_metadata(in_dir, [TEXT_CASES["pt"]["text"]])
+    _run(in_dir, out_dir, "pt", "--phoneme-alias-keys", "ã")
+    _run(in_dir, out_dir, "pt", "--phoneme-aliases", "--phoneme-alias-keys", "ã")
+    config, rows = _read(out_dir)
+    assert len(rows) == 2
+    assert config["phoneme_id_aliases"] == {"ã": map_token(NASAL_A)}
+
+
+@pytest.mark.parametrize(
+    "second", [["--phoneme-aliases"], ["--phoneme-alias-keys", ","], []]
+)
+def test_alias_keys_refused_on_a_dataset_with_another_alias_set(tmp_path, second):
+    in_dir, out_dir = tmp_path / "in", tmp_path / "out"
+    _write_metadata(in_dir, [TEXT_CASES["pt"]["text"]])
+    _run(in_dir, out_dir, "pt", "--phoneme-alias-keys", "ã")
+    before = (out_dir / "dataset.jsonl").read_bytes()
+    proc = _run(in_dir, out_dir, "pt", *second, check=False)
+    assert proc.returncode == 2
+    assert "another phoneme set" in proc.stderr
+    # The message names the alias set of the dataset.
+    assert "'ã'" in proc.stderr
     assert (out_dir / "dataset.jsonl").read_bytes() == before

@@ -180,19 +180,49 @@ def load_ja_en_dataset(
     return utterances, speaker_id_map, max_speaker_id
 
 
-def _warn_ja_en_without_aliases(jsonl_path: Path) -> None:
+def _warn_ja_en_without_aliases(
+    jsonl_path: Path, chosen: dict[str, str] | None = None
+) -> None:
     """Warn when the reused JA+EN rows were encoded without phoneme aliases.
 
     The JA+EN rows are copied as they are; ``--phoneme-aliases`` only changes
     the languages phonemized here. Rows from a dataset prepared without the
     aliases have no word boundary or pause in English.
+
+    *chosen* is the alias table of a ``--phoneme-alias-keys`` run. Then the
+    warning is only for chosen aliases a JA+EN row can hold, and the JA+EN
+    dataset's aliases that were not chosen are warned about too: its rows
+    hold their ids, but the output config does not list them.
     """
     config_path = jsonl_path.parent / "config.json"
     try:
         config = json.loads(config_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         config = None
-    if isinstance(config, dict) and config.get("phoneme_id_aliases"):
+    existing = (
+        (config.get("phoneme_id_aliases") or {}) if isinstance(config, dict) else {}
+    )
+    if chosen is not None:
+        extra = [key for key in existing if key not in chosen]
+        if extra:
+            _LOGGER.warning(
+                "--phoneme-alias-keys: %s was encoded with the phoneme aliases "
+                "%s (phoneme_id_aliases of its config.json), which were not "
+                "chosen: its rows are copied with their ids "
+                "but config.json will not list them, so a runtime drops those "
+                "tokens. Choose them too, or use a JA+EN dataset prepared with "
+                "the same --phoneme-alias-keys.",
+                jsonl_path,
+                ", ".join(map(repr, extra)),
+            )
+        from piper_train.tools.phoneme_aliases import ALIASES  # noqa: PLC0415
+
+        # The aliases a JA+EN row can hold are the space and the punctuation
+        # (-> '#' / '_'); ã / ʝ / ɥ are pt / es / fr tokens.
+        ja_en_keys = {key for key, target in ALIASES.items() if target in ("#", "_")}
+        if not ja_en_keys & set(chosen):
+            return
+    if existing:
         return
     _LOGGER.warning(
         "--phoneme-aliases: %s has no phoneme_id_aliases (%s), so its English "
@@ -1326,7 +1356,27 @@ def main():
         "unchanged. Only for models trained with them; see "
         "docs/spec/phoneme-alias-contract.toml.",
     )
+    parser.add_argument(
+        "--phoneme-alias-keys",
+        nargs="+",
+        metavar="KEY",
+        help="Add only these phoneme aliases (raw tokens, e.g. "
+        "--phoneme-alias-keys \u00e3 for pt \u00e3 -> \u0250\u0303 while the "
+        "space and punctuation stay dropped). Implies --phoneme-aliases. An "
+        "unknown key, or one the phoneme table cannot take, is an error.",
+    )
     args = parser.parse_args()
+    if args.phoneme_alias_keys is not None:
+        from piper_train.tools.phoneme_aliases import (  # noqa: PLC0415
+            AliasSelectionError,
+            select_aliases,
+        )
+
+        try:  # unknown keys before any work
+            select_aliases(args.phoneme_alias_keys)
+        except AliasSelectionError as exc:
+            parser.error(f"--phoneme-alias-keys: {exc}")
+        args.phoneme_aliases = True
 
     # Check that at least one new language is provided
     new_langs = {
@@ -1357,9 +1407,17 @@ def main():
     num_symbols = len(ml_id_map)
     phoneme_id_aliases: dict[str, str] = {}
     if args.phoneme_aliases:
-        from piper_train.tools.phoneme_aliases import extend_id_map  # noqa: PLC0415
+        from piper_train.tools.phoneme_aliases import (  # noqa: PLC0415
+            AliasSelectionError,
+            extend_id_map,
+        )
 
-        ml_id_map, phoneme_id_aliases = extend_id_map(ml_id_map)
+        try:
+            ml_id_map, phoneme_id_aliases = extend_id_map(
+                ml_id_map, args.phoneme_alias_keys
+            )
+        except AliasSelectionError as exc:
+            parser.error(f"--phoneme-alias-keys: {exc}")
         _LOGGER.info(
             "Phoneme aliases: %s",
             ", ".join(f"{k!r} -> {v!r}" for k, v in phoneme_id_aliases.items()),
@@ -1391,7 +1449,10 @@ def main():
         Path(args.ja_en_dataset)
     )
     if args.phoneme_aliases:
-        _warn_ja_en_without_aliases(Path(args.ja_en_dataset))
+        _warn_ja_en_without_aliases(
+            Path(args.ja_en_dataset),
+            None if args.phoneme_alias_keys is None else phoneme_id_aliases,
+        )
 
     all_utterances = list(ja_en_utts)
     all_speaker_map: dict[str, int] = dict(ja_en_speakers)

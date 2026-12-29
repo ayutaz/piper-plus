@@ -2,7 +2,8 @@
 #
 # Models trained with phoneme aliases (opt-in at data preparation:
 # `python -m piper_train.preprocess --phoneme-aliases`, or
-# `python -m piper_train.tools.phoneme_aliases remap` for a prepared dataset)
+# `python -m piper_train.tools.phoneme_aliases remap` for a prepared dataset;
+# a subset with `--phoneme-alias-keys` / `remap --keys`, see [config])
 # map tokens their phoneme table lacks onto symbols it already has: the
 # word-boundary space of en/es/fr/pt/zh -> `#`, the punctuation `, . ! ; : —`
 # -> `_` (the pause), pt `ã` -> `ɐ̃`, es `ʝ` -> `j`, fr `ɥ` -> `y`. Before this,
@@ -29,6 +30,10 @@ forward_compat_policy = "strict"
 # canonical key, so every runtime that looks tokens up in the config map
 # encodes them the way training did -- including runtimes released before
 # this contract. num_symbols does not change (it counts ids, not keys).
+# A config may list any subset of the aliases (`--phoneme-alias-keys` of the
+# data preparation tools, `remap --keys`; e.g. only `ã` -> `ɐ̃` for a fine-tune
+# that must keep its other languages' ids); the rules below hold for what is
+# listed, and a token that is not listed is dropped as without aliases.
 map_key = "phoneme_id_map"
 # phoneme_id_aliases: {alias key: canonical key}. Both are phoneme_id_map keys
 # as written in the map (the built-in table stores ɐ̃ as its PUA code point,

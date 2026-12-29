@@ -3689,6 +3689,17 @@
       "file": "docs/guides/training/training-guide.md",
       "language_raw": "sh",
       "language": "bash",
+      "category": "executable",
+      "suggested_action": "execution_gate_candidate",
+      "placeholders_detected": [],
+      "directives_detected": [],
+      "env_dependencies": [],
+      "hash_sha1": "81788a8ea3054bcb29048f171c92a7afc24beeae"
+    },
+    {
+      "file": "docs/guides/training/training-guide.md",
+      "language_raw": "sh",
+      "language": "bash",
       "category": "skip_warranted",
       "suggested_action": "sandbox_cannot_satisfy_env_dep",
       "placeholders_detected": [],

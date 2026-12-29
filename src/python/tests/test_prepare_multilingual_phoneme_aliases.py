@@ -235,3 +235,73 @@ def test_add_prosody_features_drops_stale_aliases(tmp_path, monkeypatch):
     assert "phoneme_id_aliases" not in written
     assert written["phoneme_id_map"] == get_phoneme_id_map("ja")
     assert written["num_symbols"] == 65
+
+
+# ---------------------------------------------------------------------------
+# --phoneme-alias-keys: a subset of the aliases
+# ---------------------------------------------------------------------------
+
+
+def _without_boundaries_and_pauses(ids, hash_id, pad_id):
+    """*ids* (every alias) less the space ('#' + PAD) and punctuation (PAD PAD)."""
+    out = []
+    skip_pad = False
+    for i in ids:
+        if i == hash_id:
+            skip_pad = True
+            continue
+        if i == pad_id and (skip_pad or (out and out[-1] == pad_id)):
+            skip_pad = False
+            continue
+        skip_pad = False
+        out.append(i)
+    return out
+
+
+def test_phoneme_alias_keys_encode_only_the_chosen_alias(tmp_path):
+    out = run_main(
+        build_inputs(tmp_path), tmp_path / "out", extra=["--phoneme-alias-keys", "ʝ"]
+    )
+    config, rows = _read(out)
+    assert config["phoneme_id_aliases"] == {"ʝ": "j"}
+    assert config["phoneme_id_map"] == {**ALL_MAP, "ʝ": ALL_MAP["j"]}
+    assert config["num_symbols"] == len(ALL_MAP)
+    ids = FIXTURE["phoneme_id_map"]
+    row = _es_row(rows)
+    assert ALL_MAP["j"][0] in row["phoneme_ids"]
+    assert ids["#"][0] not in row["phoneme_ids"]
+    assert row["phoneme_ids"] == _without_boundaries_and_pauses(
+        ES_CASE["phoneme_ids"], ids["#"][0], ids["_"][0]
+    )
+
+
+@pytest.mark.parametrize("keys", [["x"], ["?"]])
+def test_phoneme_alias_keys_unknown_key_is_refused(tmp_path, capsys, keys):
+    inputs = build_inputs(tmp_path, es=False)
+    with pytest.raises(SystemExit) as exc:
+        run_main(inputs, tmp_path / "out", extra=["--phoneme-alias-keys", *keys])
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert repr(keys[0]) in err
+    assert "'ã'" in err
+    assert not (tmp_path / "out" / "config.json").exists()
+
+
+def test_no_warning_when_the_chosen_aliases_do_not_touch_ja_en(tmp_path, caplog):
+    # ʝ / ã / ɥ never occur in JA+EN rows: a JA+EN dataset without aliases is fine.
+    inputs = build_inputs(tmp_path, es=False)
+    with caplog.at_level(logging.WARNING, logger="prepare_multilingual"):
+        run_main(inputs, tmp_path / "out", extra=["--phoneme-alias-keys", "ʝ", "ã"])
+    assert _warnings(caplog) == []
+
+
+def test_warns_when_ja_en_dataset_has_aliases_that_were_not_chosen(tmp_path, caplog):
+    # The JA+EN rows were encoded with ' ' -> '#', but the output config will
+    # not list ' ': a runtime would drop the spaces the model was trained on.
+    config = {"phoneme_id_map": ALL_MAP, "phoneme_id_aliases": {" ": "#"}}
+    inputs = build_inputs(tmp_path, ja_en_config=config, es=False)
+    with caplog.at_level(logging.WARNING, logger="prepare_multilingual"):
+        run_main(inputs, tmp_path / "out", extra=["--phoneme-alias-keys", "ã"])
+    messages = _warnings(caplog)
+    assert len(messages) == 1
+    assert "' '" in messages[0]

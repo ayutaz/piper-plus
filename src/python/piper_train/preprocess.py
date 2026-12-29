@@ -32,6 +32,8 @@ from .f0_extraction import cache_f0
 from .norm_audio import cache_norm_audio, cache_norm_audio_fast, make_silence_detector
 from .tools.phoneme_aliases import (
     CONFIG_KEY as _ALIASES_KEY,
+    AliasSelectionError,
+    alias_table as _alias_table,
     apply_to_config as _apply_phoneme_aliases,
     canonical_keys as _canonical_keys,
 )
@@ -311,13 +313,16 @@ def build_config(
     num_speakers: int,
     speaker_id_map: dict[str, int],
     phoneme_aliases: bool = False,
+    phoneme_alias_keys: list[str] | None = None,
 ) -> dict:
     """``config.json`` for *plan* (same keys and order as before #995).
 
     With *phoneme_aliases*, the alias keys of
     :mod:`piper_train.tools.phoneme_aliases` are added to ``phoneme_id_map``
     and listed in ``phoneme_id_aliases`` (appended last); ``num_symbols`` is
-    unchanged. Without it the config is what it was.
+    unchanged. Without it the config is what it was. *phoneme_alias_keys*
+    adds only those aliases (and turns them on by itself); one the table
+    cannot take raises :class:`AliasSelectionError`.
     """
     has_japanese = plan.phoneme_type in (
         PhonemeType.OPENJTALK,
@@ -363,14 +368,20 @@ def build_config(
             else {}
         ),
     }
-    if phoneme_aliases:
-        _apply_phoneme_aliases(config)
+    if phoneme_aliases or phoneme_alias_keys is not None:
+        _apply_phoneme_aliases(config, phoneme_alias_keys)
     return config
 
 
 def _num_symbols(id_map: dict[str, list[int]], aliases: dict[str, str]) -> int:
     """Number of symbols of *id_map*: its keys less the alias keys."""
     return len(_canonical_keys(id_map, aliases))
+
+
+def _describe_aliases(aliases: dict[str, str]) -> str:
+    if not aliases:
+        return "off"
+    return "on (" + ", ".join(repr(key) for key in aliases) + ")"
 
 
 def check_output_dir(output_dir: Path, config: dict) -> None:
@@ -393,17 +404,23 @@ def check_output_dir(output_dir: Path, config: dict) -> None:
             f"{existing_type!r}; native phoneme IDs must not be appended to it. "
             f"Use a new --output-dir. {_MIGRATION_HINT}"
         )
+    old_aliases = existing.get(_ALIASES_KEY) or {}
+    new_aliases = config.get(_ALIASES_KEY) or {}
     if (
         existing_type != config["phoneme_type"]
         or existing.get("phoneme_id_map") != config["phoneme_id_map"]
+        or old_aliases != new_aliases
     ):
         existing_symbols = _num_symbols(
             existing.get("phoneme_id_map") or {},
-            existing.get(_ALIASES_KEY) or {},
+            old_aliases,
         )
+        # A different alias set (--phoneme-aliases / --phoneme-alias-keys)
+        # gives the same tokens other ids: name both sets.
         existing_aliases = (
-            f", phoneme aliases {'on' if existing.get(_ALIASES_KEY) else 'off'}"
-            if bool(existing.get(_ALIASES_KEY)) != bool(config.get(_ALIASES_KEY))
+            f", phoneme aliases {_describe_aliases(old_aliases)}; this run: "
+            f"{_describe_aliases(new_aliases)}"
+            if old_aliases != new_aliases
             else ""
         )
         raise LanguageError(
@@ -532,6 +549,17 @@ def main() -> None:
         "newly trained models only: published models were trained without "
         "them. Contract: docs/spec/phoneme-alias-contract.toml",
     )
+    parser.add_argument(
+        "--phoneme-alias-keys",
+        nargs="+",
+        metavar="KEY",
+        help="Add only these phoneme aliases (raw tokens, e.g. "
+        "--phoneme-alias-keys ã to encode pt 'ã' as 'ɐ̃' while the space and "
+        "punctuation stay dropped, so the other languages' ids do not change). "
+        "Implies --phoneme-aliases. An unknown key, or one the phoneme table "
+        "cannot take (it has the token already, or lacks its canonical "
+        "symbol), is an error.",
+    )
     args = parser.parse_args()
 
     if args.tashkeel:
@@ -544,6 +572,13 @@ def main() -> None:
     except LanguageError as exc:
         parser.error(str(exc))  # exits with status 2
         raise  # unreachable; tells static analysis that `plan` is always set
+    if args.phoneme_alias_keys is not None:
+        args.phoneme_aliases = True
+        try:
+            # Unknown keys, and keys this table cannot take, before any work.
+            _alias_table(plan.phoneme_id_map, args.phoneme_alias_keys)
+        except AliasSelectionError as exc:
+            parser.error(f"--phoneme-alias-keys: {exc}")
 
     if args.extract_f0 and not args.skip_audio and not f0_extraction.HAS_PYWORLD:
         # cache_f0 would return None for every utterance: all f0_path null.
@@ -604,7 +639,13 @@ def main() -> None:
         plan.phoneme_type.value,
         plan.language_code,
         _num_symbols(plan.phoneme_id_map, {}),
-        ", phoneme aliases" if args.phoneme_aliases else "",
+        (
+            ""
+            if not args.phoneme_aliases
+            else ", phoneme aliases"
+            if args.phoneme_alias_keys is None
+            else f", phoneme aliases {' '.join(map(repr, args.phoneme_alias_keys))}"
+        ),
     )
 
     # Convert to absolute paths and create output directories. dataset.jsonl
@@ -667,6 +708,7 @@ def main() -> None:
         num_speakers=len(speaker_counts),
         speaker_id_map=speaker_ids,
         phoneme_aliases=args.phoneme_aliases,
+        phoneme_alias_keys=args.phoneme_alias_keys,
     )
     try:
         check_output_dir(args.output_dir, config)

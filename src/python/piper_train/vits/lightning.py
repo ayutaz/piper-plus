@@ -50,6 +50,13 @@ from .prosody_aux import (
     enabled_aux_targets,
 )
 from .stft_loss import MultiResolutionSTFTLoss
+from .train_scope import (
+    apply_requires_grad,
+    describe as describe_train_scope,
+    is_active as train_scope_is_active,
+    row_mask_hook,
+    select_generator_params,
+)
 
 
 # Optional wandb import with graceful fallback
@@ -419,6 +426,15 @@ class VitsModel(pl.LightningModule):
         # State kept between training optimizers
         self._y = None
         self._y_hat = None
+
+        # --train-only / --train-embedding-rows (training scope). Checked and
+        # applied here, before a DDP wrapper is built around the model, and
+        # again in configure_optimizers. Off (default): nothing happens.
+        self._row_mask_handles: list = []
+        scope = VitsModel._train_scope(self)
+        if scope is not None:
+            apply_requires_grad(VitsModel._all_generator_named_params(self), scope)
+            _LOGGER.info("Training scope: %s", describe_train_scope(scope))
 
     def _aux_needs_f0(self) -> bool:
         """Whether an enabled auxiliary head reads the F0 cache."""
@@ -873,12 +889,38 @@ class VitsModel(pl.LightningModule):
         applied there, i.e. *after* this hook runs, so the filter is replayed
         from hparams instead of read off the live flags.
         """
+        scope = VitsModel._train_scope(self)
+        if scope is not None:
+            # --train-only / --train-embedding-rows: the full group, then the
+            # row-restricted group (configure_optimizers' order).
+            return scope.named_params()
         freeze_dp = bool(getattr(self.hparams, "freeze_dp", False))
         return [
             (f"model_g.{name}", param)
             for name, param in self.model_g.named_parameters()
             if param.requires_grad and not (freeze_dp and name.startswith("dp."))
         ] + VitsModel._aux_named_params(self)
+
+    def _all_generator_named_params(self) -> list:
+        """Every generator parameter (``model_g.*``, then ``aux_head.*``)."""
+        return [
+            (f"model_g.{name}", param)
+            for name, param in self.model_g.named_parameters()
+        ] + VitsModel._aux_named_params(self)
+
+    def _train_scope(self):
+        """The ``--train-only`` / ``--train-embedding-rows`` split, or None when off."""
+        hparams = getattr(self, "hparams", None)
+        train_only = getattr(hparams, "train_only", None)
+        rows = getattr(hparams, "train_embedding_rows", None)
+        if not train_scope_is_active(train_only, rows):
+            return None
+        return select_generator_params(
+            VitsModel._all_generator_named_params(self),
+            train_only=train_only,
+            embedding_rows=rows,
+            freeze_dp=bool(getattr(hparams, "freeze_dp", False)),
+        )
 
     def _aux_named_params(self) -> list:
         """``(name, tensor)`` of the auxiliary heads; empty when they are off.
@@ -1793,10 +1835,32 @@ class VitsModel(pl.LightningModule):
                 "prosody_proj is also kept fixed"
             )
 
-        # Collect generator parameters (exclude frozen DP params when freeze_dp)
-        g_params = [p for p in self.model_g.parameters() if p.requires_grad]
-        # Auxiliary heads (off by default) join the same parameter group.
-        g_params += [p for _, p in VitsModel._aux_named_params(self)]
+        for handle in getattr(self, "_row_mask_handles", []):
+            handle.remove()
+        self._row_mask_handles = []
+        scope = VitsModel._train_scope(self)
+        if scope is None:
+            # Collect generator parameters (exclude frozen DP params when freeze_dp)
+            g_params = [p for p in self.model_g.parameters() if p.requires_grad]
+            # Auxiliary heads (off by default) join the same parameter group.
+            g_params += [p for _, p in VitsModel._aux_named_params(self)]
+        else:
+            # --train-only / --train-embedding-rows: freeze the rest; rows get
+            # a gradient mask and a group without weight decay, so AdamW's
+            # decoupled decay does not shrink the rows that are not trained.
+            apply_requires_grad(VitsModel._all_generator_named_params(self), scope)
+            g_params = []
+            if scope.full:
+                g_params.append({"params": [p for _, p in scope.full]})
+            if scope.rows:
+                for _, param, rows in scope.rows:
+                    self._row_mask_handles.append(
+                        param.register_hook(row_mask_hook(param.shape[0], rows))
+                    )
+                g_params.append(
+                    {"params": [p for _, p, _ in scope.rows], "weight_decay": 0.0}
+                )
+            _LOGGER.info("Training scope: %s", describe_train_scope(scope))
 
         # Collect discriminator parameters (WavLM / band-split MRD if enabled)
         d_params = self.discriminator_parameters()
