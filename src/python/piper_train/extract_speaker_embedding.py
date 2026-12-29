@@ -182,14 +182,19 @@ def extract_from_dataset(
     source_sr: int = 22050,
     workers: int = 4,
 ) -> None:
-    """dataset.jsonl から話者ごとにembeddingを一括抽出する（平均化モード）。"""
-    jsonl_path = Path(dataset_dir) / "dataset.jsonl"
+    """dataset.jsonl から話者ごとにembeddingを一括抽出する（平均化モード）。
+
+    相対の audio_norm_path は、学習 (PiperDataset.load_utterance) や
+    extract_per_utterance と同じく dataset.jsonl のディレクトリから解決する。
+    """
+    dataset_dir = Path(dataset_dir)
+    jsonl_path = dataset_dir / "dataset.jsonl"
     if not jsonl_path.exists():
         msg = "dataset.jsonl not found in " + str(dataset_dir)
         raise FileNotFoundError(msg)
 
     # Parse dataset
-    speaker_utterances: dict[int, list[str]] = {}
+    speaker_utterances: dict[int, list[Path]] = {}
     with open(jsonl_path) as f:
         for line in f:
             line = line.strip()
@@ -199,7 +204,10 @@ def extract_from_dataset(
             speaker_id = utt.get("speaker_id", 0)
             audio_path = utt.get("audio_norm_path")
             if audio_path:
-                speaker_utterances.setdefault(speaker_id, []).append(audio_path)
+                pt_path = Path(audio_path)
+                if not pt_path.is_absolute():
+                    pt_path = dataset_dir / pt_path
+                speaker_utterances.setdefault(speaker_id, []).append(pt_path)
 
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)

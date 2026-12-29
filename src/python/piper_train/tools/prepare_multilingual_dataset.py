@@ -55,6 +55,60 @@ _GPU_SPEC_BATCH_SIZE = 64
 # 1. Load JA+EN from existing v4 dataset
 # ---------------------------------------------------------------------------
 
+# Paths an existing dataset.jsonl can carry. Training resolves them through
+# PiperDataset.load_utterance, so the copies written here must keep resolving.
+SOURCE_CACHE_KEYS = ("audio_norm_path", "audio_spec_path")
+SOURCE_OPTIONAL_PATH_KEYS = ("f0_path", "speaker_embedding_path")
+
+
+def find_source_path(value: str | None, dataset_dir: Path) -> Path | None:
+    """Find the file a path in an existing dataset.jsonl names.
+
+    Training (``PiperDataset.load_utterance``) resolves a relative path against
+    the directory of dataset.jsonl, so that directory is tried first. Older
+    preprocess output wrote paths relative to its working directory instead,
+    so the working directory is tried second.
+
+    Returns the absolute path of the first existing candidate (``absolute()``,
+    not ``resolve()``: symlinks are kept, as the audio cache ids hash the
+    ``absolute()`` path), or None when ``value`` is empty or nothing exists.
+    """
+    if not value:
+        return None
+    path = Path(value)
+    candidates = [path] if path.is_absolute() else [dataset_dir / path, path]
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate.absolute()
+    return None
+
+
+def absolutize_source_paths(utt: dict, dataset_dir: Path) -> bool:
+    """Rewrite the paths of ``utt`` (copied from ``dataset_dir``) as absolute.
+
+    The copy goes into a dataset.jsonl in another directory, where a relative
+    path would resolve elsewhere. Returns False when an audio cache is missing
+    (the utterance cannot be trained on). A missing optional file (F0 cache,
+    speaker embedding) is written as its dataset-relative path made absolute,
+    which is where training would have looked for it.
+    """
+    dataset_dir = dataset_dir.absolute()
+    for key in SOURCE_CACHE_KEYS:
+        found = find_source_path(utt.get(key), dataset_dir)
+        if found is None:
+            return False
+        utt[key] = str(found)
+    for key in SOURCE_OPTIONAL_PATH_KEYS:
+        value = utt.get(key)
+        if not value:
+            continue
+        found = find_source_path(value, dataset_dir)
+        if found is None:
+            _LOGGER.warning("%s not found: %s", key, value)
+            found = dataset_dir / value
+        utt[key] = str(found)
+    return True
+
 
 def load_ja_en_dataset(
     jsonl_path: Path,
@@ -71,6 +125,7 @@ def load_ja_en_dataset(
     speaker_id_map: dict[str, int] = {}
     max_speaker_id = -1
     skipped = 0
+    dataset_dir = jsonl_path.absolute().parent
 
     with open(jsonl_path, encoding="utf-8") as f:
         for line_no, line in enumerate(f):
@@ -89,13 +144,8 @@ def load_ja_en_dataset(
                 skipped += 1
                 continue
 
-            # Verify cached audio exists
-            norm_path = utt.get("audio_norm_path", "")
-            spec_path = utt.get("audio_spec_path", "")
-            if not norm_path or not Path(norm_path).exists():
-                skipped += 1
-                continue
-            if not spec_path or not Path(spec_path).exists():
+            # Verify cached audio exists; the copy carries absolute paths.
+            if not absolutize_source_paths(utt, dataset_dir):
                 skipped += 1
                 continue
 
@@ -1243,8 +1293,10 @@ def main():
     if not active_new_langs:
         _LOGGER.warning("No new language sources provided. Will only copy JA+EN data.")
 
-    # Setup output
-    output_dir = Path(args.output_dir)
+    # Setup output. Absolute, so the cache paths written into dataset.jsonl
+    # do not depend on the working directory (training resolves a relative
+    # path against the directory of dataset.jsonl, not the working directory).
+    output_dir = Path(args.output_dir).absolute()
     output_dir.mkdir(parents=True, exist_ok=True)
     cache_dir = output_dir / "cache" / str(args.sample_rate)
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -1306,7 +1358,9 @@ def main():
     if args.zh_aishell3:
         _LOGGER.info("=" * 60)
         _LOGGER.info("Processing ZH (AISHELL-3) from %s", args.zh_aishell3)
-        zh_entries, zh_speaker_counts = parse_aishell3(Path(args.zh_aishell3))
+        zh_entries, zh_speaker_counts = parse_aishell3(
+            Path(args.zh_aishell3).absolute()
+        )
         zh_utts, zh_speakers = process_new_language(
             zh_entries,
             zh_speaker_counts,
@@ -1332,7 +1386,9 @@ def main():
     if args.es_cml_tts:
         _LOGGER.info("=" * 60)
         _LOGGER.info("Processing ES (CML-TTS) from %s", args.es_cml_tts)
-        es_entries, es_speaker_counts = parse_cml_tts(Path(args.es_cml_tts), "es")
+        es_entries, es_speaker_counts = parse_cml_tts(
+            Path(args.es_cml_tts).absolute(), "es"
+        )
         es_utts, es_speakers = process_new_language(
             es_entries,
             es_speaker_counts,
@@ -1357,7 +1413,9 @@ def main():
     if args.fr_cml_tts:
         _LOGGER.info("=" * 60)
         _LOGGER.info("Processing FR (CML-TTS) from %s", args.fr_cml_tts)
-        fr_entries, fr_speaker_counts = parse_cml_tts(Path(args.fr_cml_tts), "fr")
+        fr_entries, fr_speaker_counts = parse_cml_tts(
+            Path(args.fr_cml_tts).absolute(), "fr"
+        )
         fr_utts, fr_speakers = process_new_language(
             fr_entries,
             fr_speaker_counts,
@@ -1382,7 +1440,9 @@ def main():
     if args.pt_cml_tts:
         _LOGGER.info("=" * 60)
         _LOGGER.info("Processing PT (CML-TTS) from %s", args.pt_cml_tts)
-        pt_entries, pt_speaker_counts = parse_cml_tts(Path(args.pt_cml_tts), "pt")
+        pt_entries, pt_speaker_counts = parse_cml_tts(
+            Path(args.pt_cml_tts).absolute(), "pt"
+        )
         pt_utts, pt_speakers = process_new_language(
             pt_entries,
             pt_speaker_counts,

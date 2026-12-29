@@ -481,3 +481,76 @@ class TestExtractPerUtteranceFailures:
             }
         )
         assert leftover == set()
+
+
+# ---------------------------------------------------------------------------
+# extract_from_dataset: dataset-relative audio_norm_path from another cwd
+# ---------------------------------------------------------------------------
+
+
+class TestExtractFromDatasetRelativePaths:
+    """平均化モード (--per-utterance なし) を main から通す。
+
+    学習 (PiperDataset.load_utterance) と extract_per_utterance は相対の
+    audio_norm_path を dataset.jsonl のディレクトリから解決する。平均化モードも
+    同じ規則で読むことを、作業ディレクトリを dataset の外に置いて確かめる。
+    """
+
+    def test_reads_dataset_relative_paths_from_another_cwd(self, monkeypatch, tmp_path):
+        import numpy as np  # noqa: PLC0415
+        import onnxruntime  # noqa: PLC0415
+        import torch  # noqa: PLC0415
+
+        ds = tmp_path / "ds"
+        cache = ds / "cache" / "22050"
+        cache.mkdir(parents=True)
+        encoder = _write_tiny_encoder(tmp_path / "tiny_encoder.onnx")
+
+        gen = torch.Generator().manual_seed(0)
+        entries: list[dict] = []
+        for spk in (0, 1):
+            for j in range(2):
+                name = f"s{spk}_{j}.pt"
+                torch.save(torch.randn(22050, generator=gen) * 0.1, cache / name)
+                entries.append(
+                    {
+                        "audio_norm_path": f"cache/22050/{name}",
+                        "speaker_id": spk,
+                        "text": f"{spk} {j}",
+                    }
+                )
+        _write_entries(ds / "dataset.jsonl", entries)
+
+        workdir = tmp_path / "work"
+        workdir.mkdir()
+        monkeypatch.chdir(workdir)
+        argv = [
+            "piper_train.extract_speaker_embedding",
+            "--encoder",
+            str(encoder),
+            "--dataset-dir",
+            str(ds),
+            "--output-dir",
+            "embeddings",
+            "--min-duration",
+            "0.5",
+        ]
+        monkeypatch.setattr(sys, "argv", argv)
+        ese.main()
+
+        session = onnxruntime.InferenceSession(
+            str(encoder), providers=["CPUExecutionProvider"]
+        )
+        for spk in (0, 1):
+            out = workdir / "embeddings" / f"speaker_{spk}.npy"
+            assert out.is_file(), out
+            embs = [
+                ese.extract_embedding(
+                    session,
+                    ese._load_audio_from_pt(cache / f"s{spk}_{j}.pt", source_sr=22050),
+                )
+                for j in range(2)
+            ]
+            expected = np.mean(embs, axis=0)
+            expected = expected / np.linalg.norm(expected)
+            np.testing.assert_allclose(np.load(out), expected, rtol=1e-5, atol=1e-6)
