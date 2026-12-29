@@ -12,6 +12,13 @@
   an utterance once (not after a timeout); an utterance that still fails is
   listed in ``failed_utterances.txt`` and the run exits 1 unless
   ``--allow-failed-utterances`` is given.
+* ``--single-speaker`` with ``--speaker-id`` logged an error and exited 0;
+  it is now a usage error (status 2).
+* The mycroft reader skipped missing and empty audio files without a word
+  (the ljspeech reader warns).
+* The parent read the dataset twice (to count it and to queue it): a file
+  that appeared or went away in between made the two disagree, and a
+  missing result left the parent waiting forever. It now reads it once.
 
 The end-to-end tests run preprocess in a subprocess (real worker processes)
 with a time limit, so a regression to the hang fails instead of hanging the
@@ -481,3 +488,138 @@ def test_worker_that_cannot_start_fails_instead_of_hanging(tmp_path):
     assert proc.returncode != 0
     assert "exit code 1" in proc.stderr
     assert f"{len(TEXTS)} of {len(TEXTS)} utterance(s) never produced" in proc.stderr
+
+
+# ---------------------------------------------------------------------------
+# Arguments and dataset readers
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+def test_single_speaker_with_speaker_id_is_a_usage_error(tmp_path, monkeypatch, capsys):
+    """Both flags used to log an error and finish with status 0."""
+    in_dir, out_dir = tmp_path / "in", tmp_path / "out"
+    _write_dataset(in_dir, TEXTS[:1], audio=True)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["preprocess", *_preprocess_argv(in_dir, out_dir, "--speaker-id", "0")],
+    )
+    with pytest.raises(SystemExit) as excinfo:
+        preprocess.main()
+    assert excinfo.value.code == 2
+    assert "--single-speaker and --speaker-id" in capsys.readouterr().err
+    assert not out_dir.exists()
+
+
+@pytest.mark.integration
+def test_mycroft_warns_about_missing_and_empty_audio(tmp_path):
+    """Like the ljspeech reader: each skipped file is named in a warning."""
+    in_dir, out_dir = tmp_path / "in", tmp_path / "out"
+    speaker_dir = in_dir / "speaker_a"
+    speaker_dir.mkdir(parents=True)
+    _write_sine_wav(speaker_dir / "good.wav")
+    (speaker_dir / "empty.wav").write_bytes(b"")
+    (speaker_dir / "voice-metadata.txt").write_text(
+        f"good.wav|{TEXTS[0]}|1.0\n"
+        f"missing.wav|{TEXTS[1]}|1.0\n"
+        f"empty.wav|{TEXTS[2]}|1.0\n",
+        encoding="utf-8",
+    )
+    argv = _preprocess_argv(in_dir, out_dir)
+    argv[argv.index("ljspeech")] = "mycroft"
+    proc = _run([sys.executable, "-m", "piper_train.preprocess", *argv])
+    assert proc.returncode == 0, proc.stderr[-4000:]
+    assert [Path(row["audio_path"]).name for row in _rows(out_dir)] == ["good.wav"]
+    assert "Missing missing.wav" in proc.stderr
+    assert f"Empty file: {speaker_dir / 'empty.wav'}" in proc.stderr
+    # Read once: each file is named once.
+    assert proc.stderr.count("Missing missing.wav") == 1
+
+
+# Wraps the ljspeech reader: when its first read is done (the parent used to
+# read the dataset once to count it and again to queue it), it changes the
+# audio files as ``PREPROCESS_CHANGE`` says. The number of calls goes to
+# ``PREPROCESS_CALLS``.
+_CHANGING_DRIVER = textwrap.dedent(
+    """
+    import os
+    import sys
+    from pathlib import Path
+
+    from piper_train import preprocess
+
+    _orig = preprocess.ljspeech_dataset
+    _calls = 0
+
+
+    def _reader(args):
+        global _calls
+        _calls += 1
+        Path(os.environ["PREPROCESS_CALLS"]).write_text(str(_calls))
+        yield from _orig(args)
+        if _calls == 1:
+            change, wav = os.environ["PREPROCESS_CHANGE"].split(":", 1)
+            if change == "remove":
+                os.remove(wav)
+            else:
+                Path(wav).write_bytes(Path(os.environ["PREPROCESS_SOURCE"]).read_bytes())
+
+
+    preprocess.ljspeech_dataset = _reader
+
+    if __name__ == "__main__":
+        sys.argv = ["preprocess", *sys.argv[1:]]
+        preprocess.main()
+    """
+)
+
+
+def _run_changing(tmp_path: Path, change: str, wav_index: int):
+    """Preprocess 3 utterances with ``utt<wav_index>.wav`` changed mid-run."""
+    driver = tmp_path / "driver" / "changing_preprocess.py"
+    driver.parent.mkdir(parents=True, exist_ok=True)
+    driver.write_text(_CHANGING_DRIVER, encoding="utf-8")
+    in_dir, out_dir = tmp_path / "in", tmp_path / "out"
+    _write_dataset(in_dir, TEXTS[:3], audio=True)
+    wav = in_dir / "wavs" / f"utt{wav_index:02d}.wav"
+    if change == "add":
+        wav.unlink()
+    calls = tmp_path / "calls.txt"
+    proc = _run(
+        [sys.executable, str(driver), *_preprocess_argv(in_dir, out_dir)],
+        env={
+            "PREPROCESS_CHANGE": f"{change}:{wav}",
+            "PREPROCESS_SOURCE": str(in_dir / "wavs" / "utt00.wav"),
+            "PREPROCESS_CALLS": str(calls),
+        },
+    )
+    return proc, out_dir, int(calls.read_text())
+
+
+@pytest.mark.integration
+def test_audio_removed_after_reading_is_a_failed_utterance(tmp_path):
+    """The run used to count 3, queue 2 and wait forever for the third."""
+    proc, out_dir, calls = _run_changing(tmp_path, "remove", 1)
+    assert calls == 1
+    assert proc.returncode == 1, proc.stderr[-4000:]
+    assert sorted(Path(row["audio_path"]).name for row in _rows(out_dir)) == [
+        "utt00.wav",
+        "utt02.wav",
+    ]
+    assert [row[0] for row in _failed(out_dir)] == ["utt01"]
+    assert "1 of 3 utterance(s) could not be processed" in proc.stderr
+
+
+@pytest.mark.integration
+def test_audio_added_after_reading_is_not_queued(tmp_path):
+    """The run used to count 2 and queue 3, so one result was never read."""
+    proc, out_dir, calls = _run_changing(tmp_path, "add", 2)
+    assert calls == 1
+    assert proc.returncode == 0, proc.stderr[-4000:]
+    assert sorted(Path(row["audio_path"]).name for row in _rows(out_dir)) == [
+        "utt00.wav",
+        "utt01.wav",
+    ]
+    assert _failed(out_dir) == []
+    assert "Processing 2 utterance(s)" in proc.stderr

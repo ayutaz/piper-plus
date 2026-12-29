@@ -2,6 +2,7 @@
 import argparse
 import csv
 import dataclasses
+import gc
 import itertools
 import json
 import logging
@@ -608,8 +609,7 @@ def main() -> None:
         )
 
     if args.single_speaker and (args.speaker_id is not None):
-        _LOGGER.fatal("--single-speaker and --speaker-id cannot both be provided")
-        return
+        parser.error("--single-speaker and --speaker-id cannot both be provided")
 
     level = logging.DEBUG if args.debug else logging.INFO
     logging.basicConfig(level=level)
@@ -687,14 +687,16 @@ def main() -> None:
     else:
         make_dataset = ljspeech_dataset
 
-    # Count speakers
-    _LOGGER.debug("Counting number of speakers/utterances in the dataset")
-    speaker_counts: Counter[str] = Counter()
-    num_utterances = 0
-    for utt in make_dataset(args):
-        speaker = utt.speaker or ""
-        speaker_counts[speaker] += 1
-        num_utterances += 1
+    # Read the dataset once: the count, the speaker ids and the queued
+    # utterances come from the same files. Reading it again to queue it let a
+    # file added or removed in between change what was queued but not the
+    # number of results awaited (one too few: the parent waited forever).
+    # About 0.7 KB per utterance (~350 MB for 500k); the queue held all of
+    # them before as well, until the workers took them.
+    _LOGGER.debug("Reading the dataset")
+    utterances = list(make_dataset(args))
+    speaker_counts: Counter[str] = Counter(utt.speaker or "" for utt in utterances)
+    num_utterances = len(utterances)
 
     assert num_utterances > 0, "No utterances found"
 
@@ -762,9 +764,16 @@ def main() -> None:
     # With several workers each one uses one thread per numerical library
     # (unless the user set OMP_NUM_THREADS etc.): otherwise every worker's
     # torch / BLAS / onnxruntime starts one thread per core.
-    with worker_threads.worker_thread_env(args.max_workers):
-        for proc in processes:
-            proc.start()
+    # Under the fork start method the workers inherit the utterance list; a
+    # garbage collection in a worker would touch every object of it and copy
+    # its pages into each worker. Frozen objects are not collected.
+    gc.freeze()
+    try:
+        with worker_threads.worker_thread_env(args.max_workers):
+            for proc in processes:
+                proc.start()
+    finally:
+        gc.unfreeze()
 
     _LOGGER.info(
         "Processing %s utterance(s) with %s worker(s)", num_utterances, args.max_workers
@@ -799,11 +808,10 @@ def main() -> None:
     try:
         # 途中で処理が停止してもこれまでの結果を保持できるよう、追加(append)モードで開く
         with open(output_dataset_path, "a", encoding="utf-8") as dataset_file:
-            for utt_batch in batched(
-                make_dataset(args),
-                batch_size,
-            ):
+            for utt_batch in batched(utterances, batch_size):
                 queue_in.put(utt_batch)
+            # The queue keeps each batch until a worker takes it.
+            del utterances
 
             _LOGGER.debug("Waiting for jobs to finish")
             for _ in range(num_utterances):
@@ -1534,13 +1542,22 @@ def mycroft_dataset(args: argparse.Namespace) -> Iterable[Utterance]:
             for row in reader:
                 filename, text = row[0], row[1]
                 wav_path = metadata_path.parent / filename
-                if skip_audio or (wav_path.exists() and (wav_path.stat().st_size > 0)):
-                    yield Utterance(
-                        text=text,
-                        audio_path=wav_path,
-                        speaker=speaker,
-                        speaker_id=speaker_id if not is_single_speaker else None,
-                    )
+                if not skip_audio:
+                    # The same warnings as ljspeech_dataset.
+                    if not wav_path.exists():
+                        _LOGGER.warning("Missing %s", filename)
+                        continue
+
+                    if wav_path.stat().st_size == 0:
+                        _LOGGER.warning("Empty file: %s", wav_path)
+                        continue
+
+                yield Utterance(
+                    text=text,
+                    audio_path=wav_path,
+                    speaker=speaker,
+                    speaker_id=speaker_id if not is_single_speaker else None,
+                )
         speaker_id += 1
 
 
