@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798522969642,
+  "lastUpdate": 1798525419861,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -5880,6 +5880,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 227.7,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "a36fd5faf56fa2289b8cbb437dcc466733625675",
+          "message": "fix(train): read pipe-separated metadata without csv quoting (#1524)\n\n* fix(train): read pipe-separated metadata without csv quoting\n\nLJSpeech / mycroft 形式の metadata を csv の既定の引用符処理で読んでいたため、\n本文が `\"` で始まる行があると、閉じの `\"` まで後ろの行を 1 行にまとめ、\n発話の件数が黙って減っていた (LibriTTS-R の metadata で 880 行が 839 件)。\n\n- preprocess (ljspeech / mycroft)、prepare_bilingual_dataset、audit_dataset、\n  select_speaker、filter_utterances の reader を quoting=csv.QUOTE_NONE にする\n- select_speaker / filter_utterances の writer も引用符を付けずに書く\n  (`\"Hi,\" she said` が `\"\"\"Hi,\"\" she said\"` になり、通すだけで本文が変わっていた)\n\n* fix(train): fix rate, header and peak handling in dataset tools\n\n- filter_utterances: 句読点の正規表現を文字クラスにし、話速から句読点を除く\n- filter_utterances: 音声を絶対値の最大で正規化し、無音で NaN にしない\n- prepare_bilingual_dataset (英語の複数話者): 話者の集計で 1 行目を\n  ヘッダーとして飛ばさない (LJSpeech の metadata にヘッダーは無い)。\n  全話者が除かれたときは IndexError ではなく ValueError で止める",
+          "timestamp": "2026-12-29T14:40:09+09:00",
+          "tree_id": "15138b867df7663f05d89f79f2714efd59f3659d",
+          "url": "https://github.com/ayutaz/piper-plus/commit/a36fd5faf56fa2289b8cbb437dcc466733625675"
+        },
+        "date": 1798525417639,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0788,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 19.8,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 22.2,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 466.3,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 229,
             "unit": "MB"
           },
           {
