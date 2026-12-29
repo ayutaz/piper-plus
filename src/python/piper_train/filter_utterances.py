@@ -21,8 +21,9 @@ from .norm_audio import make_silence_detector, trim_silence
 
 _DIR = Path(__file__).parent
 
-# Removed from the speaking rate calculation
-_PUNCTUATION = re.compile(".。,，?¿？؟!！;；:：-—")
+# Removed from the speaking rate calculation, one character at a time ("-" is
+# escaped so it is not read as a range).
+_PUNCTUATION = re.compile(r"[.。,，?¿？؟!！;；:：\-—]")
 
 
 class ExcludeReason(StrEnum):
@@ -217,7 +218,9 @@ class ProcessUtterance:
         audio_16khz = np.frombuffer(audio_16khz_bytes, dtype=np.int16).astype(
             np.float32
         )
-        audio_16khz /= np.abs(np.max(audio_16khz))
+        peak = float(np.max(np.abs(audio_16khz))) if audio_16khz.size else 0.0
+        if peak > 0.0:
+            audio_16khz /= peak
 
         # Get speaking duration
         offset_sec, duration_sec = trim_silence(
