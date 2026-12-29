@@ -544,12 +544,15 @@ uv run python -m piper_train \
 > ではそのまま使えます。T4 は `--no-wavlm` と `16-mixed` を開始点にし、
 > V100 (sm_70) は `32-true --no-wavlm` を開始点にしてください。
 
-> **cuDNN のカーネル探索:** 既定では `torch.backends.cudnn.benchmark` が有効です。
-> VITS の学習は batch ごとに系列長が変わるため、新しい形状のたびに探索が走り、
-> 学習が止まったように遅くなることがあります。`--no-cudnn-benchmark` で探索を止められます。
-> RTX 5090・batch 24 の学習では、1.22 秒/batch が約 0.6 秒/batch になり、
+> **cuDNN のカーネル探索:** 既定では `torch.backends.cudnn.benchmark` を無効にします
+> (`--cudnn-benchmark` で有効)。VITS の学習は batch ごとに系列長が変わるため、有効にすると
+> conv の形が初めて出るたびに CPU で数秒の探索が走り、ほぼ毎 step 探索になります (#1521)。
+> RTX 4090・torch 2.11 の FT では、有効で 0.13〜0.14 it/s、無効で 3.5〜3.6 it/s でした。
+> 有効の間は GPU 使用率が 0〜2% で、学習のログが 50 step ごとにしか出ないため、
+> 止まったように見えます。形が全部出そろった後も、有効のほうが速くはなりませんでした。
+> RTX 5090・batch 24 の学習でも、無効で 1.22 秒/batch が約 0.6 秒/batch になり、
 > GPU 電力は約 120 W から約 400 W に上がりました。
-> 学習が遅いときは、まず GPU 電力と、このフラグを付けているかを確認してください。
+> `--no-cudnn-benchmark` は既存の手順のために受け付け、既定と同じく無効にします。
 
 #### Auxiliary prosody heads (`--aux-f0` / `--aux-vuv` / `--aux-energy`)
 
