@@ -72,8 +72,9 @@ Usage::
     python -m piper_train.tools.detect_pqmf_variant model.ckpt model.onnx
 
 Inputs: ONNX models, Lightning checkpoints, raw state dicts (nested dicts are
-searched), pickled ``nn.Module`` objects (``export_generator``) and TorchScript
-archives (``export_torchscript``). The format is chosen from the first bytes
+searched; ``export_generator`` files keep the weights under ``state_dict``),
+pickled ``nn.Module`` objects (``export_generator`` before #1512) and
+TorchScript archives (``export_torchscript``). The format is chosen from the first bytes
 (ZIP or pickle: checkpoint, anything else: ONNX) unless ``--format`` says.
 
 Prints a JSON array, one object per input in input order; an input that cannot

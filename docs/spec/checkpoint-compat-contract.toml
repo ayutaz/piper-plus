@@ -73,8 +73,10 @@ forward_compat_policy = "strict"
 #     filter of another shape give `unknown` with the reason (loading such a
 #     checkpoint into VitsModel keeps the `pqmf.*` values, which the reason
 #     states). EMA state is not consulted: EMA copies parameters only, and
-#     the filters are buffers. Pickled generators (export_generator) and
-#     TorchScript archives are read through their module state_dict.
+#     the filters are buffers. export_generator files (a `state_dict`
+#     entry since #1512; a pickled module before, which needs
+#     --trust-checkpoint) and TorchScript archives are read through their
+#     state_dict.
 #   - An input that cannot be read is exit 2 with an `error` entry, never
 #     `absent`: an empty or non-model file is not "a model without PQMF".
 #   - ONNX: initializers and Constant node tensors (subgraphs included) are
