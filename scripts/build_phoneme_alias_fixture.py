@@ -97,7 +97,7 @@ def build() -> dict:
             "side; contract docs/spec/phoneme-alias-contract.toml. Do not edit by hand."
         ),
         "schema_version": 1,
-        "base_config": str(BASE_CONFIG.relative_to(ROOT)),
+        "base_config": BASE_CONFIG.relative_to(ROOT).as_posix(),
         "num_symbols": config["num_symbols"],
         "phoneme_id_aliases": aliases,
         "phoneme_id_map": id_map,
