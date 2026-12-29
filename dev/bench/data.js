@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798568510603,
+  "lastUpdate": 1798574009221,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -6528,6 +6528,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 216.1,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "7091a421e5da6b68f7db8576ff52fad8834ff634",
+          "message": "fix(train): check preprocess input without assert and name short rows (#1536)\n\n- replace the input asserts of piper_train.preprocess, which python -O\n  removes, with errors that exit 1 (no utterances, missing metadata.csv)\n- a metadata row with fewer than 2 columns (ljspeech or mycroft) stops\n  before any work with the file and line instead of a traceback\n- os.cpu_count() returning None falls back to 1 worker",
+          "timestamp": "2026-12-30T04:52:34+09:00",
+          "tree_id": "dadc3bac1f47710db721ca1cdf6d758d315576eb",
+          "url": "https://github.com/ayutaz/piper-plus/commit/7091a421e5da6b68f7db8576ff52fad8834ff634"
+        },
+        "date": 1798574008563,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0603,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 15.4,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 16.1,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 540.4,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 227.7,
             "unit": "MB"
           },
           {
