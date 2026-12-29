@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798568247569,
+  "lastUpdate": 1798568510603,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -6474,6 +6474,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 215.9,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "ed825876e7d8fa32928a9ead4422e4b6228cb40e",
+          "message": "fix: resample CAM++ input with kaiser_best on every path (#1534)\n\nCAM++ の話者埋め込みを作るときの 16 kHz へのリサンプルが、経路ごとに違っていた (#1522)。\nPython の推論は soxr HQ、学習の抽出と SCL は torchaudio の既定 (hann、width 6) で、\nランタイム (Rust / Go / C# / WASM) と golden は kaiser_best だった。\n\n- kaiser_best の引数を piper_train/campplus_frontend.py の 1 か所に置き、preprocess_audio・\n  学習の抽出 (_load_audio_from_pt / _FbankDataset)・SCL・public_base_runtime.py と golden の\n  生成器が読む\n- npm の SpeakerEncoder.encode(AudioBuffer) は、先頭のチャンネルではなくチャンネルの平均を使う\n  (Rust / Go / C# と同じ)\n- python-tests の Linux で campplus.onnx を取り、Python の経路の埋め込みを golden と比べる\n\nCloses #1522",
+          "timestamp": "2026-12-30T03:17:28+09:00",
+          "tree_id": "9cc6b7b1ef5a0e78e7c588b5e53a98ca9a2676c5",
+          "url": "https://github.com/ayutaz/piper-plus/commit/ed825876e7d8fa32928a9ead4422e4b6228cb40e"
+        },
+        "date": 1798568508549,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0731,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 18.6,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 19.4,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 393.7,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 216.1,
             "unit": "MB"
           },
           {
