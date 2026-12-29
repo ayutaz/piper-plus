@@ -119,11 +119,16 @@ def limit_worker_threads(num_workers: int | None) -> None:
         import threadpoolctl  # noqa: PLC0415 — optional
     except ImportError:
         return
-    loaded = {info["internal_api"] for info in threadpoolctl.threadpool_info()}
-    limits = {api: _env_threads(var) for api, var in _POOL_ENV.items() if api in loaded}
-    if limits:
-        # Not used as a context manager: the limits stay for the worker's life.
-        threadpoolctl.threadpool_limits(limits=limits)
+    # Select by internal_api: a dict passed to threadpool_limits(limits=...)
+    # is matched against library prefixes ("libscipy_openblas") and user APIs
+    # ("blas", "openmp") only, so a key like "openblas" is silently ignored.
+    controller = threadpoolctl.ThreadpoolController()
+    for internal_api, var in _POOL_ENV.items():
+        selected = controller.select(internal_api=internal_api)
+        if selected.lib_controllers:
+            # Not used as a context manager: nothing restores the limits, so
+            # they stay for the worker's life.
+            selected.limit(limits=_env_threads(var))
 
 
 def ort_intra_op_threads() -> int | None:

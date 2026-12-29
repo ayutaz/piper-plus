@@ -35,7 +35,6 @@ from hashlib import sha256 as _sha256
 from pathlib import Path
 
 from piper_plus_g2p.encode.pua import map_token as _map_token
-from piper_train import worker_threads
 
 
 _LOGGER = logging.getLogger("prepare_multilingual")
@@ -796,6 +795,10 @@ def phonemize_new_language(
     Returns:
         (phonemized, missing_phonemes)
     """
+    # Imported here: scripts/regenerate_encode_training_layout.py loads this
+    # file without the piper_train package.
+    from piper_train import worker_threads  # noqa: PLC0415
+
     _LOGGER.info(
         "Phonemizing %d %s utterances with %d workers%s...",
         len(entries),
@@ -946,6 +949,8 @@ def cache_audio_parallel(
     Returns:
         audio_map: {wav_path: (norm_path, spec_path)}
     """
+    from piper_train import worker_threads  # noqa: PLC0415 — see phonemize_new_language
+
     # Build set of already-cached spec files for O(1) lookup
     existing_specs: set[str] = set()
     if cache_dir.exists():
