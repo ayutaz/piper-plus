@@ -152,6 +152,46 @@ def _load_sibling(filename, name):
     return module
 
 
+def _load_campplus_frontend():
+    """piper_train/campplus_frontend.py: the 16 kHz kaiser_best resample of a
+    CAM++ input, shared with the training side (Issue #1522).
+
+    Loaded by path: the CI environment installs piper-plus, not piper_train,
+    and the module imports nothing.
+    """
+    import importlib.util
+
+    path = (
+        Path(__file__).resolve().parent.parent
+        / "src"
+        / "python"
+        / "piper_train"
+        / "campplus_frontend.py"
+    )
+    name = "_campplus_frontend"
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules.setdefault(name, module)
+    spec.loader.exec_module(module)
+    return module
+
+
+def campplus_waveform(audio, rate):
+    """Mono float32 ``audio`` at ``rate`` -> a [1, T] tensor at 16 kHz, resampled
+    as the runtimes' speaker encoders do (kaiser_best)."""
+    import numpy as np
+    import torch
+    import torchaudio
+
+    frontend = _load_campplus_frontend()
+    waveform = torch.from_numpy(np.ascontiguousarray(audio, dtype=np.float32))
+    if rate != frontend.CAMPPLUS_SAMPLE_RATE:
+        waveform = torchaudio.functional.resample(
+            waveform, rate, frontend.CAMPPLUS_SAMPLE_RATE, **frontend.KAISER_BEST
+        )
+    return waveform.unsqueeze(0)
+
+
 def _load_wav_rules():
     """check_arm64_runtime: holds the audible rule every WAV check shares."""
     return _load_sibling("check_arm64_runtime.py", "_wav_rules")
@@ -380,8 +420,6 @@ def prepare(workspace, public_models=False):
     import numpy as np
     import onnxruntime as ort
     import soundfile as sf
-    import soxr
-    import torch
     import torchaudio
 
     from piper_plus.voice import PiperVoice
@@ -401,10 +439,8 @@ def prepare(workspace, public_models=False):
     )
     audio, rate = sf.read(workspace / "reference.wav", dtype="float32", always_2d=True)
     audio = audio.mean(axis=1)
-    if rate != 16000:
-        audio = soxr.resample(audio, rate, 16000, quality="HQ")
     features = torchaudio.compliance.kaldi.fbank(
-        torch.from_numpy(audio).unsqueeze(0),
+        campplus_waveform(audio, rate),
         sample_frequency=16000,
         num_mel_bins=80,
         frame_length=25,

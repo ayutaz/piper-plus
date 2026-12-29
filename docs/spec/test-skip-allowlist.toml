@@ -606,6 +606,22 @@ kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (could not import 'torchaudio': No module named 'torchaudio')."
 
+[[entry]]
+runtime = "python"
+test = "src/python/tests/test_campplus_resample.py*"
+reason_pattern = "^could not import '(?:torch|torchaudio|soundfile|onnxruntime)': "
+kind = "harmless"
+platforms = ["windows"]
+reason = "Windows CI does not install the train extra (could not import 'torch': No module named 'torch'); the CAM++ resampler checks run on Linux and macOS."
+
+[[entry]]
+runtime = "python"
+test = "src/python/tests/test_campplus_resample.py::TestGoldenEmbeddings::*"
+reason_pattern = "^PIPER_PLUS_CAMPPLUS_ONNX is not set$"
+kind = "harmless"
+platforms = ["macos"]
+reason = "Needs the pinned campplus.onnx, which python-tests fetches on Linux only (.github/actions/fetch-campplus); macOS runs the model-free fbank checks of the same file."
+
 
 [[entry]]
 runtime = "python"

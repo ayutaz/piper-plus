@@ -93,7 +93,8 @@ export class SpeakerEncoder {
    * Encode audio into a speaker embedding vector.
    *
    * @param {AudioBuffer|Float32Array} audio - Audio data to encode.
-   *   AudioBuffer: uses the first channel; auto-resamples from buffer's sample rate.
+   *   AudioBuffer: several channels are averaged to one (as the Rust / Go / C#
+   *   WAV readers do); auto-resamples from buffer's sample rate.
    *   Float32Array: assumed to be mono 16kHz PCM.
    * @param {number} [sampleRate] - Sample rate when audio is Float32Array (default: 16000).
    * @returns {Promise<Float32Array>} Speaker embedding (typically 192 or 256 dimensions).
@@ -107,8 +108,7 @@ export class SpeakerEncoder {
     let rate;
 
     if (typeof AudioBuffer !== "undefined" && audio instanceof AudioBuffer) {
-      // Extract first channel
-      samples = audio.getChannelData(0);
+      samples = mixToMono(audio);
       rate = audio.sampleRate;
     } else if (audio instanceof Float32Array) {
       samples = audio;
@@ -170,6 +170,29 @@ export class SpeakerEncoder {
 // ---------------------------------------------------------------------------
 // Audio processing helpers (internal)
 // ---------------------------------------------------------------------------
+
+// Average the channels to one, the way the Rust / Go / C# WAV readers and
+// the Python inference do (Issue #1522): sum in channel order in float32,
+// then divide by the channel count. A mono buffer is passed through as is.
+function mixToMono(buffer) {
+  const channels = buffer.numberOfChannels;
+  if (channels <= 1) {
+    return buffer.getChannelData(0);
+  }
+  const data = [];
+  for (let ch = 0; ch < channels; ch++) {
+    data.push(buffer.getChannelData(ch));
+  }
+  const mono = new Float32Array(buffer.length);
+  for (let i = 0; i < mono.length; i++) {
+    let sum = 0;
+    for (let ch = 0; ch < channels; ch++) {
+      sum = Math.fround(sum + data[ch][i]);
+    }
+    mono[i] = Math.fround(sum / channels);
+  }
+  return mono;
+}
 
 // features -= features.mean(dim=0) on a frame-major [frames * 80] array.
 function subtractBandMeans(feats) {

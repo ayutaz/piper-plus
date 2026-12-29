@@ -747,7 +747,7 @@ export class SpeakerEncoder {
 
   /**
    * Encode audio into a speaker embedding vector.
-   * @param audio - AudioBuffer (first channel, auto-resampled) or Float32Array (mono 16kHz).
+   * @param audio - AudioBuffer (channels averaged to mono, auto-resampled) or Float32Array (mono 16kHz).
    * @param sampleRate - Sample rate when audio is Float32Array (default: 16000).
    * @returns Speaker embedding whose dimension is declared by the loaded model.
    */

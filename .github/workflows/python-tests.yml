@@ -11,6 +11,8 @@ on:
     paths:
       - 'src/python/**'
       - 'src/python_run/**'
+      # campplus.onnx for the CAM++ golden embeddings (Issue #1522).
+      - '.github/actions/fetch-campplus/**'
       # Read by the language segmentation contract test (#1095).
       - 'tests/fixtures/g2p/language_segmentation_cases.json'
       # --speaker-embedding .npy cases (Issue #1422).
@@ -145,6 +147,8 @@ on:
     paths:
       - 'src/python/**'
       - 'src/python_run/**'
+      # campplus.onnx for the CAM++ golden embeddings (Issue #1522).
+      - '.github/actions/fetch-campplus/**'
       # Read by the language segmentation contract test (#1095).
       - 'tests/fixtures/g2p/language_segmentation_cases.json'
       # --speaker-embedding .npy cases (Issue #1422).
@@ -670,6 +674,13 @@ jobs:
       run: |
         cd src/python
         pytest tests/ -v --tb=short -m "inference and unit" --no-cov
+
+    # The pinned zs-v1 campplus.onnx (sha256-checked, cached on dev) for the
+    # CAM++ golden embeddings of test_campplus_resample.py (Issue #1522). Linux
+    # only: macOS runs the model-free half of the file.
+    - name: Fetch the pinned CAM++ encoder (Linux)
+      if: runner.os == 'Linux'
+      uses: ./.github/actions/fetch-campplus
 
     - name: Run training tests (Unix only)
       # Issue #XXX: training-marked tests (WavLM Discriminator + SpeakerBalancedBatchSampler 等)

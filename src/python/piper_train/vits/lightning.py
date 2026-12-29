@@ -10,6 +10,7 @@ from torch import autocast
 from torch.nn import functional as F
 from torch.utils.data import DataLoader, Dataset, random_split
 
+from ..campplus_frontend import CAMPPLUS_SAMPLE_RATE, KAISER_BEST
 from .band_split_discriminator import BandSplitSpectrogramDiscriminator
 from .commons import (
     migrate_prefilm_decoder_cond,
@@ -145,7 +146,12 @@ class CamPPSpeakerEncoder:
     Provider 選択は ``_select_ort_providers`` に委譲 (デフォルトで GPU 優先)。
     """
 
-    def __init__(self, onnx_path: str, source_sr: int = 22050, target_sr: int = 16000):
+    def __init__(
+        self,
+        onnx_path: str,
+        source_sr: int = 22050,
+        target_sr: int = CAMPPLUS_SAMPLE_RATE,
+    ):
         import onnxruntime as ort
 
         providers = _select_ort_providers()
@@ -171,10 +177,11 @@ class CamPPSpeakerEncoder:
         embeddings = []
         for i in range(audio.size(0)):
             wav = audio[i].unsqueeze(0).cpu().float()
-            # Resample to 16kHz
+            # Resample to 16kHz with the runtimes' kaiser_best filter, as the
+            # training embeddings it is compared with (Issue #1522)
             if self.source_sr != self.target_sr:
                 wav = torchaudio.functional.resample(
-                    wav, self.source_sr, self.target_sr
+                    wav, self.source_sr, self.target_sr, **KAISER_BEST
                 )
             # Compute 80-dim Fbank
             fbank = torchaudio.compliance.kaldi.fbank(
