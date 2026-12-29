@@ -10,6 +10,8 @@ on:
     paths:
       - 'src/wasm/**'
       - 'tests/fixtures/phoneme_timing/**'
+      # Read by test/js/test-phoneme-alias-contract.js (docs/spec/phoneme-alias-contract.toml).
+      - 'tests/fixtures/phoneme_aliases/**'
       - 'tests/fixtures/short_text/**'
       - 'tests/fixtures/int16_conversion/**'
       - 'tests/fixtures/ort_session/**'
@@ -63,6 +65,8 @@ on:
     paths:
       - 'src/wasm/**'
       - 'tests/fixtures/phoneme_timing/**'
+      # Read by test/js/test-phoneme-alias-contract.js (docs/spec/phoneme-alias-contract.toml).
+      - 'tests/fixtures/phoneme_aliases/**'
       - 'tests/fixtures/short_text/**'
       - 'tests/fixtures/int16_conversion/**'
       - 'tests/fixtures/ort_session/**'

@@ -71,6 +71,8 @@ on:
       - 'tests/fixtures/phoneme_aliases/**'
       # Imported by src/python/tests/test_phoneme_alias_fixture.py.
       - 'scripts/build_phoneme_alias_fixture.py'
+      # The zs-v1 config the alias tool and its tests read.
+      - 'huggingface-space/zs-v1/base.onnx.json'
       - 'tests/fixtures/short_text/**'
       # src/python_run/tests/test_rms_trim_fixture.py regenerates the fixture (#1084).
       - 'scripts/regenerate_rms_trim_fixture.py'
@@ -203,6 +205,8 @@ on:
       - 'tests/fixtures/phoneme_aliases/**'
       # Imported by src/python/tests/test_phoneme_alias_fixture.py.
       - 'scripts/build_phoneme_alias_fixture.py'
+      # The zs-v1 config the alias tool and its tests read.
+      - 'huggingface-space/zs-v1/base.onnx.json'
       - 'tests/fixtures/short_text/**'
       # src/python_run/tests/test_rms_trim_fixture.py regenerates the fixture (#1084).
       - 'scripts/regenerate_rms_trim_fixture.py'
