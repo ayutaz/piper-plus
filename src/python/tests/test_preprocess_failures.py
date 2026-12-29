@@ -7,6 +7,11 @@
 * Issue #1010: the parent waited forever for results when a worker process
   died. A worker that exits with work outstanding now stops preprocessing
   with an error naming its exit code.
+* An utterance that raised once in a worker (a transient failure) was left
+  out of ``dataset.jsonl`` and the run still exited 0. A worker now retries
+  an utterance once (not after a timeout); an utterance that still fails is
+  listed in ``failed_utterances.txt`` and the run exits 1 unless
+  ``--allow-failed-utterances`` is given.
 
 The end-to-end tests run preprocess in a subprocess (real worker processes)
 with a time limit, so a regression to the hang fails instead of hanging the
@@ -59,10 +64,13 @@ _DRIVER = textwrap.dedent(
     import os
     import signal
     import sys
+    import time
 
     from piper_train import preprocess
 
     MODE = os.environ["PREPROCESS_FAULT"]
+    # Texts already hit once in this worker process (the *-once modes).
+    _hit = set()
     _orig_phonemize = preprocess.MultilingualPhonemizer.phonemize_with_prosody
     _orig_init = preprocess.MultilingualPhonemizer.__init__
 
@@ -74,6 +82,12 @@ _DRIVER = textwrap.dedent(
             os.kill(os.getpid(), signal.SIGKILL)  # like the OOM killer
         if MODE == "raise-all" or (MODE == "raise" and "CRASH" in text):
             raise ValueError("injected phonemizer failure")
+        if MODE == "raise-once" and "CRASH" in text and text not in _hit:
+            _hit.add(text)
+            raise ValueError("injected transient failure")
+        if MODE == "slow-once" and "CRASH" in text and text not in _hit:
+            _hit.add(text)
+            time.sleep(float(os.environ.get("PREPROCESS_SLEEP", "5")))
         return _orig_phonemize(self, text)
 
 
@@ -81,6 +95,9 @@ _DRIVER = textwrap.dedent(
         if MODE == "init":
             raise RuntimeError("injected worker setup failure")
         _orig_init(self, *args, **kwargs)
+        if MODE == "slow-once":
+            # Load the lazy G2P backends before the 1 s timeouts start.
+            _orig_phonemize(self, "Warm up.")
 
 
     preprocess.MultilingualPhonemizer.phonemize_with_prosody = _phonemize
@@ -168,13 +185,19 @@ def _run(cmd: list[str], env: dict[str, str] | None = None):
     return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
 
 
-def _run_faulty(tmp_path: Path, fault: str, texts: list[str], workers: int = 1):
+def _run_faulty(
+    tmp_path: Path,
+    fault: str,
+    texts: list[str],
+    workers: int = 1,
+    extra: tuple[str, ...] = (),
+):
     driver = tmp_path / "driver" / "faulty_preprocess.py"
     driver.parent.mkdir(parents=True, exist_ok=True)
     driver.write_text(_DRIVER, encoding="utf-8")
     in_dir, out_dir = tmp_path / "in", tmp_path / "out"
     _write_dataset(in_dir, texts)
-    argv = _preprocess_argv(in_dir, out_dir, "--skip-audio", workers=workers)
+    argv = _preprocess_argv(in_dir, out_dir, "--skip-audio", *extra, workers=workers)
     proc = _run([sys.executable, str(driver), *argv], env={"PREPROCESS_FAULT": fault})
     return proc, out_dir
 
@@ -184,6 +207,13 @@ def _rows(out_dir: Path) -> list[dict]:
     if not path.exists():
         return []
     return [json.loads(line) for line in path.read_text("utf-8").splitlines()]
+
+
+def _failed(out_dir: Path) -> list[list[str]]:
+    """``failed_utterances.txt`` as [utt_id, reason] rows."""
+    path = out_dir / "failed_utterances.txt"
+    assert path.is_file(), f"{path} was not written"
+    return [line.split("\t") for line in path.read_text("utf-8").splitlines()]
 
 
 # ---------------------------------------------------------------------------
@@ -279,20 +309,142 @@ def test_extract_f0_without_pyworld_is_refused(tmp_path, monkeypatch, capsys):
 
 
 @pytest.mark.integration
-def test_all_utterances_dropped_fails(tmp_path):
-    proc, out_dir = _run_faulty(tmp_path, "raise-all", TEXTS)
+@pytest.mark.parametrize("allow", [False, True])
+def test_all_utterances_dropped_fails(tmp_path, allow):
+    """An empty dataset is an error even with --allow-failed-utterances."""
+    extra = ("--allow-failed-utterances",) if allow else ()
+    proc, out_dir = _run_faulty(tmp_path, "raise-all", TEXTS, extra=extra)
     assert proc.returncode != 0
     assert f"0 of {len(TEXTS)}" in proc.stderr
     assert _rows(out_dir) == []
+    assert len(_failed(out_dir)) == len(TEXTS)
 
 
 @pytest.mark.integration
-def test_some_utterances_dropped_warns_and_keeps_the_rest(tmp_path):
+@pytest.mark.parametrize("workers", [1, 2])
+def test_transient_failure_is_retried(tmp_path, workers):
+    """An utterance that raises once is retried and kept (exit 0)."""
     texts = [*TEXTS[:3], "CRASH here."]
-    proc, out_dir = _run_faulty(tmp_path, "raise", texts)
+    proc, out_dir = _run_faulty(tmp_path, "raise-once", texts, workers=workers)
+    assert proc.returncode == 0, proc.stderr[-4000:]
+    assert sorted(row["text"] for row in _rows(out_dir)) == sorted(texts)
+    assert _failed(out_dir) == []
+    assert "could not be processed" not in proc.stderr
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("workers", [1, 2])
+def test_persistent_failure_exits_nonzero_and_lists_it(tmp_path, workers):
+    texts = [*TEXTS[:3], "CRASH here."]
+    proc, out_dir = _run_faulty(tmp_path, "raise", texts, workers=workers)
+    assert proc.returncode == 1, proc.stderr[-4000:]
+    # The other rows are still written.
+    assert sorted(row["text"] for row in _rows(out_dir)) == sorted(texts[:3])
+    failed = _failed(out_dir)
+    assert [row[0] for row in failed] == ["utt03"]
+    assert "injected phonemizer failure" in failed[0][1]
+    assert f"1 of {len(texts)} utterance(s) could not be processed" in proc.stderr
+    assert "utt03" in proc.stderr
+    assert "--allow-failed-utterances" in proc.stderr
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("workers", [1, 2])
+def test_allow_failed_utterances_exits_zero(tmp_path, workers):
+    texts = [*TEXTS[:3], "CRASH here."]
+    proc, out_dir = _run_faulty(
+        tmp_path,
+        "raise",
+        texts,
+        workers=workers,
+        extra=("--allow-failed-utterances",),
+    )
     assert proc.returncode == 0, proc.stderr[-4000:]
     assert len(_rows(out_dir)) == 3
-    assert f"1 of {len(texts)} utterance(s) produced no result" in proc.stderr
+    assert [row[0] for row in _failed(out_dir)] == ["utt03"]
+    assert f"1 of {len(texts)} utterance(s) could not be processed" in proc.stderr
+
+
+@pytest.mark.integration
+def test_failed_ids_in_the_log_are_capped_at_20(tmp_path):
+    texts = [*TEXTS[:2], *(f"CRASH {i}." for i in range(22))]
+    proc, out_dir = _run_faulty(tmp_path, "raise", texts, workers=2)
+    assert proc.returncode == 1, proc.stderr[-4000:]
+    failed_ids = [f"utt{i:02d}" for i in range(2, 24)]
+    assert [row[0] for row in _failed(out_dir)] == failed_ids
+    log = proc.stderr
+    assert all(utt_id in log for utt_id in failed_ids[:20])
+    assert failed_ids[20] not in log and failed_ids[21] not in log
+    assert "and 2 more" in log
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(not hasattr(signal, "SIGALRM"), reason="needs SIGALRM")
+@pytest.mark.parametrize("workers", [1, 2])
+def test_timeout_is_not_retried(tmp_path, workers):
+    """A timed-out utterance is not tried again (it would time out again)."""
+    texts = [*TEXTS[:3], "CRASH here."]
+    proc, out_dir = _run_faulty(
+        tmp_path,
+        "slow-once",
+        texts,
+        workers=workers,
+        extra=("--timeout-seconds", "1"),
+    )
+    assert proc.returncode == 1, proc.stderr[-4000:]
+    assert all("CRASH" not in row["text"] for row in _rows(out_dir))
+    failed = _failed(out_dir)
+    assert [row[0] for row in failed] == ["utt03"]
+    assert "timed out after 1 s" in failed[0][1]
+
+
+@pytest.mark.unit
+@pytest.mark.skipif(not hasattr(signal, "SIGALRM"), reason="needs SIGALRM")
+def test_failed_utterance_does_not_leave_the_alarm_armed():
+    """A worker that waits for work after a failure must not time out.
+
+    The alarm armed for an utterance that raised used to stay armed: in a
+    worker idle in ``queue_in.get()`` it fired later, the worker exited, and
+    the parent stopped the run as if the worker had crashed.
+    """
+    import argparse  # noqa: PLC0415
+    import queue as queue_mod  # noqa: PLC0415
+
+    class _Failing:
+        def phonemize_with_prosody(self, text):
+            raise ValueError("always fails")
+
+    class _Queue:
+        def __init__(self, items):
+            self._items = list(items)
+
+        def get(self):
+            return self._items.pop(0)
+
+        def task_done(self):
+            pass
+
+    args = argparse.Namespace(
+        debug=True,
+        text_casing="ignore",
+        energy_vad=True,
+        phoneme_id_map={"_": [0], "^": [1], "$": [2]},
+        timeout_seconds=30,
+        skip_audio=True,
+    )
+    utt = preprocess.Utterance(text="x", audio_path=Path("utt00.wav"))
+    queue_out = queue_mod.Queue()
+    old_handler = signal.getsignal(signal.SIGALRM)
+    try:
+        preprocess._phonemize_batch_multilingual_impl(
+            args, _Queue([[utt], None]), queue_out, _Failing(), "test"
+        )
+        remaining = signal.alarm(0)
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old_handler)
+    assert remaining == 0
+    assert queue_out.qsize() == 1
 
 
 # ---------------------------------------------------------------------------

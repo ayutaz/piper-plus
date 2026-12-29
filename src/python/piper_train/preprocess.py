@@ -10,7 +10,7 @@ import queue
 import signal
 import sys
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from multiprocessing import JoinableQueue, Process, Queue
@@ -60,6 +60,14 @@ _HAS_SIGALRM = hasattr(signal, "SIGALRM")
 # How often the parent checks that the workers are still running while it
 # waits for results (Issue #1010).
 _RESULT_POLL_SECONDS = 1.0
+
+# A worker tries an utterance that raised once more (a transient failure, such
+# as one en utterance in 36,070 that passed when run again); a timeout is not
+# retried. Utterances that still fail are listed in this file of the output
+# directory (``<utt_id>\t<reason>``), and the parent logs the first ids.
+_UTTERANCE_ATTEMPTS = 2
+FAILED_UTTERANCES_FILE = "failed_utterances.txt"
+_MAX_FAILED_IDS_LOGGED = 20
 
 
 class PhonemeType(StrEnum):
@@ -511,6 +519,14 @@ def main() -> None:
         help="Timeout in seconds for processing utterances",
     )
     parser.add_argument(
+        "--allow-failed-utterances",
+        action="store_true",
+        help="Exit 0 when some utterances could not be processed (they are "
+        "left out of dataset.jsonl and listed in failed_utterances.txt); "
+        "without it such a run exits 1. A run in which none succeeded "
+        "exits 1 either way.",
+    )
+    parser.add_argument(
         "--extract-f0",
         action="store_true",
         help=(
@@ -729,7 +745,7 @@ def main() -> None:
 
     batch_size = max(1, num_utterances // (args.max_workers * 2))
     queue_in: Queue[Iterable[Utterance]] = JoinableQueue()
-    queue_out: Queue[Utterance | None] = Queue()
+    queue_out: Queue[Utterance | FailedUtterance] = Queue()
 
     # Start workers
     if args.phoneme_type == PhonemeType.MULTILINGUAL:
@@ -771,10 +787,11 @@ def main() -> None:
     )
 
     output_dataset_path = args.output_dir / "dataset.jsonl"
+    failed_path = args.output_dir / FAILED_UTTERANCES_FILE
     missing_phonemes: Counter[str] = Counter()
-    # Utterances a worker reported as failed (exception or timeout): the
-    # worker logs each one and puts None instead of a result.
-    num_dropped = 0
+    # Utterances a worker could not process (an exception on every attempt,
+    # or a timeout): the worker puts a FailedUtterance instead of a result.
+    failed: list[FailedUtterance] = []
     num_received = 0
     num_f0_failed = 0
     extract_f0 = args.extract_f0 and not args.skip_audio
@@ -792,8 +809,8 @@ def main() -> None:
             for _ in range(num_utterances):
                 utt = _next_result(queue_out, processes)
                 num_received += 1
-                if utt is None:
-                    num_dropped += 1
+                if isinstance(utt, FailedUtterance):
+                    failed.append(utt)
                 else:
                     if extract_f0 and utt.f0_path is None:
                         num_f0_failed += 1
@@ -832,6 +849,7 @@ def main() -> None:
         finished = True
     except WorkerExitedError as exc:
         pbar.close()
+        _write_failed_utterances(failed_path, failed)
         _LOGGER.error(
             "%s. %s of %s utterance(s) never produced a result. Rows written "
             "before the stop stay in %s (it is appended to): remove it or use "
@@ -855,7 +873,15 @@ def main() -> None:
     for proc in processes:
         proc.join(timeout=1)
 
-    _report_results(num_utterances, num_dropped, num_f0_failed, output_dataset_path)
+    _write_failed_utterances(failed_path, failed)
+    _report_results(
+        num_utterances,
+        failed,
+        num_f0_failed,
+        output_dataset_path,
+        failed_path,
+        allow_failed=args.allow_failed_utterances,
+    )
 
 
 class WorkerExitedError(RuntimeError):
@@ -877,7 +903,7 @@ def _next_result(
     queue_out: Queue,
     processes: list[Process],
     poll_seconds: float = _RESULT_POLL_SECONDS,
-) -> "Utterance | None":
+) -> "Utterance | FailedUtterance":
     """The next worker result; :class:`WorkerExitedError` if a worker exited.
 
     Workers exit only after the stop signal, which is sent once every result
@@ -919,41 +945,81 @@ def _terminate_workers(processes: list[Process], queue_in: JoinableQueue) -> Non
         proc.join(timeout=5)
 
 
+def _write_failed_utterances(path: Path, failed: list["FailedUtterance"]) -> None:
+    """Write ``<utt_id>\t<reason>`` per failed utterance (empty if none).
+
+    Written on every run, so a file left by an earlier run never lists
+    utterances this run processed.
+    """
+    with open(path, "w", encoding="utf-8") as failed_file:
+        for item in sorted(failed, key=lambda f: f.utt_id):
+            print(f"{item.utt_id}\t{item.reason}", file=failed_file)
+
+
 def _report_results(
     num_utterances: int,
-    num_dropped: int,
+    failed: list["FailedUtterance"],
     num_f0_failed: int,
     dataset_path: Path,
+    failed_path: Path,
+    *,
+    allow_failed: bool = False,
 ) -> None:
-    """Report utterances that produced no result; exit 1 if none did.
+    """Report utterances that produced no result; exit 1 if any did.
 
-    Utterances that fail are skipped, as missing or empty audio files are,
-    so a few failures leave a usable dataset. A run in which none succeeded
-    (Issue #1009: every --extract-f0 utterance failed) is an error, not an
-    empty dataset.
+    Utterances that could not be processed (an exception on both attempts,
+    or a timeout) are left out of ``dataset.jsonl``; the rest are written
+    either way. The run exits 1 unless ``allow_failed``
+    (``--allow-failed-utterances``): a training set that lacks utterances
+    must not look complete. A run in which none succeeded (Issue #1009:
+    every --extract-f0 utterance failed) exits 1 even with ``allow_failed``.
     """
     if num_f0_failed:
         _LOGGER.warning(
             "F0 extraction failed for %s utterance(s); their f0_path is null",
             num_f0_failed,
         )
-    if num_dropped == 0:
+    if not failed:
         return
-    if num_dropped >= num_utterances:
+    ids = sorted(item.utt_id for item in failed)
+    shown = ", ".join(ids[:_MAX_FAILED_IDS_LOGGED])
+    if len(ids) > _MAX_FAILED_IDS_LOGGED:
+        shown += f" (and {len(ids) - _MAX_FAILED_IDS_LOGGED} more)"
+    if len(failed) >= num_utterances:
         _LOGGER.error(
             "No utterance was preprocessed (0 of %s produced a result); "
-            "nothing was added to %s. Rerun with --debug to see the worker "
-            "errors.",
+            "nothing was added to %s. Failed: %s. The ids and reasons are "
+            "in %s.",
             num_utterances,
             dataset_path,
+            shown,
+            failed_path,
         )
         sys.exit(1)
-    _LOGGER.warning(
-        "%s of %s utterance(s) produced no result and were skipped; rerun "
-        "with --debug to see the worker errors",
-        num_dropped,
+    _LOGGER.error(
+        "%s of %s utterance(s) could not be processed and are not in %s: %s. "
+        "The ids and reasons are in %s; rerun with --debug to see the worker "
+        "tracebacks.",
+        len(failed),
         num_utterances,
+        dataset_path,
+        shown,
+        failed_path,
     )
+    if allow_failed:
+        _LOGGER.warning(
+            "Finishing with status 0 because of --allow-failed-utterances; "
+            "the other utterances are in %s",
+            dataset_path,
+        )
+        return
+    _LOGGER.error(
+        "Exiting with status 1. The other utterances are in %s; pass "
+        "--allow-failed-utterances to accept the dataset without the failed "
+        "ones (status 0).",
+        dataset_path,
+    )
+    sys.exit(1)
 
 
 # -----------------------------------------------------------------------------
@@ -1024,6 +1090,82 @@ def _cache_f0(args: argparse.Namespace, utt: "Utterance") -> Path | None:
     )
 
 
+class _UtteranceTimeout(TimeoutError):
+    """Raised by the SIGALRM handler: the utterance took too long."""
+
+
+def _raise_utterance_timeout(signum, frame):
+    raise _UtteranceTimeout()
+
+
+def _install_timeout(timeout_sec: int) -> bool:
+    """Install the SIGALRM handler; True if per-utterance alarms are used."""
+    if timeout_sec > 0 and _HAS_SIGALRM:
+        signal.signal(signal.SIGALRM, _raise_utterance_timeout)
+        return True
+    if timeout_sec > 0:
+        _LOGGER.warning(
+            "Timeouts requested (timeout_seconds=%d) but SIGALRM is not available "
+            "on this platform; timeouts will not be enforced in this worker.",
+            timeout_sec,
+        )
+    return False
+
+
+def _utterance_id(utt: "Utterance") -> str:
+    """The id of the metadata row: the audio file name without its suffix."""
+    return Path(utt.audio_path).stem
+
+
+def _describe_error(exc: BaseException) -> str:
+    text = " ".join(f"{type(exc).__name__}: {exc}".split())
+    return text if len(text) <= 300 else text[:297] + "..."
+
+
+def _run_utterance(
+    utt: "Utterance",
+    process: "Callable[[Utterance], None]",
+    timeout_sec: int,
+    use_alarm: bool,
+) -> "Utterance | FailedUtterance":
+    """Run *process* on *utt*: the utterance, or why it failed.
+
+    An exception is retried once (``_UTTERANCE_ATTEMPTS``); a timeout is
+    not, as the second attempt would most likely time out too. The alarm is
+    cancelled however the attempt ends: one left armed after an exception
+    fired later in a worker waiting for work, which then exited.
+    """
+    for attempt in range(1, _UTTERANCE_ATTEMPTS + 1):
+        utt.missing_phonemes = Counter()
+        try:
+            if use_alarm:
+                signal.alarm(timeout_sec)
+            _LOGGER.debug(utt)
+            process(utt)
+        except _UtteranceTimeout:
+            _LOGGER.error("Skipping utterance due to timeout: %s", utt)
+            return FailedUtterance(
+                _utterance_id(utt), f"timed out after {timeout_sec} s"
+            )
+        except Exception as exc:
+            if attempt < _UTTERANCE_ATTEMPTS:
+                _LOGGER.warning(
+                    "Failed to process utterance (attempt %s of %s), retrying: %s",
+                    attempt,
+                    _UTTERANCE_ATTEMPTS,
+                    utt,
+                    exc_info=True,
+                )
+                continue
+            _LOGGER.exception("Failed to process utterance: %s", utt)
+            return FailedUtterance(_utterance_id(utt), _describe_error(exc))
+        finally:
+            if use_alarm:
+                signal.alarm(0)
+        return utt
+    raise AssertionError("unreachable")
+
+
 def phonemize_batch_openjtalk(
     args: argparse.Namespace, queue_in: JoinableQueue, queue_out: Queue
 ):
@@ -1053,18 +1195,62 @@ def phonemize_batch_openjtalk(
         ja_phonemizer = JapanesePhonemizer(custom_dict=custom_dict)
 
         timeout_sec = getattr(args, "timeout_seconds", 0)
+        use_alarm = _install_timeout(timeout_sec)
 
-        def _timeout_handler(signum, frame):
-            raise TimeoutError()
-
-        if timeout_sec > 0 and _HAS_SIGALRM:
-            signal.signal(signal.SIGALRM, _timeout_handler)
-        elif timeout_sec > 0 and not _HAS_SIGALRM:
-            _LOGGER.warning(
-                "Timeouts requested (timeout_seconds=%d) but SIGALRM is not available "
-                "on this platform; timeouts will not be enforced in this worker.",
-                timeout_sec,
+        def process(utt: Utterance) -> None:
+            # piper_plus_g2p: clean tokens (no BOS, has EOS, no PUA)
+            raw_tokens, prosody_info_list = ja_phonemizer.phonemize_with_prosody(
+                casing(utt.text)
             )
+            # Prepend BOS "^" (piper_plus_g2p omits it)
+            raw_tokens = ["^"] + raw_tokens
+            prosody_info_list = [None] + list(prosody_info_list)
+
+            # Apply PUA mapping and build phoneme_ids
+            utt.phonemes = []
+            utt.phoneme_ids = []
+            for token in raw_tokens:
+                mapped = map_token(token)
+                utt.phonemes.append(mapped)
+                if mapped in args.phoneme_id_map:
+                    utt.phoneme_ids.extend(args.phoneme_id_map[mapped])
+                else:
+                    utt.missing_phonemes[mapped] += 1
+                    _LOGGER.warning(f"Missing phoneme: {mapped}")
+
+            # prosody_features: A1/A2/A3 値を辞書形式で保存
+            utt.prosody_features = [
+                {"a1": p.a1, "a2": p.a2, "a3": p.a3} if p is not None else None
+                for p in prosody_info_list
+            ]
+            # prosody_ids は将来の拡張用（現在は空）
+            utt.prosody_ids = []
+
+            # 長さ検証: phoneme_ids と prosody_features の長さが一致することを確認
+            # これが一致しないと学習時にSIGSEGVが発生する可能性がある
+            if len(utt.phoneme_ids) != len(utt.prosody_features):
+                _LOGGER.error(
+                    "Length mismatch: phoneme_ids=%d, prosody_features=%d, text='%s'",
+                    len(utt.phoneme_ids),
+                    len(utt.prosody_features),
+                    utt.text[:50],
+                )
+                # 長さを揃える（短い方に合わせる）
+                min_len = min(len(utt.phoneme_ids), len(utt.prosody_features))
+                utt.phoneme_ids = utt.phoneme_ids[:min_len]
+                utt.prosody_features = utt.prosody_features[:min_len]
+                _LOGGER.warning(
+                    "Truncated to %d elements to avoid training crash", min_len
+                )
+
+            if not args.skip_audio:
+                utt.audio_norm_path, utt.audio_spec_path = _cache_audio(
+                    args, utt, silence_detector
+                )
+
+                # Extract F0 if enabled
+                if getattr(args, "extract_f0", False):
+                    utt.f0_path = _cache_f0(args, utt)
 
         while True:
             utt_batch = queue_in.get()
@@ -1072,72 +1258,7 @@ def phonemize_batch_openjtalk(
                 break
 
             for utt in utt_batch:
-                try:
-                    if timeout_sec > 0 and _HAS_SIGALRM:
-                        signal.alarm(timeout_sec)
-                    _LOGGER.debug(utt)
-                    # piper_plus_g2p: clean tokens (no BOS, has EOS, no PUA)
-                    raw_tokens, prosody_info_list = (
-                        ja_phonemizer.phonemize_with_prosody(casing(utt.text))
-                    )
-                    # Prepend BOS "^" (piper_plus_g2p omits it)
-                    raw_tokens = ["^"] + raw_tokens
-                    prosody_info_list = [None] + list(prosody_info_list)
-
-                    # Apply PUA mapping and build phoneme_ids
-                    utt.phonemes = []
-                    utt.phoneme_ids = []
-                    for token in raw_tokens:
-                        mapped = map_token(token)
-                        utt.phonemes.append(mapped)
-                        if mapped in args.phoneme_id_map:
-                            utt.phoneme_ids.extend(args.phoneme_id_map[mapped])
-                        else:
-                            utt.missing_phonemes[mapped] += 1
-                            _LOGGER.warning(f"Missing phoneme: {mapped}")
-
-                    # prosody_features: A1/A2/A3 値を辞書形式で保存
-                    utt.prosody_features = [
-                        {"a1": p.a1, "a2": p.a2, "a3": p.a3} if p is not None else None
-                        for p in prosody_info_list
-                    ]
-                    # prosody_ids は将来の拡張用（現在は空）
-                    utt.prosody_ids = []
-
-                    # 長さ検証: phoneme_ids と prosody_features の長さが一致することを確認
-                    # これが一致しないと学習時にSIGSEGVが発生する可能性がある
-                    if len(utt.phoneme_ids) != len(utt.prosody_features):
-                        _LOGGER.error(
-                            "Length mismatch: phoneme_ids=%d, prosody_features=%d, text='%s'",
-                            len(utt.phoneme_ids),
-                            len(utt.prosody_features),
-                            utt.text[:50],
-                        )
-                        # 長さを揃える（短い方に合わせる）
-                        min_len = min(len(utt.phoneme_ids), len(utt.prosody_features))
-                        utt.phoneme_ids = utt.phoneme_ids[:min_len]
-                        utt.prosody_features = utt.prosody_features[:min_len]
-                        _LOGGER.warning(
-                            "Truncated to %d elements to avoid training crash", min_len
-                        )
-
-                    if not args.skip_audio:
-                        utt.audio_norm_path, utt.audio_spec_path = _cache_audio(
-                            args, utt, silence_detector
-                        )
-
-                        # Extract F0 if enabled
-                        if getattr(args, "extract_f0", False):
-                            utt.f0_path = _cache_f0(args, utt)
-                    queue_out.put(utt)
-                    if timeout_sec > 0 and _HAS_SIGALRM:
-                        signal.alarm(0)
-                except TimeoutError:
-                    _LOGGER.error("Skipping utterance due to timeout: %s", utt)
-                    queue_out.put(None)
-                except Exception:
-                    _LOGGER.exception("Failed to process utterance: %s", utt)
-                    queue_out.put(None)
+                queue_out.put(_run_utterance(utt, process, timeout_sec, use_alarm))
 
             queue_in.task_done()
     except Exception:
@@ -1177,18 +1298,7 @@ def _phonemize_batch_multilingual_impl(
         _eos_tokens = frozenset({"$", "?", "?!", "?.", "?~"})
 
         timeout_sec = getattr(args, "timeout_seconds", 0)
-
-        def _timeout_handler(signum, frame):
-            raise TimeoutError()
-
-        if timeout_sec > 0 and _HAS_SIGALRM:
-            signal.signal(signal.SIGALRM, _timeout_handler)
-        elif timeout_sec > 0 and not _HAS_SIGALRM:
-            _LOGGER.warning(
-                "Timeouts requested (timeout_seconds=%d) but SIGALRM is not available "
-                "on this platform; timeouts will not be enforced in this worker.",
-                timeout_sec,
-            )
+        use_alarm = _install_timeout(timeout_sec)
 
         # Build language_id_map and detector once per worker for multilingual mode
         language_id_map: dict[str, int] = {}
@@ -1208,85 +1318,75 @@ def _phonemize_batch_multilingual_impl(
                 default_latin_language="en",
             )
 
+        def process(utt: Utterance) -> None:
+            text = casing(utt.text)
+
+            # piper_plus_g2p: clean tokens (no BOS, no PUA mapping)
+            # JA segments may include EOS markers ("$", "?" etc.)
+            raw_tokens, raw_prosody = phonemizer.phonemize_with_prosody(text)
+
+            # Strip EOS markers from segments, tracking the last one
+            # (piper_plus_g2p MultilingualPhonemizer does not strip them)
+            clean_tokens = []
+            clean_prosody = []
+            last_eos = "$"
+            for tok, pro in zip(raw_tokens, raw_prosody, strict=True):
+                if tok in _eos_tokens:
+                    last_eos = tok
+                    continue
+                clean_tokens.append(tok)
+                clean_prosody.append(pro)
+
+            # PiperEncoder: PUA map -> phoneme_ids -> BOS/EOS/padding
+            utt.phoneme_ids, prosody_out = encoder.encode_with_prosody(
+                clean_tokens, clean_prosody, eos_token=last_eos
+            )
+            utt.phonemes = clean_tokens
+            utt.prosody_features = PiperEncoder.prosody_to_dicts(prosody_out)
+            utt.prosody_ids = []
+
+            # Detect and set language_id for multilingual/bilingual utterances
+            if _lang_detector is not None and language_id_map:
+                context_has_kana = _lang_detector.has_kana(utt.text)
+                counts: dict[str, int] = {}
+                for ch in utt.text:
+                    lang = _lang_detector.detect_char(
+                        ch, context_has_kana=context_has_kana
+                    )
+                    if lang is not None:
+                        counts[lang] = counts.get(lang, 0) + 1
+                if counts:
+                    dominant = max(counts, key=lambda k: counts[k])
+                    utt.language_id = language_id_map.get(dominant, 0)
+                else:
+                    utt.language_id = 0
+
+            # Length validation
+            if len(utt.phoneme_ids) != len(utt.prosody_features):
+                _LOGGER.error(
+                    "Length mismatch: phoneme_ids=%d, prosody_features=%d",
+                    len(utt.phoneme_ids),
+                    len(utt.prosody_features),
+                )
+                min_len = min(len(utt.phoneme_ids), len(utt.prosody_features))
+                utt.phoneme_ids = utt.phoneme_ids[:min_len]
+                utt.prosody_features = utt.prosody_features[:min_len]
+
+            if not args.skip_audio:
+                utt.audio_norm_path, utt.audio_spec_path = _cache_audio(
+                    args, utt, silence_detector
+                )
+
+                if getattr(args, "extract_f0", False):
+                    utt.f0_path = _cache_f0(args, utt)
+
         while True:
             utt_batch = queue_in.get()
             if utt_batch is None:
                 break
 
             for utt in utt_batch:
-                try:
-                    if timeout_sec > 0 and _HAS_SIGALRM:
-                        signal.alarm(timeout_sec)
-                    _LOGGER.debug(utt)
-                    text = casing(utt.text)
-
-                    # piper_plus_g2p: clean tokens (no BOS, no PUA mapping)
-                    # JA segments may include EOS markers ("$", "?" etc.)
-                    raw_tokens, raw_prosody = phonemizer.phonemize_with_prosody(text)
-
-                    # Strip EOS markers from segments, tracking the last one
-                    # (piper_plus_g2p MultilingualPhonemizer does not strip them)
-                    clean_tokens = []
-                    clean_prosody = []
-                    last_eos = "$"
-                    for tok, pro in zip(raw_tokens, raw_prosody, strict=True):
-                        if tok in _eos_tokens:
-                            last_eos = tok
-                            continue
-                        clean_tokens.append(tok)
-                        clean_prosody.append(pro)
-
-                    # PiperEncoder: PUA map -> phoneme_ids -> BOS/EOS/padding
-                    utt.phoneme_ids, prosody_out = encoder.encode_with_prosody(
-                        clean_tokens, clean_prosody, eos_token=last_eos
-                    )
-                    utt.phonemes = clean_tokens
-                    utt.prosody_features = PiperEncoder.prosody_to_dicts(prosody_out)
-                    utt.prosody_ids = []
-
-                    # Detect and set language_id for multilingual/bilingual utterances
-                    if _lang_detector is not None and language_id_map:
-                        context_has_kana = _lang_detector.has_kana(utt.text)
-                        counts: dict[str, int] = {}
-                        for ch in utt.text:
-                            lang = _lang_detector.detect_char(
-                                ch, context_has_kana=context_has_kana
-                            )
-                            if lang is not None:
-                                counts[lang] = counts.get(lang, 0) + 1
-                        if counts:
-                            dominant = max(counts, key=lambda k: counts[k])
-                            utt.language_id = language_id_map.get(dominant, 0)
-                        else:
-                            utt.language_id = 0
-
-                    # Length validation
-                    if len(utt.phoneme_ids) != len(utt.prosody_features):
-                        _LOGGER.error(
-                            "Length mismatch: phoneme_ids=%d, prosody_features=%d",
-                            len(utt.phoneme_ids),
-                            len(utt.prosody_features),
-                        )
-                        min_len = min(len(utt.phoneme_ids), len(utt.prosody_features))
-                        utt.phoneme_ids = utt.phoneme_ids[:min_len]
-                        utt.prosody_features = utt.prosody_features[:min_len]
-
-                    if not args.skip_audio:
-                        utt.audio_norm_path, utt.audio_spec_path = _cache_audio(
-                            args, utt, silence_detector
-                        )
-
-                        if getattr(args, "extract_f0", False):
-                            utt.f0_path = _cache_f0(args, utt)
-                    queue_out.put(utt)
-                    if timeout_sec > 0 and _HAS_SIGALRM:
-                        signal.alarm(0)
-                except TimeoutError:
-                    _LOGGER.error("Skipping utterance due to timeout: %s", utt)
-                    queue_out.put(None)
-                except Exception:
-                    _LOGGER.exception("Failed to process utterance: %s", utt)
-                    queue_out.put(None)
+                queue_out.put(_run_utterance(utt, process, timeout_sec, use_alarm))
 
             queue_in.task_done()
     except Exception:
@@ -1346,6 +1446,14 @@ class Utterance:
     audio_spec_path: Path | None = None
     f0_path: Path | None = None  # Path to cached F0 values
     missing_phonemes: "Counter[str]" = field(default_factory=Counter)
+
+
+@dataclass
+class FailedUtterance:
+    """A worker's result for an utterance it could not process."""
+
+    utt_id: str
+    reason: str
 
 
 class PathEncoder(json.JSONEncoder):
