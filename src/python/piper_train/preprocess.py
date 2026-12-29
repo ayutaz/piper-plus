@@ -565,13 +565,19 @@ def main() -> None:
         len(plan.phoneme_id_map),
     )
 
-    # Convert to paths and create output directories
-    args.input_dir = Path(args.input_dir)
-    args.output_dir = Path(args.output_dir)
+    # Convert to absolute paths and create output directories. dataset.jsonl
+    # stores these paths, and training resolves a relative path against the
+    # directory of dataset.jsonl, not against this working directory: with
+    # ``--output-dir out`` a relative cache path ``out/cache/...`` would be
+    # looked up as ``out/out/cache/...``. absolute() rather than resolve(): the
+    # audio cache id hashes ``Path(audio_path).absolute()``, and resolving
+    # symlinks would change the id of caches made from an absolute input path.
+    args.input_dir = Path(args.input_dir).absolute()
+    args.output_dir = Path(args.output_dir).absolute()
     args.output_dir.mkdir(parents=True, exist_ok=True)
 
     args.cache_dir = (
-        Path(args.cache_dir)
+        Path(args.cache_dir).absolute()
         if args.cache_dir
         else args.output_dir / "cache" / str(args.sample_rate)
     )

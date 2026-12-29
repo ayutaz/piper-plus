@@ -332,7 +332,9 @@ uv run python -m piper_train.tools.cache_audio \
   --workers 30
 ```
 
-Energy VAD + soxr リサンプリングで音声を正規化し `.pt` ファイルに保存します。`dataset.jsonl` の `audio_norm_path` を自動更新します。
+Energy VAD + soxr リサンプリングで音声を正規化し `.pt` ファイルに保存します。`dataset.jsonl` の `audio_norm_path` と `audio_spec_path` (Stage 3 が `.pt` の隣に作る `.spec.pt`) を絶対パスで書き込みます。相対の `audio_path` は、まず `dataset.jsonl` のディレクトリから探し、無ければ作業ディレクトリから探します。
+
+> 学習は `dataset.jsonl` の相対パスを、作業ディレクトリではなく `dataset.jsonl` のあるディレクトリから解決します。`preprocess` / `cache_audio` / `prepare_multilingual_dataset` などの書く側は、相対の `--output-dir` / `--cache-dir` を渡しても絶対パスを書きます。古い版の `preprocess` に相対の `--output-dir` を渡して作った `dataset.jsonl` は、パスが作業ディレクトリ基準のため学習が読めません。作り直してください。
 
 ### Stage 3: スペクトログラム計算（batch_spectrograms）
 

@@ -23,6 +23,10 @@ from pathlib import Path
 from piper_plus_g2p.encode.id_maps import get_phoneme_id_map
 from piper_plus_g2p.multilingual import MultilingualPhonemizer
 from piper_train.norm_audio import cache_norm_audio, make_silence_detector
+from piper_train.tools.prepare_multilingual_dataset import (
+    absolutize_source_paths,
+    find_source_path,
+)
 
 
 _LOGGER = logging.getLogger("prepare_bilingual")
@@ -145,6 +149,7 @@ def process_ja_dataset(
         return _process_ja_from_bilingual_dataset(ja_jsonl_path, ja_speaker_offset)
 
     ja_id_map = get_japanese_id_map()
+    ja_dataset_dir = ja_jsonl_path.absolute().parent
 
     # ===== Phase 1: Phoneme remapping =====
     phonemized: list[dict] = []
@@ -193,11 +198,19 @@ def process_ja_dataset(
             if speaker not in speaker_ids_seen:
                 speaker_ids_seen[speaker] = len(speaker_ids_seen) + ja_speaker_offset
 
+            # A relative wav path is found the way training resolves paths
+            # (next to dataset.jsonl first, the working directory second) and
+            # carried as absolute; an unfound one stays as-is for the warning.
+            wav_path = utt.get("audio_path", "")
+            found_wav = find_source_path(wav_path, ja_dataset_dir)
+            if found_wav is not None:
+                wav_path = str(found_wav)
+
             # Store intermediate result
             phonemized.append(
                 {
                     "text": utt.get("text", ""),
-                    "wav_path": utt.get("audio_path", ""),
+                    "wav_path": wav_path,
                     "speaker": speaker,
                     "speaker_id": speaker_ids_seen[speaker],
                     "phoneme_ids": new_ids,
@@ -322,6 +335,7 @@ def _process_ja_from_bilingual_dataset(
     utterances: list[dict] = []
     speaker_ids_seen: dict[str, int] = {}
     skipped = 0
+    dataset_dir = jsonl_path.absolute().parent
 
     with open(jsonl_path, encoding="utf-8") as f:
         for line_no, line in enumerate(f):
@@ -344,12 +358,9 @@ def _process_ja_from_bilingual_dataset(
                 skipped += 1
                 continue
 
-            norm_path = utt.get("audio_norm_path", "")
-            spec_path = utt.get("audio_spec_path", "")
-            if not norm_path or not Path(norm_path).exists():
-                skipped += 1
-                continue
-            if not spec_path or not Path(spec_path).exists():
+            # The copy goes into another directory: write absolute paths,
+            # resolving relative ones the way training does.
+            if not absolutize_source_paths(utt, dataset_dir):
                 skipped += 1
                 continue
 
@@ -368,8 +379,8 @@ def _process_ja_from_bilingual_dataset(
                     "phoneme_ids": phoneme_ids,
                     "prosody_ids": utt.get("prosody_ids", []),
                     "prosody_features": utt.get("prosody_features", []),
-                    "audio_norm_path": norm_path,
-                    "audio_spec_path": spec_path,
+                    "audio_norm_path": utt["audio_norm_path"],
+                    "audio_spec_path": utt["audio_spec_path"],
                     "f0_path": utt.get("f0_path"),
                 }
             )
@@ -926,7 +937,10 @@ def main():
             "At least one of --en-input-dir or --en-libritts must be specified"
         )
 
-    output_dir = Path(args.output_dir)
+    # Absolute, so the cache paths written into dataset.jsonl do not depend on
+    # the working directory (training resolves a relative path against the
+    # directory of dataset.jsonl, not the working directory).
+    output_dir = Path(args.output_dir).absolute()
     output_dir.mkdir(parents=True, exist_ok=True)
     cache_dir = output_dir / "cache" / str(args.sample_rate)
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -956,7 +970,7 @@ def main():
     if args.en_input_dir:
         _LOGGER.info("Processing LJSpeech from %s", args.en_input_dir)
         ljspeech_utts, ljspeech_speakers = process_en_dataset(
-            Path(args.en_input_dir),
+            Path(args.en_input_dir).absolute(),
             bilingual_id_map,
             args.sample_rate,
             cache_dir,
@@ -978,7 +992,7 @@ def main():
         max_speakers_arg = None if args.en_single_speaker else args.max_en_speakers
 
         libritts_utts, libritts_speakers = process_en_dataset(
-            Path(args.en_libritts),
+            Path(args.en_libritts).absolute(),
             bilingual_id_map,
             args.sample_rate,
             cache_dir,

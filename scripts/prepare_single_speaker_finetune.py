@@ -157,8 +157,9 @@ def prepare(source: Path, base_config: Path, output: Path) -> int:
         entry.pop("speaker_embedding_path", None)
         entry.pop("speaker_id", None)
         for key in ["audio_norm_path", "audio_spec_path"]:
-            # New preprocess output can carry paths relative to its working
-            # directory; older prepared datasets use dataset-relative paths.
+            # preprocess wrote paths relative to its working directory when
+            # given a relative --output-dir (it now writes absolute paths);
+            # older prepared datasets use dataset-relative paths.
             candidates = {(source / entry[key]).resolve(), Path(entry[key]).resolve()}
             matches = [path for path in candidates if path.is_file()]
             if not matches:
