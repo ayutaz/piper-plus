@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798525419861,
+  "lastUpdate": 1798526510463,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -5934,6 +5934,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 229,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "0f98c28ebb8d1f1b229f741eda35c7e035283f4c",
+          "message": "fix(train): balance speaker and language slots in sampler epochs (#1523)\n\n* fix(train): size speaker-balanced epochs by usable utterances\n\n言語の均等化が無効のとき、SpeakerBalancedBatchSampler の __len__ が一番少ない\n話者の発話数で epoch を決めていたため、少ない話者が 1 人いるだけで epoch が\n極端に短くなっていた (94 話者で 11 batch。Lightning は __len__ の数で止める)。\n言語の均等化が有効なときは __len__ が __iter__ の出す数より多かった。\n\n- epoch の長さを「別々の話者で埋められる batch の最大数」にし、__iter__ は\n  その数をちょうど出す (多い話者は epoch ごとに別の部分集合)\n- __len__ と出す batch の数を DDP の rank ごとにも一致させる\n- 発話数が samples_per_speaker 未満の話者と、batch が作れないときに警告する\n\n* fix(train): give every language slots in language-balanced batches\n\n言語ごとの枠を speakers_per_batch // 言語数 で決め、余りを言語 ID の若い順に\n配っていたため、1 バッチ 5 話者・6 言語 (公開 zs-v1 の学習の設定) では pt に\n枠が回らず、pt の発話が一度も学習に入らなかった。\n\n- 余りの枠 (話者数が言語数より少ないときは全部の枠) を、epoch ごとに混ぜた\n  言語の順でバッチごとに回し、1 epoch の延べ話者数の差を言語の間で 1 以内にする\n- 使える話者が取り分に満たない言語は全員を毎バッチに入れ、残りを分け直す\n- 使える話者がいない言語は警告し、言語ごとの枠と延べ話者数を INFO で出す",
+          "timestamp": "2026-12-29T15:13:31+09:00",
+          "tree_id": "e04d3e7c9d4727a92f665d8f1039126ceb2ade07",
+          "url": "https://github.com/ayutaz/piper-plus/commit/0f98c28ebb8d1f1b229f741eda35c7e035283f4c"
+        },
+        "date": 1798526509535,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0571,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 14.4,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 15.5,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 478.4,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 227.7,
             "unit": "MB"
           },
           {
