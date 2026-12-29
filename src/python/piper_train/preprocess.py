@@ -664,23 +664,22 @@ def main() -> None:
         ),
     )
 
-    # Convert to absolute paths and create output directories. dataset.jsonl
-    # stores these paths, and training resolves a relative path against the
-    # directory of dataset.jsonl, not against this working directory: with
+    # Convert to absolute paths. dataset.jsonl stores these paths, and
+    # training resolves a relative path against the directory of
+    # dataset.jsonl, not against this working directory: with
     # ``--output-dir out`` a relative cache path ``out/cache/...`` would be
     # looked up as ``out/out/cache/...``. absolute() rather than resolve(): the
     # audio cache id hashes ``Path(audio_path).absolute()``, and resolving
     # symlinks would change the id of caches made from an absolute input path.
+    # The directories are created once the dataset has been read and checked
+    # (below): a metadata error must not leave an empty --output-dir behind.
     args.input_dir = Path(args.input_dir).absolute()
     args.output_dir = Path(args.output_dir).absolute()
-    args.output_dir.mkdir(parents=True, exist_ok=True)
-
     args.cache_dir = (
         Path(args.cache_dir).absolute()
         if args.cache_dir
         else args.output_dir / "cache" / str(args.sample_rate)
     )
-    args.cache_dir.mkdir(parents=True, exist_ok=True)
 
     if args.dataset_format == "mycroft":
         make_dataset = mycroft_dataset
@@ -745,6 +744,10 @@ def main() -> None:
     # The workers encode with the config's map (alias keys included), so the
     # dataset's ids are the ones the runtimes produce from this config.
     args.phoneme_id_map = config["phoneme_id_map"]
+
+    # Only now: every check of the input above stops without creating them.
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    args.cache_dir.mkdir(parents=True, exist_ok=True)
 
     with open(args.output_dir / "config.json", "w", encoding="utf-8") as config_file:
         json.dump(config, config_file, ensure_ascii=True, indent=4)
@@ -831,7 +834,13 @@ def main() -> None:
                 else:
                     if extract_f0 and utt.f0_path is None:
                         num_f0_failed += 1
-                    if utt.speaker is not None:
+                    # One named speaker (id|speaker|text with a single
+                    # speaker, or one mycroft speaker directory) is a
+                    # single-speaker dataset: no speaker id, as with
+                    # --single-speaker (mycroft numbers its directories).
+                    if not is_multispeaker:
+                        utt.speaker_id = None
+                    elif utt.speaker is not None:
                         utt.speaker_id = speaker_ids[utt.speaker]
 
                     utt_dict = dataclasses.asdict(utt)
@@ -1482,13 +1491,36 @@ class DatasetError(ValueError):
 
 
 # Columns of each --dataset-format, for the error messages.
-_LJSPEECH_LAYOUT = "id|text, or id|speaker|text"
+_LJSPEECH_LAYOUT = (
+    "id|text, id|speaker|text, or with --single-speaker id|text|normalized_text"
+)
 _MYCROFT_LAYOUT = "filename|text|length"
 _MYCROFT_METADATA_GLOB = "**/*-metadata.txt"
+# An ljspeech row has 2 or 3 columns: a 4th one has no meaning (a text
+# cannot contain "|"), and reading row[1] / row[-1] of it dropped the
+# columns between them.
+_LJSPEECH_MAX_COLUMNS = 3
+# mycroft: filename|text|length, the length optional; a 4th column is a text
+# with "|", which row[1] cut and the rest went into the unread length.
+_MYCROFT_MAX_COLUMNS = 3
 
 
-def _metadata_rows(metadata_path: Path, layout: str) -> Iterable[list[str]]:
+def _reject_extra_columns(
+    metadata_path: Path, line: int, row: list[str], layout: str, max_columns: int
+) -> None:
+    """Raise a :class:`DatasetError` for a row of more than *max_columns*."""
+    if len(row) > max_columns:
+        raise DatasetError(
+            f"{metadata_path}:{line}: expected at most {max_columns} columns "
+            f"separated by '|' ({layout}), got {len(row)}; a text cannot "
+            "contain '|'"
+        )
+
+
+def _metadata_rows(metadata_path: Path, layout: str) -> Iterable[tuple[int, list[str]]]:
     """The rows of a ``|``-separated metadata file, each at least 2 columns.
+
+    Each comes with its line number (1-based), for the readers' errors.
 
     A row with fewer (an empty line included) is a :class:`DatasetError`
     naming the file and line: preprocessing stops instead of skipping it,
@@ -1508,7 +1540,23 @@ def _metadata_rows(metadata_path: Path, layout: str) -> Iterable[list[str]]:
                     f"{metadata_path}:{reader.line_num}: expected at least 2 "
                     f"columns separated by '|' ({layout}), {found}"
                 )
-            yield row
+            yield reader.line_num, row
+
+
+def _require_columns(
+    metadata_path: Path, line: int, layout: str, columns: dict[str, tuple[int, str]]
+) -> None:
+    """Raise a :class:`DatasetError` for the first empty column of a row.
+
+    *columns* maps a column's name to its 1-based position and value. Only the
+    columns the reader uses are checked; a value of only whitespace is empty
+    too (an id names no file, a text has no phonemes, a speaker no name).
+    """
+    for name, (position, value) in columns.items():
+        if not value.strip():
+            raise DatasetError(
+                f"{metadata_path}:{line}: empty {name} (column {position}) ({layout})"
+            )
 
 
 def _no_utterances_message(args: argparse.Namespace) -> str:
@@ -1561,12 +1609,25 @@ def ljspeech_dataset(args: argparse.Namespace) -> Iterable[Utterance]:
     if not wav_dir.is_dir():
         wav_dir = dataset_dir / "wavs"
 
-    for row in _metadata_rows(metadata_path, _LJSPEECH_LAYOUT):
+    for line, row in _metadata_rows(metadata_path, _LJSPEECH_LAYOUT):
+        _reject_extra_columns(
+            metadata_path, line, row, _LJSPEECH_LAYOUT, _LJSPEECH_MAX_COLUMNS
+        )
         speaker: str | None = None
+        # With --single-speaker a 3rd column is LJSpeech's normalized text
+        # (id|text|normalized_text): the last column is the text.
+        text_column = len(row)
         if is_single_speaker or (len(row) == 2):
             filename, text = row[0], row[-1]
+            columns = {"id": (1, filename), "text": (text_column, text)}
         else:
             filename, speaker, text = row[0], row[1], row[-1]
+            columns = {
+                "id": (1, filename),
+                "speaker": (2, speaker),
+                "text": (text_column, text),
+            }
+        _require_columns(metadata_path, line, _LJSPEECH_LAYOUT, columns)
 
         # Try file name relative to metadata
         wav_path = metadata_path.parent / filename
@@ -1605,8 +1666,18 @@ def mycroft_dataset(args: argparse.Namespace) -> Iterable[Utterance]:
     speaker_id = 0
     for metadata_path in dataset_dir.glob(_MYCROFT_METADATA_GLOB):
         speaker = metadata_path.parent.name if not is_single_speaker else None
-        for row in _metadata_rows(metadata_path, _MYCROFT_LAYOUT):
+        for line, row in _metadata_rows(metadata_path, _MYCROFT_LAYOUT):
+            _reject_extra_columns(
+                metadata_path, line, row, _MYCROFT_LAYOUT, _MYCROFT_MAX_COLUMNS
+            )
             filename, text = row[0], row[1]
+            # The length column is not read.
+            _require_columns(
+                metadata_path,
+                line,
+                _MYCROFT_LAYOUT,
+                {"filename": (1, filename), "text": (2, text)},
+            )
             wav_path = metadata_path.parent / filename
             if not skip_audio:
                 # The same warnings as ljspeech_dataset.
