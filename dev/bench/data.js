@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798547932313,
+  "lastUpdate": 1798556135759,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -6204,6 +6204,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 216.1,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "9a0140acf1579a0695794f333a11b451e4e8d26f",
+          "message": "fix(train): limit math-library threads in preprocessing workers (#1529)\n\n* fix(train): limit math-library threads in preprocessing workers\n\n前処理の道具は worker を複数作るのに、各 worker の torch・BLAS・onnxruntime が\nそれぞれ全コア分のスレッドを作り、96 コアで load average が 3,200 になって\n1 秒 12 発話しか進まなかった。Silero VAD の intra_op_num_threads も\nInferenceSession を作った後の代入で、効いていなかった。\n\n- worker_threads.py: worker が 2 つ以上のとき、各 worker の数値計算のスレッドを\n  既定で 1 にする (利用者が環境変数で決めた値は残す、1 worker は変えない)\n- preprocess と、worker を作る道具 5 つ (cache_audio、add_prosody_features、\n  audit_dataset、prepare_bilingual_dataset、prepare_multilingual_dataset) で使う\n- VAD のスレッド数を SessionOptions で渡す\n\n* fix(train): limit OpenBLAS by internal_api and keep the tool importable standalone\n\n- threadpool_limits(limits=dict) は prefix か user_api のキーしか照合せず、\n  \"openblas\" を黙って無視していた。fork の worker は親の OpenBLAS を全コアの\n  まま引き継ぐので、ThreadpoolController().select(internal_api=...).limit() で絞る\n- prepare_multilingual_dataset はパッケージの外から単体で読み込まれる\n  (regenerate_encode_training_layout.py) ので、worker_threads を使う関数の中で import する",
+          "timestamp": "2026-12-29T23:49:21+09:00",
+          "tree_id": "c8eeccd0d2da5d7c8f59be86ef9e7175a19a990a",
+          "url": "https://github.com/ayutaz/piper-plus/commit/9a0140acf1579a0695794f333a11b451e4e8d26f"
+        },
+        "date": 1798556133636,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0489,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 12.5,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 12.9,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 470.9,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 214.6,
             "unit": "MB"
           },
           {
