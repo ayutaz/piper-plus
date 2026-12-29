@@ -852,3 +852,79 @@ def test_wasm_runner_records_wav_paths_and_the_public_models():
     assert "public_models" in text
     # WASM's synthesis API cannot pick a speaker id (feature-matrix speaker_select).
     assert 'status: "skipped"' in text and "speaker_select" in text
+
+
+# The reference embedding of the CI is a CAM++ input like the runtimes' and
+# the training side's: kaiser_best to 16 kHz (Issue #1522; it was soxr HQ).
+# Written out here, not read from piper_train, so the comparison does not
+# depend on the constant under test (src/rust/piper-core/src/kaldi_fbank.rs).
+KAISER_BEST = {
+    "lowpass_filter_width": 64,
+    "rolloff": 0.9475937167399596,
+    "resampling_method": "sinc_interp_kaiser",
+    "beta": 14.769656459379492,
+}
+
+
+def test_campplus_frontend_is_the_runtime_kaiser_best():
+    frontend = runtime._load_campplus_frontend()
+    assert frontend.CAMPPLUS_SAMPLE_RATE == 16000
+    assert dict(frontend.KAISER_BEST) == KAISER_BEST
+
+
+def _tone_float(rate, seconds=0.5):
+    np = pytest.importorskip("numpy")
+    t = np.arange(int(rate * seconds)) / rate
+    return (
+        0.3 * np.sin(2 * np.pi * 220 * t) + 0.05 * np.sin(2 * np.pi * 7750 * t)
+    ).astype(np.float32)
+
+
+@pytest.mark.parametrize("rate", [16000, 22050, 44100, 48000])
+def test_campplus_waveform_is_kaiser_best(rate):
+    torch = pytest.importorskip("torch")
+    torchaudio = pytest.importorskip("torchaudio")
+    audio = _tone_float(rate)
+    expected = torch.from_numpy(audio)
+    if rate != 16000:
+        expected = torchaudio.functional.resample(expected, rate, 16000, **KAISER_BEST)
+    actual = runtime.campplus_waveform(audio, rate)
+    assert actual.shape == (1, expected.shape[-1])
+    assert torch.equal(actual[0], expected)
+
+
+def test_prepare_resamples_the_reference_through_campplus_waveform(
+    tmp_path, monkeypatch
+):
+    for module in (
+        "numpy",
+        "onnxruntime",
+        "soundfile",
+        "torchaudio",
+        "piper_plus.voice",
+    ):
+        pytest.importorskip(module, reason=f"needs {module}")
+    import soundfile as sf
+
+    def fake_download(url, path, expected, **_kwargs):
+        if path.name == "reference.wav":
+            stereo = [[v, v * 0.5] for v in _tone_float(48000)]
+            sf.write(str(path), stereo, 48000, subtype="FLOAT")
+        else:
+            path.write_bytes(b"")
+
+    seen = {}
+
+    class Stop(Exception):
+        pass
+
+    def fake_campplus_waveform(audio, rate):
+        seen["rate"] = rate
+        seen["shape"] = audio.shape
+        raise Stop
+
+    monkeypatch.setattr(runtime, "download", fake_download)
+    monkeypatch.setattr(runtime, "campplus_waveform", fake_campplus_waveform)
+    with pytest.raises(Stop):
+        runtime.prepare(tmp_path / "workspace")
+    assert seen == {"rate": 48000, "shape": (24000,)}

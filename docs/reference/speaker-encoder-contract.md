@@ -44,6 +44,30 @@ cosine of 0.18 to the Python embedding.
 | C# | same rule in `new SpeakerEncoder(path)` | `new SpeakerEncoder(path, SpeakerFrontEnd.KaldiFbank \| Mel)` |
 | WASM / npm | `frontEnd` option, default `"mel"` | `SpeakerEncoder.initialize({ frontEnd: "kaldi-fbank" })` |
 
+Every runtime averages the channels of a multi-channel reference to mono before
+resampling (the npm `encode(AudioBuffer)` used the first channel only before
+Issue #1522).
+
+The Python paths that build a CAM++ embedding use the same resampler, with its
+arguments in one place (`src/python/piper_train/campplus_frontend.py`,
+`KAISER_BEST`; `test/generate_zs_campplus_golden.py` reads them too). Before
+Issue #1522 the inference path resampled with soxr HQ and the training paths
+with the torchaudio default (hann, width 6), a cosine of about 0.99 to each
+other.
+
+| Python path | Entry point |
+|---|---|
+| Inference (`infer_onnx --reference-audio`) | `extract_speaker_embedding.preprocess_audio` |
+| Training data (`extract_speaker_embedding --per-utterance`) | `_load_audio_from_pt` and the worker `_FbankDataset` (the preprocessed 22.05 kHz `.pt`) |
+| Speaker consistency loss | `vits/lightning.py` `CamPPSpeakerEncoder` |
+| Public base check | `scripts/public_base_runtime.py` `campplus_waveform` |
+
+`src/python/tests/test_campplus_resample.py` checks the fbank each of them
+feeds CAM++ against an explicit kaiser_best resample, and, with the pinned
+`campplus.onnx` (`python-tests` on Linux), the embeddings against
+`zs_campplus_golden.json`. The training paths still embed the preprocessed
+audio (normalized and silence-trimmed), not the original WAV.
+
 The CLIs' `--reference-audio` uses the automatic rule, so `campplus.onnx`
 gets the zs-v1 recipe. The Kaldi fbank front end L2-normalizes the embedding
 and rejects a zero or non-finite one; the mel front end returns the raw

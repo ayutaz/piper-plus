@@ -41,6 +41,8 @@ import soundfile as sf
 import torch
 import torchaudio
 
+from .campplus_frontend import CAMPPLUS_SAMPLE_RATE, KAISER_BEST
+
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -48,15 +50,29 @@ _RESAMPLER_CACHE: dict[tuple[int, int], torchaudio.transforms.Resample] = {}
 
 
 def _get_resampler(source_sr: int, target_sr: int) -> torchaudio.transforms.Resample:
-    """キャッシュ済みResamplerを取得する。毎回フィルタ再計算を避ける。"""
+    """キャッシュ済みResamplerを取得する。毎回フィルタ再計算を避ける。
+
+    フィルタはランタイムと同じ kaiser_best (``campplus_frontend.KAISER_BEST``)。
+    """
     key = (source_sr, target_sr)
     if key not in _RESAMPLER_CACHE:
-        _RESAMPLER_CACHE[key] = torchaudio.transforms.Resample(source_sr, target_sr)
+        # dtype=float32: build the kernel in float32 as torchaudio.functional
+        # .resample does for a float32 waveform (preprocess_audio, SCL, the
+        # golden generator); the default builds it in float64 and moves the
+        # fbank by up to ~4e-3.
+        _RESAMPLER_CACHE[key] = torchaudio.transforms.Resample(
+            source_sr, target_sr, **KAISER_BEST, dtype=torch.float32
+        )
     return _RESAMPLER_CACHE[key]
 
 
-def preprocess_audio(wav_path: str | Path, target_sr: int = 16000) -> np.ndarray:
+def preprocess_audio(
+    wav_path: str | Path, target_sr: int = CAMPPLUS_SAMPLE_RATE
+) -> np.ndarray:
     """WAVファイルを読み込み、Fbank特徴量に変換する。
+
+    ステレオは平均し、ランタイム (Rust / Go / C# / WASM) と同じ kaiser_best で
+    ``target_sr`` にリサンプルする (Issue #1522)。無音の切り詰めはしない。
 
     Args:
         wav_path: Path to WAV file.
@@ -69,13 +85,13 @@ def preprocess_audio(wav_path: str | Path, target_sr: int = 16000) -> np.ndarray
     if audio_data.ndim > 1:
         audio_data = audio_data.mean(axis=1)
 
+    waveform = torch.from_numpy(np.ascontiguousarray(audio_data)).unsqueeze(0)
+
     # Resample to target_sr
     if sr != target_sr:
-        import soxr  # noqa: PLC0415 — lazy import (optional runtime dependency)
-
-        audio_data = soxr.resample(audio_data, sr, target_sr, quality="HQ")
-
-    waveform = torch.from_numpy(audio_data).unsqueeze(0)
+        waveform = torchaudio.functional.resample(
+            waveform, sr, target_sr, **KAISER_BEST
+        )
 
     # Compute 80-dim Fbank
     fbank = torchaudio.compliance.kaldi.fbank(
@@ -93,7 +109,7 @@ def preprocess_audio(wav_path: str | Path, target_sr: int = 16000) -> np.ndarray
 
 
 def _load_audio_from_pt(
-    pt_path: str | Path, source_sr: int, target_sr: int = 16000
+    pt_path: str | Path, source_sr: int, target_sr: int = CAMPPLUS_SAMPLE_RATE
 ) -> np.ndarray:
     """PTファイルから音声を読み込み、Fbank特徴量に変換する。
 
@@ -109,9 +125,9 @@ def _load_audio_from_pt(
     if audio_tensor.dim() == 1:
         audio_tensor = audio_tensor.unsqueeze(0)
 
-    # Resample
-    resampler = _get_resampler(source_sr, target_sr)
-    audio_tensor = resampler(audio_tensor)
+    # Resample (kaiser_best, like the runtimes)
+    if source_sr != target_sr:
+        audio_tensor = _get_resampler(source_sr, target_sr)(audio_tensor)
 
     # Compute 80-dim Fbank
     fbank = torchaudio.compliance.kaldi.fbank(
@@ -291,12 +307,18 @@ class _FbankDataset(torch.utils.data.Dataset):
     """
 
     def __init__(
-        self, items: list[tuple[int, Path, str]], source_sr: int, target_sr: int = 16000
+        self,
+        items: list[tuple[int, Path, str]],
+        source_sr: int,
+        target_sr: int = CAMPPLUS_SAMPLE_RATE,
     ):
         self.items = items
         self.source_sr = source_sr
         self.target_sr = target_sr
-        self.resampler = torchaudio.transforms.Resample(source_sr, target_sr)
+        # float32 kernel, as in _get_resampler
+        self.resampler = torchaudio.transforms.Resample(
+            source_sr, target_sr, **KAISER_BEST, dtype=torch.float32
+        )
 
     def __len__(self) -> int:
         return len(self.items)

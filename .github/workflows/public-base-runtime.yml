@@ -8,6 +8,8 @@ on:
       - 'scripts/fetch_nltk_data.py'
       - '.github/actions/nltk-data/**'
       - 'scripts/public_base_runtime.py'
+      # prepare reads the CAM++ resampler constants from this file (Issue #1522).
+      - 'src/python/piper_train/campplus_frontend.py'
       - 'scripts/check_arm64_runtime.py'
       - 'scripts/install_onnxruntime_nuget.sh'
       - 'src/wasm/openjtalk-web/scripts/public-base-runtime.mjs'
@@ -80,6 +82,8 @@ on:
       - 'scripts/fetch_nltk_data.py'
       - '.github/actions/nltk-data/**'
       - 'scripts/public_base_runtime.py'
+      # prepare reads the CAM++ resampler constants from this file (Issue #1522).
+      - 'src/python/piper_train/campplus_frontend.py'
       - 'scripts/check_arm64_runtime.py'
       - 'scripts/install_onnxruntime_nuget.sh'
       - 'src/wasm/openjtalk-web/scripts/public-base-runtime.mjs'
@@ -186,6 +190,7 @@ jobs:
               - &shared
                 - '.github/workflows/public-base-runtime.yml'
                 - 'scripts/public_base_runtime.py'
+                - 'src/python/piper_train/campplus_frontend.py'
                 - 'scripts/check_arm64_runtime.py'
                 - 'scripts/install_onnxruntime_nuget.sh'
                 - 'tests/scripts/test_public_base_runtime.py'
@@ -259,7 +264,7 @@ jobs:
         run: |
           uv venv /tmp/base-env
           uv pip install --python /tmp/base-env/bin/python torch torchaudio --index-url https://download.pytorch.org/whl/cpu
-          uv pip install --python /tmp/base-env/bin/python -e "src/python_run[cpu]" soundfile soxr
+          uv pip install --python /tmp/base-env/bin/python -e "src/python_run[cpu]" soundfile
       # Pinned nltk_data commit with sha256 checks (#1076); exports NLTK_DATA.
       - name: Fetch pinned NLTK data
         uses: ./.github/actions/nltk-data

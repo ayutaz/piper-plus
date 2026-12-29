@@ -741,8 +741,8 @@ export class PiperPlus {
    * @param {Object} params
    * @param {string} params.text - Text to synthesise.
    * @param {AudioBuffer|Float32Array} params.referenceWav - Reference audio.
-   *   AudioBuffer auto-resamples to 16 kHz; Float32Array is assumed mono at
-   *   `params.sampleRate` (default 16000).
+   *   AudioBuffer averages its channels to one and auto-resamples to 16 kHz;
+   *   Float32Array is assumed mono at `params.sampleRate` (default 16000).
    * @param {SpeakerEncoder} params.encoder - Initialised SpeakerEncoder
    *   instance (call `SpeakerEncoder.initialize({ modelUrl })` once and
    *   reuse across requests to avoid reloading the encoder ONNX).

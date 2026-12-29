@@ -25,8 +25,10 @@ Usage (downloads the pinned model first):
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import math
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -39,13 +41,25 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 BROWSER_DIR = REPO_ROOT / "src" / "wasm" / "openjtalk-web" / "test" / "browser"
 OUTPUT = Path(__file__).parent / "fixtures" / "zs_campplus_golden.json"
 
-ENCODER_SAMPLE_RATE = 16000
-KAISER_BEST = {
-    "lowpass_filter_width": 64,
-    "rolloff": 0.9475937167399596,
-    "resampling_method": "sinc_interp_kaiser",
-    "beta": 14.769656459379492,
-}
+FRONTEND = REPO_ROOT / "src" / "python" / "piper_train" / "campplus_frontend.py"
+
+
+def _load_frontend():
+    """The kaiser_best resample every Python CAM++ input uses (Issue #1522).
+
+    Loaded by path: the generator runs with ``--no-project`` and the module
+    imports nothing.
+    """
+    spec = importlib.util.spec_from_file_location("_campplus_frontend", FRONTEND)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules.setdefault("_campplus_frontend", module)
+    spec.loader.exec_module(module)
+    return module
+
+
+_FRONTEND = _load_frontend()
+ENCODER_SAMPLE_RATE = _FRONTEND.CAMPPLUS_SAMPLE_RATE
+KAISER_BEST = _FRONTEND.KAISER_BEST
 
 SYLLABLE_HZ = 3.0
 AMPLITUDE = 0.3

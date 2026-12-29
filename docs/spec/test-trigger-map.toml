@@ -132,6 +132,15 @@ asks for the NuGet package on macOS and Windows, so the script never runs in \
 this job."""
 
 [[exemptions]]
+check = "helper"
+workflow = "python-tests.yml"
+path = ".github/actions/fetch-campplus/action.yml"
+source = "test-windows-macos"
+reason = """the step that uses it runs on Linux only (`if: runner.os == 'Linux'`, \
+Issue #1522): macOS and Windows never fetch campplus.onnx, so a change to the \
+composite cannot change what their jobs do."""
+
+[[exemptions]]
 check = "fixture"
 workflow = "python-tests.yml"
 path = "docs/migration/v1.11-to-v1.12.md"

@@ -28,7 +28,9 @@ async function similarity(page, referenceUrl, outputUrl) {
         const context = new AudioContext();
         const buffer = await context.decodeAudioData(await (await fetch(url)).arrayBuffer());
         await context.close();
-        return window.__zsCheckEncoder.encode(buffer.getChannelData(0), buffer.sampleRate);
+        // The AudioBuffer itself, so the check goes through the encoder's
+        // own channel handling (channels averaged to one, Issue #1522).
+        return window.__zsCheckEncoder.encode(buffer);
       }
       const [a, b] = [await embed(referenceUrl), await embed(outputUrl)];
       return a.reduce((sum, v, i) => sum + v * b[i], 0);
