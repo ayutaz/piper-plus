@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798531381131,
+  "lastUpdate": 1798543178465,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -6096,6 +6096,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 229.1,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "001316617405c4efe5d32efcd58de6b7308d5020",
+          "message": "feat(train): start from a published checkpoint and narrow what trains (#1527)\n\n* feat(train): start from a published checkpoint and narrow what trains\n\n公開 zs-v1 の base.ckpt は optimizer の状態を持たず、--resume_from_checkpoint は\n例外の経路の strict=False の読み込みに落ちていた。学習する範囲を絞る仕組みも無く、\nAdamW の weight decay が学習しない埋め込みの行を縮めていた。\n\n- --init-from-checkpoint: 重みと EMA の状態を読み、key の過不足・形の違いは学習前にエラー\n  (--init-allow-missing / --init-allow-unexpected で許す key を明示)\n- --train-only / --train-embedding-rows / --train-phoneme-rows: 学習する param と行を絞り、\n  行を絞った param は weight_decay 0 の group に入れる。範囲は ckpt に残り、再開で引き継ぐ\n- --phoneme-alias-keys (preprocess / prepare_multilingual_dataset) と remap --keys:\n  別名の一部だけを入れる。契約に部分集合を許すことを書く\n- --resume_from_checkpoint の重みだけの fallback を、ckpt に再開の状態が無いときと\n  state_dict の読み込みの失敗だけに限り、理由を warning に出す (OOM や NCCL の例外で\n  epoch 0 から黙ってやり直していた)\n\n* refactor(train): drop the unused logger in train_scope\n\nCodeQL が未使用の global として指摘した _LOGGER と logging の import を消す。",
+          "timestamp": "2026-12-29T20:18:54+09:00",
+          "tree_id": "f865a2dedb045200a47cb4552b9b501020539e92",
+          "url": "https://github.com/ayutaz/piper-plus/commit/001316617405c4efe5d32efcd58de6b7308d5020"
+        },
+        "date": 1798543176494,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0847,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 21.3,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 23.6,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 529,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 228.4,
             "unit": "MB"
           },
           {
