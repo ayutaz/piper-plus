@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798621715817,
+  "lastUpdate": 1798623518763,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -7068,6 +7068,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 216,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "29ac81a83893063e47f1ab9198d165e41612e6ea",
+          "message": "feat(train): flag truncated transcripts in the dataset audit (#1551)\n\n- text_rate_low (review): the text length (kana for ja, characters for the\n  other languages) per second of speech is below 0.4 of the speaker's median,\n  which catches transcripts holding only the first sentence of the audio\n  (#1450). Speakers with fewer than 20 measured rows are not judged.\n- --transcript-score-field with --min/--max-transcript-score turns an\n  external manifest column (CML-TTS levenshtein, an ASR CER) into\n  transcript_score_low / transcript_score_high (review); rows without the\n  column are missing, not a reason.\n- THRESHOLDS_VERSION is 3.",
+          "timestamp": "2026-12-30T18:23:25+09:00",
+          "tree_id": "4edb186b1e4409f0cdd497507c92c389d5d90cfb",
+          "url": "https://github.com/ayutaz/piper-plus/commit/29ac81a83893063e47f1ab9198d165e41612e6ea"
+        },
+        "date": 1798623517465,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0504,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 12.8,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 13.1,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 472.5,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 214.8,
             "unit": "MB"
           },
           {
