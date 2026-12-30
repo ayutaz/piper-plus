@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798609760962,
+  "lastUpdate": 1798616779070,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -6960,6 +6960,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 228.4,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "871721167e17441b883bfccdcb834cc013be81ee",
+          "message": "fix(train): read checkpoints and feed inputs in the PyTorch exports as export_onnx does (#1548)\n\n- export_torchscript / export_generator は strict で ckpt を読んでいたので、\n  export_onnx が書き出せる ckpt (余分な識別器の key) で止まり、generator の\n  重みの欠けは生の load_state_dict のエラーになっていた。どちらも\n  load_model_for_export で読む\n- TorchScript は (sequences, lengths, sid, noise, length, noise_w) で trace\n  していて、位置で infer(x, x_lengths, sid, lid, noise, length) に入って\n  いた。多言語は落ち、zero-shot は Missing speaker_embeddings、prosody は\n  届かず、単話者は 2 倍速になっていた。同じ ckpt の ONNX と同じ入力\n  (input, input_lengths, scales と、あれば speaker_embedding / lid /\n  prosody_features) で trace し、保存の前に infer と照合する\n- 入力名・sample rate・PQMF bank を archive に記録し、infer_torchscript と\n  benchmark はその入力を渡す。古い exporter の .ts は書き直すコマンドを示して\n  止める",
+          "timestamp": "2026-12-30T16:45:21+09:00",
+          "tree_id": "2d09e9aeaccb749b4590e4cf563e07ab8d035b4c",
+          "url": "https://github.com/ayutaz/piper-plus/commit/871721167e17441b883bfccdcb834cc013be81ee"
+        },
+        "date": 1798616777162,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0542,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 13.9,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 14.2,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 495.3,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 227.8,
             "unit": "MB"
           },
           {
