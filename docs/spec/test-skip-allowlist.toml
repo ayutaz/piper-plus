@@ -802,10 +802,10 @@ reason = "Windows CI does not install the train extra (torch required to import 
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_preprocess_failures.py*"
-reason_pattern = "^(?:torch required to import preprocess|pytorch_lightning required)$"
+reason_pattern = "^(?:torch required to import preprocess|pytorch_lightning required|needs SIGALRM)$"
 kind = "harmless"
 platforms = ["windows"]
-reason = "Windows CI does not install the train extra (torch required to import preprocess)."
+reason = "Windows CI does not install the train extra (torch required to import preprocess), and Windows has no signal.SIGALRM for the per-utterance timeout tests."
 
 [[entry]]
 runtime = "python"
