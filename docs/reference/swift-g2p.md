@@ -250,7 +250,7 @@ Rust 側の `piper_plus_g2p::ssml` モジュール (既存) を ffi.rs に expor
 - C FFI 実装: [`src/rust/piper-plus-g2p/src/ffi.rs`](../../src/rust/piper-plus-g2p/src/ffi.rs)
 - 業界事例 (sherpa-onnx Swift): <https://github.com/k2-fsa/sherpa-onnx/blob/master/.github/workflows/build-xcframework.yaml>
 - cbindgen: <https://github.com/mozilla/cbindgen>
-- cargo iOS targets: <https://doc.rust-lang.org/rustc/platform-support.html#tier-2>
+- cargo iOS targets: <https://doc.rust-lang.org/rustc/platform-support.html#tier-2-without-host-tools>
 
 ---
 

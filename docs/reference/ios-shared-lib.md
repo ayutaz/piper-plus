@@ -243,7 +243,7 @@ Plan A の xcframework ビルドロジック (`xcodebuild -create-xcframework`) 
 ## 7. 関連リンク
 
 - Issue #377: <https://github.com/ayutaz/piper-plus/issues/377>
-- Failed v1.12.0 run: <https://github.com/ayutaz/piper-plus/actions/runs/25304553360>
+- Failed v1.12.0 run: run `25304553360` (GitHub から削除済みで、ログは残っていない)
 - ONNX Runtime iOS Build Docs: <https://onnxruntime.ai/docs/build/ios.html>
 - ONNX Runtime installation docs: <https://onnxruntime.ai/docs/install/>
 - 業界事例 (sherpa-onnx): <https://github.com/k2-fsa/sherpa-onnx/blob/master/.github/workflows/build-xcframework.yaml>
