@@ -817,6 +817,14 @@ reason = "Windows CI does not install the train extra (torch required to import 
 
 [[entry]]
 runtime = "python"
+test = "src/python/tests/test_audit_dataset_reproducibility.py::test_f0_with_pyworld_is_reproducible"
+reason_pattern = "^pyworld unavailable: F0 extraction needs the train extra$"
+kind = "harmless"
+platforms = ["windows"]
+reason = "Windows CI does not install the train extra, which brings pyworld (pyworld-prebuilt). The Linux and macOS jobs install it and fail at `import pyworld` before the tests, so the real F0 run of the audit is checked there."
+
+[[entry]]
+runtime = "python"
 test = "src/python/tests/test_prosody_extraction.py*"
 reason_pattern = "^Dataset module not available$"
 kind = "harmless"
