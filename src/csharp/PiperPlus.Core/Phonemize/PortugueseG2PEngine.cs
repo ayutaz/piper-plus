@@ -222,9 +222,7 @@ public sealed class PortugueseG2PEngine : IPortugueseG2PEngine
         while (i < n)
         {
             char ch = word[i];
-            if ((ch == 'q' && i + 1 < n && word[i + 1] == 'u')
-                || (ch == 'g' && i + 2 < n && word[i + 1] == 'u' && IsFrontVowel(word[i + 2]))
-                || (ch == 'o' && i + 1 < n && word[i + 1] == 'u'))
+            if (IsSkippedDigraph(word, i))
             {
                 nucleusIdx = -1;
                 i += 2;
@@ -252,6 +250,25 @@ public sealed class PortugueseG2PEngine : IPortugueseG2PEngine
         }
 
         return glides;
+    }
+
+    /// <summary>
+    /// Whether <c>word[i]</c> starts "qu", "gu" + e/i or "ou", which
+    /// <see cref="GlidePositions"/> steps over as one unit.
+    /// </summary>
+    private static bool IsSkippedDigraph(string word, int i)
+    {
+        if (i + 1 >= word.Length || word[i + 1] != 'u')
+        {
+            return false;
+        }
+
+        return word[i] switch
+        {
+            'q' or 'o' => true,
+            'g' => i + 2 < word.Length && IsFrontVowel(word[i + 2]),
+            _ => false,
+        };
     }
 
     /// <summary>
