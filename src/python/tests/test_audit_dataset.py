@@ -358,7 +358,8 @@ def test_records_carry_metrics_missing_not_run_and_revision(dataset, tmp_path):
         "audio_sha256",
     ):
         assert r["metrics"][key] is not None, key
-    assert r["not_applicable"] == {}
+    # Three measured rows of spk_b: too few to compare the speaking rate.
+    assert r["not_applicable"] == {"text_rate": "few_utterances"}
     assert r["split"] == "train"
     assert r["language"] == "ja"
     assert r["speaker"] == "spk_b"
@@ -737,8 +738,11 @@ def test_snr_still_finds_noise_that_fills_the_pauses(dataset, tmp_path):
     # Loud noise makes the pauses "active"; their spectrum is still noise.
     assert noisy["metrics"]["active_fraction"] > 0.9
     assert "low_snr" in noisy["reasons"]
-    assert noisy["not_applicable"] == {}
-    assert summary["not_applicable"] == {}
+    assert noisy["not_applicable"] == {"text_rate": "few_utterances"}
+    # No SNR is skipped; only the speaking rate of these small speakers.
+    assert summary["not_applicable"] == {
+        "text_rate": {"few_utterances": 8, "silent": 1}
+    }
 
 
 def test_snr_of_coloured_noise_that_fills_the_pauses_is_not_judged(tmp_path):
@@ -763,7 +767,10 @@ def test_snr_of_coloured_noise_that_fills_the_pauses_is_not_judged(tmp_path):
     rec = _run_content(manifest, tmp_path / "out")["brown"]
     assert rec["metrics"]["active_fraction"] > 0.9
     assert rec["metrics"]["noise_flatness"] < 0.3
-    assert rec["not_applicable"] == {"snr": "no_pauses"}
+    assert rec["not_applicable"] == {
+        "snr": "no_pauses",
+        "text_rate": "few_utterances",
+    }
     assert "low_snr" not in rec["reasons"]
     assert rec["decision"] == "keep"
 
@@ -830,3 +837,330 @@ def test_ljspeech_single_speaker_third_column_is_not_a_speaker(tmp_path):
         "u0": ("unknown", "Hello there."),
         "u1": ("unknown", "Normalized only."),
     }
+
+
+# ---------------------------------------------------------------------------
+# Reading mismatches without ASR: speaking rate and external scores
+# ---------------------------------------------------------------------------
+
+# Twenty English sentences of 25-29 letters: the same audio (three syllables,
+# about 1.0 s of speech) read at about the same rate.
+_EN_TEXTS = [
+    "The quick brown fox jumps over it.",
+    "She sells sea shells by the shore.",
+    "A long walk in the park is so fine.",
+    "We met at noon near the old bridge.",
+    "Rain fell all night on the red roof.",
+    "He kept the old map in a blue box.",
+    "They sang a song about the far sea.",
+    "My cat sleeps all day in the sun.",
+    "The train left the station at six.",
+    "Bright stars filled the night sky.",
+    "Our team won the game last Sunday.",
+    "Please close the door behind you.",
+    "The baker sold fresh bread today.",
+    "Snow covered the hills by morning.",
+    "A small boat drifted down the river.",
+    "The children laughed at the clown.",
+    "Fresh coffee smells good at dawn.",
+    "The garden needs water every day.",
+    "His letter arrived late on Friday.",
+    "The museum opens again in spring.",
+]
+
+# Twenty Japanese sentences of 17-22 kana: kanji make the character count
+# differ from the reading, so the kana of the reading are counted.
+_JA_TEXTS = [
+    "今日は良い天気ですね、散歩に行こう。",
+    "駅の前で友達と待ち合わせをした。",
+    "昨日の夜は雨がたくさん降りました。",
+    "新しい本を図書館で借りてきました。",
+    "朝ご飯にパンと牛乳をいただいた。",
+    "公園の桜がとてもきれいに咲いた。",
+    "週末は家族で海へ出かける予定だ。",
+    "先生の話をしっかりと聞いてください。",
+    "電車が遅れて会社に遅刻しそうだ。",
+    "夏休みには山の上でキャンプをする。",
+    "妹は毎日ピアノの練習をしている。",
+    "台所から美味しい匂いがしてきた。",
+    "冬になると空気がとても乾燥する。",
+    "あの店のケーキはいつも売り切れだ。",
+    "窓を開けると涼しい風が入ってきた。",
+    "兄は車の運転がとても上手です。",
+    "子供たちが元気に校庭で遊んでいる。",
+    "明日の会議は午後三時から始まる。",
+    "古いお寺を見に京都まで旅行した。",
+    "夜空にきれいな月が浮かんでいる。",
+]
+
+
+def _rate_manifest(
+    root: Path,
+    texts: dict[str, list[str]],
+    *,
+    language: dict[str, str],
+    extra: dict[str, dict] | None = None,
+) -> Path:
+    """One row per text, every row with the same kind of audio.
+
+    ``texts`` maps a speaker to its transcripts; ``language`` a speaker to its
+    language. ``extra`` adds fields to (or, with ``None`` values, removes
+    fields from) the row of an id. The ids are ``<speaker>_<index>``.
+    """
+    rows = []
+    seed = 100
+    for speaker, lines in texts.items():
+        for index, text in enumerate(lines):
+            utt = f"{speaker}_{index:02d}"
+            seed += 1
+            _write(root / "wav" / f"{utt}.wav", _speech_like(seed=seed))
+            row = _row(utt, text, speaker, language[speaker], "c")
+            for key, value in (extra or {}).get(utt, {}).items():
+                if value is None:
+                    row.pop(key, None)
+                else:
+                    row[key] = value
+            rows.append(row)
+    manifest = root / "train.jsonl"
+    manifest.write_text(
+        "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows),
+        encoding="utf-8",
+    )
+    return manifest
+
+
+def _truncate(text: str) -> str:
+    """The first fifth of a transcript: the rest of the audio is not written."""
+    return text[: max(2, len(text) // 5)]
+
+
+def test_truncated_transcript_is_review(tmp_path):
+    """A transcript of the first sentence only reads far too fast (#1450).
+
+    Two of twenty utterances of a speaker have a fifth of their text: their
+    rate relative to the speaker's median is about 0.2, below 0.4.
+    """
+    en = list(_EN_TEXTS)
+    ja = list(_JA_TEXTS)
+    for i in (3, 11):
+        en[i] = _truncate(en[i])
+        ja[i] = _truncate(ja[i])
+    manifest = _rate_manifest(
+        tmp_path / "data",
+        {"en_spk": en, "ja_spk": ja},
+        language={"en_spk": "en", "ja_spk": "ja"},
+    )
+    out = tmp_path / "out"
+    r = _run_content(manifest, out)
+    for speaker in ("en_spk", "ja_spk"):
+        for i in range(20):
+            rec = r[f"{speaker}_{i:02d}"]
+            m = rec["metrics"]
+            assert m["text_units"] > 0, rec
+            assert m["speech_sec"] > 0.0, rec
+            assert m["text_rate"] == pytest.approx(
+                m["text_units"] / m["speech_sec"], rel=1e-4
+            )
+            assert "text_rate" not in rec["not_applicable"], rec
+            assert "text_rate" not in rec["missing"], rec
+            if i in (3, 11):
+                assert m["text_rate_rel"] < 0.4, (speaker, i, m)
+                assert rec["reasons"] == ["text_rate_low"], (speaker, i, rec)
+                assert rec["decision"] == "review"
+            else:
+                assert 0.75 < m["text_rate_rel"] < 1.35, (speaker, i, m)
+                assert rec["reasons"] == [], (speaker, i, rec)
+                assert rec["decision"] == "keep"
+    # Japanese counts the kana of the reading (pyopenjtalk), English letters.
+    assert r["ja_spk_00"]["metrics"]["text_unit"] == "kana"
+    assert r["en_spk_00"]["metrics"]["text_unit"] == "char"
+    assert r["en_spk_00"]["metrics"]["text_units"] == len(
+        audit.normalize_text(_EN_TEXTS[0])
+    )
+    assert audit.count_text_units("東京", "ja") == (4, "kana")  # トーキョー
+    assert audit.count_text_units("こんにちは。", "ja") == (5, "kana")
+    summary = json.loads((out / "audit.summary.json").read_text("utf-8"))
+    assert summary["totals"]["reasons"]["text_rate_low"] == 4
+    assert summary["thresholds"]["min_text_rate_rel"] == 0.4
+    assert summary["thresholds"]["min_rate_utterances"] == 20
+    assert "text_rate_low" in audit.REVIEW_REASONS
+
+
+def test_rate_check_needs_enough_utterances_per_speaker(tmp_path):
+    """A median of a few utterances says nothing about the speaker's rate."""
+    en = list(_EN_TEXTS[:19])
+    en[3] = _truncate(en[3])
+    manifest = _rate_manifest(tmp_path / "data", {"few": en}, language={"few": "en"})
+    r = _run_content(manifest, tmp_path / "default")
+    for i in range(19):
+        rec = r[f"few_{i:02d}"]
+        assert rec["not_applicable"]["text_rate"] == "few_utterances", rec
+        assert rec["metrics"]["text_rate_rel"] is None
+        # The rate itself is still measured.
+        assert rec["metrics"]["text_rate"] > 0.0
+        assert rec["decision"] == "keep", rec["reasons"]
+    # With a lower minimum the speaker is judged.
+    r = _run_content(manifest, tmp_path / "ten", "--min-rate-utterances", "10")
+    assert r["few_03"]["reasons"] == ["text_rate_low"]
+    assert r["few_04"]["reasons"] == []
+    # The threshold is a CLI argument; 0 turns the reason off.
+    r = _run_content(
+        manifest,
+        tmp_path / "off",
+        "--min-rate-utterances",
+        "10",
+        "--min-text-rate-rel",
+        "0",
+    )
+    assert r["few_03"]["reasons"] == []
+    assert r["few_03"]["metrics"]["text_rate_rel"] < 0.4
+
+
+def test_rate_check_not_applicable_without_text_or_counter(tmp_path, monkeypatch):
+    """No transcript, no way to count it, or no counter installed: not judged."""
+    en = list(_EN_TEXTS)
+    xx = list(_EN_TEXTS)
+    ja = list(_JA_TEXTS)
+    ja[3] = _truncate(ja[3])
+    en[5] = " - . "  # nothing left after removing punctuation
+    manifest = _rate_manifest(
+        tmp_path / "data",
+        {"en_spk": en, "xx_spk": xx, "ja_spk": ja},
+        language={"en_spk": "en", "xx_spk": "xx", "ja_spk": "ja"},
+        extra={"en_spk_06": {"text": None}},
+    )
+    r = _run_content(manifest, tmp_path / "out")
+    assert r["en_spk_05"]["not_applicable"]["text_rate"] == "no_text"
+    assert r["en_spk_05"]["reasons"] == ["text_empty"]
+    assert r["en_spk_06"]["not_applicable"]["text_rate"] == "no_text"
+    assert r["en_spk_06"]["decision"] == "keep"
+    # The speaker keeps 18 rows with a transcript, fewer than the default 20.
+    assert r["en_spk_00"]["not_applicable"]["text_rate"] == "few_utterances"
+    for i in range(20):
+        rec = r[f"xx_spk_{i:02d}"]
+        assert rec["not_applicable"]["text_rate"] == "no_counter", rec
+        assert rec["metrics"]["text_units"] is None
+        assert rec["decision"] == "keep"
+    assert r["ja_spk_03"]["reasons"] == ["text_rate_low"]
+
+    # Without pyopenjtalk the Japanese rate is a missing measurement, never a
+    # reason.
+    monkeypatch.setattr(
+        audit,
+        "_load_kana_counter",
+        lambda: (None, "pyopenjtalk_unavailable: test"),
+    )
+    r = _run_content(manifest, tmp_path / "no_pyopenjtalk")
+    for i in range(20):
+        rec = r[f"ja_spk_{i:02d}"]
+        assert rec["missing"]["text_rate"].startswith("pyopenjtalk_unavailable")
+        assert "text_rate" not in rec["not_applicable"], rec
+        assert rec["metrics"]["text_units"] is None
+        assert rec["decision"] == "keep", rec["reasons"]
+    assert r["xx_spk_00"]["not_applicable"]["text_rate"] == "no_counter"
+
+
+def test_external_transcript_score_threshold(tmp_path):
+    """A score column of the manifest (CML-TTS ``levenshtein``, an ASR CER)."""
+    texts = {"s": [f"Sentence number {i} here." for i in range(6)]}
+    manifest = _rate_manifest(
+        tmp_path / "data",
+        texts,
+        language={"s": "en"},
+        extra={
+            "s_00": {"levenshtein": 0.95},
+            "s_01": {"levenshtein": 0.42},
+            "s_02": {"levenshtein": 0.7},  # at the threshold: kept
+            "s_03": {},  # no column
+            "s_04": {"levenshtein": "not a number"},
+            "s_05": {"levenshtein": "0.5"},  # numbers written as strings
+        },
+    )
+    r = _run_content(
+        manifest,
+        tmp_path / "min",
+        "--transcript-score-field",
+        "levenshtein",
+        "--min-transcript-score",
+        "0.7",
+    )
+    assert r["s_00"]["metrics"]["transcript_score"] == pytest.approx(0.95)
+    assert r["s_00"]["decision"] == "keep"
+    assert r["s_01"]["reasons"] == ["transcript_score_low"]
+    assert r["s_01"]["decision"] == "review"
+    assert r["s_02"]["reasons"] == []
+    assert r["s_05"]["reasons"] == ["transcript_score_low"]
+    assert r["s_05"]["metrics"]["transcript_score"] == pytest.approx(0.5)
+    # A row without the column is a missing measurement, not a reason.
+    assert r["s_03"]["missing"]["transcript_score"] == "no_field"
+    assert r["s_03"]["metrics"]["transcript_score"] is None
+    assert r["s_03"]["decision"] == "keep"
+    assert r["s_04"]["missing"]["transcript_score"] == "invalid_value"
+    assert r["s_04"]["decision"] == "keep"
+    assert "transcript_score_low" in audit.REVIEW_REASONS
+
+    # Larger is worse (a CER): the upper bound.
+    r = _run_content(
+        manifest,
+        tmp_path / "max",
+        "--transcript-score-field",
+        "levenshtein",
+        "--max-transcript-score",
+        "0.6",
+    )
+    assert r["s_00"]["reasons"] == ["transcript_score_high"]
+    assert r["s_02"]["reasons"] == ["transcript_score_high"]
+    assert r["s_01"]["reasons"] == []
+    assert r["s_03"]["missing"]["transcript_score"] == "no_field"
+    assert "transcript_score_high" in audit.REVIEW_REASONS
+
+    # Without --transcript-score-field the column is not read.
+    r = _run_content(manifest, tmp_path / "none")
+    assert r["s_01"]["metrics"]["transcript_score"] is None
+    assert "transcript_score" not in r["s_01"]["missing"]
+    assert r["s_01"]["reasons"] == []
+
+    # A threshold without a column is an input error.
+    code = audit.main(
+        [
+            "--manifest",
+            f"train={manifest}",
+            "--output",
+            str(tmp_path / "err" / "audit.jsonl"),
+            "--min-transcript-score",
+            "0.7",
+        ]
+    )
+    assert code == 2
+
+
+def test_transcript_checks_are_reproducible(tmp_path):
+    en = list(_EN_TEXTS)
+    en[3] = _truncate(en[3])
+    manifest = _rate_manifest(
+        tmp_path / "data",
+        {"en_spk": en},
+        language={"en_spk": "en"},
+        extra={"en_spk_01": {"levenshtein": 0.3}},
+    )
+    flags = ("--transcript-score-field", "levenshtein", "--min-transcript-score", "0.7")
+    outputs = []
+    for name, jobs in (("a", "1"), ("b", "1"), ("c", "2")):
+        out = tmp_path / name
+        _run_content(manifest, out, "--no-f0", "--jobs", jobs, *flags)
+        outputs.append(
+            tuple((out / f).read_bytes() for f in ("audit.jsonl", "audit.summary.json"))
+        )
+    assert outputs[0] == outputs[1] == outputs[2]
+    records = _run_content(manifest, tmp_path / "d", "--no-f0", *flags)
+    assert records["en_spk_03"]["reasons"] == ["text_rate_low"]
+    assert records["en_spk_01"]["reasons"] == ["transcript_score_low"]
+    tool = records["en_spk_00"]["tool"]
+    assert tool["thresholds_version"] == audit.THRESHOLDS_VERSION == "3"
+    # The new thresholds are part of the hash.
+    other = _run_content(
+        manifest, tmp_path / "e", "--no-f0", *flags, "--min-text-rate-rel", "0.3"
+    )
+    assert other["en_spk_00"]["tool"]["thresholds_sha256"] != tool["thresholds_sha256"]
+    plain = _run_content(manifest, tmp_path / "f", "--no-f0")
+    assert plain["en_spk_00"]["tool"]["thresholds_sha256"] != tool["thresholds_sha256"]

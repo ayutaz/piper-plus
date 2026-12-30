@@ -130,6 +130,41 @@ Transcript (``reject``: ``text_empty``; ``review``: ``text_too_short``)
     phonemise. ``text_too_short``: fewer than 2 characters are left
     (``--min-text-chars``). A manifest row without a ``text`` field is
     ``missing`` ``text: no_text_field`` and not judged.
+Speaking rate (``review``: ``text_rate_low``, provisional)
+    Finds a transcript that covers only part of the audio (the first sentence
+    of several) without ASR. ``text_units`` counts the transcript: the kana of
+    the reading for ``ja`` (``pyopenjtalk.g2p(..., kana=True)`` of the NFKC
+    text, small ャュョァィゥェォ not counted, ``text_unit`` ``kana``), the
+    characters left after the normalisation above for ``zh`` (one Han
+    character per syllable), ``ko`` (one Hangul block per syllable) and
+    ``en`` / ``es`` / ``fr`` / ``pt`` / ``sv`` (letters, ``text_unit``
+    ``char``). ``speech_sec`` is ``duration_sec x active_fraction``,
+    ``text_rate`` their ratio and ``text_rate_rel`` the ratio to the median
+    ``text_rate`` of the same corpus, language and speaker. ``review`` below
+    0.4 (``--min-text-rate-rel``; 0 turns the reason off). The 0.4 comes from
+    the #1450 audit of the ja train split: below it were 554 of 60,233
+    utterances (0.9 %), 329 of them from the speaker whose transcripts often
+    stop after the first sentence, and 34 of the 43 that ASR had read were
+    misread (CER > 0.3); 0.5 doubles the rows and lowers that share to about
+    60 %. Not judged (``not_applicable`` ``text_rate``): no transcript
+    (``no_text``), a language without a counter (``no_counter``), no active
+    frame (``silent``), and a speaker with fewer than 20 measured rates
+    (``few_utterances``, ``--min-rate-utterances``): a median of a few rows
+    says nothing about the speaker. Without pyopenjtalk the ``ja`` rate is
+    ``missing`` (``pyopenjtalk_unavailable``). The speaker's median includes
+    the truncated rows, so a speaker whose transcripts are mostly truncated
+    (CML-TTS dev / test: 25-56 %) is not found by this check.
+External transcript score (``review``: ``transcript_score_low`` /
+``transcript_score_high``, off by default)
+    ``--transcript-score-field NAME`` reads a number from the manifest rows
+    (CML-TTS ``levenshtein``, the CER of an ASR run elsewhere) into
+    ``transcript_score``. ``--min-transcript-score`` makes a lower score a
+    ``review`` (``transcript_score_low``, a similarity: the #1450 audit used
+    ``levenshtein < 0.7``); ``--max-transcript-score`` makes a higher score a
+    ``review`` (``transcript_score_high``, an error rate). A row without the
+    field, or with a value that is not a finite number, is ``missing``
+    (``no_field`` / ``invalid_value``) and not judged; LJSpeech ``.csv``
+    rows have no named fields.
 Missing data
     ``audio_missing`` / ``audio_unreadable`` / ``too_short`` (fewer samples
     than one 2048-point frame) are ``reject`` candidates: such a row cannot be
@@ -140,7 +175,8 @@ Not run
 -------
 ASR, phoneme recognition and forced alignment (reading mismatches) are not
 run by this version; every record says so in ``not_run`` and they never
-decide anything. A later version can fill them per language with a
+decide anything. The speaking rate and an external score column (above) are
+the reading checks this version makes. A later version can fill them per language with a
 confidence, without excluding a row only because a recogniser does not
 support its language or fails on it.
 
@@ -182,7 +218,7 @@ _LOGGER = logging.getLogger("piper_train.tools.audit_dataset")
 TOOL_NAME = "piper_train.tools.audit_dataset"
 # Bump when a measurement definition or a default threshold changes, so
 # records made with different rules are not compared as if they were equal.
-THRESHOLDS_VERSION = "2"
+THRESHOLDS_VERSION = "3"
 
 # pyworld settings for F0 (piper_train.f0_extraction.extract_f0_pyworld
 # defaults and the model hop length).
@@ -214,6 +250,9 @@ REVIEW_REASONS = frozenset(
         "band_hi_ratio_low",
         "band_fmax999_low",
         "text_too_short",
+        "text_rate_low",
+        "transcript_score_low",
+        "transcript_score_high",
     }
 )
 
@@ -252,6 +291,11 @@ class Thresholds:
     min_noise_flatness: float = 0.3
     digital_silence_dbfs: float = -100.0
     min_text_chars: int = 2
+    min_text_rate_rel: float = 0.4
+    min_rate_utterances: int = 20
+    transcript_score_field: str | None = None
+    min_transcript_score: float | None = None
+    max_transcript_score: float | None = None
     max_edge_silence_sec: float | None = None
     min_f0_voiced_fraction: float = 0.01
     max_f0_octave_jump_fraction: float = 0.05
@@ -489,6 +533,57 @@ def audio_sha256(samples: np.ndarray, sample_rate: int) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Transcript length
+# ---------------------------------------------------------------------------
+
+# Languages whose transcript length is counted (``text_units``). ``ja``: kana
+# of the reading, since kanji stand for one to several morae; the others:
+# characters after ``normalize_text`` (letters, or one Han character / Hangul
+# block per syllable).
+KANA_LANGUAGES = frozenset({"ja"})
+CHAR_LANGUAGES = frozenset({"zh", "ko", "en", "es", "fr", "pt", "sv"})
+_SMALL_KANA = frozenset("ャュョァィゥェォ")
+
+KanaCounter = Callable[[str], int]
+
+
+def _primary_language(language: str) -> str:
+    return language.strip().lower().replace("_", "-").split("-")[0]
+
+
+def _kana_count(text: str) -> int:
+    import pyopenjtalk  # noqa: PLC0415 — optional, loaded on the first ja row
+
+    kana = pyopenjtalk.g2p(unicodedata.normalize("NFKC", text), kana=True)
+    return sum(
+        1 for ch in kana if unicodedata.category(ch)[0] == "L" and ch not in _SMALL_KANA
+    )
+
+
+def _load_kana_counter() -> tuple[KanaCounter | None, str | None]:
+    """Return ``(counter, None)`` or ``(None, reason it is unavailable)``."""
+    try:
+        import pyopenjtalk  # noqa: F401, PLC0415
+    except Exception as exc:  # noqa: BLE001 — any import failure means "missing"
+        return None, f"pyopenjtalk_unavailable: {type(exc).__name__}: {exc}"
+    return _kana_count, None
+
+
+def count_text_units(text: str, language: str) -> tuple[int, str] | None:
+    """``(count, unit)`` of a transcript, or None for a language without a
+    counter. Raises when the counter for the language cannot be loaded."""
+    lang = _primary_language(language)
+    if lang in KANA_LANGUAGES:
+        counter, why = _load_kana_counter()
+        if counter is None:
+            raise RuntimeError(why)
+        return counter(text), "kana"
+    if lang in CHAR_LANGUAGES:
+        return len(normalize_text(text)), "char"
+    return None
+
+
+# ---------------------------------------------------------------------------
 # F0 extractor
 # ---------------------------------------------------------------------------
 
@@ -528,6 +623,9 @@ class Item:
     audio_path: str  # as written in the manifest
     resolved_path: str | None  # None when no file was found
     has_text: bool = True  # False when the manifest row has no text field
+    # --transcript-score-field: the value, or why there is none.
+    transcript_score: float | None = None
+    transcript_score_missing: str | None = None
 
 
 def _language_map(manifest: Path) -> dict[int, str]:
@@ -557,8 +655,28 @@ def _resolve(raw: str, base: Path, extra_dirs: Sequence[Path] = ()) -> str | Non
     return None
 
 
+def _score_value(row: dict[str, Any], field: str) -> tuple[float | None, str | None]:
+    """The number in ``row[field]`` or ``(None, why there is none)``."""
+    value = row.get(field)
+    if value is None:
+        return None, "no_field"
+    if isinstance(value, bool):
+        return None, "invalid_value"
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None, "invalid_value"
+    if not math.isfinite(number):
+        return None, "invalid_value"
+    return number, None
+
+
 def _jsonl_items(
-    manifest: Path, split: str, default_language: str, default_corpus: str
+    manifest: Path,
+    split: str,
+    default_language: str,
+    default_corpus: str,
+    score_field: str | None = None,
 ) -> tuple[list[Item], int]:
     lang_map = _language_map(manifest)
     items: list[Item] = []
@@ -590,6 +708,9 @@ def _jsonl_items(
             speaker = row.get("speaker")
             if speaker is None or speaker == "":
                 speaker = row.get("speaker_id")
+            score, score_missing = (
+                _score_value(row, score_field) if score_field else (None, None)
+            )
             items.append(
                 Item(
                     id=utt_id,
@@ -601,6 +722,8 @@ def _jsonl_items(
                     audio_path=raw,
                     resolved_path=_resolve(raw, manifest.parent) if raw else None,
                     has_text=row.get("text") is not None,
+                    transcript_score=score,
+                    transcript_score_missing=score_missing,
                 )
             )
     return items, invalid
@@ -613,6 +736,7 @@ def _ljspeech_items(
     default_corpus: str,
     *,
     single_speaker: bool = False,
+    score_field: str | None = None,
 ) -> tuple[list[Item], int]:
     """The rows of an LJSpeech ``metadata.csv``, read as preprocess reads them.
 
@@ -649,6 +773,8 @@ def _ljspeech_items(
                     text=text,
                     audio_path=filename,
                     resolved_path=_resolve(filename, manifest.parent, wav_dirs),
+                    # The columns of metadata.csv have no names.
+                    transcript_score_missing="no_field" if score_field else None,
                 )
             )
     return items, invalid
@@ -661,6 +787,7 @@ def read_items(
     default_corpus: str,
     *,
     single_speaker: bool = False,
+    score_field: str | None = None,
 ) -> tuple[list[Item], int]:
     if manifest.suffix.lower() == ".csv":
         return _ljspeech_items(
@@ -669,8 +796,9 @@ def read_items(
             default_language,
             default_corpus,
             single_speaker=single_speaker,
+            score_field=score_field,
         )
-    return _jsonl_items(manifest, split, default_language, default_corpus)
+    return _jsonl_items(manifest, split, default_language, default_corpus, score_field)
 
 
 # ---------------------------------------------------------------------------
@@ -708,6 +836,12 @@ _METRIC_KEYS = (
     "f0_p95_hz",
     "f0_octave_jump_fraction",
     "audio_sha256",
+    "text_units",
+    "text_unit",
+    "speech_sec",
+    "text_rate",
+    "text_rate_rel",
+    "transcript_score",
 )
 
 
@@ -742,7 +876,68 @@ def measure(
     res["reasons"].extend(text_reasons)
     if text_missing is not None:
         res["missing"]["text"] = text_missing
+    _measure_text_rate(item, res)
+    score_check(item, thresholds, res)
     return res
+
+
+def _measure_text_rate(item: Item, res: dict[str, Any]) -> None:
+    """``text_units`` / ``speech_sec`` / ``text_rate`` of one row.
+
+    The comparison with the speaker's median needs every row and is made by
+    ``_apply_text_rate``. A row that cannot be measured gets the reason in
+    ``not_applicable`` (nothing to measure) or ``missing`` (not measured).
+    """
+    metrics, missing = res["metrics"], res["missing"]
+    not_applicable = res["not_applicable"]
+    if not item.has_text or not normalize_text(item.text):
+        not_applicable["text_rate"] = "no_text"
+        return
+    lang = _primary_language(item.language)
+    if lang not in KANA_LANGUAGES and lang not in CHAR_LANGUAGES:
+        not_applicable["text_rate"] = "no_counter"
+        return
+    duration, active = metrics["duration_sec"], metrics["active_fraction"]
+    if duration is None or active is None:
+        missing["text_rate"] = missing.get("audio") or missing.get(
+            "silence", "no_audio_measurement"
+        )
+        return
+    if not active:
+        not_applicable["text_rate"] = "silent"
+        return
+    metrics["speech_sec"] = duration * active
+    try:
+        counted = count_text_units(item.text, item.language)
+    except Exception as exc:  # noqa: BLE001 — recorded, never fatal
+        message = str(exc) if isinstance(exc, RuntimeError) else ""
+        missing["text_rate"] = (
+            message
+            if message.startswith("pyopenjtalk_unavailable")
+            else f"error: {type(exc).__name__}"
+        )
+        return
+    if counted is None or counted[0] <= 0:
+        not_applicable["text_rate"] = "no_text"
+        return
+    metrics["text_units"], metrics["text_unit"] = counted
+    metrics["text_rate"] = counted[0] / metrics["speech_sec"]
+
+
+def score_check(item: Item, thresholds: Thresholds, res: dict[str, Any]) -> None:
+    """``transcript_score`` from ``--transcript-score-field`` and its reasons."""
+    if thresholds.transcript_score_field is None:
+        return
+    score = item.transcript_score
+    if score is None:
+        res["missing"]["transcript_score"] = item.transcript_score_missing or "no_field"
+        return
+    res["metrics"]["transcript_score"] = score
+    low, high = thresholds.min_transcript_score, thresholds.max_transcript_score
+    if low is not None and score < low:
+        res["reasons"].append("transcript_score_low")
+    if high is not None and score > high:
+        res["reasons"].append("transcript_score_high")
 
 
 def _measure_audio(
@@ -1030,6 +1225,51 @@ def _apply_duplicates(
     }
 
 
+def _apply_text_rate(
+    items: list[Item], results: list[dict[str, Any]], thresholds: Thresholds
+) -> None:
+    """``text_rate_rel`` against the median rate of the row's speaker.
+
+    Speakers are grouped by corpus, language and speaker id across splits.
+    A group is judged when it has at least ``min_rate_utterances`` rows with
+    a transcript, a counter and measured audio, and as many measured rates.
+    Otherwise its rows with a rate are ``few_utterances``; so are the rows
+    whose count is missing (no pyopenjtalk) when the group is too small even
+    with them, so that the record of a small speaker does not depend on an
+    optional package.
+    """
+    eligible: dict[tuple[str, str, str], list[int]] = defaultdict(list)
+    for i, (item, res) in enumerate(zip(items, results, strict=True)):
+        if "text_rate" in res["not_applicable"]:
+            continue
+        if res["metrics"]["speech_sec"] is None:
+            continue  # audio not measured: missing already
+        key = (item.corpus, _primary_language(item.language), item.speaker)
+        eligible[key].append(i)
+    minimum = thresholds.min_rate_utterances
+    for members in eligible.values():
+        rates = [
+            results[i]["metrics"]["text_rate"]
+            for i in members
+            if results[i]["metrics"]["text_rate"] is not None
+        ]
+        if len(members) < minimum or len(rates) < minimum:
+            for i in members:
+                if len(members) < minimum or results[i]["metrics"]["text_rate"]:
+                    results[i]["missing"].pop("text_rate", None)
+                    results[i]["not_applicable"]["text_rate"] = "few_utterances"
+            continue
+        median = float(np.median(rates))
+        for i in members:
+            rate = results[i]["metrics"]["text_rate"]
+            if rate is None or median <= 0.0:
+                continue
+            rel = rate / median
+            results[i]["metrics"]["text_rate_rel"] = rel
+            if rel < thresholds.min_text_rate_rel:
+                results[i]["reasons"].append("text_rate_low")
+
+
 def _group_stats(records: list[dict[str, Any]], key: str) -> dict[str, Any]:
     groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for r in records:
@@ -1197,6 +1437,47 @@ def _parser() -> argparse.ArgumentParser:
             "removing punctuation, symbols and spaces (default: %(default)s)"
         ),
     )
+    p.add_argument(
+        "--min-text-rate-rel",
+        type=float,
+        default=d.min_text_rate_rel,
+        help=(
+            "review (text_rate_low) a row whose speaking rate (kana for ja, "
+            "characters otherwise, per second of active audio) is below this "
+            "share of its speaker's median: a transcript that covers only "
+            "part of the audio. 0 turns the reason off (default: %(default)s)"
+        ),
+    )
+    p.add_argument(
+        "--min-rate-utterances",
+        type=int,
+        default=d.min_rate_utterances,
+        help=(
+            "judge the speaking rate only for speakers with at least this "
+            "many measured rows (default: %(default)s)"
+        ),
+    )
+    p.add_argument(
+        "--transcript-score-field",
+        metavar="NAME",
+        default=d.transcript_score_field,
+        help=(
+            "read a transcript score from this manifest field (CML-TTS "
+            "levenshtein, an external ASR CER); rows without it are missing"
+        ),
+    )
+    p.add_argument(
+        "--min-transcript-score",
+        type=float,
+        default=d.min_transcript_score,
+        help="review (transcript_score_low) below this score (a similarity)",
+    )
+    p.add_argument(
+        "--max-transcript-score",
+        type=float,
+        default=d.max_transcript_score,
+        help="review (transcript_score_high) above this score (an error rate)",
+    )
     p.add_argument("--max-edge-silence", type=float, default=d.max_edge_silence_sec)
     p.add_argument(
         "--min-f0-voiced-fraction", type=float, default=d.min_f0_voiced_fraction
@@ -1224,6 +1505,11 @@ def _thresholds(args: argparse.Namespace) -> Thresholds:
         snr_max_active_fraction=args.snr_max_active_fraction,
         min_noise_flatness=args.min_noise_flatness,
         min_text_chars=args.min_text_chars,
+        min_text_rate_rel=args.min_text_rate_rel,
+        min_rate_utterances=args.min_rate_utterances,
+        transcript_score_field=args.transcript_score_field,
+        min_transcript_score=args.min_transcript_score,
+        max_transcript_score=args.max_transcript_score,
         max_edge_silence_sec=args.max_edge_silence,
         min_f0_voiced_fraction=args.min_f0_voiced_fraction,
         max_f0_octave_jump_fraction=args.max_f0_octave_jump_fraction,
@@ -1260,6 +1546,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _error("give --dataset-dir or --manifest")
     if args.jobs < 1:
         return _error("--jobs must be >= 1")
+    if args.min_rate_utterances < 1:
+        return _error("--min-rate-utterances must be >= 1")
+    if args.transcript_score_field is None and (
+        args.min_transcript_score is not None or args.max_transcript_score is not None
+    ):
+        return _error(
+            "--min-transcript-score / --max-transcript-score need "
+            "--transcript-score-field"
+        )
 
     output: Path = args.output
     summary_path: Path = args.summary or output.with_name(
@@ -1275,6 +1570,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.default_language,
             args.default_corpus,
             single_speaker=args.single_speaker,
+            score_field=args.transcript_score_field,
         )
         items.extend(rows)
         inputs_info.append(
@@ -1316,6 +1612,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 res["missing"]["f0"] = f0_missing
 
     duplicates = _apply_duplicates(items, results)
+    _apply_text_rate(items, results, thresholds)
 
     tool = {
         "name": TOOL_NAME,
