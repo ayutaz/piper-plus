@@ -17,13 +17,15 @@ The workflow supplies a protected ``workflow_run`` event, or -- when
 a run id whose current state is read from the API. Tests inject the GitHub
 CLI runner; no test invokes GitHub or writes an Issue.
 
-A first-attempt dev push failure whose every failed job never got a runner
-is left to ``rerun-runner-cancels.yml`` (#1100): it re-runs the jobs, and
-``rerun-runner-cancels-followup.yml`` (every 5 minutes, without holding a
-runner while the re-run goes) dispatches this reporter with the run id once
-the re-run finished or 180 minutes passed. The hand-back does not rely on
-a ``workflow_run`` event for the re-run; when one arrives as well (run
-51855416778 did), both report the same run and the table keeps one row.
+A first-attempt dev push or schedule failure whose every failed job never
+got a runner is left to ``rerun-runner-cancels.yml`` (#1100): it re-runs the
+jobs, and ``rerun-runner-cancels-followup.yml`` (every 5 minutes, without
+holding a runner while the re-run goes) dispatches this reporter with the
+run id once the re-run finished or 180 minutes passed. A handed-back
+schedule run keeps ``event: schedule`` in the API, so it goes to its
+``(schedule)`` row. The hand-back does not rely on a ``workflow_run`` event
+for the re-run; when one arrives as well (run 51855416778 did), both report
+the same run and the table keeps one row.
 
 A row is marked ``no_runner`` when every failed job of the run's latest
 attempt never got a runner, on either path (#1397), and also when another

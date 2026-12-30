@@ -12,11 +12,12 @@
 # This workflow re-runs the failed jobs of such a run once:
 #   * `classify` (read-only token) runs scripts/classify_runner_cancels.py
 #     from dev. It answers rerun=true only for a pull_request run, or a push
-#     to dev that no newer dev push run of the same workflow covers, on its
-#     first attempt, whose every failed job was cancelled with no runner, no
-#     steps and the "not acquired by Runner" annotation (a newer push cancels
-#     queued jobs with the same shape but another annotation). A job that
-#     ran steps and failed is never re-run automatically.
+#     or schedule run on dev that no newer dev run of the same workflow and
+#     event covers, on its first attempt, whose every failed job was
+#     cancelled with no runner, no steps and the "not acquired by Runner"
+#     annotation (a newer push cancels queued jobs with the same shape but
+#     another annotation). A job that ran steps and failed is never re-run
+#     automatically.
 #     When the same workflow already has a newer dev push run (queued, in
 #     progress or completed), the old run is "superseded": that run checks a
 #     tree containing this commit and reports its own failure, so the old run
@@ -26,6 +27,13 @@
 #     (G2P WASM CI, Cache Warm, ...) -- the run is re-run. Measured on
 #     2026-12-24: 15 of the 16 table rows were runner cancels of a commit
 #     that was no longer the dev head and so were never re-run.
+#     A schedule run is superseded only by a newer schedule run of the
+#     workflow: the macOS Python versions but 3.13 of python-tests,
+#     rust-tests and G2P Python CI run on the nightly schedule only, and the
+#     notifier keeps their failures in a `(schedule)` row that a push run
+#     never updates. Two nights in a row (runs 52639923283, 52648931614)
+#     every macOS job was cancelled for want of a runner, so the nightly
+#     macOS check did not run at all until schedules were re-run too.
 #   * `rerun` checks the attempt again, calls `rerun-failed-jobs` and
 #     dispatches rerun-runner-cancels-followup.yml as a `follow run <id>`
 #     marker, then ends. It does NOT wait for the re-run. A re-run started
@@ -41,13 +49,14 @@
 #     5 minutes (scripts/follow_runner_reruns.py): once the re-run finished it
 #     re-runs the gate run behind `required-gate/all-workflows` (pull
 #     requests) or dispatches dev-failure-notifier.yml with the run id (dev
-#     pushes). Attempt 2 is never re-run, so a runner shortage that persists
-#     stays red for a human. When someone else re-runs the run between the
-#     check and the POST, GitHub answers HTTP 403 "already running"; the job
-#     then marks that re-run for the follow-up instead of failing.
-#   * `handoff` (dev pushes) dispatches dev-failure-notifier.yml with the run
-#     id right away when there is nothing to follow: classification failed,
-#     or `rerun` failed. The notifier stands down for a runner-only first
+#     pushes and schedules). Attempt 2 is never re-run, so a runner shortage
+#     that persists stays red for a human. When someone else re-runs the run
+#     between the check and the POST, GitHub answers HTTP 403 "already
+#     running"; the job then marks that re-run for the follow-up instead of
+#     failing.
+#   * `handoff` (dev pushes and schedules) dispatches dev-failure-notifier.yml
+#     with the run id right away when there is nothing to follow:
+#     classification failed, or `rerun` failed. The notifier stands down for a runner-only first
 #     attempt and reports the run it is handed as usual. A superseded run is
 #     not handed back. workflow_dispatch is the one way GITHUB_TOKEN can
 #     start that workflow.
@@ -59,7 +68,8 @@
 # tests/scripts/test_rerun_runner_cancels_workflow.py fails on any drift, and
 # the gate's own contract test keeps that list complete. Unlike the gate,
 # dev runs are not ignored (`branches-ignore: [main]`); the job `if:` drops
-# schedules and other branches before any runner starts.
+# other branches, other events (workflow_dispatch, ...) and forks before any
+# runner starts.
 
 name: Rerun runner-unassigned cancels
 
@@ -141,7 +151,8 @@ jobs:
       github.event.workflow_run.conclusion == 'failure'
       && github.event.workflow_run.run_attempt == 1
       && (github.event.workflow_run.event == 'pull_request'
-          || (github.event.workflow_run.event == 'push'
+          || ((github.event.workflow_run.event == 'push'
+               || github.event.workflow_run.event == 'schedule')
               && github.event.workflow_run.head_branch == 'dev'
               && github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-24.04
@@ -212,21 +223,22 @@ jobs:
           # The re-run's workflow_run event is not relied on (GITHUB_TOKEN). Do not wait
           # here: the `follow run <id>` marker makes the scheduled follow-up
           # re-run the gate (pull requests) or hand the run to the notifier
-          # (dev pushes) once the re-run finished.
+          # (dev pushes and schedules) once the re-run finished.
           gh workflow run rerun-runner-cancels-followup.yml --repo "${GITHUB_REPOSITORY}" --ref dev \
             -f mark=follow -f run_id="${RUN_ID}"
           echo "::notice::Marked run ${RUN_ID} for Follow runner-cancel re-runs"
 
   handoff:
-    # dev pushes only, when nothing will follow the run: classification
-    # failed (or wrote handoff=true without a re-run, an API error), or
-    # `rerun` failed. A re-run that was marked is handed back by the
+    # dev pushes and schedules only, when nothing will follow the run:
+    # classification failed (or wrote handoff=true without a re-run, an API
+    # error), or `rerun` failed. A re-run that was marked is handed back by the
     # follow-up workflow once it finished. A superseded run writes
     # handoff=false: the newer dev run of the workflow reports for it.
     needs: [classify, rerun]
     if: >-
       always()
-      && github.event.workflow_run.event == 'push'
+      && (github.event.workflow_run.event == 'push'
+          || github.event.workflow_run.event == 'schedule')
       && ((needs.classify.outputs.handoff == 'true' && needs.classify.outputs.rerun != 'true')
           || needs.classify.result == 'failure'
           || needs.rerun.result == 'failure')

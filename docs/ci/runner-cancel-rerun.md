@@ -3,28 +3,31 @@
 GitHub が hosted runner (多くは `macos-latest`) を割り当てられないまま、ジョブを
 「The job was not acquired by Runner of type hosted even after multiple
 attempts」で cancel することがあります。この場合 run は `failure` で終わり、
-必須の `required-gate/all-workflows` も赤になります (#1100)。`dev` への push の
-run では、`Dev failure notifier` が `[ci-failure]` Issue に載せます
+必須の `required-gate/all-workflows` も赤になります (#1100)。`dev` の push と
+schedule の run では、`Dev failure notifier` が `[ci-failure]` Issue に載せます
 (2026-12-17 時点、workflow ごとに Issue を作っていたころの open 13 件中 12 件がこの
 原因でした。今は 1 件の Issue の表です)。
 
 `.github/workflows/rerun-runner-cancels.yml` (workflow 名
 `Rerun runner-unassigned cancels`) は、この理由だけで落ちた pull request の run と
-`dev` への push の run について、失敗したジョブを **1 回だけ** 自動で再実行し、
-再実行の結果を gate と notifier に届けます。
+`dev` の push / schedule の run について、失敗したジョブを **1 回だけ** 自動で
+再実行し、再実行の結果を gate と notifier に届けます。
 
 ## 再実行する条件
 
 次のすべてを満たすときだけ再実行します。判定は
 `scripts/classify_runner_cancels.py` が行います。
 
-- `failure` で完了していて、次のどちらかである。
+- `failure` で完了していて、次のどれかである。
   - `pull_request` の run。
   - `dev` への `push` の run で、同じ repository のもの、かつ同じ workflow の
     より新しい `dev` への push の run が無いもの (下記「新しい run がある dev の
     run」)。commit が今の `dev` の先頭のときも、先頭でなくても `paths` の都合で
     新しい run が無いとき (G2P WASM CI、Cache Warm など) も、再実行します。
-    fork やほかの branch、`schedule` は対象外です。
+  - `dev` の `schedule` の run で、同じ repository のもの、かつ同じ workflow の
+    より新しい schedule の run が無いもの。push の run があっても置き換えません
+    (下記)。
+  - fork やほかの branch、`workflow_dispatch` などほかの event は対象外です。
 - 1 回目の attempt (`run_attempt == 1`) である。2 回目以降は再実行しない。
 - 失敗・cancel したジョブのうち少なくとも 1 つが「ランナー未割り当て」である。
   - `conclusion` が `cancelled`、`runner_name` が空、`runner_id` が 0、`steps` が 0 件。
@@ -41,11 +44,18 @@ run では、`Dev failure notifier` が `[ci-failure]` Issue に載せます
 
 ## 新しい run がある dev の run
 
-失敗したジョブがすべてランナー未割り当ての、`dev` への push の 1 回目の
-attempt について、`classify` は同じ workflow (同じ `workflow_id`) の
-`dev` への push の run を `GET /actions/workflows/{id}/runs?branch=dev&event=push`
+失敗したジョブがすべてランナー未割り当ての、`dev` の push / schedule の 1 回目の
+attempt について、`classify` は同じ workflow (同じ `workflow_id`) の、**同じ
+event の** `dev` の run を `GET /actions/workflows/{id}/runs?branch=dev&event=<push|schedule>`
 で 1 回だけ読み (新しい順に 20 件)、`run_number` がこの run より大きい run が
 あるかを見ます。状態は問いません (queued / in_progress / completed)。
+
+schedule の run は、より新しい schedule の run だけが置き換えます。push の run は
+置き換えません。`python-tests` / `rust-tests` / `G2P Python CI` の macOS の
+Python の版 (3.13 以外) は毎晩の schedule でしか回らず
+([PR と dev で回す matrix](pr-vs-dev-matrix.md))、notifier も schedule の失敗を
+push とは別の `(schedule)` の行に載せ、その行は schedule の run でしか更新しない
+ためです。逆に、push の run も schedule の run では置き換えません。
 
 - **ある**: その run がこの commit を含む tree を確かめ、失敗すれば自分で
   notifier に報告します。古い run は再実行せず、`handoff=false` として
@@ -60,6 +70,9 @@ attempt について、`classify` は同じ workflow (同じ `workflow_id`) の
 2026-12-24 時点の `[ci-failure]` の表 16 行のうち 15 行は、macOS arm64 の
 runner 不足でランナー未割り当てのまま cancel された run で、cancel の時点で
 commit がもう `dev` の先頭ではなかったため再実行されずに残っていました。
+schedule の run は以前は対象外で、2 晩続けて (run 52639923283、52648931614)
+macOS のジョブがすべてランナー未割り当てで cancel され、毎晩の macOS の確認が
+1 回も回らないまま表の `(schedule)` の行に載っていました。
 
 ## 構成と権限
 
@@ -67,7 +80,7 @@ commit がもう `dev` の先頭ではなかったため再実行されずに残
 |-----|------|---------|
 | `classify` | `contents: read` / `actions: read` / `checks: read` | `dev` の `scripts/classify_runner_cancels.py` だけを sparse checkout して判定し、`rerun` と `handoff` を出力する。新しい dev の run の一覧も `actions: read` で読む。API には書き込まない。 |
 | `rerun` | `actions: write` のみ | checkout しない。`run_attempt` がまだ 1 であることを確かめてから `POST /actions/runs/{id}/rerun-failed-jobs` を呼び、後追い用の目印 (`follow run <id>`) を残して終わる。**再実行の完了は待たない** (timeout 5 分)。 |
-| `handoff` | `actions: write` のみ | `dev` への push のときだけ。checkout しない。後を追うものが無いとき (`classify` の失敗・API エラー、`rerun` の失敗) に、すぐ `dev-failure-notifier.yml` を `workflow_dispatch` で起動し、run id を渡す。 |
+| `handoff` | `actions: write` のみ | `dev` の push / schedule のときだけ。checkout しない。後を追うものが無いとき (`classify` の失敗・API エラー、`rerun` の失敗) に、すぐ `dev-failure-notifier.yml` を `workflow_dispatch` で起動し、run id を渡す。 |
 
 ### 後追い (`rerun-runner-cancels-followup.yml`)
 
@@ -97,8 +110,10 @@ commit がもう `dev` の先頭ではなかったため再実行されずに残
   完了 (`updated_at`) より前なら `POST /actions/runs/{id}/rerun`。後なら、その attempt が
   再実行の結果を読んでいるので何もしない。POST が HTTP 403 で、gate がもう動いて
   いれば (ほかの誰かが先に再実行した) それで終わりにします。
-- **dev への push**: 再実行が `completed` になったら、`dev-failure-notifier.yml` を
+- **dev の push / schedule**: 再実行が `completed` になったら、`dev-failure-notifier.yml` を
   `run_id` と `workflow` を渡して `workflow_dispatch` で起動します (以前の `handoff` と同じ入力)。
+  notifier は API から読んだ run の event で行を決めるので、schedule の run は
+  `(schedule)` の行に載ります。
 - **終わらない再実行**: 目印から 180 分 (以前の待ち時間) を過ぎても終わらないとき、
   pull request は error の annotation を出してやめ、dev の run は notifier に渡します
   (notifier は「did not finish」として報告します)。
@@ -107,8 +122,8 @@ commit がもう `dev` の先頭ではなかったため再実行されずに残
 - `workflow_run` は default branch のコードで動き、PR のコードは checkout しない。
   fork からの PR の run も対象になる。
 - `workflows:` は `required_status_check_gate.yml` と同じ一覧にする。ただし gate と
-  違い `dev` の run を除外しない (`branches-ignore: [main]`)。`schedule` やほかの
-  branch の完了は job の `if:` で落とすので、runner は使わない。
+  違い `dev` の run を除外しない (`branches-ignore: [main]`)。ほかの branch・fork・
+  `workflow_dispatch` などの完了は job の `if:` で落とすので、runner は使わない。
   `tests/scripts/test_rerun_runner_cancels_workflow.py` が一致を検査する。
   gate 側の一覧は gate の契約テストが全 pull_request workflow と照合するので、
   pull_request workflow を追加したら **両方の `workflows:` に足す**。
@@ -142,8 +157,8 @@ commit がもう `dev` の先頭ではなかったため再実行されずに残
 
 ## dev の失敗通知との関係
 
-`Dev failure notifier` (`docs/ci/dev-failure-notifier.md`) は、`dev` への push の
-1 回目の attempt が失敗し、その workflow がこの workflow の一覧にあり、失敗ジョブが
+`Dev failure notifier` (`docs/ci/dev-failure-notifier.md`) は、`dev` の push または
+schedule の 1 回目の attempt が失敗し、その workflow がこの workflow の一覧にあり、失敗ジョブが
 すべてランナー未割り当てのとき (`scripts/classify_runner_cancels.py` で同じ判定)、
 Issue に載せずにこの workflow に任せます。次の場合に notifier を
 `workflow_dispatch` で起動し、run id を渡します。
@@ -152,7 +167,7 @@ Issue に載せずにこの workflow に任せます。次の場合に notifier 
 - `classify` が API エラーなどで判定できなかったとき、`rerun` job が失敗したとき。
   `handoff` job がすぐ渡す。
 
-同じ workflow のより新しい `dev` への push の run があるとき (superseded) は
+同じ workflow の、同じ event のより新しい `dev` の run があるとき (superseded) は
 渡しません。その run が自分の結果を報告します。
 
 notifier は API から run の今の状態を読み、失敗なら従来どおり Issue の表に載せる

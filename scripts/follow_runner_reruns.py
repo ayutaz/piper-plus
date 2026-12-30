@@ -31,9 +31,10 @@ a ``done`` marker, the script reads the target run:
   attempt started before the re-run finished (``updated_at``), it is
   re-run; while it is running nothing happens (the next tick looks again).
   A gate attempt that started after the re-run finished already read it.
-* attempt >= 2 and completed, ``push`` to ``dev``: dev-failure-notifier.yml
-  is dispatched with ``run_id`` and ``workflow``, as the old ``handoff`` job
-  did after its wait.
+* attempt >= 2 and completed, ``push`` or ``schedule`` on ``dev``:
+  dev-failure-notifier.yml is dispatched with ``run_id`` and ``workflow``, as
+  the old ``handoff`` job did after its wait. The notifier reads the run's
+  event from the API, so a schedule run goes to its ``(schedule)`` row.
 * not finished yet: left for the next tick. After ``GIVE_UP_MINUTES`` (the
   old wait limit) a pull request gets an error annotation and a dev run is
   handed to the notifier, which reports it as "did not finish".
@@ -65,6 +66,8 @@ from typing import NamedTuple
 GITHUB_API = "https://api.github.com"
 USER_AGENT = "piper-plus-follow-runner-reruns/1.0"
 DEV_BRANCH = "dev"
+# Dev run events the rerun workflow re-runs (its classify job's ``if:``).
+DEV_EVENTS = frozenset({"push", "schedule"})
 FOLLOWUP_WORKFLOW = "rerun-runner-cancels-followup.yml"
 NOTIFIER_WORKFLOW = "dev-failure-notifier.yml"
 GATE_PATH = ".github/workflows/required_status_check_gate.yml"
@@ -129,16 +132,16 @@ def target_rejection(run: dict, repo: str) -> str | None:
     event = run.get("event")
     if event == "pull_request":
         return None
-    if event == "push":
+    if event in DEV_EVENTS:
         if run.get("head_branch") != DEV_BRANCH:
-            return f"push to {run.get('head_branch')!r}, not {DEV_BRANCH}"
+            return f"{event} on {run.get('head_branch')!r}, not {DEV_BRANCH}"
         if {
             _full_name(run.get("repository")),
             _full_name(run.get("head_repository")),
         } != {repo}:
-            return "push run is not from this repository"
+            return f"{event} run is not from this repository"
         return None
-    return f"event is {event!r}, not pull_request or push"
+    return f"event is {event!r}, not pull_request, push or schedule"
 
 
 def rerun_finished(run: dict) -> bool:
@@ -364,7 +367,7 @@ def follow(
                 log(f"run {run_id}: {message}")
             elif step.kind == "handback":
                 log(hand_back(request, repo, run))
-            elif run.get("event") == "push":  # give-up on a dev run
+            elif run.get("event") in DEV_EVENTS:  # give-up on a dev run
                 log(f"::warning::run {run_id}: {step.reason}")
                 log(hand_back(request, repo, run))
             else:  # give-up on a pull request

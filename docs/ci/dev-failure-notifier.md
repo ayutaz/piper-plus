@@ -63,11 +63,11 @@ required gate (`ci-required` / `required-gate/all-workflows`) の判定には
   - `dev` 以外の branch、fork や別 repository からの run。
   - Dependabot が actor の run。
   - `failure` 以外の結論 (`cancelled` / `timed_out` / `skipped` など)。
-  - ランナー未割り当てだけで落ちた push の 1 回目の attempt (下記)。
+  - ランナー未割り当てだけで落ちた push / schedule の 1 回目の attempt (下記)。
 
 ## ランナー未割り当ての cancel は再実行のあとで報告する
 
-`dev` への push の 1 回目の attempt が失敗し、その workflow が
+`dev` の push または schedule の 1 回目の attempt が失敗し、その workflow が
 `rerun-runner-cancels.yml` の一覧にあり、失敗したジョブがすべて「ランナーが
 割り当てられないまま cancel された」ものなら、notifier は Issue に載せません
 (判定は `scripts/classify_runner_cancels.py`、委ねる条件は
@@ -85,10 +85,16 @@ run の今の状態を読み、workflow 名が入力と一致することを確�
 しなかった run は、従来どおり Issue の表に載せます。表には run attempt の欄が
 あります。
 
-同じ workflow のより新しい `dev` への push の run (状態は問わない) があるときは、
+同じ workflow の、同じ event のより新しい `dev` の run (状態は問わない) があるときは、
 `rerun-runner-cancels.yml` は再実行も引き渡しもしません。新しい run がその
 commit を含めて確かめ、失敗なら自分で報告するので、古い run は表に載りません
-(`docs/ci/runner-cancel-rerun.md` の「新しい run がある dev の run」)。
+(`docs/ci/runner-cancel-rerun.md` の「新しい run がある dev の run」)。schedule の
+run を置き換えるのは schedule の run だけで、push の run は置き換えません。
+
+schedule の run の再実行の結果も同じ `workflow_dispatch` で届きます。reporter は
+API から読んだ run の event (`schedule`) で行を決めるので、`<workflow> (schedule)`
+の行に載ります。再実行が成功したときは何も書かず、既にある `(schedule)` の行は、
+次の報告 (どの workflow の報告でもよい) がその attempt の成功を見つけたときに消えます。
 
 判定の API がエラーのときは、ここで直接報告します (fail-closed)。dispatch は
 `dev` の ref からのみ受け付けます。
