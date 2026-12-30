@@ -783,3 +783,50 @@ def test_transcript_checks(content, tmp_path):
     summary = json.loads((out / "audit.summary.json").read_text("utf-8"))
     assert summary["totals"]["reasons"]["text_empty"] == 2
     assert summary["not_applicable"]["snr"]
+
+
+def _audit_ljspeech(tmp_path, lines, *extra):
+    root = tmp_path / "lj"
+    for i in range(len(lines)):
+        _write(root / "wavs" / f"u{i}.wav", _speech_like(seed=i + 1))
+    (root / "metadata.csv").write_text("".join(f"{x}\n" for x in lines), "utf-8")
+    out = tmp_path / "audit.jsonl"
+    assert audit.main(["--dataset-dir", str(root), "--output", str(out), *extra]) == 0
+    records = [json.loads(x) for x in out.read_text("utf-8").splitlines()]
+    summary = json.loads(out.with_name("audit.summary.json").read_text("utf-8"))
+    return records, summary
+
+
+def test_ljspeech_rows_preprocess_rejects_are_invalid(tmp_path):
+    """The rows piper_train.preprocess stops on are not audited as utterances.
+
+    A row of 4 or more columns (the text cannot contain ``|``), and an empty
+    id, text or (3 columns) speaker.
+    """
+    records, summary = _audit_ljspeech(
+        tmp_path,
+        [
+            "u0|spk|Hello there.",
+            "u1|spk|first half|second half.",
+            "|spk|No id.",
+            "u3|spk|",
+            "u4||No speaker.",
+            "u5|  ",
+        ],
+    )
+    assert [r["id"] for r in records] == ["u0"]
+    (source,) = summary["inputs"]
+    assert source["invalid"] == 5, source
+
+
+def test_ljspeech_single_speaker_third_column_is_not_a_speaker(tmp_path):
+    """``--single-speaker``: ``id|text|normalized_text``, as preprocess reads it."""
+    records, _ = _audit_ljspeech(
+        tmp_path,
+        ["u0|raw text|Hello there.", "u1||Normalized only."],
+        "--single-speaker",
+    )
+    assert {r["id"]: (r["speaker"], r["text"]) for r in records} == {
+        "u0": ("unknown", "Hello there."),
+        "u1": ("unknown", "Normalized only."),
+    }
