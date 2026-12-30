@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798654565465,
+  "lastUpdate": 1798665487425,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -7176,6 +7176,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 229,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "8c6490b1d58d4129e0376aed51fd590777018bf3",
+          "message": "feat(train): add zero-shot evaluation metrics from the research branch (#1556)\n\n* feat(train): add zero-shot evaluation metrics from the research branch\n\n- measure_highband_deviation: per-500 Hz energy share above 2.75 kHz,\n  synthesis against the speaker's recordings (abs_mean_db)\n- eval_zs_secs: normalised speaker transfer (cross - floor) /\n  (ceiling - floor) with CAM++ and an optional second encoder, the\n  conditioning reference excluded by path and sha256, and an\n  above-ceiling flag\n- eval_cer: character error rate after NFKC and removing punctuation,\n  spaces and symbols, with whisper-small by default or given transcripts\n- the 16 kHz resampler (soxr HQ as in the research, or torchaudio's\n  kaiser_best as in the runtime) is selectable and recorded, since it\n  moves SECS by up to 0.03\n- the values match the research implementation (8ad1b78c) on the\n  Issue #1443 evaluation audio to 0.0\n\n* test(train): give the SECS CLI test embeddings that rounding cannot flip\n\n- the fake encoder averaged the fbank over time after the front end had\n  already subtracted each bin's mean, so its embedding was zero up to\n  rounding and its direction depended on the platform: on Linux CI one\n  group came out with ceiling <= floor, normalized_transfer null, and the\n  expected mean (np.mean over a list with None) raised TypeError\n- the encoder now pools with the L2 norm over time and projects with\n  bin-centred weights; the speaker clips flip their spectral tilt and the\n  floor clips a mid band every 50 ms, so ceiling - floor is above 1.4 for\n  both resamplers, and the test asserts a margin of 0.5 and no null",
+          "timestamp": "2026-12-31T06:17:06+09:00",
+          "tree_id": "f5db374fc63797721971ed446112d74a8552ab10",
+          "url": "https://github.com/ayutaz/piper-plus/commit/8c6490b1d58d4129e0376aed51fd590777018bf3"
+        },
+        "date": 1798665484932,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.048,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 12.2,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 12.9,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 377,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 227.6,
             "unit": "MB"
           },
           {
