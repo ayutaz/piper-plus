@@ -290,3 +290,53 @@ def mel_speaker_consistency_loss(
 
     loss = F.l1_loss(mean_hat, mean_real) + F.l1_loss(std_hat, std_real)
     return loss
+
+
+# Smallest number of voiced frames for a pitch spread to be measured
+# (--aux-pitch-spread, Issue #1449).
+DEFAULT_MIN_SPREAD_FRAMES = 10
+
+
+def masked_utterance_std(
+    values: torch.Tensor, mask: torch.Tensor, eps: float = 1e-6
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Population std of ``values`` over ``mask`` per utterance, and the count.
+
+    ``values`` / ``mask``: ``[B, 1, T]``. Masked positions may hold anything
+    (NaN included): they are replaced before any arithmetic. Returns ``[B]``
+    tensors.
+    """
+    mask = mask.float()
+    keep = mask > 0
+    values = torch.where(keep, values.float(), torch.zeros_like(values.float()))
+    count = mask.sum(dim=(1, 2))
+    denom = count.clamp(min=1.0)
+    mean = values.sum(dim=(1, 2)) / denom
+    centred = torch.where(keep, values - mean.view(-1, 1, 1), torch.zeros_like(values))
+    var = centred.pow(2).sum(dim=(1, 2)) / denom
+    return (var + eps).sqrt(), count
+
+
+def pitch_spread_loss(
+    pred: torch.Tensor,
+    target: torch.Tensor,
+    voiced_mask: torch.Tensor,
+    min_frames: int = DEFAULT_MIN_SPREAD_FRAMES,
+) -> torch.Tensor:
+    """Mean ``|std(pred) - std(target)|`` over utterances with enough voiced frames.
+
+    ``pred`` / ``target`` / ``voiced_mask``: ``[B, 1, T]`` log F0 (same
+    units) and the frames that are voiced, have F0 data and are not
+    padding. Utterances with fewer than ``max(2, min_frames)`` such frames
+    are left out; with none left the loss is a zero that keeps the graph.
+    """
+    pred_std, count = masked_utterance_std(pred, voiced_mask)
+    with torch.no_grad():
+        target_std, _ = masked_utterance_std(target, voiced_mask)
+    enough = count >= max(2, int(min_frames))
+    # No branch on the data (no host sync): with no utterance left the sum
+    # is a zero that keeps the graph.
+    diff = torch.where(
+        enough, (pred_std - target_std).abs(), torch.zeros_like(pred_std)
+    )
+    return diff.sum() / enough.sum().clamp(min=1)

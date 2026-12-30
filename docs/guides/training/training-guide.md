@@ -590,6 +590,27 @@ uv run python -m piper_train \
 
 Resuming with different `--aux-*` flags is allowed: heads new to the run start from their initial values without optimizer moments, heads no longer requested are dropped, and the generator keeps its optimizer state. Whether the heads improve intonation has not been measured yet; compare against a run without them before adopting them.
 
+#### Pitch spread and pause losses (`--aux-pitch-spread` / `--pause-loss`)
+
+Two more optional training-only losses (Issue #1449). Each can be switched on alone; off (default), training is exactly as before. Neither adds parameters, checkpoint keys or anything to the exported ONNX, so a run can switch them on or off when it resumes.
+
+| Option | Prediction | Teacher | Needs | Loss (logged as) |
+|--------|-----------|---------|-------|------------------|
+| `--aux-pitch-spread` | std of the `--aux-f0` head's log F0 over an utterance's voiced frames | std of the recorded log F0 over the same frames (per-speaker standardised units) | `--aux-f0` and its F0 caches | `\|std_pred - std_rec\|`, mean over utterances with at least 10 voiced frames (`loss_aux_pitch_spread`) |
+| `--pause-loss` | duration predictor's log durations (the stochastic predictor without noise), summed over the tokens of each pause candidate | frames the alignment gives the candidate; present / absent from its silent frames | `phoneme_id_map` in `--dataset-dir/config.json` (no F0) | L1 of `log(1 + frames)`, present and absent candidates weighted equally (`loss_pause`) |
+
+The frame L1 of `--aux-f0` pulls the prediction towards the mean; the spread term asks each utterance to keep its recorded range, and grows for a flattened and an exaggerated contour alike. Frames that are unvoiced, have no F0 data or are padding do not count, and an utterance with fewer than 10 voiced frames is left out.
+
+Pause candidates are found from the phoneme ids alone: the gap between two phonemes that holds a punctuation or word-boundary symbol (space, `,` `.` `;` `:` `!` `?` `…` `—` `–`, Japanese `#` and the CJK forms) or two PAD tokens in a row (Japanese `pau` is written `_`; one PAD between phonemes is only the interleaved padding). BOS, EOS and the runs before the first and after the last phoneme are never candidates, so sentence-final punctuation, whose silence the trimming sets, is not trained. With the built-in phoneme tables and the `zs-v1` base, only Japanese has candidates (`pau` and `#`): the other languages' word-boundary space and punctuation are dropped by preprocessing, so their phoneme ids hold no gap and the loss does nothing for them. Preprocess with `--phoneme-aliases` ([Phoneme aliases](#phoneme-aliases---phoneme-aliases)) to keep them as `#` and two PADs, which are candidates. A candidate is a pause when at least `--pause-min-ms` (default 50 ms) of its frames lie `--pause-silence-db` (default 40 dB) below the utterance's loud level (95th percentile of its frame energies), and not a pause when less than half of that is silent; in between, or when the gap holds a BOS/EOS id, its label is missing and it is left out. The loss trains the duration predictor (and `prosody_proj`), not the text encoder, so it cannot be combined with `--freeze-dp` (which `--resume-from-multispeaker-checkpoint` turns on).
+
+```sh
+uv run python -m piper_train \
+  --dataset-dir /path/to/training_dir/ --batch-size 32 \
+  --aux-f0 --aux-pitch-spread --pause-loss
+```
+
+`--c-aux-pitch-spread` and `--c-pause` (default `1.0` each) weight the losses. Whether either improves intonation or pauses has not been measured yet; compare against a run without them before adopting them.
+
 
 ### Multi-Speaker Fine-Tuning
 

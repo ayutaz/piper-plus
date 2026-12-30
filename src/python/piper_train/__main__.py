@@ -195,6 +195,14 @@ def _non_negative_float(value: str) -> float:
     return number
 
 
+def _positive_float(value: str) -> float:
+    """argparse type for a finite threshold that must be > 0."""
+    number = float(value)
+    if not math.isfinite(number) or number <= 0:
+        raise argparse.ArgumentTypeError(f"must be a finite number > 0, got {value}")
+    return number
+
+
 # Used when --c-band-split-mrd is not given and no resumed run supplies one.
 DEFAULT_C_BAND_SPLIT_MRD = 1.0
 
@@ -377,6 +385,54 @@ def create_parser():
         type=float,
         default=1.0,
         help="Weight of the --aux-energy loss (default: 1.0)",
+    )
+    # Pitch spread / pause losses (Issue #1449). Off by default; off, training
+    # is unchanged. Training only: they add no parameters and nothing to the
+    # exported ONNX.
+    parser.add_argument(
+        "--aux-pitch-spread",
+        action="store_true",
+        default=False,
+        help="Add a loss on each utterance's spread (std) of log F0 over its "
+        "voiced frames, the --aux-f0 head's prediction against the recording, "
+        "so the contour is not flattened. Needs --aux-f0 (and its F0 caches).",
+    )
+    parser.add_argument(
+        "--c-aux-pitch-spread",
+        type=_non_negative_float,
+        default=1.0,
+        help="Weight of the --aux-pitch-spread loss (default: 1.0)",
+    )
+    parser.add_argument(
+        "--pause-loss",
+        action="store_true",
+        default=False,
+        help="Add a loss on the duration predictor's length of each pause "
+        "candidate (punctuation, word boundary, Japanese pau) against the "
+        "aligned frames; candidates whose silence is ambiguous are left out. "
+        "Reads the phoneme_id_map of --dataset-dir; no F0 cache needed. "
+        "Cannot be combined with --freeze-dp.",
+    )
+    parser.add_argument(
+        "--c-pause",
+        type=_non_negative_float,
+        default=1.0,
+        help="Weight of the --pause-loss loss (default: 1.0)",
+    )
+    parser.add_argument(
+        "--pause-silence-db",
+        type=_positive_float,
+        default=40.0,
+        help="--pause-loss: a frame is silent this many dB below the "
+        "utterance's loud level (95th percentile of its frames; default: 40)",
+    )
+    parser.add_argument(
+        "--pause-min-ms",
+        type=_positive_float,
+        default=50.0,
+        help="--pause-loss: shortest silence that counts as a pause; a "
+        "candidate with less than half of it is 'no pause' and one in between "
+        "is left out (default: 50)",
     )
     # Trainer arguments
     parser.add_argument("--accelerator", default="gpu", help="Accelerator to use")
