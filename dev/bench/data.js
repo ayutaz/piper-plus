@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798604220976,
+  "lastUpdate": 1798606395057,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -6852,6 +6852,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 227.3,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "a2e12f564443433e40ee396b455ba1a2ef0f81b6",
+          "message": "fix(train): read every checkpoint and cache with weights_only=True (#1538)\n\n- export / inference / dataset readers pass weights_only=True themselves,\n  so TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1 cannot turn it off; Lightning's\n  load_from_checkpoint goes through a weights_only helper\n- training resume, fine-tuning, --init-from-checkpoint and\n  train_decoder_only read checkpoints with weights_only=True instead of a\n  full unpickler; on POSIX a pickled WindowsPath resolves to pathlib.Path\n- only detect_pqmf_variant --trust-checkpoint still unpickles everything",
+          "timestamp": "2026-12-30T13:47:55+09:00",
+          "tree_id": "1512757aca2e74d5e0304338891cc9bc7fdb8ec1",
+          "url": "https://github.com/ayutaz/piper-plus/commit/a2e12f564443433e40ee396b455ba1a2ef0f81b6"
+        },
+        "date": 1798606392600,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.1026,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 25.5,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 41,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 422.3,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 229,
             "unit": "MB"
           },
           {
