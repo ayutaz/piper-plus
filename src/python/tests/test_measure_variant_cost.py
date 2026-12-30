@@ -238,6 +238,7 @@ def test_memory_probe_does_not_load_torch(tmp_path):
     path = tmp_path / "m.onnx"
     mvc.export_variant(model, path, seed=0)
     feeds = mvc.make_feeds([8], seed=0, n_vocab=TINY["n_vocab"])
+    feeds = mvc.build_model_feeds({"m": path}, feeds, seed=0)["m"]["feeds"]
     mem = mvc.measure_memory(path, feeds, threads=1, warmup=1, runs=1, repeats=1)
     assert mem["torch_loaded"] is False
     assert mem["peak_bytes"] >= mem["model_delta_bytes"] > 0
@@ -295,3 +296,154 @@ def test_memory_growth_keeps_a_transient_peak():
         "after": 125_000_000,
     }
     assert mvc._growth(sample, "peak", "after") == 100_000_000
+
+
+# ---------------------------------------------------------------------------
+# --extra-onnx on every ONNX kind (docs/spec/onnx-io-signature.toml)
+# ---------------------------------------------------------------------------
+
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+_KIND_CASES = json.loads(
+    (_REPO_ROOT / "tests/fixtures/onnx_io_kinds/cases.json").read_text(
+        encoding="utf-8"
+    )
+)
+_AUDIO_CASES = {
+    case["model"].rsplit("/", 1)[-1].removesuffix(".onnx"): case
+    for case in _KIND_CASES["cases"]
+    if case["expect"] == "audio"
+}
+_REPO_MODELS = _KIND_CASES["extra_cases_in_repo"]
+
+
+def _run_extra(tmp_path: Path, models: dict[str, Path], *extra: str) -> dict:
+    out = tmp_path / "out"
+    mvc.main(
+        [
+            "--out-dir",
+            str(out),
+            "--variants",
+            "",
+            "--phoneme-lengths",
+            "8,16",
+            "--warmup",
+            "1",
+            "--runs",
+            "2",
+            "--threads",
+            "1",
+            *extra,
+            *(f"--extra-onnx={name}={model}" for name, model in models.items()),
+        ]
+    )
+    return json.loads((out / "report.json").read_text(encoding="utf-8"))
+
+
+def _declared(model: Path) -> dict[str, list]:
+    import onnxruntime  # noqa: PLC0415
+
+    sess = onnxruntime.InferenceSession(str(model), providers=["CPUExecutionProvider"])
+    return {i.name: i.shape for i in sess.get_inputs()}
+
+
+@pytest.mark.parametrize("case_name", sorted(_AUDIO_CASES))
+def test_extra_onnx_of_every_kind_is_fed_as_declared(tmp_path, case_name):
+    """Every kind the runtimes synthesize with is measured, fed only the
+    inputs its graph declares at the declared width (the legacy 256-wide
+    embedding with its mask, sid, a symbolic width from config.json)."""
+    case = _AUDIO_CASES[case_name]
+    model = _REPO_ROOT / case["model"]
+    report = _run_extra(tmp_path, {"m": model}, "--memory-repeats", "0")
+    v = report["variants"]["m"]
+    assert set(v["fed_inputs"]) == set(case["inputs"])
+    for label in ("8ph", "16ph"):
+        assert v["latency"][label]["samples_out"] > 0
+    width = case["speaker_embedding_width"]
+    assert v["speaker_embedding_dim"] == width
+    if width is not None:
+        assert v["fed_inputs"]["speaker_embedding"]["shape"] == [1, width]
+    if "speaker_embedding_mask" in case["inputs"]:
+        # A real (unit-norm) embedding is fed, so the mask says "use it".
+        assert v["speaker_embedding_mask"] == 1
+        assert v["fed_inputs"]["speaker_embedding_mask"]["dtype"] == "int64"
+
+
+@pytest.mark.parametrize("kind", sorted(_REPO_MODELS))
+def test_extra_onnx_of_the_repository_models(tmp_path, kind):
+    model = _REPO_ROOT / _REPO_MODELS[kind]
+    report = _run_extra(tmp_path, {"m": model}, "--memory-repeats", "0")
+    v = report["variants"]["m"]
+    assert set(v["fed_inputs"]) == set(_declared(model))
+    assert v["latency"]["16ph"]["samples_out"] > 0
+
+
+def test_memory_of_legacy_and_zero_shot_kinds_in_one_run(tmp_path):
+    """Models of different kinds in one run each get their own feed, in the
+    timing loop and in the memory probe (a fresh process per model)."""
+    legacy = _AUDIO_CASES["v1.12-voice-cloning-multilingual-prosody"]
+    zs = _AUDIO_CASES["zero-shot-multilingual-prosody"]
+    report = _run_extra(
+        tmp_path,
+        {
+            "legacy": _REPO_ROOT / legacy["model"],
+            "zs": _REPO_ROOT / zs["model"],
+        },
+        "--memory-repeats",
+        "1",
+    )
+    assert report["variants"]["legacy"]["speaker_embedding_dim"] == 256
+    assert report["variants"]["zs"]["speaker_embedding_dim"] == 192
+    for name in ("legacy", "zs"):
+        assert report["variants"][name]["memory"]["model_delta_bytes"] > 0
+
+
+def test_extra_onnx_with_a_symbolic_width_and_no_config_dim_fails_in_one_line(
+    tmp_path,
+):
+    case = next(
+        c
+        for c in _KIND_CASES["cases"]
+        if c.get("error") == "speaker-embedding-dim-unknown"
+    )
+    with pytest.raises(
+        SystemExit, match=r"piper-plus: speaker_embedding: dim-unknown"
+    ):
+        _run_extra(
+            tmp_path, {"m": _REPO_ROOT / case["model"]}, "--memory-repeats", "0"
+        )
+
+
+def test_extra_onnx_ids_stay_below_the_smallest_vocabulary(tmp_path):
+    """The phoneme ids are shared by every model, so they stay below the
+    smallest ``num_symbols`` (config.json next to an extra ONNX)."""
+    case = _AUDIO_CASES["zero-shot-multilingual-prosody"]
+    config = json.loads(
+        (_REPO_ROOT / case["config"]).read_text(encoding="utf-8")
+    )
+    report = _run_extra(
+        tmp_path, {"m": _REPO_ROOT / case["model"]}, "--memory-repeats", "0"
+    )
+    assert report["conditions"]["n_vocab"] == config["num_symbols"]
+
+
+def test_extra_onnx_with_an_unknown_input_fails_in_one_line(tmp_path):
+    import onnx  # noqa: PLC0415
+    from onnx import TensorProto, helper  # noqa: PLC0415
+
+    graph = helper.make_graph(
+        [helper.make_node("Identity", ["scales"], ["output"])],
+        "unknown-input",
+        [
+            helper.make_tensor_value_info("input", TensorProto.INT64, [1, "n"]),
+            helper.make_tensor_value_info("input_lengths", TensorProto.INT64, [1]),
+            helper.make_tensor_value_info("scales", TensorProto.FLOAT, [3]),
+            helper.make_tensor_value_info("pitch", TensorProto.FLOAT, [1, "n"]),
+        ],
+        [helper.make_tensor_value_info("output", TensorProto.FLOAT, [3])],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 15)])
+    model.ir_version = 8
+    path = tmp_path / "unknown.onnx"
+    onnx.save(model, str(path))
+    with pytest.raises(SystemExit, match=r"pitch"):
+        _run_extra(tmp_path, {"m": path}, "--memory-repeats", "0")

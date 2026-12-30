@@ -319,8 +319,19 @@ def validate_model(
         return False
 
 
+_CONDITIONING_INPUTS = ("sid", "lid", "speaker_embedding", "speaker_embedding_mask")
+
+
 def _create_dummy_inputs(session) -> dict[str, np.ndarray] | None:
-    """ONNXRTセッションからVITS用ダミー入力を生成する。"""
+    """ONNXRTセッションからVITS用ダミー入力を生成する。
+
+    グラフが宣言した入力だけを渡す (docs/spec/onnx-io-signature.toml
+    ``[runtime_feed]``)。sid / lid / speaker_embedding / mask はランタイムと
+    同じ ``ort_utils.build_conditioning_feed`` で作る (埋め込みはグラフの幅の
+    0、mask は 0)。幅が動的な埋め込みや知らない入力では None。
+    """
+    from ..ort_utils import build_conditioning_feed  # noqa: PLC0415
+
     inputs: dict[str, np.ndarray] = {}
     phoneme_length = 50
 
@@ -334,16 +345,18 @@ def _create_dummy_inputs(session) -> dict[str, np.ndarray] | None:
             inputs[name] = np.array([phoneme_length], dtype=np.int64)
         elif name == "scales":
             inputs[name] = np.array([0.4, 1.0, 0.5], dtype=np.float32)
-        elif name == "sid":
-            inputs[name] = np.array([0], dtype=np.int64)
-        elif name == "lid":
-            inputs[name] = np.array([0], dtype=np.int64)
         elif name == "prosody_features":
             inputs[name] = np.zeros([1, phoneme_length, 3], dtype=np.int64)
-        else:
+        elif name not in _CONDITIONING_INPUTS:
             _LOGGER.warning("Unknown input: %s", name)
             return None
 
+    try:
+        inputs.update(build_conditioning_feed(session))
+    except ValueError as e:
+        # A symbolic speaker_embedding width: config.json is not read here.
+        _LOGGER.warning("Could not build the conditioning inputs: %s", e)
+        return None
     return inputs
 
 

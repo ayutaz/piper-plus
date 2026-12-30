@@ -50,7 +50,6 @@ HEAVY_OPS = frozenset(
 )
 CPU = "CPUExecutionProvider"
 CUDA = "CUDAExecutionProvider"
-SPEAKER_EMBEDDING_DIM = 192
 
 
 def normalize_dist(name: str) -> str:
@@ -121,8 +120,36 @@ def tiny_feed() -> dict[str, np.ndarray]:
     return {"x": np.ones((4, 8), dtype=np.float32)}
 
 
-def synthesis_feed(inputs, num_symbols: int, length: int = 24) -> dict:
-    """Inputs for one synthesis, following the model's own input list."""
+def embedding_width(inp, config_dim: int | None) -> int:
+    """Width of a ``speaker_embedding`` input: the graph's static axis, else
+    config.json ``speaker_embedding_dim`` (the rule of
+    ``piper_train.ort_utils.resolve_speaker_embedding_dim``; this script
+    imports no piper_train). Raises ``dim-unknown`` instead of guessing."""
+    shape = getattr(inp, "shape", None) or []
+    axis = shape[1] if len(shape) > 1 else None
+    if isinstance(axis, int) and not isinstance(axis, bool) and axis > 0:
+        return axis
+    if config_dim is None:
+        raise ValueError(
+            "piper-plus: speaker_embedding: dim-unknown (the model's "
+            "speaker_embedding axis is dynamic and config.json has no "
+            "speaker_embedding_dim)"
+        )
+    return config_dim
+
+
+def synthesis_feed(
+    inputs,
+    num_symbols: int,
+    length: int = 24,
+    speaker_embedding_dim: int | None = None,
+) -> dict:
+    """Inputs for one synthesis, following the model's own input list.
+
+    ``speaker_embedding`` has the graph's width (a dynamic axis takes
+    ``speaker_embedding_dim``, from config.json); a declared
+    ``speaker_embedding_mask`` (the legacy v1.12 exports) is 1.
+    """
     rng = np.random.default_rng(987)
     feed = {}
     for inp in inputs:
@@ -137,8 +164,11 @@ def synthesis_feed(inputs, num_symbols: int, length: int = 24) -> dict:
         elif inp.name in ("sid", "lid"):
             feed[inp.name] = np.array([0], dtype=np.int64)
         elif inp.name == "speaker_embedding":
-            v = rng.standard_normal(SPEAKER_EMBEDDING_DIM).astype(np.float32)
+            width = embedding_width(inp, speaker_embedding_dim)
+            v = rng.standard_normal(width).astype(np.float32)
             feed[inp.name] = (v / np.linalg.norm(v))[None, :]
+        elif inp.name == "speaker_embedding_mask":
+            feed[inp.name] = np.ones((1, 1), dtype=np.int64)
         elif inp.name == "prosody_features":
             dtype = np.int64 if "int64" in inp.type else np.float32
             feed[inp.name] = np.zeros((1, length, 3), dtype=dtype)
@@ -237,7 +267,11 @@ def cmd_profile(args) -> None:
     providers, placements = profile_model(
         args.model,
         [CUDA, CPU],
-        lambda inputs: synthesis_feed(inputs, num_symbols),
+        lambda inputs: synthesis_feed(
+            inputs,
+            num_symbols,
+            speaker_embedding_dim=config.get("speaker_embedding_dim"),
+        ),
         args.out,
     )
     report = placement_report(placements)

@@ -1,5 +1,6 @@
 """Tests for FP16 conversion tool."""
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -257,3 +258,43 @@ class TestCLI:
             f"stderr: {result.stderr}"
         )
         assert fp16_path.exists(), "CLI with --validate did not produce output file"
+
+
+# --validate feeds every ONNX kind as its graph declares
+# (docs/spec/onnx-io-signature.toml [runtime_feed]).
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+_KIND_CASES = [
+    case
+    for case in json.loads(
+        (_REPO_ROOT / "tests/fixtures/onnx_io_kinds/cases.json").read_text(
+            encoding="utf-8"
+        )
+    )["cases"]
+    if case["expect"] == "audio"
+    # A symbolic width needs config.json, which --validate does not read.
+    and not isinstance(case["speaker_embedding_dim"], str)
+]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "case", _KIND_CASES, ids=[Path(c["model"]).stem for c in _KIND_CASES]
+)
+def test_dummy_inputs_follow_the_declared_inputs(case):
+    import onnxruntime
+
+    from piper_train.tools.convert_fp16 import _create_dummy_inputs
+
+    session = onnxruntime.InferenceSession(
+        str(_REPO_ROOT / case["model"]), providers=["CPUExecutionProvider"]
+    )
+    inputs = _create_dummy_inputs(session)
+    assert inputs is not None
+    assert set(inputs) == set(case["inputs"])
+    width = case["speaker_embedding_width"]
+    if width is not None:
+        assert inputs["speaker_embedding"].shape == (1, width)
+        assert inputs["speaker_embedding"].dtype == np.float32
+    if "speaker_embedding_mask" in inputs:
+        assert inputs["speaker_embedding_mask"].dtype == np.int64
+        assert inputs["speaker_embedding_mask"].shape == (1, 1)
