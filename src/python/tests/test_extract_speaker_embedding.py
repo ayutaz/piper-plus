@@ -265,15 +265,15 @@ class TestExtractPerUtteranceShortCircuit:
     def test_shard_filter_on_empty_after_skip(self, tmp_path):
         """shard で全件除外されたら extraction なし、update_jsonl=False で jsonl 不変"""
         ds = self._build_dataset(tmp_path, n=4)
-        # utt0 だけ既存。残り 3 件は pt ファイル不在で fail するが、
-        # 埋め込みを持つ発話が 1 件あるので全件失敗にはならない (Issue #1031)
+        # utt0 だけ既存。shard の割り当ては dataset.jsonl の行の番号で決まり
+        # (行 % 8 == 5)、4 行の dataset では shard 5/8 に割り当てる発話は無い。
+        # ほかの shard の発話は数えないので、pt ファイルが無くても失敗にならない
         emb_dir = ds / "speaker_embeddings"
         emb_dir.mkdir()
         (emb_dir / "utt0.npy").touch()
         fake_session = mock.MagicMock()
 
-        # pt ファイル不在の 3 件は shard 前に fail するので extraction なし、
-        # shard=5/num_shards=8 は空。session.run が呼ばれないことを確認したい
+        # 割り当てが空なので抽出は無い。session.run が呼ばれないことを確認したい
         ese.extract_per_utterance(
             session=fake_session,
             dataset_dir=ds,

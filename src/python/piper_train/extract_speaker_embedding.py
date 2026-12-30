@@ -387,21 +387,38 @@ class SpeakerEmbeddingExtractionError(RuntimeError):
 class PerUtteranceSummary:
     """extract_per_utterance の結果。
 
+    extracted / skipped / failed は、この実行の shard に割り当てた発話だけを数える
+    (shard を使わないときは全発話)。
+
     Attributes:
         total: dataset.jsonl の発話数。
+        assigned: この実行の shard に割り当てた発話数 (shard を使わないときは total)。
         extracted: この実行で新しく抽出した発話数。
         skipped: 既存の .npy を使った発話数。
         failed_paths: 抽出に失敗した発話の audio_norm_path (無い発話は空文字)。
+        with_embedding: 実行後に .npy がある発話数 (shard によらず dataset 全体)。
+        shard: この実行の shard の番号。
+        num_shards: shard の数 (1 は shard を使わない)。
     """
 
     total: int
+    assigned: int = 0
     extracted: int = 0
     skipped: int = 0
     failed_paths: list[str] = field(default_factory=list)
+    with_embedding: int = 0
+    shard: int = 0
+    num_shards: int = 1
 
     @property
     def failed(self) -> int:
         return len(self.failed_paths)
+
+    @property
+    def label(self) -> str:
+        if self.num_shards > 1:
+            return f"Shard {self.shard}/{self.num_shards}"
+        return "This run"
 
 
 _MAX_FAILED_PATHS_LOGGED = 10
@@ -412,21 +429,49 @@ def _report_failures(summary: PerUtteranceSummary) -> None:
     if not summary.failed_paths:
         return
     if summary.extracted + summary.skipped == 0:
+        where = (
+            f" of shard {summary.shard}/{summary.num_shards}"
+            if summary.num_shards > 1
+            else ""
+        )
         msg = (
             f"Speaker embedding extraction failed for all {summary.failed} "
-            f"utterance(s); dataset.jsonl was not updated"
+            f"utterance(s){where}; dataset.jsonl was not updated"
         )
         raise SpeakerEmbeddingExtractionError(msg)
     _LOGGER.warning(
         "Speaker embedding extraction failed for %d of %d utterances; "
         "they get no speaker_embedding_path",
         summary.failed,
-        summary.total,
+        summary.assigned,
     )
     for path in summary.failed_paths[:_MAX_FAILED_PATHS_LOGGED]:
         _LOGGER.warning("  failed: %s", path or "(no audio_norm_path)")
     if summary.failed > _MAX_FAILED_PATHS_LOGGED:
         _LOGGER.warning("  ... and %d more", summary.failed - _MAX_FAILED_PATHS_LOGGED)
+
+
+def _log_summary(summary: PerUtteranceSummary) -> None:
+    """この実行の shard の件数と、dataset 全体で埋め込みがある件数を出す。"""
+    missing = summary.assigned - summary.extracted - summary.skipped
+    if missing == 0:
+        status = f"all {summary.assigned} assigned utterances have an embedding"
+    else:
+        status = f"{missing} assigned utterance(s) have no embedding"
+    _LOGGER.info(
+        "%s: %d assigned, %d extracted, %d skipped (existing), %d failed -- %s",
+        summary.label,
+        summary.assigned,
+        summary.extracted,
+        summary.skipped,
+        summary.failed,
+        status,
+    )
+    _LOGGER.info(
+        "Dataset: %d of %d utterances have an embedding",
+        summary.with_embedding,
+        summary.total,
+    )
 
 
 def _write_updated_jsonl(dataset_dir: Path, entries: list[dict]) -> None:
@@ -537,7 +582,18 @@ def extract_per_utterance(
     existing_stems = {p.stem for p in emb_dir.glob("*.npy")}
     _LOGGER.info("Already extracted: %d embeddings (pre-cached)", len(existing_stems))
 
-    summary = PerUtteranceSummary(total=len(entries))
+    # shard の割り当ては、済んだかどうかに関係なく dataset.jsonl の全体の一覧
+    # (index % num_shards == shard) で決める。済んだ発話を除いた残りを分けると、
+    # 起動の時刻が違う shard どうしで割り当てがずれ、どの shard にも入らない
+    # 発話が出る。済んだ発話は、割り当てた後で飛ばす。
+    assigned = set(_filter_for_shard(list(range(len(entries))), shard, num_shards))
+
+    summary = PerUtteranceSummary(
+        total=len(entries),
+        assigned=len(assigned),
+        shard=shard,
+        num_shards=max(num_shards, 1),
+    )
 
     # speaker_embedding_path は .npy がある発話にだけ書く。ここで一度外し、
     # 既存の .npy がある発話と今回抽出できた発話にだけ付け直す。
@@ -546,20 +602,27 @@ def extract_per_utterance(
             "speaker_embeddings/" + stem + ".npy"
         )
 
-    # Build items to extract
+    # Build items to extract. ほかの shard の発話は数えず、既存の .npy があれば
+    # パスだけ付ける (この実行で dataset.jsonl を書くときのため)。
     items_to_extract: list[tuple[int, Path, str]] = []
     for i, utt in enumerate(entries):
         utt.pop("speaker_embedding_path", None)
+        in_shard = i in assigned
         audio_norm_path = utt.get("audio_norm_path")
         if not audio_norm_path:
-            summary.failed_paths.append("")
+            if in_shard:
+                summary.failed_paths.append("")
             continue
         pt_path = Path(audio_norm_path)
         stem = pt_path.stem
 
         if stem in existing_stems:
             _set_embedding_path(i, stem)
-            summary.skipped += 1
+            if in_shard:
+                summary.skipped += 1
+            continue
+
+        if not in_shard:
             continue
 
         if not pt_path.is_absolute():
@@ -573,25 +636,23 @@ def extract_per_utterance(
         items_to_extract.append((i, pt_path, stem))
 
     _LOGGER.info(
-        "To extract: %d, skipped (existing): %d, failed: %d",
+        "%s: %d of %d utterances assigned; to extract: %d, "
+        "skipped (existing): %d, failed: %d",
+        summary.label,
+        summary.assigned,
+        summary.total,
         len(items_to_extract),
         summary.skipped,
         summary.failed,
     )
 
-    if num_shards > 1:
-        before = len(items_to_extract)
-        items_to_extract = _filter_for_shard(items_to_extract, shard, num_shards)
-        _LOGGER.info(
-            "Shard %d/%d: filtered %d -> %d items",
-            shard,
-            num_shards,
-            before,
-            len(items_to_extract),
-        )
+    def _count_with_embedding() -> int:
+        return sum(1 for e in entries if "speaker_embedding_path" in e)
 
     if not items_to_extract:
         _LOGGER.info("All embeddings already extracted (or shard empty)")
+        summary.with_embedding = _count_with_embedding()
+        _log_summary(summary)
         _report_failures(summary)
         if update_jsonl:
             _write_updated_jsonl(dataset_dir, entries)
@@ -651,13 +712,8 @@ def extract_per_utterance(
                 summary.failed,
             )
 
-    _LOGGER.info(
-        "Extraction complete: %d extracted, %d existing, %d failed out of %d total",
-        summary.extracted,
-        summary.skipped,
-        summary.failed,
-        summary.total,
-    )
+    summary.with_embedding = _count_with_embedding()
+    _log_summary(summary)
 
     _report_failures(summary)
 
@@ -736,7 +792,10 @@ def main() -> None:
         "--shard",
         type=int,
         default=0,
-        help="Shard index (0-based) for parallel processing across multiple GPUs",
+        help="Shard index (0-based) for parallel processing across multiple GPUs. "
+        "Utterances are assigned by their line in dataset.jsonl (line %% "
+        "num-shards == shard), whether or not their embedding already exists, so "
+        "shards started at different times still cover every utterance",
     )
     parser.add_argument(
         "--num-shards",
@@ -782,6 +841,13 @@ def main() -> None:
         )
     if args.workers < 1:
         parser.error(f"--workers must be >= 1, got {args.workers}")
+    if args.num_shards < 1:
+        parser.error(f"--num-shards must be >= 1, got {args.num_shards}")
+    if not 0 <= args.shard < args.num_shards:
+        parser.error(
+            f"--shard must be in [0, {args.num_shards}) for --num-shards "
+            f"{args.num_shards}, got {args.shard}"
+        )
 
     # Create ONNX session
     sess_options = onnxruntime.SessionOptions()
