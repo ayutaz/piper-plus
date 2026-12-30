@@ -5,6 +5,7 @@ from pathlib import Path
 
 import torch
 
+from .checkpoint_io import load_from_checkpoint_weights_only
 from .export_onnx import apply_checkpoint_ema
 from .generator_file import save_generator
 from .vits.lightning import VitsModel, synthesizer_kwargs
@@ -53,8 +54,8 @@ def main():
 
     # On the CPU, where the inputs below are built, also for a GPU-saved
     # checkpoint on a machine that sees a GPU (#987).
-    model = VitsModel.load_from_checkpoint(
-        args.checkpoint, dataset=None, map_location="cpu"
+    model = load_from_checkpoint_weights_only(
+        VitsModel, args.checkpoint, dataset=None, map_location="cpu"
     )
     model_g = model.model_g
 
@@ -66,7 +67,7 @@ def main():
     if args.no_ema:
         _LOGGER.info("--no-ema: keeping the checkpoint's raw generator weights")
     else:
-        ckpt = torch.load(args.checkpoint, map_location="cpu")
+        ckpt = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
         apply_checkpoint_ema(model_g, ckpt)
         del ckpt
 

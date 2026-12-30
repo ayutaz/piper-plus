@@ -77,8 +77,8 @@ def load_init_checkpoint(
     allow_missing = list(allow_missing or ())
     allow_unexpected = list(allow_unexpected or ())
     source = str(path)
-    # Trusted checkpoints only (weights_only=False); checkpoint_io maps the
-    # other OS's pathlib classes in hparams.
+    # weights_only=True: a downloaded base never runs code pickled into it;
+    # checkpoint_io maps the other OS's pathlib classes in hparams.
     checkpoint = load_checkpoint(path, mmap=False)
     state_dict = (
         checkpoint.get("state_dict") if isinstance(checkpoint, Mapping) else None

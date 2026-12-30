@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import torch
 
+from .checkpoint_io import load_from_checkpoint_weights_only
 from .tools.convert_fp16 import convert_fp16
 from .vits import commons
 from .vits.commons import (
@@ -197,7 +198,7 @@ def apply_ema_weights(
         Number of parameters applied and skipped.
         ``(0, 0)`` if no EMA state was found in the checkpoint.
     """
-    ckpt = torch.load(checkpoint_path, map_location="cpu")
+    ckpt = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
     ema_state = ckpt.get("ema_generator_state")
 
     if not ema_state or "shadow_params" not in ema_state:
@@ -496,14 +497,16 @@ def load_model_for_export(checkpoint_path: Path) -> tuple[VitsModel, dict]:
     # map_location="cpu": a checkpoint saved during GPU training would come
     # back on cuda:0 where a GPU is visible, while the export builds its dummy
     # inputs on the CPU (#987).
-    model = VitsModel.load_from_checkpoint(
-        checkpoint_path, dataset=None, strict=False, map_location="cpu"
+    # weights_only=True here and below: an export never runs code pickled
+    # into the checkpoint, whatever TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD says.
+    model = load_from_checkpoint_weights_only(
+        VitsModel, checkpoint_path, dataset=None, strict=False, map_location="cpu"
     )
 
     # Load raw checkpoint for _orig_mod stripping, weight_norm remapping, and EMA.
     # Must happen early: fixes restore weights that load_from_checkpoint silently
     # missed, and EMA must be applied BEFORE remove_weight_norm().
-    ckpt = torch.load(checkpoint_path, map_location="cpu")
+    ckpt = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
 
     raw_sd = ckpt.get("state_dict", {})
     model_sd = model.state_dict()

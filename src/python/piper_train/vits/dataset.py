@@ -19,19 +19,31 @@ from torch.utils.data import Dataset
 _LOGGER = logging.getLogger("vits.dataset")
 
 
+_NPY_MAGIC = b"\x93NUMPY"
+
+
 def _load_tensor(path: Path) -> torch.Tensor:
-    """Load a tensor from either numpy (.npy) or torch format."""
+    """Load a tensor from either numpy (.npy) or torch format.
+
+    Neither reader runs pickled code: ``np.load`` refuses object arrays
+    (``allow_pickle=False``) and ``torch.load`` reads with
+    ``weights_only=True``. A .npy saved under another name is recognised by
+    its magic bytes.
+    """
     path = Path(path)
     if path.suffix == ".npy":
-        return torch.from_numpy(np.load(str(path)))
-    try:
-        return torch.load(path, map_location="cpu", weights_only=False)
-    except Exception:
-        # Fallback: try numpy load for .npy files saved with wrong extension
-        return torch.from_numpy(np.load(str(path)))
+        return torch.from_numpy(np.load(str(path), allow_pickle=False))
+    with open(path, "rb") as f:
+        is_npy = f.read(len(_NPY_MAGIC)) == _NPY_MAGIC
+    if is_npy:
+        return torch.from_numpy(np.load(str(path), allow_pickle=False))
+    tensor = torch.load(path, map_location="cpu", weights_only=True)
+    if not isinstance(tensor, torch.Tensor):
+        raise ValueError(
+            f"{path}: expected a saved tensor, got {type(tensor).__name__}"
+        )
+    return tensor
 
-
-_NPY_MAGIC = b"\x93NUMPY"
 
 # Smallest element size a spectrogram cache can use (float16 / bfloat16).
 # Used for the stat-only upper bound in ``PiperDataset.load_dataset``.

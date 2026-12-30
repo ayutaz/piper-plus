@@ -7,6 +7,7 @@ from pathlib import Path
 import librosa
 import torch
 
+from .checkpoint_io import load_from_checkpoint_weights_only
 from .vits.lightning import VitsModel
 from .vits.mel_processing import spectrogram_torch
 from .vits.wavfile import write as write_wav
@@ -50,8 +51,8 @@ def main():
 
     # On the CPU, where the inputs below are built, also for a GPU-saved
     # checkpoint on a machine that sees a GPU (#987).
-    model = VitsModel.load_from_checkpoint(
-        args.checkpoint, dataset=None, map_location="cpu"
+    model = load_from_checkpoint_weights_only(
+        VitsModel, args.checkpoint, dataset=None, map_location="cpu"
     )
     model_g = model.model_g
 

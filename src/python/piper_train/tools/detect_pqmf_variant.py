@@ -180,10 +180,10 @@ def _load_checkpoint(path: pathlib.Path, trust: bool) -> Any:
             raise DetectionError(f"{path}: unreadable TorchScript ({exc})") from exc
 
     if trust:
-        from piper_train.checkpoint_io import load_checkpoint  # noqa: PLC0415
+        from piper_train.checkpoint_io import load_trusted_checkpoint  # noqa: PLC0415
 
         try:
-            return load_checkpoint(path, mmap=zipfile.is_zipfile(path))
+            return load_trusted_checkpoint(path, mmap=zipfile.is_zipfile(path))
         except Exception as exc:  # noqa: BLE001
             raise DetectionError(f"{path}: unreadable checkpoint ({exc})") from exc
 

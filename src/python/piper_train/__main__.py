@@ -11,7 +11,7 @@ from pytorch_lightning.callbacks import ModelCheckpoint
 from pytorch_lightning.loggers import TensorBoardLogger
 from pytorch_lightning.strategies import DDPStrategy
 
-from .checkpoint_io import load_checkpoint
+from .checkpoint_io import load_checkpoint, load_from_checkpoint_weights_only
 from .vits.commons import (
     align_state_dict_keys,
     canonical_state_dict,
@@ -652,9 +652,8 @@ def load_multispeaker_checkpoint(checkpoint_path: str, model: VitsModel) -> None
     _LOGGER.info("Resuming from multispeaker checkpoint: %s", checkpoint_path)
 
     # 1. strict=False でロード（emb_g は自動スキップ）
-    # Trusted checkpoints only (weights_only=False). checkpoint_io maps the
-    # PosixPath / WindowsPath in hparams to pathlib.Path: a ckpt saved on the
-    # other OS cannot be unpickled by a plain torch.load.
+    # weights_only=True; checkpoint_io maps the PosixPath / WindowsPath in
+    # hparams, written on either OS, to a path of this OS.
     checkpoint = load_checkpoint(checkpoint_path, mmap=False)
     # Rejects HiFi-GAN checkpoints and migrates pre-FiLM decoders (issue #616).
     # canonical_state_dict: the fixups match on canonical key names, so a model
@@ -725,7 +724,9 @@ def transfer_single_speaker_checkpoint(checkpoint_path: str, model: VitsModel) -
     ``--pqmf-bank canonical`` replaces it afterwards (issue #1444).
     """
     _LOGGER.debug("Resuming from single-speaker checkpoint: %s", checkpoint_path)
-    model_single = VitsModel.load_from_checkpoint(checkpoint_path, dataset=None)
+    model_single = load_from_checkpoint_weights_only(
+        VitsModel, checkpoint_path, dataset=None
+    )
     g_dict = model_single.model_g.state_dict()
     # NOTE: cond 層 (dec.cond, dp.cond, enc.cond_layer 等) は
     # single/multi-speaker どちらも gin_channels=512 で形状が同一のため
@@ -1233,9 +1234,8 @@ def main():
                 fallback_reason,
             )
 
-            # Trusted checkpoints only (weights_only=False). checkpoint_io maps
-            # the PosixPath / WindowsPath in hparams to pathlib.Path: a ckpt
-            # saved on the other OS cannot be unpickled by a plain torch.load.
+            # weights_only=True; checkpoint_io maps the PosixPath /
+            # WindowsPath in hparams, written on either OS, to a path of this OS.
             checkpoint = load_checkpoint(resume_path, mmap=False)
             normalized_sd, _ = normalize_checkpoint_state_dict(
                 checkpoint["state_dict"],
