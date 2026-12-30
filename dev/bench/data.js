@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798606395057,
+  "lastUpdate": 1798609760962,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -6906,6 +6906,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 229,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "3692d4a28c54e07313a2d15a528d42520b7228eb",
+          "message": "fix(g2p): stress the first vowel of Portuguese falling diphthongs (#1544)\n\n* fix(g2p): stress the first vowel of Portuguese falling diphthongs\n\nポルトガル語の G2P は、母音字を 1 字ずつ別の母音グループに数えていた (ou だけ\n例外)。下降二重母音の 2 つ目の i / u (半母音) が 1 つの音節に数えられ、強勢の\n印 (韻律の A2) が mais の i、muito の i、partiu の u に付いていた。órgão では、\n後ろのチルダが前の鋭アクセントに勝っていた。8 つの実装が同じ数え方だった。\n\n- 下降二重母音 (ai, au, ei, eu, iu, oi, ou, ui、鼻母音の ãe / ão / õe) の\n  2 つ目の母音を前の母音と同じグループに入れ、強勢の候補から外す\n- アクセントのある í / ú、nh の前、鼻音の coda の前、音節末の l / r / z の前、\n  caiu の i は hiato のまま\n- 鋭アクセント・曲アクセントをチルダより優先する\n- 学習側 Python・Python runtime・Rust 2 crate・Go・C#・C++・WASM を同じ規則に\n  そろえ、text_prosody_cases.json に pt の 2 文を足す\n- Go は語末の s を 1 字でなく全部除く (学習側と同じ)\n- 音素列と phoneme ID は変わらない\n\n* ci: refresh the bundle size baseline and allow the Portuguese \"meu\"\n\n- bundle-size-baseline.json の 6 つを、この PR の Bundle size gate が測った\n  observed_bytes にそろえる。piper-plus-g2p-android は前の PR の時点で既に\n  +5.00% にあり、C++ の pt の変更で +5.05% になって ±5% を超えた\n- codespell がテストと fixture のポルトガル語の \"meu\" (my) を \"menu\" の\n  打ち間違いとして拾うので、ほかの言語の語と同じく無視の一覧に足す\n\n* refactor(cs): move the skipped-digraph test of GlidePositions into a helper\n\n- CodeQL (Complex condition) が GlidePositions の \"qu\" / \"gu\"+e/i / \"ou\" の\n  判定を論理演算が多すぎると指摘したので、IsSkippedDigraph に切り出す。\n  振る舞いは変えない (pt のテスト 100 件と TextProsody の 4 件が通る)",
+          "timestamp": "2026-12-30T14:39:05+09:00",
+          "tree_id": "aa3f7f3a9b6b6af1ced19d10063a8b5d98ebb44f",
+          "url": "https://github.com/ayutaz/piper-plus/commit/3692d4a28c54e07313a2d15a528d42520b7228eb"
+        },
+        "date": 1798609759739,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.086,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 21.8,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 23.5,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 561.1,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 228.4,
             "unit": "MB"
           },
           {
