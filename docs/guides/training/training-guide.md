@@ -1255,9 +1255,13 @@ CUDA_VISIBLE_DEVICES="" uv run python -m piper_train.export_onnx \
 `python -m piper_train.export_generator CHECKPOINT.ckpt OUTPUT.pt` saves the
 generator for PyTorch inference without ONNX: its state_dict, the arguments
 that rebuild `SynthesizerTrn` and the checkpoint's `sample_rate` (tensors and
-basic types only, read with `torch.load(weights_only=True)`). Like
-`export_onnx`, it applies the checkpoint's EMA weights (decoder and
-`spk_proj`) when the checkpoint has them; `--no-ema` keeps the raw weights.
+basic types only, read with `torch.load(weights_only=True)`). It reads the
+checkpoint as `export_onnx` does (keys the model does not have are ignored,
+the compatibility fixups are applied, a missing generator weight stops it, and
+the PQMF bank of a `--pqmf-bank canonical` run is saved in the state_dict's
+`dec.pqmf.*` buffers). Like `export_onnx`, it applies the checkpoint's EMA
+weights (decoder and `spk_proj`) when the checkpoint has them; `--no-ema`
+keeps the raw weights.
 
 `python -m piper_train.infer_generator --model OUTPUT.pt --output-dir DIR`
 reads JSONL lines on stdin (`phoneme_ids`, and for multi-speaker models an
@@ -1284,12 +1288,37 @@ of another length, stop before that line is synthesized with
 ### TorchScript file (`export_torchscript`)
 
 `python -m piper_train.export_torchscript CHECKPOINT.ckpt OUTPUT.ts` traces the
-generator's `infer` with `torch.jit.trace`. Like `export_onnx` and
-`export_generator`, it applies the checkpoint's EMA weights (decoder and
-`spk_proj`) when the checkpoint has them; `--no-ema` keeps the raw weights. The
-PQMF bank is the one `export_onnx` exports (a checkpoint of a
-`--pqmf-bank canonical` run gets the canonical bank). The trace passes no
-speaker embedding, so only single-speaker checkpoints can be traced.
+generator's `infer` with `torch.jit.trace`. It reads the checkpoint as
+`export_onnx` does: keys the model does not have (e.g. another discriminator)
+are ignored, every compatibility fixup is applied (`torch.compile`'s
+`_orig_mod.`, the weight-norm key formats, the pre-FiLM decoder, HiFi-GAN
+refused), a generator weight the checkpoint has no value for stops the export,
+and the PQMF bank is the one `export_onnx` exports (a checkpoint of a
+`--pqmf-bank canonical` run gets the canonical bank). Like `export_onnx`, it
+applies the checkpoint's EMA weights (decoder and `spk_proj`) when the
+checkpoint has them; `--no-ema` keeps the raw weights.
+
+The traced model takes the inputs of the ONNX model of the same checkpoint, in
+the same order: `input` (int64 `[1, phonemes]`), `input_lengths` (int64 `[1]`),
+`scales` (float32 `[3]`: noise, length, noise width), then
+`speaker_embedding` (float32 `[1, 192]`) for a multi-speaker model, `lid`
+(int64 `[1]`) for a multilingual model and `prosody_features` (int64
+`[1, phonemes, 3]`) for a prosody model. It returns `(output, durations)`. The
+input names, the sample rate and the PQMF bank record are stored in the archive
+as `piper_train.json` (`torch.jit.load(path, _extra_files={"piper_train.json": ""})`).
+Before saving, the export runs the traced model and `infer` on inputs of
+another length and speed and stops if they differ. A multi-speaker model
+without `spk_proj` cannot be traced and stops with an error.
+
+`python -m piper_train.infer_torchscript --model OUTPUT.ts --output-dir DIR`
+reads JSONL lines on stdin and feeds the recorded inputs by the rules of
+`infer_generator` above (`language_id`, `prosody_features`,
+`speaker_embedding` of the line, the same speaker options), at the recorded
+sample rate unless `--sample-rate` is given. A `.ts` written before the input
+names were recorded is refused with the command that writes it again: its six
+traced inputs (`sid`, `noise_scale`, `length_scale`, `noise_w`) went to the
+wrong parameters of `infer` (the noise scale to the language id, the length
+scale to the noise scale and the noise width to the length scale).
 
 ### Checking the PQMF bank (legacy or canonical)
 

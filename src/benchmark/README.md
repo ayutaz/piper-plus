@@ -30,9 +30,12 @@ echo '{"phoneme_ids": [1, 2, 3], "speaker_id": 0}' \
 `-c` を省略した場合は `<model>.json` を読む。 `speaker_id` は任意
 (single-speaker モデルでは省略する)。
 
-`benchmark_torchscript.py` は `export_torchscript.py` がトレースした 6 引数
-(`sequences`, `sequence_lengths`, `sid`, `noise_scale`, `length_scale`, `noise_w`)
-の署名に合わせて呼び出す。
+`benchmark_torchscript.py` は `export_torchscript.py` が `.ts` に記録した入力名
+(`piper_train.json` の `inputs`。 ONNX の入力と同じ並びで、 `input`, `input_lengths`,
+`scales` に、 モデルが持つときだけ `speaker_embedding` / `lid` / `prosody_features`
+が続く) の順に呼び出す。 `speaker_embedding` と `language_id` は発話の行から読み、
+無ければゼロと言語 0。 `prosody_features` はゼロ。 入力名を記録していない古い
+`.ts` (6 引数の旧署名で、 引数が `infer` の別の引数に渡っていた) は読まずに止まる。
 
 ## 依存の監視
 

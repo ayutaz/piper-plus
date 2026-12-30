@@ -13,6 +13,10 @@ _NOISE_SCALE = 0.667
 _LENGTH_SCALE = 1.0
 _NOISE_W = 0.8
 
+# The input names piper_train.export_torchscript records in the archive.
+_METADATA_FILE = "piper_train.json"
+_FORMAT = "piper_train.torchscript"
+
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -35,21 +39,27 @@ def main() -> None:
     utterances = [json.loads(line) for line in sys.stdin]
 
     start_time = time.monotonic_ns()
-    model = torch.jit.load(args.model)
+    extra = {_METADATA_FILE: ""}
+    model = torch.jit.load(args.model, _extra_files=extra)
     end_time = time.monotonic_ns()
+    metadata = json.loads(extra[_METADATA_FILE] or "null")
+    if not isinstance(metadata, dict) or metadata.get("format") != _FORMAT:
+        sys.exit(
+            f"{args.model} records no input names ({_METADATA_FILE}); write it "
+            "again with `python -m piper_train.export_torchscript`"
+        )
+    input_names = metadata["inputs"]
 
     model.eval()
 
     load_sec = (end_time - start_time) / 1e9
     synthesize_rtf = []
     for utterance in utterances:
-        phoneme_ids = utterance["phoneme_ids"]
-        speaker_id = utterance.get("speaker_id")
         synthesize_rtf.append(
             synthesize(
                 model,
-                phoneme_ids,
-                speaker_id,
+                input_names,
+                utterance,
                 sample_rate,
             )
         )
@@ -65,25 +75,28 @@ def main() -> None:
     )
 
 
-def synthesize(model, phoneme_ids, speaker_id, sample_rate) -> float:
-    text = torch.LongTensor(phoneme_ids).unsqueeze(0)
-    text_lengths = torch.LongTensor([len(phoneme_ids)])
-    sid = torch.LongTensor([speaker_id]) if speaker_id is not None else None
+def model_inputs(input_names, utterance) -> list:
+    """The inputs the file records, from the utterance (defaults: zeros / 0)."""
+    phoneme_ids = utterance["phoneme_ids"]
+    values = {
+        "input": torch.LongTensor(phoneme_ids).unsqueeze(0),
+        "input_lengths": torch.LongTensor([len(phoneme_ids)]),
+        "scales": torch.FloatTensor([_NOISE_SCALE, _LENGTH_SCALE, _NOISE_W]),
+        "lid": torch.LongTensor([utterance.get("language_id") or 0]),
+    }
+    embedding = utterance.get("speaker_embedding")
+    values["speaker_embedding"] = (
+        torch.FloatTensor([embedding]) if embedding is not None else torch.zeros(1, 192)
+    )
+    values["prosody_features"] = torch.zeros(1, len(phoneme_ids), 3, dtype=torch.long)
+    return [values[name] for name in input_names]
+
+
+def synthesize(model, input_names, utterance, sample_rate) -> float:
+    inputs = model_inputs(input_names, utterance)
 
     start_time = time.monotonic_ns()
-    audio = (
-        model(
-            text,
-            text_lengths,
-            sid,
-            torch.FloatTensor([_NOISE_SCALE]),
-            torch.FloatTensor([_LENGTH_SCALE]),
-            torch.FloatTensor([_NOISE_W]),
-        )[0]
-        .detach()
-        .numpy()
-        .squeeze()
-    )
+    audio = model(*inputs)[0].detach().numpy().squeeze()
     end_time = time.monotonic_ns()
 
     audio_sec = len(audio) / sample_rate

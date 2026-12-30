@@ -5,10 +5,9 @@ from pathlib import Path
 
 import torch
 
-from .checkpoint_io import load_from_checkpoint_weights_only
-from .export_onnx import apply_checkpoint_ema
+from .export_onnx import apply_checkpoint_ema, load_model_for_export
 from .generator_file import save_generator
-from .vits.lightning import VitsModel, synthesizer_kwargs
+from .vits.lightning import synthesizer_kwargs
 
 
 _LOGGER = logging.getLogger("piper_train.export_generator")
@@ -50,13 +49,11 @@ def main():
 
     args.checkpoint = Path(args.checkpoint)
     args.output = Path(args.output)
-    args.output.parent.mkdir(parents=True, exist_ok=True)
 
-    # On the CPU, where the inputs below are built, also for a GPU-saved
-    # checkpoint on a machine that sees a GPU (#987).
-    model = load_from_checkpoint_weights_only(
-        VitsModel, args.checkpoint, dataset=None, map_location="cpu"
-    )
+    # As export_onnx: strict=False with every compatibility fixup, a stop when
+    # a generator weight has no value, the PQMF bank of --pqmf-bank canonical
+    # (its buffers are in the saved state_dict), on the CPU (#987).
+    model, ckpt = load_model_for_export(args.checkpoint)
     model_g = model.model_g
 
     # Inference only
@@ -67,12 +64,13 @@ def main():
     if args.no_ema:
         _LOGGER.info("--no-ema: keeping the checkpoint's raw generator weights")
     else:
-        ckpt = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
         apply_checkpoint_ema(model_g, ckpt)
-        del ckpt
+    del ckpt
 
     with torch.no_grad():
         model_g.dec.remove_weight_norm()
+
+    args.output.parent.mkdir(parents=True, exist_ok=True)
 
     # State dict and constructor arguments only, not the pickled module:
     # torch 2.6+ loads with weights_only=True and refuses a module (#1512).

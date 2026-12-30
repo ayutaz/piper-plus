@@ -35,11 +35,10 @@ _TINY_CONFIG = {
 
 @pytest.fixture
 def ema_checkpoint(tmp_path):
-    """A checkpoint whose decoder EMA state differs from its weights.
+    """A single-speaker checkpoint whose decoder EMA state differs from its weights.
 
-    Single-speaker: export_torchscript traces ``infer`` without a speaker
-    embedding, which a multi-speaker generator requires, so only a
-    single-speaker model (no ``spk_proj``) can be traced.
+    The inputs of other configurations (speaker embedding, language id,
+    prosody) are covered by ``test_export_torchscript_inputs.py``.
     """
     from piper_train.vits.lightning import VitsModel
 
