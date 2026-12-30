@@ -86,7 +86,11 @@ class PiperEncoder:
         tokens : list[str]
             IPA token list.
         prosody_list : list[ProsodyInfo | None]
-            Per-token prosody (same length as *tokens*).
+            Per-token prosody (same length as *tokens*). The prosody of a
+            token goes on every phoneme ID the token gives (none for a
+            symbol missing from ``phoneme_id_map``, several for a value
+            with several IDs or a token that stays several characters after
+            the PUA mapping), so each ID carries the prosody of its token.
         eos_token : str
             EOS symbol (default ``"$"``).
 
@@ -96,9 +100,24 @@ class PiperEncoder:
             ``(phoneme_ids, prosody_features)`` where each entry is a
             :class:`ProsodyInfo` with attributes ``a1``, ``a2``, ``a3``
             and padding positions are ``None``.
+
+        Raises
+        ------
+        ValueError
+            If *prosody_list* and *tokens* differ in length.
         """
-        raw_ids = self._tokens_to_raw_ids(tokens)
-        raw_prosody = self._convert_prosody(prosody_list, len(raw_ids))
+        if len(prosody_list) != len(tokens):
+            raise ValueError(
+                f"prosody_list has {len(prosody_list)} entries for "
+                f"{len(tokens)} tokens: one prosody entry per token is needed "
+                "to put each token's prosody on its phoneme IDs"
+            )
+        raw_ids: list[int] = []
+        raw_prosody: list[ProsodyInfo | None] = []
+        for token, prosody in zip(tokens, prosody_list, strict=True):
+            token_ids = self._token_ids(token)
+            raw_ids.extend(token_ids)
+            raw_prosody.extend([prosody] * len(token_ids))
         return self._post_process(raw_ids, raw_prosody, eos_token)
 
     # -----------------------------------------------------------------
@@ -109,36 +128,28 @@ class PiperEncoder:
         """Map token strings -> flat list of phoneme IDs (no padding)."""
         ids: list[int] = []
         for token in tokens:
-            mapped = map_token(token)
-            for ch in mapped:
-                if ch in self._id_map:
-                    ids.extend(self._id_map[ch])
-                else:
-                    if self._strict:
-                        raise KeyError(
-                            f"Unknown phoneme symbol {ch!r} not in phoneme_id_map"
-                        )
-                    _log.warning(
-                        "Unknown symbol %r dropped (not in phoneme_id_map)",
-                        ch,
-                    )
+            ids.extend(self._token_ids(token))
         return ids
 
-    @staticmethod
-    def _convert_prosody(
-        prosody_list: list[ProsodyInfo | None],
-        expected_len: int,
-    ) -> list[ProsodyInfo | None]:
-        """Pass through ProsodyInfo objects, padding with None if needed."""
-        result: list[ProsodyInfo | None] = list(prosody_list)
+    def _token_ids(self, token: str) -> list[int]:
+        """Phoneme IDs of one token: its PUA symbol(s) looked up in the map.
 
-        # If token->id expansion produced more IDs than prosody entries,
-        # pad with None (shouldn't happen with well-formed input, but
-        # be defensive).
-        while len(result) < expected_len:
-            result.append(None)
-
-        return result[:expected_len]
+        A symbol missing from the map is dropped (or raises in strict mode).
+        """
+        ids: list[int] = []
+        for ch in map_token(token):
+            if ch in self._id_map:
+                ids.extend(self._id_map[ch])
+            else:
+                if self._strict:
+                    raise KeyError(
+                        f"Unknown phoneme symbol {ch!r} not in phoneme_id_map"
+                    )
+                _log.warning(
+                    "Unknown symbol %r dropped (not in phoneme_id_map)",
+                    ch,
+                )
+        return ids
 
     @staticmethod
     def prosody_to_dicts(
