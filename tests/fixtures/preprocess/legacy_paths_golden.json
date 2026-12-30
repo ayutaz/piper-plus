@@ -1,5 +1,5 @@
 {
- "_note": "Generated from piper_train.preprocess at dev 120c7ede (before Issue #995) with --skip-audio --max-workers 1 --single-speaker --dataset-name golden --audio-quality medium; piper_version omitted, audio_path reduced to file name.",
+ "_note": "Generated from piper_train.preprocess at dev 120c7ede (before Issue #995) with --skip-audio --max-workers 1 --single-speaker --dataset-name golden --audio-quality medium; piper_version omitted, audio_path reduced to file name. The prosody_features of the multilingual cases were regenerated after PiperEncoder.encode_with_prosody put each token's prosody on the IDs that token produces (the phoneme_ids and config were unchanged).",
  "cases": {
   "ja": {
    "texts": [
@@ -1721,12 +1721,6 @@
       {
        "a1": 0,
        "a2": 0,
-       "a3": 0
-      },
-      null,
-      {
-       "a1": 0,
-       "a2": 0,
        "a3": 2
       },
       null,
@@ -1734,12 +1728,6 @@
        "a1": 0,
        "a2": 0,
        "a3": 2
-      },
-      null,
-      {
-       "a1": 0,
-       "a2": 0,
-       "a3": 0
       },
       null,
       {
@@ -1751,7 +1739,19 @@
       {
        "a1": 0,
        "a2": 0,
-       "a3": 0
+       "a3": 3
+      },
+      null,
+      {
+       "a1": 0,
+       "a2": 2,
+       "a3": 3
+      },
+      null,
+      {
+       "a1": 0,
+       "a2": 2,
+       "a3": 3
       },
       null,
       {
@@ -1924,7 +1924,7 @@
       {
        "a1": 0,
        "a2": 0,
-       "a3": 0
+       "a3": 3
       },
       null,
       {
@@ -2785,30 +2785,30 @@
       {
        "a1": 0,
        "a2": 0,
-       "a3": 0
+       "a3": 5
+      },
+      null,
+      {
+       "a1": 0,
+       "a2": 2,
+       "a3": 5
+      },
+      null,
+      {
+       "a1": 0,
+       "a2": 2,
+       "a3": 5
+      },
+      null,
+      {
+       "a1": 0,
+       "a2": 2,
+       "a3": 5
       },
       null,
       {
        "a1": 0,
        "a2": 0,
-       "a3": 5
-      },
-      null,
-      {
-       "a1": 0,
-       "a2": 2,
-       "a3": 5
-      },
-      null,
-      {
-       "a1": 0,
-       "a2": 2,
-       "a3": 5
-      },
-      null,
-      {
-       "a1": 0,
-       "a2": 2,
        "a3": 5
       },
       null,
@@ -3100,12 +3100,6 @@
       {
        "a1": 0,
        "a2": 0,
-       "a3": 0
-      },
-      null,
-      {
-       "a1": 0,
-       "a2": 0,
        "a3": 7
       },
       null,
@@ -3160,18 +3154,6 @@
       {
        "a1": 0,
        "a2": 0,
-       "a3": 1
-      },
-      null,
-      {
-       "a1": 0,
-       "a2": 0,
-       "a3": 0
-      },
-      null,
-      {
-       "a1": 0,
-       "a2": 0,
        "a3": 6
       },
       null,
@@ -3209,12 +3191,6 @@
        "a1": 0,
        "a2": 0,
        "a3": 6
-      },
-      null,
-      {
-       "a1": 0,
-       "a2": 0,
-       "a3": 0
       },
       null,
       {
@@ -3226,6 +3202,30 @@
       {
        "a1": 0,
        "a2": 2,
+       "a3": 5
+      },
+      null,
+      {
+       "a1": 0,
+       "a2": 0,
+       "a3": 5
+      },
+      null,
+      {
+       "a1": 0,
+       "a2": 0,
+       "a3": 5
+      },
+      null,
+      {
+       "a1": 0,
+       "a2": 0,
+       "a3": 5
+      },
+      null,
+      {
+       "a1": 0,
+       "a2": 0,
        "a3": 5
       },
       null,
@@ -3358,12 +3358,6 @@
       {
        "a1": 0,
        "a2": 0,
-       "a3": 0
-      },
-      null,
-      {
-       "a1": 0,
-       "a2": 0,
        "a3": 4
       },
       null,
@@ -3389,12 +3383,6 @@
        "a1": 0,
        "a2": 0,
        "a3": 4
-      },
-      null,
-      {
-       "a1": 0,
-       "a2": 0,
-       "a3": 0
       },
       null,
       {
@@ -3412,7 +3400,19 @@
       {
        "a1": 0,
        "a2": 0,
-       "a3": 0
+       "a3": 4
+      },
+      null,
+      {
+       "a1": 0,
+       "a2": 2,
+       "a3": 4
+      },
+      null,
+      {
+       "a1": 0,
+       "a2": 2,
+       "a3": 4
       },
       null,
       {
@@ -3423,7 +3423,7 @@
       null,
       {
        "a1": 0,
-       "a2": 2,
+       "a2": 0,
        "a3": 4
       },
       null,
@@ -3553,12 +3553,6 @@
       {
        "a1": 0,
        "a2": 0,
-       "a3": 0
-      },
-      null,
-      {
-       "a1": 0,
-       "a2": 0,
        "a3": 5
       },
       null,
@@ -3590,12 +3584,6 @@
        "a1": 0,
        "a2": 0,
        "a3": 5
-      },
-      null,
-      {
-       "a1": 0,
-       "a2": 0,
-       "a3": 0
       },
       null,
       {
@@ -3631,12 +3619,6 @@
       {
        "a1": 0,
        "a2": 0,
-       "a3": 0
-      },
-      null,
-      {
-       "a1": 0,
-       "a2": 0,
        "a3": 11
       },
       null,
@@ -3679,6 +3661,24 @@
       {
        "a1": 0,
        "a2": 2,
+       "a3": 11
+      },
+      null,
+      {
+       "a1": 0,
+       "a2": 0,
+       "a3": 11
+      },
+      null,
+      {
+       "a1": 0,
+       "a2": 0,
+       "a3": 11
+      },
+      null,
+      {
+       "a1": 0,
+       "a2": 0,
        "a3": 11
       },
       null,
@@ -4534,30 +4534,30 @@
       {
        "a1": 0,
        "a2": 0,
-       "a3": 0
+       "a3": 5
+      },
+      null,
+      {
+       "a1": 0,
+       "a2": 2,
+       "a3": 5
+      },
+      null,
+      {
+       "a1": 0,
+       "a2": 2,
+       "a3": 5
+      },
+      null,
+      {
+       "a1": 0,
+       "a2": 2,
+       "a3": 5
       },
       null,
       {
        "a1": 0,
        "a2": 0,
-       "a3": 5
-      },
-      null,
-      {
-       "a1": 0,
-       "a2": 2,
-       "a3": 5
-      },
-      null,
-      {
-       "a1": 0,
-       "a2": 2,
-       "a3": 5
-      },
-      null,
-      {
-       "a1": 0,
-       "a2": 2,
        "a3": 5
       },
       null,
@@ -4787,12 +4787,6 @@
       {
        "a1": 0,
        "a2": 0,
-       "a3": 0
-      },
-      null,
-      {
-       "a1": 0,
-       "a2": 0,
        "a3": 2
       },
       null,
@@ -4800,12 +4794,6 @@
        "a1": 0,
        "a2": 0,
        "a3": 2
-      },
-      null,
-      {
-       "a1": 0,
-       "a2": 0,
-       "a3": 0
       },
       null,
       {
@@ -4871,12 +4859,6 @@
       {
        "a1": 0,
        "a2": 0,
-       "a3": 0
-      },
-      null,
-      {
-       "a1": 0,
-       "a2": 0,
        "a3": 4
       },
       null,
@@ -4896,17 +4878,35 @@
        "a1": 0,
        "a2": 0,
        "a3": 4
-      },
-      null,
-      {
-       "a1": 0,
-       "a2": 0,
-       "a3": 0
       },
       null,
       {
        "a1": 0,
        "a2": 2,
+       "a3": 8
+      },
+      null,
+      {
+       "a1": 0,
+       "a2": 0,
+       "a3": 8
+      },
+      null,
+      {
+       "a1": 0,
+       "a2": 0,
+       "a3": 8
+      },
+      null,
+      {
+       "a1": 0,
+       "a2": 0,
+       "a3": 8
+      },
+      null,
+      {
+       "a1": 0,
+       "a2": 0,
        "a3": 8
       },
       null,
