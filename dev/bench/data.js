@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798623518763,
+  "lastUpdate": 1798654565465,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -7122,6 +7122,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 214.8,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "50fe4e4ed4a1ba772bf5c895f711de7291f25943",
+          "message": "feat(train): add opt-in pitch spread and pause losses (#1555)\n\n* feat(train): add opt-in pitch spread and pause losses\n\n- --aux-pitch-spread compares, per utterance, the std of the --aux-f0\n  head's predicted log F0 with the recorded one over the same voiced\n  frames (short, unvoiced, missing and padded frames masked), so the L1\n  F0 loss does not flatten the intonation\n- --pause-loss trains the duration predictor's noise-free log durations\n  on pause candidates taken from the phoneme sequence (punctuation and\n  word boundaries between two phonemes, or a double PAD), with presence\n  decided from silent frames under the MAS alignment and undecidable\n  gaps left out; PAD between phonemes and BOS/EOS are never candidates\n- both are off by default; off, the losses, parameters, optimizer, ckpt\n  keys and ONNX stay as they were (tested against the previous code)\n- the quality effect is not measured yet (Issue #1449)\n\n* docs(train): say that pause candidates exist only for Japanese without aliases\n\nThe built-in 173-symbol tables and the zs-v1 base have no word-boundary\nspace or punctuation outside Japanese, so preprocessing drops them and\n--pause-loss finds no candidates for en/zh/es/fr/pt (counted on the\nIssue #1449 comparison data: 8,381 candidates in 4,729 ja utterances,\nnone in the other languages). Point to --phoneme-aliases, which keeps\nthem as # and two PADs, both of which are candidates.",
+          "timestamp": "2026-12-31T03:14:44+09:00",
+          "tree_id": "b213456e7d802d9b184df12da4f29dc008f1afcd",
+          "url": "https://github.com/ayutaz/piper-plus/commit/50fe4e4ed4a1ba772bf5c895f711de7291f25943"
+        },
+        "date": 1798654561721,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0776,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 18.5,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 29.1,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 578,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 229,
             "unit": "MB"
           },
           {
