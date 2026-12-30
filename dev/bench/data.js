@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798586922334,
+  "lastUpdate": 1798604220976,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -6798,6 +6798,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 229,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "303ec0f665b76d46e77647905c33e954370d9e18",
+          "message": "fix(train): assign speaker embedding shards from the whole dataset (#1542)\n\nextract_speaker_embedding --per-utterance --shard は、.npy の無い発話の一覧を\nshard に分けていた。少しずつ違う時刻に始めた shard は別々の一覧を分けるので、\nどの shard にも入らない発話が出た (64 分割で 138,289 件中 36,725 件)。\n\n- 割り当ては dataset.jsonl の行の番号 (行 % num_shards == shard) で決め、\n  済んだ発話は割り当てた後で飛ばす\n- extracted / skipped / failed は自分の shard の中だけで数え、終わりに\n  shard の件数と dataset 全体で埋め込みがある件数を log に出す\n- --shard の範囲外と --num-shards < 1 を usage error にする",
+          "timestamp": "2026-12-30T12:34:45+09:00",
+          "tree_id": "6d7bdd5fba4f9775d0b65481ddf936c1a29c2432",
+          "url": "https://github.com/ayutaz/piper-plus/commit/303ec0f665b76d46e77647905c33e954370d9e18"
+        },
+        "date": 1798604218578,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0681,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 16.4,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 27.4,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 507.8,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 227.3,
             "unit": "MB"
           },
           {
