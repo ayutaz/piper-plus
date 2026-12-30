@@ -1861,3 +1861,606 @@ def test_provenance_rejects_different_synthesis_mode(aqm):
     # synthesis.json before #1441 had no mode: it was plain inference.
     current["provenance"]["synthesis"]["mode"] = "inference"
     aqm.validate_comparison_provenance(current, baseline)
+
+
+# ---------------------------------------------------------------------------
+# #1450: comparing two models under the Q01 conditions
+# ---------------------------------------------------------------------------
+
+
+def _two_sample_manifest(tmp_path):
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "samples": [
+                    {
+                        "id": "ja-001",
+                        "language": "ja",
+                        "category": "short",
+                        "text": "こんにちは",
+                    },
+                    {
+                        "id": "ja-002",
+                        "language": "ja",
+                        "category": "short",
+                        "text": "ありがとう",
+                    },
+                ]
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    return manifest
+
+
+def _embedding_voice(calls, input_names=("input", "speaker_embedding")):
+    class FakeInput:
+        def __init__(self, name):
+            self.name = name
+
+    class FakeSession:
+        @staticmethod
+        def get_inputs():
+            return [FakeInput(name) for name in input_names]
+
+    class FakeVoice:
+        config = types.SimpleNamespace(sample_rate=22050, language_id_map={"ja": 0})
+        session = FakeSession()
+
+        @staticmethod
+        def load(model_path, config_path):
+            return FakeVoice()
+
+        def synthesize(self, text, wav_file, **kwargs):
+            calls.append((text, kwargs))
+            wav_file.setnchannels(1)
+            wav_file.setsampwidth(2)
+            wav_file.setframerate(22050)
+            wav_file.writeframes(b"\x01\x00" * 2205)
+
+    return FakeVoice
+
+
+def _synthesize_argv(manifest, tmp_path, *extra):
+    model = tmp_path / "model.onnx"
+    config = tmp_path / "config.json"
+    model.write_bytes(b"model")
+    config.write_bytes(b"config")
+    return [
+        "synthesize",
+        "--manifest",
+        str(manifest),
+        "--model",
+        str(model),
+        "--config",
+        str(config),
+        "--output-dir",
+        str(tmp_path / "out"),
+        "--languages",
+        "ja",
+        *extra,
+    ]
+
+
+def test_synthesize_cli_feeds_per_sample_speaker_embeddings(aqm, tmp_path, monkeypatch):
+    np = pytest.importorskip("numpy")
+    manifest = _two_sample_manifest(tmp_path)
+    embedding_dir = tmp_path / "embeddings"
+    embedding_dir.mkdir()
+    own = np.arange(4, dtype=np.float32)
+    shared = np.full(4, 0.5, dtype=np.float32)
+    np.save(embedding_dir / "ja-001.npy", own)
+    np.save(tmp_path / "shared.npy", shared)
+    calls = []
+    monkeypatch.setitem(
+        sys.modules,
+        "piper_plus",
+        types.SimpleNamespace(PiperVoice=_embedding_voice(calls)),
+    )
+    argv = _synthesize_argv(
+        manifest,
+        tmp_path,
+        "--speaker-embedding-dir",
+        str(embedding_dir),
+        "--speaker-embedding",
+        str(tmp_path / "shared.npy"),
+    )
+    args = aqm.build_parser().parse_args(argv)
+    assert args.func(args) == 0
+    fed = {text: kwargs["speaker_embedding"] for text, kwargs in calls}
+    assert np.array_equal(fed["こんにちは"], own)
+    assert np.array_equal(fed["ありがとう"], shared)
+    metadata = json.loads(
+        (tmp_path / "out" / "synthesis.json").read_text(encoding="utf-8")
+    )
+    records = {r["id"]: r for r in metadata["samples"]}
+    assert records["ja-001"]["speaker_embedding"] == {
+        "source": "speaker_embedding_dir",
+        "path": str(embedding_dir / "ja-001.npy"),
+        "sha256": aqm.sha256_file(embedding_dir / "ja-001.npy"),
+    }
+    assert records["ja-002"]["speaker_embedding"]["source"] == "speaker_embedding"
+    assert records["ja-002"]["speaker_embedding"]["sha256"] == aqm.sha256_file(
+        tmp_path / "shared.npy"
+    )
+
+
+def test_synthesize_cli_without_embedding_options_is_unchanged(
+    aqm, tmp_path, monkeypatch
+):
+    manifest = _two_sample_manifest(tmp_path)
+    calls = []
+    monkeypatch.setitem(
+        sys.modules,
+        "piper_plus",
+        types.SimpleNamespace(PiperVoice=_embedding_voice(calls)),
+    )
+    args = aqm.build_parser().parse_args(_synthesize_argv(manifest, tmp_path))
+    assert args.func(args) == 0
+    assert all("speaker_embedding" not in kwargs for _, kwargs in calls)
+    metadata = json.loads(
+        (tmp_path / "out" / "synthesis.json").read_text(encoding="utf-8")
+    )
+    assert all("speaker_embedding" not in r for r in metadata["samples"])
+
+
+def test_synthesize_cli_refuses_a_sample_without_an_embedding(
+    aqm, tmp_path, monkeypatch
+):
+    np = pytest.importorskip("numpy")
+    manifest = _two_sample_manifest(tmp_path)
+    embedding_dir = tmp_path / "embeddings"
+    embedding_dir.mkdir()
+    np.save(embedding_dir / "ja-001.npy", np.zeros(4, dtype=np.float32))
+
+    class Boom:
+        def __getattr__(self, name):
+            raise AssertionError("the voice must not load before the check")
+
+    monkeypatch.setitem(sys.modules, "piper_plus", Boom())
+    argv = _synthesize_argv(
+        manifest, tmp_path, "--speaker-embedding-dir", str(embedding_dir)
+    )
+    args = aqm.build_parser().parse_args(argv)
+    with pytest.raises(ValueError, match="ja-002"):
+        args.func(args)
+
+
+def test_synthesize_cli_refuses_embeddings_for_a_model_without_the_input(
+    aqm, tmp_path, monkeypatch
+):
+    np = pytest.importorskip("numpy")
+    manifest = _two_sample_manifest(tmp_path)
+    np.save(tmp_path / "shared.npy", np.zeros(4, dtype=np.float32))
+    calls = []
+    monkeypatch.setitem(
+        sys.modules,
+        "piper_plus",
+        types.SimpleNamespace(
+            PiperVoice=_embedding_voice(calls, input_names=("input", "sid"))
+        ),
+    )
+    argv = _synthesize_argv(
+        manifest, tmp_path, "--speaker-embedding", str(tmp_path / "shared.npy")
+    )
+    args = aqm.build_parser().parse_args(argv)
+    with pytest.raises(ValueError, match="speaker_embedding"):
+        args.func(args)
+    assert calls == []
+
+
+def test_compare_models_skips_only_the_model_and_config_sha(aqm):
+    current = {"provenance": _synthesis_provenance()}
+    baseline = {"provenance": _synthesis_provenance("model-b", "config-b")}
+    with pytest.raises(ValueError, match=r"synthesis\.model\.sha256"):
+        aqm.validate_comparison_provenance(current, baseline)
+    aqm.validate_comparison_provenance(current, baseline, compare_models=True)
+
+
+@pytest.mark.parametrize(
+    ("change", "match"),
+    [
+        (
+            lambda p: p["synthesis"]["deterministic_inference"].update(
+                noise_scale=0.667
+            ),
+            "deterministic_inference",
+        ),
+        (lambda p: p["synthesis"].update(manifest_sha256="other"), "manifest"),
+        (lambda p: p.update(manifest_sha256="other"), "manifest_sha256"),
+        (lambda p: p["synthesis"].update(mode="mas_aligned_prior"), "mode"),
+        (
+            lambda p: p.update(whisper_cpp={"model_sha256": "w-b"}),
+            r"whisper_cpp\.model_sha256",
+        ),
+    ],
+)
+def test_compare_models_still_requires_the_same_evaluation_conditions(
+    aqm, change, match
+):
+    current_prov = _synthesis_provenance()
+    current_prov["whisper_cpp"] = {"model_sha256": "w-a"}
+    baseline_prov = _synthesis_provenance("model-b", "config-b")
+    baseline_prov["whisper_cpp"] = {"model_sha256": "w-a"}
+    change(baseline_prov)
+    with pytest.raises(ValueError, match=match):
+        aqm.validate_comparison_provenance(
+            {"provenance": current_prov},
+            {"provenance": baseline_prov},
+            compare_models=True,
+        )
+
+
+def test_compare_models_requires_synthesis_provenance_on_both_sides(aqm):
+    baseline_prov = _synthesis_provenance("model-b")
+    del baseline_prov["synthesis"]
+    with pytest.raises(ValueError, match="synthesis provenance"):
+        aqm.validate_comparison_provenance(
+            {"provenance": _synthesis_provenance()},
+            {"provenance": baseline_prov},
+            compare_models=True,
+        )
+
+
+def _with_embedding(provenance, sample_id, sha):
+    provenance["synthesis"]["samples"] = [
+        {"id": sample_id, "speaker_embedding": {"sha256": sha, "path": "x.npy"}}
+    ]
+    return provenance
+
+
+@pytest.mark.parametrize("compare_models", [False, True])
+def test_provenance_rejects_a_different_speaker_embedding(aqm, compare_models):
+    model_b = "model-b" if compare_models else "model-a"
+    current = {"provenance": _with_embedding(_synthesis_provenance(), "ja-001", "e1")}
+    baseline = {
+        "provenance": _with_embedding(_synthesis_provenance(model_b), "ja-001", "e2")
+    }
+    with pytest.raises(ValueError, match="speaker_embedding.*ja-001"):
+        aqm.validate_comparison_provenance(
+            current, baseline, compare_models=compare_models
+        )
+    baseline["provenance"]["synthesis"]["samples"][0]["speaker_embedding"]["path"] = (
+        "elsewhere.npy"
+    )
+    baseline["provenance"]["synthesis"]["samples"][0]["speaker_embedding"]["sha256"] = (
+        "e1"
+    )
+    aqm.validate_comparison_provenance(current, baseline, compare_models=compare_models)
+
+
+def test_diff_cli_compare_models(aqm, tmp_path):
+    rows = [_v2_row("en-001", "en", wer=0.0)]
+    argv = _write_diff_inputs(
+        tmp_path,
+        {"schema_version": 2, "provenance": _synthesis_provenance(), "samples": rows},
+        {
+            "schema_version": 2,
+            "provenance": _synthesis_provenance("model-b", "config-b"),
+            "samples": rows,
+        },
+    )
+    with pytest.raises(ValueError, match=r"synthesis\.model\.sha256"):
+        aqm.main(argv)
+    assert aqm.main([*argv, "--compare-models"]) == 0
+    markdown = (tmp_path / "diff.md").read_text(encoding="utf-8")
+    assert "model-b" in markdown and "model-a" in markdown
+
+
+def test_language_report_compare_models_keeps_other_mismatches(aqm):
+    baseline = _report_doc(_six_report_rows())
+    candidate = _report_doc(_six_report_rows(), model_sha="model-b")
+    candidate["provenance"]["synthesis"]["config"]["sha256"] = "config-b"
+    report = aqm.build_language_report(candidate, baseline, compare_models=True)
+    assert report["input_mismatch"] == []
+    assert report["model_comparison"] == {
+        "baseline": {"model_sha256": "model-a", "config_sha256": "config-a"},
+        "candidate": {"model_sha256": "model-b", "config_sha256": "config-b"},
+    }
+    other = _report_doc(_six_report_rows(), manifest_sha="m2", model_sha="model-b")
+    fields = {
+        m["field"]
+        for m in aqm.build_language_report(other, baseline, compare_models=True)[
+            "input_mismatch"
+        ]
+    }
+    assert "manifest_sha256" in fields
+    assert "synthesis.model.sha256" not in fields
+    # Without the flag the report keeps its existing shape.
+    assert "model_comparison" not in aqm.build_language_report(candidate, baseline)
+
+
+def _language_report_argv(tmp_path, candidate, baseline, *extra):
+    baseline_path = tmp_path / "baseline.json"
+    candidate_path = tmp_path / "candidate.json"
+    baseline_path.write_text(json.dumps(baseline))
+    candidate_path.write_text(json.dumps(candidate))
+    return [
+        "language-report",
+        "--metrics",
+        str(candidate_path),
+        "--baseline",
+        str(baseline_path),
+        "--output-json",
+        str(tmp_path / "r.json"),
+        "--output-md",
+        str(tmp_path / "r.md"),
+        *extra,
+    ]
+
+
+def test_language_report_cli_compare_models(aqm, tmp_path):
+    argv = _language_report_argv(
+        tmp_path,
+        _report_doc(_six_report_rows(), model_sha="model-b"),
+        _report_doc(_six_report_rows()),
+    )
+    assert aqm.main(argv) == 2
+    assert aqm.main([*argv, "--compare-models"]) == 0
+    data = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+    assert "--compare-models" in data["argv"]
+    assert data["input_mismatch"] == []
+
+
+def test_wilcoxon_signed_rank_exact_without_ties(aqm):
+    # scipy.stats.wilcoxon([1, 2, 3, -4, 5]) -> p = 0.4375 (W- = 4 of 32).
+    assert aqm.wilcoxon_signed_rank([1, 2, 3, -4, 5]) == pytest.approx(0.4375)
+    assert aqm.wilcoxon_signed_rank([1, 2, 3, 4, 5]) == pytest.approx(0.0625)
+    assert aqm.wilcoxon_signed_rank([-1, -2, -3, -4, -5]) == pytest.approx(0.0625)
+
+
+def test_wilcoxon_signed_rank_ties_zeros_and_large_n(aqm):
+    # Mid-ranks 1.5 1.5 3 5 5 5; W- = 3 -> 10 of 64 sign assignments
+    # (scipy.stats.wilcoxon default: 0.15625). Zeros are dropped.
+    assert aqm.wilcoxon_signed_rank([1, 1, -2, 3, 3, 3]) == pytest.approx(0.15625)
+    assert aqm.wilcoxon_signed_rank([0, 1, 1, -2, 3, 3, 3]) == pytest.approx(0.15625)
+    assert aqm.wilcoxon_signed_rank([0.0, 0.0]) == 1.0
+    assert aqm.wilcoxon_signed_rank([]) is None
+    # n > 50: normal approximation with the tie correction, no continuity
+    # correction (scipy method="approx").
+    big = [1, 1, -2, 3, 3, 3] * 10
+    w_plus = sum(r for r, d in zip(_midranks([abs(x) for x in big]), big) if d > 0)
+    n = len(big)
+    ties = [20, 10, 30]  # |d| = 1 (20 times), 2 (10), 3 (30)
+    var = n * (n + 1) * (2 * n + 1) / 24 - sum(t**3 - t for t in ties) / 48
+    z = (w_plus - n * (n + 1) / 4) / math.sqrt(var)
+    assert aqm.wilcoxon_signed_rank(big) == pytest.approx(
+        math.erfc(abs(z) / math.sqrt(2))
+    )
+
+
+def _midranks(values):
+    order = sorted(range(len(values)), key=lambda i: values[i])
+    ranks = [0.0] * len(values)
+    i = 0
+    while i < len(order):
+        j = i
+        while j + 1 < len(order) and values[order[j + 1]] == values[order[i]]:
+            j += 1
+        for k in range(i, j + 1):
+            ranks[order[k]] = (i + j) / 2 + 1
+        i = j + 1
+    return ranks
+
+
+def test_holm_adjust(aqm):
+    assert aqm.holm_adjust([0.01, 0.04, 0.03, 0.5]) == pytest.approx(
+        [0.04, 0.09, 0.09, 0.5]
+    )
+    assert aqm.holm_adjust([0.6, 0.6]) == pytest.approx([1.0, 1.0])
+    assert aqm.holm_adjust([]) == []
+
+
+def test_percentile_matches_linear_interpolation(aqm):
+    # numpy.percentile([1, 2, 3, 4], [2.5, 97.5]) -> 1.075, 3.925
+    assert aqm._percentile([1.0, 2.0, 3.0, 4.0], 0.025) == pytest.approx(1.075)
+    assert aqm._percentile([1.0, 2.0, 3.0, 4.0], 0.975) == pytest.approx(3.925)
+
+
+def test_paired_bootstrap_ci(aqm):
+    low, high = aqm.paired_bootstrap_ci([0.1, 0.1, 0.1], resamples=200, seed=1)
+    assert low == pytest.approx(0.1) and high == pytest.approx(0.1)
+    # Two pairs: a resampled mean is 0 (1/4), 0.5 (1/2) or 1 (1/4).
+    assert aqm.paired_bootstrap_ci([0.0, 1.0], resamples=2000, seed=1234) == (
+        0.0,
+        1.0,
+    )
+    values = [0.3, -0.1, 0.4, 0.0, 0.2, 0.25, -0.05]
+    first = aqm.paired_bootstrap_ci(values, resamples=500, seed=7)
+    assert first == aqm.paired_bootstrap_ci(values, resamples=500, seed=7)
+    assert first[0] < sum(values) / len(values) < first[1]
+    assert aqm.paired_bootstrap_ci([], resamples=10, seed=1) == (None, None)
+
+
+def test_paired_statistics_per_language_and_metric(aqm):
+    baseline = _report_doc(_six_report_rows())
+    rows = _six_report_rows(**{"ja-1": 0.5, "ja-2": 0.3, "fr-1": 0.2})
+    rows[8]["asr"] = {"status": "asr_failed", "cer": None, "wer": None}  # fr-001
+    rows[8]["metrics"]["wer"] = None
+    candidate = _report_doc(rows)
+    paired = aqm.build_paired_statistics(
+        candidate, baseline, metrics=["cer", "wer"], resamples=2000, seed=1234
+    )
+    assert paired["method"]["resamples"] == 2000
+    assert paired["method"]["seed"] == 1234
+    assert paired["family_size"] == 6
+    ja = paired["languages"]["ja"]["cer"]
+    assert ja["n_pairs"] == 2
+    assert ja["unpaired"] == 0
+    assert ja["mean_difference"] == pytest.approx(0.4)
+    assert ja["ci95"] == pytest.approx([0.3, 0.5])
+    assert ja["p_value"] == pytest.approx(0.5)
+    assert ja["p_holm"] == pytest.approx(1.0)
+    fr = paired["languages"]["fr"]["wer"]
+    assert fr["n_pairs"] == 1
+    assert fr["unpaired"] == 1
+    assert fr["mean_difference"] == 0.0
+    en = paired["languages"]["en"]["wer"]
+    assert en["p_value"] == 1.0
+    assert "cer" not in paired["languages"]["en"]
+
+
+def test_language_report_cli_paired_stats(aqm, tmp_path):
+    argv = _language_report_argv(
+        tmp_path,
+        _report_doc(_six_report_rows(**{"ja-1": 0.5, "ja-2": 0.3})),
+        _report_doc(_six_report_rows()),
+    )
+    assert aqm.main(argv) == 0
+    plain = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+    assert "paired" not in plain["comparison"]
+    assert (
+        aqm.main(
+            [
+                *argv,
+                "--paired-stats",
+                "--paired-metrics",
+                "cer,wer",
+                "--bootstrap-resamples",
+                "300",
+                "--bootstrap-seed",
+                "5",
+            ]
+        )
+        == 0
+    )
+    data = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+    paired = data["comparison"]["paired"]
+    assert paired["method"]["resamples"] == 300
+    assert paired["method"]["seed"] == 5
+    assert paired["languages"]["ja"]["cer"]["n_pairs"] == 2
+    markdown = (tmp_path / "r.md").read_text(encoding="utf-8")
+    assert "Paired differences" in markdown
+    assert "Holm" in markdown
+
+
+def test_paired_stats_needs_a_baseline(aqm, tmp_path):
+    candidate = tmp_path / "candidate.json"
+    candidate.write_text(json.dumps(_report_doc(_six_report_rows())))
+    with pytest.raises(SystemExit):
+        aqm.main(
+            [
+                "language-report",
+                "--metrics",
+                str(candidate),
+                "--output-json",
+                str(tmp_path / "r.json"),
+                "--paired-stats",
+            ]
+        )
+
+
+def _asr_doc(rows):
+    return {"schema_version": 2, "samples": rows}
+
+
+def test_asr_policy_default_changes_nothing(aqm):
+    row = _v2_row("en-001", "en", wer=3.0)
+    row["asr"]["transcript_raw"] = "thank you " * 30
+    doc = _asr_doc([row])
+    before = json.loads(json.dumps(doc))
+    assert aqm.apply_asr_policy(doc) == before
+    assert doc == before
+
+
+def test_asr_policy_caps_the_error_rate(aqm):
+    doc = _asr_doc(
+        [
+            _v2_row("en-001", "en", wer=3.0),
+            _v2_row("ja-001", "ja", cer=1.5),
+            _v2_row("en-002", "en", wer=0.4),
+        ]
+    )
+    capped = aqm.apply_asr_policy(doc, cap_error=1.0)
+    en, ja, en2 = capped["samples"]
+    assert en["asr"]["wer"] == 1.0
+    assert en["metrics"]["wer"] == 1.0
+    assert en["asr"]["error_rate_uncapped"] == 3.0
+    assert ja["asr"]["cer"] == 1.0
+    assert en2["asr"]["wer"] == 0.4
+    assert "error_rate_uncapped" not in en2["asr"]
+    # The input document is not modified.
+    assert doc["samples"][0]["asr"]["wer"] == 3.0
+
+
+def test_asr_policy_marks_a_hallucination_as_missing(aqm):
+    looping = _v2_row("en-001", "en", wer=4.0)
+    looping["asr"]["transcript_raw"] = "thank you " * 30
+    normal = _v2_row("en-002", "en", wer=0.2)
+    normal["asr"]["transcript_raw"] = "the cat sat on the mat"
+    result = aqm.apply_asr_policy(
+        _asr_doc([looping, normal]), hallucination_compression_ratio=2.4
+    )
+    looped, kept = result["samples"]
+    assert looped["asr"]["status"] == "hallucination"
+    assert looped["asr"]["wer"] is None
+    assert looped["metrics"]["wer"] is None
+    assert looped["asr"]["compression_ratio"] > 2.4
+    assert kept["asr"]["status"] == "recognized"
+    assert kept["asr"]["wer"] == 0.2
+    assert aqm._classify_value(looped, "wer") == ("missing", "hallucination")
+
+
+def test_asr_compression_ratio(aqm):
+    assert aqm.asr_compression_ratio("") is None
+    assert aqm.asr_compression_ratio("ああ" * 50) == pytest.approx(20.0)
+    assert aqm.asr_compression_ratio("the cat sat on the mat") < 1.0
+
+
+def test_diff_cli_cap_error(aqm, tmp_path):
+    argv = _write_diff_inputs(
+        tmp_path,
+        {"schema_version": 2, "samples": [_v2_row("en-001", "en", wer=3.0)]},
+        {
+            **_v2_baseline([_v2_row("en-001", "en", wer=0.0)]),
+            "schema_version": 2,
+        },
+    )
+    assert aqm.main(argv) == 0
+    assert "+3.000" in (tmp_path / "diff.md").read_text(encoding="utf-8")
+    assert aqm.main([*argv, "--cap-error", "1.0"]) == 0
+    markdown = (tmp_path / "diff.md").read_text(encoding="utf-8")
+    assert "+1.000" in markdown
+    assert "cap-error 1.0" in markdown
+
+
+def test_language_report_cli_asr_policy(aqm, tmp_path):
+    rows = _six_report_rows()
+    rows[2]["asr"]["transcript_raw"] = "thank you " * 30  # en-001
+    rows[2]["asr"]["wer"] = 5.0
+    rows[2]["metrics"]["wer"] = 5.0
+    argv = _language_report_argv(
+        tmp_path, _report_doc(rows), _report_doc(_six_report_rows())
+    )
+    assert aqm.main(argv) == 0
+    plain = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+    assert "asr_policy" not in plain
+    assert plain["languages"]["en"]["metrics"]["wer"]["mean"] == pytest.approx(2.5)
+    assert (
+        aqm.main(
+            [*argv, "--cap-error", "1.0", "--hallucination-compression-ratio", "2.4"]
+        )
+        == 0
+    )
+    data = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+    assert data["asr_policy"] == {
+        "cap_error": 1.0,
+        "hallucination_compression_ratio": 2.4,
+    }
+    wer = data["languages"]["en"]["metrics"]["wer"]
+    assert wer["n"] == 1
+    assert wer["missing"] == 1
+    assert data["languages"]["en"]["missing_reasons"]["wer"] == {"hallucination": 1}
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "nan", "inf"])
+def test_asr_policy_rejects_non_positive_values(aqm, tmp_path, value):
+    argv = _write_diff_inputs(
+        tmp_path,
+        {"schema_version": 2, "samples": [_v2_row("en-001", "en", wer=0.0)]},
+        _v2_baseline([_v2_row("en-001", "en", wer=0.0)]),
+    )
+    with pytest.raises(SystemExit):
+        aqm.main([*argv, "--cap-error", value])

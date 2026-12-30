@@ -17,6 +17,13 @@ comment 用 markdown に出力する。PESQ-WB / STOI / UTMOS22 は旧baseline s
 * ``synthesize-stubs`` — テスト時に WAV を合成せず、全指標が null (未測定) の
                          metrics.json を書く dry-run。 0.0 は「誤りなし」と
                          読めるので使わない。
+* ``language-report`` — 言語ごとの集計と比較。``--paired-stats`` で発話の対応あり
+                        の差 (bootstrap CI、Wilcoxon、Holm 補正) を足す。
+
+``diff`` / ``language-report`` の ``--compare-models`` は、別々のモデル (例: 選別
+あり・なしで学習した ckpt から出した ONNX) を同じ評価条件で比べる。モデルと
+config の SHA-256 の照合だけを外し、manifest・合成の設定・話者埋め込み・ASR
+の一致は今どおり求める (#1450)。
 
 ASRはローカルのwhisper.cpp CLIと重みを使う。実行できない場合は状態を
 ``missing_asr`` / ``asr_failed`` として記録し、``--allow-missing-deps`` 指定時だけ
@@ -28,9 +35,11 @@ informationalな未測定結果として終了する。
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 import math
+import random
 import re
 import subprocess
 import sys
@@ -38,6 +47,8 @@ import tempfile
 import time
 import unicodedata
 import wave
+import zlib
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -333,6 +344,48 @@ _SYNTHESIS_PROVENANCE_KEYS: tuple[tuple[str, ...], ...] = (
     ("manifest_sha256",),
     ("deterministic_inference",),
 )
+# The identity of the model under test. ``--compare-models`` drops only these
+# from the synthesis comparison; every evaluation condition is still checked.
+_MODEL_IDENTITY_KEYS: frozenset[tuple[str, ...]] = frozenset(
+    {("model", "sha256"), ("config", "sha256")}
+)
+
+
+def _synthesis_keys(*, compare_models: bool) -> tuple[tuple[str, ...], ...]:
+    if not compare_models:
+        return _SYNTHESIS_PROVENANCE_KEYS
+    return tuple(p for p in _SYNTHESIS_PROVENANCE_KEYS if p not in _MODEL_IDENTITY_KEYS)
+
+
+def _speaker_embedding_mismatches(
+    current_synthesis: dict, baseline_synthesis: dict
+) -> list[tuple[str, Any, Any]]:
+    """Samples of both runs fed a different speaker embedding (by SHA-256)."""
+
+    def by_id(synthesis: dict) -> dict[str, Any]:
+        out = {}
+        for record in synthesis.get("samples") or []:
+            if isinstance(record, dict) and "id" in record:
+                out[str(record["id"])] = _nested_get(
+                    record, ("speaker_embedding", "sha256")
+                )
+        return out
+
+    current = by_id(current_synthesis)
+    baseline = by_id(baseline_synthesis)
+    return [
+        (sample_id, baseline[sample_id], current[sample_id])
+        for sample_id in sorted(set(current) & set(baseline))
+        if current[sample_id] != baseline[sample_id]
+    ]
+
+
+def model_identity(document: dict) -> dict[str, Any]:
+    synthesis = (document.get("provenance") or {}).get("synthesis") or {}
+    return {
+        "model_sha256": _nested_get(synthesis, ("model", "sha256")),
+        "config_sha256": _nested_get(synthesis, ("config", "sha256")),
+    }
 
 
 def _nested_get(mapping: Any, path: tuple[str, ...]) -> Any:
@@ -405,8 +458,16 @@ def _sample_error_units(sample: dict) -> frozenset[str]:
     return frozenset(units)
 
 
-def validate_comparison_provenance(current: dict, baseline: dict) -> None:
-    """Reject silently incomparable corpus, synthesis, or recognizer settings."""
+def validate_comparison_provenance(
+    current: dict, baseline: dict, *, compare_models: bool = False
+) -> None:
+    """Reject silently incomparable corpus, synthesis, or recognizer settings.
+
+    ``compare_models`` compares two different models: the model and config
+    SHA-256 may differ, and both runs must record their synthesis so that
+    every other condition (manifest, inference settings, mode, speaker
+    embeddings) can be checked.
+    """
     current_prov = current.get("provenance", {})
     baseline_prov = baseline.get("provenance", {})
     for key in ("manifest_sha256", "languages"):
@@ -435,8 +496,15 @@ def validate_comparison_provenance(current: dict, baseline: dict) -> None:
     # Runs without synthesis.json (legacy baselines, stubs) are not checked.
     current_synthesis = current_prov.get("synthesis")
     baseline_synthesis = baseline_prov.get("synthesis")
+    if compare_models and not (
+        isinstance(current_synthesis, dict) and isinstance(baseline_synthesis, dict)
+    ):
+        raise ValueError(
+            "--compare-models needs synthesis provenance (synthesis.json) in "
+            "both metrics files, to check that only the model differs"
+        )
     if isinstance(current_synthesis, dict) and isinstance(baseline_synthesis, dict):
-        for path in _SYNTHESIS_PROVENANCE_KEYS:
+        for path in _synthesis_keys(compare_models=compare_models):
             if _nested_get(current_synthesis, path) != _nested_get(
                 baseline_synthesis, path
             ):
@@ -446,6 +514,14 @@ def validate_comparison_provenance(current: dict, baseline: dict) -> None:
                 )
         if _synthesis_mode(current_synthesis) != _synthesis_mode(baseline_synthesis):
             raise ValueError("comparison synthesis provenance mismatch: synthesis.mode")
+        embedding_mismatches = _speaker_embedding_mismatches(
+            current_synthesis, baseline_synthesis
+        )
+        if embedding_mismatches:
+            raise ValueError(
+                "comparison synthesis provenance mismatch: speaker_embedding for "
+                + ", ".join(sample_id for sample_id, _, _ in embedding_mismatches)
+            )
     # An evaluator that changed a sample from WER to CER (zh before #1441)
     # produces numbers that cannot be subtracted.
     baseline_units = {
@@ -905,6 +981,68 @@ def _frontend_phonemes(voice: Any, text: str, language_id: int) -> list[str] | N
     return tokens
 
 
+def resolve_speaker_embeddings(
+    samples: list[dict], single: Path | None, directory: Path | None
+) -> dict[str, dict[str, Any]] | None:
+    """Pick the speaker embedding (.npy) of every sample, or None when unused.
+
+    ``directory/<sample id>.npy`` wins; ``single`` is used for the samples
+    without one. A sample left without an embedding is an error, so a run
+    never mixes conditioned and zero-embedding samples by accident.
+    """
+    if single is None and directory is None:
+        return None
+    if single is not None and not single.is_file():
+        raise ValueError(f"--speaker-embedding file not found: {single}")
+    if directory is not None and not directory.is_dir():
+        raise ValueError(f"--speaker-embedding-dir is not a directory: {directory}")
+    resolved: dict[str, dict[str, Any]] = {}
+    missing = []
+    for sample in samples:
+        sample_id = str(sample["id"])
+        candidate = None if directory is None else directory / f"{sample_id}.npy"
+        if candidate is not None and candidate.is_file():
+            resolved[sample_id] = {
+                "source": "speaker_embedding_dir",
+                "path": str(candidate),
+                "sha256": sha256_file(candidate),
+            }
+        elif single is not None:
+            resolved[sample_id] = {
+                "source": "speaker_embedding",
+                "path": str(single),
+                "sha256": sha256_file(single),
+            }
+        else:
+            missing.append(sample_id)
+    if missing:
+        raise ValueError(
+            "no speaker embedding for: "
+            + ", ".join(missing)
+            + " (add <id>.npy to --speaker-embedding-dir or pass --speaker-embedding)"
+        )
+    return resolved
+
+
+def _check_speaker_embedding_input(voice: Any) -> None:
+    """Refuse embeddings for a graph without the input (it would ignore them)."""
+    get_inputs = getattr(getattr(voice, "session", None), "get_inputs", None)
+    if get_inputs is None:
+        return
+    names = {str(getattr(item, "name", "")) for item in get_inputs()}
+    if "speaker_embedding" not in names:
+        raise ValueError(
+            "--speaker-embedding / --speaker-embedding-dir was given, but the "
+            "model has no speaker_embedding input and would ignore it"
+        )
+
+
+def _load_npy(path: str) -> Any:
+    import numpy as np  # noqa: PLC0415 - only needed with speaker embeddings
+
+    return np.load(path, allow_pickle=False)
+
+
 def cmd_synthesize(args: argparse.Namespace) -> int:
     samples = select_languages(
         load_manifest(args.manifest), _parse_languages(args.languages)
@@ -912,9 +1050,15 @@ def cmd_synthesize(args: argparse.Namespace) -> int:
     args.output_dir.mkdir(parents=True, exist_ok=True)
     if args.mode != "inference":
         return _write_unsupported_mode(args, samples)
+    embeddings = resolve_speaker_embeddings(
+        samples, args.speaker_embedding, args.speaker_embedding_dir
+    )
     from piper_plus import PiperVoice  # noqa: PLC0415
 
     voice = PiperVoice.load(args.model, config_path=args.config)
+    if embeddings is not None:
+        _check_speaker_embedding_input(voice)
+    loaded: dict[str, Any] = {}
     language_ids = voice.config.language_id_map or {}
     selected_languages = _parse_languages(args.languages)
     if language_ids and any(
@@ -930,6 +1074,12 @@ def cmd_synthesize(args: argparse.Namespace) -> int:
         language = str(sample["language"])
         output_path = args.output_dir / f"{sample['id']}.wav"
         language_id = language_ids.get(language, 0)
+        extra: dict[str, Any] = {}
+        embedding = None if embeddings is None else embeddings[str(sample["id"])]
+        if embedding is not None:
+            if embedding["path"] not in loaded:
+                loaded[embedding["path"]] = _load_npy(embedding["path"])
+            extra["speaker_embedding"] = loaded[embedding["path"]]
         with wave.open(str(output_path), "wb") as wav_file:
             voice.synthesize(
                 str(sample["text"]),
@@ -939,20 +1089,22 @@ def cmd_synthesize(args: argparse.Namespace) -> int:
                 noise_scale=0.0,
                 noise_w=0.0,
                 language_id=language_id,
+                **extra,
             )
         stats = _wav_stats(output_path, voice.config.sample_rate)
-        records.append(
-            {
-                "id": sample["id"],
-                "language": language,
-                "category": sample.get("category", ""),
-                "status": "supported",
-                "path": output_path.name,
-                "duration_sec": stats.get("duration_sec"),
-                "sample_rate": stats.get("sample_rate"),
-                "phonemes": _frontend_phonemes(voice, str(sample["text"]), language_id),
-            }
-        )
+        record = {
+            "id": sample["id"],
+            "language": language,
+            "category": sample.get("category", ""),
+            "status": "supported",
+            "path": output_path.name,
+            "duration_sec": stats.get("duration_sec"),
+            "sample_rate": stats.get("sample_rate"),
+            "phonemes": _frontend_phonemes(voice, str(sample["text"]), language_id),
+        }
+        if embedding is not None:
+            record["speaker_embedding"] = embedding
+        records.append(record)
     metadata = {
         "schema_version": 2,
         "mode": "inference",
@@ -1424,7 +1576,12 @@ def _markdown_text(value: Any) -> str:
     return str(value).replace("`", "\\`").replace("\r", " ").replace("\n", " ")
 
 
-def render_markdown(report: DiffReport, metrics: list[MetricsRow] | None = None) -> str:
+def render_markdown(
+    report: DiffReport,
+    metrics: list[MetricsRow] | None = None,
+    *,
+    notes: list[str] | None = None,
+) -> str:
     lines = [
         "## Audio MOS Proxy (informational tier)",
         "",
@@ -1433,6 +1590,8 @@ def render_markdown(report: DiffReport, metrics: list[MetricsRow] | None = None)
         f"missing: **{report.missing}**.",
         "",
     ]
+    for note in notes or []:
+        lines.extend([note, ""])
     if report.missing_samples:
         lines.append(
             "Baseline samples absent from this run: "
@@ -1628,8 +1787,14 @@ def _language_summary(document: dict) -> dict[str, dict[str, Any]]:
     return summary
 
 
-def collect_input_mismatches(current: dict, baseline: dict) -> list[dict[str, Any]]:
-    """List every way the two runs were not given the same input."""
+def collect_input_mismatches(
+    current: dict, baseline: dict, *, compare_models: bool = False
+) -> list[dict[str, Any]]:
+    """List every way the two runs were not given the same input.
+
+    ``compare_models`` leaves out the model and config SHA-256 only, and
+    reports a run without synthesis provenance (``synthesis``) instead.
+    """
     mismatches: list[dict[str, Any]] = []
 
     def check(field_name: str, base: Any, cur: Any) -> None:
@@ -1656,8 +1821,28 @@ def collect_input_mismatches(current: dict, baseline: dict) -> list[dict[str, An
         )
     current_synthesis = current_prov.get("synthesis")
     baseline_synthesis = baseline_prov.get("synthesis")
+    if compare_models and not (
+        isinstance(current_synthesis, dict) and isinstance(baseline_synthesis, dict)
+    ):
+        mismatches.append(
+            {
+                "field": "synthesis",
+                "baseline": isinstance(baseline_synthesis, dict),
+                "candidate": isinstance(current_synthesis, dict),
+            }
+        )
     if isinstance(current_synthesis, dict) and isinstance(baseline_synthesis, dict):
-        for path in _SYNTHESIS_PROVENANCE_KEYS:
+        for sample_id, base, cur in _speaker_embedding_mismatches(
+            current_synthesis, baseline_synthesis
+        ):
+            mismatches.append(
+                {
+                    "field": f"speaker_embedding:{sample_id}",
+                    "baseline": base,
+                    "candidate": cur,
+                }
+            )
+        for path in _synthesis_keys(compare_models=compare_models):
             base = _nested_get(baseline_synthesis, path)
             cur = _nested_get(current_synthesis, path)
             if base != cur:
@@ -1750,14 +1935,302 @@ def _compare_metric(
     }
 
 
+# ---------------- paired statistics (#1450) -------------------------------
+
+DEFAULT_BOOTSTRAP_RESAMPLES = 2000
+DEFAULT_BOOTSTRAP_SEED = 1234
+# Up to this many non-zero differences the Wilcoxon p-value is exact (the
+# distribution of the signed mid-rank sum over every sign assignment); above
+# it, the normal approximation with the tie correction is used.
+WILCOXON_EXACT_MAX_N = 50
+# Differences are rounded before ranking so that float noise (0.1 + 0.2)
+# does not split a tie or turn a zero into a tiny non-zero difference.
+_RANK_DECIMALS = 12
+
+
+def _midranks(values: list[float]) -> list[float]:
+    """1-based ranks; tied values share the mean of their ranks."""
+    order = sorted(range(len(values)), key=lambda index: values[index])
+    ranks = [0.0] * len(values)
+    start = 0
+    while start < len(order):
+        end = start
+        while end + 1 < len(order) and values[order[end + 1]] == values[order[start]]:
+            end += 1
+        for position in range(start, end + 1):
+            ranks[order[position]] = (start + end) / 2 + 1
+        start = end + 1
+    return ranks
+
+
+def wilcoxon_signed_rank(differences: list[float]) -> float | None:
+    """Two-sided p-value of the Wilcoxon signed-rank test of paired differences.
+
+    Zero differences are dropped (Wilcoxon's method); tied absolute
+    differences get mid-ranks. With at most ``WILCOXON_EXACT_MAX_N``
+    non-zero differences the p-value is exact (matches
+    ``scipy.stats.wilcoxon`` with its defaults when there is no zero);
+    otherwise it is the normal approximation with the tie correction and no
+    continuity correction. ``None`` without any pair, 1.0 when every
+    difference is zero.
+    """
+    if not differences:
+        return None
+    nonzero = [
+        round(value, _RANK_DECIMALS)
+        for value in differences
+        if round(value, _RANK_DECIMALS) != 0
+    ]
+    if not nonzero:
+        return 1.0
+    n = len(nonzero)
+    magnitudes = [abs(value) for value in nonzero]
+    ranks = _midranks(magnitudes)
+    w_plus = sum(rank for rank, value in zip(ranks, nonzero, strict=True) if value > 0)
+    if n <= WILCOXON_EXACT_MAX_N:
+        # Mid-ranks are multiples of 0.5: count sign assignments by twice the
+        # positive rank sum.
+        doubled = [round(2 * rank) for rank in ranks]
+        total = sum(doubled)
+        counts = [0] * (total + 1)
+        counts[0] = 1
+        for rank in doubled:
+            for value in range(total, rank - 1, -1):
+                counts[value] += counts[value - rank]
+        observed = round(2 * w_plus)
+        lower = sum(counts[: observed + 1])
+        upper = sum(counts[observed:])
+        return min(1.0, 2 * min(lower, upper) / 2**n)
+    mean = n * (n + 1) / 4
+    tie_term = sum(t**3 - t for t in Counter(magnitudes).values()) / 48
+    variance = n * (n + 1) * (2 * n + 1) / 24 - tie_term
+    if variance <= 0:
+        return 1.0
+    z = (w_plus - mean) / math.sqrt(variance)
+    return min(1.0, math.erfc(abs(z) / math.sqrt(2)))
+
+
+def holm_adjust(p_values: list[float]) -> list[float]:
+    """Holm step-down adjusted p-values, in the input order."""
+    m = len(p_values)
+    order = sorted(range(m), key=lambda index: p_values[index])
+    adjusted = [0.0] * m
+    running = 0.0
+    for position, index in enumerate(order):
+        running = max(running, min(1.0, (m - position) * p_values[index]))
+        adjusted[index] = running
+    return adjusted
+
+
+def _percentile(sorted_values: list[float], q: float) -> float:
+    """Linear interpolation between order statistics (numpy's default)."""
+    h = (len(sorted_values) - 1) * q
+    low = math.floor(h)
+    high = min(low + 1, len(sorted_values) - 1)
+    return sorted_values[low] + (h - low) * (sorted_values[high] - sorted_values[low])
+
+
+def paired_bootstrap_ci(
+    differences: list[float],
+    *,
+    resamples: int,
+    seed: int,
+    confidence: float = 0.95,
+) -> tuple[float | None, float | None]:
+    """Percentile bootstrap CI of the mean paired difference.
+
+    Pairs are resampled with replacement (the pairing is kept); each call
+    starts a ``random.Random(seed)`` of its own, so a cell does not depend on
+    which other cells are computed.
+    """
+    if not differences:
+        return None, None
+    rng = random.Random(seed)
+    n = len(differences)
+    means = sorted(sum(rng.choices(differences, k=n)) / n for _ in range(resamples))
+    alpha = (1 - confidence) / 2
+    return _percentile(means, alpha), _percentile(means, 1 - alpha)
+
+
+def _paired_metric_names(metrics: list[str] | None) -> list[str]:
+    known = _report_metric_names()
+    if not metrics:
+        return known
+    unknown = [metric for metric in metrics if metric not in known]
+    if unknown:
+        raise ValueError(
+            f"unknown paired metric(s): {', '.join(unknown)}; known: {', '.join(known)}"
+        )
+    return list(dict.fromkeys(metrics))
+
+
+def build_paired_statistics(
+    current: dict,
+    baseline: dict,
+    *,
+    metrics: list[str] | None = None,
+    resamples: int = DEFAULT_BOOTSTRAP_RESAMPLES,
+    seed: int = DEFAULT_BOOTSTRAP_SEED,
+) -> dict[str, Any]:
+    """Per language x metric: mean paired difference, bootstrap CI, p-values.
+
+    A pair is one sample ID measured in both runs (candidate - baseline). A
+    sample measured on one side only, or missing on both, counts in
+    ``unpaired``; N/A on both sides is not counted. The Holm family is every
+    language x metric cell with at least one pair.
+    """
+    names = _paired_metric_names(metrics)
+    base_classified = _classified(baseline)
+    cur_classified = _classified(current)
+    languages: dict[str, dict[str, Any]] = {}
+    cells: list[dict[str, Any]] = []
+    for language in sorted(set(base_classified) | set(cur_classified)):
+        base_metrics = base_classified.get(language, {})
+        cur_metrics = cur_classified.get(language, {})
+        for metric in names:
+            base_entries = base_metrics.get(metric) or {}
+            cur_entries = cur_metrics.get(metric) or {}
+            if not base_entries and not cur_entries:
+                continue
+            differences = []
+            unpaired = 0
+            for sample_id in sorted(set(base_entries) | set(cur_entries)):
+                base_kind, base_value = base_entries.get(sample_id, ("absent", None))
+                cur_kind, cur_value = cur_entries.get(sample_id, ("absent", None))
+                if base_kind == "value" and cur_kind == "value":
+                    differences.append(cur_value - base_value)
+                elif not (base_kind == "n/a" and cur_kind == "n/a"):
+                    unpaired += 1
+            low, high = paired_bootstrap_ci(differences, resamples=resamples, seed=seed)
+            cell = {
+                "n_pairs": len(differences),
+                "unpaired": unpaired,
+                "mean_difference": sum(differences) / len(differences)
+                if differences
+                else None,
+                "ci95": None if low is None else [low, high],
+                "p_value": wilcoxon_signed_rank(differences),
+                "p_holm": None,
+            }
+            languages.setdefault(language, {})[metric] = cell
+            if cell["p_value"] is not None:
+                cells.append(cell)
+    for cell, adjusted in zip(
+        cells, holm_adjust([c["p_value"] for c in cells]), strict=True
+    ):
+        cell["p_holm"] = adjusted
+    return {
+        "method": {
+            "difference": "candidate - baseline, paired by sample id",
+            "ci": "percentile bootstrap of the mean paired difference, 95%",
+            "resamples": resamples,
+            "seed": seed,
+            "test": "wilcoxon signed-rank, two-sided, zero differences dropped, "
+            f"exact up to {WILCOXON_EXACT_MAX_N} pairs, else normal approximation "
+            "with tie correction",
+            "p_adjust": "holm over the language x metric family",
+            "metrics": names,
+        },
+        "family_size": len(cells),
+        "languages": languages,
+    }
+
+
+# ---------------- recognizer output policy (#1450) -------------------------
+
+
+def asr_compression_ratio(text: str) -> float | None:
+    """UTF-8 length over zlib-compressed length (Whisper's repetition check)."""
+    data = text.encode("utf-8")
+    if not data:
+        return None
+    return len(data) / len(zlib.compress(data))
+
+
+def apply_asr_policy(
+    document: dict,
+    *,
+    cap_error: float | None = None,
+    hallucination_compression_ratio: float | None = None,
+) -> dict:
+    """Return a copy of a metrics document with the opt-in ASR policy applied.
+
+    ``hallucination_compression_ratio``: a transcript whose compression ratio
+    is at least this value is a recognizer loop; its CER / WER become missing
+    (status ``hallucination``). ``cap_error``: a CER / WER above it is cut to
+    it (the value before is kept in ``asr.error_rate_uncapped``). Without
+    either, the document is returned unchanged.
+    """
+    if cap_error is None and hallucination_compression_ratio is None:
+        return document
+    result = copy.deepcopy(document)
+    for sample in result.get("samples", []):
+        if not isinstance(sample, dict):
+            continue
+        asr = sample.get("asr")
+        metrics = sample.get("metrics")
+        metrics = metrics if isinstance(metrics, dict) else {}
+        if isinstance(asr, dict) and hallucination_compression_ratio is not None:
+            ratio = asr_compression_ratio(str(asr.get("transcript_raw") or ""))
+            if ratio is not None and ratio >= hallucination_compression_ratio:
+                asr.update(
+                    status="hallucination", compression_ratio=ratio, cer=None, wer=None
+                )
+                if "wer" in metrics:
+                    metrics["wer"] = None
+                continue
+        if cap_error is None:
+            continue
+        if isinstance(asr, dict):
+            for key in ("cer", "wer"):
+                value = _measurement(asr.get(key))
+                if value is not None and value > cap_error:
+                    asr["error_rate_uncapped"] = value
+                    asr[key] = cap_error
+        legacy_wer = _measurement(metrics.get("wer"))
+        if legacy_wer is not None and legacy_wer > cap_error:
+            metrics["wer"] = cap_error
+    return result
+
+
+def _asr_policy_record(
+    cap_error: float | None, hallucination_compression_ratio: float | None
+) -> dict[str, Any] | None:
+    if cap_error is None and hallucination_compression_ratio is None:
+        return None
+    return {
+        "cap_error": cap_error,
+        "hallucination_compression_ratio": hallucination_compression_ratio,
+    }
+
+
 def build_language_report(
     current: dict,
     baseline: dict | None = None,
     *,
     thresholds: dict[str, tuple[str, float]] | None = None,
+    compare_models: bool = False,
+    paired_stats: bool = False,
+    paired_metrics: list[str] | None = None,
+    bootstrap_resamples: int = DEFAULT_BOOTSTRAP_RESAMPLES,
+    bootstrap_seed: int = DEFAULT_BOOTSTRAP_SEED,
+    cap_error: float | None = None,
+    hallucination_compression_ratio: float | None = None,
 ) -> dict[str, Any]:
-    """Per-language aggregates, and with a baseline the per-language comparison."""
+    """Per-language aggregates, and with a baseline the per-language comparison.
+
+    The optional arguments add keys only when used, so the default report
+    keeps its shape: ``model_comparison`` (``compare_models``),
+    ``comparison.paired`` (``paired_stats``) and ``asr_policy``.
+    """
     thresholds = {**LANGUAGE_REPORT_THRESHOLDS, **(thresholds or {})}
+    raw_current = current
+    policy = _asr_policy_record(cap_error, hallucination_compression_ratio)
+    current = apply_asr_policy(
+        current,
+        cap_error=cap_error,
+        hallucination_compression_ratio=hallucination_compression_ratio,
+    )
     report: dict[str, Any] = {
         "kind": "audio_language_report",
         "schema_version": 1,
@@ -1765,9 +2238,24 @@ def build_language_report(
         "input_mismatch": [],
         "comparison": None,
     }
+    if policy is not None:
+        report["asr_policy"] = policy
     if baseline is None:
         return report
-    report["input_mismatch"] = collect_input_mismatches(current, baseline)
+    # Input mismatches are judged on the documents as computed.
+    report["input_mismatch"] = collect_input_mismatches(
+        raw_current, baseline, compare_models=compare_models
+    )
+    if compare_models:
+        report["model_comparison"] = {
+            "baseline": model_identity(baseline),
+            "candidate": model_identity(raw_current),
+        }
+    baseline = apply_asr_policy(
+        baseline,
+        cap_error=cap_error,
+        hallucination_compression_ratio=hallucination_compression_ratio,
+    )
     base_classified = _classified(baseline)
     cur_classified = _classified(current)
     current_ids = {
@@ -1811,6 +2299,14 @@ def build_language_report(
         "missing_samples": missing_samples,
         "regressed_languages": sorted(regressed),
     }
+    if paired_stats:
+        report["comparison"]["paired"] = build_paired_statistics(
+            current,
+            baseline,
+            metrics=paired_metrics,
+            resamples=bootstrap_resamples,
+            seed=bootstrap_seed,
+        )
     return report
 
 
@@ -1822,8 +2318,76 @@ def _format_number(value: Any) -> str:
     return str(value)
 
 
+def _report_notes(report: dict[str, Any]) -> list[str]:
+    notes = []
+    models = report.get("model_comparison")
+    if models:
+        notes.append(_model_comparison_note(models["baseline"], models["candidate"]))
+    policy = report.get("asr_policy")
+    if policy:
+        notes.append(_asr_policy_note(policy))
+    return notes
+
+
+def _model_comparison_note(baseline: dict, candidate: dict) -> str:
+    return (
+        f"Model comparison: baseline model `{baseline.get('model_sha256')}` "
+        f"(config `{baseline.get('config_sha256')}`), candidate model "
+        f"`{candidate.get('model_sha256')}` (config "
+        f"`{candidate.get('config_sha256')}`). Only the model and config SHA-256 "
+        "may differ."
+    )
+
+
+def _asr_policy_note(policy: dict) -> str:
+    parts = []
+    if policy.get("cap_error") is not None:
+        parts.append(f"cap-error {policy['cap_error']} (CER / WER above it cut to it)")
+    if policy.get("hallucination_compression_ratio") is not None:
+        parts.append(
+            "hallucination compression ratio "
+            f"{policy['hallucination_compression_ratio']} (a transcript at or "
+            "above it is missing)"
+        )
+    return "ASR policy: " + "; ".join(parts) + "."
+
+
+def _render_paired(paired: dict[str, Any]) -> list[str]:
+    method = paired["method"]
+    lines = [
+        "",
+        "### Paired differences (candidate - baseline)",
+        "",
+        f"Bootstrap 95% CI ({method['resamples']} resamples, seed "
+        f"{method['seed']}); Wilcoxon signed-rank p-value; Holm-adjusted over "
+        f"{paired['family_size']} language x metric cells.",
+        "",
+        "| Language | Metric | pairs | unpaired | mean Δ | 95% CI | p | p (Holm) |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for language, metrics in paired["languages"].items():
+        for metric, cell in metrics.items():
+            if cell["n_pairs"] == 0 and cell["unpaired"] == 0:
+                continue
+            ci = (
+                "—"
+                if cell["ci95"] is None
+                else f"[{_format_number(cell['ci95'][0])}, "
+                f"{_format_number(cell['ci95'][1])}]"
+            )
+            lines.append(
+                f"| {language} | {metric} | {cell['n_pairs']} | {cell['unpaired']} | "
+                f"{_format_number(cell['mean_difference'])} | {ci} | "
+                f"{_format_number(cell['p_value'])} | "
+                f"{_format_number(cell['p_holm'])} |"
+            )
+    return lines
+
+
 def render_language_report_markdown(report: dict[str, Any]) -> str:
     lines = ["## Per-language audio evaluation", ""]
+    for note in _report_notes(report):
+        lines.extend([note, ""])
     mismatches = report.get("input_mismatch") or []
     comparison = report.get("comparison")
     if mismatches:
@@ -1880,6 +2444,8 @@ def render_language_report_markdown(report: dict[str, Any]) -> str:
                 f"{entry['n_baseline']}/{entry['n_candidate']} | "
                 f"{entry['missing_baseline']}/{entry['missing_candidate']} | {status} |"
             )
+    if comparison.get("paired"):
+        lines.extend(_render_paired(comparison["paired"]))
     return "\n".join(lines) + "\n"
 
 
@@ -1895,6 +2461,57 @@ def _parse_thresholds(raw: list[str] | None) -> dict[str, tuple[str, float]]:
     return out
 
 
+def _parse_metric_list(raw: str | None) -> list[str] | None:
+    if raw is None:
+        return None
+    metrics = [part.strip() for part in raw.split(",") if part.strip()]
+    return metrics or None
+
+
+def _positive_float(raw: str) -> float:
+    try:
+        value = float(raw)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number: {raw}") from None
+    if not math.isfinite(value) or value <= 0:
+        raise argparse.ArgumentTypeError(f"must be a finite number above 0: {raw}")
+    return value
+
+
+def _positive_int(raw: str) -> int:
+    try:
+        value = int(raw)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not an integer: {raw}") from None
+    if value <= 0:
+        raise argparse.ArgumentTypeError(f"must be above 0: {raw}")
+    return value
+
+
+def _add_comparison_options(parser: argparse.ArgumentParser) -> None:
+    """Options shared by ``diff`` and ``language-report`` (#1450)."""
+    parser.add_argument(
+        "--compare-models",
+        action="store_true",
+        help="Compare two different models: skip only the model and config "
+        "SHA-256 check; the manifest, synthesis settings, speaker embeddings "
+        "and ASR must still match",
+    )
+    parser.add_argument(
+        "--cap-error",
+        type=_positive_float,
+        default=None,
+        help="Cut a per-sample CER / WER above this value to it (both runs)",
+    )
+    parser.add_argument(
+        "--hallucination-compression-ratio",
+        type=_positive_float,
+        default=None,
+        help="Count a transcript whose zlib compression ratio is at least this "
+        "value (Whisper uses 2.4) as missing, status hallucination",
+    )
+
+
 def _language_report_argv(args: argparse.Namespace) -> list[str]:
     argv = ["language-report", "--metrics", str(args.metrics)]
     if args.baseline is not None:
@@ -1908,6 +2525,25 @@ def _language_report_argv(args: argparse.Namespace) -> list[str]:
         argv.append("--fail-on-regression")
     if args.allow_input_mismatch:
         argv.append("--allow-input-mismatch")
+    if args.compare_models:
+        argv.append("--compare-models")
+    if args.paired_stats:
+        argv.append("--paired-stats")
+        if args.paired_metrics:
+            argv += ["--paired-metrics", args.paired_metrics]
+        argv += [
+            "--bootstrap-resamples",
+            str(args.bootstrap_resamples),
+            "--bootstrap-seed",
+            str(args.bootstrap_seed),
+        ]
+    if args.cap_error is not None:
+        argv += ["--cap-error", str(args.cap_error)]
+    if args.hallucination_compression_ratio is not None:
+        argv += [
+            "--hallucination-compression-ratio",
+            str(args.hallucination_compression_ratio),
+        ]
     return argv
 
 
@@ -1919,7 +2555,16 @@ def cmd_language_report(args: argparse.Namespace) -> int:
         else json.loads(args.baseline.read_text(encoding="utf-8"))
     )
     report = build_language_report(
-        current, baseline, thresholds=_parse_thresholds(args.threshold)
+        current,
+        baseline,
+        thresholds=_parse_thresholds(args.threshold),
+        compare_models=args.compare_models,
+        paired_stats=args.paired_stats,
+        paired_metrics=_parse_metric_list(args.paired_metrics),
+        bootstrap_resamples=args.bootstrap_resamples,
+        bootstrap_seed=args.bootstrap_seed,
+        cap_error=args.cap_error,
+        hallucination_compression_ratio=args.hallucination_compression_ratio,
     )
     report["argv"] = _language_report_argv(args)
     report["inputs"] = {
@@ -2011,6 +2656,26 @@ def cmd_synthesize_stubs(args: argparse.Namespace) -> int:
 
 def cmd_diff(args: argparse.Namespace) -> int:
     raw = json.loads(args.metrics.read_text(encoding="utf-8"))
+    baseline = load_baseline(args.baseline)
+    validate_comparison_provenance(raw, baseline, compare_models=args.compare_models)
+    notes = []
+    if args.compare_models:
+        notes.append(
+            _model_comparison_note(model_identity(baseline), model_identity(raw))
+        )
+    policy = _asr_policy_record(args.cap_error, args.hallucination_compression_ratio)
+    if policy is not None:
+        notes.append(_asr_policy_note(policy))
+        raw = apply_asr_policy(
+            raw,
+            cap_error=args.cap_error,
+            hallucination_compression_ratio=args.hallucination_compression_ratio,
+        )
+        baseline = apply_asr_policy(
+            baseline,
+            cap_error=args.cap_error,
+            hallucination_compression_ratio=args.hallucination_compression_ratio,
+        )
     rows = [
         MetricsRow(
             id=s["id"],
@@ -2022,12 +2687,10 @@ def cmd_diff(args: argparse.Namespace) -> int:
         )
         for s in raw.get("samples", [])
     ]
-    baseline = load_baseline(args.baseline)
-    validate_comparison_provenance(raw, baseline)
     report = compute_diff(
         rows, baseline, schema_version=int(raw.get("schema_version", 1))
     )
-    md = render_markdown(report, rows)
+    md = render_markdown(report, rows, notes=notes)
     args.output.write_text(md, encoding="utf-8")
     print(md)
     if args.fail_on_regression and report.regressions > 0:
@@ -2051,6 +2714,20 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--mode", choices=SYNTHESIS_MODES, default="inference")
     s.add_argument("--checkpoint", type=Path, default=None)
     s.add_argument("--reference-dir", type=Path, default=None)
+    s.add_argument(
+        "--speaker-embedding",
+        type=Path,
+        default=None,
+        help="Speaker embedding (.npy) fed to every sample; without it and "
+        "--speaker-embedding-dir the model reads zeros",
+    )
+    s.add_argument(
+        "--speaker-embedding-dir",
+        type=Path,
+        default=None,
+        help="Directory of per-sample speaker embeddings named <sample id>.npy "
+        "(wins over --speaker-embedding)",
+    )
     s.set_defaults(func=cmd_synthesize)
 
     ss = sub.add_parser("synthesize-stubs")
@@ -2090,6 +2767,7 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--baseline", type=Path, default=DEFAULT_BASELINE)
     d.add_argument("--output", type=Path, required=True)
     d.add_argument("--fail-on-regression", action="store_true")
+    _add_comparison_options(d)
     d.set_defaults(func=cmd_diff)
 
     lr = sub.add_parser(
@@ -2103,6 +2781,25 @@ def build_parser() -> argparse.ArgumentParser:
     lr.add_argument("--threshold", action="append", default=None)
     lr.add_argument("--fail-on-regression", action="store_true")
     lr.add_argument("--allow-input-mismatch", action="store_true")
+    _add_comparison_options(lr)
+    lr.add_argument(
+        "--paired-stats",
+        action="store_true",
+        help="Add per language x metric paired differences (needs --baseline): "
+        "mean, bootstrap 95%% CI, Wilcoxon signed-rank p and Holm-adjusted p",
+    )
+    lr.add_argument(
+        "--paired-metrics",
+        default=None,
+        help="Comma-separated metrics for --paired-stats (the Holm family); "
+        "default: every report metric",
+    )
+    lr.add_argument(
+        "--bootstrap-resamples",
+        type=_positive_int,
+        default=DEFAULT_BOOTSTRAP_RESAMPLES,
+    )
+    lr.add_argument("--bootstrap-seed", type=int, default=DEFAULT_BOOTSTRAP_SEED)
     lr.set_defaults(func=cmd_language_report)
 
     cm = sub.add_parser(
@@ -2114,7 +2811,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if getattr(args, "paired_stats", False) and args.baseline is None:
+        parser.error("--paired-stats needs --baseline")
     return args.func(args)
 
 
