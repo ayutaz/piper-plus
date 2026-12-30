@@ -1,4 +1,5 @@
 import copy
+import json
 import logging
 import math
 from pathlib import Path
@@ -43,6 +44,11 @@ from .models import (
     MultiPeriodDiscriminator,
     SynthesizerTrn,
     WavLMDiscriminator,
+)
+from .pitch_pause import (
+    DEFAULT_PAUSE_MIN_MS,
+    DEFAULT_PAUSE_SILENCE_DB,
+    PauseLoss,
 )
 from .prosody_aux import (
     F0_TARGETS,
@@ -434,6 +440,16 @@ class VitsModel(pl.LightningModule):
             )
             _LOGGER.info("Auxiliary prosody heads enabled: %s", ", ".join(aux_targets))
 
+        # Pitch spread / pause losses (--aux-pitch-spread / --pause-loss,
+        # Issue #1449). Neither adds parameters or checkpoint keys; off
+        # (default), nothing is built and the training step is unchanged.
+        if self.hparams.get("aux_pitch_spread", False) and "f0" not in aux_targets:
+            raise ValueError(
+                "--aux-pitch-spread compares the spread of the --aux-f0 head's "
+                "log F0 with the recording; add --aux-f0"
+            )
+        self.pause_loss_fn: PauseLoss | None = VitsModel._build_pause_loss(self)
+
         # Dataset splits
         self._train_dataset: Dataset | None = None
         self._val_dataset: Dataset | None = None
@@ -452,6 +468,48 @@ class VitsModel(pl.LightningModule):
         if scope is not None:
             apply_requires_grad(VitsModel._all_generator_named_params(self), scope)
             _LOGGER.info("Training scope: %s", describe_train_scope(scope))
+
+    def _build_pause_loss(self) -> "PauseLoss | None":
+        """The ``--pause-loss`` term, or None when it is off."""
+        hparams = self.hparams
+        if not hparams.get("pause_loss", False):
+            return None
+        if hparams.get("freeze_dp", False):
+            raise ValueError(
+                "--pause-loss trains the duration predictor, which --freeze-dp "
+                "holds fixed (--resume-from-multispeaker-checkpoint turns "
+                "--freeze-dp on); drop one of them"
+            )
+        id_map = hparams.get("phoneme_id_map")
+        if id_map is None:
+            dataset_dir = hparams.get("dataset_dir")
+            config_path = Path(dataset_dir) / "config.json" if dataset_dir else None
+            if config_path is None or not config_path.is_file():
+                raise ValueError(
+                    "--pause-loss reads the pause positions from the "
+                    "phoneme_id_map of --dataset-dir's config.json, which was "
+                    f"not found ({config_path})"
+                )
+            with open(config_path, encoding="utf-8") as config_file:
+                id_map = json.load(config_file).get("phoneme_id_map")
+        min_ms = float(hparams.get("pause_min_ms", DEFAULT_PAUSE_MIN_MS))
+        min_frames = max(
+            1, math.ceil(min_ms / 1000.0 * hparams.sample_rate / hparams.hop_length)
+        )
+        loss = PauseLoss(
+            id_map,
+            hparams.num_symbols,
+            silence_db=float(hparams.get("pause_silence_db", DEFAULT_PAUSE_SILENCE_DB)),
+            min_pause_frames=min_frames,
+        )
+        _LOGGER.info(
+            "Pause loss enabled: c_pause=%s, a pause is >= %d silent frame(s) "
+            "%.1f dB below the loud level",
+            hparams.get("c_pause", 1.0),
+            min_frames,
+            loss.silence_db,
+        )
+        return loss
 
     def _aux_needs_f0(self) -> bool:
         """Whether an enabled auxiliary head reads the F0 cache."""
@@ -1353,6 +1411,7 @@ class VitsModel(pl.LightningModule):
                 speaker_embeddings, p=2, dim=-1
             )
 
+        pause_loss_fn = getattr(self, "pause_loss_fn", None)
         g_output = self.model_g(
             x,
             x_lengths,
@@ -1362,6 +1421,7 @@ class VitsModel(pl.LightningModule):
             lid=language_ids,
             prosody_features=prosody_features,
             speaker_embeddings=speaker_embeddings,
+            return_log_durations=pause_loss_fn is not None,
         )
         y_hat = g_output.waveform
         l_length = g_output.duration_loss
@@ -1447,11 +1507,27 @@ class VitsModel(pl.LightningModule):
                     getattr(batch, "vuv", None),
                     getattr(batch, "f0_mask", None),
                     _speaker_ids,
+                    pitch_spread=bool(self.hparams.get("aux_pitch_spread", False)),
                 )
                 for name, value in aux_losses.items():
                     weighted = value * self.hparams.get(f"c_aux_{name}", 1.0)
                     loss_gen_all = loss_gen_all + weighted
                     self._log_with_batch_info(f"loss_aux_{name}", weighted, batch)
+
+            # Pause positions and lengths on the duration predictor (Issue #1449)
+            if pause_loss_fn is not None:
+                loss_pause = pause_loss_fn(
+                    x,
+                    g_output.x_mask,
+                    g_output.attention,
+                    spec,
+                    z_mask,
+                    g_output.log_durations,
+                ) * self.hparams.get("c_pause", 1.0)
+                loss_gen_all = loss_gen_all + loss_pause
+                self._log_with_batch_info("loss_pause", loss_pause, batch)
+                for key, value in pause_loss_fn.last_stats.items():
+                    self._log_with_batch_info(key, value, batch)
 
             # MB-iSTFT: sub-band STFT loss
             if o_mb is not None:

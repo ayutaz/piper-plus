@@ -27,7 +27,7 @@ from torch import nn
 
 from . import modules
 from .dataset import load_f0_cache
-from .losses import masked_bce_with_logits_loss, masked_l1_loss
+from .losses import masked_bce_with_logits_loss, masked_l1_loss, pitch_spread_loss
 
 
 _LOGGER = logging.getLogger("vits.prosody_aux")
@@ -215,6 +215,7 @@ class ProsodyAuxHead(nn.Module):
         vuv: torch.Tensor | None,
         f0_mask: torch.Tensor | None,
         speaker_ids: torch.Tensor | None,
+        pitch_spread: bool = False,
     ) -> dict:
         """Unweighted loss of each target.
 
@@ -222,6 +223,9 @@ class ProsodyAuxHead(nn.Module):
         expanded ``m_p`` and ``y_mask`` of ``SynthesizerTrn.forward``).
         ``spec``: the batch's linear spectrogram ``[B, F, T]``. ``f0`` / ``vuv``
         / ``f0_mask``: the batch's ``[B, 1, T]`` F0 tensors (see ``Batch``).
+        ``pitch_spread`` (``--aux-pitch-spread``, Issue #1449, needs the f0
+        head) adds ``losses["pitch_spread"]``: the per-utterance std of the
+        predicted against the recorded log F0 over the same voiced frames.
         """
         frame_mask = frame_mask.float()
         if F0_TARGETS & set(self.targets) and f0_mask is None:
@@ -229,13 +233,16 @@ class ProsodyAuxHead(nn.Module):
                 "--aux-f0 / --aux-vuv need F0 in the batch: the dataset must "
                 "come from preprocess --extract-f0 and the collate needs with_f0"
             )
+        if pitch_spread and "f0" not in self.targets:
+            raise ValueError("--aux-pitch-spread needs the --aux-f0 head")
         pred = self(prior_mean.float(), frame_mask)
         losses = {}
         if "f0" in self.targets:
             voiced = frame_mask * f0_mask.float() * vuv.float()
-            losses["f0"] = masked_l1_loss(
-                pred["f0"], self.f0_target(f0, speaker_ids), voiced
-            )
+            target = self.f0_target(f0, speaker_ids)
+            losses["f0"] = masked_l1_loss(pred["f0"], target, voiced)
+            if pitch_spread:
+                losses["pitch_spread"] = pitch_spread_loss(pred["f0"], target, voiced)
         if "vuv" in self.targets:
             losses["vuv"] = masked_bce_with_logits_loss(
                 pred["vuv"], vuv, frame_mask * f0_mask.float()

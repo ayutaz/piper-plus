@@ -83,7 +83,11 @@ class StochasticDurationPredictor(nn.Module):
         reverse=False,
         noise_scale=1.0,
         detach_input: bool = True,
+        deterministic: bool = False,
     ):
+        # deterministic=True (reverse only) starts the flows from zeros
+        # without drawing random numbers: the noise-free log durations that
+        # --pause-loss trains (Issue #1449). The default draws as before.
         # detach_input=False lets the duration loss reach the caller's input.
         # SynthesizerTrn.forward uses it so ``prosody_proj`` is trained, after
         # detaching the encoder part itself (Issue #1445). ``g`` stays cut.
@@ -136,7 +140,7 @@ class StochasticDurationPredictor(nn.Module):
             flows = list(reversed(self.flows))
             flows = flows[:-2] + [flows[-1]]  # remove a useless vflow
             # Use zeros for deterministic ONNX export
-            if getattr(self, "onnx_export_mode", False):
+            if deterministic or getattr(self, "onnx_export_mode", False):
                 z = torch.zeros(x.size(0), 2, x.size(2)).type_as(x)
             else:
                 z = torch.randn(x.size(0), 2, x.size(2)).type_as(x) * noise_scale
@@ -690,6 +694,10 @@ class SynthesizerOutput(NamedTuple):
     y_mask: torch.Tensor
     latents: tuple
     decoder_subbands: "torch.Tensor | None"
+    # ``[B, 1, T_text]`` log frames per token from the duration predictor
+    # (the stochastic one sampled without noise); only with
+    # ``forward(return_log_durations=True)`` (``--pause-loss``, Issue #1449).
+    log_durations: "torch.Tensor | None" = None
 
 
 class SynthesizerTrn(nn.Module):
@@ -958,6 +966,7 @@ class SynthesizerTrn(nn.Module):
         lid=None,
         prosody_features=None,
         speaker_embeddings=None,
+        return_log_durations: bool = False,
     ):
         g = self._get_global_conditioning(
             sid, lid, speaker_embeddings=speaker_embeddings
@@ -1003,15 +1012,27 @@ class SynthesizerTrn(nn.Module):
         detach_dp_input = bool(getattr(self, "freeze_dp", False))
 
         w = attn.sum(2)
+        log_durations = None
         if self.use_sdp:
             l_length = self.dp(x_dp, x_mask, w, g=g, detach_input=detach_dp_input)
             l_length = l_length / torch.sum(x_mask)
+            if return_log_durations:
+                log_durations = self.dp(
+                    x_dp,
+                    x_mask,
+                    g=g,
+                    reverse=True,
+                    detach_input=detach_dp_input,
+                    deterministic=True,
+                )
         else:
             logw_ = torch.log(w + 1e-6) * x_mask
             logw = self.dp(x_dp, x_mask, g=g, detach_input=detach_dp_input)
             l_length = torch.sum((logw - logw_) ** 2, [1, 2]) / torch.sum(
                 x_mask
             )  # for averaging
+            if return_log_durations:
+                log_durations = logw
 
         # expand prior
         m_p = torch.matmul(attn.squeeze(1), m_p.transpose(1, 2)).transpose(1, 2)
@@ -1030,6 +1051,7 @@ class SynthesizerTrn(nn.Module):
             y_mask=y_mask,
             latents=(z, z_p, m_p, logs_p, m_q, logs_q),
             decoder_subbands=o_mb,
+            log_durations=log_durations,
         )
 
     def infer(
