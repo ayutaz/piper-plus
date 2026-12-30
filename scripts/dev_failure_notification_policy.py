@@ -22,6 +22,8 @@ import yaml
 REPOSITORY = "ayutaz/piper-plus"
 DEV_REF = "refs/heads/dev"
 RERUN_WORKFLOW = "rerun-runner-cancels.yml"
+# Dev run events rerun-runner-cancels.yml re-runs (its classify job's ``if:``).
+RERUN_EVENTS = frozenset({"push", "schedule"})
 
 
 @dataclass(frozen=True)
@@ -90,14 +92,17 @@ def rerun_inventory(workflows_dir: Path) -> frozenset[str]:
 def may_defer_to_rerun(run: dict[str, Any], rerun_workflows: frozenset[str]) -> bool:
     """True when the rerun workflow may own this failure (#1100).
 
-    A first-attempt failure of a dev push, in a workflow the rerun workflow
-    listens to. Whether every failed job really never got a runner is asked
-    of scripts/classify_runner_cancels.py by the reporter; only then is the
-    Issue left to the rerun workflow, which re-runs the jobs and dispatches
-    this notifier with the result. A second attempt is always reported here.
+    A first-attempt failure of a dev push or dev schedule run, in a workflow
+    the rerun workflow listens to. Whether every failed job really never got
+    a runner is asked of scripts/classify_runner_cancels.py by the reporter;
+    only then is the Issue left to the rerun workflow, which re-runs the
+    jobs and dispatches this notifier with the result. A schedule run is
+    included because the nightly macOS Python versions run on it only and
+    were cancelled for want of a runner two nights in a row (#1397). A
+    second attempt is always reported here.
     """
     return (
-        run.get("event") == "push"
+        run.get("event") in RERUN_EVENTS
         and run.get("head_branch") == "dev"
         and run.get("conclusion") == "failure"
         and run.get("run_attempt") == 1

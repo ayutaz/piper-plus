@@ -1,13 +1,13 @@
 """Contract tests for .github/workflows/rerun-runner-cancels.yml (Issue #1100).
 
 The workflow re-runs, once, the failed jobs of a pull_request run, or of a
-push to dev at the dev head, whose only failures are jobs GitHub never
-assigned a runner to. It listens to the same workflows as the required gate.
+push or schedule run on dev that no newer run of the same workflow and event
+covers, whose only failures are jobs GitHub never assigned a runner to. It listens to the same workflows as the required gate.
 A re-run started with GITHUB_TOKEN fires no workflow_run event; the rerun job
 does not wait for it (that held ~4 runners at busy hours) but dispatches
 rerun-runner-cancels-followup.yml as a ``follow run <id>`` marker. The
 scheduled follow-up then re-runs the gate run (pull requests) or hands the run
-back to the dev failure notifier (dev pushes); its logic is tested in
+back to the dev failure notifier (dev pushes and schedules); its logic is tested in
 test_follow_runner_reruns.py.
 """
 
@@ -68,7 +68,7 @@ def test_workflow_default_permissions_are_read_only(doc):
     assert doc["permissions"] == {"contents": "read"}
 
 
-def test_classify_job_filters_to_first_failed_pr_or_dev_push_attempt(doc):
+def test_classify_job_filters_to_first_failed_pr_dev_push_or_dev_schedule_attempt(doc):
     condition = " ".join(doc["jobs"]["classify"]["if"].split())
     for clause in (
         "github.event.workflow_run.event == 'pull_request'",
@@ -79,6 +79,16 @@ def test_classify_job_filters_to_first_failed_pr_or_dev_push_attempt(doc):
         "github.event.workflow_run.run_attempt == 1",
     ):
         assert clause in condition, clause
+    # The nightly macOS Python versions (docs/ci/pr-vs-dev-matrix.md) run on
+    # the dev schedule only; runner cancels there are re-run too (runs
+    # 52639923283, 52648931614). The branch and repository checks hold for
+    # the schedule as for the push.
+    assert (
+        "(github.event.workflow_run.event == 'push'"
+        " || github.event.workflow_run.event == 'schedule')"
+        " && github.event.workflow_run.head_branch == 'dev'"
+        " && github.event.workflow_run.head_repository.full_name == github.repository"
+    ) in condition
 
 
 def test_classify_job_is_read_only_and_runs_dev_code(doc):
@@ -144,13 +154,15 @@ def test_rerun_job_leaves_the_gate_to_the_follow_up(doc):
     assert "/statuses" not in script
 
 
-def test_handoff_dispatches_the_notifier_for_dev_pushes(doc):
+def test_handoff_dispatches_the_notifier_for_dev_pushes_and_schedules(doc):
     job = doc["jobs"]["handoff"]
     assert job["needs"] == ["classify", "rerun"]
     condition = " ".join(job["if"].split())
     for clause in (
         "always()",
-        "github.event.workflow_run.event == 'push'",
+        # A dev schedule run goes back to the notifier like a dev push.
+        "(github.event.workflow_run.event == 'push'"
+        " || github.event.workflow_run.event == 'schedule')",
         # A marked re-run is handed back by the follow-up once it finished;
         # only a run nothing follows is handed back right away.
         "(needs.classify.outputs.handoff == 'true' && needs.classify.outputs.rerun != 'true')",

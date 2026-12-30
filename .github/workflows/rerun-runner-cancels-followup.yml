@@ -16,8 +16,9 @@
 #   * a finished pull_request re-run: re-run the gate run behind
 #     `required-gate/all-workflows` unless its latest attempt already
 #     started after the re-run finished (or is still running);
-#   * a finished dev push re-run: dispatch dev-failure-notifier.yml with the
-#     run id, as the old `handoff` job did after waiting;
+#   * a finished dev push or schedule re-run: dispatch
+#     dev-failure-notifier.yml with the run id, as the old `handoff` job did
+#     after waiting;
 #   * after 180 minutes unfinished (the old wait limit): an error annotation
 #     on a pull request, a "did not finish" hand-back on dev.
 #

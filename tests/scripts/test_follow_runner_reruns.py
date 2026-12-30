@@ -335,6 +335,33 @@ def test_failed_done_marker_costs_one_repeated_hand_back_at_most():
     assert api.posts()[0] == _handback(run)
 
 
+# --- dev schedules: hand back to the notifier like a dev push --------------------
+
+
+def _schedule_run(run_id: int = 45, **overrides) -> dict:
+    return _push_run(run_id, event="schedule", name="python-tests", **overrides)
+
+
+def test_finished_dev_schedule_rerun_is_handed_to_the_notifier_then_marked_done():
+    """The nightly macOS run re-run after a runner cancel goes back to the
+    notifier, which writes or drops its ``(schedule)`` row."""
+    run = _schedule_run()
+    api = FakeApi([_marker("follow", 45, 30)], [run])
+    errors, log = _tick(api)
+    assert errors == 0
+    assert api.posts() == [_handback(run), _done(45)]
+    assert "Handed run 45 back" in log
+
+
+def test_dev_schedule_rerun_unfinished_after_the_old_wait_limit_is_handed_back():
+    run = _schedule_run(status="in_progress")
+    api = FakeApi([_marker("follow", 45, follow.GIVE_UP_MINUTES + 1)], [run])
+    errors, log = _tick(api)
+    assert errors == 0
+    assert "::error::" not in log
+    assert api.posts() == [_handback(run), _done(45)]
+
+
 # --- unfinished re-runs ----------------------------------------------------------
 
 
@@ -377,6 +404,8 @@ def test_dev_rerun_unfinished_after_the_old_wait_limit_is_reported_as_unfinished
         _push_run(head_branch="feature"),
         _push_run(head_repository={"full_name": "someone/fork"}),
         _pr_run(event="schedule"),
+        _push_run(event="schedule", head_repository={"full_name": "someone/fork"}),
+        _push_run(event="workflow_dispatch"),
     ],
 )
 def test_marker_for_a_run_the_rerun_workflow_never_re_runs_is_ignored(run):

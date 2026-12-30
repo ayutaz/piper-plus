@@ -278,19 +278,26 @@ def test_rerun_inventory_is_empty_without_the_rerun_workflow(tmp_path):
     assert policy.rerun_inventory(tmp_path) == frozenset()
 
 
-def test_only_a_first_failed_dev_push_of_a_rerun_workflow_may_be_deferred():
+def test_only_a_first_failed_dev_push_or_schedule_of_a_rerun_workflow_may_be_deferred():
+    """A dev schedule run is re-run like a dev push: the nightly macOS Python
+    versions run on the schedule only, and two nights in a row their jobs
+    were cancelled before a runner was assigned (runs 52639923283,
+    52648931614)."""
     policy = _load()
     listed = frozenset({"Dev Build"})
     assert policy.may_defer_to_rerun(_push_run(), listed) is True
-    for overrides in (
-        {"run_attempt": 2},
-        {"event": "schedule"},
-        {"event": "pull_request"},
-        {"head_branch": "feature"},
-        {"conclusion": "cancelled"},
-        {"name": "Other"},
-    ):
-        assert policy.may_defer_to_rerun(_push_run(**overrides), listed) is False, overrides
+    assert policy.may_defer_to_rerun(_push_run(event="schedule"), listed) is True
+    for event in ("push", "schedule"):
+        for overrides in (
+            {"run_attempt": 2},
+            {"head_branch": "feature"},
+            {"conclusion": "cancelled"},
+            {"name": "Other"},
+        ):
+            run = _push_run(event=event, **overrides)
+            assert policy.may_defer_to_rerun(run, listed) is False, (event, overrides)
+    for event in ("pull_request", "workflow_dispatch"):
+        assert policy.may_defer_to_rerun(_push_run(event=event), listed) is False, event
 
 
 class _Decision:
@@ -401,6 +408,86 @@ def test_second_attempt_is_reported_without_asking_the_classifier(tmp_path):
 
     assert reporter.rerun_owns_run(
         _push_run(run_attempt=2), tmp_path, repository=policy.REPOSITORY, classify=never
+    ) is False
+
+
+def _write_push_schedule_and_rerun(tmp_path):
+    (tmp_path / "python-tests.yml").write_text(
+        "name: python-tests\non:\n  push:\n    branches: [dev]\n"
+        "  schedule:\n    - cron: '23 17 * * *'\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "rerun-runner-cancels.yml").write_text(
+        "name: Rerun\non:\n  workflow_run:\n    workflows: [python-tests]\n"
+        "    types: [completed]\n",
+        encoding="utf-8",
+    )
+
+
+def _classifier_module():
+    spec = importlib.util.spec_from_file_location(
+        "classify_runner_cancels_for_notifier_schedule",
+        Path(__file__).parents[2] / "scripts" / "classify_runner_cancels.py",
+    )
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _runner_cancelled_job():
+    return {
+        "id": 2,
+        "name": "test (macos-latest, 3.12)",
+        "status": "completed",
+        "conclusion": "cancelled",
+        "runner_name": "",
+        "runner_id": 0,
+        "steps": [],
+    }
+
+
+def test_runner_only_first_dev_schedule_is_left_to_the_rerun_workflow(tmp_path):
+    """The nightly run whose every failed job never got a runner is re-run
+    by rerun-runner-cancels.yml, which hands the result back; the notifier
+    stands down for the first attempt, as for a dev push."""
+    policy = _load()
+    reporter = _load_reporter()
+    _write_push_schedule_and_rerun(tmp_path)
+    run = _push_run(name="python-tests", event="schedule")
+    decision = _classifier_module().decide(
+        run,
+        [_runner_cancelled_job()],
+        {2: ["The job was not acquired by Runner of type hosted"]},
+        repo=policy.REPOSITORY,
+        newer_dev_run=False,
+    )
+    assert decision.rerun is True
+    assert reporter.rerun_owns_run(
+        run,
+        tmp_path,
+        repository=policy.REPOSITORY,
+        classify=lambda repo, run_id: decision,
+    ) is True
+    assert reporter.report_failure(
+        run,
+        tmp_path,
+        repository=policy.REPOSITORY,
+        run_url="https://example/run",
+        rerun_owned=True,
+        runner=lambda _: (_ for _ in ()).throw(AssertionError("API")),
+    ).startswith("skip:")
+
+
+def test_real_failure_of_a_dev_schedule_is_reported_directly(tmp_path):
+    policy = _load()
+    reporter = _load_reporter()
+    _write_push_schedule_and_rerun(tmp_path)
+    assert reporter.rerun_owns_run(
+        _push_run(name="python-tests", event="schedule"),
+        tmp_path,
+        repository=policy.REPOSITORY,
+        classify=lambda repo, run_id: _Decision(False),
     ) is False
 
 
@@ -1050,6 +1137,70 @@ def test_a_schedule_only_workflow_keeps_one_plain_row(tmp_path):
     assert all("event=" not in call for call in _api_calls(gh))
 
 
+def test_handed_back_schedule_rerun_that_failed_goes_to_the_schedule_row(tmp_path):
+    """rerun-runner-cancels-followup.yml hands the re-run nightly run back
+    with workflow_dispatch; the API run says ``event: schedule``, so it is
+    written to the ``(schedule)`` row, not the push row."""
+    _write_inventory(tmp_path, "Dev Build")
+    _write_push_and_schedule(tmp_path, 1, "python-tests")
+    gh = _FakeGitHub(issues=[_tracking_issue({"python-tests": _row(400)})], runs=[])
+    run = {**_schedule_run(500), "run_attempt": 2}
+    assert _report(tmp_path, gh, run, dispatched=True, no_runner=True) == "edit"
+    state = _state_of(gh, 7)
+    assert state["python-tests"] == _row(400)
+    row = state["python-tests (schedule)"]
+    assert (row["run_id"], row["run_attempt"], row["no_runner"]) == (500, 2, True)
+    assert row["unfinished"] is False
+
+
+def test_handed_back_schedule_rerun_that_did_not_finish_goes_to_the_schedule_row(
+    tmp_path,
+):
+    _write_inventory(tmp_path, "Dev Build")
+    _write_push_and_schedule(tmp_path, 1, "python-tests")
+    gh = _FakeGitHub(runs=[])
+    run = {
+        **_schedule_run(500),
+        "run_attempt": 2,
+        "status": "in_progress",
+        "conclusion": None,
+    }
+    assert _report(tmp_path, gh, run, dispatched=True) == "create"
+    row = _state_of(gh)["python-tests (schedule)"]
+    assert row["unfinished"] is True
+
+
+def test_handed_back_schedule_rerun_that_passed_writes_nothing(tmp_path):
+    _write_inventory(tmp_path, "Dev Build")
+    _write_push_and_schedule(tmp_path, 1, "python-tests")
+    run = {**_schedule_run(500), "run_attempt": 2, "conclusion": "success"}
+    result = _report(
+        tmp_path,
+        lambda _: (_ for _ in ()).throw(AssertionError("API")),
+        run,
+        dispatched=True,
+    )
+    assert result.startswith("skip:")
+
+
+def test_a_passed_schedule_rerun_drops_the_schedule_row_on_the_next_report(tmp_path):
+    """The re-run attempt of the stored nightly run passed: the next report
+    (any workflow) finds it newer than the stored attempt and drops the
+    ``(schedule)`` row only."""
+    _write_inventory(tmp_path, "Dev Build")
+    _write_push_and_schedule(tmp_path, 1, "python-tests")
+    gh = _FakeGitHub(
+        issues=[
+            _tracking_issue(
+                {"python-tests": _row(400), "python-tests (schedule)": _row(410)}
+            )
+        ],
+        runs=[_dev_run(410, "python-tests", "success", event="schedule", attempt=2)],
+    )
+    _report(tmp_path, gh)
+    assert set(_state_of(gh, 7)) == {"Dev Build", "python-tests"}
+
+
 def test_row_keys_and_sources_of_a_push_and_schedule_workflow(tmp_path):
     policy = _load()
     _write_inventory(tmp_path, "Dev Build")
@@ -1284,9 +1435,10 @@ def test_dispatched_run_whose_jobs_never_got_a_runner_is_marked(tmp_path):
 
 
 def test_a_first_attempt_row_with_no_runner_does_not_claim_a_rerun():
-    """A first attempt that was not re-run automatically (a schedule, or a
-    workflow the rerun workflow does not follow) says no runner was assigned
-    without mentioning a re-run."""
+    """A first attempt that was not re-run automatically (a workflow the
+    rerun workflow does not follow, such as the Cache Warm schedule, or a run
+    it could not classify) says no runner was assigned without mentioning a
+    re-run."""
     policy = _load()
     body = policy.issue_body({"Cache Warm": {**_row(400, attempt=1), "no_runner": True}})
     cell = next(line for line in body.splitlines() if line.startswith("| Cache Warm |"))

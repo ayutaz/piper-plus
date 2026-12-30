@@ -10,8 +10,8 @@ name: Dev failure notifier
 # The Issue is never closed automatically. See docs/ci/dev-failure-notifier.md.
 #
 # workflow_dispatch is the hand-back from rerun-runner-cancels.yml (#1100).
-# A first-attempt dev push failure whose every failed job never got a runner
-# is left to that workflow; it re-runs the jobs with GITHUB_TOKEN, and GitHub
+# A first-attempt dev push or schedule failure whose every failed job never
+# got a runner is left to that workflow; it re-runs the jobs with GITHUB_TOKEN, and GitHub
 # documents no workflow_run event for a run started that way. So once the
 # re-run finished, rerun-runner-cancels-followup.yml (scheduled) dispatches
 # this workflow with the run id; the reporter then reads the run's current

@@ -296,6 +296,9 @@ def test_newer_dev_run_counts_in_any_state(mod, status):
         _listed(10, id=4242),
         _listed(9),
         _listed(11, event="workflow_dispatch"),
+        # A nightly schedule run is another row and another matrix: it does
+        # not check what this push run checks.
+        _listed(11, event="schedule"),
         _listed(11, head_branch="feature"),
         _listed(11, workflow_id=78),
         _listed(11, head_repository={"full_name": "fork/r"}),
@@ -325,6 +328,109 @@ def test_only_first_attempt_same_repo_dev_pushes_qualify(mod, overrides):
     )
     assert decision.rerun is False
     assert decision.runner_only is False
+
+
+# --- dev schedule runs --------------------------------------------------------------
+# python-tests / rust-tests / G2P Python CI run the macOS Python versions but
+# 3.13 nightly only (docs/ci/pr-vs-dev-matrix.md). Runs 52639923283 and
+# 52648931614 failed two nights in a row only because no macOS arm64 runner
+# was assigned, so the nightly macOS check never ran.
+
+
+def _schedule_run(**overrides) -> dict:
+    return _push_run(event="schedule", **overrides)
+
+
+def test_dev_schedule_with_only_runner_cancels_is_rerun(mod):
+    jobs = [
+        _ran(1, "test (ubuntu-latest, 3.13)", "success"),
+        _cancelled_without_runner(2, "test (macos-latest, 3.12)"),
+    ]
+    decision = mod.decide(
+        _schedule_run(), jobs, _annotations(2), repo="o/r", newer_dev_run=False
+    )
+    assert decision.rerun is True
+    assert decision.runner_only is True
+    assert decision.superseded is False
+
+
+def test_dev_schedule_covered_by_a_newer_schedule_run_is_superseded(mod):
+    jobs = [_cancelled_without_runner(2, "test (macos-latest, 3.12)")]
+    decision = mod.decide(
+        _schedule_run(), jobs, _annotations(2), repo="o/r", newer_dev_run=True
+    )
+    assert decision.rerun is False
+    assert decision.runner_only is True
+    assert decision.superseded is True
+    assert "schedule" in decision.reason
+
+
+def test_dev_schedule_without_knowing_about_newer_runs_is_not_rerun(mod):
+    jobs = [_cancelled_without_runner(2, "test (macos-latest, 3.12)")]
+    decision = mod.decide(_schedule_run(), jobs, _annotations(2), repo="o/r")
+    assert decision.rerun is False
+    assert decision.runner_only is True
+    assert decision.superseded is False
+
+
+def test_dev_schedule_with_a_real_failure_is_not_runner_only(mod):
+    jobs = [
+        _cancelled_without_runner(2, "test (macos-latest, 3.12)"),
+        _ran(3, "test (ubuntu-latest, 3.13)", "failure"),
+    ]
+    decision = mod.decide(
+        _schedule_run(), jobs, _annotations(2), repo="o/r", newer_dev_run=False
+    )
+    assert decision.rerun is False
+    assert decision.runner_only is False
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"head_branch": "feature"},
+        {"head_repository": {"full_name": "fork/r"}},
+        {"repository": {"full_name": "fork/r"}},
+        {"run_attempt": 2},
+    ],
+)
+def test_only_first_attempt_same_repo_dev_schedules_qualify(mod, overrides):
+    jobs = [_cancelled_without_runner(2, "test (macos-latest, 3.12)")]
+    decision = mod.decide(
+        _schedule_run(**overrides),
+        jobs,
+        _annotations(2),
+        repo="o/r",
+        newer_dev_run=False,
+    )
+    assert decision.rerun is False
+    assert decision.runner_only is False
+
+
+@pytest.mark.parametrize("status", ["queued", "in_progress", "completed"])
+def test_a_newer_schedule_run_covers_a_schedule_run(mod, status):
+    run = _schedule_run(workflow_id=77, run_number=10)
+    listed = [_listed(11, event="schedule", status=status)]
+    assert mod.newer_dev_run_in(run, listed, repo="o/r")
+
+
+@pytest.mark.parametrize(
+    "listed",
+    [
+        # A dev push runs macOS on 3.13 only: it does not run what the
+        # nightly schedule runs, so it does not replace it.
+        _listed(11),
+        _listed(11, event="workflow_dispatch"),
+        _listed(9, event="schedule"),
+        _listed(10, id=4242, event="schedule"),
+        _listed(11, event="schedule", workflow_id=78),
+        _listed(11, event="schedule", head_branch="feature"),
+        _listed(11, event="schedule", head_repository={"full_name": "fork/r"}),
+    ],
+)
+def test_only_a_newer_schedule_run_covers_a_schedule_run(mod, listed):
+    run = _schedule_run(workflow_id=77, run_number=10)
+    assert not mod.newer_dev_run_in(run, [listed], repo="o/r")
 
 
 def test_dev_push_with_a_real_failure_is_not_runner_only(mod):
@@ -617,6 +723,73 @@ def test_main_does_not_hand_off_a_real_failure(mod, monkeypatch, tmp_path):
     assert "handoff=false" in output.read_text(encoding="utf-8")
     # A real failure needs no look at the newer runs.
     assert RUNS_PATH not in calls
+
+
+SCHEDULE_RUNS_PATH = (
+    "/repos/o/r/actions/workflows/77/runs?branch=dev&event=schedule&per_page=20"
+)
+
+
+def _dev_schedule(**overrides) -> dict:
+    return _schedule_run(workflow_id=77, run_number=10, **overrides)
+
+
+def test_main_reruns_a_dev_schedule_and_hands_it_off(mod, monkeypatch, tmp_path):
+    """A newer dev push run does not replace the nightly run (another row,
+    another matrix): only the schedule runs are read."""
+    output = tmp_path / "out"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    jobs = [_cancelled_without_runner(2, "test (macos-latest, 3.12)")]
+    calls = _fake_push_api(
+        mod,
+        monkeypatch,
+        _dev_schedule(),
+        jobs,
+        _annotations(2),
+        [_listed(10, id=4242, event="schedule"), _listed(9, event="schedule")],
+    )
+
+    assert mod.main(["--repo", "o/r", "--run-id", "4242"]) == 0
+    text = output.read_text(encoding="utf-8")
+    assert "rerun=true" in text
+    assert "handoff=true" in text
+    assert SCHEDULE_RUNS_PATH in calls
+    assert RUNS_PATH not in calls
+
+
+def test_main_neither_reruns_nor_hands_off_a_superseded_schedule(
+    mod, monkeypatch, tmp_path
+):
+    output = tmp_path / "out"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    jobs = [_cancelled_without_runner(2, "test (macos-latest, 3.12)")]
+    _fake_push_api(
+        mod,
+        monkeypatch,
+        _dev_schedule(),
+        jobs,
+        _annotations(2),
+        [_listed(11, event="schedule", status="queued"), _listed(10, id=4242, event="schedule")],
+    )
+
+    assert mod.main(["--repo", "o/r", "--run-id", "4242"]) == 0
+    text = output.read_text(encoding="utf-8")
+    assert "rerun=false" in text
+    assert "handoff=false" in text
+
+
+def test_main_does_not_hand_off_a_real_schedule_failure(mod, monkeypatch, tmp_path):
+    output = tmp_path / "out"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    calls = _fake_push_api(
+        mod, monkeypatch, _dev_schedule(), [_ran(3, "b", "failure")], {}, []
+    )
+
+    assert mod.main(["--repo", "o/r", "--run-id", "4242"]) == 0
+    text = output.read_text(encoding="utf-8")
+    assert "rerun=false" in text
+    assert "handoff=false" in text
+    assert SCHEDULE_RUNS_PATH not in calls
 
 
 def test_main_api_error_hands_off_to_the_notifier(mod, monkeypatch, tmp_path):

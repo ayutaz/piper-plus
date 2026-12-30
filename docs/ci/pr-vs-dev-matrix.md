@@ -354,6 +354,11 @@ Ubuntu / Windows の全部の版で大半が見つかる、という前提です
 - 毎晩の run の失敗は [dev-failure-notifier](dev-failure-notifier.md) の Issue の表に、push の行とは
   別の `<workflow> (schedule)` の行として載る。dev の push が通っても毎晩の失敗は消えず、次の毎晩の
   run が通ったときに消える (push と schedule の両方で動く workflow は、どれも同じ扱い)。
+- 失敗したジョブがすべて runner の付かないまま cancel された毎晩の run (1 回目の attempt) は、
+  dev の push と同じく [rerun-runner-cancels](runner-cancel-rerun.md) が 1 回だけ自動で再実行し、
+  再実行の結果を notifier に渡す (`(schedule)` の行に載るのは再実行の結果)。以前は schedule を
+  対象外にしていて、2 晩続けて (run 52639923283、52648931614) macOS の job が全部 cancel され、
+  毎晩の macOS の確認が 1 回も回らなかった。
 - PR ブランチで全部の版を確かめるときは、ほかの dev 限定の構成と同じく
   `gh workflow run <workflow> --ref <pr-branch>` (dispatch は macOS も全部の版を回す)。
   macOS の Python の版でしか動かない領域を触る PR は、この dispatch の緑を Test Plan に書く。
