@@ -387,10 +387,90 @@ static std::vector<Token> tokenize(const std::vector<char32_t> &cps) {
 }
 
 // ---------------------------------------------------------------------------
+// Falling-diphthong glides -- mirrors Python _is_falling_glide /
+// _glide_positions
+// ---------------------------------------------------------------------------
+
+// Return true if word[i] is the glide of a falling diphthong. `nucleus` is
+// the vowel letter right before word[i]. A falling diphthong is a vowel
+// followed by an unstressed i/u (mais, teu, muito, partiu, fui) or a nasal
+// ãe/ão/õe. The glide belongs to the syllable of the vowel before it, so it
+// is not a vowel group of its own and cannot carry the stress.
+//
+// The i/u stays in hiatus (its own syllable) when it is followed by nh
+// (rainha), by a nasal coda (ainda, ruim), by an l/r/z coda (Raul, cair,
+// juiz) or by the other high vowel, with which it forms the diphthong
+// (caiu). Accented í/ú (país, saída) are never glides.
+static bool isFallingGlide(const std::vector<char32_t>& word, size_t i, char32_t nucleus) {
+    char32_t ch = word[i];
+    size_t n = word.size();
+    if (ch == 'e' || ch == 'o') {
+        return nucleus == 0xE3 /*a tilde*/ || nucleus == 0xF5 /*o tilde*/;
+    }
+    if ((ch != 'i' && ch != 'u') || accentBase(nucleus) == ch) {
+        return false;
+    }
+    char32_t nxt = (i + 1 < n) ? word[i + 1] : 0;
+    char32_t after = (i + 2 < n) ? word[i + 2] : 0;
+    if ((nxt == 'i' || nxt == 'u') && nxt != ch) {
+        return false;
+    }
+    if (nxt == 'n' && after == 'h') {
+        return false;
+    }
+    bool codaConsonant = (nxt == 'm' || nxt == 'n' || nxt == 'l' || nxt == 'r' || nxt == 'z');
+    return !(codaConsonant && !(after != 0 && isVowelChar(after)));
+}
+
+// Return a mask of the glides of falling diphthongs in `word`. Skips the
+// qu/gu and ou digraphs the same way as countVowelGroups and convertWord.
+static std::vector<bool> glidePositions(const std::vector<char32_t>& word) {
+    size_t n = word.size();
+    std::vector<bool> glides(n, false);
+    bool hasNucleus = false;
+    size_t nucleusIdx = 0;
+    size_t i = 0;
+    while (i < n) {
+        char32_t ch = word[i];
+        if (ch == 'q' && i + 1 < n && word[i + 1] == 'u') {
+            hasNucleus = false;
+            i += 2;
+            continue;
+        }
+        if (ch == 'g' && i + 1 < n && word[i + 1] == 'u' && i + 2 < n && isSoftVowel(word[i + 2])) {
+            hasNucleus = false;
+            i += 2;
+            continue;
+        }
+        if (ch == 'o' && i + 1 < n && word[i + 1] == 'u') {
+            hasNucleus = false;
+            i += 2;
+            continue;
+        }
+        if (isVowelChar(ch)) {
+            if (hasNucleus && nucleusIdx + 1 == i && isFallingGlide(word, i, word[nucleusIdx])) {
+                glides[i] = true;
+                hasNucleus = false;
+            } else {
+                hasNucleus = true;
+                nucleusIdx = i;
+            }
+        } else {
+            hasNucleus = false;
+        }
+        ++i;
+    }
+    return glides;
+}
+
+// ---------------------------------------------------------------------------
 // Vowel-group counting (digraph-aware) -- mirrors Python _count_vowel_groups
+// The glide of a falling diphthong (see glidePositions) joins the vowel
+// group of the vowel before it.
 // ---------------------------------------------------------------------------
 
 static int countVowelGroups(const std::vector<char32_t> &word) {
+    const std::vector<bool> glides = glidePositions(word);
     int count = 0;
     size_t i = 0;
     size_t n = word.size();
@@ -416,7 +496,7 @@ static int countVowelGroups(const std::vector<char32_t> &word) {
             i += 2;
             continue;
         }
-        if (isVowelChar(ch)) {
+        if (isVowelChar(ch) && !glides[i]) {
             ++count;
         }
         ++i;
@@ -431,9 +511,13 @@ static int countVowelGroups(const std::vector<char32_t> &word) {
 
 static int findStressPosition(const std::vector<char32_t> &word) {
     int vowelGroupCount = countVowelGroups(word);
+    const std::vector<bool> glides = glidePositions(word);
 
-    // Find accented vowel group position
+    // Find accented vowel group position. An acute or circumflex accent
+    // marks the stress even when a later syllable has a tilde (órgão,
+    // bênção): the tilde marks nasality there, not stress.
     int accentGroup = -1;
+    int tildeGroup = -1;
     int currentGroup = 0;
     size_t i = 0;
     size_t n = word.size();
@@ -458,9 +542,11 @@ static int findStressPosition(const std::vector<char32_t> &word) {
             i += 2;
             continue;
         }
-        if (isVowelChar(ch)) {
-            if (isStressAccent(ch) || isCircumflex(ch) || isTilde(ch)) {
+        if (isVowelChar(ch) && !glides[i]) {
+            if (isStressAccent(ch) || isCircumflex(ch)) {
                 accentGroup = currentGroup;
+            } else if (isTilde(ch)) {
+                tildeGroup = currentGroup;
             }
             ++currentGroup;
         }
@@ -469,6 +555,7 @@ static int findStressPosition(const std::vector<char32_t> &word) {
 
     if (vowelGroupCount == 0) return 0;
 
+    if (accentGroup < 0) accentGroup = tildeGroup;
     if (accentGroup >= 0) {
         return vowelGroupCount - 1 - accentGroup;
     }
@@ -562,6 +649,7 @@ static WordResult convertWord(const std::vector<char32_t> &word) {
     int vowelGroupCount = countVowelGroups(word);
     int stressVowelTarget = vowelGroupCount - 1 - stressFromEnd;
     int currentVowelGroup = 0;
+    const std::vector<bool> glides = glidePositions(word);
 
     while (i < n) {
         char32_t ch = word[i];
@@ -744,7 +832,10 @@ static WordResult convertWord(const std::vector<char32_t> &word) {
         // === Vowels ===
 
         if (isVowelChar(ch)) {
-            bool isStressed = (currentVowelGroup == stressVowelTarget);
+            // The glide of a falling diphthong shares the vowel group of the
+            // vowel before it and never carries the stress.
+            bool isGlide = glides[i];
+            bool isStressed = !isGlide && (currentVowelGroup == stressVowelTarget);
             char32_t base = accentBase(ch);
 
             // --- Nasalization check ---
@@ -783,7 +874,7 @@ static WordResult convertWord(const std::vector<char32_t> &word) {
 
             if (isStressed) wr.stressIdx = static_cast<int>(ph.size());
             ph.push_back(phoneme);
-            ++currentVowelGroup;
+            if (!isGlide) ++currentVowelGroup;
 
             if (nasalAbsorbed) {
                 i += 2; // skip vowel + nasal consonant

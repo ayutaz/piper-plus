@@ -122,6 +122,8 @@ vie
 vill
 # longe — Portuguese "far" (PT-BR/EU dialect parity fixture)
 longe
+# meu — Portuguese "my" (falling-diphthong stress tests and text_prosody_cases.json)
+meu
 
 # Pre-existing real typos that the codespell baseline currently surfaces.
 # Slated for follow-up PRs (one per logical area); listed here only so the

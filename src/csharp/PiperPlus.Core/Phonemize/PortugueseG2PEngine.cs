@@ -16,9 +16,11 @@ namespace PiperPlus.Core.Phonemize;
 ///   <item>Tokenization (<c>_split_words</c>): runs of Portuguese letters are
 ///         words; <c>,.;:!?¡¿—–…</c> are single punctuation tokens; anything
 ///         else (digits, hyphens) is dropped.</item>
-///   <item>Stress (<c>_find_stress_position</c>): the accented vowel group,
-///         otherwise the penultimate for words ending in a/e/o/am/em/en (+s)
-///         and the last for other endings.</item>
+///   <item>Stress (<c>_find_stress_position</c>): the accented vowel group
+///         (an acute or circumflex before a tilde), otherwise the penultimate
+///         for words ending in a/e/o/am/em/en (+s) and the last for other
+///         endings. The glide of a falling diphthong (mais, muito, pão) is in
+///         the vowel group of the vowel before it (<c>_glide_positions</c>).</item>
 ///   <item>Grapheme-to-phoneme rules per word (<c>_convert_word</c>), then the
 ///         BR rules: nasal coda removal, coda l → w, t/d palatalization before
 ///         unstressed final e and unstressed final e/o → i/u.</item>
@@ -53,7 +55,7 @@ public sealed class PortugueseG2PEngine : IPortugueseG2PEngine
 
     private const string StressAccents = "áéíóú"; // acute: stressed open vowel
     private const string Circumflex = "âêô"; // stressed closed vowel
-    private const string Tilde = "ãõ"; // nasal, stressed when the only accent
+    private const string Tilde = "ãõ"; // nasal, stressed when no acute/circumflex
 
     // _IPA_NASAL_VOWELS / _IPA_VOWELS / _IPA_CONSONANTS (single code points).
     private const string IpaNasalVowels = "ãẽĩõũ";
@@ -124,9 +126,6 @@ public sealed class PortugueseG2PEngine : IPortugueseG2PEngine
 
     private static bool IsFrontVowel(char ch) => FrontVowels.Contains(ch);
 
-    private static bool IsStressAccented(char ch) =>
-        StressAccents.Contains(ch) || Circumflex.Contains(ch) || Tilde.Contains(ch);
-
     /// <summary>
     /// Splits like <c>_split_words</c>: a run of letters is one word, each
     /// punctuation character is one token, anything else is dropped.
@@ -167,15 +166,126 @@ public sealed class PortugueseG2PEngine : IPortugueseG2PEngine
     // =================================================================
 
     /// <summary>
+    /// Whether <c>word[i]</c> is the glide of a falling diphthong
+    /// (<c>_is_falling_glide</c>). <paramref name="nucleus"/> is the vowel
+    /// letter right before it. A falling diphthong is a vowel followed by an
+    /// unstressed i/u (mais, teu, muito, partiu, fui) or a nasal ãe / ão / õe;
+    /// the glide belongs to the syllable of the vowel before it, so it is not
+    /// a vowel group of its own and cannot carry the stress.
+    /// <para>
+    /// The i/u stays in hiatus (its own syllable) before nh (rainha), before
+    /// a nasal coda (ainda, ruim), before an l/r/z coda (Raul, cair, juiz) and
+    /// before the other high vowel, with which it forms the diphthong (caiu).
+    /// Accented í/ú (país, saída) are never glides.
+    /// </para>
+    /// </summary>
+    private static bool IsFallingGlide(string word, int i, char nucleus)
+    {
+        char ch = word[i];
+        int n = word.Length;
+        if (ch is 'e' or 'o')
+        {
+            return nucleus is 'ã' or 'õ';
+        }
+
+        if (ch is not ('i' or 'u') || BaseVowel(nucleus) == ch)
+        {
+            return false;
+        }
+
+        char next = i + 1 < n ? word[i + 1] : '\0';
+        char after = i + 2 < n ? word[i + 2] : '\0';
+        if (next is 'i' or 'u' && next != ch)
+        {
+            return false;
+        }
+
+        if (next == 'n' && after == 'h')
+        {
+            return false;
+        }
+
+        return !(next is 'm' or 'n' or 'l' or 'r' or 'z' && !(after != '\0' && IsVowelChar(after)));
+    }
+
+    /// <summary>
+    /// The indices of the glides of falling diphthongs in a word
+    /// (<c>_glide_positions</c>). Skips "qu", "gu" + e/i and "ou" the same way
+    /// as <see cref="ScanVowelGroups"/> and <see cref="ConvertWord"/>.
+    /// </summary>
+    private static HashSet<int> GlidePositions(string word)
+    {
+        var glides = new HashSet<int>();
+        int nucleusIdx = -1;
+        int n = word.Length;
+        int i = 0;
+        while (i < n)
+        {
+            char ch = word[i];
+            if (IsSkippedDigraph(word, i))
+            {
+                nucleusIdx = -1;
+                i += 2;
+                continue;
+            }
+
+            if (IsVowelChar(ch))
+            {
+                if (nucleusIdx >= 0 && nucleusIdx == i - 1 && IsFallingGlide(word, i, word[nucleusIdx]))
+                {
+                    glides.Add(i);
+                    nucleusIdx = -1;
+                }
+                else
+                {
+                    nucleusIdx = i;
+                }
+            }
+            else
+            {
+                nucleusIdx = -1;
+            }
+
+            i++;
+        }
+
+        return glides;
+    }
+
+    /// <summary>
+    /// Whether <c>word[i]</c> starts "qu", "gu" + e/i or "ou", which
+    /// <see cref="GlidePositions"/> steps over as one unit.
+    /// </summary>
+    private static bool IsSkippedDigraph(string word, int i)
+    {
+        if (i + 1 >= word.Length || word[i + 1] != 'u')
+        {
+            return false;
+        }
+
+        return word[i] switch
+        {
+            'q' or 'o' => true,
+            'g' => i + 2 < word.Length && IsFrontVowel(word[i + 2]),
+            _ => false,
+        };
+    }
+
+    /// <summary>
     /// Counts the vowel groups of a word and finds the accented one
     /// (-1 if none). "qu" (always) and "gu" + e/i are consonants, "ou" is one
-    /// group. Python only checks the o of "ou" for an accent, which is never
-    /// accented there, so an "ou" group is never the accented one.
+    /// group, and the glide of a falling diphthong (<paramref name="glides"/>)
+    /// joins the group of the vowel before it. Python only checks the o of
+    /// "ou" for an accent, which is never accented there, so an "ou" group is
+    /// never the accented one. An acute or circumflex accent marks the stress
+    /// even when a later syllable has a tilde (órgão, bênção): the tilde marks
+    /// nasality there, so it gives the stress only when no other accent does.
     /// </summary>
-    private static (int Count, int AccentGroup) ScanVowelGroups(string word)
+    private static (int Count, int AccentGroup) ScanVowelGroups(string word, HashSet<int> glides)
     {
         int count = 0;
         int accentGroup = -1;
+        int tildeGroup = -1;
         int n = word.Length;
         int i = 0;
         while (i < n)
@@ -200,11 +310,15 @@ public sealed class PortugueseG2PEngine : IPortugueseG2PEngine
                 continue;
             }
 
-            if (IsVowelChar(ch))
+            if (IsVowelChar(ch) && !glides.Contains(i))
             {
-                if (IsStressAccented(ch))
+                if (StressAccents.Contains(ch) || Circumflex.Contains(ch))
                 {
                     accentGroup = count;
+                }
+                else if (Tilde.Contains(ch))
+                {
+                    tildeGroup = count;
                 }
 
                 count++;
@@ -213,7 +327,7 @@ public sealed class PortugueseG2PEngine : IPortugueseG2PEngine
             i++;
         }
 
-        return (count, accentGroup);
+        return (count, accentGroup >= 0 ? accentGroup : tildeGroup);
     }
 
     /// <summary>
@@ -255,7 +369,8 @@ public sealed class PortugueseG2PEngine : IPortugueseG2PEngine
         int n = word.Length;
         int i = 0;
 
-        (int groupCount, int accentGroup) = ScanVowelGroups(word);
+        HashSet<int> glides = GlidePositions(word);
+        (int groupCount, int accentGroup) = ScanVowelGroups(word, glides);
         int stressTarget = groupCount - 1 - FindStressPosition(word, groupCount, accentGroup);
         int currentGroup = 0;
 
@@ -441,13 +556,20 @@ public sealed class PortugueseG2PEngine : IPortugueseG2PEngine
                     phoneme = vowel.ToString();
                 }
 
-                if (currentGroup == stressTarget)
+                // The glide of a falling diphthong shares the vowel group of
+                // the vowel before it and never carries the stress.
+                bool isGlide = glides.Contains(i);
+                if (!isGlide && currentGroup == stressTarget)
                 {
                     stressIndex = ph.Count;
                 }
 
                 ph.Add(phoneme);
-                currentGroup++;
+                if (!isGlide)
+                {
+                    currentGroup++;
+                }
+
                 i += absorbsNasal ? 2 : 1;
                 continue;
             }

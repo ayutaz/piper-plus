@@ -140,12 +140,91 @@ def _has_accent(word: str) -> bool:
     return any(ch in _ACCENTED for ch in word)
 
 
+def _is_falling_glide(word: str, i: int, nucleus: str) -> bool:
+    """Return True if ``word[i]`` is the glide of a falling diphthong.
+
+    ``nucleus`` is the vowel letter right before ``word[i]``. A falling
+    diphthong is a vowel followed by an unstressed ``i``/``u`` (``mais``,
+    ``teu``, ``muito``, ``partiu``, ``fui``) or a nasal ``ãe``/``ão``/``õe``.
+    The glide belongs to the syllable of the vowel before it, so it is not a
+    vowel group of its own and cannot carry the stress.
+
+    The ``i``/``u`` stays in hiatus (its own syllable) when it is followed
+    by ``nh`` (``rainha``), by a nasal coda (``ainda``, ``ruim``), by an
+    ``l``/``r``/``z`` coda (``Raul``, ``cair``, ``juiz``) or by the other
+    high vowel, with which it forms the diphthong (``caiu``). Accented
+    ``í``/``ú`` (``país``, ``saída``) are never glides.
+    """
+    ch = word[i]
+    n = len(word)
+    if ch in "eo":
+        return nucleus in "ãõ"
+    if ch not in "iu" or _ACCENTED.get(nucleus, nucleus) == ch:
+        return False
+    nxt = word[i + 1] if i + 1 < n else ""
+    after = word[i + 2] if i + 2 < n else ""
+    if nxt and nxt in "iu" and nxt != ch:
+        return False
+    if nxt == "n" and after == "h":
+        return False
+    return not (nxt and nxt in "mnlrz" and not (after and _is_vowel_char(after)))
+
+
+def _glide_positions(word: str) -> set[int]:
+    """Return the indices of the glides of falling diphthongs in ``word``.
+
+    Skips the ``qu``/``gu`` and ``ou`` digraphs the same way as
+    :func:`_count_vowel_groups` and :func:`_convert_word`.
+    """
+    glides: set[int] = set()
+    nucleus_idx = -1
+    i = 0
+    n = len(word)
+    while i < n:
+        ch = word[i]
+        if ch == "q" and i + 1 < n and word[i + 1] == "u":
+            nucleus_idx = -1
+            i += 2
+            continue
+        if (
+            ch == "g"
+            and i + 1 < n
+            and word[i + 1] == "u"
+            and i + 2 < n
+            and word[i + 2] in "eiéêí"
+        ):
+            nucleus_idx = -1
+            i += 2
+            continue
+        if ch == "o" and i + 1 < n and word[i + 1] == "u":
+            nucleus_idx = -1
+            i += 2
+            continue
+        if ch in _VOWELS:
+            if (
+                nucleus_idx >= 0
+                and nucleus_idx == i - 1
+                and _is_falling_glide(word, i, word[nucleus_idx])
+            ):
+                glides.add(i)
+                nucleus_idx = -1
+            else:
+                nucleus_idx = i
+        else:
+            nucleus_idx = -1
+        i += 1
+    return glides
+
+
 def _count_vowel_groups(word: str) -> int:
     """Count vowel groups in a word, properly handling digraphs.
 
     Digraphs like 'ou', 'qu' (before e/i), and 'gu' (before e/i) consume
     two characters but may count differently for vowel group tracking.
+    The glide of a falling diphthong (see :func:`_glide_positions`) joins
+    the vowel group of the vowel before it.
     """
+    glides = _glide_positions(word)
     count = 0
     i = 0
     n = len(word)
@@ -178,7 +257,7 @@ def _count_vowel_groups(word: str) -> int:
             count += 1
             i += 2
             continue
-        if ch in _VOWELS:
+        if ch in _VOWELS and i not in glides:
             count += 1
         i += 1
     return count
@@ -195,9 +274,13 @@ def _find_stress_position(word: str) -> int:
     """
     # Count vowel groups properly (handling digraphs)
     vowel_group_count = _count_vowel_groups(word)
+    glides = _glide_positions(word)
 
-    # Find accented vowel group position (digraph-aware)
+    # Find accented vowel group position (digraph-aware). An acute or
+    # circumflex accent marks the stress even when a later syllable has a
+    # tilde (órgão, bênção): the tilde marks nasality there, not stress.
     accent_group = -1
+    tilde_group = -1
     current_group = 0
     i = 0
     n = len(word)
@@ -228,15 +311,19 @@ def _find_stress_position(word: str) -> int:
             current_group += 1
             i += 2
             continue
-        if ch in _VOWELS:
-            if ch in _STRESS_ACCENTS or ch in _CIRCUMFLEX or ch in _TILDE:
+        if ch in _VOWELS and i not in glides:
+            if ch in _STRESS_ACCENTS or ch in _CIRCUMFLEX:
                 accent_group = current_group
+            elif ch in _TILDE:
+                tilde_group = current_group
             current_group += 1
         i += 1
 
     if vowel_group_count == 0:
         return 0
 
+    if accent_group < 0:
+        accent_group = tilde_group
     if accent_group >= 0:
         # Stress on accented syllable (convert to from-end index)
         return vowel_group_count - 1 - accent_group
@@ -268,6 +355,7 @@ def _convert_word(word: str) -> tuple[list[str], int]:
     vowel_group_count = _count_vowel_groups(word)
     stress_vowel_target = vowel_group_count - 1 - stress_from_end
     current_vowel_group = 0
+    glides = _glide_positions(word)
 
     while i < n:
         ch = word[i]
@@ -459,7 +547,10 @@ def _convert_word(word: str) -> tuple[list[str], int]:
         # --- Vowels ---
 
         if ch in _VOWELS:
-            is_stressed = current_vowel_group == stress_vowel_target
+            # The glide of a falling diphthong shares the vowel group of the
+            # vowel before it and never carries the stress.
+            is_glide = i in glides
+            is_stressed = not is_glide and current_vowel_group == stress_vowel_target
             base = _ACCENTED.get(ch, ch)
 
             # Check for nasalization: tilde or vowel before n/m + consonant/end
@@ -504,7 +595,8 @@ def _convert_word(word: str) -> tuple[list[str], int]:
             if is_stressed:
                 stress_idx = len(phonemes)
             phonemes.append(phoneme)
-            current_vowel_group += 1
+            if not is_glide:
+                current_vowel_group += 1
             # Advance past the absorbed nasal consonant (n/m already encoded
             # in the nasal vowel; skip it to avoid redundant coda)
             if nasal_absorbed:

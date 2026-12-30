@@ -7,37 +7,37 @@
       "package": "piper-plus",
       "ecosystem": "cargo",
       "tolerance": 0.05,
-      "size_bytes": 438996
+      "size_bytes": 458691
     },
     "maven::piper-plus-g2p-android": {
       "package": "piper-plus-g2p-android",
       "ecosystem": "maven",
       "tolerance": 0.05,
-      "size_bytes": 4762387
+      "size_bytes": 5002755
     },
     "npm::@piper-plus/g2p": {
       "package": "@piper-plus/g2p",
       "ecosystem": "npm",
       "tolerance": 0.03,
-      "size_bytes": 1729639
+      "size_bytes": 1730856
     },
     "npm::piper-plus": {
       "package": "piper-plus",
       "ecosystem": "npm",
       "tolerance": 0.03,
-      "size_bytes": 878637
+      "size_bytes": 883553
     },
     "nuget::PiperPlus.Cli": {
       "package": "PiperPlus.Cli",
       "ecosystem": "nuget",
       "tolerance": 0.05,
-      "size_bytes": 128540202
+      "size_bytes": 128545526
     },
     "nuget::PiperPlus.Core": {
       "package": "PiperPlus.Core",
       "ecosystem": "nuget",
       "tolerance": 0.05,
-      "size_bytes": 161885
+      "size_bytes": 163913
     }
   }
 }

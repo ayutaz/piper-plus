@@ -262,12 +262,104 @@ function normalize(text) {
 // ---------------------------------------------------------------------------
 
 /**
+ * Return true if `word[i]` is the glide of a falling diphthong.
+ *
+ * `nucleus` is the vowel letter right before `word[i]`. A falling diphthong
+ * is a vowel followed by an unstressed `i`/`u` (mais, teu, muito, partiu,
+ * fui) or a nasal `ãe`/`ão`/`õe`. The glide belongs to the syllable of the
+ * vowel before it, so it is not a vowel group of its own and cannot carry
+ * the stress.
+ *
+ * The `i`/`u` stays in hiatus (its own syllable) when it is followed by `nh`
+ * (rainha), by a nasal coda (ainda, ruim), by an `l`/`r`/`z` coda (Raul,
+ * cair, juiz) or by the other high vowel, with which it forms the diphthong
+ * (caiu). Accented `í`/`ú` (país, saída) are never glides.
+ *
+ * Mirrors `_is_falling_glide` of the canonical Python
+ * (src/python/g2p/piper_plus_g2p/portuguese.py).
+ *
+ * @param {string[]} word - Array of characters.
+ * @param {number} i - Index of the candidate glide.
+ * @param {string} nucleus - The vowel letter before it.
+ * @returns {boolean}
+ */
+function isFallingGlide(word, i, nucleus) {
+  const ch = word[i];
+  const n = word.length;
+  if (ch === "e" || ch === "o") {
+    return nucleus === "\u00E3" || nucleus === "\u00F5"; // ã / õ
+  }
+  if ((ch !== "i" && ch !== "u") || accentBase(nucleus) === ch) {
+    return false;
+  }
+  const nxt = i + 1 < n ? word[i + 1] : "";
+  const after = i + 2 < n ? word[i + 2] : "";
+  if ((nxt === "i" || nxt === "u") && nxt !== ch) {
+    return false;
+  }
+  if (nxt === "n" && after === "h") {
+    return false;
+  }
+  return !("mnlrz".includes(nxt) && nxt !== "" && !(after !== "" && isVowelChar(after)));
+}
+
+/**
+ * Return the indices of the glides of falling diphthongs in `word`.
+ *
+ * Skips the qu/gu and ou digraphs the same way as `countVowelGroups` and
+ * `convertWord`. Mirrors `_glide_positions` of the canonical Python.
+ *
+ * @param {string[]} word - Array of characters.
+ * @returns {Set<number>}
+ */
+function glidePositions(word) {
+  const glides = new Set();
+  let nucleusIdx = -1;
+  let i = 0;
+  const n = word.length;
+
+  while (i < n) {
+    const ch = word[i];
+    if (ch === "q" && i + 1 < n && word[i + 1] === "u") {
+      nucleusIdx = -1;
+      i += 2;
+      continue;
+    }
+    if (ch === "g" && i + 1 < n && word[i + 1] === "u" && i + 2 < n && isSoftVowel(word[i + 2])) {
+      nucleusIdx = -1;
+      i += 2;
+      continue;
+    }
+    if (ch === "o" && i + 1 < n && word[i + 1] === "u") {
+      nucleusIdx = -1;
+      i += 2;
+      continue;
+    }
+    if (isVowelChar(ch)) {
+      if (nucleusIdx >= 0 && nucleusIdx === i - 1 && isFallingGlide(word, i, word[nucleusIdx])) {
+        glides.add(i);
+        nucleusIdx = -1;
+      } else {
+        nucleusIdx = i;
+      }
+    } else {
+      nucleusIdx = -1;
+    }
+    i += 1;
+  }
+
+  return glides;
+}
+
+/**
  * Count vowel groups in a word (syllable estimate).
- * Handles qu/gu/ou digraphs.
+ * Handles qu/gu/ou digraphs. The glide of a falling diphthong (see
+ * `glidePositions`) joins the vowel group of the vowel before it.
  * @param {string[]} word - Array of characters.
  * @returns {number} Number of vowel groups.
  */
 function countVowelGroups(word) {
+  const glides = glidePositions(word);
   let count = 0;
   let i = 0;
   const n = word.length;
@@ -290,7 +382,7 @@ function countVowelGroups(word) {
       i += 2;
       continue;
     }
-    if (isVowelChar(ch)) {
+    if (isVowelChar(ch) && !glides.has(i)) {
       count += 1;
     }
     i += 1;
@@ -316,9 +408,13 @@ function countVowelGroups(word) {
  */
 function findStressPosition(word) {
   const vowelGroupCount = countVowelGroups(word);
+  const glides = glidePositions(word);
 
-  // Find accented vowel group position
+  // Find accented vowel group position. An acute or circumflex accent marks
+  // the stress even when a later syllable has a tilde (órgão, bênção): the
+  // tilde marks nasality there, not stress.
   let accentGroup = -1;
+  let tildeGroup = -1;
   let currentGroup = 0;
   let i = 0;
   const n = word.length;
@@ -342,9 +438,11 @@ function findStressPosition(word) {
       i += 2;
       continue;
     }
-    if (isVowelChar(ch)) {
-      if (isStressAccent(ch) || isCircumflex(ch) || isTilde(ch)) {
+    if (isVowelChar(ch) && !glides.has(i)) {
+      if (isStressAccent(ch) || isCircumflex(ch)) {
         accentGroup = currentGroup;
+      } else if (isTilde(ch)) {
+        tildeGroup = currentGroup;
       }
       currentGroup += 1;
     }
@@ -355,6 +453,9 @@ function findStressPosition(word) {
     return 0;
   }
 
+  if (accentGroup < 0) {
+    accentGroup = tildeGroup;
+  }
   if (accentGroup >= 0) {
     return vowelGroupCount - 1 - accentGroup;
   }
@@ -459,6 +560,7 @@ function convertWord(word) {
   const vowelGroupCount = countVowelGroups(word);
   const stressVowelTarget = vowelGroupCount - 1 - stressFromEnd;
   let currentVowelGroup = 0;
+  const glides = glidePositions(word);
 
   while (i < n) {
     const ch = word[i];
@@ -647,7 +749,10 @@ function convertWord(word) {
     // === Vowels ===
 
     if (isVowelChar(ch)) {
-      const isStressed = currentVowelGroup === stressVowelTarget;
+      // The glide of a falling diphthong shares the vowel group of the vowel
+      // before it and never carries the stress.
+      const isGlide = glides.has(i);
+      const isStressed = !isGlide && currentVowelGroup === stressVowelTarget;
       const base = accentBase(ch);
 
       // --- Nasalization check ---
@@ -688,7 +793,9 @@ function convertWord(word) {
         stressIdx = ph.length;
       }
       ph.push(phoneme);
-      currentVowelGroup += 1;
+      if (!isGlide) {
+        currentVowelGroup += 1;
+      }
 
       if (nasalAbsorbed) {
         i += 2; // skip vowel + nasal consonant
