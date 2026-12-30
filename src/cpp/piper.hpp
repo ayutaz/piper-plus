@@ -325,15 +325,19 @@ double floatAsShortestDecimal(float f);
 std::size_t plainSentenceSilenceSamples(float seconds, int sampleRate, int channels);
 
 /// What one synthesis ORT Run() was given: the phoneme ids before the
-/// short-text padding and the language id fed to the model.
+/// short-text padding, the language id fed to the model, and the caller's
+/// prosody rows (flat [a1, a2, a3] per id of `phonemeIds`, before the
+/// short-text padding; empty when the run got none).
 struct SynthesisRunInputs {
     std::vector<int64_t> phonemeIds;
     int64_t languageId = 0;
+    std::vector<int64_t> prosodyFeatures;
 };
 
 /// Calls `observer` after each synthesis ORT Run() (not warmup); an empty
 /// function stops it. Lets the streaming tests check the language id each
-/// sentence is inferred with (issue #1422). Set it while nothing synthesizes.
+/// sentence is inferred with (issue #1422), and the phrase tests the prosody
+/// each phrase gets. Set it while nothing synthesizes.
 void setSynthesisRunObserver(std::function<void(const SynthesisRunInputs&)> observer);
 
 /// One conditioning tensor handed to ORT Run(): its dtype ("int64" /

@@ -1106,10 +1106,12 @@ std::atomic<std::uint64_t> g_synthesisRunCount{0};
 // Test hook (issue #1422), see setSynthesisRunObserver.
 std::function<void(const SynthesisRunInputs&)> g_synthesisRunObserver;
 
-void notifySynthesisRun(const std::vector<PhonemeId>& phonemeIds, int64_t languageId) {
+void notifySynthesisRun(const std::vector<PhonemeId>& phonemeIds, int64_t languageId,
+                        const std::vector<int64_t>* prosodyFeatures) {
     if (g_synthesisRunObserver) {
         g_synthesisRunObserver(SynthesisRunInputs{
-            std::vector<int64_t>(phonemeIds.begin(), phonemeIds.end()), languageId});
+            std::vector<int64_t>(phonemeIds.begin(), phonemeIds.end()), languageId,
+            prosodyFeatures ? *prosodyFeatures : std::vector<int64_t>{}});
     }
 }
 }  // namespace
@@ -1297,7 +1299,7 @@ void synthesize(std::vector<PhonemeId> &phonemeIds,
       Ort::RunOptions{nullptr}, inputNamesVec.data(), inputTensors.data(),
       inputTensors.size(), outputNamesVec.data(), outputNamesVec.size());
   ++g_synthesisRunCount;
-  notifySynthesisRun(originalPhonemeIds, inputs.languageId.value_or(0));
+  notifySynthesisRun(originalPhonemeIds, inputs.languageId.value_or(0), prosodyFeatures);
   auto endTime = std::chrono::steady_clock::now();
 
   if (outputTensors.empty() || (!outputTensors.front().IsTensor())) {
@@ -1479,7 +1481,7 @@ void synthesizeFloat(std::vector<PhonemeId> &phonemeIds,
       Ort::RunOptions{nullptr}, inputNamesVec.data(), inputTensors.data(),
       inputTensors.size(), outputNamesVec.data(), outputNamesVec.size());
   ++g_synthesisRunCount;
-  notifySynthesisRun(originalPhonemeIds, inputs.languageId.value_or(0));
+  notifySynthesisRun(originalPhonemeIds, inputs.languageId.value_or(0), prosodyFeatures);
   auto endTime = std::chrono::steady_clock::now();
 
   if (outputTensors.empty() || (!outputTensors.front().IsTensor())) {
@@ -1582,7 +1584,10 @@ static std::size_t lastNonEmptyPhrase(
 // Flat [a1, a2, a3] per phoneme ID. Each ID gets the prosody of the phoneme
 // it came from (`idSource` from phonemes_to_ids, offset by the phrase's
 // first phoneme in the sentence); BOS, PAD and EOS get zeros, as
-// _post_process_ids pairs them (Issue #1067).
+// _post_process_ids pairs them (Issue #1067). Used for every phoneme type:
+// openjtalk writes its BOS, EOS and marks as phonemes with zero rows, so
+// its IDs take the rows by position, as piper_train.preprocess pairs them,
+// and a phrase after the first takes the rows of its own phonemes.
 std::vector<int64_t> prosodyForIds(const std::vector<std::ptrdiff_t>& idSource,
                                    const std::vector<ProsodyFeature>& prosody,
                                    std::size_t phraseStart) {
@@ -1755,25 +1760,17 @@ void textToAudio(PiperConfig &config, Voice &voice, std::string text,
         // Prosody features are per original phoneme (before padding).
 
         size_t numPhonemeIds = phonemeIds.size();
-        prosodyFlat.resize(numPhonemeIds * 3, 0);  // Initialize with zeros
 
         spdlog::debug("Prosody mapping: {} phonemeIds, {} prosody features, interspersePad={}",
                       phonemeIds.size(), sentenceProsody.size(),
                       voice.phonemizeConfig.interspersePad);
 
-        if (voice.phonemizeConfig.interspersePad) {
-            // Each ID gets the prosody of the phoneme it came from; BOS, PAD
-            // and EOS get zeros (as _post_process_ids pairs them).
-            prosodyFlat = prosodyForIds(idSource, sentenceProsody, phraseStart);
-        } else {
-          // Direct 1:1 mapping (OpenJTalk)
-          // prosodyFeatures are already aligned with phonemes (BOS/EOS/marks have {0,0,0})
-          for (size_t i = 0; i < numPhonemeIds && i < sentenceProsody.size(); i++) {
-            prosodyFlat[i * 3 + 0] = sentenceProsody[i].a1;
-            prosodyFlat[i * 3 + 1] = sentenceProsody[i].a2;
-            prosodyFlat[i * 3 + 2] = sentenceProsody[i].a3;
-          }
-        }
+        // Each ID gets the prosody of the phoneme it came from, at the
+        // phrase's offset in the sentence; BOS, PAD and EOS added by
+        // phonemes_to_ids get zeros (as _post_process_ids pairs them).
+        // OpenJTalk writes BOS/EOS/marks itself, with {0,0,0} rows, so its
+        // IDs are the phrase's phonemes in order.
+        prosodyFlat = prosodyForIds(idSource, sentenceProsody, phraseStart);
 
         prosodyPtr = &prosodyFlat;
         spdlog::debug("Using prosody features: {} phoneme IDs, {} original prosody values",
@@ -1988,21 +1985,14 @@ void textToAudioFloat(PiperConfig &config, Voice &voice, std::string text,
         const auto &sentenceProsody = allProsodyFeatures[sentenceIdx];
 
         size_t numPhonemeIds = phonemeIds.size();
-        prosodyFlat.resize(numPhonemeIds * 3, 0);
 
         spdlog::debug("Prosody mapping: {} phonemeIds, {} prosody features, interspersePad={}",
                       phonemeIds.size(), sentenceProsody.size(),
                       voice.phonemizeConfig.interspersePad);
 
-        if (voice.phonemizeConfig.interspersePad) {
-            prosodyFlat = prosodyForIds(idSource, sentenceProsody, phraseStart);
-        } else {
-          for (size_t i = 0; i < numPhonemeIds && i < sentenceProsody.size(); i++) {
-            prosodyFlat[i * 3 + 0] = sentenceProsody[i].a1;
-            prosodyFlat[i * 3 + 1] = sentenceProsody[i].a2;
-            prosodyFlat[i * 3 + 2] = sentenceProsody[i].a3;
-          }
-        }
+        // As in textToAudio: the phrase's offset in the sentence, for every
+        // phoneme type.
+        prosodyFlat = prosodyForIds(idSource, sentenceProsody, phraseStart);
 
         prosodyPtr = &prosodyFlat;
         spdlog::debug("Using prosody features: {} phoneme IDs, {} original prosody values",
@@ -2289,19 +2279,9 @@ void phonemesToAudioFloat(PiperConfig& config, Voice& voice,
         std::vector<int64_t> prosodyFlat;
 
         if (useProsody) {
-            size_t numPhonemeIds = phonemeIds.size();
-            prosodyFlat.resize(numPhonemeIds * 3, 0);
-
-            if (voice.phonemizeConfig.interspersePad) {
-                prosodyFlat = prosodyForIds(idSource, *sentenceProsody, phraseStart);
-            } else {
-                for (size_t i = 0; i < numPhonemeIds && i < sentenceProsody->size(); i++) {
-                    prosodyFlat[i * 3 + 0] = (*sentenceProsody)[i].a1;
-                    prosodyFlat[i * 3 + 1] = (*sentenceProsody)[i].a2;
-                    prosodyFlat[i * 3 + 2] = (*sentenceProsody)[i].a3;
-                }
-            }
-
+            // As in textToAudio: the phrase's offset in the sentence, for
+            // every phoneme type.
+            prosodyFlat = prosodyForIds(idSource, *sentenceProsody, phraseStart);
             prosodyPtr = &prosodyFlat;
         }
 
