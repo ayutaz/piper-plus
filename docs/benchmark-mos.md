@@ -242,6 +242,93 @@ with 1 when a language regressed. The JSON records `argv` and the SHA-256 of
 both inputs, with sorted keys and no timestamps, so the same inputs give the
 same file. The manual Audio MOS Proxy run writes and uploads this report.
 
+### Comparing two models under the same conditions (#1450)
+
+`diff` and `language-report` normally compare two runtime revisions of one
+model, so they refuse runs whose model or config SHA-256 differ. To compare
+two models, use `--compare-models`. An example is two ONNX files exported from
+checkpoints trained with and without data filtering. The flag skips only the
+model and config SHA-256 check. Everything else must still match: the
+manifest, the inference settings and mode, the speaker embedding of every
+sample, the sample set and error units, and the whisper.cpp model and
+revision. Both metrics files must carry the synthesis provenance
+(`synthesis.json`). Without it, `diff` stops and `language-report` reports a
+`synthesis` input mismatch.
+
+A zero-shot model reads a speaker embedding. Without one, `synthesize` feeds
+zeros. Pass the same `.npy` files to both models:
+`--speaker-embedding FILE` is used for every sample, and
+`--speaker-embedding-dir DIR` uses `DIR/<id>.npy` first. A sample left without
+an embedding, or a model without a `speaker_embedding` input, is an error.
+`synthesis.json` records the path and SHA-256 per sample, and a comparison
+refuses samples fed different embeddings. The evaluator does not compute
+embeddings from recordings; extract them with the speaker encoder first.
+The options are arguments, not manifest fields. The reason is that the
+manifest is shared by every model, and an embedding depends on the speaker
+encoder of the model family.
+
+```bash
+for name in unfiltered filtered; do
+  python scripts/audio_quality_metrics.py synthesize \
+    --manifest tests/fixtures/audio-corpus/manifest.json \
+    --model "/tmp/q01/$name.onnx" --config "/tmp/q01/$name.onnx.json" \
+    --speaker-embedding-dir /tmp/q01/embeddings \
+    --output-dir "/tmp/q01/wav-$name" --languages ja,en,zh,es,fr,pt
+  python scripts/audio_quality_metrics.py compute \
+    --manifest tests/fixtures/audio-corpus/manifest.json \
+    --synthesized "/tmp/q01/wav-$name" --output "/tmp/q01/metrics-$name.json" \
+    --whisper-cli /tmp/whisper-build/bin/whisper-cli \
+    --whisper-model /tmp/whisper-base-q5_1.bin \
+    --whisper-revision 96ec4d9823e9d0211944172da35f9f29134af990 \
+    --languages ja,en,zh,es,fr,pt
+done
+
+python scripts/audio_quality_metrics.py language-report \
+  --metrics /tmp/q01/metrics-filtered.json \
+  --baseline /tmp/q01/metrics-unfiltered.json \
+  --compare-models --paired-stats --paired-metrics cer,wer,per \
+  --cap-error 1.0 --hallucination-compression-ratio 2.4 \
+  --output-json /tmp/q01/report.json --output-md /tmp/q01/report.md
+```
+
+`--paired-stats` (needs `--baseline`) adds `comparison.paired` to the JSON and
+a table to the Markdown. For every language and metric it gives the following
+values:
+
+- `n_pairs`: samples measured in both runs. `unpaired` counts the samples
+  measured on one side only or missing on both; N/A on both sides is not
+  counted.
+- `mean_difference`: the mean of candidate - baseline over the pairs.
+- `ci95`: a percentile bootstrap 95 % CI of that mean. Pairs are resampled
+  with replacement. `--bootstrap-resamples` (default 2000) and
+  `--bootstrap-seed` (default 1234) are recorded in `method`, and every cell
+  starts its own generator from the seed.
+- `p_value`: the two-sided Wilcoxon signed-rank test. Zero differences are
+  dropped and ties get mid-ranks. Up to 50 pairs the p-value is exact (the
+  same as `scipy.stats.wilcoxon` with its defaults when no difference is
+  zero), and above that it uses the normal approximation with the tie
+  correction. It is pure Python, so scipy is not needed.
+- `p_holm`: Holm-adjusted over the family of every language x metric cell
+  with at least one pair. `--paired-metrics` chooses the metrics, and so the
+  family. The default is every report metric.
+
+Two opt-in rules for recognizer output apply to both runs, in `diff` and
+`language-report`. Neither changes the metrics files.
+
+- `--cap-error X` cuts a per-sample CER or WER above `X` to `X`. The value
+  before is kept in `asr.error_rate_uncapped`. A recognizer that inserts many
+  words can give a rate far above 1, and one sample would then dominate the
+  mean.
+- `--hallucination-compression-ratio R` treats a transcript whose UTF-8
+  length divided by its zlib-compressed length is at least `R` as a
+  recognizer loop (Whisper's own threshold is 2.4). Its CER and WER become
+  missing with the status `hallucination`. In a comparison, a value the
+  baseline has and the candidate lost still counts as missing.
+
+The applied values go in `asr_policy` in the JSON and in a line of the
+Markdown. Without the new options the outputs keep their earlier keys and
+lines.
+
 ### Performance under fixed conditions
 
 `tools/benchmark/generate_samples.py` measures every sentence under fixed
