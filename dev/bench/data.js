@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798616779070,
+  "lastUpdate": 1798621715817,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -7014,6 +7014,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 227.8,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "06e4ce4699588e82318eb51fd6cc6a58e6456533",
+          "message": "feat(train): drop rows named in external exclusion lists in apply_audit (#1549)\n\n- apply_audit --exclude-ids FILE (repeatable) reads .jsonl / .tsv lists of\n  split, id and reason, such as transcript mismatches from ASR or the CML-TTS\n  Levenshtein scores, and drops those rows too (#1450).\n- An id with no row or listed twice stops the run;\n  --allow-missing-exclude-ids ignores ids with no row and records them.\n- apply_audit.json records list exclusions under excluded_by_list apart from\n  audit decisions, with each list's path and sha256; two runs write the same\n  bytes.",
+          "timestamp": "2026-12-30T18:02:42+09:00",
+          "tree_id": "298377a0b8c472ccd042e27982e5a304d5d01aeb",
+          "url": "https://github.com/ayutaz/piper-plus/commit/06e4ce4699588e82318eb51fd6cc6a58e6456533"
+        },
+        "date": 1798621713713,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0734,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 18.7,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 19.5,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 399.5,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 216,
             "unit": "MB"
           },
           {
