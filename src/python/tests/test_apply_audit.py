@@ -483,6 +483,227 @@ def test_audit_mixing_runs_is_an_error(handmade, tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# External exclusion lists (--exclude-ids)
+# ---------------------------------------------------------------------------
+
+
+def _write_exclude_ids(path: Path, entries: list[dict]) -> Path:
+    """An exclusion list in the format chosen by the suffix (.jsonl / .tsv)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.suffix == ".tsv":
+        lines = ["split\tid\treason"]
+        lines += [f"{e['split']}\t{e['id']}\t{e['reason']}" for e in entries]
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    else:
+        with open(path, "w", encoding="utf-8") as f:
+            for e in entries:
+                f.write(json.dumps(e, ensure_ascii=False) + "\n")
+    return path
+
+
+def _entry(row: dict, reason: str, split: str = "train") -> dict:
+    return {"split": split, "id": apply_audit.utterance_id(row), "reason": reason}
+
+
+@pytest.mark.parametrize("suffix", [".jsonl", ".tsv"])
+def test_exclude_ids_drops_listed_rows(handmade, tmp_path, suffix):
+    rows = handmade["rows"]
+    lst = _write_exclude_ids(
+        tmp_path / "lists" / f"asr{suffix}",
+        [
+            _entry(rows[0], "asr_cer_high"),  # audit: keep
+            _entry(rows[2], "cmltts_levenshtein"),  # audit: review (not excluded)
+            _entry(rows[0], "asr_cer_high", split="eval"),  # other split: ignored
+        ],
+    )
+    out = tmp_path / "out"
+    assert _apply(handmade, out, "--exclude-ids", str(lst)) == 0
+    kept = _read_jsonl(out / "dataset.jsonl")
+    assert [r["text"] for r in kept] == ["text of u4"]
+
+    record = json.loads((out / "apply_audit.json").read_text("utf-8"))
+    assert record["rows_in"] == 5
+    assert record["rows_out"] == 1
+    assert record["rows_excluded"] == 4
+    # The audit's own exclusions are unchanged and separate.
+    assert [e["id"] for e in record["excluded"]] == ["wav/u1.wav", "wav/u3.wav"]
+    assert record["excluded_by_list"] == [
+        {
+            "line": 1,
+            "id": "wav/u0.wav",
+            "list": str(lst.resolve()),
+            "list_line": 2 if suffix == ".tsv" else 1,
+            "reason": "asr_cer_high",
+            "audit_decision": "keep",
+        },
+        {
+            "line": 3,
+            "id": "explicit-id",
+            "list": str(lst.resolve()),
+            "list_line": 3 if suffix == ".tsv" else 2,
+            "reason": "cmltts_levenshtein",
+            "audit_decision": "review",
+        },
+    ]
+    assert record["excluded_by_list_reason"] == {
+        "asr_cer_high": 1,
+        "cmltts_levenshtein": 1,
+    }
+    assert record["exclude_ids"] == [
+        {
+            "path": str(lst.resolve()),
+            "sha256": hashlib.sha256(lst.read_bytes()).hexdigest(),
+            "format": suffix[1:],
+            "entries": 3,
+            "entries_of_split": 2,
+            "ids_without_row": [],
+        }
+    ]
+
+
+def test_exclude_ids_unknown_id_is_error(handmade, tmp_path):
+    lst = _write_exclude_ids(
+        tmp_path / "asr.jsonl",
+        [_entry(handmade["rows"][0], "asr"), _entry(_row("ghost", 0), "asr")],
+    )
+    out = tmp_path / "out"
+    assert _apply(handmade, out, "--exclude-ids", str(lst)) == 2
+    assert not out.exists()
+
+
+def test_allow_missing_exclude_ids_lists_them(handmade, tmp_path):
+    lst = _write_exclude_ids(
+        tmp_path / "asr.jsonl",
+        [_entry(handmade["rows"][0], "asr"), _entry(_row("ghost", 0), "asr")],
+    )
+    out = tmp_path / "out"
+    assert (
+        _apply(
+            handmade,
+            out,
+            "--exclude-ids",
+            str(lst),
+            "--allow-missing-exclude-ids",
+        )
+        == 0
+    )
+    kept = _read_jsonl(out / "dataset.jsonl")
+    assert [r["text"] for r in kept] == ["text of u2", "text of u4"]
+    record = json.loads((out / "apply_audit.json").read_text("utf-8"))
+    assert record["exclude_ids"][0]["ids_without_row"] == ["wav/ghost.wav"]
+    assert [e["id"] for e in record["excluded_by_list"]] == ["wav/u0.wav"]
+
+
+def test_exclude_ids_duplicate_is_error(handmade, tmp_path):
+    row = handmade["rows"][0]
+    same_list = _write_exclude_ids(
+        tmp_path / "dup.jsonl", [_entry(row, "asr"), _entry(row, "levenshtein")]
+    )
+    assert _apply(handmade, tmp_path / "o1", "--exclude-ids", str(same_list)) == 2
+    assert not (tmp_path / "o1").exists()
+
+    a = _write_exclude_ids(tmp_path / "a.jsonl", [_entry(row, "asr")])
+    b = _write_exclude_ids(tmp_path / "b.tsv", [_entry(row, "levenshtein")])
+    assert (
+        _apply(
+            handmade, tmp_path / "o2", "--exclude-ids", str(a), "--exclude-ids", str(b)
+        )
+        == 2
+    )
+    assert not (tmp_path / "o2").exists()
+
+
+def test_exclude_ids_combined_with_decisions(handmade, tmp_path):
+    rows = handmade["rows"]
+    a = _write_exclude_ids(tmp_path / "asr.jsonl", [_entry(rows[0], "asr_cer_high")])
+    b = _write_exclude_ids(
+        tmp_path / "lev.tsv",
+        [_entry(rows[1], "cmltts_levenshtein")],  # also rejected by the audit
+    )
+    out = tmp_path / "out"
+    assert _apply(handmade, out, "--exclude-ids", str(a), "--exclude-ids", str(b)) == 0
+    kept = _read_jsonl(out / "dataset.jsonl")
+    assert [r["text"] for r in kept] == ["text of u2", "text of u4"]
+
+    record = json.loads((out / "apply_audit.json").read_text("utf-8"))
+    assert record["rows_excluded"] == 3  # u0, u1, u3: each row counted once
+    assert record["rows_out"] == 2
+    assert [(e["id"], e["decision"]) for e in record["excluded"]] == [
+        ("wav/u1.wav", "reject"),
+        ("wav/u3.wav", "reject"),
+    ]
+    assert record["excluded_by_decision"] == {"reject": 2}
+    assert [
+        (e["id"], e["list"], e["reason"], e["audit_decision"])
+        for e in record["excluded_by_list"]
+    ] == [
+        ("wav/u0.wav", str(a.resolve()), "asr_cer_high", "keep"),
+        ("wav/u1.wav", str(b.resolve()), "cmltts_levenshtein", "reject"),
+    ]
+    assert [e["path"] for e in record["exclude_ids"]] == [
+        str(a.resolve()),
+        str(b.resolve()),
+    ]
+    assert [e["format"] for e in record["exclude_ids"]] == ["jsonl", "tsv"]
+
+
+@pytest.mark.parametrize(
+    ("name", "content"),
+    [
+        ("bad.jsonl", '{"split": "train", "id": "wav/u0.wav"}\n'),  # no reason
+        ("bad.jsonl", '{"split": "train", "id": "wav/u0.wav", "reason": ""}\n'),
+        ("bad.jsonl", '{"split": "train", "id": 17, "reason": "x"}\n'),
+        ("bad.jsonl", "{not json\n"),
+        ("bad.tsv", "wav/u0.wav\tasr\n"),  # no header
+        ("bad.tsv", "split\tid\treason\ntrain\twav/u0.wav\n"),  # short row
+        ("bad.csv", "split,id,reason\ntrain,wav/u0.wav,asr\n"),  # unknown format
+    ],
+)
+def test_malformed_exclude_ids_are_errors(handmade, tmp_path, name, content):
+    lst = tmp_path / name
+    lst.write_text(content, encoding="utf-8")
+    out = tmp_path / "out"
+    assert _apply(handmade, out, "--exclude-ids", str(lst)) == 2
+    assert not out.exists()
+
+
+def test_missing_exclude_ids_file_is_an_error(handmade, tmp_path):
+    out = tmp_path / "out"
+    assert _apply(handmade, out, "--exclude-ids", str(tmp_path / "no.jsonl")) == 2
+    assert not out.exists()
+
+
+def test_listed_unaudited_row_is_dropped_not_kept(handmade, tmp_path):
+    _write_audit(handmade["audit"], handmade["records"][:-1])  # u4 not audited
+    lst = _write_exclude_ids(
+        tmp_path / "asr.jsonl", [_entry(handmade["rows"][4], "asr")]
+    )
+    out = tmp_path / "out"
+    assert _apply(handmade, out, "--allow-unaudited", "--exclude-ids", str(lst)) == 0
+    kept = _read_jsonl(out / "dataset.jsonl")
+    assert [r["text"] for r in kept] == ["text of u0", "text of u2"]
+    record = json.loads((out / "apply_audit.json").read_text("utf-8"))
+    assert record["unaudited_rows_kept"] == []
+    assert [(e["id"], e["audit_decision"]) for e in record["excluded_by_list"]] == [
+        ("wav/u4.wav", None)
+    ]
+
+
+def test_output_is_reproducible(handmade, tmp_path):
+    rows = handmade["rows"]
+    lst = _write_exclude_ids(
+        tmp_path / "asr.tsv",
+        [_entry(rows[4], "asr_cer_high"), _entry(rows[1], "cmltts_levenshtein")],
+    )
+    args = ("--exclude", "reject,review", "--exclude-ids", str(lst))
+    out1, out2 = tmp_path / "out1", tmp_path / "out2"
+    assert _apply(handmade, out1, *args) == 0
+    assert _apply(handmade, out2, *args) == 0
+    for name in ("dataset.jsonl", "apply_audit.json", "config.json"):
+        assert (out1 / name).read_bytes() == (out2 / name).read_bytes(), name
+
+
+# ---------------------------------------------------------------------------
 # End to end with the real audit
 # ---------------------------------------------------------------------------
 

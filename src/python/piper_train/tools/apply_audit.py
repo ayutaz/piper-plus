@@ -24,6 +24,34 @@ row's means the audit is stale or of other data, and is an error
 (``--allow-unaudited`` keeps unaudited rows and ignores records without a row,
 and lists both in the record).
 
+Rows can also be dropped by external exclusion lists (``--exclude-ids FILE``,
+repeatable), e.g. transcript mismatches found by an ASR run or by the
+CML-TTS Levenshtein scores. A list holds one entry per line with three
+fields:
+
+* ``split`` -- entries of other splits than ``--split`` are ignored (as
+  audit records are);
+* ``id`` -- the row's id by the audit's rule (``utterance_id``: ``id``, else
+  ``utt_id``, else ``audio_path`` / ``wav_path``), as a string;
+* ``reason`` -- a non-empty string, recorded with the dropped row.
+
+The format is chosen by the suffix: ``.jsonl`` holds one JSON object per line
+(``{"split": "train", "id": "wav/a.wav", "reason": "asr_cer_high"}``; other
+keys are ignored), ``.tsv`` starts with a header line naming the columns
+(``split``, ``id`` and ``reason`` in any order; other columns are ignored)
+and splits on tabs without quoting. Blank lines are skipped. An id that is in
+a list but not in the dataset, or an ``(split, id)`` listed more than once (in
+one list or across lists), is an error (``--allow-missing-exclude-ids`` lists
+ids without a row in the record instead). A listed row is dropped whatever its
+audit decision; it is recorded under ``excluded_by_list`` (row line and id,
+list path and line, reason, audit decision), separately from ``excluded``
+(rows dropped by an audit decision), and each list's path and sha256 are
+recorded under ``exclude_ids``. A row dropped by both appears in both, and is
+counted once in ``rows_excluded``.
+
+The record holds no time stamp and no output path: two runs on the same
+inputs write byte-identical ``dataset.jsonl`` and ``apply_audit.json``.
+
 The inputs are only read. The output directory must not be the source
 directory or inside it, and must be missing or empty.
 
@@ -33,7 +61,8 @@ Usage::
         --dataset-dir /path/to/training_dir \\
         --audit audit/audit.jsonl \\
         --output-dir /path/to/training_dir_filtered \\
-        --exclude reject,review
+        --exclude reject,review \\
+        --exclude-ids asr_mismatch.tsv
 
 Exit status 0 on success, 2 on an input error (as ``audit_dataset``).
 """
@@ -155,6 +184,71 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+EXCLUDE_ID_FIELDS = ("split", "id", "reason")
+
+
+def _read_exclude_ids(
+    path: Path,
+) -> tuple[str, bytes, list[tuple[int, dict[str, str]]]]:
+    """``(format, file bytes, [(line, {split, id, reason})])`` of a list.
+
+    The bytes that are parsed are the bytes that are hashed.
+    """
+    if not path.is_file():
+        raise InputError(f"exclusion list not found: {path}")
+    fmt = path.suffix.lower().lstrip(".")
+    if fmt not in ("jsonl", "tsv"):
+        raise InputError(
+            f"exclusion list {path}: unknown format {path.suffix!r} "
+            "(use a .jsonl or .tsv file)"
+        )
+    data = path.read_bytes()
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise InputError(f"exclusion list {path}: not UTF-8: {exc}") from exc
+    entries: list[tuple[int, dict[str, str]]] = []
+    columns: dict[str, int] | None = None
+    width = 0
+    for lineno, raw in enumerate(text.splitlines(), start=1):
+        if not raw.strip():
+            continue
+        where = f"exclusion list {path}:{lineno}"
+        if fmt == "jsonl":
+            try:
+                obj = json.loads(raw)
+            except ValueError as exc:
+                raise InputError(f"{where}: invalid JSON: {exc}") from exc
+            if not isinstance(obj, dict):
+                raise InputError(f"{where}: not a JSON object")
+            values = {key: obj.get(key) for key in EXCLUDE_ID_FIELDS}
+        else:
+            cells = raw.split("\t")
+            if columns is None:
+                if not set(EXCLUDE_ID_FIELDS) <= set(cells) or len(set(cells)) != len(
+                    cells
+                ):
+                    raise InputError(
+                        f"{where}: the first line must be a header naming the "
+                        "columns split, id and reason (each once)"
+                    )
+                columns = {name: cells.index(name) for name in EXCLUDE_ID_FIELDS}
+                width = len(cells)
+                continue
+            if len(cells) != width:
+                raise InputError(
+                    f"{where}: {len(cells)} column(s), the header has {width}"
+                )
+            values = {key: cells[i] for key, i in columns.items()}
+        for key in EXCLUDE_ID_FIELDS:
+            if not isinstance(values[key], str) or not values[key]:
+                raise InputError(f"{where}: no non-empty string {key!r}")
+        entries.append((lineno, values))  # type: ignore[arg-type]
+    if fmt == "tsv" and columns is None:
+        raise InputError(f"exclusion list {path}: no header line")
+    return fmt, data, entries
+
+
 def apply(
     dataset_dir: Path,
     audit_path: Path,
@@ -162,6 +256,8 @@ def apply(
     exclude: Sequence[str],
     split: str,
     allow_unaudited: bool = False,
+    exclude_ids: Sequence[Path] = (),
+    allow_missing_exclude_ids: bool = False,
 ) -> dict[str, Any]:
     """Write the filtered copy and return the record written beside it."""
     manifest = dataset_dir / "dataset.jsonl"
@@ -200,11 +296,46 @@ def apply(
     if not records:
         raise InputError(f"audit has no record of split {split!r}")
 
+    # Entries of the exclusion lists for the chosen split, by id.
+    listed: dict[str, dict[str, Any]] = {}
+    lists: list[dict[str, Any]] = []
+    for list_path in exclude_ids:
+        fmt, data, entries = _read_exclude_ids(list_path)
+        resolved = str(list_path.resolve())
+        of_split = 0
+        for lineno, entry in entries:
+            if entry["split"] != split:
+                continue
+            of_split += 1
+            prev = listed.get(entry["id"])
+            if prev is not None:
+                raise InputError(
+                    f"exclusion list {list_path}:{lineno}: ({split!r}, "
+                    f"{entry['id']!r}) is already listed at "
+                    f"{prev['list']}:{prev['list_line']}; list each id once"
+                )
+            listed[entry["id"]] = {
+                "list": resolved,
+                "list_line": lineno,
+                "reason": entry["reason"],
+            }
+        lists.append(
+            {
+                "path": resolved,
+                "sha256": hashlib.sha256(data).hexdigest(),
+                "format": fmt,
+                "entries": len(entries),
+                "entries_of_split": of_split,
+                "ids_without_row": [],
+            }
+        )
+
     base = dataset_dir.resolve()
     rows = _read_jsonl_objects(manifest, "dataset")
     seen: set[str] = set()
     kept: list[dict[str, Any]] = []
     excluded: list[dict[str, Any]] = []
+    excluded_by_list: list[dict[str, Any]] = []
     unaudited: list[dict[str, Any]] = []
     for lineno, row in rows:
         utt = utterance_id(row)
@@ -221,15 +352,28 @@ def apply(
                     f"({split!r}, {utt!r}); the audit is stale or of other data "
                     "(rerun the audit, or pass --allow-unaudited to keep such rows)"
                 )
-            unaudited.append({"line": lineno, "id": utt})
-            kept.append(_absolute(row, base))
-            continue
-        if "audio_path" in rec and rec["audio_path"] != _audio_field(row):
+        elif "audio_path" in rec and rec["audio_path"] != _audio_field(row):
             raise InputError(
                 f"dataset {manifest}:{lineno}: id {utt!r} has audio "
                 f"{_audio_field(row)!r} but the audit record has "
                 f"{rec['audio_path']!r}; the audit is stale"
             )
+        hit = listed.get(utt)
+        if hit is not None:
+            excluded_by_list.append(
+                {
+                    "line": lineno,
+                    "id": utt,
+                    **hit,
+                    "audit_decision": None if rec is None else rec["decision"],
+                }
+            )
+        if rec is None:
+            # A listed unaudited row is dropped (excluded_by_list, decision null).
+            if hit is None:
+                unaudited.append({"line": lineno, "id": utt})
+                kept.append(_absolute(row, base))
+            continue
         if rec["decision"] in exclude:
             reasons = rec.get("reasons") if isinstance(rec.get("reasons"), list) else []
             excluded.append(
@@ -240,7 +384,7 @@ def apply(
                     "reasons": [str(r) for r in reasons],
                 }
             )
-        else:
+        elif hit is None:
             kept.append(_absolute(row, base))
 
     orphans = sorted(set(records) - seen)
@@ -250,6 +394,21 @@ def apply(
             f"in {manifest} (first: {orphans[0]!r}); the audit is stale or of "
             "other data"
         )
+
+    missing = [utt for utt in listed if utt not in seen]
+    if missing and not allow_missing_exclude_ids:
+        first = listed[missing[0]]
+        raise InputError(
+            f"exclusion lists have {len(missing)} id(s) of split {split!r} with "
+            f"no row in {manifest} (first: {missing[0]!r} at "
+            f"{first['list']}:{first['list_line']}); the list is of other data "
+            "(pass --allow-missing-exclude-ids to ignore such ids)"
+        )
+    for info in lists:
+        info["ids_without_row"] = sorted(
+            utt for utt in missing if listed[utt]["list"] == info["path"]
+        )
+    dropped = {e["line"] for e in excluded} | {e["line"] for e in excluded_by_list}
 
     record = {
         "tool": TOOL_NAME,
@@ -264,7 +423,7 @@ def apply(
         "config_sha256": _sha256(config),
         "rows_in": len(rows),
         "rows_out": len(kept),
-        "rows_excluded": len(excluded),
+        "rows_excluded": len(dropped),
         "excluded_by_decision": dict(
             sorted(Counter(e["decision"] for e in excluded).items())
         ),
@@ -274,6 +433,11 @@ def apply(
         "unaudited_rows_kept": unaudited,
         "audit_records_without_row": orphans,
         "excluded": excluded,
+        "exclude_ids": lists,
+        "excluded_by_list_reason": dict(
+            sorted(Counter(e["reason"] for e in excluded_by_list).items())
+        ),
+        "excluded_by_list": excluded_by_list,
     }
 
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -324,6 +488,21 @@ def _parser() -> argparse.ArgumentParser:
         help="keep rows without an audit record and ignore records without a row "
         "(both are listed in apply_audit.json) instead of failing",
     )
+    p.add_argument(
+        "--exclude-ids",
+        type=Path,
+        action="append",
+        default=[],
+        metavar="FILE",
+        help="also drop the rows listed in FILE (.jsonl or .tsv with split, id "
+        "and reason per entry; see the module docstring); repeatable",
+    )
+    p.add_argument(
+        "--allow-missing-exclude-ids",
+        action="store_true",
+        help="ignore listed ids with no row in the dataset (listed in "
+        "apply_audit.json) instead of failing",
+    )
     return p
 
 
@@ -339,16 +518,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             exclude,
             args.split,
             allow_unaudited=args.allow_unaudited,
+            exclude_ids=args.exclude_ids,
+            allow_missing_exclude_ids=args.allow_missing_exclude_ids,
         )
     except InputError as exc:
         print(f"apply_audit: error: {exc}", file=sys.stderr)
         return 2
     _LOGGER.info(
-        "kept %d of %d rows (excluded %d: %s) -> %s",
+        "kept %d of %d rows (excluded %d: %s, by lists %d) -> %s",
         record["rows_out"],
         record["rows_in"],
         record["rows_excluded"],
         record["excluded_by_decision"],
+        len(record["excluded_by_list"]),
         args.output_dir,
     )
     return 0
