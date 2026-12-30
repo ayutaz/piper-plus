@@ -1,3 +1,4 @@
+import gc
 import sys
 from pathlib import Path
 
@@ -23,6 +24,21 @@ try:
     from piper_train.export_onnx import build_infer_forward  # noqa: E402
 except ImportError:
     build_infer_forward = None  # torch not installed (e.g., CI python-tests job)
+
+
+@pytest.fixture(autouse=True)
+def _collect_training_test_garbage(request):
+    """Free each training test's models before the next one builds its own.
+
+    VitsModel, its discriminators and the Lightning trainer form reference
+    cycles, so a finished test's models wait for the cyclic GC. CI runs every
+    ``training and unit`` test in one process: without this they piled up to
+    about 14 GB on a 16 GB runner, and the step was OOM-killed or swapped
+    until the job timed out.
+    """
+    yield
+    if request.node.get_closest_marker("training") is not None:
+        gc.collect()
 
 
 # ---------------------------------------------------------------------------
