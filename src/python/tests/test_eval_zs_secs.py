@@ -43,6 +43,33 @@ def _noise(seed: int, seconds: float = 0.5, sr: int = SR) -> np.ndarray:
     return np.random.default_rng(seed).standard_normal(int(sr * seconds)) * 0.1
 
 
+def _alternating(
+    seed: int, shape: str = "tilt", seconds: float = 0.5, sr: int = SR
+) -> np.ndarray:
+    """Noise whose colour flips every 50 ms.
+
+    The front end subtracts each fbank bin's mean over time, so a steady
+    colour disappears; a colour that changes over time leaves a per-bin
+    spread. ``tilt`` (bright / dark) spreads the low and high bins, ``band``
+    (mid-band boost / cut) the middle ones, so the two sit far apart
+    whatever the platform's rounding.
+    """
+    rng = np.random.default_rng(seed)
+    seg = int(sr * 0.05)
+    freqs = np.fft.rfftfreq(seg, 1.0 / sr) / (sr / 2)
+    out = []
+    for k in range(int(sr * seconds) // seg):
+        spectrum = np.fft.rfft(rng.standard_normal(seg))
+        sign = 1.0 if k % 2 == 0 else -1.0
+        if shape == "tilt":
+            gain = np.exp(sign * 3.0 * (freqs - 0.5))
+        else:
+            gain = np.exp(sign * 3.0 * np.exp(-(((freqs - 0.4) / 0.1) ** 2)))
+        out.append(np.fft.irfft(spectrum * gain, n=seg))
+    audio = np.concatenate(out)
+    return audio / np.abs(audio).max() * 0.3
+
+
 # --- the report from embeddings (hand computed) --------------------------
 
 
@@ -210,11 +237,19 @@ def test_evaluate_group_drops_references_before_every_term(tmp_path):
 
 
 def _tiny_encoder(path: pathlib.Path, seed: int) -> pathlib.Path:
-    """[1, T, 80] fbank -> mean over time -> fixed projection to 8 dims."""
-    weight = np.random.default_rng(seed).standard_normal((80, 8)).astype(np.float32)
+    """[1, T, 80] fbank -> L2 over time -> fixed projection to 8 dims.
+
+    Not the mean over time: the front end has already subtracted each bin's
+    mean, so that would be zero up to rounding and the embedding's direction
+    would depend on the platform (it did: ceiling <= floor on Linux CI).
+    """
+    weight = np.random.default_rng(seed).standard_normal((80, 8))
+    # Zero-mean over the bins, so a level common to every bin drops out and
+    # only the profile's shape sets the direction.
+    weight = (weight - weight.mean(axis=0, keepdims=True)).astype(np.float32)
     graph = helper.make_graph(
         [
-            helper.make_node("ReduceMean", ["fbank"], ["pooled"], axes=[1], keepdims=0),
+            helper.make_node("ReduceL2", ["fbank"], ["pooled"], axes=[1], keepdims=0),
             helper.make_node("MatMul", ["pooled", "w"], ["embedding"]),
         ],
         "tiny",
@@ -234,12 +269,16 @@ def _make_set(root: pathlib.Path):
     groups = {}
     for gi, group in enumerate(("ja_a", "ja_b")):
         base = set_dir / "groups" / group
+        # The speaker (and the synthesis) flip their tilt, the floor speakers
+        # a mid band, so ceiling > floor by a wide margin.
         for i in range(4):
-            _write(base / "speaker" / f"u{i}.wav", _noise(100 * gi + i))
+            _write(base / "speaker" / f"u{i}.wav", _alternating(100 * gi + i))
         for i in range(2):
-            _write(base / "floor" / f"f{i}.wav", _noise(100 * gi + 50 + i))
+            _write(
+                base / "floor" / f"f{i}.wav", _alternating(100 * gi + 50 + i, "band")
+            )
         for i in range(3):
-            _write(synth / group / f"s{i}.wav", _noise(100 * gi + 80 + i))
+            _write(synth / group / f"s{i}.wav", _alternating(100 * gi + 80 + i))
         groups[group] = {"references": ["u0.wav", "u1.wav"]}
     (set_dir / "set.json").write_text(json.dumps({"groups": groups}))
     return set_dir, synth
@@ -272,11 +311,16 @@ def test_cli_set_mode_records_the_front_end_and_both_encoders(tmp_path):
         "u0.wav",
         "u1.wav",
     ]
+    for name in ("campplus", "ecapa"):
+        for g in report["groups"].values():
+            stats = g["encoders"][name]
+            assert stats["ceiling"] - stats["floor"] > 0.5, stats
     mean = report["mean"]["campplus"]["normalized_transfer"]
     values = [
         g["encoders"]["campplus"]["normalized_transfer"]
         for g in report["groups"].values()
     ]
+    assert None not in values
     assert mean == pytest.approx(np.mean(values))
 
 
