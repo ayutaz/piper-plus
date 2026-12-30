@@ -95,7 +95,89 @@ func ptOpen(b rune) string {
 
 // --- stress ---
 
+// ptIsFallingGlide reports whether r[i] is the glide of a falling diphthong
+// (mirror of Python `_is_falling_glide`). nucleus is the vowel letter right
+// before r[i]. A falling diphthong is a vowel followed by an unstressed i/u
+// (mais, teu, muito, partiu, fui) or a nasal ãe/ão/õe. The glide belongs to
+// the syllable of the vowel before it, so it is not a vowel group of its own
+// and cannot carry the stress.
+//
+// The i/u stays in hiatus (its own syllable) when it is followed by nh
+// (rainha), by a nasal coda (ainda, ruim), by an l/r/z coda (Raul, cair,
+// juiz) or by the other high vowel, with which it forms the diphthong
+// (caiu). Accented í/ú (país, saída) are never glides.
+func ptIsFallingGlide(r []rune, i int, nucleus rune) bool {
+	ch, n := r[i], len(r)
+	if ch == 'e' || ch == 'o' {
+		return nucleus == '\u00e3' || nucleus == '\u00f5'
+	}
+	if (ch != 'i' && ch != 'u') || ptB(nucleus) == ch {
+		return false
+	}
+	var nxt, after rune
+	if i+1 < n {
+		nxt = r[i+1]
+	}
+	if i+2 < n {
+		after = r[i+2]
+	}
+	if (nxt == 'i' || nxt == 'u') && nxt != ch {
+		return false
+	}
+	if nxt == 'n' && after == 'h' {
+		return false
+	}
+	switch nxt {
+	case 'm', 'n', 'l', 'r', 'z':
+		if after == 0 || !ptV(after) {
+			return false
+		}
+	}
+	return true
+}
+
+// ptGlidePositions returns the indices of the glides of falling diphthongs
+// in r (mirror of Python `_glide_positions`). It skips the qu/gu and ou
+// digraphs the same way as ptCountVG and ptConvert.
+func ptGlidePositions(r []rune) map[int]bool {
+	glides := map[int]bool{}
+	nuc, i, n := -1, 0, len(r)
+	for i < n {
+		ch := r[i]
+		if ch == 'q' && i+1 < n && r[i+1] == 'u' {
+			nuc = -1
+			i += 2
+			continue
+		}
+		if ch == 'g' && i+1 < n && r[i+1] == 'u' && i+2 < n && ptEI(r[i+2]) {
+			nuc = -1
+			i += 2
+			continue
+		}
+		if ch == 'o' && i+1 < n && r[i+1] == 'u' {
+			nuc = -1
+			i += 2
+			continue
+		}
+		if ptV(ch) {
+			if nuc >= 0 && nuc == i-1 && ptIsFallingGlide(r, i, r[nuc]) {
+				glides[i] = true
+				nuc = -1
+			} else {
+				nuc = i
+			}
+		} else {
+			nuc = -1
+		}
+		i++
+	}
+	return glides
+}
+
+// ptCountVG counts vowel groups; the glide of a falling diphthong joins the
+// vowel group of the vowel before it.
 func ptCountVG(r []rune) int {
+	gl := ptGlidePositions(r)
 	c, i, n := 0, 0, len(r)
 	for i < n {
 		ch := r[i]
@@ -112,7 +194,7 @@ func ptCountVG(r []rune) int {
 			i += 2
 			continue
 		}
-		if ptV(ch) {
+		if ptV(ch) && !gl[i] {
 			c++
 		}
 		i++
@@ -125,7 +207,11 @@ func ptStressPos(r []rune) int {
 	if vg == 0 {
 		return 0
 	}
-	ag, cg, i, n := -1, 0, 0, len(r)
+	gl := ptGlidePositions(r)
+	// An acute or circumflex accent marks the stress even when a later
+	// syllable has a tilde (órgão, bênção): the tilde marks nasality there,
+	// not stress.
+	ag, tg, cg, i, n := -1, -1, 0, 0, len(r)
 	for i < n {
 		ch := r[i]
 		if ch == 'q' && i+1 < n && r[i+1] == 'u' {
@@ -144,19 +230,25 @@ func ptStressPos(r []rune) int {
 			i += 2
 			continue
 		}
-		if ptV(ch) {
-			if ptHasAcc(ch) {
+		if ptV(ch) && !gl[i] {
+			if ptAcute[ch] || ptCirc[ch] {
 				ag = cg
+			} else if ptTild[ch] {
+				tg = cg
 			}
 			cg++
 		}
 		i++
 	}
+	if ag < 0 {
+		ag = tg
+	}
 	if ag >= 0 {
 		return vg - 1 - ag
 	}
+	// Python strips every final s (word.rstrip("s")).
 	s := r
-	if len(s) > 0 && s[len(s)-1] == 's' {
+	for len(s) > 0 && s[len(s)-1] == 's' {
 		s = s[:len(s)-1]
 	}
 	if len(s) > 0 {
@@ -189,6 +281,7 @@ func ptConvert(r []rune) ([]string, int) {
 	vg := ptCountVG(r)
 	st := vg - 1 - sfe
 	cv := 0
+	gl := ptGlidePositions(r)
 	i, n := 0, len(r)
 	for i < n {
 		c := r[i]
@@ -332,7 +425,10 @@ func ptConvert(r []rune) ([]string, int) {
 		}
 		// vowels
 		if ptV(c) {
-			isSt := cv == st
+			// The glide of a falling diphthong shares the vowel group of the
+			// vowel before it and never carries the stress.
+			isGlide := gl[i]
+			isSt := !isGlide && cv == st
 			base := ptB(c)
 			isNas, absN := false, false
 			if ptTild[c] {
@@ -361,7 +457,9 @@ func ptConvert(r []rune) ([]string, int) {
 				si = len(ph)
 			}
 			ph = append(ph, p)
-			cv++
+			if !isGlide {
+				cv++
+			}
 			if absN {
 				i += 2
 			} else {

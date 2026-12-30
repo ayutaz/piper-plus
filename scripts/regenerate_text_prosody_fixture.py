@@ -83,6 +83,18 @@ CASES: list[tuple[str, str, str, str]] = [
     ("multilingual6", "es", "Hola, buenos días.", "Spanish rules"),
     ("multilingual6", "fr", "Les enfants jouent dans le jardin.", "French rules"),
     ("multilingual6", "pt", "Obrigado pela ajuda.", "Portuguese rules"),
+    (
+        "multilingual6",
+        "pt",
+        "Meu pai mais muito partiu.",
+        "Portuguese falling diphthongs: a2 on the first vowel, not the i/u glide",
+    ),
+    (
+        "multilingual6",
+        "pt",
+        "O órgão do herói caiu no país.",
+        "Portuguese: acute over a later tilde, i/u in hiatus keep the stress",
+    ),
     ("multilingual8", "ko", "안녕히 가세요", "syllables per word (a3)"),
     ("multilingual8", "ko", "이름이 뭐예요?", "punctuation has no prosody"),
     ("multilingual8", "sv", "Hej, hur mår du?", "Swedish rules, ? is a phoneme"),

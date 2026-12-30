@@ -302,7 +302,7 @@ func TestPtCountVG(t *testing.T) {
 		want int
 	}{
 		{"casa", 2},   // ca-sa
-		{"queijo", 3}, // qu(silent)-e-i-j-o: e, i, o = 3 groups
+		{"queijo", 2}, // quei-jo: qu(silent), ei falling diphthong (1 group), o = 2 groups
 		{"guerra", 2}, // gue-rra (gu: silent u)
 		{"ouro", 2},   // ou(1 group)-r-o(1 group) = 2 groups
 		{"quando", 2}, // quan-do (qu before a: u is consonantal, skipped)

@@ -380,10 +380,98 @@ fn tokenize(cps: &[char]) -> Vec<Token> {
 }
 
 // ---------------------------------------------------------------------------
+// Falling-diphthong glides
+// ---------------------------------------------------------------------------
+
+/// Return true if `word[i]` is the glide of a falling diphthong.
+///
+/// `nucleus` is the vowel letter right before `word[i]`. A falling diphthong
+/// is a vowel followed by an unstressed `i`/`u` (mais, teu, muito, partiu,
+/// fui) or a nasal `ãe`/`ão`/`õe`. The glide belongs to the syllable of the
+/// vowel before it, so it is not a vowel group of its own and cannot carry
+/// the stress.
+///
+/// The `i`/`u` stays in hiatus (its own syllable) when it is followed by
+/// `nh` (rainha), by a nasal coda (ainda, ruim), by an `l`/`r`/`z` coda
+/// (Raul, cair, juiz) or by the other high vowel, with which it forms the
+/// diphthong (caiu). Accented `í`/`ú` (país, saída) are never glides.
+/// Mirror of Python `_is_falling_glide`.
+fn is_falling_glide(word: &[char], i: usize, nucleus: char) -> bool {
+    let ch = word[i];
+    let n = word.len();
+    if ch == 'e' || ch == 'o' {
+        return nucleus == '\u{E3}' || nucleus == '\u{F5}';
+    }
+    if !(ch == 'i' || ch == 'u') || accent_base(nucleus) == ch {
+        return false;
+    }
+    let nxt = if i + 1 < n { Some(word[i + 1]) } else { None };
+    let after = if i + 2 < n { Some(word[i + 2]) } else { None };
+    if let Some(nx) = nxt
+        && (nx == 'i' || nx == 'u')
+        && nx != ch
+    {
+        return false;
+    }
+    if nxt == Some('n') && after == Some('h') {
+        return false;
+    }
+    // A nasal or l/r/z coda (not followed by a vowel) keeps the hiatus.
+    let in_coda = nxt.is_some_and(|nx| matches!(nx, 'm' | 'n' | 'l' | 'r' | 'z'))
+        && !after.is_some_and(is_vowel_char);
+    !in_coda
+}
+
+/// Return, per index of `word`, whether it is the glide of a falling
+/// diphthong. Skips the `qu`/`gu` and `ou` digraphs the same way as
+/// `count_vowel_groups` and `convert_word`. Mirror of Python
+/// `_glide_positions`.
+fn glide_positions(word: &[char]) -> Vec<bool> {
+    let n = word.len();
+    let mut glides = vec![false; n];
+    let mut nucleus: Option<usize> = None;
+    let mut i = 0;
+    while i < n {
+        let ch = word[i];
+        if ch == 'q' && i + 1 < n && word[i + 1] == 'u' {
+            nucleus = None;
+            i += 2;
+            continue;
+        }
+        if ch == 'g' && i + 1 < n && word[i + 1] == 'u' && i + 2 < n && is_soft_vowel(word[i + 2]) {
+            nucleus = None;
+            i += 2;
+            continue;
+        }
+        if ch == 'o' && i + 1 < n && word[i + 1] == 'u' {
+            nucleus = None;
+            i += 2;
+            continue;
+        }
+        if is_vowel_char(ch) {
+            match nucleus {
+                Some(j) if j + 1 == i && is_falling_glide(word, i, word[j]) => {
+                    glides[i] = true;
+                    nucleus = None;
+                }
+                _ => nucleus = Some(i),
+            }
+        } else {
+            nucleus = None;
+        }
+        i += 1;
+    }
+    glides
+}
+
+// ---------------------------------------------------------------------------
 // Vowel-group counting (digraph-aware)
 // ---------------------------------------------------------------------------
 
+/// Count vowel groups. The glide of a falling diphthong (see
+/// `glide_positions`) joins the vowel group of the vowel before it.
 fn count_vowel_groups(word: &[char]) -> i32 {
+    let glides = glide_positions(word);
     let mut count = 0i32;
     let mut i = 0;
     let n = word.len();
@@ -406,7 +494,7 @@ fn count_vowel_groups(word: &[char]) -> i32 {
             i += 2;
             continue;
         }
-        if is_vowel_char(ch) {
+        if is_vowel_char(ch) && !glides[i] {
             count += 1;
         }
         i += 1;
@@ -422,14 +510,18 @@ fn count_vowel_groups(word: &[char]) -> i32 {
 /// Find the stressed syllable index (0-based from end).
 ///
 /// Portuguese stress rules:
-/// - Words with acute/circumflex/tilde accent: stress on accented syllable
+/// - Words with acute/circumflex/tilde accent: stress on accented syllable.
+///   An acute or circumflex wins over a later tilde (órgão, bênção): the
+///   tilde marks nasality there, not stress.
 /// - Words ending in a, e, o, am, em, en: penultimate (paroxytone)
 /// - Words ending in consonant (except s), i, u: ultimate (oxytone)
 fn find_stress_position(word: &[char]) -> i32 {
     let vowel_group_count = count_vowel_groups(word);
+    let glides = glide_positions(word);
 
     // Find accented vowel group position
     let mut accent_group: i32 = -1;
+    let mut tilde_group: i32 = -1;
     let mut current_group = 0i32;
     let mut i = 0;
     let n = word.len();
@@ -446,16 +538,15 @@ fn find_stress_position(word: &[char]) -> i32 {
             continue;
         }
         if ch == 'o' && i + 1 < n && word[i + 1] == 'u' {
-            if is_stress_accent(ch) || is_circumflex(ch) || is_tilde(ch) {
-                accent_group = current_group;
-            }
             current_group += 1;
             i += 2;
             continue;
         }
-        if is_vowel_char(ch) {
-            if is_stress_accent(ch) || is_circumflex(ch) || is_tilde(ch) {
+        if is_vowel_char(ch) && !glides[i] {
+            if is_stress_accent(ch) || is_circumflex(ch) {
                 accent_group = current_group;
+            } else if is_tilde(ch) {
+                tilde_group = current_group;
             }
             current_group += 1;
         }
@@ -466,6 +557,9 @@ fn find_stress_position(word: &[char]) -> i32 {
         return 0;
     }
 
+    if accent_group < 0 {
+        accent_group = tilde_group;
+    }
     if accent_group >= 0 {
         return vowel_group_count - 1 - accent_group;
     }
@@ -564,6 +658,7 @@ fn convert_word(word: &[char]) -> WordResult {
     let vowel_group_count = count_vowel_groups(word);
     let stress_vowel_target = vowel_group_count - 1 - stress_from_end;
     let mut current_vowel_group = 0i32;
+    let glides = glide_positions(word);
 
     while i < n {
         let ch = word[i];
@@ -744,7 +839,10 @@ fn convert_word(word: &[char]) -> WordResult {
         // === Vowels ===
 
         if is_vowel_char(ch) {
-            let is_stressed = current_vowel_group == stress_vowel_target;
+            // The glide of a falling diphthong shares the vowel group of the
+            // vowel before it and never carries the stress.
+            let is_glide = glides[i];
+            let is_stressed = !is_glide && current_vowel_group == stress_vowel_target;
             let base = accent_base(ch);
 
             // --- Nasalization check ---
@@ -784,7 +882,9 @@ fn convert_word(word: &[char]) -> WordResult {
                 stress_idx = ph.len() as i32;
             }
             ph.push(phoneme);
-            current_vowel_group += 1;
+            if !is_glide {
+                current_vowel_group += 1;
+            }
 
             if nasal_absorbed {
                 i += 2; // skip vowel + nasal consonant

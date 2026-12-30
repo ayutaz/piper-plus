@@ -1447,6 +1447,9 @@ add_executable(test_c_api
     test_input_sanitize_contract.cpp
     test_c_api_scale_range.cpp
     test_pt_dialect_parity.cpp
+    # Portuguese A2 on falling diphthongs / hiatuses (mirror of
+    # src/python/g2p/tests/test_portuguese_diphthong_stress.py).
+    test_pt_diphthong_stress.cpp
     # docs/spec/onnx-io-signature.toml [runtime_feed]: every model kind in
     # tests/fixtures/onnx_io_kinds/cases.json through warmup, the int16 /
     # float synthesis paths and piper_plus_create.
