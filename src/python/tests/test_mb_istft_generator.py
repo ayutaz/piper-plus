@@ -129,3 +129,102 @@ def test_generator_speaker_cond_batch1():
     fullband, subbands = gen(x, g=g)
     assert fullband.shape == (1, 1, 8192)
     assert subbands.shape == (1, 4, 2048)
+
+
+# --- bf16-mixed: the spectral tail stays in fp32 -----------------------------
+#
+# Under ``--precision bf16-mixed`` Lightning runs the generator inside
+# ``torch.autocast(dtype=bfloat16)``. The tail after the conv stack
+# (``subband_conv_post`` -> exp / sin -> iSTFT -> PQMF synthesis) then works
+# on bf16 log-magnitudes and phases, so the decoder cannot render silence:
+# with the zs-v1 base the mel L1 on silent frames rises from 2.08 to 2.76 for
+# the same latent, and the gradient into the latent there shrinks to 0.44x
+# (cosine 0.70 to the fp32 one). In a fine-tune from the zs-v1 base the
+# posterior and the text encoder then drift, and the frozen duration
+# predictor shortens pauses to about 0.2x of the recording; running only the
+# tail in fp32 keeps them (vast.ai ablation, 100 epochs).
+
+
+def _capture_tail_input(gen, x, g, *, autocast):
+    """Run ``gen`` and return (input of subband_conv_post, outputs)."""
+    seen = {}
+
+    def grab(_module, args):
+        seen["feat"] = args[0].detach().clone()
+
+    handle = gen.subband_conv_post.register_forward_pre_hook(grab)
+    try:
+        with (
+            torch.no_grad(),
+            torch.autocast("cpu", dtype=torch.bfloat16, enabled=autocast),
+        ):
+            out = gen(x, g)
+    finally:
+        handle.remove()
+    return seen["feat"], out
+
+
+@pytest.mark.unit
+def test_generator_tail_is_fp32_under_bf16_autocast():
+    """iSTFT inputs and both outputs are fp32 under bf16 autocast."""
+    torch.manual_seed(0)
+    gen = _make_generator(gin_channels=512).eval()
+    seen = {}
+
+    def grab_istft(_module, args):
+        seen["istft"] = tuple(a.dtype for a in args)
+
+    handle = gen.istft.register_forward_pre_hook(grab_istft)
+    try:
+        with torch.no_grad(), torch.autocast("cpu", dtype=torch.bfloat16):
+            fullband, subbands = gen(torch.randn(2, 192, 32), torch.randn(2, 512, 1))
+    finally:
+        handle.remove()
+    assert seen["istft"] == (torch.float32, torch.float32)
+    assert fullband.dtype == torch.float32
+    assert subbands.dtype == torch.float32
+
+
+@pytest.mark.unit
+def test_generator_tail_matches_fp32_tail_on_same_features():
+    """Same conv-stack features -> bit-identical waveform with or without autocast.
+
+    The conv stack still runs in bf16 under autocast (that is where bf16-mixed
+    saves its time); only the tail is pinned. Feed the features the autocast
+    run produced into an fp32 run and compare the outputs bit for bit.
+    """
+    torch.manual_seed(0)
+    gen = _make_generator(gin_channels=512).eval()
+    x, g = torch.randn(2, 192, 32), torch.randn(2, 512, 1)
+    feat, (fb_ac, sb_ac) = _capture_tail_input(gen, x, g, autocast=True)
+
+    def replace(_module, _args):
+        return (feat.float(),)
+
+    handle = gen.subband_conv_post.register_forward_pre_hook(replace)
+    try:
+        with torch.no_grad():
+            fb_ref, sb_ref = gen(x, g)
+    finally:
+        handle.remove()
+    assert torch.equal(fb_ac, fb_ref)
+    assert torch.equal(sb_ac, sb_ref)
+
+
+@pytest.mark.unit
+def test_generator_conv_stack_still_uses_autocast():
+    """The fix must not turn the whole decoder into fp32 (bf16-mixed speed)."""
+    torch.manual_seed(0)
+    gen = _make_generator(gin_channels=512).eval()
+    seen = {}
+
+    def grab(_module, _args, output):
+        seen["up"] = output.dtype
+
+    handle = gen.ups[-1].register_forward_hook(grab)
+    try:
+        with torch.no_grad(), torch.autocast("cpu", dtype=torch.bfloat16):
+            gen(torch.randn(2, 192, 32), torch.randn(2, 512, 1))
+    finally:
+        handle.remove()
+    assert seen["up"] == torch.bfloat16

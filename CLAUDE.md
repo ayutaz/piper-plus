@@ -151,7 +151,7 @@ B (FT) は A から `--devices 1`、`--base_lr 2e-5` (1/10 で catastrophic forg
 
 ### Precision の選び方 (Issue #527 / DR-008 適用後)
 
-- **`--precision bf16-mixed`** (default、 Template A/B canonical) — Ada 6000 / RTX 5090 で BF16 native Tensor Core を活用、 numerical stable (FP16 より loss spike しにくい、 loss scaling 不要)。 TF32 enable (DR-007) と直交、 両方の恩恵を受ける
+- **`--precision bf16-mixed`** (default、 Template A/B canonical) — Ada 6000 / RTX 5090 で BF16 native Tensor Core を活用、 numerical stable (FP16 より loss spike しにくい、 loss scaling 不要)。 TF32 enable (DR-007) と直交、 両方の恩恵を受ける。 bf16-mixed でも MB-iSTFT decoder の後段 (`subband_conv_post` → iSTFT → PQMF) と mel 損失の filterbank / log は fp32 で計算する (bf16 だと無音を作れず、 FT で凍結 DP の間が縮んでいた。 #1447)
 - `--precision 16-mixed` (旧 default、 legacy) — T4 等 sm_75 以下で BF16 native 非対応の場合、 ただし VITS 推論用途中心
 - `--precision 32-true` (legacy V100 互換) — 数値再現性最優先 (`torch.use_deterministic_algorithms(True)` 併用時)、 通常学習では非推奨
 
