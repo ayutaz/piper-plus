@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798709149691,
+  "lastUpdate": 1798723249074,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -7446,6 +7446,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 227.7,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "1593034cf39ec535c026343b281e2da11f87fc19",
+          "message": "fix(train): feed each ONNX the inputs it declares in the cost and FP16 tools (#1557)\n\n- measure_variant_cost built one zs-v1-shaped feed (192-wide\n  speaker_embedding, lid, prosody) for every model and looked inputs up\n  by name, so --extra-onnx failed with KeyError on models that declare\n  speaker_embedding_mask or sid (the legacy tsukuyomi ONNX), passed 192\n  values to 256-wide models, and fed ids 1..172 to small vocabularies\n- it now builds the conditioning inputs per model with the runtime's\n  ort_utils.build_conditioning_feed, reads the width and num_symbols from\n  config.json as the runtime finds it, keeps the shared phoneme ids\n  inside the smallest vocabulary, stops with one line on an input it\n  cannot fill, and records the inputs it fed in the report\n- convert_fp16 --validate silently skipped the output comparison of any\n  model with a speaker embedding; it now compares them\n- scripts/gpu_smoke_check.py profile used a fixed width of 192 and did\n  not feed the mask; it now follows the graph (or config) width",
+          "timestamp": "2026-12-31T22:19:43+09:00",
+          "tree_id": "89e1c60b19afd2d258c091d8d9a4b7be7c394541",
+          "url": "https://github.com/ayutaz/piper-plus/commit/1593034cf39ec535c026343b281e2da11f87fc19"
+        },
+        "date": 1798723246836,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0776,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 19.6,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 21.5,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 488.4,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 229,
             "unit": "MB"
           },
           {
