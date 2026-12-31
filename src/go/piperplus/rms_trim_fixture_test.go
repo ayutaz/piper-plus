@@ -150,7 +150,7 @@ func TestRMSTrimFixture_PostTrimFallback(t *testing.T) {
 	for _, c := range f.Cases {
 		t.Run(c.Name, func(t *testing.T) {
 			audio := expandRMSTrimRuns(t, c)
-			got := applyPostTrim(audio, nil, true, 3, 4, defaultHopSize)
+			got, _ := applyPostTrim(audio, nil, true, 3, 4, defaultHopSize)
 			assertRMSTrimResult(t, c, audio, got)
 		})
 	}
@@ -162,7 +162,7 @@ func TestRMSTrimFixture_PostTrimNoPadNoDurations(t *testing.T) {
 	f := loadRMSTrimFixture(t)
 	c := f.Cases[0]
 	audio := expandRMSTrimRuns(t, c)
-	got := applyPostTrim(audio, nil, false, 0, 0, defaultHopSize)
+	got, _ := applyPostTrim(audio, nil, false, 0, 0, defaultHopSize)
 	if len(got) != len(audio) || offsetIn(audio, got) != 0 {
 		t.Errorf("unpadded audio without durations changed: len %d -> %d", len(audio), len(got))
 	}

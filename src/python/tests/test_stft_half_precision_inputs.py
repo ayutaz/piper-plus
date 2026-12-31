@@ -13,6 +13,7 @@ torch = pytest.importorskip("torch")
 from piper_train.vits.losses import mel_speaker_consistency_loss  # noqa: E402
 from piper_train.vits.mel_processing import (  # noqa: E402
     mel_spectrogram_torch,
+    spec_to_mel_torch,
     spectrogram_torch,
 )
 
@@ -52,5 +53,38 @@ def test_mel_speaker_consistency_loss_upcasts_half_input(dtype):
     y = _wave(dtype).flip(-1)
     loss = mel_speaker_consistency_loss(y_hat, y)
     ref = mel_speaker_consistency_loss(y_hat.float(), y.float())
+    assert loss.dtype == torch.float32
+    torch.testing.assert_close(loss, ref)
+
+
+# Under autocast the mel filterbank matmul would run in bf16 and hand the mel
+# loss a log-mel quantized to 1/16 on silent frames. The helpers keep the
+# filterbank and the log in fp32 so the loss sees the same mel as fp32 training.
+
+
+def test_mel_spectrogram_torch_stays_fp32_under_autocast():
+    wav = _wave(torch.float32) * 1e-3  # near-silent, where bf16 rounding shows
+    ref = mel_spectrogram_torch(wav, 1024, 80, 22050, 256, 1024, 0.0, None)
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        mel = mel_spectrogram_torch(wav, 1024, 80, 22050, 256, 1024, 0.0, None)
+    assert mel.dtype == torch.float32
+    torch.testing.assert_close(mel, ref)
+
+
+def test_spec_to_mel_torch_stays_fp32_under_autocast():
+    spec = spectrogram_torch(_wave(torch.float32) * 1e-3, 1024, 22050, 256, 1024)
+    ref = spec_to_mel_torch(spec, 1024, 80, 22050, 0.0, None)
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        mel = spec_to_mel_torch(spec, 1024, 80, 22050, 0.0, None)
+    assert mel.dtype == torch.float32
+    torch.testing.assert_close(mel, ref)
+
+
+def test_mel_speaker_consistency_loss_stays_fp32_under_autocast():
+    y_hat = _wave(torch.float32).unsqueeze(1) * 1e-3
+    y = _wave(torch.float32).flip(-1).unsqueeze(1)
+    ref = mel_speaker_consistency_loss(y_hat, y)
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        loss = mel_speaker_consistency_loss(y_hat, y)
     assert loss.dtype == torch.float32
     torch.testing.assert_close(loss, ref)

@@ -492,8 +492,45 @@ func (e *OnnxEngine) Synthesize(ctx context.Context, req *SynthesisRequest) (*Sy
 	audioCopy := make([]float32, len(rawAudio))
 	copy(audioCopy, rawAudio)
 
+	// Read the durations BEFORE the post-trim, which uses them. They stay at
+	// the PADDED length: truncating to the original length takes entries
+	// from the FRONT, but the padded layout is [BOS, frontPad.., body..,
+	// backPad.., EOS], so the body ends up shifted by frontPad and
+	// index-based phoneme-name lookup assigns pad durations to spoken
+	// phonemes (#656 / #689). The IDs actually fed are returned alongside so
+	// callers can line them up.
+	var paddedDurations []float32
+	if durIdx := indexOfName(e.outputNames, durationOutputName); durIdx >= 0 && !isNilValue(outputs[durIdx]) {
+		durTensor, ok := outputs[durIdx].(*ort.Tensor[float32])
+		if ok {
+			rawDur := durTensor.GetData()
+			paddedDurations = make([]float32, len(rawDur))
+			copy(paddedDurations, rawDur)
+		} else {
+			e.logger.Warn("unexpected tensor type for duration output; durations unavailable")
+		}
+	}
+
+	return e.finishSynthesis(audioCopy, paddedDurations, phonemeIDs, wasPadded, frontPad, backPad, inferTime)
+}
+
+// finishSynthesis turns one inference's model output into its
+// SynthesisResult: the NaN/Inf check, the peak normalisation, the Strategy A
+// post-trim and the alignment of the fed IDs. modelAudio is the model's
+// float32 audio, durations its durations output for fedIDs (nil when the
+// model has none), fedIDs the IDs the model was fed (after Strategy A
+// padding) and wasPadded / frontPad / backPad what padPhonemeIDs returned
+// for them. Synthesize calls it on what the ONNX session returned.
+func (e *OnnxEngine) finishSynthesis(
+	modelAudio []float32,
+	durations []float32,
+	fedIDs []int64,
+	wasPadded bool,
+	frontPad, backPad int,
+	inferTime time.Duration,
+) (*SynthesisResult, error) {
 	// Check for NaN/Inf in audio output which indicates inference failure.
-	for i, s := range audioCopy {
+	for i, s := range modelAudio {
 		if math.IsNaN(float64(s)) || math.IsInf(float64(s), 0) {
 			return nil, &InferenceError{
 				Msg: fmt.Sprintf("audio output contains NaN/Inf at sample %d", i),
@@ -502,42 +539,18 @@ func (e *OnnxEngine) Synthesize(ctx context.Context, req *SynthesisRequest) (*Sy
 	}
 
 	// Peak-normalize and convert to int16.
-	audio := peakNormalize(audioCopy)
+	audio := peakNormalize(modelAudio)
 
-	// Extract durations BEFORE post-trim so the precise trimmer can use them.
-	// `paddedDurations` keeps the full padded-sequence durations needed by
-	// trimPaddingByDurations, while `durations` (returned to callers) is
-	// truncated back to the original phoneme length for timing alignment.
-	var paddedDurations []float32
-	var durations []float32
-	if durIdx := indexOfName(e.outputNames, durationOutputName); durIdx >= 0 && !isNilValue(outputs[durIdx]) {
-		durTensor, ok := outputs[durIdx].(*ort.Tensor[float32])
-		if ok {
-			rawDur := durTensor.GetData()
-			paddedDurations = make([]float32, len(rawDur))
-			copy(paddedDurations, rawDur)
-			durations = make([]float32, len(rawDur))
-			copy(durations, rawDur)
-			// Durations stay at the PADDED length. Truncating to the original
-			// length takes entries from the FRONT, but the padded layout is
-			// [BOS, frontPad.., body.., backPad.., EOS], so the body ends up
-			// shifted by frontPad and index-based phoneme-name lookup assigns
-			// pad durations to spoken phonemes (#656 / #689). The IDs actually
-			// used are returned alongside so callers can line them up.
-			if len(durations) != len(phonemeIDs) {
-				e.logger.Warn("duration count does not match the padded phoneme length",
-					"durations", len(durations), "phoneme_len", len(phonemeIDs))
-			}
-		} else {
-			e.logger.Warn("unexpected tensor type for duration output; durations unavailable")
-		}
+	if durations != nil && len(durations) != len(fedIDs) {
+		e.logger.Warn("duration count does not match the padded phoneme length",
+			"durations", len(durations), "phoneme_len", len(fedIDs))
 	}
 
 	// --- Strategy A post-trim: remove padding-induced audio ---
 	// Prefer the durations-based precise trim when the model exposes
 	// durations (issue #356). Falls back to the legacy RMS trim for older
 	// exports without a duration output.
-	audio = applyPostTrim(audio, paddedDurations, wasPadded, frontPad, backPad, e.hopSize)
+	audio, frontTrim := applyPostTrim(audio, durations, wasPadded, frontPad, backPad, e.hopSize)
 
 	// Calculate audio duration using integer arithmetic for precision.
 	var audioDuration time.Duration
@@ -547,7 +560,7 @@ func (e *OnnxEngine) Synthesize(ctx context.Context, req *SynthesisRequest) (*Sy
 
 	e.logger.Debug(
 		"inference complete",
-		"phoneme_len", phonemeLen,
+		"phoneme_len", len(fedIDs),
 		"audio_samples", len(audio),
 		"audio_duration", audioDuration,
 		"infer_time", inferTime,
@@ -559,7 +572,10 @@ func (e *OnnxEngine) Synthesize(ctx context.Context, req *SynthesisRequest) (*Sy
 		Duration:   audioDuration,
 		InferTime:  inferTime,
 		Durations:  durations,
-		PhonemeIDs: phonemeIDs,
+		PhonemeIDs: fedIDs,
+		// The walk over durations starts at the model's first sample; the
+		// timing is shifted back by what the trim cut from the front.
+		FrontTrimSamples: frontTrim,
 	}, nil
 }
 
@@ -602,7 +618,14 @@ const defaultHopSize = DefaultHopLength
 // durations-based trim (issue #356) and falls back to the RMS trim
 // (trimSilence) for exports without a duration output. Without padding it
 // still drops the EOS region when durations exist (issue #499).
-func applyPostTrim(audio []int16, paddedDurations []float32, wasPadded bool, frontPad, backPad, hopSize int) []int16 {
+//
+// The second result is the number of samples cut from the START of audio:
+// the durations-based trim's BOS + front-padding cut when it applied, else
+// 0 (the EOS-region trim only shortens the tail, and the RMS trim runs only
+// without durations, so without timing). It is SynthesisResult's
+// FrontTrimSamples (docs/spec/phoneme-timing-contract.toml
+// [calculation.post_trim_offset], Issue #1447).
+func applyPostTrim(audio []int16, paddedDurations []float32, wasPadded bool, frontPad, backPad, hopSize int) ([]int16, int) {
 	if wasPadded {
 		if paddedDurations != nil {
 			return trimPaddingByDurations(
@@ -614,7 +637,7 @@ func applyPostTrim(audio []int16, paddedDurations []float32, wasPadded bool, fro
 				trimEosMaxFrames,
 			)
 		}
-		return trimSilence(audio)
+		return trimSilence(audio), 0
 	}
 	if paddedDurations != nil {
 		// Tier 1 workaround for Issue #499: even without short-text
@@ -622,7 +645,7 @@ func applyPostTrim(audio []int16, paddedDurations []float32, wasPadded bool, fro
 		// like the final syllable was repeated. Strategy A above already
 		// handles this for padded inputs; this branch applies the same
 		// EOS-region drop to long-text outputs.
-		return trimEosRegion(audio, paddedDurations, hopSize, trimEosMaxFrames)
+		return trimEosRegion(audio, paddedDurations, hopSize, trimEosMaxFrames), 0
 	}
-	return audio
+	return audio, 0
 }

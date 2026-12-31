@@ -276,6 +276,12 @@ def mel_speaker_consistency_loss(
             return_complex=True,
         )
         mag = stft.abs().clamp(min=1e-5)
+        if torch.is_autocast_enabled(mag.device.type):
+            # Autocast would run the filterbank matmul in bf16 even on fp32
+            # inputs; keep it and the log in fp32 like the rest of the path.
+            with torch.autocast(device_type=mag.device.type, enabled=False):
+                mel = torch.matmul(mel_basis.to(mag.dtype), mag)
+                return torch.log(mel.clamp(min=1e-5))
         mel = torch.matmul(mel_basis.to(mag.dtype), mag)
         log_mel = torch.log(mel.clamp(min=1e-5))
         return log_mel

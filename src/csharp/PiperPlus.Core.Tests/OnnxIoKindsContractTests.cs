@@ -456,7 +456,7 @@ public sealed class OnnxIoKindsContractTests
             var session = new PiperSession(baseLoaded.Model) { Logger = log };
             SynthesisResult result = session.SynthesizeWithDurations(Input(baseLoaded.CaseJson, embedding: null));
             Assert.NotNull(result.Durations);
-            Assert.Equal(PhonemeIds().Length, result.Durations!.Length);
+            AssertDurationsOfIdsFed(result);
             Assert.DoesNotContain(log.Entries, e => e.Message.Contains(prefix, StringComparison.Ordinal));
         }
     }
@@ -476,7 +476,7 @@ public sealed class OnnxIoKindsContractTests
         SynthesisResult result = session.SynthesizeWithDurations(Input(c, embedding: null));
 
         Assert.NotNull(result.Durations);
-        Assert.Equal(PhonemeIds().Length, result.Durations!.Length);
+        AssertDurationsOfIdsFed(result);
 
         // The audio spans the frames the durations give (hop 256), so it
         // is not the 9-value durations tensor read as audio.
@@ -713,6 +713,21 @@ public sealed class OnnxIoKindsContractTests
                     $"{label}: {p.Name}[{i}] = {got.Values[i]}, expected {want[i]}");
             }
         }
+    }
+
+    /// <summary>
+    /// The durations are those of the ids fed: the fixture's ids, with the
+    /// Strategy A pause ids around the body when they were padded (Issue #1447).
+    /// </summary>
+    private static void AssertDurationsOfIdsFed(SynthesisResult result)
+    {
+        long[] ids = PhonemeIds();
+        long[] fed = result.PhonemeIdsFed;
+        Assert.Equal(fed.Length, result.Durations!.Length);
+        Assert.Equal(ids[0], fed[0]);
+        Assert.Equal(ids[^1], fed[^1]);
+        Assert.Equal(ids.Where(id => id != 0), fed.Where(id => id != 0));
+        Assert.True(fed.Length >= ids.Length, $"{fed.Length} ids fed for {ids.Length}");
     }
 
     private static void AssertAudio(short[] audio)

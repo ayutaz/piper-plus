@@ -1311,6 +1311,47 @@ set_tests_properties(test_short_text_contract PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 
+# Phoneme timing of one trimmed inference (issue #1447): reads
+# tests/fixtures/phoneme_timing/post_trim_offset_cases.json and drives the
+# production pieces synthesize() is made of -- padPhonemeIds,
+# appendUnitAsInt16 / appendUnitAsNormalisedFloat (the post-trim, whose return
+# value is the front cut), walkTimingSpans / computePhonemeTimings and
+# appendUnitTimings. Header-only; trim_helpers.hpp logs through spdlog, so
+# spdlog and fmt are linked as for test_short_text_contract.
+add_executable(test_post_trim_timing_offset test_post_trim_timing_offset.cpp)
+target_include_directories(test_post_trim_timing_offset PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../
+    ${CMAKE_BINARY_DIR}/fi/include
+    ${CMAKE_BINARY_DIR}/si/include
+)
+target_link_libraries(test_post_trim_timing_offset
+    gtest_main
+)
+if(WIN32)
+    target_link_libraries(test_post_trim_timing_offset
+        optimized ${CMAKE_BINARY_DIR}/fi/lib/fmt.lib
+        debug ${CMAKE_BINARY_DIR}/fi/lib/fmtd.lib
+        optimized ${CMAKE_BINARY_DIR}/si/lib/spdlog.lib
+        debug ${CMAKE_BINARY_DIR}/si/lib/spdlogd.lib
+    )
+else()
+    target_link_libraries(test_post_trim_timing_offset
+        ${CMAKE_BINARY_DIR}/si/lib/libspdlog.a
+        ${CMAKE_BINARY_DIR}/fi/lib/libfmt.a
+    )
+endif()
+if(TARGET spdlog_external)
+    add_dependencies(test_post_trim_timing_offset spdlog_external)
+endif()
+if(TARGET fmt_external)
+    add_dependencies(test_post_trim_timing_offset fmt_external)
+endif()
+add_test(NAME test_post_trim_timing_offset COMMAND test_post_trim_timing_offset)
+set_tests_properties(test_post_trim_timing_offset PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+
 # JSONL prosody_features reader contract test (Issue #1086).
 # Reads tests/fixtures/phoneme_input/jsonl_prosody_cases.json and runs every
 # case through ../jsonl_prosody.hpp, the parser main.cpp uses for

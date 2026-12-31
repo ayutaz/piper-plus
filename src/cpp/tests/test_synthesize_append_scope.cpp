@@ -410,6 +410,64 @@ TEST_F(SynthesizeAppendScopeTest, FloatPathAudioSecondsDescribesOnlyThisCall) {
         << "(issue #654)";
 }
 
+// Issue #1447: synthesize() / synthesizeFloat() must hand the post-trim's
+// front cut to the timing walk, so the entries point into the audio the caller
+// receives. The durations are not observable here, but the walk gives a bound
+// that tells the two apart: the first real phoneme starts after BOS + the
+// front pads, sum(ceil(d)) frames into the MODEL's audio, and the trim cuts
+// int(sum(d) * hop) samples of exactly those. With the shift the start is
+// therefore below (1 + frontPad) frames (each ceil adds < 1 frame); without
+// it, it is at least (1 + frontPad) frames (each ceil of a positive duration
+// is >= 1). The fixture-level check of the values is
+// test_post_trim_timing_offset.cpp.
+namespace {
+
+void expectFirstEntryShiftedByFrontTrim(const piper::SynthesisResult& result,
+                                        std::size_t grownSamples, int frontPad, int hop,
+                                        int sampleRate, const char* what) {
+    ASSERT_TRUE(result.hasTimingInfo) << what;
+    ASSERT_FALSE(result.phonemeTimings.empty()) << what;
+    const double rate = static_cast<double>(sampleRate);
+    const double firstStartSamples =
+        static_cast<double>(result.phonemeTimings.front().start_time) * rate;
+    EXPECT_GE(firstStartSamples, -0.5) << what;
+    EXPECT_LT(firstStartSamples, static_cast<double>((1 + frontPad) * hop))
+        << what << ": the first entry starts " << firstStartSamples
+        << " samples in, i.e. after BOS + " << frontPad
+        << " front pad(s) of the MODEL's audio; the front cut of the "
+           "post-trim was not subtracted (issue #1447)";
+    const double lastEndSamples = static_cast<double>(result.phonemeTimings.back().end_time) * rate;
+    EXPECT_LE(lastEndSamples, static_cast<double>(grownSamples) + 0.5)
+        << what << ": the last entry ends after the audio this call delivered";
+}
+
+}  // namespace
+
+TEST_F(SynthesizeAppendScopeTest, PaddedUnitTimingPointsIntoDeliveredAudio) {
+    const auto phonemes = phonemesOf("Sol");
+    ASSERT_FALSE(phonemes.empty());
+    expectPaddingWillTrigger(phonemes);
+
+    auto idConfig = piper::phonemeIdConfigFor(voice.phonemizeConfig);
+    std::vector<piper::PhonemeId> phonemeIds;
+    std::map<piper::Phoneme, std::size_t> missing;
+    piper::phonemes_to_ids(phonemes, idConfig, phonemeIds, missing);
+    const int frontPad = (15 - static_cast<int>(phonemeIds.size())) / 2;
+    const int hop = piper::configHopSize(voice.configRoot);
+
+    std::vector<int16_t> audio;
+    piper::SynthesisResult result;
+    piper::phonemesToAudio(config, voice, phonemes, audio, result);
+    expectFirstEntryShiftedByFrontTrim(result, audio.size(), frontPad, hop, sampleRate(),
+                                       "int16 path");
+
+    std::vector<float> audioF;
+    piper::SynthesisResult resultF;
+    piper::phonemesToAudioFloat(config, voice, phonemes, nullptr, audioF, resultF);
+    expectFirstEntryShiftedByFrontTrim(resultF, audioF.size(), frontPad, hop, sampleRate(),
+                                       "float path");
+}
+
 TEST_F(SynthesizeAppendScopeTest, FloatPathPaddedUnitDoesNotTrimCallersAudio) {
     const auto phonemes = phonemesOf("Sol");
     ASSERT_FALSE(phonemes.empty());

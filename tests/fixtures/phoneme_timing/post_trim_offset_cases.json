@@ -1,0 +1,675 @@
+{
+  "schema_version": 1,
+  "contract": "docs/spec/phoneme-timing-contract.toml [calculation.post_trim_offset]",
+  "generator": "scripts/regenerate_post_trim_timing_fixture.py",
+  "tolerance_ms": 1e-06,
+  "notes": "inputs.durations are the model's durations for expected.phoneme_ids_fed (the padded ids). A test feeds them, with model audio of expected.model_audio_samples samples, through the runtime's synthesis entry point and compares the timing entries (ids / start_ms / end_ms / duration_ms) and the unit's delivered length.",
+  "cases": [
+    {
+      "name": "tsukuyomi_hai_padded",
+      "description": "「はい。」 on the public Tsukuyomi zs-v1 model (13 ids -> front 1, back 1); offset = Strategy C pad",
+      "inputs": {
+        "phoneme_ids": [
+          1,
+          0,
+          54,
+          0,
+          10,
+          0,
+          9,
+          0,
+          8,
+          0,
+          11,
+          0,
+          2
+        ],
+        "durations": [
+          6.819,
+          0.496,
+          12.591,
+          1.973,
+          1.873,
+          1.681,
+          2.005,
+          2.381,
+          3.692,
+          4.023,
+          3.92,
+          2.895,
+          5.149,
+          12.027,
+          4.403
+        ],
+        "sample_rate": 22050,
+        "hop_length": 256,
+        "unit_offset_samples": 6615
+      },
+      "expected": {
+        "phoneme_ids_fed": [
+          1,
+          0,
+          0,
+          54,
+          0,
+          10,
+          0,
+          9,
+          0,
+          8,
+          0,
+          11,
+          0,
+          0,
+          2
+        ],
+        "was_padded": true,
+        "front_pad": 1,
+        "back_pad": 1,
+        "model_audio_samples": 18688,
+        "front_trim_samples": 1872,
+        "back_trim_samples": 4205,
+        "unit_audio_samples": 12611,
+        "entries": [
+          {
+            "phoneme_id": 54,
+            "start_ms": 458.91156462585036,
+            "end_ms": 482.1315192743764,
+            "duration_ms": 23.219954648526077
+          },
+          {
+            "phoneme_id": 10,
+            "start_ms": 505.3514739229025,
+            "end_ms": 528.5714285714286,
+            "duration_ms": 23.219954648526077
+          },
+          {
+            "phoneme_id": 9,
+            "start_ms": 563.4013605442177,
+            "end_ms": 598.2312925170068,
+            "duration_ms": 34.82993197278911
+          },
+          {
+            "phoneme_id": 8,
+            "start_ms": 644.6712018140589,
+            "end_ms": 702.7210884353741,
+            "duration_ms": 58.049886621315196
+          },
+          {
+            "phoneme_id": 11,
+            "start_ms": 749.1609977324263,
+            "end_ms": 783.9909297052154,
+            "duration_ms": 34.82993197278911
+          }
+        ],
+        "last_end_ms": 783.9909297052154,
+        "unit_start_ms": 300.0,
+        "unit_end_ms": 871.9274376417233
+      }
+    },
+    {
+      "name": "testmodel_hai_padded",
+      "description": "「はい。」 on test/models/multilingual-test-medium.onnx (front 1, back 1); first unit, no offset",
+      "inputs": {
+        "phoneme_ids": [
+          1,
+          0,
+          54,
+          0,
+          10,
+          0,
+          9,
+          0,
+          8,
+          0,
+          11,
+          0,
+          2
+        ],
+        "durations": [
+          0.996,
+          0.616,
+          0.805,
+          0.779,
+          0.625,
+          0.799,
+          1.052,
+          1.139,
+          1.582,
+          0.818,
+          1.2,
+          1.159,
+          0.809,
+          1.038,
+          4.14
+        ],
+        "sample_rate": 22050,
+        "hop_length": 256,
+        "unit_offset_samples": 0
+      },
+      "expected": {
+        "phoneme_ids_fed": [
+          1,
+          0,
+          0,
+          54,
+          0,
+          10,
+          0,
+          9,
+          0,
+          8,
+          0,
+          11,
+          0,
+          0,
+          2
+        ],
+        "was_padded": true,
+        "front_pad": 1,
+        "back_pad": 1,
+        "model_audio_samples": 6400,
+        "front_trim_samples": 412,
+        "back_trim_samples": 1324,
+        "unit_audio_samples": 4664,
+        "entries": [
+          {
+            "phoneme_id": 54,
+            "start_ms": 16.145124716553283,
+            "end_ms": 27.755102040816325,
+            "duration_ms": 11.609977324263038
+          },
+          {
+            "phoneme_id": 10,
+            "start_ms": 39.36507936507937,
+            "end_ms": 50.97505668934241,
+            "duration_ms": 11.609977324263038
+          },
+          {
+            "phoneme_id": 9,
+            "start_ms": 74.19501133786848,
+            "end_ms": 97.41496598639456,
+            "duration_ms": 23.219954648526077
+          },
+          {
+            "phoneme_id": 8,
+            "start_ms": 120.63492063492065,
+            "end_ms": 132.24489795918367,
+            "duration_ms": 11.609977324263038
+          },
+          {
+            "phoneme_id": 11,
+            "start_ms": 155.46485260770976,
+            "end_ms": 178.68480725623584,
+            "duration_ms": 23.219954648526077
+          }
+        ],
+        "last_end_ms": 178.68480725623584,
+        "unit_start_ms": 0.0,
+        "unit_end_ms": 211.51927437641723
+      }
+    },
+    {
+      "name": "tsukuyomi_hola_padded",
+      "description": "\"Hola.\" on the Tsukuyomi zs-v1 model (11 ids -> front 2, back 2)",
+      "inputs": {
+        "phoneme_ids": [
+          1,
+          0,
+          87,
+          0,
+          14,
+          0,
+          84,
+          0,
+          10,
+          0,
+          2
+        ],
+        "durations": [
+          3.953,
+          0.473,
+          1.276,
+          5.554,
+          1.979,
+          6.244,
+          1.507,
+          1.599,
+          2.583,
+          4.521,
+          4.129,
+          9.029,
+          1.187,
+          10.971,
+          4.909
+        ],
+        "sample_rate": 22050,
+        "hop_length": 256,
+        "unit_offset_samples": 6615
+      },
+      "expected": {
+        "phoneme_ids_fed": [
+          1,
+          0,
+          0,
+          0,
+          87,
+          0,
+          14,
+          0,
+          84,
+          0,
+          10,
+          0,
+          0,
+          0,
+          2
+        ],
+        "was_padded": true,
+        "front_pad": 2,
+        "back_pad": 2,
+        "model_audio_samples": 17152,
+        "front_trim_samples": 1459,
+        "back_trim_samples": 4368,
+        "unit_audio_samples": 11325,
+        "entries": [
+          {
+            "phoneme_id": 87,
+            "start_ms": 384.76190476190476,
+            "end_ms": 407.98185941043084,
+            "duration_ms": 23.219954648526077
+          },
+          {
+            "phoneme_id": 14,
+            "start_ms": 489.2517006802721,
+            "end_ms": 512.4716553287982,
+            "duration_ms": 23.219954648526077
+          },
+          {
+            "phoneme_id": 84,
+            "start_ms": 535.6916099773242,
+            "end_ms": 570.5215419501134,
+            "duration_ms": 34.82993197278911
+          },
+          {
+            "phoneme_id": 10,
+            "start_ms": 628.5714285714286,
+            "end_ms": 686.6213151927437,
+            "duration_ms": 58.049886621315196
+          }
+        ],
+        "last_end_ms": 686.6213151927437,
+        "unit_start_ms": 300.0,
+        "unit_end_ms": 813.6054421768707
+      }
+    },
+    {
+      "name": "padded_later_unit",
+      "description": "a padded sentence after earlier audio: the offset and the front trim both apply",
+      "inputs": {
+        "phoneme_ids": [
+          1,
+          0,
+          54,
+          0,
+          10,
+          0,
+          9,
+          0,
+          8,
+          0,
+          11,
+          0,
+          2
+        ],
+        "durations": [
+          0.996,
+          0.616,
+          0.805,
+          0.779,
+          0.625,
+          0.799,
+          1.052,
+          1.139,
+          1.582,
+          0.818,
+          1.2,
+          1.159,
+          0.809,
+          1.038,
+          4.14
+        ],
+        "sample_rate": 22050,
+        "hop_length": 256,
+        "unit_offset_samples": 48510
+      },
+      "expected": {
+        "phoneme_ids_fed": [
+          1,
+          0,
+          0,
+          54,
+          0,
+          10,
+          0,
+          9,
+          0,
+          8,
+          0,
+          11,
+          0,
+          0,
+          2
+        ],
+        "was_padded": true,
+        "front_pad": 1,
+        "back_pad": 1,
+        "model_audio_samples": 6400,
+        "front_trim_samples": 412,
+        "back_trim_samples": 1324,
+        "unit_audio_samples": 4664,
+        "entries": [
+          {
+            "phoneme_id": 54,
+            "start_ms": 2216.1451247165533,
+            "end_ms": 2227.7551020408164,
+            "duration_ms": 11.609977324263038
+          },
+          {
+            "phoneme_id": 10,
+            "start_ms": 2239.3650793650795,
+            "end_ms": 2250.9750566893426,
+            "duration_ms": 11.609977324263038
+          },
+          {
+            "phoneme_id": 9,
+            "start_ms": 2274.1950113378684,
+            "end_ms": 2297.4149659863947,
+            "duration_ms": 23.219954648526077
+          },
+          {
+            "phoneme_id": 8,
+            "start_ms": 2320.634920634921,
+            "end_ms": 2332.2448979591836,
+            "duration_ms": 11.609977324263038
+          },
+          {
+            "phoneme_id": 11,
+            "start_ms": 2355.46485260771,
+            "end_ms": 2378.684807256236,
+            "duration_ms": 23.219954648526077
+          }
+        ],
+        "last_end_ms": 2378.684807256236,
+        "unit_start_ms": 2200.0,
+        "unit_end_ms": 2411.5192743764173
+      }
+    },
+    {
+      "name": "padded_front_zero",
+      "description": "14 ids -> front 0, back 1: only BOS is cut from the front",
+      "inputs": {
+        "phoneme_ids": [
+          1,
+          0,
+          40,
+          0,
+          41,
+          0,
+          42,
+          0,
+          43,
+          0,
+          44,
+          0,
+          45,
+          2
+        ],
+        "durations": [
+          2.75,
+          0.5,
+          3.25,
+          0.75,
+          2.5,
+          0.25,
+          4.5,
+          0.5,
+          3.75,
+          0.5,
+          2.25,
+          0.75,
+          5.5,
+          1.25,
+          3.5
+        ],
+        "sample_rate": 22050,
+        "hop_length": 256,
+        "unit_offset_samples": 0
+      },
+      "expected": {
+        "phoneme_ids_fed": [
+          1,
+          0,
+          40,
+          0,
+          41,
+          0,
+          42,
+          0,
+          43,
+          0,
+          44,
+          0,
+          45,
+          0,
+          2
+        ],
+        "was_padded": true,
+        "front_pad": 0,
+        "back_pad": 1,
+        "model_audio_samples": 10240,
+        "front_trim_samples": 704,
+        "back_trim_samples": 1216,
+        "unit_audio_samples": 8320,
+        "entries": [
+          {
+            "phoneme_id": 40,
+            "start_ms": 14.512471655328795,
+            "end_ms": 60.95238095238095,
+            "duration_ms": 46.439909297052154
+          },
+          {
+            "phoneme_id": 41,
+            "start_ms": 72.56235827664399,
+            "end_ms": 107.39229024943309,
+            "duration_ms": 34.82993197278911
+          },
+          {
+            "phoneme_id": 42,
+            "start_ms": 119.00226757369613,
+            "end_ms": 177.05215419501133,
+            "duration_ms": 58.049886621315196
+          },
+          {
+            "phoneme_id": 43,
+            "start_ms": 188.6621315192744,
+            "end_ms": 235.1020408163265,
+            "duration_ms": 46.439909297052154
+          },
+          {
+            "phoneme_id": 44,
+            "start_ms": 246.71201814058952,
+            "end_ms": 281.5419501133786,
+            "duration_ms": 34.82993197278911
+          },
+          {
+            "phoneme_id": 45,
+            "start_ms": 293.15192743764163,
+            "end_ms": 362.8117913832199,
+            "duration_ms": 69.65986394557822
+          }
+        ],
+        "last_end_ms": 362.8117913832199,
+        "unit_start_ms": 0.0,
+        "unit_end_ms": 377.3242630385488
+      }
+    },
+    {
+      "name": "unpadded_eos_trim_only",
+      "description": "15 ids (not padded): only the EOS region is cut, from the end; no front shift",
+      "inputs": {
+        "phoneme_ids": [
+          1,
+          0,
+          20,
+          0,
+          21,
+          0,
+          22,
+          0,
+          23,
+          0,
+          24,
+          0,
+          25,
+          0,
+          2
+        ],
+        "durations": [
+          1.5,
+          0.25,
+          3.75,
+          0.5,
+          2.25,
+          0.75,
+          4.25,
+          0.5,
+          2.5,
+          0.25,
+          3.5,
+          0.75,
+          4.75,
+          1.25,
+          5.5
+        ],
+        "sample_rate": 22050,
+        "hop_length": 256,
+        "unit_offset_samples": 0
+      },
+      "expected": {
+        "phoneme_ids_fed": [
+          1,
+          0,
+          20,
+          0,
+          21,
+          0,
+          22,
+          0,
+          23,
+          0,
+          24,
+          0,
+          25,
+          0,
+          2
+        ],
+        "was_padded": false,
+        "front_pad": 0,
+        "back_pad": 0,
+        "model_audio_samples": 10240,
+        "front_trim_samples": 0,
+        "back_trim_samples": 1536,
+        "unit_audio_samples": 8704,
+        "entries": [
+          {
+            "phoneme_id": 20,
+            "start_ms": 34.82993197278911,
+            "end_ms": 81.26984126984127,
+            "duration_ms": 46.439909297052154
+          },
+          {
+            "phoneme_id": 21,
+            "start_ms": 92.87981859410431,
+            "end_ms": 127.70975056689342,
+            "duration_ms": 34.82993197278911
+          },
+          {
+            "phoneme_id": 22,
+            "start_ms": 139.31972789115645,
+            "end_ms": 197.36961451247163,
+            "duration_ms": 58.049886621315196
+          },
+          {
+            "phoneme_id": 23,
+            "start_ms": 208.97959183673467,
+            "end_ms": 243.8095238095238,
+            "duration_ms": 34.82993197278911
+          },
+          {
+            "phoneme_id": 24,
+            "start_ms": 255.41950113378684,
+            "end_ms": 301.859410430839,
+            "duration_ms": 46.439909297052154
+          },
+          {
+            "phoneme_id": 25,
+            "start_ms": 313.469387755102,
+            "end_ms": 371.5192743764172,
+            "duration_ms": 58.049886621315196
+          }
+        ],
+        "last_end_ms": 371.5192743764172,
+        "unit_start_ms": 0.0,
+        "unit_end_ms": 394.7392290249433
+      }
+    },
+    {
+      "name": "tiny_body_unpadded",
+      "description": "body of 2 ids (< min_body): not padded; EOS trim only",
+      "inputs": {
+        "phoneme_ids": [
+          1,
+          0,
+          30,
+          2
+        ],
+        "durations": [
+          2.5,
+          1.25,
+          6.75,
+          3.5
+        ],
+        "sample_rate": 22050,
+        "hop_length": 256,
+        "unit_offset_samples": 0
+      },
+      "expected": {
+        "phoneme_ids_fed": [
+          1,
+          0,
+          30,
+          2
+        ],
+        "was_padded": false,
+        "front_pad": 0,
+        "back_pad": 0,
+        "model_audio_samples": 4096,
+        "front_trim_samples": 0,
+        "back_trim_samples": 1024,
+        "unit_audio_samples": 3072,
+        "entries": [
+          {
+            "phoneme_id": 30,
+            "start_ms": 58.04988662131519,
+            "end_ms": 139.31972789115645,
+            "duration_ms": 81.26984126984127
+          }
+        ],
+        "last_end_ms": 139.31972789115645,
+        "unit_start_ms": 0.0,
+        "unit_end_ms": 139.31972789115645
+      }
+    }
+  ]
+}

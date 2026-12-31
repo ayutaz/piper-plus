@@ -212,6 +212,7 @@ fn timing_names_skip_alias_keys() {
         durations: Some(vec![1.0; ids.len()]),
         phoneme_ids: Some(ids),
         leading_silence_seconds: 0.0,
+        front_trim_samples: 0,
     };
     let timing = piper_plus::voice::synthesis_timing(&result, voice.config())
         .expect("timing")

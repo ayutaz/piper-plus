@@ -8,8 +8,8 @@
 # this contract does not promise byte-for-byte timing files for every runtime.
 
 [meta]
-spec_version = "1.2"
-last_updated = "2026-09-18"
+spec_version = "1.3"
+last_updated = "2026-12-31"
 applies_to = ["python", "rust", "go", "cpp", "csharp", "wasm-js"]
 forward_compat_policy = "strict"
 
@@ -182,6 +182,42 @@ log_level = "warning"
 # before clamping would leave the cursor free to run backwards.
 order = "clamp_then_ceil"
 
+[calculation.post_trim_offset]
+# One inference's timing must point into the audio the caller receives for
+# it, i.e. AFTER the post-trims of docs/spec/short-text-contract.toml [trim]
+# (Issue #1447).
+#
+# Strategy A feeds [BOS, PAD x front, body, PAD x back, EOS] and the
+# durations-based trim then cuts int(sum(d[0 : 1 + front]) * hop) samples
+# from the START of the unit (BOS + front pads, raw durations). A walk that
+# starts at 0 on the model's audio therefore reads every entry of a padded
+# unit late by that cut (measured: 19-85 ms on 「はい。」 / "Hola." / "Yes."
+# with the test model and the public Tsukuyomi zs-v1 model). Python, C# and
+# WASM also paired the pre-padding ids with the first len(ids) durations, so
+# each body phoneme got the duration of the slot `front` places earlier (a
+# 23 ms /h/ reported as 150 ms on Tsukuyomi「はい。」) -- the #689 mistake
+# that Rust / Go / C++ had already fixed.
+ids = "the ids the model was fed (after Strategy A padding), paired one-to-one with its durations"
+offset_ms = "(unit_offset_samples - front_trim_samples) / sample_rate * 1000"
+front_trim_samples = "samples the unit's post-trim removed from the START of its own audio: the Strategy A durations-based trim's front cut when it applied, else 0 (the EOS-region trim and the back cut only shorten the tail)"
+unit_offset_samples = "[concatenation] emitted_samples: what was handed to the caller before this unit (earlier units, their silences, and this unit's Strategy C leading pad)"
+# Every entry of the unit then lies inside its delivered audio:
+# unit_offset <= start_ms and end_ms <= unit_offset + delivered length,
+# because the trims cut raw-duration sums and the walk counts ceil'd frames.
+frames = "frame fields (C++ start_frame / end_frame) are advisory across units ([concatenation]); they shift by -(front_trim_samples // hop_length)"
+fixture = "tests/fixtures/phoneme_timing/post_trim_offset_cases.json"
+generator = "scripts/regenerate_post_trim_timing_fixture.py"
+# Each runtime's test feeds the fixture's durations (and model audio of
+# expected.model_audio_samples samples) through its synthesis entry point
+# with a fake session and compares the entries and the delivered length.
+[calculation.post_trim_offset.tests]
+python = "src/python_run/tests/test_post_trim_timing_offset.py"
+rust = ["src/rust/piper-core/tests/test_nonstreaming_sentences.rs", "src/rust/piper-cli/tests/test_cli_nonstreaming_sentences.rs"]
+go = ["src/go/piperplus/post_trim_timing_offset_test.go", "src/go/cmd/piper-plus/post_trim_timing_offset_test.go"]
+csharp = ["src/csharp/PiperPlus.Core.Tests/PostTrimTimingOffsetTests.cs", "src/csharp/PiperPlus.Cli.Tests/PostTrimTimingCliTests.cs"]
+cpp = ["src/cpp/tests/test_post_trim_timing_offset.cpp", "src/cpp/tests/test_synthesize_append_scope.cpp"]
+wasm_js = "src/wasm/openjtalk-web/test/js/test-post-trim-timing-offset.js"
+
 # ============================================================================
 # Concatenation across multiple inferences (spec_version 1.1)
 # ============================================================================
@@ -199,7 +235,9 @@ applies_when = "one text->audio call performs more than one synthesize() inferen
 unit = """
 UNIT = one synthesize() inference (one sentence, one phrase, or one inline
 phoneme segment). A generator always emits 0-based timings for its own unit;
-no offset is ever applied inside the per-unit cursor walk.
+no offset is ever applied inside the per-unit cursor walk. The walk is 0-based
+on the MODEL's audio; the unit's own front trim is subtracted together with
+the offset ([calculation.post_trim_offset]).
 """
 algorithm = """
 emitted_samples = 0                      # interleaved PCM samples already handed to the caller
@@ -208,8 +246,10 @@ for each unit u in emission order:
     synthesize(u)                         # appends to output_buffer
     grown  = max(output_buffer.size() - before, 0)
     if u.has_timing:
-        offset_seconds = emitted_samples / (sample_rate * max(channels, 1))
-        offset_frames  = emitted_samples // (hop_length * max(channels, 1))
+        # u.front_trim_samples: what u's post-trim cut from the start of
+        # u's own audio ([calculation.post_trim_offset]); 0 when unpadded.
+        offset_seconds = (emitted_samples - u.front_trim_samples) / (sample_rate * max(channels, 1))
+        offset_frames  = emitted_samples // (hop_length * max(channels, 1)) - u.front_trim_samples // hop_length
         for each entry in u.timings:
             emit(entry shifted by offset_seconds / offset_frames)
     emitted_samples += grown + inter_unit_silence_samples(u)
@@ -230,13 +270,11 @@ that removes samples from the FRONT of the accumulated buffer, however, deletes
 audio belonging to units that were already published, which shifts their
 content left while their timestamps stay put: an already-published offset then
 reads late by the sum of the front trims of all units synthesized after it.
-In C++ this happens only via #655 (trimPaddingByDurations slices index 0 of the
-cumulative buffer) and therefore only when a non-first unit is short enough to
-be padded (< 15 phoneme ids). Offsets remain count-exact in every case, and
-content-exact for single-unit output, for followers that are not padded, and
-for both streaming paths (which synthesize into a per-unit buffer). Fixing #655
-makes the correspondence content-exact everywhere with no change to this
-algorithm.
+C++ did this via #655 (trimPaddingByDurations sliced index 0 of the
+cumulative buffer) until #687 scoped the trim to the samples the current call
+appended (test_synthesize_append_scope PaddedUnitDoesNotTrimTheCallersAudio);
+no runtime trims an earlier unit's audio now. The trim a unit applies to its
+OWN front is [calculation.post_trim_offset].
 """
 millisecond_fields_are_canonical_across_units = true
 frame_fields_advisory_across_units = true
@@ -695,8 +733,8 @@ wasm_synthesize_streaming = "onChunk callback still receives Float32Array (no ti
 
 [[known_differences]]
 runtime = "Docker python-inference"
-what = "POST /api/phoneme-timing (PiperInferenceEngine.synthesize_with_timing) walks the raw durations without ceil and reports total_duration_ms as the cursor sum"
-reason = "the image has its own timing walk (docker/python-inference/inference.py) instead of the Python runtime's timing.py; it misses [calculation.frame_quantization] and [calculation.total_duration_ms]. Its tests use integer durations, so the missing ceil is not seen."
+what = "POST /api/phoneme-timing with an SSML document runs the whole document as one inference and returns its timing, while the image's /v1/audio/speech renders SSML segment by segment with <break> silences and ssml_sentence_silence, so the timing does not describe the audio that endpoint returns"
+reason = "the timing endpoint kept the single-unit SSML read of the image's own walk; the runtimes return no timing for SSML. Plain text follows [calculation.frame_quantization], [calculation.post_trim_offset] and [calculation.total_duration_ms] since Issue #1447."
 
 [[known_differences]]
 runtime = "C# CLI"
@@ -770,7 +808,7 @@ reason = "the test reads the golden matrix but calls only the header-only helper
 [[consumers]]
 runtime = "Docker python-inference"
 status = "gap"
-reason = "POST /api/phoneme-timing runs the image's own timing walk (see [[known_differences]]); no test reads the golden matrix."
+reason = "POST /api/phoneme-timing runs the image's own timing walk (docker/python-inference/inference.py; the image has no piper_plus.timing). Its API test (docker/python-inference/test_openai_api.py, run in the image by docker-build.yml) reads golden_matrix.json and post_trim_offset_cases.json mounted next to it, but the image is not one of [meta].applies_to, so this gate does not hold it to the matrix."
 
 [[consumers]]
 runtime = "iOS SPM"

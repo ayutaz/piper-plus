@@ -203,7 +203,7 @@ func TestTrimPaddingByDurations_NoOpWhenNoPadding(t *testing.T) {
 		audio[i] = int16(i)
 	}
 	durations := []float32{1.0, 1.0, 1.0, 1.0, 1.0}
-	result := trimPaddingByDurations(audio, durations, 0, 0, 256, trimEosMaxFrames)
+	result, _ := trimPaddingByDurations(audio, durations, 0, 0, 256, trimEosMaxFrames)
 	if len(result) != len(audio) {
 		t.Errorf("expected length %d, got %d", len(audio), len(result))
 	}
@@ -215,7 +215,7 @@ func TestTrimPaddingByDurations_TrimsFrontPaddingOnly(t *testing.T) {
 	const hop = 100
 	total := 1900 // sum * hop
 	audio := make([]int16, total)
-	result := trimPaddingByDurations(audio, durations, 3, 0, hop, 6)
+	result, _ := trimPaddingByDurations(audio, durations, 3, 0, hop, 6)
 	// BOS + front padding samples = (2+3+3+3) * 100 = 1100
 	if len(result) != total-1100 {
 		t.Errorf("expected length %d, got %d", total-1100, len(result))
@@ -228,7 +228,7 @@ func TestTrimPaddingByDurations_DefaultStripsEosCompletely(t *testing.T) {
 	const hop = 100
 	total := 3800
 	audio := make([]int16, total)
-	result := trimPaddingByDurations(audio, durations, 2, 2, hop, trimEosMaxFrames)
+	result, _ := trimPaddingByDurations(audio, durations, 2, 2, hop, trimEosMaxFrames)
 	// BOS + front padding = (2+5+5)*100 = 1200
 	// back padding + entire EOS = (5+5+8)*100 = 1800
 	if len(result) != total-1200-1800 {
@@ -242,7 +242,7 @@ func TestTrimPaddingByDurations_ClampsInflatedEos(t *testing.T) {
 	const hop = 100
 	total := 2800
 	audio := make([]int16, total)
-	result := trimPaddingByDurations(audio, durations, 2, 2, hop, 6)
+	result, _ := trimPaddingByDurations(audio, durations, 2, 2, hop, 6)
 	// BOS + front padding = (2+3+3) * 100 = 800
 	// back padding + EOS excess = (3+3 + (10-6)) * 100 = 1000
 	if len(result) != total-800-1000 {
@@ -252,7 +252,7 @@ func TestTrimPaddingByDurations_ClampsInflatedEos(t *testing.T) {
 
 func TestTrimPaddingByDurations_ReturnsInputWhenDurationsNil(t *testing.T) {
 	audio := make([]int16, 1000)
-	result := trimPaddingByDurations(audio, nil, 3, 3, 256, trimEosMaxFrames)
+	result, _ := trimPaddingByDurations(audio, nil, 3, 3, 256, trimEosMaxFrames)
 	if len(result) != len(audio) {
 		t.Errorf("expected unchanged length %d, got %d", len(audio), len(result))
 	}
@@ -261,7 +261,7 @@ func TestTrimPaddingByDurations_ReturnsInputWhenDurationsNil(t *testing.T) {
 func TestTrimPaddingByDurations_ReturnsInputWhenDurationsTooShort(t *testing.T) {
 	audio := make([]int16, 1000)
 	durations := []float32{1.0, 1.0, 1.0}
-	result := trimPaddingByDurations(audio, durations, 5, 5, 256, trimEosMaxFrames)
+	result, _ := trimPaddingByDurations(audio, durations, 5, 5, 256, trimEosMaxFrames)
 	if len(result) != len(audio) {
 		t.Errorf("expected unchanged length %d, got %d", len(audio), len(result))
 	}
@@ -270,7 +270,7 @@ func TestTrimPaddingByDurations_ReturnsInputWhenDurationsTooShort(t *testing.T) 
 func TestTrimPaddingByDurations_ReturnsInputWhenHopSizeZero(t *testing.T) {
 	audio := make([]int16, 1000)
 	durations := []float32{1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0}
-	result := trimPaddingByDurations(audio, durations, 2, 2, 0, trimEosMaxFrames)
+	result, _ := trimPaddingByDurations(audio, durations, 2, 2, 0, trimEosMaxFrames)
 	if len(result) != len(audio) {
 		t.Errorf("expected unchanged length %d, got %d", len(audio), len(result))
 	}
@@ -290,7 +290,7 @@ func TestTrimPaddingByDurations_TruncationMatchesIntCast(t *testing.T) {
 	}
 	total := int(sum * hop)
 	audio := make([]int16, total)
-	result := trimPaddingByDurations(audio, durations, 1, 1, hop, trimEosMaxFrames)
+	result, _ := trimPaddingByDurations(audio, durations, 1, 1, hop, trimEosMaxFrames)
 	if len(result) != total-140-140 {
 		t.Errorf("expected length %d, got %d", total-140-140, len(result))
 	}

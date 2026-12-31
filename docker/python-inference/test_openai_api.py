@@ -8,6 +8,7 @@ so no ONNX model is required.
 
 import io
 import json
+import math
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -21,6 +22,7 @@ from fastapi.testclient import TestClient
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from inference import (  # noqa: E402
+    SENTENCE_SILENCE,
     PiperInferenceEngine,
     _split_sentences,
     create_app,
@@ -1933,27 +1935,34 @@ class TestTimingPerSentence:
         assert len(runs) == len(case["expected"]), case["input"]
         _assert_per_sentence_timing(resp.json(), case["expected"], engine.sample_rate)
 
-    def test_total_duration_is_last_offset_plus_its_walk(self, timing_engine):
-        # total_duration_ms stays the cursor walk (known_differences): the
-        # last sentence's offset plus its own walk.
+    def test_total_duration_is_the_delivered_audio(self, timing_engine):
+        # [calculation.total_duration_ms]: the length of the audio
+        # synthesize() sends (each sentence's trimmed audio and the silence
+        # after it, the last included), not the cursor walk.
         engine, _spoken, _runs = timing_engine
 
         result = engine.synthesize_with_timing("Hello. World!")
 
-        first = (len(_per_sentence_ids("Hello.")) - 1) * _HOP + int(0.2 * 22050)
-        last_walk = len(_per_sentence_ids("World!")) * _FRAME_MS
-        assert result["total_duration_ms"] == pytest.approx(
-            first / 22050 * 1000.0 + last_walk
+        silence = int(0.2 * 22050)
+        delivered = sum(
+            (len(_per_sentence_ids(s)) - 1) * _HOP + silence
+            for s in ("Hello.", "World!")
         )
+        assert result["total_duration_ms"] == pytest.approx(
+            delivered / 22050 * 1000.0
+        )
+        assert len(engine.synthesize("Hello. World!")) == delivered
 
-    def test_padded_sentence_walks_the_fed_ids_from_zero(
+    def test_padded_sentence_moves_back_by_its_front_trim(
         self, engine_factory, monkeypatch
     ):
         """A short sentence is padded (Strategy A) as in synthesize. As in
-        PiperVoice.synthesize_with_timing, its walk is 0-based over the IDs
-        fed (PAD / BOS / EOS advance the cursor, no entry) with no shift for
-        its own trims; the next sentence starts at the samples emitted
-        before it (the trimmed audio and the sentence silence)."""
+        PiperVoice.synthesize_with_timing, its walk runs over the IDs fed
+        (PAD / BOS / EOS advance the cursor, no entry) and moves back by the
+        samples the trim cut from its start (BOS + front pads,
+        [calculation.post_trim_offset]); the next sentence starts at the
+        samples emitted before it (the trimmed audio and the sentence
+        silence)."""
         import inference as inference_mod
 
         id_map = {"_": [0], "^": [1], "$": [2], "a": [5], "k": [6], "o": [7]}
@@ -1980,18 +1989,271 @@ class TestTimingPerSentence:
         assert session.last_feed["input"].shape[1] == 15
         # Fed: [BOS, PAD x 4, a, PAD, k, PAD, o, PAD x 4, EOS], one frame each:
         # a, k, o at frames 5, 7, 9 of the sentence's walk.
-        # 15 frames of audio; BOS + 4 front pads and 4 back pads + EOS are
-        # trimmed, so the first sentence emits 5 frames, then its silence.
+        # 15 frames of audio; BOS + 4 front pads (5 frames, from the start)
+        # and 4 back pads + EOS are trimmed, so a, k, o sit at frames 0, 2, 4
+        # of the 5 frames the sentence emits, then its silence.
         unit_samples = (15 - 5 - 5) * _HOP
-        second_ms = (unit_samples + int(0.2 * 22050)) / 22050 * 1000.0
+        silence = int(0.2 * 22050)
+        second_ms = (unit_samples + silence) / 22050 * 1000.0
         starts = [e["start_ms"] for e in result["phonemes"]]
         assert [e["phoneme"] for e in result["phonemes"]] == ["a", "k", "o"] * 2
         assert starts == pytest.approx(
-            [f * _FRAME_MS for f in (5, 7, 9)]
-            + [second_ms + f * _FRAME_MS for f in (5, 7, 9)]
+            [f * _FRAME_MS for f in (0, 2, 4)]
+            + [second_ms + f * _FRAME_MS for f in (0, 2, 4)]
         )
-        # The last sentence's offset plus its whole walk (15 frames).
-        assert result["total_duration_ms"] == pytest.approx(second_ms + 15 * _FRAME_MS)
+        # Both sentences and the silence after each.
+        assert result["total_duration_ms"] == pytest.approx(
+            2 * (unit_samples + silence) / 22050 * 1000.0
+        )
+
+
+# ---- Phoneme timing after the post-trims (Issue #1447) ----
+#
+# docs/spec/phoneme-timing-contract.toml:
+#   [calculation.post_trim_offset]   a padded sentence's entries move back by
+#                                    the samples its durations-based trim cut
+#                                    from the start (BOS + front pads);
+#   [calculation.frame_quantization] the walk counts ceil(max(d, 0)) frames;
+#   [calculation.total_duration_ms]  the length of the audio the caller gets
+#                                    (every sentence and the silence after
+#                                    each, the last included).
+# The cases come from tests/fixtures/phoneme_timing/ (post_trim_offset_cases
+# .json and golden_matrix.json); inside the image docker-build.yml mounts
+# them next to this file.
+
+
+def _find_timing_fixture(mounted_name: str, name: str) -> Path:
+    here = Path(__file__).resolve().parent
+    mounted = here / mounted_name
+    if mounted.exists():
+        return mounted
+    for parent in here.parents:
+        candidate = parent / "tests" / "fixtures" / "phoneme_timing" / name
+        if candidate.exists():
+            return candidate
+    raise FileNotFoundError(
+        f"tests/fixtures/phoneme_timing/{name} not found; inside the image "
+        f"docker-build.yml mounts it as {mounted_name}"
+    )
+
+
+_POST_TRIM_DOC = json.loads(
+    _find_timing_fixture(
+        "post_trim_offset_cases.json", "post_trim_offset_cases.json"
+    ).read_text(encoding="utf-8")
+)
+_POST_TRIM_CASES = _POST_TRIM_DOC["cases"]
+_POST_TRIM_TOL_MS = _POST_TRIM_DOC["tolerance_ms"]
+_GOLDEN_TIMING_DOC = json.loads(
+    _find_timing_fixture(
+        "phoneme_timing_golden_matrix.json", "golden_matrix.json"
+    ).read_text(encoding="utf-8")
+)
+# "empty" has no ID, and the endpoint reads no text without one.
+_GOLDEN_TIMING_CASES = [
+    c for c in _GOLDEN_TIMING_DOC["cases"] if c["inputs"]["durations"]
+]
+
+# A sentence before the case's sentence, which moves the case by the samples
+# emitted before it: unpadded (15 IDs) and an EOS duration of 0, so no trim
+# cuts it and its audio is the model audio as returned.
+_LEAD_IDS = [1, 0, 8, 0, 8, 0, 8, 0, 8, 0, 8, 0, 8, 0, 2]
+_LEAD_TEXT, _CASE_TEXT = "Lead.", "Case."
+
+
+def _post_trim_id_map() -> dict[str, list[int]]:
+    ids = {i for c in _POST_TRIM_CASES for i in c["expected"]["phoneme_ids_fed"]} | set(
+        _LEAD_IDS
+    )
+    id_map = {"_": [0], "^": [1], "$": [2]}
+    for i in sorted(ids - {0, 1, 2}):
+        id_map[f"p{i}"] = [i]
+    return id_map
+
+
+def _token(i: int) -> str:
+    return {0: "_", 1: "^", 2: "$"}.get(i, f"p{i}")
+
+
+def _queued_model(outputs: list[tuple[list[int] | None, int, list[float]]]):
+    """``run_outputs`` returning ``(ids expected, audio samples, durations)``
+    per run, in order; ``fed`` records the IDs each run was given."""
+    queue = list(outputs)
+    fed: list[list[int]] = []
+
+    def _run(feed):
+        ids = np.asarray(feed["input"]).reshape(-1).tolist()
+        fed.append(ids)
+        expected_ids, n, durations = queue.pop(0)
+        if expected_ids is not None:
+            assert ids == expected_ids
+        # Distinct non-zero samples (the trims cut by durations, not RMS).
+        audio = (np.arange(n, dtype=np.float32) % 997 + 1) / 997.0
+        return {
+            "output": audio.reshape(1, 1, -1),
+            "durations": np.asarray(durations, dtype=np.float32).reshape(1, -1),
+        }
+
+    return _run, fed, queue
+
+
+def _encode_by_text(monkeypatch, ids_by_text: dict[str, list[int]], tokens=None):
+    import inference as inference_mod
+
+    def _encode(text, *_a, **_kw):
+        ids = list(ids_by_text[text])
+        return inference_mod.EncodedPhonemes(
+            phoneme_ids=ids,
+            prosody_features=[None] * len(ids),
+            id_tokens=list(tokens[text]) if tokens else [_token(i) for i in ids],
+        )
+
+    monkeypatch.setattr(inference_mod, "_encode", _encode)
+
+
+def _timing_via(entry: str, engine, monkeypatch, text: str) -> dict:
+    """``synthesize_with_timing`` directly or through POST /api/phoneme-timing."""
+    if entry == "engine":
+        return engine.synthesize_with_timing(text)
+    resp = _ssml_client(engine, monkeypatch).post(
+        "/api/phoneme-timing", json={"text": text}
+    )
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+class TestTimingPostTrimOffset:
+    @pytest.mark.parametrize("entry", ["engine", "http"])
+    @pytest.mark.parametrize(
+        "case", _POST_TRIM_CASES, ids=[c["name"] for c in _POST_TRIM_CASES]
+    )
+    def test_fixture_case(self, engine_factory, monkeypatch, case, entry):
+        inp, exp = case["inputs"], case["expected"]
+        sample_rate = inp["sample_rate"]
+        silence = int(SENTENCE_SILENCE * sample_rate)
+        offset = inp["unit_offset_samples"]
+
+        outputs = []
+        ids_by_text = {_CASE_TEXT: inp["phoneme_ids"]}
+        text = _CASE_TEXT
+        lead_entries = 0
+        if offset:
+            # The lead sentence's audio and its silence come before the case.
+            lead_samples = offset - silence
+            assert lead_samples > 0
+            outputs.append((_LEAD_IDS, lead_samples, [1.0] * 14 + [0.0]))
+            ids_by_text[_LEAD_TEXT] = _LEAD_IDS
+            text = f"{_LEAD_TEXT} {_CASE_TEXT}"
+            lead_entries = sum(1 for i in _LEAD_IDS if i not in (0, 1, 2))
+        outputs.append(
+            (exp["phoneme_ids_fed"], exp["model_audio_samples"], inp["durations"])
+        )
+        run, _fed, queue = _queued_model(outputs)
+        _encode_by_text(monkeypatch, ids_by_text)
+        engine, _ = engine_factory(
+            _PLAIN_INPUTS,
+            audio={"sample_rate": sample_rate, "hop_size": inp["hop_length"]},
+            output_names=("output", "durations"),
+            run_outputs=run,
+            config_update={"phoneme_id_map": _post_trim_id_map()},
+        )
+        assert engine.sentence_silence == SENTENCE_SILENCE
+
+        result = _timing_via(entry, engine, monkeypatch, text)
+
+        assert queue == []
+        entries = result["phonemes"][lead_entries:]
+        assert [e["phoneme"] for e in entries] == [
+            _token(x["phoneme_id"]) for x in exp["entries"]
+        ]
+        for got, want in zip(entries, exp["entries"], strict=True):
+            for key in ("start_ms", "end_ms", "duration_ms"):
+                assert got[key] == pytest.approx(want[key], abs=_POST_TRIM_TOL_MS), (
+                    key,
+                    want["phoneme_id"],
+                )
+        # Every entry lies inside the unit's delivered audio.
+        assert entries[0]["start_ms"] >= exp["unit_start_ms"] - _POST_TRIM_TOL_MS
+        assert entries[-1]["end_ms"] <= exp["unit_end_ms"] + _POST_TRIM_TOL_MS
+        # The audio the caller gets: what came before, the trimmed unit, and
+        # the silence after it.
+        total_samples = offset + exp["unit_audio_samples"] + silence
+        assert result["total_duration_ms"] == pytest.approx(
+            total_samples / sample_rate * 1000.0, abs=_POST_TRIM_TOL_MS
+        )
+
+
+class TestTimingFrameQuantization:
+    """[calculation.frame_quantization]: the walk counts ceil(max(d, 0))
+    frames; golden_matrix.json's cases through the endpoint. The IDs are not
+    bracketed by BOS / EOS, so no trim cuts the audio and no entry is
+    dropped."""
+
+    @pytest.mark.parametrize("entry", ["engine", "http"])
+    @pytest.mark.parametrize(
+        "case", _GOLDEN_TIMING_CASES, ids=[c["name"] for c in _GOLDEN_TIMING_CASES]
+    )
+    def test_golden_case(self, engine_factory, monkeypatch, case, entry):
+        inp, exp = case["inputs"], case["expected"]
+        sample_rate, hop = inp["sample_rate"], inp["hop_length"]
+        ids = [20 + i for i in range(len(inp["durations"]))]
+        frames = sum(math.ceil(max(d, 0.0)) for d in inp["durations"])
+        # The model audio is the ceil'd frames (one hop at least: the server
+        # normalises the audio by its peak, which an empty array has not).
+        audio_samples = max(frames, 1) * hop
+        run, _fed, queue = _queued_model([(ids, audio_samples, inp["durations"])])
+        _encode_by_text(
+            monkeypatch, {_CASE_TEXT: ids}, tokens={_CASE_TEXT: inp["phoneme_tokens"]}
+        )
+        id_map = {"_": [0], "^": [1], "$": [2]}
+        id_map.update({f"g{i}": [i] for i in ids})
+        engine, _ = engine_factory(
+            _PLAIN_INPUTS,
+            audio={"sample_rate": sample_rate, "hop_size": hop},
+            output_names=("output", "durations"),
+            run_outputs=run,
+            config_update={"phoneme_id_map": id_map},
+        )
+
+        result = _timing_via(entry, engine, monkeypatch, _CASE_TEXT)
+
+        assert queue == []
+        assert [e["phoneme"] for e in result["phonemes"]] == [
+            p["phoneme"] for p in exp["phonemes"]
+        ]
+        for got, want in zip(result["phonemes"], exp["phonemes"], strict=True):
+            for key in ("start_ms", "end_ms", "duration_ms"):
+                assert got[key] == pytest.approx(want[key], abs=1e-6), key
+        # The unit's audio (nothing trimmed) and the silence after it; the
+        # golden total is the walk alone.
+        silence = int(SENTENCE_SILENCE * sample_rate)
+        assert result["total_duration_ms"] == pytest.approx(
+            (audio_samples + silence) / sample_rate * 1000.0, abs=1e-6
+        )
+
+    def test_negative_duration_is_clamped_with_a_warning(
+        self, engine_factory, monkeypatch, caplog
+    ):
+        """[calculation.negative_handling]: clamp to 0 and log a warning."""
+        ids = [20, 21, 22]
+        run, _fed, _queue = _queued_model([(ids, 8 * _HOP, [3.0, -2.0, 5.0])])
+        _encode_by_text(monkeypatch, {_CASE_TEXT: ids})
+        engine, _ = engine_factory(
+            _PLAIN_INPUTS,
+            output_names=("output", "durations"),
+            run_outputs=run,
+            config_update={"phoneme_id_map": {"_": [0], "^": [1], "$": [2]}},
+        )
+
+        with caplog.at_level("WARNING"):
+            result = engine.synthesize_with_timing(_CASE_TEXT)
+
+        assert [e["duration_ms"] for e in result["phonemes"]] == pytest.approx(
+            [3 * _FRAME_MS, 0.0, 5 * _FRAME_MS]
+        )
+        assert any(
+            "negative phoneme duration" in r.getMessage() for r in caplog.records
+        )
 
 
 # ---- Auth (Bearer token) ----
@@ -3146,3 +3408,17 @@ class TestEmptyAndCombinedLanguageCodes:
         assert repr(code) in str(excinfo.value)
         assert repr(missing) in str(excinfo.value)
         assert session.last_feed is None
+
+
+def test_empty_model_audio_gives_empty_int16():
+    """An empty model output is an empty int16 buffer, as in every runtime.
+
+    ``tests/fixtures/int16_conversion/cases.json`` ``empty``: the image's
+    copy of the canonical step raised numpy's ValueError on it, so a model
+    that returns no samples (all durations 0) answered HTTP 500.
+    """
+    import inference as inference_mod
+
+    out = inference_mod.audio_float_to_int16(np.array([], dtype=np.float32))
+    assert out.dtype == np.int16
+    assert out.size == 0

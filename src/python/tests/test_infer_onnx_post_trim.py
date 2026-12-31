@@ -82,3 +82,50 @@ def test_resolve_hop_size_follows_the_contract(case):
     if "hop_size" in case:
         audio["hop_size"] = case["hop_size"]
     assert resolve_hop_size({"audio": audio}) == case["expected"]
+
+
+OFFSET_FIXTURE = json.loads(
+    (REPO_ROOT / "tests/fixtures/phoneme_timing/post_trim_offset_cases.json").read_text(
+        encoding="utf-8"
+    )
+)
+OFFSET_CASES = OFFSET_FIXTURE["cases"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("case", OFFSET_CASES, ids=[c["name"] for c in OFFSET_CASES])
+def test_trim_cuts_what_the_runtime_cuts(case):
+    """The same cut as ``piper_plus.voice`` on every shared timing case (#1447).
+
+    ``padded_front_zero`` (front_pad 0, back_pad 1) cuts the BOS region from
+    the front as well, as every runtime does since #688; the training side
+    kept it, so the docker server, the WebUI and ``infer_onnx`` delivered
+    704 more samples than the runtimes for that input.
+    """
+    expected = case["expected"]
+    n = expected["model_audio_samples"]
+    # A ramp, so the kept slice shows where the cut was made.
+    audio = (np.arange(n) % 20000).astype(np.int16)
+    plan = ShortTextPlan(
+        phoneme_ids=expected["phoneme_ids_fed"],
+        prosody_features=None,
+        noise_scale=0.667,
+        length_scale=1.0,
+        noise_scale_w=0.8,
+        was_padded=expected["was_padded"],
+        front_pad=expected["front_pad"],
+        back_pad=expected["back_pad"],
+        has_bos_eos=True,
+    )
+
+    out = trim_short_text_output(
+        audio,
+        np.asarray(case["inputs"]["durations"], dtype=np.float32),
+        plan,
+        hop_size=case["inputs"]["hop_length"],
+        sample_rate=case["inputs"]["sample_rate"],
+    )
+
+    front = expected["front_trim_samples"]
+    assert len(out) == expected["unit_audio_samples"]
+    np.testing.assert_array_equal(out, audio[front : front + len(out)])

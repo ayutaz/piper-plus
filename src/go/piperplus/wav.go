@@ -26,6 +26,17 @@ type SynthesisResult struct {
 	// has no single duration tensor and leaves both nil. Sentences places
 	// each sentence's alignment in Audio.
 	PhonemeIDs []int64
+	// FrontTrimSamples is the number of samples the post-trim of the one
+	// inference of the result cut from the START of the model's audio: the
+	// Strategy A durations-based trim's cut of BOS and the front padding
+	// when it applied, else 0 (the EOS-region trim and the back cut only
+	// shorten the tail). The walk over Durations starts at the model's
+	// first sample, so the timing of the inference is shifted by
+	// -FrontTrimSamples to point into Audio
+	// (docs/spec/phoneme-timing-contract.toml [calculation.post_trim_offset],
+	// Issue #1447). Like Durations, it is the one inference's: 0 for a
+	// result of several sentences (see Sentences).
+	FrontTrimSamples int
 	// Sentences lists, for plain text through Voice.Synthesize, one span
 	// per sentence in order: where the sentence's speech sits in Audio and
 	// the durations and phoneme IDs of its inference. Nil for a result of a
@@ -50,6 +61,10 @@ type SentenceSpan struct {
 	// Durations when the model has none or phoneme silence split it).
 	Durations  []float32
 	PhonemeIDs []int64
+	// FrontTrimSamples is SynthesisResult.FrontTrimSamples of the
+	// sentence's inference: the samples its post-trim cut from the start of
+	// the model's audio, before Offset.
+	FrontTrimSamples int
 }
 
 // SentenceSpans returns r.Sentences, or, for a result without them (one
@@ -60,11 +75,24 @@ func (r *SynthesisResult) SentenceSpans() []SentenceSpan {
 		return r.Sentences
 	}
 	return []SentenceSpan{{
-		Offset:     0,
-		Length:     len(r.Audio),
-		Durations:  r.Durations,
-		PhonemeIDs: r.PhonemeIDs,
+		Offset:           0,
+		Length:           len(r.Audio),
+		Durations:        r.Durations,
+		PhonemeIDs:       r.PhonemeIDs,
+		FrontTrimSamples: r.FrontTrimSamples,
 	}}
+}
+
+// TimingOffset is the shift, in samples into SynthesisResult.Audio, of the
+// sentence's phoneme timing walked from 0 over Durations: Offset minus
+// FrontTrimSamples, since the walk starts at the model's first sample and
+// the post-trim cut FrontTrimSamples of them before the sentence's audio
+// (docs/spec/phoneme-timing-contract.toml [calculation.post_trim_offset],
+// Issue #1447). Divide by the sample rate for seconds. It can be negative
+// for the first sentence of an output; the walk's first entries (BOS and
+// the front padding, which DropSpecialIDEntries removes) then lie before 0.
+func (s SentenceSpan) TimingOffset() int {
+	return s.Offset - s.FrontTrimSamples
 }
 
 // WriteTo writes the synthesis result as a WAV file to w.

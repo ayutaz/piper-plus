@@ -113,6 +113,7 @@ fn fake_result(sentence: &str, index: usize) -> SynthesisResult {
         // BOS, two phonemes, EOS
         phoneme_ids: Some(vec![1, 10, 11, 2]),
         leading_silence_seconds: 0.0,
+        front_trim_samples: 0,
     }
 }
 
@@ -365,6 +366,199 @@ fn timing_is_none_without_durations() {
     );
 }
 
+/// `docs/spec/phoneme-timing-contract.toml` `[calculation.post_trim_offset]`
+/// (Issue #1447): one inference's timing points into the audio the caller
+/// receives, after the post-trim. Every case of
+/// `tests/fixtures/phoneme_timing/post_trim_offset_cases.json` goes through
+/// the production steps with a fake model output: Strategy A padding
+/// (`pad_short_phonemes`), the post-inference step of `OnnxEngine::synthesize`
+/// (`engine::finish_inference`: int16 conversion and post-trim), Strategy C
+/// (`voice::apply_short_text_silence`), the sentence loop
+/// (`segments::synthesize_text_sentences`) and the timing of
+/// `PiperVoice::synthesize_with_timing` (`voice::sentences_timing`). The
+/// expected entries come from the fixture, computed from the formula by
+/// `scripts/regenerate_post_trim_timing_fixture.py`.
+#[test]
+fn post_trim_offset_cases_match_the_fixture() {
+    let path = repo_root().join("tests/fixtures/phoneme_timing/post_trim_offset_cases.json");
+    let text = fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("failed to read fixture {}: {}", path.display(), e));
+    let fixture: Value = serde_json::from_str(&text).expect("fixture is valid JSON");
+    let tolerance = fixture["tolerance_ms"].as_f64().expect("tolerance_ms");
+    let cases = fixture["cases"].as_array().expect("cases is an array");
+    assert!(!cases.is_empty(), "cases must not be empty");
+
+    let ids_of = |v: &Value| -> Vec<i64> {
+        v.as_array()
+            .expect("an id array")
+            .iter()
+            .map(|id| id.as_i64().expect("an id"))
+            .collect()
+    };
+    let samples_of = |v: &Value| -> usize { v.as_u64().expect("a sample count") as usize };
+    let mut failures = Vec::new();
+
+    for case in cases {
+        let name = case["name"].as_str().expect("name");
+        let inputs = &case["inputs"];
+        let expected = &case["expected"];
+        let ids = ids_of(&inputs["phoneme_ids"]);
+        let durations: Vec<f32> = inputs["durations"]
+            .as_array()
+            .expect("durations")
+            .iter()
+            .map(|d| d.as_f64().expect("a duration") as f32)
+            .collect();
+        let sample_rate = inputs["sample_rate"].as_u64().expect("sample_rate") as u32;
+        let hop = inputs["hop_length"].as_u64().expect("hop_length") as u32;
+        let unit_offset = samples_of(&inputs["unit_offset_samples"]);
+        let model_samples = samples_of(&expected["model_audio_samples"]);
+
+        // One name per id ("p<id>"); PAD / BOS / EOS keep their symbols.
+        let mut map = serde_json::Map::new();
+        map.insert("_".into(), serde_json::json!([0]));
+        map.insert("^".into(), serde_json::json!([1]));
+        map.insert("$".into(), serde_json::json!([2]));
+        for id in ids.iter().filter(|id| **id > 2) {
+            map.insert(format!("p{id}"), serde_json::json!([id]));
+        }
+        let config: piper_plus::VoiceConfig = serde_json::from_value(serde_json::json!({
+            "phoneme_id_map": map,
+            "audio": {"sample_rate": sample_rate, "hop_size": hop},
+        }))
+        .unwrap();
+
+        // Strategy A as the engine applies it.
+        let (fed, _, was_padded, front_pad, back_pad) = piper_plus::pad_short_phonemes(&ids, None);
+        assert_eq!(fed, ids_of(&expected["phoneme_ids_fed"]), "{name}: fed ids");
+        assert_eq!(
+            was_padded,
+            expected["was_padded"].as_bool().unwrap(),
+            "{name}"
+        );
+        assert_eq!(front_pad, samples_of(&expected["front_pad"]), "{name}");
+        assert_eq!(back_pad, samples_of(&expected["back_pad"]), "{name}");
+        assert_eq!(
+            durations.len(),
+            fed.len(),
+            "{name}: one duration per fed id"
+        );
+
+        // The fake model's audio: never silent, alternating sign.
+        let model_audio: Vec<f32> = (0..model_samples)
+            .map(|i| if i % 2 == 0 { 0.25 } else { -0.25 })
+            .collect();
+        let unit = |input_is_short: bool| {
+            let mut r = piper_plus::engine::finish_inference(
+                &model_audio,
+                Some(durations.clone()),
+                fed.clone(),
+                was_padded,
+                front_pad,
+                back_pad,
+                hop,
+                sample_rate,
+                0.0,
+            );
+            if input_is_short {
+                piper_plus::voice::apply_short_text_silence(&mut r);
+            }
+            r
+        };
+
+        // Where the unit starts in the delivered stream: Strategy C's front
+        // pad of a short input, or earlier audio and its sentence silence.
+        let lead = (u64::from(sample_rate) * 300 / 1000) as usize;
+        let silence = 0.2;
+        let gap = silence_samples(silence, sample_rate);
+        let (text, earlier) = if unit_offset == 0 {
+            ("This sentence is long enough not to be short.", None)
+        } else if unit_offset == lead {
+            ("はい。", None)
+        } else {
+            assert!(unit_offset > gap, "{name}: unsupported offset");
+            (
+                "This is the earlier sentence. This is the later one.",
+                Some(unit_offset - gap),
+            )
+        };
+        let mut index = 0;
+        let joined = piper_plus::segments::synthesize_text_sentences(
+            text,
+            sample_rate,
+            silence,
+            |_sentence: &str, input_is_short: bool| {
+                index += 1;
+                match earlier {
+                    Some(n) if index == 1 => Ok(SynthesisResult {
+                        audio: vec![7; n],
+                        sample_rate,
+                        infer_seconds: 0.0,
+                        audio_seconds: n as f64 / f64::from(sample_rate),
+                        durations: None,
+                        phoneme_ids: None,
+                        leading_silence_seconds: 0.0,
+                        front_trim_samples: 0,
+                    }),
+                    _ => Ok(unit(input_is_short)),
+                }
+            },
+        )
+        .unwrap();
+        let last = joined.units.last().expect("a unit");
+        assert_eq!(
+            joined.units.len(),
+            if earlier.is_some() { 2 } else { 1 },
+            "{name}"
+        );
+        let lead_samples =
+            (last.result.leading_silence_seconds * f64::from(sample_rate)).round() as usize;
+        assert_eq!(
+            last.offset_samples + lead_samples,
+            unit_offset,
+            "{name}: unit offset"
+        );
+        // The delivered unit audio (Strategy C pads aside) is the trimmed audio.
+        assert_eq!(
+            last.audio_samples - 2 * lead_samples,
+            samples_of(&expected["unit_audio_samples"]),
+            "{name}: delivered unit length"
+        );
+
+        let timing = piper_plus::voice::sentences_timing(&joined, &config)
+            .unwrap()
+            .expect("durations give timing");
+        let want = expected["entries"].as_array().expect("entries");
+        let mut check = |label: &str, got: &[piper_plus::timing::PhonemeTimingInfo]| {
+            assert_eq!(got.len(), want.len(), "{name} ({label}): entry count");
+            for (g, w) in got.iter().zip(want) {
+                let id = w["phoneme_id"].as_i64().unwrap();
+                assert_eq!(g.phoneme, format!("p{id}"), "{name} ({label})");
+                for (field, value) in [
+                    ("start_ms", g.start_ms),
+                    ("end_ms", g.end_ms),
+                    ("duration_ms", g.duration_ms),
+                ] {
+                    let w = w[field].as_f64().unwrap();
+                    if (value - w).abs() > tolerance {
+                        failures.push(format!("{name} ({label}): p{id} {field} {value}, want {w}"));
+                    }
+                }
+            }
+        };
+        check("sentences_timing", &timing.phonemes);
+        // One sentence: the joined result carries the sentence's durations,
+        // so the per-inference timing of the returned result agrees.
+        if earlier.is_none() {
+            let single = piper_plus::voice::synthesis_timing(&joined.result, &config)
+                .unwrap()
+                .expect("durations give timing");
+            check("synthesis_timing", &single.phonemes);
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 mod with_model {
     use super::{repo_root, silence_samples, split_cases};
     use piper_plus::{PiperVoice, SynthesisParams};
@@ -576,5 +770,66 @@ mod with_model {
             )
             .expect("SSML synthesis succeeds");
         assert_eq!(runs.load(Ordering::Relaxed) - before, 1);
+    }
+
+    /// `[calculation.post_trim_offset]` (#1447) on the real model: 「はい。」
+    /// is padded (Strategy A) and short (Strategy C). Each entry of
+    /// `synthesize_with_timing` is the cursor walk over the fed ids and the
+    /// model's durations, moved by the Strategy C lead and back by the
+    /// samples the durations-based trim cut from the head
+    /// (int(sum(d[0..1 + front_pad]) * hop)), and lies inside the delivered
+    /// speech.
+    #[test]
+    fn padded_short_text_timing_points_into_the_trimmed_audio() {
+        let Some(mut voice) = load_test_voice() else {
+            return;
+        };
+        let text = "はい。";
+        let params = ja_params(0.0);
+        let (result, timing) = voice
+            .synthesize_with_timing(text, &params)
+            .expect("synthesis succeeds");
+        let Some(timing) = timing else {
+            eprintln!("skip: the test model has no durations output");
+            return;
+        };
+        let ids = voice
+            .phonemize_to_ids_with_language(text, Some("ja"))
+            .expect("phonemize");
+        let (fed, _, was_padded, front_pad, _) = piper_plus::pad_short_phonemes(&ids, None);
+        assert!(was_padded, "「はい。」 is padded");
+        assert_eq!(result.phoneme_ids.as_deref(), Some(fed.as_slice()));
+        let durations = result.durations.as_deref().expect("durations");
+        assert_eq!(durations.len(), fed.len());
+
+        let sr = f64::from(result.sample_rate);
+        let hop = f64::from(voice.config().audio.resolved_hop_size());
+        let frame_ms = hop / sr * 1000.0;
+        let front_sum: f32 = durations[..=front_pad].iter().sum();
+        let front_trim = (front_sum * hop as f32) as usize;
+        assert!(front_trim > 0, "the head is cut");
+        let lead = (u64::from(result.sample_rate) * 300 / 1000) as usize;
+        let shift_ms = (lead as f64 - front_trim as f64) / sr * 1000.0;
+
+        let mut want = Vec::new();
+        let mut cursor = 0.0;
+        for (id, d) in fed.iter().zip(durations) {
+            let len = f64::from(d.max(0.0)).ceil() * frame_ms;
+            if *id > 2 {
+                want.push((cursor + shift_ms, cursor + len + shift_ms));
+            }
+            cursor += len;
+        }
+        assert_eq!(timing.phonemes.len(), want.len());
+        for (got, (start, end)) in timing.phonemes.iter().zip(&want) {
+            assert!((got.start_ms - start).abs() < 1e-6, "{got:?} want {start}");
+            assert!((got.end_ms - end).abs() < 1e-6, "{got:?} want {end}");
+        }
+        let lead_ms = lead as f64 / sr * 1000.0;
+        let speech_end_ms = (result.audio.len() - lead) as f64 / sr * 1000.0;
+        let first = timing.phonemes.first().expect("an entry");
+        let last = timing.phonemes.last().expect("an entry");
+        assert!(first.start_ms >= lead_ms, "{first:?} before the speech");
+        assert!(last.end_ms <= speech_end_ms, "{last:?} after the speech");
     }
 }

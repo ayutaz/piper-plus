@@ -96,8 +96,8 @@ FORMULA_EDITS = {
         "(static_cast<double>(hopSize) / static_cast<double>(sampleRate))",
     ),
     "csharp": (
-        "float frameLengthMs = (float)hopSize / sampleRate * 1000f;",
-        "float frameLengthMs = (float)hopSize / sampleRate;",
+        "double frameLengthMs = (double)hopSize / sampleRate * 1000.0;",
+        "double frameLengthMs = (double)hopSize / sampleRate;",
     ),
     "wasm_js": (
         "const frameTimeMs = (hopLength / sampleRate) * 1000;",

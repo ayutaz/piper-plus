@@ -195,117 +195,115 @@ static inline void padProsodyFlat(std::vector<int64_t>& prosodyFlat, std::size_t
 // whenever a later phrase was padded -- and since `frontSum` always includes
 // durations[0] (BOS), that happened for every padded phrase, even at
 // frontPad == 0.
-inline void trimPaddingByDurations(std::vector<int16_t> &audioBuffer,
-                                   const std::vector<float> &durations,
-                                   int frontPad,
-                                   int backPad,
-                                   int hopSize,
-                                   int eosMaxFrames = TRIM_EOS_MAX_FRAMES,
-                                   std::size_t baseOffset = 0) {
-  if (frontPad <= 0 && backPad <= 0) return;
-  if (durations.empty() || hopSize <= 0) return;
-  const int expectedLen = 1 + frontPad + backPad + 1; // BOS + pads + EOS
-  if (static_cast<int>(durations.size()) < expectedLen) return;
+//
+// Returns the number of samples cut from the START of the unit (BOS + front
+// padding), 0 when nothing was cut. The phoneme timing of the unit is walked
+// over the model's audio, so it has to move back by this much to point into
+// the audio the caller receives (docs/spec/phoneme-timing-contract.toml
+// [calculation.post_trim_offset], issue #1447).
+inline std::size_t trimPaddingByDurations(std::vector<int16_t>& audioBuffer,
+                                          const std::vector<float>& durations, int frontPad,
+                                          int backPad, int hopSize,
+                                          int eosMaxFrames = TRIM_EOS_MAX_FRAMES,
+                                          std::size_t baseOffset = 0) {
+    if (frontPad <= 0 && backPad <= 0) return 0;
+    if (durations.empty() || hopSize <= 0) return 0;
+    const int expectedLen = 1 + frontPad + backPad + 1;  // BOS + pads + EOS
+    if (static_cast<int>(durations.size()) < expectedLen) return 0;
 
-  // Front: BOS + front padding samples (truncated).
-  float frontSum = 0.0f;
-  for (int i = 0; i < 1 + frontPad; i++) {
-    frontSum += durations[i];
-  }
-  const int frontSamples = static_cast<int>(frontSum * static_cast<float>(hopSize));
-
-  // Back: back padding samples + EOS excess (over eosMaxFrames).
-  float backPadSum = 0.0f;
-  if (backPad > 0) {
-    // durations[-(1+backPad) : -1] in Python = [size-1-backPad, size-1)
-    const int start = static_cast<int>(durations.size()) - 1 - backPad;
-    for (int i = start; i < static_cast<int>(durations.size()) - 1; i++) {
-      backPadSum += durations[i];
+    // Front: BOS + front padding samples (truncated).
+    float frontSum = 0.0f;
+    for (int i = 0; i < 1 + frontPad; i++) {
+        frontSum += durations[i];
     }
-  }
-  const int backPadSamples =
-      static_cast<int>(backPadSum * static_cast<float>(hopSize));
-  const float eosFrames = durations.back();
-  float eosExcess = eosFrames - static_cast<float>(eosMaxFrames);
-  if (eosExcess < 0.0f) eosExcess = 0.0f;
-  const int backSamples =
-      backPadSamples +
-      static_cast<int>(eosExcess * static_cast<float>(hopSize));
+    const int frontSamples = static_cast<int>(frontSum * static_cast<float>(hopSize));
 
-  // Operate on [baseOffset, size) only. `erase` keeps the caller's prefix in
-  // place instead of rebuilding the buffer from an absolute slice.
-  const std::size_t bufferSize = audioBuffer.size();
-  if (baseOffset > bufferSize) return;
-  const int unitSamples = static_cast<int>(bufferSize - baseOffset);
-  int start = frontSamples < 0 ? 0 : frontSamples;
-  int end = unitSamples - backSamples;
-  if (end < start) end = start;
-  if (start >= unitSamples || end <= 0 || start >= end) return;
+    // Back: back padding samples + EOS excess (over eosMaxFrames).
+    float backPadSum = 0.0f;
+    if (backPad > 0) {
+        // durations[-(1+backPad) : -1] in Python = [size-1-backPad, size-1)
+        const int start = static_cast<int>(durations.size()) - 1 - backPad;
+        for (int i = start; i < static_cast<int>(durations.size()) - 1; i++) {
+            backPadSum += durations[i];
+        }
+    }
+    const int backPadSamples = static_cast<int>(backPadSum * static_cast<float>(hopSize));
+    const float eosFrames = durations.back();
+    float eosExcess = eosFrames - static_cast<float>(eosMaxFrames);
+    if (eosExcess < 0.0f) eosExcess = 0.0f;
+    const int backSamples =
+        backPadSamples + static_cast<int>(eosExcess * static_cast<float>(hopSize));
 
-  if (end < unitSamples) {
-    audioBuffer.erase(audioBuffer.begin() + baseOffset + end,
-                      audioBuffer.end());
-  }
-  if (start > 0) {
-    audioBuffer.erase(audioBuffer.begin() + baseOffset,
-                      audioBuffer.begin() + baseOffset + start);
-  }
+    // Operate on [baseOffset, size) only. `erase` keeps the caller's prefix in
+    // place instead of rebuilding the buffer from an absolute slice.
+    const std::size_t bufferSize = audioBuffer.size();
+    if (baseOffset > bufferSize) return 0;
+    const int unitSamples = static_cast<int>(bufferSize - baseOffset);
+    int start = frontSamples < 0 ? 0 : frontSamples;
+    int end = unitSamples - backSamples;
+    if (end < start) end = start;
+    if (start >= unitSamples || end <= 0 || start >= end) return 0;
+
+    if (end < unitSamples) {
+        audioBuffer.erase(audioBuffer.begin() + baseOffset + end, audioBuffer.end());
+    }
+    if (start > 0) {
+        audioBuffer.erase(audioBuffer.begin() + baseOffset,
+                          audioBuffer.begin() + baseOffset + start);
+    }
+    return static_cast<std::size_t>(start);
 }
 
-// Float32 variant of trimPaddingByDurations. Identical sample-count logic;
-// only the buffer element type differs.
-inline void trimPaddingByDurationsFloat(std::vector<float> &audioBuffer,
-                                        const std::vector<float> &durations,
-                                        int frontPad,
-                                        int backPad,
-                                        int hopSize,
-                                        int eosMaxFrames = TRIM_EOS_MAX_FRAMES,
-                                        std::size_t baseOffset = 0) {
-  if (frontPad <= 0 && backPad <= 0) return;
-  if (durations.empty() || hopSize <= 0) return;
-  const int expectedLen = 1 + frontPad + backPad + 1;
-  if (static_cast<int>(durations.size()) < expectedLen) return;
+// Float32 variant of trimPaddingByDurations. Identical sample-count logic
+// and return value; only the buffer element type differs.
+inline std::size_t trimPaddingByDurationsFloat(std::vector<float>& audioBuffer,
+                                               const std::vector<float>& durations, int frontPad,
+                                               int backPad, int hopSize,
+                                               int eosMaxFrames = TRIM_EOS_MAX_FRAMES,
+                                               std::size_t baseOffset = 0) {
+    if (frontPad <= 0 && backPad <= 0) return 0;
+    if (durations.empty() || hopSize <= 0) return 0;
+    const int expectedLen = 1 + frontPad + backPad + 1;
+    if (static_cast<int>(durations.size()) < expectedLen) return 0;
 
-  float frontSum = 0.0f;
-  for (int i = 0; i < 1 + frontPad; i++) {
-    frontSum += durations[i];
-  }
-  const int frontSamples = static_cast<int>(frontSum * static_cast<float>(hopSize));
-
-  float backPadSum = 0.0f;
-  if (backPad > 0) {
-    const int start = static_cast<int>(durations.size()) - 1 - backPad;
-    for (int i = start; i < static_cast<int>(durations.size()) - 1; i++) {
-      backPadSum += durations[i];
+    float frontSum = 0.0f;
+    for (int i = 0; i < 1 + frontPad; i++) {
+        frontSum += durations[i];
     }
-  }
-  const int backPadSamples =
-      static_cast<int>(backPadSum * static_cast<float>(hopSize));
-  const float eosFrames = durations.back();
-  float eosExcess = eosFrames - static_cast<float>(eosMaxFrames);
-  if (eosExcess < 0.0f) eosExcess = 0.0f;
-  const int backSamples =
-      backPadSamples +
-      static_cast<int>(eosExcess * static_cast<float>(hopSize));
+    const int frontSamples = static_cast<int>(frontSum * static_cast<float>(hopSize));
 
-  // Operate on [baseOffset, size) only. `erase` keeps the caller's prefix in
-  // place instead of rebuilding the buffer from an absolute slice.
-  const std::size_t bufferSize = audioBuffer.size();
-  if (baseOffset > bufferSize) return;
-  const int unitSamples = static_cast<int>(bufferSize - baseOffset);
-  int start = frontSamples < 0 ? 0 : frontSamples;
-  int end = unitSamples - backSamples;
-  if (end < start) end = start;
-  if (start >= unitSamples || end <= 0 || start >= end) return;
+    float backPadSum = 0.0f;
+    if (backPad > 0) {
+        const int start = static_cast<int>(durations.size()) - 1 - backPad;
+        for (int i = start; i < static_cast<int>(durations.size()) - 1; i++) {
+            backPadSum += durations[i];
+        }
+    }
+    const int backPadSamples = static_cast<int>(backPadSum * static_cast<float>(hopSize));
+    const float eosFrames = durations.back();
+    float eosExcess = eosFrames - static_cast<float>(eosMaxFrames);
+    if (eosExcess < 0.0f) eosExcess = 0.0f;
+    const int backSamples =
+        backPadSamples + static_cast<int>(eosExcess * static_cast<float>(hopSize));
 
-  if (end < unitSamples) {
-    audioBuffer.erase(audioBuffer.begin() + baseOffset + end,
-                      audioBuffer.end());
-  }
-  if (start > 0) {
-    audioBuffer.erase(audioBuffer.begin() + baseOffset,
-                      audioBuffer.begin() + baseOffset + start);
-  }
+    // Operate on [baseOffset, size) only. `erase` keeps the caller's prefix in
+    // place instead of rebuilding the buffer from an absolute slice.
+    const std::size_t bufferSize = audioBuffer.size();
+    if (baseOffset > bufferSize) return 0;
+    const int unitSamples = static_cast<int>(bufferSize - baseOffset);
+    int start = frontSamples < 0 ? 0 : frontSamples;
+    int end = unitSamples - backSamples;
+    if (end < start) end = start;
+    if (start >= unitSamples || end <= 0 || start >= end) return 0;
+
+    if (end < unitSamples) {
+        audioBuffer.erase(audioBuffer.begin() + baseOffset + end, audioBuffer.end());
+    }
+    if (start > 0) {
+        audioBuffer.erase(audioBuffer.begin() + baseOffset,
+                          audioBuffer.begin() + baseOffset + start);
+    }
+    return static_cast<std::size_t>(start);
 }
 
 // Tier 1 workaround for Issue #499: trim the EOS region from the tail for
@@ -536,46 +534,54 @@ inline void trimSilenceFloat(std::vector<float>& audioBuffer, std::size_t baseOf
 
 // Appends the int16 audio of one inference to `audioBuffer` and post-trims it.
 // What synthesize() in piper.cpp calls.
-inline void appendUnitAsInt16(const float* audio, std::size_t count,
-                              const std::vector<float>* durations, bool wasPadded, int frontPad,
-                              int backPad, int hopSize, std::vector<int16_t>& audioBuffer) {
+//
+// Returns `front_trim_samples` of docs/spec/phoneme-timing-contract.toml
+// [calculation.post_trim_offset] (issue #1447): what the durations-based trim
+// cut from the START of this unit's audio, else 0. The EOS-region trim only
+// shortens the tail. The RMS trim runs only when the model has no durations
+// output, i.e. when there is no timing to shift, and counts as 0 here, as in
+// the contract. synthesize() hands the value to the timing walk.
+inline std::size_t appendUnitAsInt16(const float* audio, std::size_t count,
+                                     const std::vector<float>* durations, bool wasPadded,
+                                     int frontPad, int backPad, int hopSize,
+                                     std::vector<int16_t>& audioBuffer) {
     const std::size_t base = audioBuffer.size();
     appendAudioFloatAsInt16(audio, count, audioBuffer);
     if (wasPadded) {
         if (durations != nullptr) {
-            trimPaddingByDurations(audioBuffer, *durations, frontPad, backPad, hopSize,
-                                   TRIM_EOS_MAX_FRAMES, base);
-        } else {
-            trimSilenceInt16(audioBuffer, base);
+            return trimPaddingByDurations(audioBuffer, *durations, frontPad, backPad, hopSize,
+                                          TRIM_EOS_MAX_FRAMES, base);
         }
+        trimSilenceInt16(audioBuffer, base);
     } else if (durations != nullptr) {
         trimEosRegion(audioBuffer, *durations, hopSize, TRIM_EOS_MAX_FRAMES, base);
     }
+    return 0;
 }
 
 // Appends the normalised float32 audio of one inference to `audioBuffer` and
 // post-trims it at the same samples as appendUnitAsInt16. What
 // synthesizeFloat() in piper.cpp calls; the floats reach the C API caller
-// unchanged.
-inline void appendUnitAsNormalisedFloat(const float* audio, std::size_t count,
-                                        const std::vector<float>* durations, bool wasPadded,
-                                        int frontPad, int backPad, int hopSize,
-                                        std::vector<float>& audioBuffer) {
+// unchanged. Returns the front cut, as appendUnitAsInt16 does.
+inline std::size_t appendUnitAsNormalisedFloat(const float* audio, std::size_t count,
+                                               const std::vector<float>* durations, bool wasPadded,
+                                               int frontPad, int backPad, int hopSize,
+                                               std::vector<float>& audioBuffer) {
     const std::size_t base = audioBuffer.size();
     appendAudioFloatNormalised(audio, count, audioBuffer);
     if (wasPadded) {
         if (durations != nullptr) {
-            trimPaddingByDurationsFloat(audioBuffer, *durations, frontPad, backPad, hopSize,
-                                        TRIM_EOS_MAX_FRAMES, base);
-        } else {
-            // Decide on the int16 synthesize() would write for this output.
-            std::vector<int16_t> unitInt16;
-            appendAudioFloatAsInt16(audio, count, unitInt16);
-            trimSilenceFloat(audioBuffer, unitInt16, base);
+            return trimPaddingByDurationsFloat(audioBuffer, *durations, frontPad, backPad, hopSize,
+                                               TRIM_EOS_MAX_FRAMES, base);
         }
+        // Decide on the int16 synthesize() would write for this output.
+        std::vector<int16_t> unitInt16;
+        appendAudioFloatAsInt16(audio, count, unitInt16);
+        trimSilenceFloat(audioBuffer, unitInt16, base);
     } else if (durations != nullptr) {
         trimEosRegionFloat(audioBuffer, *durations, hopSize, TRIM_EOS_MAX_FRAMES, base);
     }
+    return 0;
 }
 
 } // namespace piper

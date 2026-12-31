@@ -1064,7 +1064,8 @@ func hasAlignedDurations(result *piperplus.SynthesisResult) bool {
 // Each sentence of a plain-text result (SynthesisResult.SentenceSpans) is
 // walked on its own and shifted by the PCM samples before its speech, the
 // sentence silence and Strategy C's silence included
-// (docs/spec/phoneme-timing-contract.toml [concatenation]).
+// (docs/spec/phoneme-timing-contract.toml [concatenation]), less the
+// samples its post-trim cut from the front ([calculation.post_trim_offset]).
 func buildTiming(result *piperplus.SynthesisResult, cfg *piperplus.VoiceConfig, logger *slog.Logger) (*piperplus.TimingResult, error) {
 	// Frames are audio.hop_size samples long, as in the trims (#1084).
 	hopLength := cfg.Audio.ResolvedHopSize()
@@ -1075,9 +1076,13 @@ func buildTiming(result *piperplus.SynthesisResult, cfg *piperplus.VoiceConfig, 
 			return nil, err
 		}
 		out.SampleRate = timing.SampleRate
+		// The PCM samples before the sentence's speech, less what its
+		// post-trim cut from the start of the model's audio: the walk
+		// counts from the model's first sample
+		// ([calculation.post_trim_offset], Issue #1447).
 		offsetMs := 0.0
 		if result.SampleRate > 0 {
-			offsetMs = float64(span.Offset) / float64(result.SampleRate) * 1000.0
+			offsetMs = float64(span.TimingOffset()) / float64(result.SampleRate) * 1000.0
 		}
 		for _, p := range timing.Phonemes {
 			p.StartMs += offsetMs

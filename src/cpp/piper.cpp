@@ -401,17 +401,17 @@ static void appendUnitTimings(SynthesisResult &out, const SynthesisResult &unit,
 // tests/test_phoneme_timing_parity.cpp can exercise the real arithmetic --
 // this translation unit pulls in onnxruntime, which the parity test cannot
 // link, so it used to check a hand-written copy of the algorithm instead.
-std::vector<PhonemeInfo> extractTimingsFromDurations(
-    const std::vector<float>& durations,
-    const std::vector<PhonemeId>& phonemeIds,
-    const PhonemeIdMap& idMap,
-    int hopSize,
-    int sampleRate,
-    PhonemeType phonemeType
-) {
-    const std::vector<TimingEntry> entries = computePhonemeTimings(
-        durations, phonemeIds, idMap, hopSize, sampleRate,
-        usesOpenJTalk(phonemeType));
+std::vector<PhonemeInfo> extractTimingsFromDurations(const std::vector<float>& durations,
+                                                     const std::vector<PhonemeId>& phonemeIds,
+                                                     const PhonemeIdMap& idMap, int hopSize,
+                                                     int sampleRate, PhonemeType phonemeType,
+                                                     std::size_t frontTrimSamples = 0) {
+    // `frontTrimSamples`: what the post-trim cut from the start of this
+    // unit's audio (appendUnitAsInt16 / appendUnitAsNormalisedFloat), so the
+    // entries point into the audio the caller receives (issue #1447).
+    const std::vector<TimingEntry> entries =
+        computePhonemeTimings(durations, phonemeIds, idMap, hopSize, sampleRate,
+                              usesOpenJTalk(phonemeType), frontTrimSamples);
 
     // TimingEntry and PhonemeInfo are layout-identical but distinct types:
     // PhonemeInfo is part of the exported SynthesisResult, so it stays in
@@ -1228,8 +1228,8 @@ void synthesize(std::vector<PhonemeId> &phonemeIds,
 
   // --- Strategy A+B: Short-text mitigation ---
   const auto originalLen = static_cast<int>(phonemeIds.size());
-  // Save original (pre-padding) phoneme IDs for timing extraction.
-  // Duration output corresponds to the original sequence, not padded.
+  // The pre-padding ids, for notifySynthesisRun. The timing walk uses the
+  // PADDED ids: the durations output is for what the model was fed (#689).
   const std::vector<PhonemeId> originalPhonemeIds(phonemeIds);
   int frontPad = 0;
   int backPad = 0;
@@ -1341,9 +1341,9 @@ void synthesize(std::vector<PhonemeId> &phonemeIds,
   // so remember where this call's samples start (issue #652); the trim is
   // scoped to them.
   const std::size_t audioBase = audioBuffer.size();
-  appendUnitAsInt16(audio, static_cast<std::size_t>(audioCount),
-                    haveDurations ? &paddedDurations : nullptr, wasPadded, frontPad, backPad,
-                    hopSize, audioBuffer);
+  const std::size_t frontTrimSamples = appendUnitAsInt16(
+      audio, static_cast<std::size_t>(audioCount), haveDurations ? &paddedDurations : nullptr,
+      wasPadded, frontPad, backPad, hopSize, audioBuffer);
 
   if (wasPadded || haveDurations) {
       // Measure what THIS call left behind, not the whole accumulated buffer:
@@ -1365,13 +1365,21 @@ void synthesize(std::vector<PhonemeId> &phonemeIds,
   // phoneme is handed a pad's duration (issue #689). The old comment claimed
   // pre-padding ids let "callers see indices aligned with their input", but
   // an index that points at the wrong duration is not alignment.
+  //
+  // The walk counts positions in the MODEL's audio, but the caller receives
+  // that audio after the post-trim above, which cut `frontTrimSamples` from
+  // its start (BOS + front pads of Strategy A). The walk starts that far
+  // before 0 so the entries point into the delivered audio; without it a
+  // padded short sentence read 19-85 ms late (issue #1447,
+  // docs/spec/phoneme-timing-contract.toml [calculation.post_trim_offset]).
   if (haveDurations && voice != nullptr) {
       // The names skip the phoneme_id_aliases keys (withoutAliasKeys).
-      result.phonemeTimings = extractTimingsFromDurations(
-          paddedDurations, phonemeIds,
-          withoutAliasKeys(voice->phonemizeConfig.phonemeIdMap,
-                           voice->phonemizeConfig.phonemeIdAliases),
-          hopSize, voice->synthesisConfig.sampleRate, voice->phonemizeConfig.phonemeType);
+      result.phonemeTimings =
+          extractTimingsFromDurations(paddedDurations, phonemeIds,
+                                      withoutAliasKeys(voice->phonemizeConfig.phonemeIdMap,
+                                                       voice->phonemizeConfig.phonemeIdAliases),
+                                      hopSize, voice->synthesisConfig.sampleRate,
+                                      voice->phonemizeConfig.phonemeType, frontTrimSamples);
       result.hasTimingInfo = true;
       spdlog::debug("Extracted timing for {} phonemes", result.phonemeTimings.size());
   }
@@ -1410,8 +1418,8 @@ void synthesizeFloat(std::vector<PhonemeId> &phonemeIds,
 
   // --- Strategy A+B: Short-text mitigation ---
   const auto originalLen = static_cast<int>(phonemeIds.size());
-  // Save original (pre-padding) phoneme IDs for timing extraction.
-  // Duration output corresponds to the original sequence, not padded.
+  // The pre-padding ids, for notifySynthesisRun. The timing walk uses the
+  // PADDED ids: the durations output is for what the model was fed (#689).
   const std::vector<PhonemeId> originalPhonemeIds(phonemeIds);
   int frontPad = 0;
   int backPad = 0;
@@ -1522,9 +1530,9 @@ void synthesizeFloat(std::vector<PhonemeId> &phonemeIds,
   // and the audioSeconds report below must both be scoped to
   // [audioBase, size) (issues #654 / #655).
   const std::size_t audioBase = audioBuffer.size();
-  appendUnitAsNormalisedFloat(audio, static_cast<std::size_t>(audioCount),
-                              haveDurations ? &paddedDurations : nullptr, wasPadded, frontPad,
-                              backPad, hopSize, audioBuffer);
+  const std::size_t frontTrimSamples = appendUnitAsNormalisedFloat(
+      audio, static_cast<std::size_t>(audioCount), haveDurations ? &paddedDurations : nullptr,
+      wasPadded, frontPad, backPad, hopSize, audioBuffer);
 
   if (wasPadded || haveDurations) {
       result.audioSeconds = static_cast<double>(audioBuffer.size() - audioBase) /
@@ -1540,13 +1548,15 @@ void synthesizeFloat(std::vector<PhonemeId> &phonemeIds,
       // Reuses the function-scope hopSize resolved above; re-declaring it
       // here would shadow it (CodeQL cpp/declaration-hides-variable) and
       // recompute the identical value.
-      // Padded ids, for the same reason as the int16 path above (#689).
+      // Padded ids and the front cut, for the same reasons as the int16
+      // path above (#689, #1447).
       // The names skip the phoneme_id_aliases keys (withoutAliasKeys).
-      result.phonemeTimings = extractTimingsFromDurations(
-          paddedDurations, phonemeIds,
-          withoutAliasKeys(voice->phonemizeConfig.phonemeIdMap,
-                           voice->phonemizeConfig.phonemeIdAliases),
-          hopSize, voice->synthesisConfig.sampleRate, voice->phonemizeConfig.phonemeType);
+      result.phonemeTimings =
+          extractTimingsFromDurations(paddedDurations, phonemeIds,
+                                      withoutAliasKeys(voice->phonemizeConfig.phonemeIdMap,
+                                                       voice->phonemizeConfig.phonemeIdAliases),
+                                      hopSize, voice->synthesisConfig.sampleRate,
+                                      voice->phonemizeConfig.phonemeType, frontTrimSamples);
       result.hasTimingInfo = true;
 
       spdlog::debug("Extracted timing for {} phonemes", result.phonemeTimings.size());

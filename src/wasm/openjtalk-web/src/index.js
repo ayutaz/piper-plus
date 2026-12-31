@@ -406,8 +406,10 @@ export class PiperPlus {
    *   `int(sentence_silence * sample_rate)`), so the samples equal the
    *   `synthesizeStreaming()` chunks joined. WASM has no Strategy C.
    * - The timing follows phoneme-timing-contract.toml [concatenation]: each
-   *   sentence's 0-based entries are shifted by the samples handed over
-   *   before it (sentence silence included), and `total_duration_ms` is the
+   *   sentence's 0-based entries (walked over the padded ids it was fed) are
+   *   shifted by the samples handed over before it (sentence silence
+   *   included) minus the samples its post-trim cut from the front
+   *   ([calculation.post_trim_offset], Issue #1447), and `total_duration_ms` is the
    *   length of the returned audio. Null when no sentence gave durations.
    * - `toWav()` converts each sentence to int16 by the peak of its own model
    *   output before the post-trim (`floatToPcm16`, Python's
@@ -442,7 +444,6 @@ export class PiperPlus {
     const segments = [];
     for (const sentence of TextChunker.split(text)) {
       const language = forcedLanguage ?? this._detectLanguage(sentence);
-      // The pre-padding ids are kept for the timing.
       const { phonemeIds, prosodyFeatures } = await this._textToPhonemeIds(sentence, language);
       const result = await this._synthesizeIds(phonemeIds, prosodyFeatures, {
         ...scales,
@@ -450,12 +451,17 @@ export class PiperPlus {
         speakerEmbedding,
         warnings,
       });
-      const timing = this._createTiming(result.durations, phonemeIds);
+      // The walk runs over the ids the model was fed (after Strategy A
+      // padding), paired one to one with its durations (Issue #1447).
+      const timing = this._createTiming(result.durations, result.idsFed);
       if (timing) {
         hasTiming = true;
-        // Captured before this sentence's audio, so it is the position the
-        // sentence occupies in the returned audio (Python: offset_ms).
-        const offsetMs = (emitted / sampleRate) * 1000;
+        // `emitted` is captured before this sentence's audio, so it is the
+        // position the sentence occupies in the returned audio (Python:
+        // offset_ms); the walk starts at the model's first sample, so the
+        // samples the post-trim cut from the front come off
+        // (phoneme-timing-contract.toml [calculation.post_trim_offset]).
+        const offsetMs = ((emitted - result.frontTrimSamples) / sampleRate) * 1000;
         for (const p of timing.phonemes) {
           entries.push({
             ...p,
@@ -517,8 +523,13 @@ export class PiperPlus {
    * `synthesizeWithVoiceCloning()` and `synthesizeStreaming()`, and each
    * segment of `synthesizeSsml()`, share it.
    *
-   * @returns {Promise<{ audio: Float32Array, durations: Float32Array|null, peak: number }>}
-   *   `durations` are those of the padded ids, as `_infer` returns them.
+   * @returns {Promise<{ audio: Float32Array, durations: Float32Array|null, peak: number, idsFed: number[], frontTrimSamples: number }>}
+   *   `durations` are those of the padded ids, as `_infer` returns them;
+   *   `idsFed` are those ids (Strategy A padding included), the ids the
+   *   timing pairs the durations with. `frontTrimSamples` is the number of
+   *   samples the post-trim cut from the start of the model output (0 unless
+   *   the durations-based padding trim cut BOS + the front padding); the
+   *   timing shifts back by it (Issue #1447).
    *   `peak` is the peak of the model output before the trim, which the
    *   int16 conversion scales by (`AudioResult` / `floatToPcm16`, #1084).
    * @private
@@ -547,13 +558,13 @@ export class PiperPlus {
     // --- Strategy A (post-step) / Issue #499 EOS-region trim ---
     // `peak` is the peak of the whole output: the WAV is scaled by it, as
     // the Python runtime converts the whole output to int16 before the trim.
-    const { audio, peak } = applyPostTrim(inferResult.audio, durations, {
+    const { audio, peak, frontTrimSamples } = applyPostTrim(inferResult.audio, durations, {
       wasPadded,
       frontPad,
       backPad,
       hopSize: this._hopSize(),
     });
-    return { audio, durations, peak };
+    return { audio, durations, peak, idsFed: padResult.phonemeIds, frontTrimSamples };
   }
 
   /**
@@ -1352,9 +1363,17 @@ export class PiperPlus {
    * Convert ONNX `durations` output to a TimingResult using the model's
    * phoneme ID map for human-readable phoneme tokens.
    *
+   * The entries start at 0, the model's first sample: the caller shifts
+   * them by its offset and the post-trim's front cut
+   * (phoneme-timing-contract.toml [calculation.post_trim_offset]).
+   *
    * @param {Float32Array} durations - Raw duration frames from ONNX
-   * @param {number[]} phonemeIds - Phoneme IDs corresponding to each duration
-   *   (may be longer than durations if padding was applied; truncated to min)
+   * @param {number[]} phonemeIds - The ids the model was fed, Strategy A
+   *   padding included (`_synthesizeIds`' `idsFed`): durations[i] is the
+   *   duration of phonemeIds[i]. Pairing the pre-padding ids instead gave
+   *   each phoneme the duration of the slot `frontPad` places earlier
+   *   (Issue #1447, the #689 mistake). Should the lengths differ, both are
+   *   cut to the shorter.
    * @returns {object} TimingResult
    * @private
    */
@@ -1366,9 +1385,6 @@ export class PiperPlus {
     const sampleRate = configSampleRate(this._config);
     const idToToken = this._getPhonemeIdToTokenMap();
 
-    // Build phoneme tokens from the original (pre-padding) IDs.
-    // Durations length may differ from phonemeIds length if the model
-    // applies internal padding; align to the minimum of the two.
     const minLen = Math.min(durations.length, phonemeIds.length);
     const tokens = new Array(minLen);
     for (let i = 0; i < minLen; i++) {

@@ -785,6 +785,36 @@ def _merge_japanese_compound_markers(
     return merged
 
 
+class _CoreSynthesis(tuple):
+    """``(audio_bytes, durations, original_phoneme_ids)`` of one inference.
+
+    A plain 3-tuple to callers that unpack it, with what the phoneme timing
+    also needs as attributes (``docs/spec/phoneme-timing-contract.toml``
+    ``[calculation.post_trim_offset]``):
+
+    - ``ids_fed``: the ids the model was fed (after Strategy A padding);
+      ``durations`` has one value per entry.
+    - ``front_trim_samples``: samples the post-trim cut from the start of the
+      model's audio.
+    """
+
+    ids_fed: list[int]
+    front_trim_samples: int
+
+    def __new__(
+        cls,
+        audio_bytes: bytes,
+        durations: "np.ndarray | None",
+        original_phoneme_ids: list[int],
+        ids_fed: list[int],
+        front_trim_samples: int,
+    ) -> "_CoreSynthesis":
+        obj = super().__new__(cls, (audio_bytes, durations, original_phoneme_ids))
+        obj.ids_fed = ids_fed
+        obj.front_trim_samples = front_trim_samples
+        return obj
+
+
 def _intersperse_phoneme_ids(
     phoneme_ids: list[int], id_map: dict[str, list[int]], eos_token: str = EOS
 ) -> list[int]:
@@ -975,6 +1005,58 @@ def _pad_phoneme_ids(
 TRIM_EOS_MAX_FRAMES = 0
 
 
+def _padding_trim_range(
+    n_samples: int,
+    durations: np.ndarray | None,
+    front_pad: int,
+    back_pad: int,
+    hop_size: int,
+    eos_max_frames: int = TRIM_EOS_MAX_FRAMES,
+) -> tuple[int, int] | None:
+    """``(start, end)`` of the samples :func:`_trim_padding_by_durations` keeps.
+
+    ``None`` when the trim does not apply (no padding, no durations, a
+    non-positive hop, too few durations, or a range that would keep
+    nothing) and the audio is returned unchanged. ``start`` is what the
+    trim cuts from the front, which the phoneme timing of the unit is
+    shifted by (``docs/spec/phoneme-timing-contract.toml``
+    ``[calculation.post_trim_offset]``).
+    """
+    if front_pad <= 0 and back_pad <= 0:
+        return None
+    if durations is None or hop_size <= 0:
+        return None
+
+    durations_1d = np.asarray(durations).reshape(-1)
+    expected_len = 1 + front_pad + back_pad + 1  # BOS + pads + EOS
+    if durations_1d.size < expected_len:
+        return None
+
+    # BOS + front padding samples (stripped).
+    #
+    # No `front_pad > 0` gate: the slice is durations[0 : 1 + front_pad],
+    # which is durations[0:1] = BOS even at front_pad == 0, so the BOS region
+    # comes off either way. C++ / Rust / Go / C# all run their loop once and
+    # remove it; gating here made Python the only runtime that kept it, which
+    # the C++ comment ("so every runtime produces byte-equal output")
+    # explicitly denied (issue #688).
+    front_samples = int(durations_1d[0 : 1 + front_pad].sum() * hop_size)
+
+    # Back padding samples + EOS excess (over eos_max_frames) samples.
+    back_pad_samples = (
+        int(durations_1d[-(1 + back_pad) : -1].sum() * hop_size) if back_pad > 0 else 0
+    )
+    eos_frames = float(durations_1d[-1])
+    eos_excess_frames = max(0.0, eos_frames - float(eos_max_frames))
+    back_samples = back_pad_samples + int(eos_excess_frames * hop_size)
+
+    start = max(0, front_samples)
+    end = max(start, n_samples - back_samples)
+    if start >= n_samples or end <= 0 or start >= end:
+        return None
+    return start, end
+
+
 def _trim_padding_by_durations(
     audio: np.ndarray,
     durations: np.ndarray,
@@ -1007,39 +1089,12 @@ def _trim_padding_by_durations(
 
     Returns ``audio`` unchanged when inputs are inconsistent.
     """
-    if front_pad <= 0 and back_pad <= 0:
-        return audio
-    if durations is None or hop_size <= 0:
-        return audio
-
-    durations_1d = np.asarray(durations).reshape(-1)
-    expected_len = 1 + front_pad + back_pad + 1  # BOS + pads + EOS
-    if durations_1d.size < expected_len:
-        return audio
-
-    # BOS + front padding samples (stripped).
-    #
-    # No `front_pad > 0` gate: the slice is durations[0 : 1 + front_pad],
-    # which is durations[0:1] = BOS even at front_pad == 0, so the BOS region
-    # comes off either way. C++ / Rust / Go / C# all run their loop once and
-    # remove it; gating here made Python the only runtime that kept it, which
-    # the C++ comment ("so every runtime produces byte-equal output")
-    # explicitly denied (issue #688).
-    front_samples = int(durations_1d[0 : 1 + front_pad].sum() * hop_size)
-
-    # Back padding samples + EOS excess (over eos_max_frames) samples.
-    back_pad_samples = (
-        int(durations_1d[-(1 + back_pad) : -1].sum() * hop_size) if back_pad > 0 else 0
+    kept = _padding_trim_range(
+        len(audio), durations, front_pad, back_pad, hop_size, eos_max_frames
     )
-    eos_frames = float(durations_1d[-1])
-    eos_excess_frames = max(0.0, eos_frames - float(eos_max_frames))
-    back_samples = back_pad_samples + int(eos_excess_frames * hop_size)
-
-    start = max(0, front_samples)
-    end = max(start, len(audio) - back_samples)
-    if start >= len(audio) or end <= 0 or start >= end:
+    if kept is None:
         return audio
-    return audio[start:end]
+    return audio[kept[0] : kept[1]]
 
 
 def _trim_eos_region(
@@ -1163,6 +1218,27 @@ def _apply_post_trim(
     if durations is not None:
         return _trim_eos_region(audio, durations, hop_size)
     return audio
+
+
+def _post_trim_front_samples(
+    n_samples: int,
+    durations: np.ndarray | None,
+    was_padded: bool,
+    front_pad: int,
+    back_pad: int,
+    hop_size: int,
+) -> int:
+    """Samples :func:`_apply_post_trim` cuts from the START of the audio.
+
+    Only the durations-based trim of padded input cuts the front (BOS and
+    the front pads). The EOS-region trim and the back cut shorten the tail;
+    the RMS trim runs only without durations, where there is no timing.
+    ``docs/spec/phoneme-timing-contract.toml`` ``[calculation.post_trim_offset]``.
+    """
+    if not was_padded or durations is None:
+        return 0
+    kept = _padding_trim_range(n_samples, durations, front_pad, back_pad, hop_size)
+    return 0 if kept is None else kept[0]
 
 
 def _trim_silence(
@@ -2048,7 +2124,7 @@ class PiperVoice:
         language_id: int | None = None,
         speaker_embedding: np.ndarray | None = None,
         prosody_features: Sequence[Sequence[int]] | np.ndarray | None = None,
-    ) -> tuple[bytes, "np.ndarray | None", list[int]]:
+    ) -> "_CoreSynthesis":
         """Core synthesis returning ``(audio_bytes, durations, original_phoneme_ids)``.
 
         Internal method that runs the full synthesis pipeline:
@@ -2084,8 +2160,10 @@ class PiperVoice:
             - ``audio_bytes`` : PCM 16-bit mono audio (silence trimmed if padded).
             - ``durations`` : 1-D float32 array of frame counts per phoneme,
                 or ``None`` if the model has no ``durations`` output.
-                Length matches the *padded* phoneme sequence; callers should
-                align with ``original_phoneme_ids`` length when computing timing.
+                Length matches the *padded* phoneme sequence (the ids the
+                model was fed), not ``original_phoneme_ids``; timing pairs it
+                with ``ids_fed`` (an attribute of the returned
+                :class:`_CoreSynthesis`, with ``front_trim_samples``).
             - ``original_phoneme_ids`` : The input ``phoneme_ids`` list,
                 preserved before any padding mutation.
 
@@ -2212,11 +2290,20 @@ class PiperVoice:
         if durations is not None:
             durations = durations.squeeze()
         audio = audio_float_to_int16(audio.squeeze(), volume=volume)
+        front_trim_samples = _post_trim_front_samples(
+            len(audio), durations, was_padded, front_pad, back_pad, self.config.hop_size
+        )
         audio = _apply_post_trim(
             audio, durations, was_padded, front_pad, back_pad, self.config.hop_size
         )
 
-        return audio.tobytes(), durations, original_phoneme_ids
+        return _CoreSynthesis(
+            audio.tobytes(),
+            durations,
+            original_phoneme_ids,
+            list(phoneme_ids),
+            front_trim_samples,
+        )
 
     def synthesize_ids_to_raw(
         self,
@@ -2455,7 +2542,7 @@ class PiperVoice:
                 # the position this sentence occupies in the stream.
                 offset_ms = emitted_samples / self.config.sample_rate * 1000.0
                 phoneme_ids, prosody = self._phonemes_to_ids_and_prosody(phonemes)
-                audio_bytes, durations, original_ids = self._synthesize_ids_core(
+                unit = self._synthesize_ids_core(
                     phoneme_ids,
                     prosody_features=prosody,
                     speaker_id=speaker_id,
@@ -2467,19 +2554,37 @@ class PiperVoice:
                     speaker_embedding=speaker_embedding,
                 )
 
+                audio_bytes, durations, original_ids = unit
                 wf.writeframes(audio_bytes)
                 all_raw_frames.append(audio_bytes)
                 emitted_samples += len(audio_bytes) // _BYTES_PER_SAMPLE
 
                 if durations is not None:
+                    # The walk pairs each duration with the id the model was
+                    # fed: with Strategy A padding the layout is [BOS, PAD x
+                    # front, body, PAD x back, EOS], and pairing the
+                    # pre-padding ids with the first len(ids) durations gave
+                    # every body phoneme the duration of the slot `front`
+                    # places earlier (#689, Issue #1447).
+                    # A 3-tuple without the attributes (a stand-in for the
+                    # inference) reads as an unpadded unit.
+                    ids_fed = getattr(unit, "ids_fed", original_ids)
+                    # The post-trim cut the BOS and the front pads from the
+                    # start of this unit, so the walk (which starts at the
+                    # model's first sample) is shifted back by that cut
+                    # ([calculation.post_trim_offset]).
+                    front_trim = getattr(unit, "front_trim_samples", 0)
+                    unit_offset_ms = offset_ms - (
+                        front_trim / self.config.sample_rate * 1000.0
+                    )
                     tokens = [
-                        reverse_map.get(pid, f"ph_{i}")
-                        for i, pid in enumerate(original_ids)
+                        reverse_map.get(pid, f"ph_{i}") for i, pid in enumerate(ids_fed)
                     ]
-                    dur_list = durations.tolist()
+                    dur_list = np.atleast_1d(durations).tolist()
 
-                    # Align lengths (durations may include padding)
-                    if len(dur_list) != len(tokens):
+                    # Lengths agree unless the export is unconventional.
+                    aligned = len(dur_list) == len(tokens)
+                    if not aligned:
                         _LOGGER.debug(
                             "Duration-token length mismatch: durations=%d, tokens=%d; "
                             "truncating to %d",
@@ -2490,7 +2595,7 @@ class PiperVoice:
                     min_len = min(len(dur_list), len(tokens))
                     dur_list = dur_list[:min_len]
                     tokens = tokens[:min_len]
-                    ids_for_timing = list(original_ids[:min_len])
+                    ids_for_timing = list(ids_fed[:min_len])
 
                     timing = durations_to_timing(
                         dur_list,
@@ -2510,14 +2615,18 @@ class PiperVoice:
                     # フィルタは cursor walk の**後**に掛ける: 先に間引くと
                     # 残ったエントリの開始位置が前に詰まり、タイムスタンプが
                     # ストリーム上の位置を指さなくなる。
+                    #
+                    # 長さが合わないときは、どの entry がどの ID かが分からない
+                    # ので落とさない ([calculation.special_ids]
+                    # on_length_mismatch = "leave_entries_untouched")。
                     for pid, p in zip(ids_for_timing, timing.phonemes, strict=False):
-                        if pid in _SPECIAL_PHONEME_IDS:
+                        if aligned and pid in _SPECIAL_PHONEME_IDS:
                             continue
                         all_timing_entries.append(
                             PhonemeTimingInfo(
                                 phoneme=p.phoneme,
-                                start_ms=p.start_ms + offset_ms,
-                                end_ms=p.end_ms + offset_ms,
+                                start_ms=p.start_ms + unit_offset_ms,
+                                end_ms=p.end_ms + unit_offset_ms,
                                 duration_ms=p.duration_ms,
                             )
                         )

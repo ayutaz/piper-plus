@@ -2256,7 +2256,10 @@ internal static partial class Program
                 return synthesis.Audio;
             }
 
-            timingSink(TimingWriter.CalculateTimingFromConfig(phonemeIdsLong, synthesis.Durations, config, sampleRate, hopSize));
+            // The ids fed (Strategy A pads included) with their durations,
+            // shifted by the front trim, so the entries point into the
+            // returned audio ([calculation.post_trim_offset], Issue #1447).
+            timingSink(TimingWriter.CalculateTimingFromConfig(synthesis, config, sampleRate, hopSize));
             return synthesis.Audio;
         }
 
@@ -2303,7 +2306,7 @@ internal static partial class Program
                 else
                 {
                     float offsetMs = (float)totalLength / sampleRate * 1000;
-                    var entries = TimingWriter.CalculateTimingFromConfig(phraseIds, synthesis.Durations, config, sampleRate, hopSize);
+                    var entries = TimingWriter.CalculateTimingFromConfig(synthesis, config, sampleRate, hopSize);
                     timingSink(entries.Select(e => e with { StartMs = e.StartMs + offsetMs, EndMs = e.EndMs + offsetMs }).ToList());
                 }
 
