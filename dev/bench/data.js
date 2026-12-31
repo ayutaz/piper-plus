@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798690175768,
+  "lastUpdate": 1798697318824,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -7284,6 +7284,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 229,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "cb85ac2dc8355157eb347759e5f52cec225d5c97",
+          "message": "fix(train): return an empty buffer for empty audio in the int16 step (#1562)\n\nThe contract's int16 step maps empty input to empty output and every\nruntime does so, but the canonical training-side function and the Docker\nimage's copy raised numpy's ValueError on an empty array, so the Docker\nserver answered HTTP 500 for a model output with no samples (all\ndurations 0).\n\n- piper_train.vits.utils.audio_float_to_int16 and the copy in\n  docker/python-inference/inference.py return an empty int16 array.\n- The fixture generator now runs the canonical on the empty case too.\n- New test src/python/tests/test_int16_conversion_canonical.py checks the\n  canonical against every fixture case; the Docker API test checks the\n  empty case.",
+          "timestamp": "2026-12-31T14:33:33+09:00",
+          "tree_id": "2da2c48f3be92ba862524a6ea62ccf9b5950b4db",
+          "url": "https://github.com/ayutaz/piper-plus/commit/cb85ac2dc8355157eb347759e5f52cec225d5c97"
+        },
+        "date": 1798697316881,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0849,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 21.5,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 22.4,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 517.1,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 228.4,
             "unit": "MB"
           },
           {
