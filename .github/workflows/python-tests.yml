@@ -419,7 +419,10 @@ jobs:
     # shares these steps: only it waits for `changes`, so Ubuntu starts
     # without that stage.
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    # The jobs take 51-58 minutes on macOS and 33-54 on Ubuntu / Windows
+    # (2026-12-30), so 60 cancelled the ones that got a slower runner
+    # (PR #1557); 80 leaves room for that spread (docs/ci/job-timeouts.md).
+    timeout-minutes: 80
     strategy:
       fail-fast: false
       matrix:
@@ -644,13 +647,10 @@ jobs:
       run: |
         cd src/python
         # Run unit tests excluding inference tests (which require torch)
-        # Keep each test file on one worker on Ubuntu because several modules
-        # share process-local fixtures. macOS stays serial while the Linux
-        # lane establishes the xdist baseline.
-        pytest_args=()
-        if [ "$RUNNER_OS" = "Linux" ]; then
-          pytest_args=(-n 2 --dist loadfile)
-        fi
+        # Keep each test file on one worker because several modules share
+        # process-local fixtures. macOS runs the same 2 workers as Ubuntu
+        # (19 minutes serial, 15-16 on 2 workers, run 52832904288).
+        pytest_args=(-n 2 --dist loadfile)
         pytest tests/ -v --tb=short "${pytest_args[@]}" -m "unit and not training and not benchmark and not inference"
 
 
@@ -661,8 +661,9 @@ jobs:
         # `--no-cov` で coverage 計測を無効化 (subset 実行のため 70% 閾値を
         # 満たさず誤検知。ガッツリ unit test 側の "Run unit tests" で計測)。
         # Keep each test file on one worker because integration modules can
-        # share process-local fixtures. macOS stays serial while Ubuntu uses
-        # the measured xdist path. Benchmarks remain serial below.
+        # share process-local fixtures. macOS stays serial: on 2 workers this
+        # step took 6.7-8.5 minutes there against 6.5 serial (run
+        # 52832904288). Benchmarks remain serial below.
         pytest_args=()
         if [ "$RUNNER_OS" = "Linux" ]; then
           pytest_args=(-n 2 --dist loadfile)
@@ -915,7 +916,8 @@ jobs:
     # matrix fails the run); off a pull request both outputs read `true`.
     if: needs.changes.outputs.windows == 'true' || needs.changes.outputs.macos == 'true'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    # Same as the Linux job above (the matrices share their settings).
+    timeout-minutes: 80
     strategy:
       fail-fast: false
       matrix:

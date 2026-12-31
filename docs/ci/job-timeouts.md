@@ -30,7 +30,7 @@
 
 | job | p95 / 最大 (分) | timeout (分) |
 |---|---|---|
-| `python-tests` の `test` (macOS / Ubuntu / Windows) | 18.1 / 20.9 (macOS) | 60 |
+| `python-tests` の `test` (macOS / Ubuntu / Windows) | 58 / 60 (macOS、2026-12-30 に測り直し。Ubuntu / Windows は最大 54) | 80 |
 | `rust-tests` の `test` | 11.1 / 11.7 (macOS) | 45 |
 | `rust-tests` の `build` | 5.1 / 7.9 | 30 |
 | `rust-tests` の `check` / `clippy` | 2.0 / 2.1 | 20 |
