@@ -722,9 +722,18 @@ def test_bmrd_on_adds_its_loss_and_only_discriminator_parameters(
 
 @pytest.mark.unit
 def test_bmrd_on_gives_the_decoder_another_gradient(base_checkpoint, dataset_dir):
-    """With c = 0 the decoder update is the one without the MRD."""
+    """With c = 0 the decoder gradient is the one without the MRD.
+
+    The gradients are compared, not the weights after the step, and to a
+    relative tolerance, not bit for bit: the extra (zero-weighted) MRD graph
+    changes the allocations, and on Windows oneDNN then rounds the decoder's
+    backward a little differently (identical graphs stay bit-identical, see
+    the resume tests). Adam's first step is about lr * sign(grad), so that
+    rounding could flip the sign of a near-zero gradient and move the weight
+    by 2 * lr.
+    """
     batch = _batches(_tiny_model(), dataset_dir, 1)[0]
-    decoders = {}
+    grads = {}
     for name, kwargs in {
         "off": {"on": False},
         "c0": {"on": True, "c": 0.0},
@@ -733,12 +742,22 @@ def test_bmrd_on_gives_the_decoder_another_gradient(base_checkpoint, dataset_dir
         trainer = _bmrd_trainer(base_checkpoint, **kwargs)
         torch.manual_seed(3)
         trainer.step(batch)
-        decoders[name] = trainer.model.model_g.dec.state_dict()
-    for key, value in decoders["off"].items():
-        assert torch.equal(value, decoders["c0"][key]), key
-    assert any(
-        not torch.equal(v, decoders["c1"][k]) for k, v in decoders["off"].items()
-    )
+        # zero_grad(set_to_none=True) runs before the backward, so after the
+        # step the decoder's .grad holds this step's (clipped) gradient.
+        grads[name] = {
+            k: p.grad.detach().clone()
+            for k, p in trainer.model.model_g.dec.named_parameters()
+            if p.grad is not None
+        }
+    assert grads["off"]
+    assert grads["off"].keys() == grads["c0"].keys() == grads["c1"].keys()
+
+    def rel_diff(a, b):
+        return ((a - b).norm() / b.norm().clamp_min(1e-12)).item()
+
+    for key, value in grads["off"].items():
+        assert rel_diff(grads["c0"][key], value) < 1e-4, key
+    assert max(rel_diff(grads["c1"][k], v) for k, v in grads["off"].items()) > 1e-2
 
 
 @pytest.mark.unit
