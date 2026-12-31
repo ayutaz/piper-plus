@@ -1437,6 +1437,37 @@ and the MPD from the base checkpoint, stores the live decoder in the state
 dict and its EMA in `ema_generator_state`, and records where the decoder came
 from under `decoder_only`.
 
+`train --band-split-mrd` also trains against the band-split MRD of full
+training ([Band-split MRD](#band-split-mrd-帯域分割の識別器), Issue #1446): its
+adversarial and feature-matching losses, times `--c-band-split-mrd` (default
+1.0, finite and >= 0), join the decoder loss, and it trains with the MPD in the
+discriminator optimizer (clipped together). It continues from the base
+checkpoint's `model_d_bmrd.*` when the base was trained with it, and starts
+fresh (seeded with `--seed`, without moving the random stream the run uses for
+its batches) otherwise; the log says which, and `run.json` records it under
+`band_split_mrd`. A resume needs the same setting (on/off and the
+coefficient). It is off by default, and a run without it writes the same run
+files, exported checkpoint and ONNX as before. It is training-only:
+`export-checkpoint` keeps the base's `model_d_bmrd.*` as they were (none when
+the base had none) and the ONNX does not change.
+
+```sh
+uv run python -m piper_train.tools.train_decoder_only train \
+    --base-checkpoint /path/to/zs-v1/base.ckpt \
+    --dataset-dir /path/to/dataset \
+    --out runs/adapt-mrd \
+    --pqmf-bank checkpoint --band-split-mrd \
+    --steps 2000 --batch-size 4 --seed 0
+```
+
+Measured on CPU (Issue #1443): adapting `zs-v1` (it has no `model_d_bmrd`, so
+the MRD starts fresh) to 60 s of each of three voices for 2,000 steps (batch 4,
+seed 0, coefficient 1.0), the MRD did not undo the rise of the deviation above
+2.8 kHz that the adaptation causes (-0.19 to +0.10 dB against the same run
+without it, within the spread of synthesis seeds), its CAM++ normalized
+transfer was 0.02-0.05 lower on all three voices, and a step took about 1.5x as
+long.
+
 ### ONNX Model Optimization (New Feature)
 
 Piper now includes built-in support for [onnx-simplifier](https://github.com/tsukumijima/onnx-simplifier-prebuilt) to optimize exported models:
