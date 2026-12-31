@@ -4012,6 +4012,17 @@
       "placeholders_detected": [],
       "directives_detected": [],
       "env_dependencies": [],
+      "hash_sha1": "50cc7d3c01dfb56d6d0625a9fafe3c56d6e3e77b"
+    },
+    {
+      "file": "docs/guides/training/training-guide.md",
+      "language_raw": "sh",
+      "language": "bash",
+      "category": "executable",
+      "suggested_action": "execution_gate_candidate",
+      "placeholders_detected": [],
+      "directives_detected": [],
+      "env_dependencies": [],
       "hash_sha1": "db58e413190db3ca3e90a2a47c0572d0801709e0"
     },
     {

@@ -555,3 +555,445 @@ def test_cli_smoke_resume_and_export(
     report = det.detect(onnx_path)
     assert report["variant"] == "canonical", report
     assert report["recorded"]["switched_from"] == "legacy"
+
+
+# ---------------------------------------------------------------------------
+# Band-split MRD (opt-in, issue #1443)
+# ---------------------------------------------------------------------------
+
+# What the tool wrote before the option existed; with it off, nothing changes.
+_RUN_KEYS_OFF = {
+    "schema",
+    "config",
+    "base_checkpoint_sha256",
+    "global_step",
+    "pqmf_bank",
+    "dec",
+    "ema",
+    "model_d",
+    "opt_g",
+    "opt_d",
+    "rng",
+}
+_CONFIG_KEYS_OFF = {
+    "pqmf_bank",
+    "lr",
+    "betas",
+    "eps",
+    "grad_clip",
+    "ema_decay",
+    "bf16",
+    "seed",
+}
+_LOG_KEYS_OFF = {
+    "loss_gen_all",
+    "loss_mel",
+    "loss_gen",
+    "loss_fm",
+    "loss_sub_stft",
+    "loss_disc",
+    "grad_norm_dec",
+}
+_BMRD_LOG_KEYS = {"loss_gen_bmrd", "loss_fm_bmrd", "loss_disc_bmrd"}
+
+
+@pytest.fixture
+def base_checkpoint_with_bmrd(tmp_path):
+    """A tiny checkpoint trained with ``--band-split-mrd`` (``model_d_bmrd.*``)."""
+    import pytorch_lightning as pl
+
+    from piper_train.vits.lightning import VitsModel
+
+    torch.manual_seed(0)
+    plain = _tiny_model()
+    hparams = {**dict(plain.hparams), "use_band_split_mrd": True}
+    torch.manual_seed(0)
+    model = VitsModel(**hparams)
+    model.pqmf.load_state_dict(_legacy_bank())
+    with torch.no_grad():
+        for p in model.model_d_bmrd.parameters():
+            p.add_(0.5)  # unlike any fresh initialization
+    path = tmp_path / "base-bmrd.ckpt"
+    torch.save(
+        {
+            "state_dict": model.state_dict(),
+            "hyper_parameters": dict(model.hparams),
+            "pytorch-lightning_version": pl.__version__,
+            "global_step": _SOURCE_STEP,
+        },
+        path,
+    )
+    return path
+
+
+def _bmrd_trainer(base_checkpoint, *, on=True, c=1.0, seed=0):
+    from piper_train.tools import train_decoder_only as tdo
+
+    model, ckpt = tdo.load_base(base_checkpoint, pqmf_bank="canonical")
+    config = tdo.TrainConfig(
+        pqmf_bank="canonical", seed=seed, band_split_mrd=on, c_band_split_mrd=c
+    )
+    return tdo.DecoderOnlyTrainer(
+        model,
+        config,
+        device="cpu",
+        base_sha256=tdo.file_sha256(base_checkpoint),
+        base_bmrd_state=tdo.band_split_mrd_state(ckpt),
+    )
+
+
+@pytest.mark.unit
+def test_bmrd_off_by_default_writes_what_the_tool_wrote(base_checkpoint, dataset_dir):
+    """Off: same run-file keys, config keys, log keys and D optimizer."""
+    from piper_train.tools import train_decoder_only as tdo
+
+    assert tdo.TrainConfig().band_split_mrd is False
+    trainer, _ = _trainer(base_checkpoint)
+    assert trainer.bmrd is None
+    logs = trainer.step(_batches(trainer.model, dataset_dir, 1)[0])
+    assert set(logs) == _LOG_KEYS_OFF
+    state = trainer.state()
+    assert set(state) == _RUN_KEYS_OFF
+    assert set(state["config"]) == _CONFIG_KEYS_OFF
+    d_ids = [id(p) for g in trainer.opt_d.param_groups for p in g["params"]]
+    assert d_ids == [id(p) for p in trainer.model.model_d.parameters()]
+
+
+@pytest.mark.unit
+def test_bmrd_off_never_builds_the_discriminator(
+    base_checkpoint, dataset_dir, monkeypatch
+):
+    from piper_train.vits import band_split_discriminator as bsd
+
+    def _boom(*_a, **_k):
+        raise AssertionError("built the band-split MRD while it is off")
+
+    monkeypatch.setattr(bsd, "BandSplitSpectrogramDiscriminator", _boom)
+    trainer, _ = _trainer(base_checkpoint)
+    trainer.step(_batches(trainer.model, dataset_dir, 1)[0])
+
+
+@pytest.mark.unit
+def test_bmrd_on_adds_its_loss_and_only_discriminator_parameters(
+    base_checkpoint, dataset_dir
+):
+    off, _ = _trainer(base_checkpoint)
+    on = _bmrd_trainer(base_checkpoint, c=0.5)
+    assert on.bmrd is not None
+    assert on.bmrd_init == "fresh"
+
+    g_ids = {id(p) for g in on.opt_g.param_groups for p in g["params"]}
+    assert g_ids == {id(p) for p in on.model.model_g.dec.parameters()}
+    d_ids = [id(p) for g in on.opt_d.param_groups for p in g["params"]]
+    mpd = [id(p) for p in on.model.model_d.parameters()]
+    bmrd = [id(p) for p in on.bmrd.parameters()]
+    assert d_ids == mpd + bmrd  # MPD first: its optimizer indices do not move
+    assert len(d_ids) - len(mpd) == len(bmrd) > 0
+    assert len(on.dec_params) == len(off.dec_params)
+
+    batch = _batches(on.model, dataset_dir, 1)[0]
+    bmrd_before = {k: v.clone() for k, v in on.bmrd.state_dict().items()}
+    torch.manual_seed(3)
+    off_logs = off.step(batch)
+    torch.manual_seed(3)
+    on_logs = on.step(batch)
+    assert set(on_logs) == _LOG_KEYS_OFF | _BMRD_LOG_KEYS
+    assert all(math.isfinite(v) for v in on_logs.values()), on_logs
+    # The same inputs reach both decoders (building the MRD does not move the
+    # global random stream), so what step 1 computes before the discriminator
+    # update is equal. (The MPD's adversarial terms are not: MPD and MRD are
+    # clipped together, as in full training, so the MPD steps differently.)
+    for key in ("loss_mel", "loss_sub_stft", "loss_disc"):
+        assert on_logs[key] == off_logs[key], key
+    # The total gains c * (adversarial + feature matching) of the MRD.
+    base_terms = sum(
+        on_logs[k] for k in ("loss_gen", "loss_fm", "loss_mel", "loss_sub_stft")
+    )
+    extra = 0.5 * (on_logs["loss_gen_bmrd"] + on_logs["loss_fm_bmrd"])
+    assert on_logs["loss_gen_all"] == pytest.approx(base_terms + extra, rel=1e-5)
+    assert off_logs["loss_gen_all"] == pytest.approx(
+        sum(off_logs[k] for k in ("loss_gen", "loss_fm", "loss_mel", "loss_sub_stft")),
+        rel=1e-5,
+    )
+    assert any(
+        not torch.equal(v, bmrd_before[k]) for k, v in on.bmrd.state_dict().items()
+    ), "the band-split MRD did not train"
+
+
+@pytest.mark.unit
+def test_bmrd_on_gives_the_decoder_another_gradient(base_checkpoint, dataset_dir):
+    """With c = 0 the decoder update is the one without the MRD."""
+    batch = _batches(_tiny_model(), dataset_dir, 1)[0]
+    decoders = {}
+    for name, kwargs in {
+        "off": {"on": False},
+        "c0": {"on": True, "c": 0.0},
+        "c1": {"on": True, "c": 1.0},
+    }.items():
+        trainer = _bmrd_trainer(base_checkpoint, **kwargs)
+        torch.manual_seed(3)
+        trainer.step(batch)
+        decoders[name] = trainer.model.model_g.dec.state_dict()
+    for key, value in decoders["off"].items():
+        assert torch.equal(value, decoders["c0"][key]), key
+    assert any(
+        not torch.equal(v, decoders["c1"][k]) for k, v in decoders["off"].items()
+    )
+
+
+@pytest.mark.unit
+def test_bmrd_fresh_initialization_follows_the_seed(base_checkpoint):
+    a = _bmrd_trainer(base_checkpoint, seed=0).bmrd.state_dict()
+    b = _bmrd_trainer(base_checkpoint, seed=0).bmrd.state_dict()
+    c = _bmrd_trainer(base_checkpoint, seed=1).bmrd.state_dict()
+    assert all(torch.equal(v, b[k]) for k, v in a.items())
+    assert any(not torch.equal(v, c[k]) for k, v in a.items())
+
+
+@pytest.mark.unit
+def test_bmrd_continues_from_the_base_checkpoint(base_checkpoint_with_bmrd, caplog):
+    from piper_train.checkpoint_io import load_checkpoint
+
+    with caplog.at_level("INFO", logger="piper_train.tools.train_decoder_only"):
+        trainer = _bmrd_trainer(base_checkpoint_with_bmrd)
+    assert trainer.bmrd_init == "checkpoint"
+    saved = load_checkpoint(base_checkpoint_with_bmrd, mmap=False)["state_dict"]
+    state = trainer.bmrd.state_dict()
+    assert state
+    for key, value in state.items():
+        assert torch.equal(value, saved[f"model_d_bmrd.{key}"]), key
+    assert "band-split MRD" in caplog.text
+    assert "base checkpoint" in caplog.text
+
+
+@pytest.mark.unit
+def test_bmrd_fresh_is_logged(base_checkpoint, caplog):
+    with caplog.at_level("INFO", logger="piper_train.tools.train_decoder_only"):
+        trainer = _bmrd_trainer(base_checkpoint)
+    assert trainer.bmrd_init == "fresh"
+    assert "band-split MRD" in caplog.text
+    assert "fresh" in caplog.text
+
+
+@pytest.mark.unit
+def test_bmrd_state_of_a_checkpoint_without_it_is_none(base_checkpoint):
+    from piper_train.checkpoint_io import load_checkpoint
+    from piper_train.tools import train_decoder_only as tdo
+
+    assert (
+        tdo.band_split_mrd_state(load_checkpoint(base_checkpoint, mmap=False)) is None
+    )
+
+
+@pytest.mark.unit
+def test_bmrd_run_file_and_resume_bit_for_bit(base_checkpoint, dataset_dir, tmp_path):
+    batches = _batches(_tiny_model(), dataset_dir, 3)
+
+    straight = _bmrd_trainer(base_checkpoint)
+    for batch in batches:
+        straight.step(batch)
+
+    first = _bmrd_trainer(base_checkpoint)
+    for batch in batches[:2]:
+        first.step(batch)
+    first.save(tmp_path / "last.pt")
+    run = torch.load(tmp_path / "last.pt", map_location="cpu", weights_only=True)
+    assert set(run) == _RUN_KEYS_OFF | {"bmrd", "bmrd_init"}
+    assert run["bmrd_init"] == "fresh"
+    assert run["config"]["band_split_mrd"] is True
+    assert run["config"]["c_band_split_mrd"] == 1.0
+
+    resumed = _bmrd_trainer(base_checkpoint)
+    resumed.load(tmp_path / "last.pt")
+    resumed.step(batches[2])
+    for a, b in (
+        (straight.model.model_g.dec, resumed.model.model_g.dec),
+        (straight.model.model_d, resumed.model.model_d),
+        (straight.bmrd, resumed.bmrd),
+    ):
+        for (ka, va), (kb, vb) in zip(
+            a.state_dict().items(), b.state_dict().items(), strict=True
+        ):
+            assert ka == kb
+            assert torch.equal(va, vb), f"{ka} differs after resume"
+
+
+@pytest.mark.unit
+def test_bmrd_resume_refuses_a_changed_setting(base_checkpoint, tmp_path):
+    on = _bmrd_trainer(base_checkpoint)
+    on.save(tmp_path / "on.pt")
+    with pytest.raises(ValueError, match="band_split_mrd"):
+        _bmrd_trainer(base_checkpoint, on=False).load(tmp_path / "on.pt")
+    with pytest.raises(ValueError, match="c_band_split_mrd"):
+        _bmrd_trainer(base_checkpoint, c=0.5).load(tmp_path / "on.pt")
+
+    off, _ = _trainer(base_checkpoint)
+    off.save(tmp_path / "off.pt")
+    with pytest.raises(ValueError, match="band_split_mrd"):
+        _bmrd_trainer(base_checkpoint).load(tmp_path / "off.pt")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("bad", [-1.0, float("nan"), float("inf")])
+def test_bmrd_config_rejects_a_bad_coefficient(bad):
+    from piper_train.tools import train_decoder_only as tdo
+
+    with pytest.raises(ValueError, match="c_band_split_mrd"):
+        tdo.TrainConfig(band_split_mrd=True, c_band_split_mrd=bad)
+
+
+@pytest.mark.unit
+def test_bmrd_cli_flags(base_checkpoint, dataset_dir, tmp_path):
+    from piper_train.tools import train_decoder_only as tdo
+
+    argv = _train_argv(base_checkpoint, dataset_dir, tmp_path / "run")
+    args = tdo.main_parser().parse_args(argv)
+    assert args.band_split_mrd is False
+    args = tdo.main_parser().parse_args(
+        [*argv, "--band-split-mrd", "--c-band-split-mrd", "0.25"]
+    )
+    assert args.band_split_mrd is True
+    assert args.c_band_split_mrd == 0.25
+    for bad in ("-1", "nan", "inf"):
+        with pytest.raises(SystemExit):
+            tdo.main_parser().parse_args([*argv, "--c-band-split-mrd", bad])
+
+
+@pytest.mark.unit
+def test_bmrd_cli_warns_about_a_coefficient_without_the_flag(
+    base_checkpoint, dataset_dir, tmp_path, caplog
+):
+    from piper_train.tools import train_decoder_only as tdo
+
+    argv = _train_argv(base_checkpoint, dataset_dir, tmp_path / "run")
+    with caplog.at_level("WARNING", logger="piper_train.tools.train_decoder_only"):
+        assert tdo.main([*argv, "--c-band-split-mrd", "0.5"]) == 0
+    assert "--c-band-split-mrd has no effect" in caplog.text
+    run = torch.load(
+        tmp_path / "run" / "last.pt", map_location="cpu", weights_only=True
+    )
+    assert set(run) == _RUN_KEYS_OFF
+    meta = json.loads((tmp_path / "run" / "run.json").read_text(encoding="utf-8"))
+    assert set(meta["config"]) == _CONFIG_KEYS_OFF
+    assert "band_split_mrd" not in meta
+
+
+def _graph_summary(path):
+    import onnx
+
+    graph = onnx.load(str(path)).graph
+    return {
+        "inputs": [(i.name, str(i.type)) for i in graph.input],
+        "outputs": [(o.name, str(o.type)) for o in graph.output],
+        "ops": [n.op_type for n in graph.node],
+        "initializers": sorted((t.name, tuple(t.dims)) for t in graph.initializer),
+    }
+
+
+@pytest.mark.integration
+def test_bmrd_cli_end_to_end_leaves_the_export_unchanged(
+    base_checkpoint, dataset_dir, tmp_path, monkeypatch
+):
+    """On: the run trains the MRD, but export-checkpoint and ONNX are the
+    same as the run without it (no MRD key, same graph)."""
+    from piper_train import export_onnx
+    from piper_train.checkpoint_io import load_checkpoint
+    from piper_train.tools import train_decoder_only as tdo
+
+    exported = {}
+    for name, extra in {"off": [], "on": ["--band-split-mrd"]}.items():
+        run_dir = tmp_path / name
+        argv = [
+            *_train_argv(base_checkpoint, dataset_dir, run_dir, steps=2),
+            "--log-every",
+            "1",
+            *extra,
+        ]
+        assert tdo.main(argv) == 0
+        log = [
+            json.loads(line)
+            for line in (run_dir / "log.jsonl").read_text(encoding="utf-8").splitlines()
+        ]
+        meta = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+        if name == "on":
+            assert set(log[-1]) >= _BMRD_LOG_KEYS
+            assert meta["band_split_mrd"] == {"init": "fresh", "c": 1.0}
+        else:
+            assert not _BMRD_LOG_KEYS & set(log[-1])
+        out_ckpt = tmp_path / f"{name}.ckpt"
+        assert (
+            tdo.main(
+                [
+                    "export-checkpoint",
+                    "--base-checkpoint",
+                    str(base_checkpoint),
+                    "--run",
+                    str(run_dir / "last.pt"),
+                    "--out",
+                    str(out_ckpt),
+                ]
+            )
+            == 0
+        )
+        ckpt = load_checkpoint(out_ckpt, mmap=False)
+        assert not any(k.startswith("model_d_bmrd.") for k in ckpt["state_dict"])
+        onnx_path = tmp_path / f"{name}.onnx"
+        monkeypatch.setattr(
+            sys, "argv", ["export_onnx", str(out_ckpt), str(onnx_path), "--no-fp16"]
+        )
+        export_onnx.main()
+        exported[name] = (ckpt, _graph_summary(onnx_path))
+
+    (off_ckpt, off_graph), (on_ckpt, on_graph) = exported["off"], exported["on"]
+    assert set(on_ckpt) == set(off_ckpt)
+    assert set(on_ckpt["state_dict"]) == set(off_ckpt["state_dict"])
+    assert on_graph == off_graph
+    # The decoders did train differently.
+    assert any(
+        not torch.equal(v, on_ckpt["state_dict"][k])
+        for k, v in off_ckpt["state_dict"].items()
+        if k.startswith("model_g.dec.")
+    )
+
+
+@pytest.mark.integration
+def test_bmrd_export_keeps_the_base_discriminator(
+    base_checkpoint_with_bmrd, dataset_dir, tmp_path
+):
+    """A base trained with the MRD keeps its ``model_d_bmrd.*`` in the
+    exported checkpoint as the base had them; the run's MRD is not written."""
+    from piper_train.checkpoint_io import load_checkpoint
+    from piper_train.tools import train_decoder_only as tdo
+
+    run_dir = tmp_path / "run"
+    argv = [
+        *_train_argv(base_checkpoint_with_bmrd, dataset_dir, run_dir),
+        "--band-split-mrd",
+    ]
+    assert tdo.main(argv) == 0
+    run = torch.load(run_dir / "last.pt", map_location="cpu", weights_only=True)
+    assert run["bmrd_init"] == "checkpoint"
+    out_ckpt = tmp_path / "out.ckpt"
+    assert (
+        tdo.main(
+            [
+                "export-checkpoint",
+                "--base-checkpoint",
+                str(base_checkpoint_with_bmrd),
+                "--run",
+                str(run_dir / "last.pt"),
+                "--out",
+                str(out_ckpt),
+            ]
+        )
+        == 0
+    )
+    base = load_checkpoint(base_checkpoint_with_bmrd, mmap=False)["state_dict"]
+    out = load_checkpoint(out_ckpt, mmap=False)["state_dict"]
+    keys = [k for k in base if k.startswith("model_d_bmrd.")]
+    assert keys
+    for key in keys:
+        assert torch.equal(out[key], base[key]), key
+    assert any(
+        not torch.equal(run["bmrd"][k[len("model_d_bmrd.") :]], base[k]) for k in keys
+    ), "the run's MRD did not train"
