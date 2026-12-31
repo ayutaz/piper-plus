@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798665487425,
+  "lastUpdate": 1798690175768,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -7230,6 +7230,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 227.6,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "ff98c0c695e3c94b6871e762f3fe791fff1660ea",
+          "message": "feat(train): train decoder-only runs against the band-split MRD (#1560)\n\n- train_decoder_only train --band-split-mrd (and --c-band-split-mrd,\n  default 1.0) adds the band-split multi-resolution discriminator of\n  full training (#1446) next to the MPD: its adversarial and\n  feature-matching losses join the decoder loss, and MPD and MRD share\n  the discriminator optimizer and clipping\n- it continues from the base checkpoint's model_d_bmrd.* when present\n  and otherwise starts fresh from --seed without moving the random\n  stream of the batches; the log and run.json record which, and a resume\n  needs the same on/off and coefficient\n- off by default: a run without it writes byte-identical run files and\n  the same exported checkpoint and ONNX as before (compared against\n  adac03945); export-checkpoint keeps the base's model_d_bmrd.* as they\n  were and the ONNX does not change\n- measured on CPU for Issue #1443 (zs-v1, 60 s of three voices, 2,000\n  steps): it did not undo the rise above 2.8 kHz that the adaptation\n  causes, CAM++ was 0.02-0.05 lower, and a step took about 1.5x as long",
+          "timestamp": "2026-12-31T13:01:21+09:00",
+          "tree_id": "20bb39c98708c31235e2fb902eb1a2c755d02461",
+          "url": "https://github.com/ayutaz/piper-plus/commit/ff98c0c695e3c94b6871e762f3fe791fff1660ea"
+        },
+        "date": 1798690173269,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.073,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 18.5,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 20.1,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 396.2,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 229,
             "unit": "MB"
           },
           {
