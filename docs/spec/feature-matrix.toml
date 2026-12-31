@@ -1020,8 +1020,9 @@ tests = [
   "src/python_run/tests/test_voice_timing.py",
   "src/python_run/tests/test_http_timing.py",
   "src/python_run/tests/test_phoneme_timing_parity.py",
+  "src/python_run/tests/test_post_trim_timing_offset.py",
 ]
-refs = ["--output-timing", "synthesize_with_timing", "golden_matrix.json"]
+refs = ["--output-timing", "synthesize_with_timing", "golden_matrix.json", "post_trim_offset_cases.json"]
 note = "公開 API は PiperVoice.synthesize_with_timing と piper_plus.timing (JSON/compact JSON/TSV/SRT)。CLI --output-timing + --timing-format は json/tsv/srt (--output-raw / --json-input とは併用不可)。HTTP /api/phoneme-timing は JSON と TSV だけ (SRT なし)"
 
 [feature.cells."C# Core"]
@@ -1033,8 +1034,9 @@ files = [
 tests = [
   "src/csharp/PiperPlus.Core.Tests/TimingWriterParityTests.cs",
   "src/csharp/PiperPlus.Core.Tests/TimingWriterTests.cs",
+  "src/csharp/PiperPlus.Core.Tests/PostTrimTimingOffsetTests.cs",
 ]
-refs = ["golden_matrix.json", "CalculateTiming"]
+refs = ["golden_matrix.json", "CalculateTiming", "PostTrimTimingFixture"]
 note = "PiperSession.SynthesizeWithDurations で durations を返し、TimingWriter.CalculateTiming / WriteJson / WriteTsv / WriteSrt で時刻と出力を作る。compact JSON の書き出しは無い。テストは TimingWriter の部品だけ (合成経由のテストは無い)"
 
 [feature.cells."C# CLI"]
@@ -1043,8 +1045,8 @@ files = [
   "src/csharp/PiperPlus.Cli/Program.cs",
   "src/csharp/PiperPlus.Cli/TimingOutput.cs",
 ]
-tests = ["src/csharp/PiperPlus.Cli.Tests/TimingOutputTests.cs"]
-refs = ["WriteTimingOutput"]
+tests = ["src/csharp/PiperPlus.Cli.Tests/TimingOutputTests.cs", "src/csharp/PiperPlus.Cli.Tests/PostTrimTimingCliTests.cs"]
+refs = ["WriteTimingOutput", "PostTrimTimingFixture"]
 note = "--output-timing + --timing-format は json/tsv/srt の 3 形式 (SRT も配線済み)。--streaming とは併用不可。テストは WriteTimingOutput と出力名の部品だけで、CLI を --output-timing 付きで起動するテストは無い"
 
 [feature.cells."Rust core"]
@@ -1056,15 +1058,16 @@ files = [
 tests = [
   "src/rust/piper-core/tests/test_phoneme_timing_parity.rs",
   "src/rust/piper-core/tests/test_timing.rs",
+  "src/rust/piper-core/tests/test_nonstreaming_sentences.rs",
 ]
-refs = ["golden_matrix.json", "durations_to_timing"]
+refs = ["golden_matrix.json", "durations_to_timing", "post_trim_offset_cases.json"]
 note = "合成結果の durations (engine.rs) と timing::durations_to_timing / TimingResult::to_json / to_json_compact / to_tsv / to_srt。PiperVoice に timing 付き合成の一括 API は無く、呼び出し側が組み合わせる"
 
 [feature.cells."Rust CLI"]
 status = "implemented"
 files = ["src/rust/piper-cli/src/main.rs"]
-tests = ["src/rust/piper-cli/tests/test_cli_smoke.rs"]
-refs = ["--output-timing", "--timing-format", "--timing"]
+tests = ["src/rust/piper-cli/tests/test_cli_smoke.rs", "src/rust/piper-cli/tests/test_cli_nonstreaming_sentences.rs"]
+refs = ["--output-timing", "--timing-format", "--timing", "post_trim_offset_cases.json"]
 note = "--output-timing PATH + --timing-format json|tsv|srt は --text の一括合成だけ (--stream / --batch / JSONL stdin では不可、--phoneme-silence とも不可)。--timing FORMAT は stderr に出す非推奨の別名"
 
 [feature.cells."Go runtime"]
@@ -1076,15 +1079,16 @@ files = [
 tests = [
   "src/go/piperplus/timing_parity_test.go",
   "src/go/piperplus/timing_test.go",
+  "src/go/piperplus/post_trim_timing_offset_test.go",
 ]
-refs = ["golden_matrix.json", "DurationsToTiming"]
+refs = ["golden_matrix.json", "DurationsToTiming", "post_trim_offset_cases.json"]
 note = "SynthesisResult.Durations と DurationsToTiming / ToJSON / ToJSONCompact / ToTSV / ToSRT。HTTP サーバー (server.go) は /synthesize /health /info だけで timing のエンドポイントは無い"
 
 [feature.cells."Go CLI"]
 status = "implemented"
 files = ["src/go/cmd/piper-plus/main.go"]
-tests = ["src/go/cmd/piper-plus/main_test.go"]
-refs = ["--output-timing"]
+tests = ["src/go/cmd/piper-plus/main_test.go", "src/go/cmd/piper-plus/post_trim_timing_offset_test.go"]
+refs = ["--output-timing", "post_trim_offset_cases.json"]
 note = "--output-timing + --timing-format json|tsv|srt。--phoneme-silence とは併用不可。テストはフラグ登録と併用拒否だけで、timing ファイルを書く経路のテストは無い"
 
 [feature.cells."WASM npm (TTS)"]
@@ -1098,8 +1102,9 @@ tests = [
   "src/wasm/openjtalk-web/test/js/test-phoneme-timing-parity.js",
   "src/wasm/openjtalk-web/test/js/test-piper-plus-sentence-paths.js",
   "src/wasm/openjtalk-web/test/js/test-piper-plus-timing.js",
+  "src/wasm/openjtalk-web/test/js/test-post-trim-timing-offset.js",
 ]
-refs = ["golden_matrix.json", "synthesizeWithVoiceCloning", "durationsToTiming"]
+refs = ["golden_matrix.json", "synthesizeWithVoiceCloning", "durationsToTiming", "post_trim_offset_cases.json"]
 note = "synthesize / synthesizeWithVoiceCloning の AudioResult.timing と、timingToJson / timingToJsonCompact / timingToTsv / timingToSrt (main と ./timing subpath)。synthesizeStreaming (Float32Array のみ) と synthesizeSsml (timing = null) は timing を出さない"
 
 [feature.cells."C API"]
@@ -1115,8 +1120,9 @@ tests = [
   "src/cpp/tests/test_c_api_integration.cpp",
   "src/cpp/tests/test_phoneme_timing_text_path.cpp",
   "src/cpp/tests/test_phoneme_timing_parity.cpp",
+  "src/cpp/tests/test_post_trim_timing_offset.cpp",
 ]
-refs = ["piper_plus_get_phoneme_timing", "outputTimingsAsJSON", "golden_matrix.json"]
+refs = ["piper_plus_get_phoneme_timing", "outputTimingsAsJSON", "golden_matrix.json", "post_trim_offset_cases.json"]
 note = "C API piper_plus_get_phoneme_timing (直前の合成の timing)。C++ CLI は --output-timing + --timing-format json|tsv|srt。CLI の SSML 経路は timing を出さない (警告して書かない)。compact JSON の書き出しは無い。CLI を起動する scripts/test_cpp_cli_timing.py は test_ 関数を持たないため tests に入れていない"
 
 [feature.cells."iOS SPM"]

@@ -119,18 +119,23 @@ func padPhonemeIDs(ids []int64) ([]int64, bool, int, int) {
 // All frame→sample conversions use truncation (int) — required for
 // byte-equality with the Python reference implementation.
 //
-// Returns audio unchanged when inputs are inconsistent (nil durations, zero
-// hop, durations shorter than 1+frontPad+backPad+1, etc.).
-func trimPaddingByDurations(audio []int16, durations []float32, frontPad, backPad, hopSize, eosMaxFrames int) []int16 {
+// The second result is the number of samples cut from the START of audio
+// (BOS + front padding), which the phoneme timing of the inference is
+// shifted back by (docs/spec/phoneme-timing-contract.toml
+// [calculation.post_trim_offset], Issue #1447); 0 when nothing was cut.
+//
+// Returns audio unchanged (and 0) when inputs are inconsistent (nil
+// durations, zero hop, durations shorter than 1+frontPad+backPad+1, etc.).
+func trimPaddingByDurations(audio []int16, durations []float32, frontPad, backPad, hopSize, eosMaxFrames int) ([]int16, int) {
 	if frontPad <= 0 && backPad <= 0 {
-		return audio
+		return audio, 0
 	}
 	if durations == nil || hopSize <= 0 {
-		return audio
+		return audio, 0
 	}
 	expectedLen := 1 + frontPad + backPad + 1 // BOS + pads + EOS
 	if len(durations) < expectedLen {
-		return audio
+		return audio, 0
 	}
 
 	// Front: BOS + front padding samples. Truncation matches int() in Python.
@@ -166,9 +171,9 @@ func trimPaddingByDurations(audio []int16, durations []float32, frontPad, backPa
 		end = frontSamples
 	}
 	if frontSamples >= len(audio) || end <= 0 || frontSamples >= end {
-		return audio
+		return audio, 0
 	}
-	return audio[frontSamples:end]
+	return audio[frontSamples:end], frontSamples
 }
 
 // trimEosRegion is the Tier 1 workaround for Issue #499: it trims the EOS

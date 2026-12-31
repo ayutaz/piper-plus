@@ -29,6 +29,7 @@ required).
 import argparse
 import io
 import logging
+import math
 import os
 import re
 import struct
@@ -71,6 +72,7 @@ from piper_plus_g2p.ssml import SSMLParser, is_ssml_envelope
 from piper_train.infer_onnx import (
     EncodedPhonemes,
     LanguageNotInModelError,
+    ShortTextPlan,
     check_text_language_without_map,
     encode_text,
     get_text_phonemizer,
@@ -220,6 +222,88 @@ except ImportError:
 # PAD / BOS / EOS: the phoneme timing walk advances over them but emits no
 # entry (docs/spec/phoneme-timing-contract.toml [calculation.special_ids]).
 _TIMING_SPECIAL_IDS = frozenset({0, 1, 2})
+
+
+def _front_trim_samples(
+    n_before: int,
+    n_after: int,
+    durations: np.ndarray | None,
+    plan: ShortTextPlan,
+    hop_size: int,
+) -> int:
+    """Samples the post-trim cut from the START of one sentence's audio.
+
+    ``docs/spec/phoneme-timing-contract.toml`` ``[calculation.post_trim_offset]``:
+    only the durations-based trim of padded input cuts the front (BOS and
+    the front pads, ``int(sum(d[0 : 1 + front_pad]) * hop)`` in
+    ``piper_plus.voice._post_trim_front_samples``); the EOS-region trim and
+    the back cut shorten the tail, and the RMS trim runs only without
+    durations, where there is no timing.
+
+    The cut is what :func:`trim_short_text_output` removed (``n_before`` ->
+    ``n_after`` samples) less its back cut (the back pads and the EOS
+    region, ``int(sum(d[-(1 + back_pad) : -1]) * hop) + int(d[-1] * hop)``,
+    summed in the model's dtype as the trim sums them), so the timing
+    follows the audio this server sends whatever the trim of
+    ``piper_train.infer_onnx`` cuts (it kept the BOS at ``front_pad == 0``
+    until Issue #1447).
+    """
+    if not plan.was_padded or durations is None or n_after >= n_before:
+        return 0
+    d = np.asarray(durations).reshape(-1)
+    back_pad = plan.back_pad
+    back = int(d[-(1 + back_pad) : -1].sum() * hop_size) if back_pad > 0 else 0
+    back += int(max(0.0, float(d[-1])) * hop_size)
+    return min(max(0, n_before - n_after - back), n_before)
+
+
+def _walk_unit_timing(
+    durations: np.ndarray,
+    phoneme_ids: list[int],
+    tokens: list[str],
+    frame_time_ms: float,
+    offset_ms: float,
+) -> list[dict]:
+    """One inference's timing entries, shifted by ``offset_ms``.
+
+    ``durations[i]`` is paired with ``phoneme_ids[i]`` / ``tokens[i]`` (the
+    IDs the model was fed). Each duration is clamped to 0 (with a warning)
+    and then ceil'd to the frames the decoder allocates
+    (``[calculation.negative_handling]`` / ``[calculation.frame_quantization]``,
+    as ``piper_plus.timing.durations_to_timing``). PAD / BOS / EOS advance
+    the cursor and get no entry; on a length mismatch every entry is kept
+    (``[calculation.special_ids]``).
+    """
+    n = min(len(durations), len(tokens))
+    skip_special = len(durations) == len(phoneme_ids)
+    entries: list[dict] = []
+    cursor_ms = 0.0
+    for i in range(n):
+        dur = float(durations[i])
+        if dur < 0:
+            _LOGGER.warning(
+                "negative phoneme duration clamped to 0: index=%d, phoneme=%r, "
+                "value=%s",
+                i,
+                tokens[i],
+                dur,
+            )
+        # Clamp first, then ceil: ceil(-2.0) is -2 (order = "clamp_then_ceil").
+        duration_ms = math.ceil(max(dur, 0.0)) * frame_time_ms
+        start_ms = cursor_ms
+        end_ms = cursor_ms + duration_ms
+        cursor_ms = end_ms
+        if skip_special and phoneme_ids[i] in _TIMING_SPECIAL_IDS:
+            continue
+        entries.append(
+            {
+                "phoneme": tokens[i],
+                "start_ms": start_ms + offset_ms,
+                "end_ms": end_ms + offset_ms,
+                "duration_ms": duration_ms,
+            }
+        )
+    return entries
 
 
 def _encode(
@@ -667,7 +751,7 @@ class PiperInferenceEngine:
                 noise_scale_w,
             )
         start = time.perf_counter()
-        audio, _durations, _plan = self._run_short_text(
+        audio, _durations, _plan, _front_trim = self._run_short_text(
             phoneme_ids,
             prosody_features_data,
             language_id,
@@ -698,9 +782,11 @@ class PiperInferenceEngine:
     ):
         """One sentence's inference with Strategy A / B and the post-trims.
 
-        Returns ``(int16 audio, durations or None, ShortTextPlan)``: the audio
-        as :meth:`synthesize` emits it for the sentence, and the durations of
-        the IDs actually fed (``plan.phoneme_ids``).
+        Returns ``(int16 audio, durations or None, ShortTextPlan,
+        front_trim_samples)``: the audio as :meth:`synthesize` emits it for
+        the sentence, the durations of the IDs actually fed
+        (``plan.phoneme_ids``), and the samples the post-trim cut from the
+        start of the model's audio (:func:`_front_trim_samples`).
         """
         plan = prepare_short_text_input(
             phoneme_ids,
@@ -723,6 +809,7 @@ class PiperInferenceEngine:
         # "piper-plus: output: wrong-dtype".
         audio, durations = run_and_read_outputs(self.model, inputs)
         audio = audio_float_to_int16(audio.squeeze())
+        model_samples = len(audio)
         audio = trim_short_text_output(
             audio,
             durations,
@@ -730,7 +817,10 @@ class PiperInferenceEngine:
             hop_size=self.hop_size,
             sample_rate=self.sample_rate,
         )
-        return audio, durations, plan
+        front_trim = _front_trim_samples(
+            model_samples, len(audio), durations, plan, self.hop_size
+        )
+        return audio, durations, plan, front_trim
 
     def _run_model(
         self,
@@ -781,12 +871,17 @@ class PiperInferenceEngine:
         sentence's entries are shifted by the samples emitted before it: the
         earlier sentences' audio plus ``trunc(sentence_silence *
         sample_rate)`` after each (``docs/spec/phoneme-timing-contract.toml``
-        ``[concatenation]``), as ``PiperVoice.synthesize_with_timing`` does;
-        inside one sentence the walk is 0-based over the IDs fed (a padded
-        sentence's PAD / BOS / EOS advance the cursor and get no entry), with
-        no shift for the samples its own trims removed. SSML is one unit read
-        as before. ``total_duration_ms`` is the last sentence's offset plus
-        its walk (the cursor, ``[[known_differences]]``).
+        ``[concatenation]``), as ``PiperVoice.synthesize_with_timing`` does.
+        Inside one sentence the walk runs over the IDs fed (a padded
+        sentence's PAD / BOS / EOS advance the cursor and get no entry),
+        counts ``ceil(max(d, 0))`` frames per ID
+        (``[calculation.frame_quantization]``), and moves back by the samples
+        the sentence's trim cut from its start
+        (``[calculation.post_trim_offset]``, :func:`_front_trim_samples`).
+        SSML is one unit read as before (no trim). ``total_duration_ms`` is
+        the length of the audio :meth:`synthesize` sends for plain text: every
+        sentence and the silence after each, the last included
+        (``[calculation.total_duration_ms]``).
 
         The request is checked first, as in :meth:`synthesize`: an invalid
         speaker id, scale or language raises ``ValueError`` even for a model
@@ -809,9 +904,7 @@ class PiperInferenceEngine:
 
         phonemes_out: list[dict] = []
         emitted_samples = 0
-        total_duration_ms = 0.0
         for unit in units:
-            offset_ms = emitted_samples / self.sample_rate * 1000.0
             encoded = _encode(
                 unit,
                 self.phoneme_id_map,
@@ -840,8 +933,9 @@ class PiperInferenceEngine:
                 # like a graph without durations (400).
                 audio, durations = run_and_read_outputs(self.model, inputs)
                 unit_samples = len(np.asarray(audio).reshape(-1))
+                front_trim = 0
             else:
-                audio, durations, plan = self._run_short_text(
+                audio, durations, plan, front_trim = self._run_short_text(
                     phoneme_ids,
                     encoded.prosody_features,
                     language_id,
@@ -865,36 +959,24 @@ class PiperInferenceEngine:
                 return None
             durations = durations.reshape(-1)
 
+            # The walk starts at the model's first sample; the trim cut
+            # front_trim samples from there ([calculation.post_trim_offset]).
             # If durations length disagrees with phoneme_ids (unusual but
-            # possible with non-conventional exports), fall back to the
-            # shorter length.
-            n = min(len(durations), len(token_for_id))
-            # PAD / BOS / EOS get no entry; on a length mismatch every entry
-            # is kept ([calculation.special_ids] on_length_mismatch).
-            skip_special = len(durations) == len(phoneme_ids)
-            cursor_ms = 0.0
-            for i in range(n):
-                dur_frames = max(float(durations[i]), 0.0)
-                duration_ms = dur_frames * frame_time_ms
-                start_ms = cursor_ms
-                end_ms = cursor_ms + duration_ms
-                cursor_ms = end_ms
-                if skip_special and phoneme_ids[i] in _TIMING_SPECIAL_IDS:
-                    continue
-                phonemes_out.append(
-                    {
-                        "phoneme": token_for_id[i],
-                        "start_ms": start_ms + offset_ms,
-                        "end_ms": end_ms + offset_ms,
-                        "duration_ms": duration_ms,
-                    }
+            # possible with non-conventional exports), the shorter length is
+            # walked and every entry is kept.
+            unit_offset_ms = (emitted_samples - front_trim) / self.sample_rate * 1000.0
+            phonemes_out.extend(
+                _walk_unit_timing(
+                    durations, phoneme_ids, token_for_id, frame_time_ms, unit_offset_ms
                 )
-            total_duration_ms = offset_ms + cursor_ms
+            )
             emitted_samples += unit_samples + silence_samples
 
         return {
             "phonemes": phonemes_out,
-            "total_duration_ms": total_duration_ms,
+            # The audio the caller gets, not the cursor
+            # ([calculation.total_duration_ms]).
+            "total_duration_ms": emitted_samples / self.sample_rate * 1000.0,
             "sample_rate": self.sample_rate,
         }
 

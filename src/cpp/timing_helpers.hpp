@@ -314,12 +314,27 @@ inline void applyJapanesePhonemeAdjustments(std::vector<TimingEntry> &timings) {
   }
 }
 
-// Walk the durations, emitting one entry per non-special phoneme.
+// One phoneme's span before it is stored: double seconds, so a test can
+// compare the walk itself with the cross-runtime fixtures to 1e-6 ms. The
+// float TimingEntry / PhonemeInfo (ABI, see TimingEntry) rounds it once.
+struct TimingSpan {
+    std::size_t index = 0;  // position in the ids the model was fed
+    PhonemeId id = 0;
+    double start_time = 0.0;
+    double end_time = 0.0;
+    long long start_frame = 0;
+    long long end_frame = 0;
+};
+
+// Walk the durations, emitting one span per non-special phoneme.
 //
-// PAD (0), BOS (1) and EOS (2) advance the cursor without producing an entry,
+// PAD (0), BOS (1) and EOS (2) advance the cursor without producing a span,
 // per docs/spec/phoneme-timing-contract.toml [concatenation]
 // forbidden_offset_sources: "the cursor walk advances over pad/bos/eos ids
 // without emitting entries for them".
+//
+// `phonemeIds` are the ids the model was FED (after Strategy A padding) and
+// `durations` its durations for them, paired one to one (#689).
 //
 // `durations` are frame counts straight from the ONNX `durations` output.
 // They are exported pre-`torch.ceil`, while the decoder allocates `ceil(d_i)`
@@ -328,71 +343,104 @@ inline void applyJapanesePhonemeAdjustments(std::vector<TimingEntry> &timings) {
 // docs/spec/phoneme-timing-contract.toml [calculation.frame_quantization].
 // Using the raw value reported 73-76% of the emitted audio length.
 //
+// `frontTrimSamples` is what the unit's post-trim cut from the START of the
+// model's audio (trim_helpers.hpp appendUnitAsInt16's return value). The walk
+// counts positions in the model's audio, so the cursor starts that far
+// before 0 and every span points into the audio the caller receives
+// ([calculation.post_trim_offset], issue #1447). The frame cursor starts at
+// -(frontTrimSamples / hopSize), integer division (advisory frames). The
+// first real phoneme never goes negative: the cut sums the RAW durations of
+// BOS + the front pads, and the walk advances by their ceil'd frames.
+inline std::vector<TimingSpan> walkTimingSpans(const std::vector<float>& durations,
+                                               const std::vector<PhonemeId>& phonemeIds,
+                                               int hopSize, int sampleRate,
+                                               std::size_t frontTrimSamples = 0) {
+    std::vector<TimingSpan> spans;
+    if (sampleRate <= 0 || hopSize <= 0) {
+        return spans;
+    }
+
+    const double frameLength = static_cast<double>(hopSize) / static_cast<double>(sampleRate);
+    double currentTime = -static_cast<double>(frontTrimSamples) / static_cast<double>(sampleRate);
+    long long currentFrame =
+        -static_cast<long long>(frontTrimSamples / static_cast<std::size_t>(hopSize));
+
+    const std::size_t n = std::min(phonemeIds.size(), durations.size());
+    for (std::size_t i = 0; i < n; ++i) {
+        const PhonemeId id = phonemeIds[i];
+        // Clamp first, then quantise -- ceil(-2.0) is -2.0, so quantising a
+        // negative before clamping would leave the cursor free to run backwards
+        // (docs/spec/phoneme-timing-contract.toml [calculation.negative_handling]
+        // `order = "clamp_then_ceil"`).
+        const double duration = std::ceil(std::max(0.0, static_cast<double>(durations[i])));
+
+        // Skip special tokens (PAD, BOS, EOS): advance the cursor only.
+        if (id == 0 || id == 1 || id == 2) {
+            currentFrame += static_cast<long long>(duration);
+            currentTime += duration * frameLength;
+            continue;
+        }
+
+        TimingSpan span;
+        span.index = i;
+        span.id = id;
+        span.start_time = currentTime;
+        span.start_frame = currentFrame;
+
+        currentFrame += static_cast<long long>(duration);
+        currentTime += duration * frameLength;
+
+        span.end_time = currentTime;
+        span.end_frame = currentFrame;
+        spans.push_back(span);
+    }
+    return spans;
+}
+
+// The spans of walkTimingSpans with their display names, stored as float
+// seconds (double accumulator, float storage -- see the TimingEntry comment).
+//
 // `applyJapaneseAdjustments` controls the PUA rename + geminate overlap pass,
 // which piper.cpp runs only for OpenJTalk phoneme types.
-inline std::vector<TimingEntry> computePhonemeTimings(
-    const std::vector<float> &durations,
-    const std::vector<PhonemeId> &phonemeIds, const PhonemeIdMap &idMap,
-    int hopSize, int sampleRate, bool applyJapaneseAdjustments) {
-  std::vector<TimingEntry> timings;
-  if (sampleRate <= 0 || hopSize <= 0) {
+inline std::vector<TimingEntry> computePhonemeTimings(const std::vector<float>& durations,
+                                                      const std::vector<PhonemeId>& phonemeIds,
+                                                      const PhonemeIdMap& idMap, int hopSize,
+                                                      int sampleRate, bool applyJapaneseAdjustments,
+                                                      std::size_t frontTrimSamples = 0) {
+    std::vector<TimingEntry> timings;
+    const std::vector<TimingSpan> spans =
+        walkTimingSpans(durations, phonemeIds, hopSize, sampleRate, frontTrimSamples);
+    if (spans.empty()) {
+        return timings;
+    }
+
+    const std::unordered_map<PhonemeId, std::string> idToString = buildPhonemeIdToStringMap(idMap);
+
+    timings.reserve(spans.size());
+    for (const TimingSpan& span : spans) {
+        std::string phonemeStr = kUnknownPhoneme;
+        auto it = idToString.find(span.id);
+        if (it != idToString.end()) {
+            phonemeStr = it->second;
+        } else if (span.id > 2 && span.id < 128) {
+            // Printable ASCII ids double as their own character.
+            phonemeStr = std::string(1, static_cast<char>(span.id));
+        }
+
+        TimingEntry info;
+        info.phoneme = std::move(phonemeStr);
+        info.start_time = static_cast<float>(span.start_time);
+        info.end_time = static_cast<float>(span.end_time);
+        info.start_frame = static_cast<int>(span.start_frame);
+        info.end_frame = static_cast<int>(span.end_frame);
+        timings.push_back(std::move(info));
+    }
+
+    if (applyJapaneseAdjustments) {
+        applyJapanesePhonemeAdjustments(timings);
+    }
+
     return timings;
-  }
-
-  const std::unordered_map<PhonemeId, std::string> idToString =
-      buildPhonemeIdToStringMap(idMap);
-
-  // double accumulator, float storage -- see the TimingEntry comment.
-  const double frameLength =
-      static_cast<double>(hopSize) / static_cast<double>(sampleRate);
-  double currentTime = 0.0;
-  long long currentFrame = 0;
-
-  const std::size_t n = std::min(phonemeIds.size(), durations.size());
-  for (std::size_t i = 0; i < n; ++i) {
-    const PhonemeId id = phonemeIds[i];
-    // Clamp first, then quantise -- ceil(-2.0) is -2.0, so quantising a
-    // negative before clamping would leave the cursor free to run backwards
-    // (docs/spec/phoneme-timing-contract.toml [calculation.negative_handling]
-    // `order = "clamp_then_ceil"`).
-    const double duration =
-        std::ceil(std::max(0.0, static_cast<double>(durations[i])));
-
-    // Skip special tokens (PAD, BOS, EOS): advance the cursor only.
-    if (id == 0 || id == 1 || id == 2) {
-      currentFrame += static_cast<long long>(duration);
-      currentTime += duration * frameLength;
-      continue;
-    }
-
-    std::string phonemeStr = kUnknownPhoneme;
-    auto it = idToString.find(id);
-    if (it != idToString.end()) {
-      phonemeStr = it->second;
-    } else if (id > 2 && id < 128) {
-      // Printable ASCII ids double as their own character.
-      phonemeStr = std::string(1, static_cast<char>(id));
-    }
-
-    TimingEntry info;
-    info.phoneme = std::move(phonemeStr);
-    info.start_time = static_cast<float>(currentTime);
-    info.start_frame = static_cast<int>(currentFrame);
-
-    currentFrame += static_cast<long long>(duration);
-    currentTime += duration * frameLength;
-
-    info.end_time = static_cast<float>(currentTime);
-    info.end_frame = static_cast<int>(currentFrame);
-
-    timings.push_back(std::move(info));
-  }
-
-  if (applyJapaneseAdjustments) {
-    applyJapanesePhonemeAdjustments(timings);
-  }
-
-  return timings;
 }
 
 }  // namespace piper

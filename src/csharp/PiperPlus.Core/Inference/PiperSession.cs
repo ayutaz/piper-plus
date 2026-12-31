@@ -10,12 +10,46 @@ namespace PiperPlus.Core.Inference;
 /// <summary>
 /// Inference result containing synthesized audio and optional per-phoneme durations.
 /// </summary>
-/// <param name="Audio">Peak-normalized 16-bit PCM audio samples.</param>
+/// <remarks>
+/// <para>
+/// <see cref="Durations"/> pairs one-to-one with <see cref="PhonemeIdsFed"/>,
+/// the ids the model was fed. For a short input that Strategy A padded
+/// (<c>[BOS, PAD x front, body, PAD x back, EOS]</c>) both are longer than
+/// <see cref="SynthesisInput.PhonemeIds"/>; before Issue #1447 the durations
+/// were cut back to the input length, which paired every body phoneme with
+/// the duration of the slot <c>front</c> places earlier.
+/// </para>
+/// <para>
+/// <see cref="TimingWriter.CalculateTimingFromConfig(SynthesisResult, Config.PiperConfig, int, int)"/>
+/// turns a result into timing entries in <see cref="Audio"/>
+/// (<c>docs/spec/phoneme-timing-contract.toml</c>
+/// <c>[calculation.post_trim_offset]</c>).
+/// </para>
+/// </remarks>
+/// <param name="Audio">Peak-normalized 16-bit PCM audio samples, after the post-inference trim.</param>
 /// <param name="Durations">
-/// Per-phoneme durations (in frames) with shape <c>[phoneme_length]</c>, or
-/// <c>null</c> when the model does not produce a <c>durations</c> output tensor.
+/// Per-phoneme durations (in frames) of <see cref="PhonemeIdsFed"/>, same
+/// length, or <c>null</c> when the model does not produce a <c>durations</c>
+/// output tensor.
 /// </param>
-public record SynthesisResult(short[] Audio, float[]? Durations);
+public record SynthesisResult(short[] Audio, float[]? Durations)
+{
+    /// <summary>
+    /// The phoneme ids the model was fed: the input's ids, with the
+    /// Strategy A pause ids when the input was padded. Empty for an empty
+    /// input and for a result built with the constructor only.
+    /// </summary>
+    public long[] PhonemeIdsFed { get; init; } = [];
+
+    /// <summary>
+    /// Samples the post-inference trim removed from the start of the model's
+    /// audio (the Strategy A trim's front cut; 0 when nothing was cut from the
+    /// front, e.g. the EOS-region trim, which only shortens the tail). Timing
+    /// that walks <see cref="Durations"/> from the model's first sample is
+    /// this many samples late in <see cref="Audio"/>.
+    /// </summary>
+    public int FrontTrimSamples { get; init; }
+}
 
 /// <summary>
 /// Input parameters for a single TTS synthesis call.
@@ -223,7 +257,7 @@ public sealed class PiperSession
     private short[] SynthesizeUtterance(SynthesisInput input)
         => input.PhonemeIds.Length == 0
             ? []
-            : NormalizeAndTrim(RunInferenceCore(input, includeDurations: false));
+            : NormalizeAndTrim(RunInferenceCore(input));
 
     /// <summary>
     /// Synthesize audio from phoneme IDs and return raw float32 samples
@@ -248,9 +282,9 @@ public sealed class PiperSession
             return [];
         }
 
-        RawInference raw = RunInferenceCore(input, includeDurations: false);
+        RawInference raw = RunInferenceCore(input);
         return ShortTextProcessor.ApplyPostTrim(
-            raw.Audio, raw.TrimDurations, raw.WasPadded, raw.FrontPad, raw.BackPad, _model.HopSize);
+            raw.Audio, raw.Durations, raw.WasPadded, raw.FrontPad, raw.BackPad, _model.HopSize);
     }
 
     /// <summary>
@@ -274,12 +308,21 @@ public sealed class PiperSession
             return new SynthesisResult([], null);
         }
 
-        RawInference raw = RunInferenceCore(input, includeDurations: true);
+        RawInference raw = RunInferenceCore(input);
 
         // Normalise the whole model output, then trim the int16 (#1084).
-        short[] pcm = AppendSentenceSilence(NormalizeAndTrim(raw), SentenceSilenceSeconds, _model.SampleRate);
+        (short[] trimmed, int frontTrim) = ShortTextProcessor.NormalizeAndTrimWithStart(
+            raw.Audio, raw.Durations, raw.WasPadded, raw.FrontPad, raw.BackPad, _model.HopSize);
+        short[] pcm = AppendSentenceSilence(trimmed, SentenceSilenceSeconds, _model.SampleRate);
 
-        return new SynthesisResult(pcm, raw.Durations);
+        // The durations stay those of the ids fed (Strategy A pads included),
+        // and the front cut goes with them, so the timing points into the
+        // trimmed audio (Issue #1447, [calculation.post_trim_offset]).
+        return new SynthesisResult(pcm, raw.Durations)
+        {
+            PhonemeIdsFed = raw.PhonemeIdsFed,
+            FrontTrimSamples = frontTrim,
+        };
     }
 
     /// <summary>
@@ -290,7 +333,7 @@ public sealed class PiperSession
     /// </summary>
     private short[] NormalizeAndTrim(RawInference raw)
         => ShortTextProcessor.NormalizeAndTrim(
-            raw.Audio, raw.TrimDurations, raw.WasPadded, raw.FrontPad, raw.BackPad, _model.HopSize);
+            raw.Audio, raw.Durations, raw.WasPadded, raw.FrontPad, raw.BackPad, _model.HopSize);
 
     /// <summary>
     /// Synthesize plain text sentence by sentence (Issue #1503), or an SSML
@@ -491,23 +534,23 @@ public sealed class PiperSession
     /// Untrimmed model output plus what the post-inference trim needs.
     /// </summary>
     /// <param name="Audio">Model output, squeezed to 1-D, not trimmed.</param>
-    /// <param name="TrimDurations">Durations of the (padded) sequence, for the trim; <c>null</c> when the model has none.</param>
+    /// <param name="PhonemeIdsFed">The ids fed to the model (Strategy A pads included).</param>
+    /// <param name="Durations">Durations of <paramref name="PhonemeIdsFed"/>, for the trim and the timing; <c>null</c> when the model has none.</param>
     /// <param name="WasPadded">Whether Strategy A padding was applied.</param>
     /// <param name="FrontPad">Pause IDs inserted after BOS.</param>
     /// <param name="BackPad">Pause IDs inserted before EOS.</param>
-    /// <param name="Durations">Durations for callers (original phoneme length), or <c>null</c>.</param>
     private readonly record struct RawInference(
         float[] Audio,
-        float[]? TrimDurations,
+        long[] PhonemeIdsFed,
+        float[]? Durations,
         bool WasPadded,
         int FrontPad,
-        int BackPad,
-        float[]? Durations);
+        int BackPad);
 
     /// <summary>
     /// Build input tensors, run ONNX inference, and return the untrimmed
-    /// float32 audio together with the trim parameters and optional
-    /// per-phoneme durations. The callers apply the post-inference trim:
+    /// float32 audio together with the ids fed, the trim parameters and the
+    /// durations of the ids fed. The callers apply the post-inference trim:
     /// <see cref="ShortTextProcessor.NormalizeAndTrim"/> for int16,
     /// <see cref="ShortTextProcessor.ApplyPostTrim"/> for float.
     /// <para>
@@ -522,17 +565,11 @@ public sealed class PiperSession
     /// </para>
     /// </summary>
     /// <param name="input">Synthesis parameters.</param>
-    /// <param name="includeDurations">
-    /// When <c>true</c> and the model exposes a <c>durations</c> output,
-    /// the durations are returned. The tensor is requested whenever the model
-    /// has it, because the post-inference trims need it either way.
-    /// </param>
     /// <returns>
-    /// Untrimmed float32 audio (shape squeezed to 1-D), trim parameters and
-    /// optional durations array.
+    /// Untrimmed float32 audio (shape squeezed to 1-D), the ids fed, trim
+    /// parameters and the durations (requested whenever the model has them).
     /// </returns>
-    private RawInference RunInferenceCore(
-        SynthesisInput input, bool includeDurations)
+    private RawInference RunInferenceCore(SynthesisInput input)
     {
         // Before the run, also on a graph without sid ([speaker_id], B-2 D5).
         _model.ValidateSpeakerId(input.SpeakerId);
@@ -585,8 +622,8 @@ public sealed class PiperSession
         // ----- Build output names -----
         // Always request durations when the model has them: the
         // Strategy A and Issue #499 EOS-region trims below depend on
-        // them. Gating this on includeDurations left Synthesize() and
-        // SynthesizeToFloat() untrimmed. A graph without "output" is
+        // them. Requesting them only for SynthesizeWithDurations() left
+        // Synthesize() and SynthesizeToFloat() untrimmed. A graph without "output" is
         // "piper-plus: output: missing"; no other output is the audio.
         string[] outputNames = OnnxFeed.OutputNames(_model.Session.OutputMetadata);
         bool requestDurations = outputNames.Length == 2;
@@ -614,11 +651,12 @@ public sealed class PiperSession
         float[] audio = OnnxFeed.ReadAudio(results[0]);
 
         // Extract durations BEFORE post-trim so the precise trimmer can
-        // use them. Always copy out the full padded-sequence durations
-        // first; the value returned to callers is truncated below to the
-        // original phoneme length so timing alignment is preserved. A
-        // non-float32 durations output is null here, with a warning: the
-        // synthesis goes on as for a graph without durations.
+        // use them. They are the durations of the ids fed (the padded
+        // sequence) and stay so for the timing: cutting them back to the
+        // input length paired each body phoneme with the slot `front`
+        // places earlier (Issue #1447, the #689 mistake). A non-float32
+        // durations output is null here, with a warning: the synthesis goes
+        // on as for a graph without durations.
         float[]? paddedDurations = requestDurations && results.Count >= 2
             ? OnnxFeed.ReadDurations(results[1], Logger)
             : null;
@@ -628,20 +666,7 @@ public sealed class PiperSession
         // first and trim afterwards (#1084), the float path trims the
         // float. Durations-based trim (issue #356), RMS fallback without
         // durations, EOS-region trim without padding (Issue #499 Tier 1).
-
-        // Truncate durations back to the original phoneme length for
-        // timing consumers (they treat the padded extras as out-of-band).
-        float[]? durations = paddedDurations;
-        if (durations is not null && wasPadded && durations.Length > input.PhonemeIds.Length)
-        {
-            var trimmed = new float[input.PhonemeIds.Length];
-            Array.Copy(durations, trimmed, input.PhonemeIds.Length);
-            durations = trimmed;
-        }
-
-        return new RawInference(
-            audio, paddedDurations, wasPadded, frontPad, backPad,
-            includeDurations ? durations : null);
+        return new RawInference(audio, phonemeIds, paddedDurations, wasPadded, frontPad, backPad);
     }
 
     // ------------------------------------------------------------------

@@ -357,12 +357,16 @@ export interface PostTrimOptions {
  * model output before the cut: the int16 conversion scales by it
  * (`new AudioResult(audio, sampleRate, timing, peak)`), as the Python runtime
  * converts the whole output to int16 before the trim (#1084).
+ *
+ * `frontTrimSamples` is what the durations-based padding trim cut from the
+ * start of the output (BOS + the front padding), else 0. The phoneme timing
+ * of the inference shifts back by it (Issue #1447).
  */
 export function applyPostTrim(
   audio: Float32Array,
   durations: ArrayLike<number> | null,
   options: PostTrimOptions,
-): { audio: Float32Array; peak: number };
+): { audio: Float32Array; peak: number; frontTrimSamples: number };
 
 /**
  * Strategy B: Adjust noise scales for short inputs.

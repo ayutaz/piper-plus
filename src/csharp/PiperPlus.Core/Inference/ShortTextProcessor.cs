@@ -467,9 +467,26 @@ public static class ShortTextProcessor
         int frontPad,
         int backPad,
         int hopSize)
+        => NormalizeAndTrimWithStart(audio, paddedDurations, wasPadded, frontPad, backPad, hopSize).Pcm;
+
+    /// <summary>
+    /// <see cref="NormalizeAndTrim"/>, also returning how many samples the
+    /// trim cut from the start of the model output: the shift the timing of
+    /// this inference needs (<c>docs/spec/phoneme-timing-contract.toml</c>
+    /// <c>[calculation.post_trim_offset]</c> <c>front_trim_samples</c>, Issue #1447).
+    /// </summary>
+    /// <returns>The trimmed int16 audio and the samples cut from its front.</returns>
+    internal static (short[] Pcm, int FrontTrimSamples) NormalizeAndTrimWithStart(
+        float[] audio,
+        float[]? paddedDurations,
+        bool wasPadded,
+        int frontPad,
+        int backPad,
+        int hopSize)
     {
         short[] pcm = PiperSession.ConvertToInt16(audio);
-        return Slice(pcm, FindPostTrimRange(pcm, paddedDurations, wasPadded, frontPad, backPad, hopSize));
+        (int start, int end) = FindPostTrimRange(pcm, paddedDurations, wasPadded, frontPad, backPad, hopSize);
+        return (Slice(pcm, (start, end)), start);
     }
 
     /// <summary>

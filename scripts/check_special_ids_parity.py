@@ -79,7 +79,12 @@ RUNTIMES: dict[str, dict[str, object]] = {
         ),
         "call_site": (
             "src/python_run/piper_plus/voice.py",
-            [r"\bif\s+pid\s+in\s+_SPECIAL_PHONEME_IDS\s*:\s*\n\s*continue\b"],
+            # `aligned and` is the [calculation.special_ids]
+            # on_length_mismatch guard (Issue #1447).
+            [
+                r"\bif\s+(?:aligned\s+and\s+)?pid\s+in\s+_SPECIAL_PHONEME_IDS\s*:"
+                r"\s*\n\s*continue\b"
+            ],
         ),
         "test": (
             "src/python_run/tests/test_phoneme_timing.py",

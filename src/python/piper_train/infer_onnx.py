@@ -455,10 +455,10 @@ def _trim_padding_by_durations(
         return audio
 
     # BOS + front padding samples (stripped). Truncation matches the
-    # cross-runtime contract.
-    front_samples = (
-        int(durations_1d[0 : 1 + front_pad].sum() * hop_size) if front_pad > 0 else 0
-    )
+    # cross-runtime contract. No `front_pad > 0` gate: durations[0:1] is the
+    # BOS even at front_pad == 0 and every runtime cuts it (#688); with the
+    # gate the docker server, the WebUI and infer_onnx kept it (#1447).
+    front_samples = int(durations_1d[0 : 1 + front_pad].sum() * hop_size)
 
     # Back padding samples + EOS excess (over eos_max_frames) samples.
     back_pad_samples = (

@@ -227,8 +227,10 @@ public sealed class PhonemeAliasContractTests : IDisposable
             new SynthesisInput(input, NoiseScale: 0f, NoiseW: 0f));
         Assert.NotNull(result.Durations);
 
+        // The durations are those of the ids fed (Strategy A pads included,
+        // Issue #1447), so the result goes to the timing as it is.
         List<TimingWriter.PhonemeTimingEntry> entries = TimingWriter.CalculateTimingFromConfig(
-            input, result.Durations!, config, model.SampleRate, model.HopSize);
+            result, config, model.SampleRate, model.HopSize);
 
         Assert.Equal(named.Select(id => ReverseMapCollisions()[id]), entries.Select(e => e.Phoneme));
     }
