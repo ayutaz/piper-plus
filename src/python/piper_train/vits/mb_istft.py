@@ -411,6 +411,27 @@ class MBiSTFTGenerator(nn.Module):
                 x = self._apply_film(x, self.cond_layers[i](g))
 
         x = F.leaky_relu(x, LRELU_SLOPE)
+        # The spectral tail runs in fp32 even under bf16-mixed autocast. In
+        # bf16 its log-magnitudes and phases are too coarse to render silence:
+        # the mel loss on silent frames cannot go down and its gradient into
+        # the latent there is mostly rounding, so in a fine-tune the posterior
+        # and the text encoder drift and the frozen duration predictor shortens
+        # pauses to about 0.2x of the recording. The conv stack above keeps
+        # autocast (where bf16-mixed saves its time). Without autocast (fp32
+        # training, ONNX export) nothing changes.
+        device_type = x.device.type
+        if torch.is_autocast_enabled(device_type):
+            with torch.autocast(device_type=device_type, enabled=False):
+                fullband, subbands_signal = self._spectral_tail(x.float())
+        else:
+            fullband, subbands_signal = self._spectral_tail(x)
+
+        if self.onnx_export_mode:
+            return fullband
+        return fullband, subbands_signal
+
+    def _spectral_tail(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Conv-stack features -> ``(fullband, subbands)`` via iSTFT and PQMF."""
         x = self.subband_conv_post(x)  # [B, subbands * (n_fft + 2), T_frames]
 
         B = x.size(0)
@@ -441,8 +462,6 @@ class MBiSTFTGenerator(nn.Module):
         # PQMF synthesis: [B, subbands, T_sub] -> [B, 1, T]
         fullband = self.pqmf.synthesis(subbands_signal)
 
-        if self.onnx_export_mode:
-            return fullband
         return fullband, subbands_signal
 
     def remove_weight_norm(self):
