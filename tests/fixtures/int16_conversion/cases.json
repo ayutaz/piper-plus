@@ -232,7 +232,7 @@
     },
     {
       "name": "empty",
-      "note": "empty in, empty out (the canonical numpy code raises on an empty array; every runtime returns an empty buffer)",
+      "note": "empty in, empty out (the canonical returns an empty buffer, as every runtime does)",
       "distinguishes_float64": false,
       "input": [],
       "expected": []

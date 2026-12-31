@@ -3146,3 +3146,17 @@ class TestEmptyAndCombinedLanguageCodes:
         assert repr(code) in str(excinfo.value)
         assert repr(missing) in str(excinfo.value)
         assert session.last_feed is None
+
+
+def test_empty_model_audio_gives_empty_int16():
+    """An empty model output is an empty int16 buffer, as in every runtime.
+
+    ``tests/fixtures/int16_conversion/cases.json`` ``empty``: the image's
+    copy of the canonical step raised numpy's ValueError on it, so a model
+    that returns no samples (all durations 0) answered HTTP 500.
+    """
+    import inference as inference_mod
+
+    out = inference_mod.audio_float_to_int16(np.array([], dtype=np.float32))
+    assert out.dtype == np.int16
+    assert out.size == 0
