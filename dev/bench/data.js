@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798697318824,
+  "lastUpdate": 1798699610885,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -7338,6 +7338,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 228.4,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "db12e6654d51ab98f7077f77dbff69204913dea6",
+          "message": "fix(train): keep the MB-iSTFT spectral tail and mel losses fp32 under bf16 (#1563)\n\nUnder bf16-mixed autocast the decoder's spectral tail (subband_conv_post,\nexp / sin, iSTFT, PQMF) could not render silence: the mel loss on silent\nframes stayed high and its gradient into the latent was mostly rounding.\nIn a fine-tune the posterior and the text encoder drifted and the frozen\nduration predictor cut pauses to about 0.2x of the recording (#1447).\n\n- Run the spectral tail in fp32 whenever autocast is on; the conv stack\n  keeps autocast. Without autocast (fp32 training, ONNX export) the\n  output is bit-identical.\n- Keep the mel filterbank and log of the mel loss and of the speaker\n  consistency loss in fp32 under autocast, as their comments said.",
+          "timestamp": "2026-12-31T15:45:03+09:00",
+          "tree_id": "4cef034c62261e6aa7f0ad560664db9cccfeb53d",
+          "url": "https://github.com/ayutaz/piper-plus/commit/db12e6654d51ab98f7077f77dbff69204913dea6"
+        },
+        "date": 1798699609514,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0856,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 21.7,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 22.3,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 581.6,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 228.3,
             "unit": "MB"
           },
           {
