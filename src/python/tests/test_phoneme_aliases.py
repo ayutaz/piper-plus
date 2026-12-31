@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from piper_plus_g2p.base import ProsodyInfo
 from piper_plus_g2p.encode.encoder import PiperEncoder
 from piper_plus_g2p.encode.id_maps import get_phoneme_id_map
 from piper_plus_g2p.encode.pua import map_token
@@ -294,6 +295,49 @@ def test_remap_keeps_final_question_mark_as_eos():
     out = remap_row(row, ID_MAP, _alias_map())
     assert out["phoneme_ids"] == [bos, pad, a, pad, hsh, pad, b, pad, q]
     assert out["prosody_features"] == [None, None, P, None, None, None, Q, None, None]
+
+
+PI = ProsodyInfo(a1=0, a2=0, a3=1)
+QI = ProsodyInfo(a1=0, a2=2, a3=2)
+
+
+def _encode_row(phonemes, pros, id_map, eos="$"):
+    ids, out_pros = PiperEncoder(id_map).encode_with_prosody(
+        phonemes, pros, eos_token=eos
+    )
+    return ids, PiperEncoder.prosody_to_dicts(out_pros)
+
+
+@pytest.mark.parametrize("eos", ["?", "?!", "?.", "?~"])
+def test_remap_keeps_an_eos_the_stored_phonemes_lack(eos):
+    # The multilingual preprocess strips the EOS marker from the stored
+    # phonemes and only passes it to the encoder as its EOS.
+    phonemes = ["ə", " ", "b", ","]
+    pros = [PI, None, QI, None]
+    old_ids, old_pros = _encode_row(phonemes, pros, ID_MAP, eos)
+    out = remap_row(_row(phonemes, old_ids, old_pros), ID_MAP, _alias_map())
+    new_ids, new_pros = _encode_row(phonemes, pros, _alias_map(), eos)
+    assert out["phoneme_ids"] == new_ids
+    # Only '?' is a key of the id map: the encoder looks the EOS up before
+    # the PUA mapping, so '?!', '?.' and '?~' rows end with '$' (#1147).
+    assert out["phoneme_ids"][-1] == ID_MAP["?" if eos == "?" else "$"][0]
+    assert out["prosody_features"] == new_pros
+
+
+@pytest.mark.filterwarnings("ignore:Unknown multi-character token")
+@pytest.mark.parametrize("eos", ["$", "?"])
+def test_remap_encodes_a_token_without_pua_letter_by_letter(eos):
+    # ja 'fy' has no PUA symbol: the encoder gives one id per letter, each
+    # with the prosody of the token.
+    phonemes = ["fy", "ə", " ", "b"]
+    pros = [PI, QI, None, PI]
+    old_ids, old_pros = _encode_row(phonemes, pros, ID_MAP, eos)
+    f, y = _ids("f", "y")
+    assert old_ids[2:5] == [f, ID_MAP["_"][0], y]
+    out = remap_row(_row(phonemes, old_ids, old_pros, 0), ID_MAP, _alias_map())
+    new_ids, new_pros = _encode_row(phonemes, pros, _alias_map(), eos)
+    assert out["phoneme_ids"] == new_ids
+    assert out["prosody_features"] == new_pros
 
 
 def test_remap_row_without_prosody_key_does_not_add_it():

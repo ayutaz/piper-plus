@@ -209,6 +209,23 @@ def _encode(tokens, prosody, id_map, eos):
     return ids, pros
 
 
+# EOS markers the multilingual preprocess strips from the stored phonemes and
+# passes to the encoder as its EOS (piper_train.preprocess ``_eos_tokens``).
+_STRIPPED_EOS = ("?", "?!", "?.", "?~")
+
+
+def _token_ids(tok: str, id_map: dict[str, list[int]]) -> list[int]:
+    """Ids of one token as PiperEncoder gives them: each PUA symbol looked up.
+
+    A token with no PUA symbol (ja ``fy``) gives one id per letter; a symbol
+    missing from *id_map* gives none.
+    """
+    ids: list[int] = []
+    for ch in map_token(tok):
+        ids.extend(id_map.get(ch, ()))
+    return ids
+
+
 def remap_row(
     row: dict, old_map: dict[str, list[int]], new_map: dict[str, list[int]]
 ) -> dict:
@@ -220,13 +237,21 @@ def remap_row(
     old_ids: list[int] = []
     src: list[int] = []  # per old id: index of its token
     for k, tok in enumerate(phonemes):
-        key = map_token(tok)
-        if key in old_map:
-            old_ids.extend(old_map[key])
-            src.extend([k] * len(old_map[key]))
+        tok_ids = _token_ids(tok, old_map)
+        old_ids.extend(tok_ids)
+        src.extend([k] * len(tok_ids))
     stored = row["phoneme_ids"]
-    # The EOS is '$', or the last token itself (rows ending in '?' use it as the EOS).
-    for n_body, eos in ((len(old_ids), old_map["$"]), (len(old_ids) - 1, old_ids[-1:])):
+    # The EOS is '$', an EOS marker the stored phonemes lack (the multilingual
+    # preprocess strips it), or the last token itself (rows that keep a final
+    # '?' use it as the EOS).
+    candidates = [(len(old_ids), old_map["$"])]
+    candidates += [
+        (len(old_ids), old_map[map_token(m)])
+        for m in _STRIPPED_EOS
+        if map_token(m) in old_map
+    ]
+    candidates.append((len(old_ids) - 1, old_ids[-1:]))
+    for n_body, eos in candidates:
         body = old_ids[:n_body]
         if _encode(body, [None] * len(body), old_map, eos)[0] == stored:
             break
@@ -247,13 +272,14 @@ def remap_row(
     for k, tok in enumerate(phonemes):
         if k == eos_token:
             break
-        key = map_token(tok)
-        if key in old_map:
-            new_ids.extend(old_map[key])
-            new_pros.extend([tok_pros[k]] * len(old_map[key]))
-        elif key in new_map:
-            new_ids.extend(new_map[key])
-            new_pros.extend([None] * len(new_map[key]))
+        kept = _token_ids(tok, old_map)
+        if kept:
+            new_ids.extend(kept)
+            new_pros.extend([tok_pros[k]] * len(kept))
+        else:
+            added = _token_ids(tok, new_map)
+            new_ids.extend(added)
+            new_pros.extend([None] * len(added))
     ids, pros = _encode(new_ids, new_pros, new_map, eos)
     out = dict(row)
     out["phoneme_ids"] = ids
