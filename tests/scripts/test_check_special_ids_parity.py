@@ -74,8 +74,10 @@ MUTATIONS = {
     # out; the line survives as a comment.
     "python_call_site_commented_out": (
         "src/python_run/piper_plus/voice.py",
-        "                        if pid in _SPECIAL_PHONEME_IDS:\n                            continue\n",
-        "                        # if pid in _SPECIAL_PHONEME_IDS:\n                        #     continue\n",
+        "                        if aligned and pid in _SPECIAL_PHONEME_IDS:\n"
+        "                            continue\n",
+        "                        # if aligned and pid in _SPECIAL_PHONEME_IDS:\n"
+        "                        #     continue\n",
     ),
     "python_decl_in_docstring_only": (
         "src/python_run/piper_plus/timing.py",

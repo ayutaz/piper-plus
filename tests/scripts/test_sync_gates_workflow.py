@@ -158,6 +158,7 @@ def test_packages_are_installed_after_every_bare_interpreter_gate(job):
     assert all(
         "pip install" in s["run"]
         or "regenerate_timing_fixture.py --check" in s["run"]
+        or "regenerate_post_trim_timing_fixture.py --check" in s["run"]
         or "check_loanword_forward_compat.py" in s["run"]
         for s in after
     ), [s["name"] for s in after]

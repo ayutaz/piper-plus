@@ -745,10 +745,11 @@ func (v *Voice) synthesizeSentences(ctx context.Context, text string, so Synthes
 		applyShortTextPadding(part, needsBreakPad)
 
 		out.Sentences = append(out.Sentences, SentenceSpan{
-			Offset:     len(out.Audio) + lead,
-			Length:     speech,
-			Durations:  part.Durations,
-			PhonemeIDs: part.PhonemeIDs,
+			Offset:           len(out.Audio) + lead,
+			Length:           speech,
+			Durations:        part.Durations,
+			PhonemeIDs:       part.PhonemeIDs,
+			FrontTrimSamples: part.FrontTrimSamples,
 		})
 		out.Audio = append(out.Audio, part.Audio...)
 		// trunc(sentence_silence * sample_rate), after every sentence.
@@ -761,6 +762,7 @@ func (v *Voice) synthesizeSentences(ctx context.Context, text string, so Synthes
 		// One inference: its alignment stays at the top level as before.
 		out.Durations = out.Sentences[0].Durations
 		out.PhonemeIDs = out.Sentences[0].PhonemeIDs
+		out.FrontTrimSamples = out.Sentences[0].FrontTrimSamples
 	}
 	if out.SampleRate > 0 {
 		out.Duration = time.Duration(int64(len(out.Audio)) * int64(time.Second) / int64(out.SampleRate))

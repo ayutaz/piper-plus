@@ -834,16 +834,7 @@ impl PiperVoice {
         //    ストリーム位置として使う場合はパッド分を足す必要がある — それは
         //    #697 の扱いで、ここで暗黙に混ぜない。
         if is_short {
-            let before = result.audio.len();
-            result.audio =
-                crate::short_text::pad_silence_for_short_text(&result.audio, result.sample_rate);
-            result.audio_seconds = result.audio.len() as f64 / f64::from(result.sample_rate);
-            // Half the inserted silence sits in FRONT of the speech, so every
-            // timing entry is that much later in the stream the caller
-            // receives. Publishing the amount lets the CLI shift them; not
-            // publishing it would make short-text timing read 300 ms early.
-            let inserted = result.audio.len().saturating_sub(before);
-            result.leading_silence_seconds = (inserted / 2) as f64 / f64::from(result.sample_rate);
+            apply_short_text_silence(&mut result);
         }
 
         Ok(result)
@@ -1149,6 +1140,27 @@ impl PiperVoice {
 // ヘルパー関数
 // ---------------------------------------------------------------------------
 
+/// Strategy C: 短テキストの合成結果の音声前後に無音を足し、先頭に足した
+/// 無音の秒数を `leading_silence_seconds` に書く
+/// (`docs/spec/short-text-contract.toml` `[ssml_injection]`)。
+///
+/// `PiperVoice` が短い入力の文ごとに呼ぶ本番経路。偽の推論結果で timing の
+/// 経路を通せるよう切り出してある (`tests/test_post_trim_timing_offset.rs`)。
+///
+/// Public only for those tests; the synthesis entry points apply it.
+#[doc(hidden)]
+pub fn apply_short_text_silence(result: &mut SynthesisResult) {
+    let before = result.audio.len();
+    result.audio = crate::short_text::pad_silence_for_short_text(&result.audio, result.sample_rate);
+    result.audio_seconds = result.audio.len() as f64 / f64::from(result.sample_rate);
+    // Half the inserted silence sits in FRONT of the speech, so every
+    // timing entry is that much later in the stream the caller
+    // receives. Publishing the amount lets the CLI shift them; not
+    // publishing it would make short-text timing read 300 ms early.
+    let inserted = result.audio.len().saturating_sub(before);
+    result.leading_silence_seconds = (inserted / 2) as f64 / f64::from(result.sample_rate);
+}
+
 /// 1 回の合成 (1 文) の結果から音素タイミングを作る。durations が無ければ
 /// `None`。
 ///
@@ -1159,7 +1171,9 @@ impl PiperVoice {
 /// `audio.hop_size` サンプル (#1084)。PAD / BOS / EOS の entry は walk の後に
 /// 落とす (`docs/spec/phoneme-timing-contract.toml` `[calculation.special_ids]`)。
 /// Strategy C の先頭の無音 (`leading_silence_seconds`) の分だけ entry を後ろに
-/// ずらす (#694)。`total_duration_ms` は `result.audio` の長さ。
+/// ずらし (#694)、post-trim が音声の先頭から削ったサンプル
+/// (`front_trim_samples`) の分だけ前にずらす (#1447)。entry は
+/// `result.audio` の中の位置を指す。`total_duration_ms` は `result.audio` の長さ。
 pub fn synthesis_timing(
     result: &SynthesisResult,
     config: &VoiceConfig,
@@ -1199,10 +1213,16 @@ pub fn synthesis_timing(
     // total は「呼び出し元が受け取るストリームの長さ」(cursor の合計は trim
     // された padding / EOS 区間も数えて実 WAV を超える。#660 / #662)。
     timing.total_duration_ms = result.audio.len() as f64 / f64::from(result.sample_rate) * 1000.0;
-    // Strategy C の無音は音声の前に置かれるので、entry をその分ずらす。
-    // total は無音を含む audio から取っているので足さない。
-    let offset_ms = result.leading_silence_seconds * 1000.0;
-    if offset_ms > 0.0 {
+    // Strategy C の無音は音声の前に置かれるので、entry をその分後ろにずらす。
+    // durations はモデルの音声 (post-trim の前) を歩いているので、post-trim
+    // が先頭から削ったサンプル (Strategy A の BOS + 前の pad) の分だけ前に
+    // ずらす (`docs/spec/phoneme-timing-contract.toml`
+    // `[calculation.post_trim_offset]`、#1447)。
+    // total は無音を含む trim 後の audio から取っているので足さない。
+    let sample_rate = f64::from(result.sample_rate);
+    let lead_samples = result.leading_silence_seconds * sample_rate;
+    let offset_ms = (lead_samples - result.front_trim_samples as f64) / sample_rate * 1000.0;
+    if offset_ms != 0.0 {
         for entry in &mut timing.phonemes {
             entry.start_ms += offset_ms;
             entry.end_ms += offset_ms;

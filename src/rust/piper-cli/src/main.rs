@@ -2295,6 +2295,7 @@ mod tests {
             durations: Some(vec![2.0, 3.0]),
             phoneme_ids: Some(vec![10, 11]),
             leading_silence_seconds: 0.0,
+            front_trim_samples: 0,
         };
         piper_plus::voice::synthesis_timing(&result, &config)
             .unwrap()
@@ -3113,6 +3114,7 @@ mod tests {
             durations: None,
             phoneme_ids: None,
             leading_silence_seconds: 0.0,
+            front_trim_samples: 0,
         }
     }
 

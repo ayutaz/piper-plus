@@ -478,7 +478,7 @@ forbidden_calls = { wrap_short_text_ssml = "Strategy C must pad the AUDIO; handi
 [[strategy_callers]]
 runtime = "Rust core"
 source = "src/rust/piper-core/src/engine.rs"
-calls = { pad_short_phonemes = "Strategy A", adjust_scales_for_short_text = "Strategy B", trim_padding_by_durations = "Strategy A trim", trim_silence = "Strategy A trim (RMS)" }
+calls = { pad_short_phonemes = "Strategy A", adjust_scales_for_short_text = "Strategy B", padding_trim_range = "Strategy A trim (the range trim_padding_by_durations cuts, with its front cut for the timing, #1447)", trim_silence = "Strategy A trim (RMS)" }
 
 [[strategy_callers]]
 runtime = "Go runtime"

@@ -138,15 +138,31 @@ export function trimPaddingByDurations(
   hopSize,
   eosMaxFrames = TRIM_EOS_MAX_FRAMES
 ) {
+  const range = paddingTrimRange(audio.length, durations, frontPad, backPad, hopSize, eosMaxFrames);
+  // subarray() avoids a copy; subscribers that mutate must already clone.
+  return range === null ? audio : audio.subarray(range[0], range[1]);
+}
+
+/**
+ * The range [start, end) of a model output of `total` samples that
+ * {@link trimPaddingByDurations} keeps, or null when it keeps all of it
+ * (inconsistent arguments, or a cut that would leave nothing). `start` is
+ * the front cut: the samples of BOS + the front padding, which the phoneme
+ * timing shifts back by (phoneme-timing-contract.toml
+ * [calculation.post_trim_offset], Issue #1447).
+ *
+ * @returns {[number, number]|null}
+ */
+function paddingTrimRange(total, durations, frontPad, backPad, hopSize, eosMaxFrames) {
   if (frontPad <= 0 && backPad <= 0) {
-    return audio;
+    return null;
   }
   if (durations == null || hopSize <= 0) {
-    return audio;
+    return null;
   }
   const expectedLen = 1 + frontPad + backPad + 1; // BOS + pads + EOS
   if (durations.length < expectedLen) {
-    return audio;
+    return null;
   }
 
   // Front: BOS + front padding samples (truncated).
@@ -170,18 +186,15 @@ export function trimPaddingByDurations(
   const eosExcess = Math.max(0, eosFrames - eosMaxFrames);
   const backSamples = backPadSamples + Math.trunc(eosExcess * hopSize);
 
-  const total = audio.length;
   const start = Math.max(0, frontSamples);
   let end = total - backSamples;
   if (end < start) {
     end = start;
   }
   if (start >= total || end <= 0 || start >= end) {
-    return audio;
+    return null;
   }
-
-  // subarray() avoids a copy; subscribers that mutate must already clone.
-  return audio.subarray(start, end);
+  return [start, end];
 }
 
 /**
@@ -344,26 +357,48 @@ export function resolveHopSize(config) {
  *
  * @param {Float32Array} audio - Model output
  * @param {number[]|Float32Array|null} durations - Model durations, or null
+ * `frontTrimSamples` is the number of samples the durations-based padding
+ * trim cut from the START of the output (BOS + the front padding), else 0
+ * (the EOS-region trim only shortens the tail; the RMS trim runs only
+ * without durations, so without timing). The phoneme timing of the
+ * inference shifts back by it (phoneme-timing-contract.toml
+ * [calculation.post_trim_offset], Issue #1447).
+ *
  * @param {{ wasPadded: boolean, frontPad: number, backPad: number, hopSize: number }} opts
- * @returns {{ audio: Float32Array, peak: number }}
+ * @returns {{ audio: Float32Array, peak: number, frontTrimSamples: number }}
  */
 export function applyPostTrim(audio, durations, { wasPadded, frontPad, backPad, hopSize }) {
   const peak = audioPeak(audio);
   const hasDurations = durations !== null && durations !== undefined;
   let out = audio;
+  let frontTrimSamples = 0;
   if (wasPadded) {
     // Prefer the durations-based precise trim (issue #356); fall back to the
     // RMS trim only when durations are unavailable.
-    out = hasDurations
-      ? trimPaddingByDurations(audio, durations, frontPad, backPad, hopSize)
-      : trimSilence(audio);
+    if (hasDurations) {
+      const range = paddingTrimRange(
+        audio.length,
+        durations,
+        frontPad,
+        backPad,
+        hopSize,
+        TRIM_EOS_MAX_FRAMES
+      );
+      if (range !== null) {
+        // subarray() avoids a copy; subscribers that mutate must already clone.
+        out = audio.subarray(range[0], range[1]);
+        frontTrimSamples = range[0];
+      }
+    } else {
+      out = trimSilence(audio);
+    }
   } else if (hasDurations) {
     // Tier 1 workaround for Issue #499: even without short-text padding,
     // the EOS region carries decoder leakage that sounds like the final
     // syllable was repeated.
     out = trimEosRegion(audio, durations, hopSize);
   }
-  return { audio: out, peak };
+  return { audio: out, peak, frontTrimSamples };
 }
 
 /**

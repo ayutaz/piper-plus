@@ -48,6 +48,7 @@ fn marker_result(sample_rate: u32) -> SynthesisResult {
         durations: None,
         phoneme_ids: None,
         leading_silence_seconds: 0.0,
+        front_trim_samples: 0,
     }
 }
 

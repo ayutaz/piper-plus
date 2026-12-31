@@ -76,7 +76,7 @@ public static class TimingWriter
         Dictionary<string, int[]> phonemeIdMap,
         int sampleRate,
         int hopSize = ShortTextProcessor.DefaultHopSize) =>
-        CalculateTimingCore(phonemeIds, durations, phonemeIdMap, phonemeIdAliases: null, sampleRate, hopSize);
+        CalculateTimingCore(phonemeIds, durations, phonemeIdMap, phonemeIdAliases: null, sampleRate, hopSize, offsetMs: 0.0);
 
     /// <summary>
     /// <see cref="CalculateTiming(long[], float[], Dictionary{string, int[]}, int, int)"/>
@@ -99,7 +99,51 @@ public static class TimingWriter
         int hopSize)
     {
         ArgumentNullException.ThrowIfNull(config);
-        return CalculateTimingCore(phonemeIds, durations, config.PhonemeIdMap, config.PhonemeIdAliases, sampleRate, hopSize);
+        return CalculateTimingCore(phonemeIds, durations, config.PhonemeIdMap, config.PhonemeIdAliases, sampleRate, hopSize, offsetMs: 0.0);
+    }
+
+    /// <summary>
+    /// The timing of one inference in the audio it returned
+    /// (<c>docs/spec/phoneme-timing-contract.toml</c>
+    /// <c>[calculation.post_trim_offset]</c>, Issue #1447): the walk pairs
+    /// <see cref="SynthesisResult.PhonemeIdsFed"/> (Strategy A pads included)
+    /// with <see cref="SynthesisResult.Durations"/>, and every entry is
+    /// shifted by <c>-FrontTrimSamples / sampleRate * 1000</c> ms, so the
+    /// entries point into <see cref="SynthesisResult.Audio"/>. The entries are
+    /// 0-based in that audio; a caller that joins several inferences adds the
+    /// samples emitted before each (<c>[concatenation]</c>).
+    /// </summary>
+    /// <param name="synthesis">A result of <see cref="PiperSession.SynthesizeWithDurations"/>.</param>
+    /// <param name="config">The model's config (map and aliases).</param>
+    /// <param name="sampleRate">Audio sample rate in Hz.</param>
+    /// <param name="hopSize">Spectrogram hop size in samples.</param>
+    /// <returns>Ordered list of <see cref="PhonemeTimingEntry"/> for non-special phonemes.</returns>
+    /// <exception cref="ArgumentException">
+    /// The result has no durations, or they are not as long as
+    /// <see cref="SynthesisResult.PhonemeIdsFed"/>.
+    /// </exception>
+    public static List<PhonemeTimingEntry> CalculateTimingFromConfig(
+        SynthesisResult synthesis,
+        Config.PiperConfig config,
+        int sampleRate,
+        int hopSize)
+    {
+        ArgumentNullException.ThrowIfNull(synthesis);
+        ArgumentNullException.ThrowIfNull(config);
+        if (synthesis.Durations is null)
+        {
+            throw new ArgumentException("the synthesis result has no durations", nameof(synthesis));
+        }
+
+        if (sampleRate <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(sampleRate), "Sample rate must be positive.");
+        }
+
+        double offsetMs = -(double)synthesis.FrontTrimSamples / sampleRate * 1000.0;
+        return CalculateTimingCore(
+            synthesis.PhonemeIdsFed, synthesis.Durations, config.PhonemeIdMap, config.PhonemeIdAliases,
+            sampleRate, hopSize, offsetMs);
     }
 
     private static List<PhonemeTimingEntry> CalculateTimingCore(
@@ -108,7 +152,8 @@ public static class TimingWriter
         Dictionary<string, int[]> phonemeIdMap,
         IReadOnlyDictionary<string, string>? phonemeIdAliases,
         int sampleRate,
-        int hopSize)
+        int hopSize,
+        double offsetMs)
     {
         ArgumentNullException.ThrowIfNull(phonemeIds);
         ArgumentNullException.ThrowIfNull(durations);
@@ -141,9 +186,12 @@ public static class TimingWriter
         Dictionary<long, string> idToString = BuildReverseIdMap(phonemeIdMap, phonemeIdAliases);
 
         // frame_time_ms = (hop_size / sample_rate) * 1000
-        // — see docs/spec/phoneme-timing-contract.toml [calculation].
-        float frameLengthMs = (float)hopSize / sampleRate * 1000f;
-        float currentTimeMs = 0f;
+        // — see docs/spec/phoneme-timing-contract.toml [calculation]. The
+        // walk is binary64, as the canonical Python one, and each entry is
+        // rounded to float32 once: a float32 cursor drifted by a few ulps per
+        // phoneme.
+        double frameLengthMs = (double)hopSize / sampleRate * 1000.0;
+        double currentTimeMs = 0.0;
         int count = phonemeIds.Length;
         var entries = new List<PhonemeTimingEntry>(count);
 
@@ -156,7 +204,7 @@ public static class TimingWriter
             // cross-runtime golden fixture. Order matters: MathF.Ceiling(-2f)
             // is -2f, so quantising before clamping would let the cursor run
             // backwards (contract: order = "clamp_then_ceil").
-            float frameDuration = MathF.Ceiling(Math.Max(0f, durations[i]));
+            double frameDuration = Math.Ceiling(Math.Max(0.0, durations[i]));
 
             // Skip special tokens (PAD=0, BOS=1, EOS=2) — advance clock only.
             if (id is 0 or 1 or 2)
@@ -165,17 +213,18 @@ public static class TimingWriter
                 continue;
             }
 
-            float startMs = currentTimeMs;
+            double startMs = currentTimeMs;
             currentTimeMs += frameDuration * frameLengthMs;
-            float endMs = currentTimeMs;
+            double endMs = currentTimeMs;
 
             string phonemeStr = ResolvePhonemeString(id, idToString);
 
+            // offsetMs: [calculation.post_trim_offset] (0 for the id/duration overloads).
             entries.Add(new PhonemeTimingEntry(
                 phonemeStr,
-                startMs,
-                endMs,
-                endMs - startMs));
+                (float)(startMs + offsetMs),
+                (float)(endMs + offsetMs),
+                (float)(endMs - startMs)));
         }
 
         return entries;

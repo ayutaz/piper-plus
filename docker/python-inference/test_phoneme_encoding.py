@@ -274,11 +274,19 @@ def test_timing_skips_pad_bos_and_eos():
     assert fed == [ids[0], 0, *ids[1:-1], 0, ids[-1]]
     assert [p["phoneme"] for p in result["phonemes"]] == ["h", "a", "]", "[", "i"]
     frame_ms = 256 / 22050 * 1000
-    # The walk is over the IDs fed, from 0 (as PiperVoice): "h" comes after
-    # BOS (1 frame), the front pad (2) and the layout's PAD (3).
+    # The walk is over the IDs fed (as PiperVoice): "h" comes after BOS
+    # (1 frame), the front pad (2) and the layout's PAD (3). The durations
+    # (120 frames) outrun the 15 frames of audio, so the trim would keep
+    # nothing and leaves the audio whole: no front cut moves the walk
+    # ([calculation.post_trim_offset]).
     assert result["phonemes"][0]["start_ms"] == pytest.approx(6 * frame_ms)
-    # The cursor walk over all 15 IDs (known_differences).
-    assert result["total_duration_ms"] == pytest.approx(sum(range(1, 16)) * frame_ms)
+    # The audio synthesize sends ([calculation.total_duration_ms]): the 15
+    # frames and the sentence silence, not the cursor walk over all 15 IDs.
+    silence = int(engine.sentence_silence * engine.sample_rate)
+    assert result["total_duration_ms"] == pytest.approx(
+        (15 * 256 + silence) / 22050 * 1000
+    )
+    assert len(engine.synthesize("はい。")) == 15 * 256 + silence
 
 
 @pytest.mark.skipif(

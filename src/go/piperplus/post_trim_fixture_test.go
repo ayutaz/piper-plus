@@ -79,7 +79,7 @@ func TestPostTrimFixture_WholeOutputIsNormalisedBeforeTheTrim(t *testing.T) {
 				t.Fatalf("expected_runs expand to %d samples, expected_length says %d", len(want), c.ExpectedLength)
 			}
 
-			got := applyPostTrim(peakNormalize(audio), c.Durations, c.WasPadded, c.FrontPad, c.BackPad, c.HopSize)
+			got, _ := applyPostTrim(peakNormalize(audio), c.Durations, c.WasPadded, c.FrontPad, c.BackPad, c.HopSize)
 
 			if !slices.Equal(got, want) {
 				t.Errorf("got %d samples (first %v), want %d samples (first %v)",

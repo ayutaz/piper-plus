@@ -132,6 +132,7 @@ on:
       - 'src/python_run/piper_plus/timing.py'
       - 'tests/fixtures/phoneme_timing/**'
       - 'scripts/regenerate_timing_fixture.py'
+      - 'scripts/regenerate_post_trim_timing_fixture.py'
       - 'docs/spec/phoneme-timing-contract.toml'
       - 'src/rust/piper-core/src/timing.rs'
       - 'src/go/piperplus/timing.go'
@@ -233,6 +234,7 @@ on:
       - 'src/python_run/piper_plus/timing.py'
       - 'tests/fixtures/phoneme_timing/**'
       - 'scripts/regenerate_timing_fixture.py'
+      - 'scripts/regenerate_post_trim_timing_fixture.py'
       - 'docs/spec/phoneme-timing-contract.toml'
       - 'src/rust/piper-core/src/timing.rs'
       - 'src/go/piperplus/timing.go'
@@ -384,6 +386,7 @@ jobs:
               - 'src/python_run/piper_plus/timing.py'
               - 'tests/fixtures/phoneme_timing/**'
               - 'scripts/regenerate_timing_fixture.py'
+              - 'scripts/regenerate_post_trim_timing_fixture.py'
               - 'docs/spec/phoneme-timing-contract.toml'
               - 'src/rust/piper-core/src/timing.rs'
               - 'src/go/piperplus/timing.go'
@@ -607,6 +610,10 @@ jobs:
       - name: "timing: golden fixture is in sync with timing.py"
         if: ${{ !cancelled() && steps.timing-install.outcome == 'success' && (github.event_name != 'pull_request' || steps.filter.outputs.timing == 'true') }}
         run: python scripts/regenerate_timing_fixture.py --check
+
+      - name: "timing: post-trim offset fixture is in sync with its generator"
+        if: ${{ !cancelled() && steps.timing-install.outcome == 'success' && (github.event_name != 'pull_request' || steps.filter.outputs.timing == 'true') }}
+        run: python scripts/regenerate_post_trim_timing_fixture.py --check
 
       # The Python loader is the reference for "v1 loaders must silently
       # accept future fields". A refactor that tightens schema validation

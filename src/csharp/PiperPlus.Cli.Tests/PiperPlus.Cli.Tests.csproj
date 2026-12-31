@@ -30,6 +30,12 @@
     <ProjectReference Include="..\PiperPlus.Cli\PiperPlus.Cli.csproj" />
   </ItemGroup>
 
+  <!-- The post-trim timing cases and their model (Issue #1447), shared with
+       PiperPlus.Core.Tests. -->
+  <ItemGroup>
+    <Compile Include="..\PiperPlus.Core.Tests\PostTrimTimingFixture.cs" Link="Shared\PostTrimTimingFixture.cs" />
+  </ItemGroup>
+
   <!-- Cross-runtime test fixtures (copied to test output, read by Tests). -->
   <ItemGroup>
     <Content Include="..\..\..\tests\fixtures\short_text\contract.json">

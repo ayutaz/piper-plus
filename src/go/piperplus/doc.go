@@ -160,10 +160,14 @@
 //	)
 //	tsv := timing.ToTSV()
 //
-// Plain text of several sentences is several inferences: walk
-// [SynthesisResult.SentenceSpans] and shift each sentence's timing by its
-// Offset (docs/spec/phoneme-timing-contract.toml [concatenation]), as the
-// CLI's --output-timing does.
+// The walk starts at the model's first sample, before the Strategy A
+// post-trim cut [SynthesisResult.FrontTrimSamples] from the front of a
+// padded short input, so shift the timestamps back by that many samples to
+// point into Audio (docs/spec/phoneme-timing-contract.toml
+// [calculation.post_trim_offset]). Plain text of several sentences is
+// several inferences: walk [SynthesisResult.SentenceSpans] and shift each
+// sentence's timing by its [SentenceSpan.TimingOffset] (Offset minus
+// FrontTrimSamples; [concatenation]), as the CLI's --output-timing does.
 //
 // # Device Selection
 //

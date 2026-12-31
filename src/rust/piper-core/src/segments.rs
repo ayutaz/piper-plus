@@ -11,6 +11,7 @@ fn empty(sample_rate: u32) -> SynthesisResult {
         durations: None,
         phoneme_ids: None,
         leading_silence_seconds: 0.0,
+        front_trim_samples: 0,
     }
 }
 
@@ -111,7 +112,7 @@ pub struct SentenceUnit {
     pub audio_samples: usize,
     /// The sentence's synthesis, its audio moved into the joined result
     /// (`audio` is empty here; `durations` / `phoneme_ids` /
-    /// `leading_silence_seconds` are the sentence's own).
+    /// `leading_silence_seconds` / `front_trim_samples` are the sentence's own).
     pub result: SynthesisResult,
 }
 
@@ -142,8 +143,8 @@ pub struct JoinedSentences {
 /// SSML (the caller checks both, as `PiperVoice::synthesize_with_params` does).
 /// The first error stops the loop; later sentences are not synthesized.
 ///
-/// The joined result keeps `durations` / `phoneme_ids` only when there is
-/// one sentence (the silence comes after them, so they still line up); with
+/// The joined result keeps `durations` / `phoneme_ids` / `front_trim_samples`
+/// only when there is one sentence (the silence comes after them, so they still line up); with
 /// more there is no single duration tensor and none is made up. Use
 /// `PiperVoice::synthesize_with_timing` for the timing of the joined audio.
 ///
@@ -184,6 +185,9 @@ where
     if let [only] = units.as_slice() {
         out.durations = only.result.durations.clone();
         out.phoneme_ids = only.result.phoneme_ids.clone();
+        // The durations walk the model's audio; the post-trim cut this much
+        // from its head (`[calculation.post_trim_offset]`, #1447).
+        out.front_trim_samples = only.result.front_trim_samples;
     }
     // The silence at the head of the joined audio is the first sentence's
     // Strategy C lead.

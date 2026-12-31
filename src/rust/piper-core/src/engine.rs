@@ -490,6 +490,17 @@ pub struct SynthesisResult {
     /// パディング導入で生じ、#697 と同じ「timing と実ストリームの対応」
     /// の問題)。
     pub leading_silence_seconds: f64,
+    /// post-trim がこの推論の音声の**先頭から**削ったサンプル数。
+    ///
+    /// `durations` / `phoneme_ids` はモデルの音声 (trim 前) に対応する。
+    /// Strategy A の durations による trim が効いたときは BOS と前の pad の
+    /// 分 (`int(sum(durations[0..1 + front_pad]) * hop)`) が音声の頭から
+    /// 消えるので、durations を先頭から歩いた timing はこの分だけ遅れる。
+    /// timing をこの結果の音声の位置として使う呼び出し元は、各エントリを
+    /// この分だけ前にずらす (`docs/spec/phoneme-timing-contract.toml`
+    /// `[calculation.post_trim_offset]`、Issue #1447)。それ以外の trim
+    /// (EOS の区間・後ろの pad) は末尾だけを削るので 0。
+    pub front_trim_samples: usize,
 }
 
 impl SynthesisResult {
@@ -656,15 +667,39 @@ pub fn trim_padding_by_durations(
     hop_size: u32,
     eos_max_frames: usize,
 ) -> Vec<i16> {
+    match padding_trim_range(
+        audio.len(),
+        durations,
+        front_pad,
+        back_pad,
+        hop_size,
+        eos_max_frames,
+    ) {
+        Some((start, end)) => audio[start..end].to_vec(),
+        None => audio.to_vec(),
+    }
+}
+
+/// [`trim_padding_by_durations`] が残す区間 `start..end`。trim しない
+/// (入力をそのまま返す) ときは `None`。`start` が音声の先頭から削る
+/// サンプル数 ([`SynthesisResult::front_trim_samples`])。
+fn padding_trim_range(
+    total: usize,
+    durations: &[f32],
+    front_pad: usize,
+    back_pad: usize,
+    hop_size: u32,
+    eos_max_frames: usize,
+) -> Option<(usize, usize)> {
     if front_pad == 0 && back_pad == 0 {
-        return audio.to_vec();
+        return None;
     }
     if durations.is_empty() || hop_size == 0 {
-        return audio.to_vec();
+        return None;
     }
     let expected_len = 1 + front_pad + back_pad + 1; // BOS + pads + EOS
     if durations.len() < expected_len {
-        return audio.to_vec();
+        return None;
     }
 
     let hop = hop_size as f32;
@@ -686,16 +721,16 @@ pub fn trim_padding_by_durations(
     let eos_excess = (eos_frames - eos_max_frames as f32).max(0.0);
     let back_samples = back_pad_samples + (eos_excess * hop) as i64;
 
-    let total = audio.len() as i64;
+    let total = total as i64;
     let start = front_samples.max(0);
     let mut end = total - back_samples;
     if end < start {
         end = start;
     }
     if start >= total || end <= 0 || start >= end {
-        return audio.to_vec();
+        return None;
     }
-    audio[start as usize..end as usize].to_vec()
+    Some((start as usize, end as usize))
 }
 
 /// Tier 1 workaround for Issue #499: trim the EOS region from the tail for
@@ -828,18 +863,52 @@ pub fn apply_post_trim(
     back_pad: usize,
     hop_size: u32,
 ) -> Vec<i16> {
+    apply_post_trim_with_front_trim(
+        audio_i16_raw,
+        padded_durations,
+        was_padded,
+        front_pad,
+        back_pad,
+        hop_size,
+    )
+    .0
+}
+
+/// [`apply_post_trim`] と同じ trim をかけ、trim 後の音声と、音声の**先頭から**
+/// 削ったサンプル数 ([`SynthesisResult::front_trim_samples`]) を返す。
+///
+/// 先頭を削るのは Strategy A の durations による trim だけ (BOS + 前の pad)。
+/// EOS の区間の trim は末尾だけなので 0。durations が無いときの RMS
+/// フォールバックは timing を作らないので 0 とする
+/// (`docs/spec/phoneme-timing-contract.toml` `[calculation.post_trim_offset]`)。
+pub fn apply_post_trim_with_front_trim(
+    audio_i16_raw: Vec<i16>,
+    padded_durations: Option<&[f32]>,
+    was_padded: bool,
+    front_pad: usize,
+    back_pad: usize,
+    hop_size: u32,
+) -> (Vec<i16>, usize) {
     if was_padded {
         if let Some(durs) = padded_durations {
-            trim_padding_by_durations(
-                &audio_i16_raw,
+            match padding_trim_range(
+                audio_i16_raw.len(),
                 durs,
                 front_pad,
                 back_pad,
                 hop_size,
                 TRIM_EOS_MAX_FRAMES,
-            )
+            ) {
+                Some((start, end)) => {
+                    let mut buf = audio_i16_raw;
+                    buf.truncate(end);
+                    buf.drain(..start);
+                    (buf, start)
+                }
+                None => (audio_i16_raw, 0),
+            }
         } else {
-            trim_silence(&audio_i16_raw)
+            (trim_silence(&audio_i16_raw), 0)
         }
     } else if let Some(durs) = padded_durations {
         // Tier 1 workaround for Issue #499: even without short-text
@@ -863,9 +932,74 @@ pub fn apply_post_trim(
                 buf.truncate(buf.len() - trim);
             }
         }
-        buf
+        (buf, 0)
     } else {
-        audio_i16_raw
+        (audio_i16_raw, 0)
+    }
+}
+
+/// 1 回の推論の出力 (float32 の音声と padding 後の ID 列に対する durations)
+/// から [`SynthesisResult`] を作る: int16 へピーク正規化してから
+/// [`apply_post_trim`] で Strategy A / EOS の post-trim をかける。
+///
+/// `OnnxEngine::synthesize` が ONNX session の実行の直後に呼ぶ本番経路。
+/// モデル無しで共通 fixture を通せるよう切り出してある
+/// (`tests/test_post_trim_timing_offset.rs`)。`phoneme_ids_fed` は実際に
+/// 推論へ渡した ID 列 (padding 後) で、`padded_durations` と同じ長さ。
+///
+/// Public only so that the tests can run it with a fake model output; use
+/// [`OnnxEngine::synthesize`].
+#[doc(hidden)]
+pub fn finish_inference(
+    audio: &[f32],
+    padded_durations: Option<Vec<f32>>,
+    phoneme_ids_fed: Vec<i64>,
+    was_padded: bool,
+    front_pad: usize,
+    back_pad: usize,
+    hop_size: u32,
+    sample_rate: u32,
+    infer_seconds: f64,
+) -> SynthesisResult {
+    // float32 -> int16 ピーク正規化 (post-trim より前、#1084)
+    let audio_i16_raw = audio_float_to_int16(audio);
+
+    // --- Strategy A (post-trim): padding 由来の音声を除去 ---
+    // durations が利用可能なら精密 trim、なければ RMS フォールバック。
+    let raw_len = audio_i16_raw.len();
+    let (audio_i16, front_trim_samples) = apply_post_trim_with_front_trim(
+        audio_i16_raw,
+        padded_durations.as_deref(),
+        was_padded,
+        front_pad,
+        back_pad,
+        hop_size,
+    );
+    if was_padded {
+        tracing::debug!(
+            "Short text trim: {} -> {} samples",
+            raw_len,
+            audio_i16.len()
+        );
+    }
+    let audio_seconds = audio_i16.len() as f64 / f64::from(sample_rate);
+
+    // durations は padding 後の長さのまま返す。以前は original 長へ
+    // `truncate` していたが、padded layout は
+    // `[BOS, front_pad.., body.., back_pad.., EOS]` なので**先頭から**
+    // 切り詰めると body が front_pad 個ずれ、index 対応で音素名を
+    // 引き当てると発話音素が pad の duration を受け取る (#656 / #689)。
+    // 呼び出し側が index 対応できるよう、実際に推論へ渡した ID 列を
+    // `phoneme_ids` として同じ長さで併せて返す。
+    SynthesisResult {
+        audio: audio_i16,
+        sample_rate,
+        infer_seconds,
+        audio_seconds,
+        durations: padded_durations,
+        phoneme_ids: Some(phoneme_ids_fed),
+        leading_silence_seconds: 0.0,
+        front_trim_samples,
     }
 }
 
@@ -1539,13 +1673,9 @@ impl OnnxEngine {
         // 名前で読み、float32 でなければ `piper-plus: output: wrong-dtype`。
         let audio_slice = extract_audio_output(&outputs)?;
 
-        // float32 -> int16 ピーク正規化
-        let audio_i16_raw = audio_float_to_int16(audio_slice);
-
         // --- duration テンソル抽出 (post-trim より前) ---
         // padded sequence の durations を保持して `trim_padding_by_durations`
         // から正確に padding 範囲を切り出すために必要。
-        // 呼び出し側へ返す `durations` は後で original 長に切り詰める。
         // durations は名前で読む。float32 でなければ警告して無いものとして扱う
         // (`piper-plus: durations: wrong-dtype`、timing も durations による trim もしない)。
         let padded_durations: Option<Vec<f32>> = if self.capabilities.has_duration_output {
@@ -1562,44 +1692,17 @@ impl OnnxEngine {
             None
         };
 
-        // --- Strategy A (post-trim): padding 由来の音声を除去 ---
-        // durations が利用可能なら精密 trim、なければ RMS フォールバック。
-        let raw_len = audio_i16_raw.len();
-        let audio_i16 = apply_post_trim(
-            audio_i16_raw,
-            padded_durations.as_deref(),
+        Ok(finish_inference(
+            audio_slice,
+            padded_durations,
+            ids_used,
             was_padded,
             front_pad,
             back_pad,
             self.hop_size,
-        );
-        if was_padded {
-            tracing::debug!(
-                "Short text trim: {} -> {} samples",
-                raw_len,
-                audio_i16.len()
-            );
-        }
-        let audio_seconds = audio_i16.len() as f64 / self.sample_rate as f64;
-
-        // durations は padding 後の長さのまま返す。以前は original 長へ
-        // `truncate` していたが、padded layout は
-        // `[BOS, front_pad.., body.., back_pad.., EOS]` なので**先頭から**
-        // 切り詰めると body が front_pad 個ずれ、index 対応で音素名を
-        // 引き当てると発話音素が pad の duration を受け取る (#656 / #689)。
-        // 呼び出し側が index 対応できるよう、実際に推論へ渡した ID 列を
-        // `phoneme_ids` として同じ長さで併せて返す。
-        let durations = padded_durations;
-
-        Ok(SynthesisResult {
-            audio: audio_i16,
-            sample_rate: self.sample_rate,
+            self.sample_rate,
             infer_seconds,
-            audio_seconds,
-            durations,
-            phoneme_ids: Some(ids_used),
-            leading_silence_seconds: 0.0,
-        })
+        ))
     }
 
     /// ORT グラフ最適化キャッシュを温める。
@@ -1836,6 +1939,7 @@ mod tests {
             durations: None,
             phoneme_ids: None,
             leading_silence_seconds: 0.0,
+            front_trim_samples: 0,
         };
         assert!((result.real_time_factor() - 0.5).abs() < 1e-6);
     }
@@ -1850,6 +1954,7 @@ mod tests {
             durations: None,
             phoneme_ids: None,
             leading_silence_seconds: 0.0,
+            front_trim_samples: 0,
         };
         assert!((result.real_time_factor()).abs() < 1e-6);
     }
@@ -1935,6 +2040,7 @@ mod tests {
             durations: Some(vec![1.0, 2.0, 3.0]),
             phoneme_ids: Some(vec![1, 8, 2]),
             leading_silence_seconds: 0.0,
+            front_trim_samples: 0,
         };
         let durations = result.durations.as_ref().unwrap();
         assert_eq!(durations.len(), 3);
@@ -1954,6 +2060,7 @@ mod tests {
             durations: None,
             phoneme_ids: None,
             leading_silence_seconds: 0.0,
+            front_trim_samples: 0,
         };
         assert!((result.real_time_factor() - 0.0).abs() < 1e-6);
     }
