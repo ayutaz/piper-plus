@@ -163,6 +163,8 @@ ignore_errors = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Keep only failing tests' temporary directories (see the root pytest.ini).
+tmp_path_retention_policy = "failed"
 # g2p package は coverage 80% を維持する。
 # 補足テスト (test_coverage_supplemental.py) と omit 拡張で実測 ~85% を確保し、
 # 80% 閾値に対して margin を持たせている。
