@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798699610885,
+  "lastUpdate": 1798709149691,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -7392,6 +7392,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 228.3,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "ddced5171b350f238cbe5bd9710212c66e9c747a",
+          "message": "fix: shift phoneme timing by the post-trim front cut in every runtime (#1561)\n\n* fix: shift phoneme timing by the post-trim front cut in every runtime\n\nA padded short sentence (Strategy A) is cut at the front by the BOS and\nfront padding frames, but the timing walked the fed ids from the start of\nthe uncut audio, so every entry came that much too late (Issue #1447).\n\n- Contract [calculation.post_trim_offset] (spec_version 1.3) and the\n  shared fixture tests/fixtures/phoneme_timing/post_trim_offset_cases.json,\n  generated from the training-side trim\n  (scripts/regenerate_post_trim_timing_fixture.py).\n- Python runtime, Rust, Go, C#, C++ and WASM subtract the front cut and\n  walk the padded ids with the durations of the same length; the tests go\n  through each CLI / public API.\n- Docker python-inference POST /api/phoneme-timing gets the shift, the\n  ceil'd frame walk and total_duration_ms as the delivered audio.\n- The training-side trim (infer_onnx, Docker, WebUI) also cuts the BOS\n  region when no front padding was added, as the runtimes do since #688.\n- The gate regex of check_special_ids_parity.py and the Rust core caller\n  of short-text-contract.toml follow the new code.\n\n* test: follow the timing gate tests to the double C# formula and new step\n\n- The C# timing walk now uses a double frame length, so the mutation\n  test's anchor line moved; point it at the current line.\n- The post-trim fixture check runs after the timing install like the\n  golden fixture check; allow it after the installs.",
+          "timestamp": "2026-12-31T17:56:58+09:00",
+          "tree_id": "811807b503b3e8682364ca8250eec060a18d6b4c",
+          "url": "https://github.com/ayutaz/piper-plus/commit/ddced5171b350f238cbe5bd9710212c66e9c747a"
+        },
+        "date": 1798709147884,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0484,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 12.2,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 12.8,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 484.2,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 227.7,
             "unit": "MB"
           },
           {
