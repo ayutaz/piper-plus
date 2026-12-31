@@ -171,8 +171,8 @@ CASES: list[dict] = [
     {
         "name": "empty",
         "note": (
-            "empty in, empty out (the canonical numpy code raises on an empty "
-            "array; every runtime returns an empty buffer)"
+            "empty in, empty out (the canonical returns an empty buffer, as "
+            "every runtime does)"
         ),
         "input": [],
     },
@@ -191,12 +191,11 @@ def build() -> dict:
     for case in CASES:
         samples = [float(x) for x in case["input"]]
         _check_float32_exact(case["name"], samples)
-        if samples:
-            expected = canonical(np.asarray(samples, dtype=np.float32))
-            assert expected.dtype == np.int16, expected.dtype
-            expected_list = [int(v) for v in expected]
-        else:
-            expected_list = []
+        # The empty case goes through the canonical too: it returns an empty
+        # buffer since it stopped raising on an empty array.
+        expected = canonical(np.asarray(samples, dtype=np.float32))
+        assert expected.dtype == np.int16, expected.dtype
+        expected_list = [int(v) for v in expected]
         differs = _float64_formula(samples) != expected_list
         if case.get("distinguishes_float64", False) != differs:
             raise SystemExit(
