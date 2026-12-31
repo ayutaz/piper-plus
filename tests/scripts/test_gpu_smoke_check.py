@@ -135,3 +135,36 @@ def test_feed_follows_the_model_inputs():
     assert feed["prosody_features"].shape == (1, 12, 3)
     with pytest.raises(ValueError, match="unknown input"):
         gsc.synthesis_feed([_Input("mystery", "tensor(float)", [1])], 60, 12)
+
+
+def test_feed_of_the_legacy_256_wide_embedding_with_its_mask():
+    """The legacy tsukuyomi ONNX (v1.12 voice cloning) declares a 256-wide
+    speaker_embedding and speaker_embedding_mask; a symbolic width takes
+    config.json's speaker_embedding_dim (onnx-io-signature.toml)."""
+
+    class _Input:
+        def __init__(self, name, type_, shape):
+            self.name, self.type, self.shape = name, type_, shape
+
+    base = [
+        _Input("input", "tensor(int64)", ["batch_size", "phonemes"]),
+        _Input("input_lengths", "tensor(int64)", ["batch_size"]),
+        _Input("scales", "tensor(float)", [3]),
+        _Input("sid", "tensor(int64)", ["batch_size"]),
+        _Input("speaker_embedding_mask", "tensor(int64)", ["batch_size", 1]),
+    ]
+    legacy = [*base, _Input("speaker_embedding", "tensor(float)", ["batch_size", 256])]
+    feed = gsc.synthesis_feed(legacy, num_symbols=60, length=12)
+    assert set(feed) == {i.name for i in legacy}
+    assert feed["speaker_embedding"].shape == (1, 256)
+    assert feed["speaker_embedding_mask"].dtype.name == "int64"
+    assert feed["speaker_embedding_mask"].tolist() == [[1]]
+    assert feed["sid"].tolist() == [0]
+
+    symbolic = [*base, _Input("speaker_embedding", "tensor(float)", ["b", "dim"])]
+    feed = gsc.synthesis_feed(
+        symbolic, num_symbols=60, length=12, speaker_embedding_dim=192
+    )
+    assert feed["speaker_embedding"].shape == (1, 192)
+    with pytest.raises(ValueError, match="dim-unknown"):
+        gsc.synthesis_feed(symbolic, num_symbols=60, length=12)

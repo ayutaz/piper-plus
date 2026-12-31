@@ -25,6 +25,15 @@ Usage::
         --variants baseline,flow-3,dec-nfft32+flow-3,fullband-256+flow-2
 
 Writes ``<out-dir>/<variant>.onnx``, ``report.json`` and ``report.md``.
+
+``--extra-onnx NAME=PATH`` also times an existing model of any kind of
+``docs/spec/onnx-io-signature.toml`` (the legacy 256-wide embedding with its
+mask, ``sid``, ...). Like the runtimes, it is fed only the inputs its graph
+declares (``ort_utils.build_conditioning_feed``), with the embedding width
+resolved when it loads (the graph's static width, else config.json's
+``speaker_embedding_dim``). config.json is the one the runtimes would load:
+``<PATH>.json``, else ``config.json`` beside it. The phoneme ids are shared
+by every model and stay below the smallest ``num_symbols``.
 """
 
 from __future__ import annotations
@@ -53,6 +62,13 @@ SAMPLE_RATE = 22050
 HOP_LENGTH = 256
 DEFAULT_SCALES = (0.667, 1.0, 0.8)
 DEFAULT_VARIANTS = "baseline,flow-3,dec-nfft32+flow-3,fullband-256+flow-2"
+# Inputs this tool can feed: the phoneme side (the same for every model) and
+# the conditioning a graph may declare (build_conditioning_feed).
+PHONEME_INPUTS = ("input", "input_lengths", "scales", "prosody_features")
+CONDITIONING_INPUTS = ("sid", "lid", "speaker_embedding", "speaker_embedding_mask")
+# Width of the zero-shot exports (CAM++); only used to keep the phoneme ids of
+# earlier reports (make_feeds).
+_ZERO_SHOT_EMBEDDING_DIM = 192
 
 # SynthesizerTrn as training builds it today for the 6-language zero-shot
 # base (``__main__.py`` --quality medium; VitsModel defaults; num_symbols 173,
@@ -390,25 +406,130 @@ def make_feeds(
     n_vocab: int,
     scales: tuple[float, float, float] = DEFAULT_SCALES,
 ) -> dict[str, dict[str, np.ndarray]]:
-    """One feed per phoneme count, with every input a shipped model may take."""
+    """The phoneme-side inputs (``PHONEME_INPUTS``) per phoneme count.
+
+    The same for every model; :func:`feed_for_session` keeps the ones a
+    graph declares and adds the conditioning it declares.
+    """
     rng = np.random.default_rng(seed)
-    embedding = rng.standard_normal(192).astype(np.float32)
-    embedding /= np.linalg.norm(embedding)
+    # The speaker embedding was the first draw of this generator; it now has
+    # its own (speaker_embedding_for). Skipping it keeps the phoneme ids.
+    rng.standard_normal(_ZERO_SHOT_EMBEDDING_DIM)
     feeds = {}
     for n in lengths:
         feeds[f"{n}ph"] = {
             "input": rng.integers(1, n_vocab, size=(1, n), dtype=np.int64),
             "input_lengths": np.asarray([n], dtype=np.int64),
             "scales": np.asarray(scales, dtype=np.float32),
-            "speaker_embedding": embedding[None],
-            "lid": np.asarray([0], dtype=np.int64),
             "prosody_features": np.zeros((1, n, 3), dtype=np.int64),
         }
     return feeds
 
 
-def _feed_for(session, feed: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
-    return {i.name: feed[i.name] for i in session.get_inputs()}
+def speaker_embedding_for(seed: int, width: int) -> np.ndarray:
+    """A unit-norm embedding of ``width`` values drawn from ``seed``."""
+    embedding = np.random.default_rng(seed).standard_normal(width).astype(np.float32)
+    return embedding / np.linalg.norm(embedding)
+
+
+def find_config(path: Path) -> Path | None:
+    """config.json the runtimes load with ``path``: ``<path>.json``, else
+    ``config.json`` beside it; ``None`` when neither is a file."""
+    for candidate in (Path(f"{path}.json"), path.parent / "config.json"):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def feed_for_session(
+    session,
+    phoneme_feed: dict[str, np.ndarray],
+    *,
+    seed: int,
+    speaker_embedding_dim: int | None,
+) -> dict[str, np.ndarray]:
+    """Exactly the inputs ``session`` declares (onnx-io-signature.toml
+    ``[runtime_feed]``).
+
+    The phoneme side comes from ``phoneme_feed``; ``sid`` / ``lid`` are 0,
+    ``speaker_embedding`` is :func:`speaker_embedding_for` at
+    ``speaker_embedding_dim`` (resolved when the model was loaded) and the
+    mask, when declared, is 1 (the embedding is used). An input outside
+    ``PHONEME_INPUTS`` / ``CONDITIONING_INPUTS`` raises ``ValueError``.
+    """
+    from ..ort_utils import (  # noqa: PLC0415
+        build_conditioning_feed,
+        declared_input_names,
+    )
+
+    names = declared_input_names(session)
+    unknown = sorted(names - {*PHONEME_INPUTS, *CONDITIONING_INPUTS})
+    if unknown:
+        raise ValueError(
+            f"the model declares inputs this tool cannot feed: {unknown} "
+            f"(known: {[*PHONEME_INPUTS, *CONDITIONING_INPUTS]})"
+        )
+    feed = {name: phoneme_feed[name] for name in PHONEME_INPUTS if name in names}
+    embedding = (
+        None
+        if speaker_embedding_dim is None
+        else speaker_embedding_for(seed, speaker_embedding_dim)
+    )
+    feed.update(
+        build_conditioning_feed(
+            session,
+            language_id=0,
+            speaker_embedding=embedding,
+            speaker_embedding_dim=speaker_embedding_dim,
+        )
+    )
+    return feed
+
+
+def build_model_feeds(
+    paths: dict[str, Path],
+    feeds: dict[str, dict],
+    *,
+    seed: int,
+    configs: dict[str, dict | None] | None = None,
+) -> dict[str, dict]:
+    """Per model: ``feeds`` (label -> the feed its graph declares) and the
+    ``speaker_embedding_dim`` resolved from the graph and ``configs[name]``.
+
+    A model that cannot be fed raises ``ValueError`` naming it.
+    """
+    from ..ort_utils import (  # noqa: PLC0415
+        onnxruntime,
+        resolve_session_speaker_embedding_dim,
+    )
+
+    configs = configs or {}
+    result = {}
+    for name, path in paths.items():
+        session = onnxruntime.InferenceSession(
+            str(path), providers=["CPUExecutionProvider"]
+        )
+        try:
+            dim = resolve_session_speaker_embedding_dim(session, configs.get(name))
+            per_label = {
+                label: feed_for_session(
+                    session, feed, seed=seed, speaker_embedding_dim=dim
+                )
+                for label, feed in feeds.items()
+            }
+        except ValueError as exc:
+            raise ValueError(f"{name} ({path}): {exc}") from None
+        result[name] = {"feeds": per_label, "speaker_embedding_dim": dim}
+        del session
+    return result
+
+
+def describe_feed(feed: dict[str, np.ndarray]) -> dict:
+    """``{input: {"dtype", "shape"}}`` of one feed, for the report."""
+    return {
+        name: {"dtype": str(value.dtype), "shape": list(value.shape)}
+        for name, value in feed.items()
+    }
 
 
 def summarize(seconds: list[float]) -> dict:
@@ -424,13 +545,16 @@ def summarize(seconds: list[float]) -> dict:
 
 def bench(
     paths: dict[str, Path],
-    feeds: dict[str, dict],
+    feeds: dict[str, dict[str, dict]],
     *,
     threads: int | None,
     warmup: int,
     runs: int,
 ) -> dict:
-    """Round-robin timing, so that drift of the machine hits every model alike."""
+    """Round-robin timing, so that drift of the machine hits every model alike.
+
+    ``feeds[name][label]`` is the feed of model ``name`` (build_model_feeds).
+    """
     from ..ort_utils import create_session_options, onnxruntime  # noqa: PLC0415
 
     sessions = {}
@@ -440,10 +564,9 @@ def bench(
         sessions[name] = onnxruntime.InferenceSession(
             str(path), opts, providers=["CPUExecutionProvider"]
         )
+    labels = list(next(iter(feeds.values())))
     model_feeds = {
-        (name, label): _feed_for(sess, feed)
-        for name, sess in sessions.items()
-        for label, feed in feeds.items()
+        (name, label): feeds[name][label] for name in sessions for label in labels
     }
     samples_out = {}
     for (name, label), feed in model_feeds.items():
@@ -455,7 +578,7 @@ def bench(
     order = list(sessions)
     for r in range(runs):
         for name in order[r % len(order) :] + order[: r % len(order)]:
-            for label in feeds:
+            for label in labels:
                 feed = model_feeds[(name, label)]
                 t0 = time.perf_counter()
                 sessions[name].run(["output"], feed)
@@ -463,7 +586,8 @@ def bench(
     result: dict = {}
     for name in sessions:
         result[name] = {}
-        for label, feed in feeds.items():
+        for label in labels:
+            feed = model_feeds[(name, label)]
             stats = summarize(samples[(name, label)])
             n_out = samples_out[(name, label)]
             audio_s = n_out / SAMPLE_RATE
@@ -559,7 +683,8 @@ def measure_memory(
     runs: int,
     repeats: int,
 ) -> dict:
-    """Peak memory of fresh processes that load ``path`` and run ``feeds``.
+    """Peak memory of fresh processes that load ``path`` and run ``feeds``
+    (label -> the feed the model declares, build_model_feeds).
 
     ``model_delta_bytes`` is the growth from just before the session is
     created to the end of inference: what the model adds to a host process.
@@ -707,6 +832,12 @@ def render_markdown(report: dict) -> str:
     for name, v in variants.items():
         ops = v.get("nonstandard_ops")
         extra = "" if not ops else f" — 標準外の演算: {', '.join(ops)}"
+        fed = ", ".join(
+            f"{k} {'x'.join(str(d) for d in i['shape'])}"
+            for k, i in v.get("fed_inputs", {}).items()
+        )
+        if fed:
+            extra += f" — 入力: {fed}"
         lines.append(f"- `{name}`: {v['description']}{extra}")
     cond = report["conditions"]
     lines += [
@@ -718,7 +849,8 @@ def render_markdown(report: dict) -> str:
         "(`ort_utils.create_session_options`)",
         f"- warmup {cond['warmup']} 回、計測 {cond['runs']} 回 (全構成を交互に)",
         f"- 音素数 {cond['phoneme_lengths']}、1 音素 {cond['frames_per_phoneme']} "
-        f"フレーム (hop {HOP_LENGTH}、{SAMPLE_RATE} Hz)、scales {cond['scales']}",
+        f"フレーム (hop {HOP_LENGTH}、{SAMPLE_RATE} Hz)、scales {cond['scales']}、"
+        f"音素 ID 1..{cond['n_vocab'] - 1} の乱数 (全モデルで同じ)",
         f"- seed {cond['seed']}、ONNX opset {cond['opset']}、FP16、"
         f"torch {cond['torch']}、onnx {cond['onnx']}",
         f"- {cond['platform']} / {cond['machine']} / 論理 CPU {cond['cpu_count']}、"
@@ -858,18 +990,49 @@ def main(argv: list[str] | None = None) -> None:
             file=sys.stderr,
         )
         del model_g
+    from ..ort_utils import config_num_symbols, load_config_json  # noqa: PLC0415
+
+    configs: dict[str, dict | None] = {}
+    vocab_sizes = [args.base["n_vocab"]] if args.specs else []
     for name, path in args.extra.items():
         paths[name] = path
+        config_path = find_config(path)
+        try:
+            configs[name] = (
+                None if config_path is None else load_config_json(config_path)
+            )
+        except ValueError as exc:
+            raise SystemExit(f"{name} ({path}): {exc}") from None
+        num_symbols = config_num_symbols(configs[name])
+        if num_symbols is not None:
+            vocab_sizes.append(num_symbols)
         report["variants"][name] = {
             "description": f"既存の ONNX: {path}",
+            "config": None if config_path is None else str(config_path),
             "onnx_fp16_bytes": path.stat().st_size,
         }
+    # Shared ids must be valid for every model; without any number (only
+    # extra models, no config) the dev base's vocabulary is assumed.
+    n_vocab = min(vocab_sizes) if vocab_sizes else args.base["n_vocab"]
 
-    feeds = make_feeds(
-        args.phoneme_lengths, seed=args.seed, n_vocab=args.base["n_vocab"]
-    )
+    feeds = make_feeds(args.phoneme_lengths, seed=args.seed, n_vocab=n_vocab)
+    try:
+        prepared = build_model_feeds(paths, feeds, seed=args.seed, configs=configs)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
+    model_feeds = {name: p["feeds"] for name, p in prepared.items()}
+    for name, p in prepared.items():
+        first = next(iter(p["feeds"].values()))
+        mask = first.get("speaker_embedding_mask")
+        report["variants"][name].update(
+            {
+                "fed_inputs": describe_feed(first),
+                "speaker_embedding_dim": p["speaker_embedding_dim"],
+                "speaker_embedding_mask": None if mask is None else int(mask[0, 0]),
+            }
+        )
     timing = bench(
-        paths, feeds, threads=args.threads, warmup=args.warmup, runs=args.runs
+        paths, model_feeds, threads=args.threads, warmup=args.warmup, runs=args.runs
     )
     for name, per_input in timing["variants"].items():
         report["variants"][name]["latency"] = per_input
@@ -877,7 +1040,7 @@ def main(argv: list[str] | None = None) -> None:
         for name, path in paths.items():
             report["variants"][name]["memory"] = measure_memory(
                 path,
-                feeds,
+                model_feeds[name],
                 threads=timing["intra_op_threads"],
                 warmup=1,
                 runs=2,
@@ -887,6 +1050,7 @@ def main(argv: list[str] | None = None) -> None:
         "seed": args.seed,
         "frames_per_phoneme": args.frames_per_phoneme,
         "phoneme_lengths": args.phoneme_lengths,
+        "n_vocab": n_vocab,
         "scales": list(DEFAULT_SCALES),
         "warmup": args.warmup,
         "runs": args.runs,
