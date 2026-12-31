@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798723249074,
+  "lastUpdate": 1798759652391,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -7500,6 +7500,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 229,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "7470cb7a6c7c3a03a6a618fc40696e75fd1db001",
+          "message": "fix(train): remap question rows and letter-encoded tokens with aliases (#1566)\n\nphoneme_aliases remap stopped with \"row is not reproduced by the original\nmap\" on two kinds of rows of a multilingual dataset:\n\n- question rows: the preprocess strips the '?' EOS from the stored\n  phonemes and only passes it to the encoder, so neither '$' nor the last\n  stored token reproduced the ids\n- rows with a token that has no PUA symbol (ja 'fy'): PiperEncoder encodes\n  it letter by letter, while remap looked the whole token up\n\nLook tokens up per PUA symbol as PiperEncoder does and try the stripped\nEOS markers too. '?!', '?.' and '?~' rows keep ending in '$' (#1147).\nFound in the #1449 alias experiment.",
+          "timestamp": "2027-01-01T08:19:27+09:00",
+          "tree_id": "244365aae9193eaa8f769719aa57062151c2688b",
+          "url": "https://github.com/ayutaz/piper-plus/commit/7470cb7a6c7c3a03a6a618fc40696e75fd1db001"
+        },
+        "date": 1798759649965,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0502,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 12.7,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 13.6,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 450.5,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 226.9,
             "unit": "MB"
           },
           {
