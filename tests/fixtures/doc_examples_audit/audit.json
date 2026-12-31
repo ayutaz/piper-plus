@@ -71,6 +71,30 @@
     },
     {
       "file": "docs/benchmark-mos.md",
+      "language_raw": "text",
+      "language": "unknown",
+      "category": "skip_warranted",
+      "suggested_action": "route_via_language_alias_table",
+      "placeholders_detected": [],
+      "directives_detected": [
+        "unknown_language"
+      ],
+      "env_dependencies": [],
+      "hash_sha1": "d421514cf308760deccb4bbcc20c35ac61181361"
+    },
+    {
+      "file": "docs/benchmark-mos.md",
+      "language_raw": "bash",
+      "language": "bash",
+      "category": "executable",
+      "suggested_action": "execution_gate_candidate",
+      "placeholders_detected": [],
+      "directives_detected": [],
+      "env_dependencies": [],
+      "hash_sha1": "333a2497f5d7bee9de9b493a86f0ba4fb8db1904"
+    },
+    {
+      "file": "docs/benchmark-mos.md",
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -3610,6 +3634,17 @@
     },
     {
       "file": "docs/guides/training/training-guide.md",
+      "language_raw": "sh",
+      "language": "bash",
+      "category": "executable",
+      "suggested_action": "execution_gate_candidate",
+      "placeholders_detected": [],
+      "directives_detected": [],
+      "env_dependencies": [],
+      "hash_sha1": "4e963e4702ad87120ac043c9afdcdc160a9e051c"
+    },
+    {
+      "file": "docs/guides/training/training-guide.md",
       "language_raw": "bash",
       "language": "bash",
       "category": "skip_warranted",
@@ -4002,6 +4037,17 @@
         "CUDA_VISIBLE_DEVICES"
       ],
       "hash_sha1": "54c9c7a8a60c025b3506c48d43d2f1590bbda176"
+    },
+    {
+      "file": "docs/guides/training/training-guide.md",
+      "language_raw": "sh",
+      "language": "bash",
+      "category": "executable",
+      "suggested_action": "execution_gate_candidate",
+      "placeholders_detected": [],
+      "directives_detected": [],
+      "env_dependencies": [],
+      "hash_sha1": "50cc7d3c01dfb56d6d0625a9fafe3c56d6e3e77b"
     },
     {
       "file": "docs/guides/training/training-guide.md",

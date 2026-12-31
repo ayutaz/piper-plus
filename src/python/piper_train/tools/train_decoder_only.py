@@ -18,6 +18,18 @@ the decoder, and only the decoder, on top of the frozen rest of a checkpoint:
 - start: the checkpoint's EMA decoder and EMA ``spk_proj`` (what an export
   uses), the checkpoint's MPD, fresh AdamW states.
 
+``--band-split-mrd`` (off by default) adds the band-split multi-resolution
+discriminator of ``--band-split-mrd`` in full training
+(``vits.band_split_discriminator``, issue #1446) next to the MPD: its
+adversarial + feature-matching loss, times ``--c-band-split-mrd``, joins the
+decoder loss, and it trains in the discriminator optimizer after the MPD.
+It continues from the checkpoint's ``model_d_bmrd.*`` when the checkpoint
+has them and starts fresh (seeded with ``--seed``) otherwise; the run file
+keeps it for a resume. It is training-only: export-checkpoint writes the
+base's ``model_d_bmrd.*`` as the base had them (none if it had none), and
+the ONNX does not change. Off, the losses, the optimizers, the run file and
+the export are those of the tool without the option.
+
 ``--pqmf-bank canonical`` replaces the checkpoint's bank before training
 (``--pqmf-bank checkpoint`` keeps it, the control run: the same extra
 training without the bank change). The switch is recorded in the run file and
@@ -34,9 +46,10 @@ Sub-commands::
 
 The research version (branch ``feat/zero-shot-speaker-identity``,
 ``docs/design/zero-shot-decoder-p1-design-2026-10-29.md`` section 5) also had
-a band-split MRD, decoder variants, prior-path latents and its own data
-preparation. Only what the bank comparison needs is kept here; it reads the
-normal training dataset (``dataset.jsonl`` with cached audio, spectrograms
+a speaker-conditioned MRD, a full-band STFT loss, decoder variants,
+prior-path latents and its own data preparation. Only what the bank
+comparison and the band-split MRD need is kept here; it reads the normal
+training dataset (``dataset.jsonl`` with cached audio, spectrograms
 and speaker embeddings).
 """
 
@@ -57,11 +70,28 @@ from torch.nn import functional as F
 
 
 _LOGGER = logging.getLogger("piper_train.tools.train_decoder_only")
+# As DEFAULT_C_BAND_SPLIT_MRD of piper_train.__main__ (full training).
+DEFAULT_C_BAND_SPLIT_MRD = 1.0
 
 RUN_SCHEMA = "piper-decoder-only-run/1"
 BANK_CHOICES = ("canonical", "checkpoint")
 # Settings that must not change when a run is resumed.
-_RESUME_KEYS = ("pqmf_bank", "lr", "betas", "eps", "grad_clip", "ema_decay", "seed")
+_RESUME_KEYS = (
+    "pqmf_bank",
+    "lr",
+    "betas",
+    "eps",
+    "grad_clip",
+    "ema_decay",
+    "seed",
+    "band_split_mrd",
+    "c_band_split_mrd",
+)
+# Config fields written to the run file only when the band-split MRD is on,
+# so a run without it writes the config the tool wrote before the option.
+_BMRD_CONFIG_KEYS = ("band_split_mrd", "c_band_split_mrd")
+# State-dict prefix of the band-split MRD in a Lightning checkpoint.
+_BMRD_PREFIX = "model_d_bmrd."
 
 
 @dataclasses.dataclass
@@ -74,6 +104,8 @@ class TrainConfig:
     ema_decay: float = 0.999
     bf16: bool = False
     seed: int = 0
+    band_split_mrd: bool = False
+    c_band_split_mrd: float = 1.0
 
     def __post_init__(self):
         if self.pqmf_bank not in BANK_CHOICES:
@@ -81,6 +113,18 @@ class TrainConfig:
                 f"pqmf_bank must be one of {BANK_CHOICES}, got {self.pqmf_bank!r}"
             )
         self.betas = tuple(self.betas)
+        c = float(self.c_band_split_mrd)
+        if not (math.isfinite(c) and c >= 0.0):
+            raise ValueError(f"c_band_split_mrd must be finite and >= 0, got {c!r}")
+        self.c_band_split_mrd = c
+
+    def to_dict(self) -> dict:
+        """The config for the run file (without the MRD fields when it is off)."""
+        out = dataclasses.asdict(self)
+        if not self.band_split_mrd:
+            for key in _BMRD_CONFIG_KEYS:
+                del out[key]
+        return out
 
 
 def file_sha256(path: str | os.PathLike) -> str:
@@ -139,10 +183,51 @@ def load_base(checkpoint_path, *, pqmf_bank: str, apply_ema: bool = True):
     return model, ckpt
 
 
-class DecoderOnlyTrainer:
-    """Train ``model.model_g.dec`` and ``model.model_d``; freeze the rest."""
+def band_split_mrd_state(checkpoint: dict) -> dict | None:
+    """The checkpoint's band-split MRD weights (``model_d_bmrd.*``), or None."""
+    state = {
+        key[len(_BMRD_PREFIX) :]: value
+        for key, value in checkpoint["state_dict"].items()
+        if key.startswith(_BMRD_PREFIX)
+    }
+    return state or None
 
-    def __init__(self, model, config: TrainConfig, *, device, base_sha256: str):
+
+def build_band_split_mrd(state: dict | None, *, seed: int):
+    """``(discriminator, init)``: loaded from ``state``, or fresh from ``seed``.
+
+    The fresh weights are drawn from a forked random stream seeded with
+    ``seed``, so building the discriminator leaves the global stream (the
+    speaker-embedding noise and the segment slices) as it is without it.
+    """
+    from piper_train.vits import band_split_discriminator as bsd  # noqa: PLC0415
+
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(seed)
+        bmrd = bsd.BandSplitSpectrogramDiscriminator()
+    if state is None:
+        return bmrd, "fresh"
+    bmrd.load_state_dict(state)  # strict: another layout stops here
+    return bmrd, "checkpoint"
+
+
+class DecoderOnlyTrainer:
+    """Train ``model.model_g.dec`` and ``model.model_d``; freeze the rest.
+
+    With ``config.band_split_mrd`` the band-split MRD (``self.bmrd``) trains
+    alongside the MPD; ``base_bmrd_state`` (``band_split_mrd_state`` of the
+    base checkpoint) is where it starts, None for fresh weights.
+    """
+
+    def __init__(
+        self,
+        model,
+        config: TrainConfig,
+        *,
+        device,
+        base_sha256: str,
+        base_bmrd_state: dict | None = None,
+    ):
         from piper_train.vits.ema import ExponentialMovingAverage  # noqa: PLC0415
 
         if model.hparams.get("pqmf_bank", "checkpoint") != config.pqmf_bank:
@@ -168,8 +253,33 @@ class DecoderOnlyTrainer:
         if dec.pqmf is not model.pqmf:
             raise ValueError("decoder and sub-band loss must share one PQMF")
 
+        self.bmrd = None
+        self.bmrd_init = None
+        if config.band_split_mrd:
+            self.bmrd, self.bmrd_init = build_band_split_mrd(
+                base_bmrd_state, seed=config.seed
+            )
+            self.bmrd.to(self.device).train()
+            self.bmrd.requires_grad_(True)
+            if self.bmrd_init == "checkpoint":
+                _LOGGER.info(
+                    "band-split MRD: continuing from the base checkpoint's "
+                    "model_d_bmrd (c_band_split_mrd=%s)",
+                    config.c_band_split_mrd,
+                )
+            else:
+                _LOGGER.info(
+                    "band-split MRD: the base checkpoint has none, starting "
+                    "fresh (seed %d, c_band_split_mrd=%s)",
+                    config.seed,
+                    config.c_band_split_mrd,
+                )
+
         self.dec_params = [p for p in dec.parameters() if p.requires_grad]
+        # MPD first, then the band-split MRD (as VitsModel.discriminator_parameters).
         self.d_params = list(model.model_d.parameters())
+        if self.bmrd is not None:
+            self.d_params += list(self.bmrd.parameters())
         opt = {"lr": config.lr, "betas": config.betas, "eps": config.eps}
         self.opt_g = torch.optim.AdamW(self.dec_params, **opt)
         self.opt_d = torch.optim.AdamW(self.d_params, **opt)
@@ -240,8 +350,15 @@ class DecoderOnlyTrainer:
             d_real, d_fake, _, _ = model.model_d(y, y_hat.detach())
         with torch.autocast(self.device.type, enabled=False):
             loss_disc, _, _ = discriminator_loss(d_real, d_fake)
+        loss_disc_all = loss_disc
+        if self.bmrd is not None:
+            with self._autocast():
+                b_real, b_fake, _, _ = self.bmrd(y, y_hat.detach())
+            with torch.autocast(self.device.type, enabled=False):
+                loss_disc_bmrd, _, _ = discriminator_loss(b_real, b_fake)
+            loss_disc_all = loss_disc + loss_disc_bmrd * cfg.c_band_split_mrd
         self.opt_d.zero_grad(set_to_none=True)
-        loss_disc.backward()
+        loss_disc_all.backward()
         torch.nn.utils.clip_grad_norm_(self.d_params, cfg.grad_clip)
         self.opt_d.step()
 
@@ -269,6 +386,15 @@ class DecoderOnlyTrainer:
                 * hp.c_sub_stft
             )
             loss_gen_all = loss_gen + loss_fm + loss_mel + loss_sub_stft
+        if self.bmrd is not None:
+            with self._autocast():
+                _, b_fake, b_fmap_r, b_fmap_g = self.bmrd(y, y_hat)
+            with torch.autocast(self.device.type, enabled=False):
+                loss_gen_bmrd, _ = generator_loss(b_fake)
+                loss_fm_bmrd = feature_loss(b_fmap_r, b_fmap_g)
+                loss_gen_all = (
+                    loss_gen_all + (loss_gen_bmrd + loss_fm_bmrd) * cfg.c_band_split_mrd
+                )
         self.opt_g.zero_grad(set_to_none=True)
         loss_gen_all.backward()
         grad_norm = torch.nn.utils.clip_grad_norm_(self.dec_params, cfg.grad_clip)
@@ -288,6 +414,10 @@ class DecoderOnlyTrainer:
             "loss_disc": loss_disc,
             "grad_norm_dec": grad_norm,
         }
+        if self.bmrd is not None:
+            logs["loss_gen_bmrd"] = loss_gen_bmrd
+            logs["loss_fm_bmrd"] = loss_fm_bmrd
+            logs["loss_disc_bmrd"] = loss_disc_bmrd
         return {k: float(v.detach()) for k, v in logs.items()}
 
     # --- run files ----------------------------------------------------------
@@ -296,9 +426,9 @@ class DecoderOnlyTrainer:
         from piper_train.vits.mb_istft import PQMF_BANK_RECORD_KEY  # noqa: PLC0415
 
         model = self.model
-        return {
+        state = {
             "schema": RUN_SCHEMA,
-            "config": dataclasses.asdict(self.config),
+            "config": self.config.to_dict(),
             "base_checkpoint_sha256": self.base_sha256,
             "global_step": self.global_step,
             PQMF_BANK_RECORD_KEY: model.pqmf_bank_record(),
@@ -314,6 +444,10 @@ class DecoderOnlyTrainer:
                 else [],
             },
         }
+        if self.bmrd is not None:
+            state["bmrd"] = self.bmrd.state_dict()
+            state["bmrd_init"] = self.bmrd_init
+        return state
 
     def save(self, path) -> None:
         path = Path(path)
@@ -343,6 +477,14 @@ class DecoderOnlyTrainer:
         self.ema.load_state_dict(run["ema"])
         self.ema.to(self.device)
         model.model_d.load_state_dict(run["model_d"])
+        if self.bmrd is not None:
+            self.bmrd.load_state_dict(run["bmrd"])
+            self.bmrd_init = run["bmrd_init"]
+            _LOGGER.info(
+                "band-split MRD: resumed from %s (first started %s)",
+                path,
+                self.bmrd_init,
+            )
         self.opt_g.load_state_dict(run["opt_g"])
         self.opt_d.load_state_dict(run["opt_d"])
         torch.set_rng_state(run["rng"]["torch"].cpu())
@@ -474,19 +616,32 @@ def build_checkpoint(base_checkpoint, run: dict, run_path=None) -> dict:
 
 
 def _train(args) -> int:
+    if args.c_band_split_mrd is not None and not args.band_split_mrd:
+        _LOGGER.warning("--c-band-split-mrd has no effect without --band-split-mrd")
     config = TrainConfig(
         pqmf_bank=args.pqmf_bank,
         lr=args.lr,
         ema_decay=args.ema_decay,
         bf16=args.bf16,
         seed=args.seed,
+        band_split_mrd=args.band_split_mrd,
+        c_band_split_mrd=(
+            DEFAULT_C_BAND_SPLIT_MRD
+            if args.c_band_split_mrd is None
+            else args.c_band_split_mrd
+        ),
     )
     args.out.mkdir(parents=True, exist_ok=True)
     base_sha256 = file_sha256(args.base_checkpoint)
-    model, _ckpt = load_base(args.base_checkpoint, pqmf_bank=args.pqmf_bank)
-    del _ckpt
+    model, ckpt = load_base(args.base_checkpoint, pqmf_bank=args.pqmf_bank)
+    base_bmrd_state = band_split_mrd_state(ckpt) if config.band_split_mrd else None
+    del ckpt
     trainer = DecoderOnlyTrainer(
-        model, config, device=args.device, base_sha256=base_sha256
+        model,
+        config,
+        device=args.device,
+        base_sha256=base_sha256,
+        base_bmrd_state=base_bmrd_state,
     )
     last = args.out / "last.pt"
     if last.exists():
@@ -494,18 +649,24 @@ def _train(args) -> int:
         _LOGGER.info("resumed at step %d", trainer.global_step)
     meta = args.out / "run.json"
     if not meta.exists():
+        record = {
+            "schema": RUN_SCHEMA,
+            "config": config.to_dict(),
+            "base_checkpoint": str(args.base_checkpoint),
+            "base_checkpoint_sha256": base_sha256,
+            "pqmf_bank": model.pqmf_bank_record(),
+            "dataset_dir": str(args.dataset_dir),
+            "batch_size": args.batch_size,
+            "steps": args.steps,
+        }
+        if trainer.bmrd is not None:
+            record["band_split_mrd"] = {
+                "init": trainer.bmrd_init,
+                "c": config.c_band_split_mrd,
+            }
         meta.write_text(
             json.dumps(
-                {
-                    "schema": RUN_SCHEMA,
-                    "config": dataclasses.asdict(config),
-                    "base_checkpoint": str(args.base_checkpoint),
-                    "base_checkpoint_sha256": base_sha256,
-                    "pqmf_bank": model.pqmf_bank_record(),
-                    "dataset_dir": str(args.dataset_dir),
-                    "batch_size": args.batch_size,
-                    "steps": args.steps,
-                },
+                record,
                 ensure_ascii=False,
                 indent=1,
             ),
@@ -570,6 +731,13 @@ def _export_checkpoint(args) -> int:
     return 0
 
 
+def _non_negative_float(text: str) -> float:
+    value = float(text)
+    if not (math.isfinite(value) and value >= 0.0):
+        raise argparse.ArgumentTypeError(f"must be finite and >= 0, got {text!r}")
+    return value
+
+
 def _positive(text: str) -> int:
     value = int(text)
     if value < 1:
@@ -606,6 +774,21 @@ def main_parser() -> argparse.ArgumentParser:
     t.add_argument("--ema-decay", type=float, default=0.999)
     t.add_argument("--seed", type=int, default=0)
     t.add_argument("--bf16", action="store_true")
+    t.add_argument(
+        "--band-split-mrd",
+        action="store_true",
+        help="also train against the band-split multi-resolution "
+        "discriminator of full training (STFT 2048/1024/512, 5 bands): from "
+        "the base checkpoint's model_d_bmrd when it has one, fresh otherwise. "
+        "Training only; export-checkpoint and the ONNX do not change",
+    )
+    t.add_argument(
+        "--c-band-split-mrd",
+        type=_non_negative_float,
+        default=None,
+        help="weight of its adversarial + feature-matching loss "
+        f"(default {DEFAULT_C_BAND_SPLIT_MRD}); no effect without --band-split-mrd",
+    )
     t.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     t.add_argument("--num-workers", type=int, default=2)
     t.add_argument("--log-every", type=_positive, default=100)

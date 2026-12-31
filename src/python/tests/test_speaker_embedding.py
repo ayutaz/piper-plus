@@ -239,8 +239,10 @@ class TestForwardSpeakerEmbedding:
                 speaker_embeddings=spk_emb,
             )
 
-        # forward returns 8 elements (including decoder_subbands)
-        assert len(result) == 8
+        # forward returns 9 elements (decoder_subbands, then log_durations,
+        # which is None unless return_log_durations=True, Issue #1449)
+        assert len(result) == 9
+        assert result.log_durations is None
 
 
 # ---------------------------------------------------------------------------

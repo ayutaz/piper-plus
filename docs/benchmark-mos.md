@@ -329,6 +329,102 @@ The applied values go in `asr_policy` in the JSON and in a line of the
 Markdown. Without the new options the outputs keep their earlier keys and
 lines.
 
+### Speaker transfer, high-band deviation and CER of an evaluation set (#1443)
+
+Three tools in `piper_train.tools` score synthesized wav files against real
+recordings of the same voices. They port the definitions the research branch
+`feat/zero-shot-speaker-identity` used for its record and for the #1443
+baselines, and they only read wav files, so any ONNX model and runtime can
+produce the input. They live in the training package, not in
+`scripts/audio_quality_metrics.py`: the speaker similarity runs the CAM++
+front end (torchaudio fbank and an ONNX encoder) of
+`piper_train.extract_speaker_embedding`, and every package they import
+(scipy, soxr, torchaudio, onnxruntime, transformers) is already in the
+`train` extra. They are for evaluation only; do not train on them.
+
+An evaluation set is laid out as follows. Synthesized clips go in
+`<synth-root>/<group>/*.wav`, one directory per group.
+
+```text
+set/set.json                     {"groups": {"<group>": {"references": ["ref0.wav", ...]}}}
+set/groups/<group>/speaker/*.wav real utterances of the voice, the references included
+set/groups/<group>/floor/*.wav   other speakers' utterances
+```
+
+`eval_zs_secs` gives the normalized speaker transfer per group,
+`(cross - floor) / (ceiling - floor)`:
+
+- `cross` is the mean cosine of every synthesized clip with every real
+  utterance of the speaker. The references used to condition the synthesis
+  are removed first, by path and by sha256, and the removed files are listed
+  in `files.excluded_references`.
+- `ceiling` is the mean over the upper triangle of the remaining utterances
+  with each other. At least 2 must remain.
+- `floor` is the mean cosine of the remaining utterances with the floor
+  utterances.
+
+`normalized_transfer` is `null` when `ceiling <= floor`. `above_ceiling_flag`
+marks `cross > ceiling`: the clips are closer to the speaker than the
+speaker's own recordings are to each other, which points at copied recording
+conditions. Do not report such a value as an improvement. A synthesized file
+with the bytes of a real one stops the run.
+
+`--encoder` takes the CAM++ ONNX of zs-v1 (`releases/zs-v1/campplus.onnx` in
+`ayousanz/piper-plus-base`). `--encoder2` adds a second encoder with the same
+`[1, T, 80]` fbank input, for example an ECAPA exported from SpeechBrain;
+none is bundled. `--resampler` chooses the 16 kHz conversion before the fbank
+and the report records it in `frontend.resampler`:
+
+- `soxr-hq` (the default) is what the research branch and the #1443 baselines
+  used.
+- `torchaudio-kaiser-best` is the filter that the runtimes and
+  `extract_speaker_embedding` use for CAM++ (#1522).
+
+The two give different values. Compare only values measured with the same
+resampler.
+
+The floor moves the value a lot. On the tsukuyomi group of #1443, two
+choices of floor speakers gave 0.00 and 0.31 for the same model. Pin the set
+(the report lists every file with its sha256), and compare only runs on the
+same set.
+
+`measure_highband_deviation` gives the deviation above 2.8 kHz. For each
+file, it takes the Welch power (`nperseg=1024`), sums it per 500 Hz band
+(`low <= f < high`) from 2750 to 10250 Hz, and divides it by the file's total
+power, in dB. Each side is averaged over its files in dB. `abs_mean_db` is
+the mean over the bands of |synthesized - real|, and `signed_mean_db` is the
+signed mean (> 0: more high-band energy than the recordings). The real
+recordings, all files of `speaker/`, are resampled to the synthesized rate
+with `--resampler`. A silent file is an error. A band without power is
+floored at -200 dB.
+
+`eval_cer` takes `<id>.wav` clips and a reference file of `id<TAB>text`
+lines. It applies NFKC to both texts and removes the Unicode categories P, Z
+and S (punctuation, spaces and symbols). The CER of a clip is the character
+Levenshtein distance divided by the normalized reference length, not capped
+at 1. The report gives the value of every clip and the median. The default
+recognizer is `transformers` Whisper `openai/whisper-small` (`--language ja`,
+on the CPU), as on the research branch; pin `--asr-revision` to compare runs.
+`--transcripts FILE` scores precomputed `id<TAB>text` transcripts from any
+recognizer instead. `audio_quality_metrics.py` keeps its own whisper.cpp CER
+for the CI corpus.
+
+```bash
+uv run --no-sync python -m piper_train.tools.eval_zs_secs \
+    --set-dir set --synth-root synth/base \
+    --encoder campplus.onnx --encoder2 ecapa.onnx --json-out secs-base.json
+uv run --no-sync python -m piper_train.tools.measure_highband_deviation \
+    --set-dir set --synth-root synth/base --out highband-base.json
+uv run --no-sync python -m piper_train.tools.eval_cer \
+    --clips-dir synth/base/ja_11b1eb07 --texts texts.tsv --json-out cer-base.json
+```
+
+Single-group forms are also available: `eval_zs_secs --synth-dir --speaker-utts
+--exclude-ref --floor-refs`, and `measure_highband_deviation --test --real`.
+The set mode prints every group and `mean`, the plain average over the
+groups. Average a subset (such as the Japanese groups) from the per-group
+values in the JSON.
+
 ### Performance under fixed conditions
 
 `tools/benchmark/generate_samples.py` measures every sentence under fixed

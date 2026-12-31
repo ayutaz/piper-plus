@@ -590,6 +590,27 @@ uv run python -m piper_train \
 
 Resuming with different `--aux-*` flags is allowed: heads new to the run start from their initial values without optimizer moments, heads no longer requested are dropped, and the generator keeps its optimizer state. Whether the heads improve intonation has not been measured yet; compare against a run without them before adopting them.
 
+#### Pitch spread and pause losses (`--aux-pitch-spread` / `--pause-loss`)
+
+Two more optional training-only losses (Issue #1449). Each can be switched on alone; off (default), training is exactly as before. Neither adds parameters, checkpoint keys or anything to the exported ONNX, so a run can switch them on or off when it resumes.
+
+| Option | Prediction | Teacher | Needs | Loss (logged as) |
+|--------|-----------|---------|-------|------------------|
+| `--aux-pitch-spread` | std of the `--aux-f0` head's log F0 over an utterance's voiced frames | std of the recorded log F0 over the same frames (per-speaker standardised units) | `--aux-f0` and its F0 caches | `\|std_pred - std_rec\|`, mean over utterances with at least 10 voiced frames (`loss_aux_pitch_spread`) |
+| `--pause-loss` | duration predictor's log durations (the stochastic predictor without noise), summed over the tokens of each pause candidate | frames the alignment gives the candidate; present / absent from its silent frames | `phoneme_id_map` in `--dataset-dir/config.json` (no F0) | L1 of `log(1 + frames)`, present and absent candidates weighted equally (`loss_pause`) |
+
+The frame L1 of `--aux-f0` pulls the prediction towards the mean; the spread term asks each utterance to keep its recorded range, and grows for a flattened and an exaggerated contour alike. Frames that are unvoiced, have no F0 data or are padding do not count, and an utterance with fewer than 10 voiced frames is left out.
+
+Pause candidates are found from the phoneme ids alone: the gap between two phonemes that holds a punctuation or word-boundary symbol (space, `,` `.` `;` `:` `!` `?` `…` `—` `–`, Japanese `#` and the CJK forms) or two PAD tokens in a row (Japanese `pau` is written `_`; one PAD between phonemes is only the interleaved padding). BOS, EOS and the runs before the first and after the last phoneme are never candidates, so sentence-final punctuation, whose silence the trimming sets, is not trained. With the built-in phoneme tables and the `zs-v1` base, only Japanese has candidates (`pau` and `#`): the other languages' word-boundary space and punctuation are dropped by preprocessing, so their phoneme ids hold no gap and the loss does nothing for them. Preprocess with `--phoneme-aliases` ([Phoneme aliases](#phoneme-aliases---phoneme-aliases)) to keep them as `#` and two PADs, which are candidates. A candidate is a pause when at least `--pause-min-ms` (default 50 ms) of its frames lie `--pause-silence-db` (default 40 dB) below the utterance's loud level (95th percentile of its frame energies), and not a pause when less than half of that is silent; in between, or when the gap holds a BOS/EOS id, its label is missing and it is left out. The loss trains the duration predictor (and `prosody_proj`), not the text encoder, so it cannot be combined with `--freeze-dp` (which `--resume-from-multispeaker-checkpoint` turns on).
+
+```sh
+uv run python -m piper_train \
+  --dataset-dir /path/to/training_dir/ --batch-size 32 \
+  --aux-f0 --aux-pitch-spread --pause-loss
+```
+
+`--c-aux-pitch-spread` and `--c-pause` (default `1.0` each) weight the losses. Whether either improves intonation or pauses has not been measured yet; compare against a run without them before adopting them.
+
 
 ### Multi-Speaker Fine-Tuning
 
@@ -1415,6 +1436,37 @@ the legacy bank. The exported checkpoint keeps everything outside the decoder
 and the MPD from the base checkpoint, stores the live decoder in the state
 dict and its EMA in `ema_generator_state`, and records where the decoder came
 from under `decoder_only`.
+
+`train --band-split-mrd` also trains against the band-split MRD of full
+training ([Band-split MRD](#band-split-mrd-帯域分割の識別器), Issue #1446): its
+adversarial and feature-matching losses, times `--c-band-split-mrd` (default
+1.0, finite and >= 0), join the decoder loss, and it trains with the MPD in the
+discriminator optimizer (clipped together). It continues from the base
+checkpoint's `model_d_bmrd.*` when the base was trained with it, and starts
+fresh (seeded with `--seed`, without moving the random stream the run uses for
+its batches) otherwise; the log says which, and `run.json` records it under
+`band_split_mrd`. A resume needs the same setting (on/off and the
+coefficient). It is off by default, and a run without it writes the same run
+files, exported checkpoint and ONNX as before. It is training-only:
+`export-checkpoint` keeps the base's `model_d_bmrd.*` as they were (none when
+the base had none) and the ONNX does not change.
+
+```sh
+uv run python -m piper_train.tools.train_decoder_only train \
+    --base-checkpoint /path/to/zs-v1/base.ckpt \
+    --dataset-dir /path/to/dataset \
+    --out runs/adapt-mrd \
+    --pqmf-bank checkpoint --band-split-mrd \
+    --steps 2000 --batch-size 4 --seed 0
+```
+
+Measured on CPU (Issue #1443): adapting `zs-v1` (it has no `model_d_bmrd`, so
+the MRD starts fresh) to 60 s of each of three voices for 2,000 steps (batch 4,
+seed 0, coefficient 1.0), the MRD did not undo the rise of the deviation above
+2.8 kHz that the adaptation causes (-0.19 to +0.10 dB against the same run
+without it, within the spread of synthesis seeds), its CAM++ normalized
+transfer was 0.02-0.05 lower on all three voices, and a step took about 1.5x as
+long.
 
 ### ONNX Model Optimization (New Feature)
 
