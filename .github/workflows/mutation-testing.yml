@@ -159,7 +159,7 @@ jobs:
 
       - name: Install cargo-mutants
         # A prebuilt binary (cargo install built it from source, ~3 min).
-        uses: taiki-e/install-action@v2.91.8
+        uses: taiki-e/install-action@v2.91.12
         with:
           tool: cargo-mutants@27.1.0
 

@@ -75,7 +75,7 @@ jobs:
       - name: Install wasm-pack
         # A prebuilt binary at the pin build-wasm-reusable.yml and rust-tests.yml
         # use (cargo install built it from source, ~5 min).
-        uses: taiki-e/install-action@v2.91.8
+        uses: taiki-e/install-action@v2.91.12
         with:
           tool: wasm-pack@0.15.0
 
