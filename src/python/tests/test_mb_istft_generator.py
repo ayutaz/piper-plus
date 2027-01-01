@@ -7,6 +7,11 @@ This module tests:
 4. Internal layer channel dimensions
 """
 
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
 import pytest
 
 torch = pytest.importorskip("torch", reason="torch required")
@@ -145,6 +150,75 @@ def test_generator_speaker_cond_batch1():
 # tail in fp32 keeps them (vast.ai ablation, 100 epochs).
 
 
+# Windows fatal exception 0xc000001d (illegal instruction) on one GitHub
+# Windows runner (python-tests windows-latest 3.14, run 53054485643): the
+# bf16 conv kernels oneDNN picks there use an instruction that runner's CPU
+# lacks, and the crash takes the whole pytest process down. The same tests
+# passed on other Windows runners, and every Linux / macOS run covers them.
+# Run the forward once in a child process and skip the bf16 tests where it
+# dies of an illegal instruction; any other failure still fails the tests.
+_ILLEGAL_INSTRUCTION = (0xC000001D, -signal.SIGILL)
+_BF16_PROBE = """
+import torch
+from piper_train.vits.mb_istft import MBiSTFTGenerator
+gen = MBiSTFTGenerator(
+    initial_channel=192, resblock="2", resblock_kernel_sizes=(3, 5, 7),
+    resblock_dilation_sizes=((1, 2), (2, 6), (3, 12)), upsample_rates=(4, 4),
+    upsample_initial_channel=256, upsample_kernel_sizes=(16, 16), gin_channels=512,
+).eval()
+with torch.no_grad(), torch.autocast("cpu", dtype=torch.bfloat16):
+    gen(torch.randn(2, 192, 32), torch.randn(2, 512, 1))
+"""
+
+
+def _bf16_probe_verdict(returncode: int) -> str:
+    """'ok', 'skip' (the CPU lacks an instruction) or 'fail' for the probe."""
+    if returncode == 0:
+        return "ok"
+    if returncode in _ILLEGAL_INSTRUCTION:
+        return "skip"
+    return "fail"
+
+
+@pytest.fixture(scope="module")
+def cpu_bf16_generator():
+    """Skip when a bf16-autocast forward of the generator crashes this CPU."""
+    proc = subprocess.run(
+        [sys.executable, "-c", _BF16_PROBE],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        timeout=600,
+        check=False,
+    )
+    verdict = _bf16_probe_verdict(proc.returncode)
+    if verdict == "skip":
+        pytest.skip(
+            "bf16 autocast generator forward dies of an illegal instruction "
+            f"on this CPU (exit code {proc.returncode:#x})"
+        )
+    if verdict == "fail":
+        pytest.fail(
+            f"bf16 autocast generator probe failed (exit code {proc.returncode}):\n"
+            f"{proc.stderr[-2000:]}"
+        )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("returncode", "verdict"),
+    [
+        (0, "ok"),
+        (0xC000001D, "skip"),
+        (-signal.SIGILL, "skip"),
+        (1, "fail"),
+        (-signal.SIGSEGV, "fail"),
+    ],
+)
+def test_bf16_probe_skips_only_an_illegal_instruction(returncode, verdict):
+    assert _bf16_probe_verdict(returncode) == verdict
+
+
 def _capture_tail_input(gen, x, g, *, autocast):
     """Run ``gen`` and return (input of subband_conv_post, outputs)."""
     seen = {}
@@ -165,7 +239,7 @@ def _capture_tail_input(gen, x, g, *, autocast):
 
 
 @pytest.mark.unit
-def test_generator_tail_is_fp32_under_bf16_autocast():
+def test_generator_tail_is_fp32_under_bf16_autocast(cpu_bf16_generator):
     """iSTFT inputs and both outputs are fp32 under bf16 autocast."""
     torch.manual_seed(0)
     gen = _make_generator(gin_channels=512).eval()
@@ -186,7 +260,7 @@ def test_generator_tail_is_fp32_under_bf16_autocast():
 
 
 @pytest.mark.unit
-def test_generator_tail_matches_fp32_tail_on_same_features():
+def test_generator_tail_matches_fp32_tail_on_same_features(cpu_bf16_generator):
     """Same conv-stack features -> bit-identical waveform with or without autocast.
 
     The conv stack still runs in bf16 under autocast (that is where bf16-mixed
@@ -212,7 +286,7 @@ def test_generator_tail_matches_fp32_tail_on_same_features():
 
 
 @pytest.mark.unit
-def test_generator_conv_stack_still_uses_autocast():
+def test_generator_conv_stack_still_uses_autocast(cpu_bf16_generator):
     """The fix must not turn the whole decoder into fp32 (bf16-mixed speed)."""
     torch.manual_seed(0)
     gen = _make_generator(gin_channels=512).eval()
