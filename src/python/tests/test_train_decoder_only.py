@@ -273,6 +273,26 @@ def test_trains_against_the_requested_bank(
 # ---------------------------------------------------------------------------
 
 
+def _resume_diff(a, b) -> str:
+    """How far two tensors are apart, for a failed bit-for-bit resume check.
+
+    A resume bug (optimizer or RNG state not restored) moves weights by about
+    the learning rate; a few ulps points at the platform's kernels instead
+    (macOS 3.12 failed these checks once and passed on a re-run, run
+    53050232149).
+    """
+    if a.shape != b.shape or a.dtype != b.dtype:
+        return f"shape/dtype {tuple(a.shape)} {a.dtype} vs {tuple(b.shape)} {b.dtype}"
+    if not a.is_floating_point():
+        return f"{int((a != b).sum())} of {a.numel()} elements differ"
+    d = (a.double() - b.double()).abs()
+    return (
+        f"max abs diff {float(d.max()):.3e} (max abs value "
+        f"{float(a.double().abs().max()):.3e}), "
+        f"{int((d > 0).sum())} of {a.numel()} elements differ"
+    )
+
+
 @pytest.mark.unit
 def test_resume_continues_bit_for_bit(base_checkpoint, dataset_dir, tmp_path):
     batches = _batches(_tiny_model(), dataset_dir, 3)
@@ -299,9 +319,12 @@ def test_resume_continues_bit_for_bit(base_checkpoint, dataset_dir, tmp_path):
             a.state_dict().items(), b.state_dict().items(), strict=True
         ):
             assert ka == kb
-            assert torch.equal(va, vb), f"{name}.{ka} differs after resume"
+            assert torch.equal(va, vb), (
+                f"{name}.{ka} differs after resume: {_resume_diff(va, vb)}"
+            )
     for key, value in straight.ema.shadow_params.items():
-        assert torch.equal(value, resumed.ema.shadow_params[key]), key
+        other = resumed.ema.shadow_params[key]
+        assert torch.equal(value, other), f"{key}: {_resume_diff(value, other)}"
 
 
 @pytest.mark.unit
@@ -834,7 +857,7 @@ def test_bmrd_run_file_and_resume_bit_for_bit(base_checkpoint, dataset_dir, tmp_
             a.state_dict().items(), b.state_dict().items(), strict=True
         ):
             assert ka == kb
-            assert torch.equal(va, vb), f"{ka} differs after resume"
+            assert torch.equal(va, vb), f"{ka} differs after resume: {_resume_diff(va, vb)}"
 
 
 @pytest.mark.unit
