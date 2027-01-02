@@ -238,7 +238,7 @@ def create_parser():
         "(emb_g is skipped), adds emb_g mean to all emb_lang rows for conditioning correction, "
         "and preserves original language embeddings. "
         "Optimizer state is reset (training starts from epoch 0). "
-        "Automatically enables --freeze-dp.",
+        "Automatically enables --freeze-dp unless --no-freeze-dp is given.",
     )
     parser.add_argument(
         "--pqmf-bank",
@@ -332,10 +332,15 @@ def create_parser():
     )
     parser.add_argument(
         "--freeze-dp",
-        action="store_true",
-        default=False,
-        help="Freeze Duration Predictor parameters during training. "
-        "Use for fine-tuning to prevent duration prediction degradation.",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Freeze Duration Predictor parameters (and prosody_proj) during "
+        "training. Use for fine-tuning to prevent duration prediction "
+        "degradation. Default: on with --resume-from-multispeaker-checkpoint, "
+        "or the resumed run's value with --resume_from_checkpoint; off "
+        "otherwise. --no-freeze-dp trains the duration predictor in a "
+        "multispeaker fine-tune too: with data in one language only, the "
+        "other languages' durations drift (Issue #1447).",
     )
     # MB-iSTFT Generator options
     parser.add_argument(
@@ -411,7 +416,8 @@ def create_parser():
         "candidate (punctuation, word boundary, Japanese pau) against the "
         "aligned frames; candidates whose silence is ambiguous are left out. "
         "Reads the phoneme_id_map of --dataset-dir; no F0 cache needed. "
-        "Cannot be combined with --freeze-dp.",
+        "Cannot be combined with --freeze-dp; with "
+        "--resume-from-multispeaker-checkpoint, pass --no-freeze-dp.",
     )
     parser.add_argument(
         "--c-pause",
@@ -949,9 +955,13 @@ def apply_transfer_defaults(
 
     1. gin_channels: set to 512 for multi-speaker or multi-language models
        when not explicitly specified (value == 0).
-    2. freeze_dp: auto-enable when --resume-from-multispeaker-checkpoint is used.
-    3. freeze_dp: keep it when --resume_from_checkpoint resumes a run that
-       was trained with it (the optimizer state needs the same parameters).
+    2. freeze_dp: auto-enable when --resume-from-multispeaker-checkpoint is
+       used, unless --no-freeze-dp is given (Issue #1447).
+    3. freeze_dp: keep the value of the run --resume_from_checkpoint resumes
+       when neither --freeze-dp nor --no-freeze-dp is given; refuse a flag
+       that contradicts it while the checkpoint holds an optimizer state,
+       which only fits the same parameters. ``args.freeze_dp`` (None when
+       neither flag is given) ends up a bool.
     4. band-split MRD: likewise keep it on (and its coefficient, unless
        --c-band-split-mrd is given) when the resumed run was trained with it,
        so its weights and optimizer state load strictly (Issue #1446).
@@ -967,16 +977,23 @@ def apply_transfer_defaults(
     ) == 0:
         args.gin_channels = 512
 
-    # freeze_dp 自動有効化
-    # モデル作成前に設定しないと save_hyperparameters() に反映されない
-    if (
-        getattr(args, "resume_from_multispeaker_checkpoint", None)
-        and not args.freeze_dp
-    ):
-        args.freeze_dp = True
-        _LOGGER.info(
-            "Auto-enabled --freeze-dp for multispeaker→single-speaker transfer"
-        )
+    # freeze_dp: None = --freeze-dp も --no-freeze-dp も指定なし
+    # モデル作成前に bool に決めないと save_hyperparameters() に反映されない
+    freeze_dp = getattr(args, "freeze_dp", None)
+
+    # freeze_dp 自動有効化 (--no-freeze-dp で外せる、Issue #1447)
+    if getattr(args, "resume_from_multispeaker_checkpoint", None):
+        if freeze_dp is None:
+            freeze_dp = True
+            _LOGGER.info(
+                "Auto-enabled --freeze-dp for multispeaker→single-speaker transfer"
+            )
+        elif not freeze_dp:
+            _LOGGER.warning(
+                "--no-freeze-dp: the duration predictor is trained on the "
+                "fine-tuning data; languages the data lacks may get wrong "
+                "durations (Issue #1447)"
+            )
 
     # freeze_dp を再開元の checkpoint から引き継ぐ
     # optimizer state は同じ parameter group にしか復元できない。FT run
@@ -984,13 +1001,35 @@ def apply_transfer_defaults(
     # parameter が optimizer に戻り、Lightning が ValueError で止まる。
     resume_from = getattr(args, "resume_from_checkpoint", None)
     saved: dict | None = None
-    if resume_from and not args.freeze_dp:
-        saved = load_checkpoint(resume_from).get("hyper_parameters", {})
-        if saved.get("freeze_dp"):
-            args.freeze_dp = True
-            _LOGGER.info(
-                "Enabled --freeze-dp: the checkpoint being resumed was trained with it"
+    if resume_from:
+        resumed = load_checkpoint(resume_from)
+        saved = resumed.get("hyper_parameters", {})
+        saved_freeze = saved.get("freeze_dp")
+        if freeze_dp is None:
+            if saved_freeze:
+                freeze_dp = True
+                _LOGGER.info(
+                    "Enabled --freeze-dp: the checkpoint being resumed was "
+                    "trained with it"
+                )
+        elif (
+            saved_freeze is not None
+            and bool(saved_freeze) != freeze_dp
+            and not resume_state_gap(resumed)
+        ):
+            given, trained = (
+                ("--freeze-dp", "without it")
+                if freeze_dp
+                else ("--no-freeze-dp", "with --freeze-dp")
             )
+            raise ValueError(
+                f"{given} contradicts the checkpoint being resumed "
+                f"({resume_from}), which was trained {trained}: its optimizer "
+                "state only fits the same parameters. Drop the flag to keep "
+                "the run's value"
+            )
+        del resumed
+    args.freeze_dp = bool(freeze_dp)
 
     # band-split MRD を再開元の checkpoint から引き継ぐ (Issue #1446)
     # 付け忘れると識別器の重みが strict に読めず、Lightning の再開が
@@ -1196,7 +1235,10 @@ def main():
         dict_args["upsample_initial_channel"] = 512
 
     resolve_train_scope_args(parser, args, config)
-    apply_transfer_defaults(args, num_speakers, num_languages)
+    try:
+        apply_transfer_defaults(args, num_speakers, num_languages)
+    except ValueError as exc:
+        parser.error(str(exc))
 
     # num_workers自動調整機能を削除
     # ユーザー指定のnum_workersをそのまま使用する

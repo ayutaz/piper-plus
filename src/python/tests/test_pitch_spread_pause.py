@@ -582,6 +582,38 @@ def test_pause_loss_rejects_a_frozen_duration_predictor():
         _make_model(freeze_dp=True, **PAUSE)
 
 
+def _multispeaker_fine_tune_args(*flags):
+    from piper_train.__main__ import apply_transfer_defaults, create_parser
+
+    args = create_parser().parse_args(
+        [
+            "--dataset-dir",
+            "/tmp/test",
+            "--batch-size",
+            "4",
+            "--resume-from-multispeaker-checkpoint",
+            "/fake/path.ckpt",
+            "--pause-loss",
+            *flags,
+        ]
+    )
+    apply_transfer_defaults(args, num_speakers=1, num_languages=1)
+    return args
+
+
+def test_pause_loss_in_a_multispeaker_fine_tune_needs_no_freeze_dp():
+    """The automatic freeze blocks it; the error names the way out (#1447)."""
+    args = _multispeaker_fine_tune_args()
+    with pytest.raises(ValueError, match="--no-freeze-dp"):
+        _make_model(freeze_dp=args.freeze_dp, **PAUSE)
+
+
+def test_pause_loss_runs_in_a_multispeaker_fine_tune_with_no_freeze_dp():
+    args = _multispeaker_fine_tune_args("--no-freeze-dp")
+    model = _make_model(freeze_dp=args.freeze_dp, **PAUSE)
+    assert model.pause_loss_fn is not None
+
+
 def test_pause_loss_reads_the_dataset_config(tmp_path):
     import json
 

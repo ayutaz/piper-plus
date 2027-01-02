@@ -477,8 +477,10 @@ class VitsModel(pl.LightningModule):
         if hparams.get("freeze_dp", False):
             raise ValueError(
                 "--pause-loss trains the duration predictor, which --freeze-dp "
-                "holds fixed (--resume-from-multispeaker-checkpoint turns "
-                "--freeze-dp on); drop one of them"
+                "holds fixed; drop one of them. "
+                "--resume-from-multispeaker-checkpoint turns --freeze-dp on "
+                "unless --no-freeze-dp is given, and --resume_from_checkpoint "
+                "keeps the resumed run's value"
             )
         id_map = hparams.get("phoneme_id_map")
         if id_map is None:
