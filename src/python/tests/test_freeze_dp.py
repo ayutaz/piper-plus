@@ -149,6 +149,47 @@ def test_freeze_dp_keeps_prosody_proj_in_optimizer_layout():
 
 @pytest.mark.unit
 @pytest.mark.parametrize(
+    "flags, dp_trained",
+    [([], False), (["--freeze-dp"], False), (["--no-freeze-dp"], True)],
+    ids=["auto-freeze", "freeze", "no-freeze"],
+)
+def test_multispeaker_fine_tune_trains_dp_only_with_no_freeze_dp(flags, dp_trained):
+    """CLI → automatic freeze → model params and optimizer (Issue #1447).
+
+    --resume-from-multispeaker-checkpoint still freezes the duration
+    predictor by default; --no-freeze-dp leaves it (and prosody_proj)
+    trainable and in the generator optimizer.
+    """
+    from piper_train.__main__ import apply_transfer_defaults, create_parser
+
+    args = create_parser().parse_args(
+        [
+            "--dataset-dir",
+            "/tmp/test",
+            "--batch-size",
+            "4",
+            "--resume-from-multispeaker-checkpoint",
+            "/fake/path.ckpt",
+            *flags,
+        ]
+    )
+    apply_transfer_defaults(args, num_speakers=1, num_languages=2)
+    model = _make_model(freeze_dp=args.freeze_dp)
+    assert model.hparams.freeze_dp is (not dp_trained)
+
+    optimizers, _ = model.configure_optimizers()
+    opt_ids = {id(p) for group in optimizers[0].param_groups for p in group["params"]}
+    dp_params = [
+        p for name, p in model.model_g.named_parameters() if name.startswith("dp.")
+    ]
+    assert dp_params
+    assert all(p.requires_grad is dp_trained for p in dp_params)
+    assert all((id(p) in opt_ids) is dp_trained for p in dp_params)
+    assert model.model_g.freeze_dp is (not dp_trained)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
     "raw_value, expected_shape, expected_dtype, expected_item",
     [
         pytest.param(3, (1,), torch.long, 3, id="int"),

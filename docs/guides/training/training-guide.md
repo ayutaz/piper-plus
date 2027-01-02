@@ -472,7 +472,8 @@ uv run python -m piper_train \
 
 `--resume-from-multispeaker-checkpoint` loads the weights only (optimizer state
 is reset and training starts from epoch 0) and enables `--freeze-dp`
-automatically. The `zs-v1` base uses 173 symbols, so build `dataset.jsonl` with
+automatically (`--no-freeze-dp` opts out; see
+[Transfer Learning](#transfer-learning-転移学習)). The `zs-v1` base uses 173 symbols, so build `dataset.jsonl` with
 the `phoneme_id_map` / `num_symbols` from the `zs-v1` `config.json` (see the
 phoneme inventory note in
 [Pretrained Models](../development/pretrained-models.md)). The base is an
@@ -601,7 +602,7 @@ Two more optional training-only losses (Issue #1449). Each can be switched on al
 
 The frame L1 of `--aux-f0` pulls the prediction towards the mean; the spread term asks each utterance to keep its recorded range, and grows for a flattened and an exaggerated contour alike. Frames that are unvoiced, have no F0 data or are padding do not count, and an utterance with fewer than 10 voiced frames is left out.
 
-Pause candidates are found from the phoneme ids alone: the gap between two phonemes that holds a punctuation or word-boundary symbol (space, `,` `.` `;` `:` `!` `?` `…` `—` `–`, Japanese `#` and the CJK forms) or two PAD tokens in a row (Japanese `pau` is written `_`; one PAD between phonemes is only the interleaved padding). BOS, EOS and the runs before the first and after the last phoneme are never candidates, so sentence-final punctuation, whose silence the trimming sets, is not trained. With the built-in phoneme tables and the `zs-v1` base, only Japanese has candidates (`pau` and `#`): the other languages' word-boundary space and punctuation are dropped by preprocessing, so their phoneme ids hold no gap and the loss does nothing for them. Preprocess with `--phoneme-aliases` ([Phoneme aliases](#phoneme-aliases---phoneme-aliases)) to keep them as `#` and two PADs, which are candidates. A candidate is a pause when at least `--pause-min-ms` (default 50 ms) of its frames lie `--pause-silence-db` (default 40 dB) below the utterance's loud level (95th percentile of its frame energies), and not a pause when less than half of that is silent; in between, or when the gap holds a BOS/EOS id, its label is missing and it is left out. The loss trains the duration predictor (and `prosody_proj`), not the text encoder, so it cannot be combined with `--freeze-dp` (which `--resume-from-multispeaker-checkpoint` turns on).
+Pause candidates are found from the phoneme ids alone: the gap between two phonemes that holds a punctuation or word-boundary symbol (space, `,` `.` `;` `:` `!` `?` `…` `—` `–`, Japanese `#` and the CJK forms) or two PAD tokens in a row (Japanese `pau` is written `_`; one PAD between phonemes is only the interleaved padding). BOS, EOS and the runs before the first and after the last phoneme are never candidates, so sentence-final punctuation, whose silence the trimming sets, is not trained. With the built-in phoneme tables and the `zs-v1` base, only Japanese has candidates (`pau` and `#`): the other languages' word-boundary space and punctuation are dropped by preprocessing, so their phoneme ids hold no gap and the loss does nothing for them. Preprocess with `--phoneme-aliases` ([Phoneme aliases](#phoneme-aliases---phoneme-aliases)) to keep them as `#` and two PADs, which are candidates. A candidate is a pause when at least `--pause-min-ms` (default 50 ms) of its frames lie `--pause-silence-db` (default 40 dB) below the utterance's loud level (95th percentile of its frame energies), and not a pause when less than half of that is silent; in between, or when the gap holds a BOS/EOS id, its label is missing and it is left out. The loss trains the duration predictor (and `prosody_proj`), not the text encoder, so it cannot be combined with `--freeze-dp` (which `--resume-from-multispeaker-checkpoint` turns on; pass `--no-freeze-dp` there).
 
 ```sh
 uv run python -m piper_train \
@@ -812,7 +813,9 @@ Transfer a multilingual multi-speaker model to a single-speaker voice using `--r
 
 1. Removal of `emb_g` (speaker embedding)
 2. Correction of `emb_lang` (language embedding)
-3. Enabling `--freeze-dp` (Duration Predictor freezing)
+3. Enabling `--freeze-dp` (Duration Predictor freezing), unless `--no-freeze-dp` is given
+
+**Training the duration predictor (`--no-freeze-dp`):** the automatic freeze stays the default. With data in one language, training the duration predictor shifts the other languages' durations (0.58-0.82x the frozen lengths in the Issue #1447 measurement), so keep it frozen when the voice must speak several languages. When the fine-tuned voice is used in the data's language only, `--no-freeze-dp` trains the duration predictor and `prosody_proj` too; in that measurement it made the Japanese unit-length error slightly smaller (mean |log ratio| 0.235 → 0.207). `--pause-loss` trains the duration predictor, so a multispeaker fine-tune needs `--no-freeze-dp` to use it. A run resumed with `--resume_from_checkpoint` keeps its value when neither flag is given; a flag that contradicts it is refused while the checkpoint holds an optimizer state.
 
 **Single-speaker fine-tuning command template:**
 
@@ -839,7 +842,7 @@ uv run python -m piper_train \
 | `--devices` | 4 | 1 | Small data makes DDP overhead excessive |
 | `--base_lr` | 2e-4 | 2e-5 | 1/10 to prevent catastrophic forgetting |
 | `--batch-size` | 20 | 4 | e.g. 100 utterances / 4 = 25 batches/epoch |
-| `--freeze-dp` | not set | auto-enabled | Prevents DP catastrophic forgetting |
+| `--freeze-dp` | not set | auto-enabled (`--no-freeze-dp` to opt out) | Prevents DP catastrophic forgetting |
 | `--audio-log-epochs` | 5 | 50 | Match validation frequency |
 
 **Multilingual voice unification:**
@@ -1556,8 +1559,8 @@ Summary of key CLI options for `piper_train`:
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--freeze-dp` | off (auto-enabled with `--resume-from-multispeaker-checkpoint`) | Freeze Duration Predictor parameters to prevent catastrophic forgetting during fine-tuning. The prosody projection (`prosody_proj`) is kept fixed too: it stays in the optimizer (so existing fine-tune checkpoints resume with their optimizer state) but gets no gradient. Automatically enabled when using `--resume-from-multispeaker-checkpoint`. |
-| `--resume-from-multispeaker-checkpoint <path>` | - | Transfer learning from a multi-speaker model to single-speaker. Automatically removes `emb_g`, corrects `emb_lang`, and enables `--freeze-dp`. |
+| `--freeze-dp` / `--no-freeze-dp` | off (auto-enabled with `--resume-from-multispeaker-checkpoint`; the resumed run's value with `--resume_from_checkpoint`) | Freeze Duration Predictor parameters to prevent catastrophic forgetting during fine-tuning. The prosody projection (`prosody_proj`) is kept fixed too: it stays in the optimizer (so existing fine-tune checkpoints resume with their optimizer state) but gets no gradient. Automatically enabled when using `--resume-from-multispeaker-checkpoint`; `--no-freeze-dp` trains the DP there too (for a voice used in the data's language only, Issue #1447). A flag that contradicts the run resumed with `--resume_from_checkpoint` is refused while its checkpoint holds an optimizer state. |
+| `--resume-from-multispeaker-checkpoint <path>` | - | Transfer learning from a multi-speaker model to single-speaker. Automatically removes `emb_g`, corrects `emb_lang`, and enables `--freeze-dp` (unless `--no-freeze-dp`). |
 | `--init-from-checkpoint <path>` | - | Start a new run from a checkpoint's weights (generator, discriminators, DINO teacher/center) and its EMA state: epoch 0, new optimizer, every key and shape must match. Not combinable with the resume options. See [Continuing a published base](#continuing-a-published-base---init-from-checkpoint). |
 | `--init-allow-missing` / `--init-allow-unexpected PATTERN [...]` | - | With `--init-from-checkpoint`: model keys that may be missing from the checkpoint / checkpoint keys the model does not have (glob or module prefix). |
 | `--init-reset-ema` | off (the checkpoint's EMA state is loaded) | With `--init-from-checkpoint`: do not load the checkpoint's EMA state; the EMA starts from the loaded weights (`num_updates` 0). Not combinable with `--no-ema`. |
