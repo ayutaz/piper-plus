@@ -166,7 +166,7 @@ jobs:
       # `cargo install` built it from source in 40-60 s on every run.
       - name: Install cargo-cyclonedx
         if: ${{ !cancelled() }}
-        uses: taiki-e/install-action@v2.91.8
+        uses: taiki-e/install-action@v2.91.12
         with:
           tool: cargo-cyclonedx@${{ env.CARGO_CYCLONEDX_VERSION }}
 
