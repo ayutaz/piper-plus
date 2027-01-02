@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798759652391,
+  "lastUpdate": 1798863672539,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -7554,6 +7554,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 226.9,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "0c1cabfb9a734f9a5971a52d222ba6d250b9a271",
+          "message": "feat(train): let a multispeaker fine-tune train the duration predictor (#1573)\n\n--resume-from-multispeaker-checkpoint always froze the duration predictor,\nso a voice used only in one language could not learn its own durations.\nIssue #1447 found that unfreezing trims the Japanese unit error a little\n(|log| 0.235 -> 0.207) but shrinks the other languages' durations to\n0.58-0.82x, so the default stays frozen and the opt-out is explicit.\n\n- --freeze-dp becomes a --freeze-dp / --no-freeze-dp pair (default None);\n  no flag keeps the automatic freeze, --no-freeze-dp trains DP and\n  prosody_proj with a warning\n- --resume_from_checkpoint keeps the resumed run's value when no flag is\n  given, and stops before building the model when a flag contradicts a\n  checkpoint that holds an optimizer state (Lightning failed later before)\n- the --pause-loss error now names --no-freeze-dp\n- docs: CLAUDE.md, training guide, changelog fragment",
+          "timestamp": "2027-01-02T12:57:17+09:00",
+          "tree_id": "421bd0fe13ce5286cc5ea085e7dc45c2a7d7dc84",
+          "url": "https://github.com/ayutaz/piper-plus/commit/0c1cabfb9a734f9a5971a52d222ba6d250b9a271"
+        },
+        "date": 1798863671183,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0904,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 20.6,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 40,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 525.7,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 214.8,
             "unit": "MB"
           },
           {
